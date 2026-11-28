@@ -63,17 +63,6 @@ export type Instance = {
 }
 
 /**
- * A managed Ink root, similar to react-dom's createRoot API.
- * Separates instance creation from rendering so the same root
- * can be reused for multiple sequential screens.
- */
-export type Root = {
-  render: (node: ReactNode) => void
-  unmount: () => void
-  waitUntilExit: () => Promise<void>
-}
-
-/**
  * Mount a component and render the output.
  */
 export const renderSync = (node: ReactNode, options?: NodeJS.WriteStream | RenderOptions): Instance => {
@@ -115,41 +104,6 @@ const wrappedRender = async (node: ReactNode, options?: NodeJS.WriteStream | Ren
 }
 
 export default wrappedRender
-
-/**
- * Create an Ink root without rendering anything yet.
- * Like react-dom's createRoot — call root.render() to mount a tree.
- */
-export async function createRoot({
-  stdout = process.stdout,
-  stdin = process.stdin,
-  stderr = process.stderr,
-  exitOnCtrlC = true,
-  patchConsole = true,
-  onFrame
-}: RenderOptions = {}): Promise<Root> {
-  // See wrappedRender — preserve microtask boundary from the old WASM await.
-  await Promise.resolve()
-
-  const instance = new Ink({
-    stdout,
-    stdin,
-    stderr,
-    exitOnCtrlC,
-    patchConsole,
-    onFrame
-  })
-
-  // Register in the instances map so that code that looks up the Ink
-  // instance by stdout (e.g. external editor pause/resume) can find it.
-  instances.set(stdout, instance)
-
-  return {
-    render: node => instance.render(node),
-    unmount: () => instance.unmount(),
-    waitUntilExit: () => instance.waitUntilExit()
-  }
-}
 
 const getOptions = (stdout: NodeJS.WriteStream | RenderOptions | undefined = {}): RenderOptions => {
   if (stdout instanceof Stream) {

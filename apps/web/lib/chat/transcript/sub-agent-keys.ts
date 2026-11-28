@@ -18,10 +18,3 @@ export function isSubAgentChatKey(key: string): boolean {
 export function ownsSubAgentChatKey(sessionId: string, key: string): boolean {
   return key.startsWith(`${sessionId}${SUB_AGENT_KEY}`);
 }
-
-/** The session a chat key belongs to: itself, or the session of the
- *  sub-agent transcript it names. */
-export function chatKeySession(key: string): string {
-  const marker = key.indexOf(SUB_AGENT_KEY);
-  return marker > 0 ? key.slice(0, marker) : key;
-}

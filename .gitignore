@@ -19,15 +19,7 @@ tmp/
 
 # Full upstream clones kept locally for reference while designing new
 # tools/providers. Not committed — too large and rot against upstream.
-references/openclaw/
-references/openclaw 3/
-references/hermes-agent/
-references/weclaw/
-references/claude-code-leaked/
-references/claude-code/
-references/pi-mono/
-references/pi-ai/
-references/opencode/
+/references/
 
 # Local OpenProgram runtime state
 .openprogram/
@@ -90,7 +82,6 @@ apps/desktop/build/office/
 apps/desktop/build/.runtime-prepare.lock
 apps/desktop/build/.runtime-stage-*/
 
-references/codex-cli/
 
 # Pinned document decoder assets generated from package-lock before Web builds.
 apps/web/public/document-assets/

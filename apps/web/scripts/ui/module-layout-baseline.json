@@ -17,7 +17,6 @@
   "components/chat/composer/modes/question/form-mode.module.css": 3,
   "components/chat/composer/modes/question/question-mode.module.css": 14,
   "components/chat/messages/editing/queued-messages.module.css": 1,
-  "components/chat/messages/turn-files/side-by-side-diff.module.css": 2,
   "components/chat/recording/recording.module.css": 1,
   "components/chat/welcome/welcome-screen.module.css": 1,
   "components/chats/chats-page.module.css": 4,

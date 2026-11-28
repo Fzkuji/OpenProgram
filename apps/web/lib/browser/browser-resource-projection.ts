@@ -10,7 +10,6 @@ import {
   hideResourcePreview,
   recoverSessionResources,
   setShownResourceSessions,
-  resourceSessionId,
   setBrowserConnection,
   showResourcePreview,
   useBrowserResourceStore,
@@ -29,15 +28,6 @@ export { recoverSessionResources };
 
 /** The Worker's topic for a conversation's resources list. */
 export const CONVERSATION_RESOURCES = "conversation.resources";
-
-export function viewedConversationId(
-  tabs: readonly { id: string; kind: string; sessionId?: string; agentSessionId?: string; diffSessionId?: string; draft?: boolean }[],
-  activeId: string | null,
-  currentSessionId?: string | null,
-): string | null {
-  const active = tabs.find(tab => tab.id === activeId);
-  return resourceSessionId(active as never) || currentSessionId || null;
-}
 
 type PreviewBinding = { tabId: string; ownerTabId: string };
 type ProjectionTabs = readonly { id: string; kind: string; sessionId?: string }[];

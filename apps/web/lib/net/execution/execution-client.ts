@@ -116,10 +116,6 @@ export async function getSessionExecutions(sessionId: string, signal?: AbortSign
   return request<RunningExecutionList>(`/api/session/${encodeURIComponent(sessionId)}/executions`, { signal, cache: "no-store" });
 }
 
-export async function getRunningExecutions(signal?: AbortSignal): Promise<RunningExecutionList> {
-  return request<RunningExecutionList>("/api/running", { signal, cache: "no-store" });
-}
-
 export async function getExecutionEvents(
   executionId: string,
   afterSequence: number,
@@ -361,77 +357,3 @@ export function createRevisionDraft(input: {
   });
 }
 
-export function getRevisionDraft(executionId: string, draftId: string): Promise<RevisionDraft> {
-  return postRevisionDraftCommand({ execution_id: executionId, draft_id: draftId, action: "revision.draft.get" });
-}
-
-export function replaceRevisionDraft(input: {
-  execution_id: string;
-  draft_id: string;
-  expected_draft_version: number;
-  changes: RevisionChange[];
-  frontier_mapping: Array<Record<string, unknown>>;
-}): Promise<RevisionDraft> {
-  return postRevisionDraftCommand({
-    execution_id: input.execution_id,
-    draft_id: input.draft_id,
-    action: "revision.draft.replace",
-    expected_draft_version: input.expected_draft_version,
-    payload: { changes: input.changes, frontier_mapping: input.frontier_mapping },
-  });
-}
-
-export function discardRevisionDraft(input: {
-  execution_id: string;
-  draft_id: string;
-  expected_draft_version: number;
-}): Promise<RevisionDraft> {
-  return postRevisionDraftCommand({
-    ...input,
-    action: "revision.draft.discard",
-    payload: {},
-  });
-}
-
-export function validateRevisionDraft(input: {
-  execution_id: string;
-  draft_id: string;
-  expected_draft_version: number;
-}): Promise<RevisionDraft> {
-  return postRevisionDraftCommand({ ...input, action: "revision.validate", payload: {} });
-}
-
-export function approveRevisionDraft(input: {
-  execution_id: string;
-  draft_id: string;
-  expected_draft_version: number;
-  validation_id: string;
-}): Promise<RevisionDraft> {
-  return postRevisionDraftCommand({
-    ...input,
-    action: "revision.approve",
-    payload: { validation_id: input.validation_id },
-  });
-}
-
-export function publishRevisionDraft(input: {
-  execution_id: string;
-  draft_id: string;
-  expected_draft_version: number;
-  validation_id: string;
-  approval_id: string;
-}): Promise<RevisionDraft> {
-  return postRevisionDraftCommand({
-    ...input,
-    action: "revision.publish",
-    payload: { validation_id: input.validation_id, approval_id: input.approval_id },
-  });
-}
-
-export async function getExecutionAudit(executionId: string, signal?: AbortSignal): Promise<Record<string, unknown>[]> {
-  const body = await request<{ events?: Record<string, unknown>[] }>(
-    `/api/execution/${encodeURIComponent(executionId)}/audit`,
-    { signal, cache: "no-store" },
-  );
-  return body.events || [];
-}

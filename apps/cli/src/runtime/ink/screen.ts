@@ -1,6 +1,6 @@
 import { type AnsiCode, ansiCodesToString, diffAnsiCodes } from '@alcalzone/ansi-tokenize'
 
-import { type Point, type Rectangle, type Size, unionRect } from './layout/geometry.js'
+import { type Rectangle, type Size, unionRect } from './layout/geometry.js'
 import { BEL, ESC, SEP } from './termio/ansi.js'
 import * as warn from './warn.js'
 
@@ -473,17 +473,6 @@ export function isEmptyCellAt(screen: Screen, x: number, y: number): boolean {
   }
 
   return isEmptyCellByIndex(screen, y * screen.width + x)
-}
-
-/**
- * Check if a Cell (view object) represents an empty cell.
- */
-export function isCellEmpty(screen: Screen, cell: Cell): boolean {
-  // Check if cell looks like an empty cell (space, empty style, narrow, no link).
-  // Note: After cellAt mapping, unwritten cells have emptyStyleId, so this
-  // returns true for both unwritten AND cleared cells. Use isEmptyCellAt
-  // for the internal distinction.
-  return cell.char === ' ' && cell.styleId === screen.emptyStyleId && cell.width === CellWidth.Narrow && !cell.hyperlink
 }
 
 // Intern a hyperlink string and return its ID (0 = no hyperlink)
@@ -1008,104 +997,6 @@ export function blitRegion(
 }
 
 /**
- * Bulk-clear a rectangular region of the screen.
- * Uses BigInt64Array.fill() for fast row clears.
- * Handles wide character boundary cleanup at region edges.
- */
-export function clearRegion(
-  screen: Screen,
-  regionX: number,
-  regionY: number,
-  regionWidth: number,
-  regionHeight: number
-): void {
-  const startX = Math.max(0, regionX)
-  const startY = Math.max(0, regionY)
-  const maxX = Math.min(regionX + regionWidth, screen.width)
-  const maxY = Math.min(regionY + regionHeight, screen.height)
-
-  if (startX >= maxX || startY >= maxY) {
-    return
-  }
-
-  const cells = screen.cells
-  const cells64 = screen.cells64
-  const screenWidth = screen.width
-  const rowBase = startY * screenWidth
-  let damageMinX = startX
-  let damageMaxX = maxX
-
-  // EMPTY_CELL_VALUE (0n) matches the zero-initialized state:
-  // word0=EMPTY_CHAR_INDEX(0), word1=packWord1(0,0,0)=0
-  if (startX === 0 && maxX === screenWidth) {
-    // Full-width: single fill, no boundary checks needed
-    cells64.fill(EMPTY_CELL_VALUE, rowBase, rowBase + (maxY - startY) * screenWidth)
-  } else {
-    // Partial-width: single loop handles boundary cleanup and fill per row.
-    const stride = screenWidth << 1 // 2 Int32s per cell
-    const rowLen = maxX - startX
-    const checkLeft = startX > 0
-    const checkRight = maxX < screenWidth
-    let leftEdge = (rowBase + startX) << 1
-    let rightEdge = (rowBase + maxX - 1) << 1
-    let fillStart = rowBase + startX
-
-    for (let y = startY; y < maxY; y++) {
-      // Left boundary: if cell at startX is a SpacerTail, the Wide char
-      // at startX-1 (outside the region) will be orphaned. Clear it.
-      if (checkLeft) {
-        // leftEdge points to word0 of cell at startX; +1 is its word1
-        if ((cells[leftEdge + 1]! & WIDTH_MASK) === CellWidth.SpacerTail) {
-          // word1 of cell at startX-1 is leftEdge-1; word0 is leftEdge-2
-          const prevW1 = leftEdge - 1
-
-          if ((cells[prevW1]! & WIDTH_MASK) === CellWidth.Wide) {
-            cells[prevW1 - 1] = EMPTY_CHAR_INDEX
-            cells[prevW1] = packWord1(screen.emptyStyleId, 0, CellWidth.Narrow)
-            damageMinX = startX - 1
-          }
-        }
-      }
-
-      // Right boundary: if cell at maxX-1 is Wide, its SpacerTail at maxX
-      // (outside the region) will be orphaned. Clear it.
-      if (checkRight) {
-        // rightEdge points to word0 of cell at maxX-1; +1 is its word1
-        if ((cells[rightEdge + 1]! & WIDTH_MASK) === CellWidth.Wide) {
-          // word1 of cell at maxX is rightEdge+3 (+2 to next word0, +1 to word1)
-          const nextW1 = rightEdge + 3
-
-          if ((cells[nextW1]! & WIDTH_MASK) === CellWidth.SpacerTail) {
-            cells[nextW1 - 1] = EMPTY_CHAR_INDEX
-            cells[nextW1] = packWord1(screen.emptyStyleId, 0, CellWidth.Narrow)
-            damageMaxX = maxX + 1
-          }
-        }
-      }
-
-      cells64.fill(EMPTY_CELL_VALUE, fillStart, fillStart + rowLen)
-      leftEdge += stride
-      rightEdge += stride
-      fillStart += screenWidth
-    }
-  }
-
-  // Update damage once for the whole region
-  const regionRect = {
-    x: damageMinX,
-    y: startY,
-    width: damageMaxX - damageMinX,
-    height: maxY - startY
-  }
-
-  if (screen.damage) {
-    screen.damage = unionRect(screen.damage, regionRect)
-  } else {
-    screen.damage = regionRect
-  }
-}
-
-/**
  * Shift full-width rows within [top, bottom] (inclusive, 0-indexed) by n.
  * n > 0 shifts UP (simulating CSI n S); n < 0 shifts DOWN (CSI n T).
  * Vacated rows are cleared. Does NOT update damage. Both cells and the
@@ -1178,20 +1069,6 @@ export function filterOutHyperlinkStyles(styles: AnsiCode[]): AnsiCode[] {
 }
 
 // ---
-
-/**
- * Returns an array of all changes between two screens. Used by tests.
- * Production code should use diffEach() to avoid allocations.
- */
-export function diff(prev: Screen, next: Screen): [point: Point, removed: Cell | undefined, added: Cell | undefined][] {
-  const output: [Point, Cell | undefined, Cell | undefined][] = []
-  diffEach(prev, next, (x, y, removed, added) => {
-    // Copy cells since diffEach reuses the objects
-    output.push([{ x, y }, removed ? { ...removed } : undefined, added ? { ...added } : undefined])
-  })
-
-  return output
-}
 
 type DiffCallback = (x: number, y: number, removed: Cell | undefined, added: Cell | undefined) => boolean | void
 

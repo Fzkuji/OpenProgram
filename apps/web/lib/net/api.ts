@@ -153,11 +153,6 @@ export const api = {
       body: JSON.stringify(meta),
     }),
 
-  getFunctionSource: (name: string) =>
-    jsonFetch<{ name: string; source: string; filepath: string }>(
-      `/api/function/${encodeURIComponent(name)}/source`
-    ),
-
   runFunction: (name: string, params: Record<string, unknown>) => {
     const { _session_id, session_id, ...kwargs } = params;
     const body: Record<string, unknown> = { kwargs };

@@ -63,8 +63,6 @@ export const MENU_NOTE =
 /** MENU_NOTE in the warning colour, for a menu's error line. */
 export const MENU_NOTE_ERROR = "text-[var(--accent-orange)]";
 
-export const CHECK = "shrink-0 text-[var(--accent-blue)]";
-
 /** Grammar-A selection check — the pattern for single-select menus:
  *  the SELECTED row shows a right-aligned Check (MenuCheck) in the
  *  accent; selection is NEVER a filled/shaded row (hover is the only

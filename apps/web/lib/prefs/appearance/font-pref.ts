@@ -74,10 +74,6 @@ export function setFont(next: FontKey): void {
   subscribers.forEach((s) => s(next));
 }
 
-export function getFont(): FontKey {
-  return current;
-}
-
 export function useFontPref() {
   const [font, setFontState] = useState<FontKey>(current);
   useEffect(() => {

@@ -1,7 +1,5 @@
 /** Effort slider geometry shared with the Radix thumb. */
 export const THUMB_WIDTH = 16;
-/** Track (and thumb) height, px. */
-export const TRACK_HEIGHT = 20;
 
 /** X of the thumb's centre for option `index` of `count` on a track
  *  `trackWidth` px wide — Radix's own thumb placement. */

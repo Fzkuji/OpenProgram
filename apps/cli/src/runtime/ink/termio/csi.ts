@@ -103,31 +103,6 @@ export const CSI = {
   CBT: 0x5a // Z - Cursor Backward Tabulation
 } as const
 
-/**
- * Erase in Display regions (ED command parameter)
- */
-export const ERASE_DISPLAY = ['toEnd', 'toStart', 'all', 'scrollback'] as const
-
-/**
- * Erase in Line regions (EL command parameter)
- */
-export const ERASE_LINE_REGION = ['toEnd', 'toStart', 'all'] as const
-
-/**
- * Cursor styles (DECSCUSR)
- */
-export type CursorStyle = 'block' | 'underline' | 'bar'
-
-export const CURSOR_STYLES: Array<{ style: CursorStyle; blinking: boolean }> = [
-  { style: 'block', blinking: true }, // 0 - default
-  { style: 'block', blinking: true }, // 1
-  { style: 'block', blinking: false }, // 2
-  { style: 'underline', blinking: true }, // 3
-  { style: 'underline', blinking: false }, // 4
-  { style: 'bar', blinking: true }, // 5
-  { style: 'bar', blinking: false } // 6
-]
-
 // Cursor movement generators
 
 /** Move cursor up n lines (CSI n A) */
@@ -193,46 +168,10 @@ export function cursorMove(x: number, y: number): string {
 
 // Save/restore cursor position
 
-/** Save cursor position (CSI s) */
-export const CURSOR_SAVE = csi('s')
-
-/** Restore cursor position (CSI u) */
-export const CURSOR_RESTORE = csi('u')
-
 // Erase generators
-
-/** Erase from cursor to end of line (CSI K) */
-export function eraseToEndOfLine(): string {
-  return csi('K')
-}
-
-/** Erase from cursor to start of line (CSI 1 K) */
-export function eraseToStartOfLine(): string {
-  return csi(1, 'K')
-}
-
-/** Erase entire line (CSI 2 K) */
-export function eraseLine(): string {
-  return csi(2, 'K')
-}
 
 /** Erase entire line - constant form */
 export const ERASE_LINE = csi(2, 'K')
-
-/** Erase from cursor to end of screen (CSI J) */
-export function eraseToEndOfScreen(): string {
-  return csi('J')
-}
-
-/** Erase from cursor to start of screen (CSI 1 J) */
-export function eraseToStartOfScreen(): string {
-  return csi(1, 'J')
-}
-
-/** Erase entire screen (CSI 2 J) */
-export function eraseScreen(): string {
-  return csi(2, 'J')
-}
 
 /** Erase entire screen - constant form */
 export const ERASE_SCREEN = csi(2, 'J')

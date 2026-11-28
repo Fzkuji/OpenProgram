@@ -13,9 +13,7 @@
  *                         < 100 cols → 'sm'
  *                         < 140 cols → 'md'
  *                         else       → 'lg'
- *
- *   useResponsive(map)  pick a value by breakpoint. Saves the
- *                       per-render switch inside components.
+
  */
 import { useTerminalSize as inkUseTerminalSize, type TerminalSize } from '../runtime/index';
 
@@ -44,20 +42,4 @@ export function useBreakpoint(
   if (columns < sm) return 'sm';
   if (columns < md) return 'md';
   return 'lg';
-}
-
-export type ResponsiveValue<T> = Partial<Record<Breakpoint, T>> & { default: T };
-
-/**
- * Pick a value by current breakpoint, falling back through the chain
- *   xs → sm → md → lg → default
- * so callers only need to specify the smallest size that differs.
- */
-export function useResponsive<T>(values: ResponsiveValue<T>): T {
-  const bp = useBreakpoint();
-  if (bp === 'xs' && values.xs !== undefined) return values.xs;
-  if ((bp === 'xs' || bp === 'sm') && values.sm !== undefined) return values.sm;
-  if ((bp === 'xs' || bp === 'sm' || bp === 'md') && values.md !== undefined) return values.md;
-  if (values.lg !== undefined) return values.lg;
-  return values.default;
 }

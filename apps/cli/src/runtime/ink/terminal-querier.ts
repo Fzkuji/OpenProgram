@@ -34,62 +34,10 @@ export type TerminalQuery<T extends TerminalResponse = TerminalResponse> = {
   match: (r: TerminalResponse) => r is T
 }
 
-type DecrpmResponse = Extract<TerminalResponse, { type: 'decrpm' }>
-type Da1Response = Extract<TerminalResponse, { type: 'da1' }>
-type Da2Response = Extract<TerminalResponse, { type: 'da2' }>
-type KittyResponse = Extract<TerminalResponse, { type: 'kittyKeyboard' }>
-type CursorPosResponse = Extract<TerminalResponse, { type: 'cursorPosition' }>
 type OscResponse = Extract<TerminalResponse, { type: 'osc' }>
 type XtversionResponse = Extract<TerminalResponse, { type: 'xtversion' }>
 
 // -- Query builders --
-
-/** DECRQM: request DEC private mode status (CSI ? mode $ p).
- *  Terminal replies with DECRPM (CSI ? mode ; status $ y) or ignores. */
-export function decrqm(mode: number): TerminalQuery<DecrpmResponse> {
-  return {
-    request: csi(`?${mode}$p`),
-    match: (r): r is DecrpmResponse => r.type === 'decrpm' && r.mode === mode
-  }
-}
-
-/** Primary Device Attributes query (CSI c). Every terminal answers this —
- *  used internally by flush() as a universal sentinel. Call directly if
- *  you want the DA1 params. */
-export function da1(): TerminalQuery<Da1Response> {
-  return {
-    request: csi('c'),
-    match: (r): r is Da1Response => r.type === 'da1'
-  }
-}
-
-/** Secondary Device Attributes query (CSI > c). Returns terminal version. */
-export function da2(): TerminalQuery<Da2Response> {
-  return {
-    request: csi('>c'),
-    match: (r): r is Da2Response => r.type === 'da2'
-  }
-}
-
-/** Query current Kitty keyboard protocol flags (CSI ? u).
- *  Terminal replies with CSI ? flags u or ignores. */
-export function kittyKeyboard(): TerminalQuery<KittyResponse> {
-  return {
-    request: csi('?u'),
-    match: (r): r is KittyResponse => r.type === 'kittyKeyboard'
-  }
-}
-
-/** DECXCPR: request cursor position with DEC-private marker (CSI ? 6 n).
- *  Terminal replies with CSI ? row ; col R. The `?` marker is critical —
- *  the plain DSR form (CSI 6 n → CSI row;col R) is ambiguous with
- *  modified F3 keys (Shift+F3 = CSI 1;2 R, etc.). */
-export function cursorPosition(): TerminalQuery<CursorPosResponse> {
-  return {
-    request: csi('?6n'),
-    match: (r): r is CursorPosResponse => r.type === 'cursorPosition'
-  }
-}
 
 /** OSC dynamic color query (e.g. OSC 11 for bg color, OSC 10 for fg).
  *  The `?` data slot asks the terminal to reply with the current value. */

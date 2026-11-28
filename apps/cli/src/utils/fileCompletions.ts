@@ -101,9 +101,6 @@ export function findAtToken(
   return null;
 }
 
-/** Resolve a relative path back to absolute; useful for file viewers. */
-export const absolutize = (rel: string, cwd: string = process.cwd()) => resolve(cwd, rel);
-
 /**
  * A path as it is written after `@`: forward slashes on every platform, so
  * `@src/ind` finds `src\index.tsx` on Windows and the inserted mention reads

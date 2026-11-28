@@ -15,8 +15,6 @@
  *   - the conversation list comes from `useSessionStore` (store.conversations,
  *     fed by the runtime-bridge via conv-store-mirror).
  *   - `useWindowGlobals` reads functions / meta from the functions store.
- *   - `useSessionStore` is still used for `openFnForm` plumbing
- *     (clickFunction is the global that calls it).
  *
  * This shell owns collapse state, new-chat behavior, favourites and
  * sessions. Fixed navigation and its refresh action live in

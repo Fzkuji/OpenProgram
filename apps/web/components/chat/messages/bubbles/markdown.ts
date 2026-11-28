@@ -1,7 +1,7 @@
 /**
  * Markdown → HTML for chat bubbles.
  *
- * Delegates to the shared `renderMd` (runtime-bridge/helpers) so React
+ * Delegates to the shared `renderMd` (runtime-bridge/dom/markdown-render) so React
  * bubbles render byte-for-byte identically to every other renderer —
  * no second markdown engine. Falls back to escaped plain text on SSR,
  * where `renderMd` would touch `window`.
@@ -202,7 +202,7 @@ export function useMarkdownReady(): boolean {
 }
 
 /** SSR/no-`marked` fallback escape. Deliberately NOT
- *  `runtime-bridge/helpers.escHtml` — that one escapes via
+ *  `runtime-bridge/dom/markdown-render.escHtml` — that one escapes via
  *  `document.createElement`, and the only callers here are the two
  *  branches where the DOM is unavailable or `renderMd` just threw. */
 function escapeHtml(s: string): string {

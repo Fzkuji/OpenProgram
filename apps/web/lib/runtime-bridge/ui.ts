@@ -9,9 +9,9 @@
 
 import { cachedFetch } from "@/lib/prefs/settings-cache";
 import { useSessionStore, type StatusTone } from "@/lib/session-store";
-import { pushStatusBadge, setLastStatus } from "@/lib/tabs/top-bar-sync";
+import { pushStatusBadge, setLastStatusSource } from "@/lib/tabs/top-bar-sync";
 import { startChannelHealthPoll, stopChannelHealthPoll } from "./session/conversations";
-import { escAttr } from "./helpers";
+import { escAttr } from "@/lib/format-utils/format";
 import { runtimeState } from "./state";
 import { channelBrand } from "@/lib/channels/channel-brands";
 
@@ -148,7 +148,7 @@ export function updatePauseBtn(): void {
 }
 
 export function updateStatus(status: string, source?: string): void {
-  setLastStatus(status, source);
+  setLastStatusSource(source);
   const connected = status === "connected";
   const dotKlass = connected ? "indicator-dot sm --ok" : "indicator-dot sm --err";
   const text = connected ? source || "Local" : "disconnected";

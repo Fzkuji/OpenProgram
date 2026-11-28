@@ -47,17 +47,6 @@ export function emptyNodeState(
   };
 }
 
-function cmpVersion(
-  aGen: number,
-  aRev: number,
-  bGen: number,
-  bRev: number,
-): number {
-  if (aGen !== bGen) return aGen < bGen ? -1 : 1;
-  if (aRev !== bRev) return aRev < bRev ? -1 : 1;
-  return 0;
-}
-
 function recomputePreviews(state: NodeStreamState): NodeStreamState {
   const aid =
     state.current_attempt_id ||
@@ -455,16 +444,6 @@ export function applyExecutionStreamEvent(
   }
 
   return { ok: true, state: next };
-}
-
-/** Compare helper exported for tests. */
-export function compareStreamVersion(
-  aGen: number,
-  aRev: number,
-  bGen: number,
-  bRev: number,
-): number {
-  return cmpVersion(aGen, aRev, bGen, bRev);
 }
 
 export function selectReplyPreview(state: NodeStreamState | null | undefined): string {

@@ -41,6 +41,7 @@ const EXEMPT = [
   ".pill{", ".effectsPreviewTab", // a label tag; a drawing of the tab strip
   ".browserActionCue", ".widthHandleButton", ".trigger", // a cursor cue; the 44px drag handle; the account footer row
   ".chatInput{", ".chatInput {", ".effort-input-thumb", // the composer text box; a slider thumb
+  ".phone-conversation .tl-toggle", ".phone-nav-title-button", // phone navbar and timeline toggle: the 36px iOS bar metrics
 ];
 
 function* cssFiles(dir) {
@@ -77,6 +78,7 @@ test("hand-written buttons take their height from a tier token", () => {
 // icon tiles and layout boxes, not controls.
 const TSX_EXEMPT = new Set([
   "components/chat/recording/record-dialog.tsx size-7", // icon tile
+  "components/settings/devices/add-device-dialog.tsx min-h-8", // one way-in row, not a control
   "components/projects/computer-use-apps-section.tsx size-8", // app icon tile
   "components/sidebar/nav-classes.ts h-[20px]", // icon slot
   "components/sidebar/nav-classes.ts size-[20px]", // icon slot

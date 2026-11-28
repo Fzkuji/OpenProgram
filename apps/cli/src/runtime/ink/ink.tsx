@@ -9,7 +9,6 @@ import type { FiberRoot } from 'react-reconciler'
 import { ConcurrentRoot } from 'react-reconciler/constants.js'
 import { onExit } from 'signal-exit'
 
-import { flushInteractionTime } from '../bootstrap/state.js'
 import { getYogaCounters } from '../native-ts/yoga-layout/index.js'
 import { logForDebugging } from '../utils/debug.js'
 import { logError } from '../utils/log.js'
@@ -606,11 +605,6 @@ export default class Ink {
       this.drainTimer = null
     }
 
-    // Flush deferred interaction-time update before rendering so we call
-    // Date.now() at most once per frame instead of once per keypress.
-    // Done before the render to avoid dirtying state that would trigger
-    // an extra React re-render cycle.
-    flushInteractionTime()
     const renderStart = performance.now()
     const terminalWidth = this.options.stdout.columns || 80
     const terminalRows = this.options.stdout.rows || 24

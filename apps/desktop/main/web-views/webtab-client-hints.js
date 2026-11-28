@@ -76,22 +76,29 @@ function hintHeaders(url, data, requested) {
 }
 
 /**
- * Read the session's own userAgentData once, then add the hint headers to
- * every web tab request. `readHints()` resolves the getHighEntropyValues()
- * result of a page in the session; requests before it resolves go without
- * hints, as they did before.
+ * Add the hint headers to every web tab request. `readHints()` resolves the
+ * getHighEntropyValues() result of a page in the session; it runs once, at
+ * the first secure request a web tab makes, and requests before it resolves
+ * go without hints, as they did before. Not at start: the Electron of the 1.6.0 App
+ * crashes in its exit when it exits while that page is alive or just gone,
+ * and an update's trial exits the App the moment its first window loads.
  */
 function registerClientHints(targetSession, readHints) {
   let data = null;
+  let reading = false;
   // Origin → high-entropy hints it asked for; kept for this run, as Chrome
   // keeps them for the browsing session.
   const requested = new Map();
-  Promise.resolve()
-    .then(readHints)
-    .then((value) => {
-      if (value && Array.isArray(value.brands)) data = value;
-    })
-    .catch(() => {});
+  const read = () => {
+    if (reading) return;
+    reading = true;
+    Promise.resolve()
+      .then(readHints)
+      .then((value) => {
+        if (value && Array.isArray(value.brands)) data = value;
+      })
+      .catch(() => {});
+  };
 
   targetSession.webRequest.onHeadersReceived((details, callback) => {
     if (details.resourceType === "mainFrame" || details.resourceType === "subFrame") {
@@ -102,6 +109,7 @@ function registerClientHints(targetSession, readHints) {
     callback({});
   });
   targetSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    if (!data && isSecureUrl(details.url)) read();
     const added = hintHeaders(details.url, data, requested);
     if (!Object.keys(added).length) return callback({});
     callback({ requestHeaders: { ...details.requestHeaders, ...added } });

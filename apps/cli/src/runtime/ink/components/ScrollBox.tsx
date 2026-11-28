@@ -3,7 +3,6 @@ import '../global.d.ts'
 import React, { type PropsWithChildren, type Ref, useImperativeHandle, useRef, useState } from 'react'
 import type { Except } from 'type-fest'
 
-import { markScrollActivity } from '../../bootstrap/state.js'
 import type { DOMElement } from '../dom.js'
 import { markDirty, scheduleRenderFrom } from '../dom.js'
 import { markCommitStart } from '../reconciler.js'
@@ -103,10 +102,6 @@ function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<
   }
 
   function scrollMutated(el: DOMElement): void {
-    // Signal background intervals (IDE poll, LSP poll, GCS fetch, orphan
-    // check) to skip their next tick — they compete for the event loop and
-    // contributed to 1402ms max frame gaps during scroll drain.
-    markScrollActivity()
     markDirty(el)
     markCommitStart()
     notify()

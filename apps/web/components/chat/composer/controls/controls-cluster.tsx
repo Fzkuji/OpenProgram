@@ -43,10 +43,11 @@ import type { ThinkingOption } from "./effort/use-thinking-effort";
 import styles from "../composer.module.css";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { isMacPlatform } from "@/lib/shortcut-keys";
 
 /** The screenshot shortcut as this platform writes it (apps/desktop/main/windows/screenshot.js). */
 function screenshotShortcut() {
-  return typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "⇧⌘2" : "Ctrl+Shift+2";
+  return isMacPlatform() ? "⇧⌘2" : "Ctrl+Shift+2";
 }
 
 export interface ControlsClusterProps {

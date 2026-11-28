@@ -39,7 +39,7 @@ import {
   ScrollView,
 
   // Modal stack
-  ModalProvider, ModalHost, useModal, useCurrentModal,
+  ModalProvider, ModalHost, useModal,
 
   // Toast (transient notifications)
   ToastProvider, ToastHost, useToast,
@@ -48,7 +48,7 @@ import {
   Select, Input, Confirm, MultiSelect, Form,
 
   // Layout primitives
-  Stack, Row, Spacer, Center,
+  Stack, Row, Spacer,
 
   // Surfaces
   Card, Panel,
@@ -57,7 +57,7 @@ import {
   Alert,
 
   // Hooks
-  useTerminalSize, useBreakpoint, useResponsive,
+  useTerminalSize, useBreakpoint,
 } from '../ui';
 ```
 
@@ -157,7 +157,7 @@ toast.show('Connection lost', { variant: 'error', durationMs: 0 }); // 0 = stick
 
 ```tsx
 const bp = useBreakpoint();        // 'xs' | 'sm' | 'md' | 'lg'
-const cols = useResponsive({ xs: 1, sm: 2, md: 4, default: 4 });
+const cols = bp === 'xs' ? 1 : bp === 'sm' ? 2 : 4;
 ```
 
 Default thresholds: xs<60, sm<100, md<140, else lg.

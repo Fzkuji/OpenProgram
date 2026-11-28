@@ -69,19 +69,6 @@ export const sidebarNavIconClass = [
   "group-hover:text-nav-color-hover group-[.active]:text-nav-color-hover",
 ].join(" ");
 
-/**
- * Class applied to the `<svg>` *inside* `sidebarNavIconClass` so
- * Heroicons-style icons get a uniform spring-out scale on hover.
- */
-export const sidebarNavIconSvgClass = [
-  // SVG stays 20×20 — overflows the 16-wide container by 2px on each
-  // side, centered, to align with smaller icons (like the New-chat
-  // 16×16 plus) on the same optical centerline.
-  "size-[20px] shrink-0",
-  "transition-transform duration-[220ms] ease-[cubic-bezier(0.34,1.56,0.64,1)]",
-  "group-hover:scale-[1.12]",
-].join(" ");
-
 /** Text label inside a nav row. */
 export const sidebarNavLabelClass = [
   "sidebar-nav-label",

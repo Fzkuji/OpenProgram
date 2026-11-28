@@ -55,7 +55,6 @@ import { completeTabRouteNavigation } from "@/lib/tabs/navigation/route";
 import { setNavigate } from "@/lib/nav/navigate";
 import { startAttentionBridge } from "@/lib/desktop/attention";
 import { openSession, reopenActiveSessionRoute } from "@/lib/tabs/navigation/open-session";
-import { setLastChatPath } from "@/lib/tabs/navigation/last-chat-path";
 import { enterExclusiveCoverageMode, renderHistoryGraph } from "@/lib/runtime-bridge/dag";
 import { initOverlayScrollbars } from "@/lib/runtime-bridge/dom/scrollbar";
 import { hostPaintsRows } from "@/lib/chat/history/message-window";
@@ -376,11 +375,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     // /chat under a tab that holds a conversation: the route is handed back
     // to that conversation and this effect runs again for it.
     if (pathname === "/chat" && reopenActiveSessionRoute()) return;
-    // Remember the last chat route so a `/functions → run` hand-off can
-    // return to the conversation the user came from, not a blank /chat.
-    // It must survive leaving the chat route entirely (the store's
-    // currentSessionId is nulled then), hence its own module.
-    if (isChatRoute(pathname)) setLastChatPath(pathname);
 
     // Keep `runtimeState.currentSessionId` in lockstep with the Next.js
     // client route. It seeds itself from the URL once at module load;

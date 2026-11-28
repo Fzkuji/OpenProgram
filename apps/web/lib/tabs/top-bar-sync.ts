@@ -29,16 +29,10 @@ type BranchRow = { name?: string; active?: boolean };
 
 /* ---- last status, as reported by `updateStatus` -------------------- */
 
-let lastStatus = "";
 let lastStatusSource = "Local";
 
-export function setLastStatus(status: string, source?: string): void {
-  lastStatus = status;
+export function setLastStatusSource(source?: string): void {
   lastStatusSource = source || "Local";
-}
-
-export function getLastStatus(): { status: string; source: string } {
-  return { status: lastStatus, source: lastStatusSource };
 }
 
 /* ---- captures ------------------------------------------------------ */

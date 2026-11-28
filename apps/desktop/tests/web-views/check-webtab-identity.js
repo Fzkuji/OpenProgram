@@ -51,15 +51,24 @@ const { registerWebTabPermissions } = require("../../main/web-views/webtab-permi
       onBeforeSendHeaders: (fn) => { listeners.send = fn; },
     },
   };
-  registerClientHints(fakeSession, async () => data);
+  // The page that reads them opens at the first secure web tab request, once, never at start.
+  let reads = 0;
+  registerClientHints(fakeSession, async () => { reads += 1; return data; });
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 0);
   const call = (fn, details) => new Promise((resolve) => fn(details, resolve));
+  assert.deepEqual(await call(listeners.send, { url: "http://site.example/", requestHeaders: {} }), {});
+  assert.equal(reads, 0);
+  assert.deepEqual(await call(listeners.send, { url: "https://site.example/", requestHeaders: {} }), {});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 1);
   await call(listeners.received, { url: "https://site.example/", resourceType: "mainFrame", responseHeaders: { "Accept-CH": ["Sec-CH-UA-Arch"] } });
   const sent = await call(listeners.send, { url: "https://site.example/app.js", requestHeaders: { Accept: "*/*" } });
   assert.equal(sent.requestHeaders.Accept, "*/*");
   assert.equal(sent.requestHeaders["sec-ch-ua-arch"], '"arm"');
   assert.equal(sent.requestHeaders["sec-ch-ua-platform"], '"macOS"');
   assert.deepEqual(await call(listeners.send, { url: "http://site.example/", requestHeaders: {} }), {});
+  assert.equal(reads, 1);
 
   // Permissions: harmless ones pass, devices ask once per origin, the rest is denied.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-permissions-"));

@@ -19,6 +19,7 @@ import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { COLORS, WIDTHS, type Tool } from "@/lib/annotate/marks";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { isMacPlatform } from "@/lib/shortcut-keys";
 import styles from "./annotate-toolbar.module.css";
 
 /** The key that picks each tool, as Snow Shot's single letters. */
@@ -99,7 +100,7 @@ export function AnnotateToolbar({
   const { text } = useTranslation();
   const names = useToolNames();
   const keyOf = (value: Tool) => Object.entries(TOOL_KEYS).find(([, t]) => t === value)?.[0].toUpperCase();
-  const mod = typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "⌘" : "Ctrl+";
+  const mod = isMacPlatform() ? "⌘" : "Ctrl+";
 
   const tools = (
     <div className={styles.group} role="group" aria-label={text("Drawing tool", "绘制工具")}>

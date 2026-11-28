@@ -70,11 +70,7 @@ import {
   updateAgentBadges,
   updateProviderBadge,
 } from "@/lib/runtime-bridge/providers";
-import { addSystemMessage, formatProviderLabel } from "@/lib/runtime-bridge/helpers";
-import {
-  loadProgramsMeta,
-  renderFunctions,
-} from "@/lib/runtime-bridge/actions/functions-panel";
+import { loadProgramsMeta } from "@/lib/runtime-bridge/actions/functions-panel";
 import { refreshStatusSource, setRunning, updateStatus } from "@/lib/runtime-bridge/ui";
 import { refreshChannelBadge } from "@/lib/runtime-bridge/session/conversations";
 import { onMachinesMessage } from "@/lib/machines/store";
@@ -513,11 +509,6 @@ export function useWS(): void {
         case "provider_info":
         case "provider_changed":
           updateProviderBadge(d as never);
-          if (msg.type === "provider_changed") {
-            addSystemMessage(
-              "Switched to " + formatProviderLabel(d as never),
-            );
-          }
           return true;
         case "agent_settings_changed": {
           // The frame names no conversation: whose model it carries only a
@@ -655,7 +646,7 @@ export function useWS(): void {
           return true;
         case "functions_list":
           if (Array.isArray(d)) useFunctions.getState().setFunctions(d);
-          loadProgramsMeta().then(() => renderFunctions());
+          void loadProgramsMeta();
           return true;
         case "channel_accounts":
           onChannelAccountsMessage(d as never);

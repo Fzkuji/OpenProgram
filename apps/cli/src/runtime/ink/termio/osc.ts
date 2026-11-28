@@ -9,7 +9,6 @@ import { clipboardCommands, clipboardInput } from '../../utils/clipboardCommands
 import { execFileNoThrow } from '../../utils/execFileNoThrow.js'
 
 import { BEL, ESC, ESC_TYPE, SEP } from './ansi.js'
-import type { Action, Color, TabStatusAction } from './types.js'
 
 export const OSC_PREFIX = ESC + String.fromCharCode(ESC_TYPE.OSC)
 
@@ -48,38 +47,6 @@ export function wrapForMultiplexer(sequence: string): string {
   }
 
   return sequence
-}
-
-/**
- * Which path setClipboard() will take, based on env state. Synchronous so
- * callers can show an honest toast without awaiting the copy itself.
- *
- * - 'native': pbcopy (or equivalent) will run — high-confidence system
- *   clipboard write. tmux buffer may also be loaded as a bonus.
- * - 'tmux-buffer': tmux load-buffer will run, but no native tool — paste
- *   with prefix+] works. System clipboard depends on tmux's set-clipboard
- *   option + outer terminal OSC 52 support; can't know from here.
- * - 'osc52': only the raw OSC 52 sequence will be written to stdout.
- *   Best-effort; iTerm2 disables OSC 52 by default.
- *
- * pbcopy gating uses SSH_CONNECTION specifically, not SSH_TTY — tmux panes
- * inherit SSH_TTY forever even after local reattach, but SSH_CONNECTION is
- * in tmux's default update-environment set and gets cleared.
- */
-export type ClipboardPath = 'native' | 'tmux-buffer' | 'osc52'
-
-export function getClipboardPath(): ClipboardPath {
-  const nativeAvailable = clipboardCommands().length > 0
-
-  if (nativeAvailable) {
-    return 'native'
-  }
-
-  if (process.env['TMUX']) {
-    return 'tmux-buffer'
-  }
-
-  return 'osc52'
 }
 
 /**
@@ -250,12 +217,6 @@ function copyNative(text: string): void {
   }
 }
 
-/** @internal test-only */
-export function _resetLinuxCopyCache(): void {
-  linuxCopy = undefined
-  linuxCopyCapability = ''
-}
-
 /**
  * OSC command numbers
  */
@@ -280,172 +241,6 @@ export const OSC = {
   GHOSTTY: 777, // Ghostty notification protocol
   TAB_STATUS: 21337 // Tab status extension
 } as const
-
-/**
- * Parse an OSC sequence into an action
- *
- * @param content - The sequence content (without ESC ] and terminator)
- */
-export function parseOSC(content: string): Action | null {
-  const semicolonIdx = content.indexOf(';')
-  const command = semicolonIdx >= 0 ? content.slice(0, semicolonIdx) : content
-  const data = semicolonIdx >= 0 ? content.slice(semicolonIdx + 1) : ''
-
-  const commandNum = parseInt(command, 10)
-
-  // Window/icon title
-  if (commandNum === OSC.SET_TITLE_AND_ICON) {
-    return { type: 'title', action: { type: 'both', title: data } }
-  }
-
-  if (commandNum === OSC.SET_ICON) {
-    return { type: 'title', action: { type: 'iconName', name: data } }
-  }
-
-  if (commandNum === OSC.SET_TITLE) {
-    return { type: 'title', action: { type: 'windowTitle', title: data } }
-  }
-
-  // Hyperlinks (OSC 8)
-  if (commandNum === OSC.HYPERLINK) {
-    const parts = data.split(';')
-    const paramsStr = parts[0] ?? ''
-    const url = parts.slice(1).join(';')
-
-    if (url === '') {
-      return { type: 'link', action: { type: 'end' } }
-    }
-
-    const params: Record<string, string> = {}
-
-    if (paramsStr) {
-      for (const pair of paramsStr.split(':')) {
-        const eqIdx = pair.indexOf('=')
-
-        if (eqIdx >= 0) {
-          params[pair.slice(0, eqIdx)] = pair.slice(eqIdx + 1)
-        }
-      }
-    }
-
-    return {
-      type: 'link',
-      action: {
-        type: 'start',
-        url,
-        params: Object.keys(params).length > 0 ? params : undefined
-      }
-    }
-  }
-
-  // Tab status (OSC 21337)
-  if (commandNum === OSC.TAB_STATUS) {
-    return { type: 'tabStatus', action: parseTabStatus(data) }
-  }
-
-  return { type: 'unknown', sequence: `\x1b]${content}` }
-}
-
-/**
- * Parse an XParseColor-style color spec into an RGB Color.
- * Accepts `#RRGGBB` and `rgb:R/G/B` (1–4 hex digits per component, scaled
- * to 8-bit). Returns null on parse failure.
- */
-export function parseOscColor(spec: string): Color | null {
-  const hex = spec.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i)
-
-  if (hex) {
-    return {
-      type: 'rgb',
-      r: parseInt(hex[1]!, 16),
-      g: parseInt(hex[2]!, 16),
-      b: parseInt(hex[3]!, 16)
-    }
-  }
-
-  const rgb = spec.match(/^rgb:([0-9a-f]{1,4})\/([0-9a-f]{1,4})\/([0-9a-f]{1,4})$/i)
-
-  if (rgb) {
-    // XParseColor: N hex digits → value / (16^N - 1), scale to 0-255
-    const scale = (s: string) => Math.round((parseInt(s, 16) / (16 ** s.length - 1)) * 255)
-
-    return {
-      type: 'rgb',
-      r: scale(rgb[1]!),
-      g: scale(rgb[2]!),
-      b: scale(rgb[3]!)
-    }
-  }
-
-  return null
-}
-
-/**
- * Parse OSC 21337 payload: `key=value;key=value;...` with `\;` and `\\`
- * escapes inside values. Bare key or `key=` clears that field; unknown
- * keys are ignored.
- */
-function parseTabStatus(data: string): TabStatusAction {
-  const action: TabStatusAction = {}
-
-  for (const [key, value] of splitTabStatusPairs(data)) {
-    switch (key) {
-      case 'indicator':
-        action.indicator = value === '' ? null : parseOscColor(value)
-
-        break
-
-      case 'status':
-        action.status = value === '' ? null : value
-
-        break
-
-      case 'status-color':
-        action.statusColor = value === '' ? null : parseOscColor(value)
-
-        break
-    }
-  }
-
-  return action
-}
-
-/** Split `k=v;k=v` honoring `\;` and `\\` escapes. Yields [key, unescapedValue]. */
-function* splitTabStatusPairs(data: string): Generator<[string, string]> {
-  let key = ''
-  let val = ''
-  let inVal = false
-  let esc = false
-
-  for (const c of data) {
-    if (esc) {
-      if (inVal) {
-        val += c
-      } else {
-        key += c
-      }
-
-      esc = false
-    } else if (c === '\\') {
-      esc = true
-    } else if (c === ';') {
-      yield [key, val]
-      key = ''
-      val = ''
-      inVal = false
-    } else if (c === '=' && !inVal) {
-      inVal = true
-    } else if (inVal) {
-      val += c
-    } else {
-      key += c
-    }
-  }
-
-  if (key || inVal) {
-    yield [key, val]
-  }
-}
 
 // Output generators
 
@@ -505,12 +300,6 @@ export const PROGRESS = {
  */
 export const CLEAR_ITERM2_PROGRESS = `${OSC_PREFIX}${OSC.ITERM2};${ITERM2.PROGRESS};${PROGRESS.CLEAR};${BEL}`
 
-/**
- * Clear terminal title sequence (OSC 0 with empty string + BEL).
- * Uses BEL terminator for cleanup — safe on all terminals.
- */
-export const CLEAR_TERMINAL_TITLE = `${OSC_PREFIX}${OSC.SET_TITLE_AND_ICON};${BEL}`
-
 /** Clear all three OSC 21337 tab-status fields. Used on exit. */
 export const CLEAR_TAB_STATUS = osc(OSC.TAB_STATUS, 'indicator=;status=;status-color=')
 
@@ -527,28 +316,3 @@ export function supportsTabStatus(): boolean {
   return process.env.USER_TYPE === 'ant'
 }
 
-/**
- * Emit an OSC 21337 tab-status sequence. Omitted fields are left unchanged
- * by the receiving terminal; `null` sends an empty value to clear.
- * `;` and `\` in status text are escaped per the spec.
- */
-export function tabStatus(fields: TabStatusAction): string {
-  const parts: string[] = []
-
-  const rgb = (c: Color) =>
-    c.type === 'rgb' ? `#${[c.r, c.g, c.b].map(n => n.toString(16).padStart(2, '0')).join('')}` : ''
-
-  if ('indicator' in fields) {
-    parts.push(`indicator=${fields.indicator ? rgb(fields.indicator) : ''}`)
-  }
-
-  if ('status' in fields) {
-    parts.push(`status=${fields.status?.replaceAll('\\', '\\\\').replaceAll(';', '\\;') ?? ''}`)
-  }
-
-  if ('statusColor' in fields) {
-    parts.push(`status-color=${fields.statusColor ? rgb(fields.statusColor) : ''}`)
-  }
-
-  return osc(OSC.TAB_STATUS, parts.join(';'))
-}

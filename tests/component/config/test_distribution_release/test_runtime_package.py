@@ -256,7 +256,10 @@ def test_release_version_verifier_rejects_a_mismatched_built_wheel(
         text=True,
     )
     assert result.returncode != 0
-    assert f"wheel version 0.6.1 != source version {source_version}" in result.stderr
+    # The source version is pyproject's; a code-only release moves it past the installers' version.
+    project_version = re.search(r'^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"),
+                                re.MULTILINE).group(1)
+    assert f"wheel version 0.6.1 != source version {project_version}" in result.stderr
 
 
 def test_product_runtime_installs_complete_default_capabilities() -> None:

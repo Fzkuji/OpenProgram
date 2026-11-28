@@ -1,7 +1,5 @@
-// Pure formatting helpers. Mirrors apps/web/public/js/shared/helpers.js but
-// strictly typed, no DOM side effects, no implicit globals. The legacy
-// helpers.js still ships for code that hasn't migrated yet — this file
-// is the React-side import surface.
+// Pure formatting helpers: HTML escaping, token counts, the usage footer
+// label and relative times.
 
 /** HTML-escape arbitrary text for safe interpolation into innerHTML. */
 export function escHtml(s: unknown): string {
@@ -33,12 +31,6 @@ export function escAttr(s: unknown): string {
     .replace(/>/g, "&gt;");
 }
 
-/** Truncate to `len` chars, appending `...` when cut. */
-export function truncate(s: string | null | undefined, len: number): string {
-  if (!s) return "";
-  return s.length > len ? s.slice(0, len - 3) + "..." : s;
-}
-
 /** Compact token count → "1.2k" / "3.4m" / raw integer string. */
 export function fmtTokenNum(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "m";
@@ -46,80 +38,7 @@ export function fmtTokenNum(n: number): string {
   return String(n);
 }
 
-/** Parse a `/run foo bar` or `create/fix ...` user-typed command for the
- * "function call" display row. Returns the func name and any trailing
- * params (joined with a single space). */
-export function parseRunCommandForDisplay(text: string): {
-  funcName: string;
-  params: string;
-} {
-  const t = text.trim();
-  const m1 = t.match(/^(?:run\s+)(\S+)\s*(.*)/i);
-  if (m1) return { funcName: m1[1], params: m1[2] || "" };
-  const m2 = t.match(/^(create|fix)\s+(.*)/i);
-  if (m2) return { funcName: m2[1], params: m2[2] || "" };
-  return { funcName: t, params: "" };
-}
-
-export interface ProviderInfo {
-  provider?: string | null;
-  model?: string | null;
-  type?: string | null;
-}
-
-/** Format `{provider, type, model}` as `"provider · type · model"`. */
-export function formatProviderLabel(info: ProviderInfo | null | undefined): string {
-  if (!info || !info.provider) return "No provider";
-  const parts: string[] = [info.provider];
-  if (info.type) parts.push(info.type);
-  if (info.model) parts.push(info.model);
-  return parts.join(" · ");
-}
-
-/** Best-effort extraction of a human-readable string from a program's
- * structured output (dict / array / final_state / etc). Falls back to
- * pretty-printed JSON. */
-export function formatProgramResultContent(output: unknown): string {
-  if (output == null) return "";
-  if (typeof output === "string") return output;
-  if (typeof output !== "object") return String(output);
-
-  const o = output as Record<string, unknown>;
-
-  if (typeof o.final_state === "string" && o.final_state.trim()) {
-    return o.final_state;
-  }
-  if (typeof o.output === "string" && o.output.trim()) {
-    return o.output;
-  }
-  if (typeof o.reasoning === "string" && o.reasoning.trim()) {
-    return o.reasoning;
-  }
-  if (Array.isArray(o.history) && o.history.length > 0) {
-    const last = (o.history[o.history.length - 1] || {}) as Record<string, unknown>;
-    if (typeof last.output === "string" && last.output.trim()) {
-      return last.output;
-    }
-    if (typeof last.reasoning === "string" && last.reasoning.trim()) {
-      return last.reasoning;
-    }
-  }
-  if (typeof o.action === "string" && o.action) {
-    let summary = o.action;
-    if (typeof o.target === "string" && o.target.trim()) {
-      summary += ": " + o.target.trim();
-    }
-    return summary;
-  }
-
-  try {
-    return JSON.stringify(output, null, 2);
-  } catch {
-    return String(output);
-  }
-}
-
-// ===== Usage badge / footer =====
+// ===== Usage footer =====
 
 export interface Usage {
   service_tiers?: string[];
@@ -129,25 +48,15 @@ export interface Usage {
   cache_create?: number;
 }
 
-export interface UsageText {
+interface UsageText {
   text: string;
   tooltip: string;
 }
 
 /** Build the compact "X in · Y out" string + tooltip from a usage record.
- * Provider is passed in explicitly (legacy version pulled from a global
- * `_agentSettings`). Returns `null` when usage is empty.
- *
- * Exported so React components (e.g. <ContextBadge>) can drive their own
- * rendering instead of injecting the HTML string from `formatUsageBadge`. */
-export function buildUsageText(
-  usage: Usage | null | undefined,
-  // `provider` is accepted to match the legacy signature and to let
-  // callers branch on provider-specific behavior in the future. The
-  // current formatter doesn't actually need it — the backend already
-  // normalizes `input_tokens` to "new" tokens for every provider.
-  _provider: string | null | undefined,
-): UsageText | null {
+ * The backend already normalizes `input_tokens` to "new" tokens for every
+ * provider. Returns `null` when usage is empty. */
+function buildUsageText(usage: Usage | null | undefined): UsageText | null {
   // 只在 usage 完全没有时不渲染. 全零也照样显示 ("0 in · 0 out") —
   // 一个会话有 zustand store entry 就说明它接过 broadcast (哪怕值是 0,
   // 比如失败 turn 之后), 用户至少能看到统计区是活的, 不会怀疑功能挂了.
@@ -183,30 +92,9 @@ export function buildUsageText(
   return { text: short, tooltip: detail.join(" · ") };
 }
 
-/** Render the small inline usage badge HTML used in chat headers. */
-export function formatUsageBadge(
-  usage: Usage | null | undefined,
-  provider?: string | null,
-): string {
-  const result = buildUsageText(usage, provider);
-  if (!result) return "";
-  const tip = ' title="' + escAttr(result.tooltip) + '"';
-  return (
-    '<span style="font-size:var(--fs-2xs);color:var(--text-muted);' +
-    'margin-left:auto;padding-left:8px"' +
-    tip +
-    ">" +
-    escHtml(result.text) +
-    "</span>"
-  );
-}
-
 /** Render the usage label HTML used in the message footer. */
-export function formatUsageFooterLabel(
-  usage: Usage | null | undefined,
-  provider?: string | null,
-): string {
-  const result = buildUsageText(usage, provider);
+export function formatUsageFooterLabel(usage: Usage | null | undefined): string {
+  const result = buildUsageText(usage);
   if (!result) return "";
   const tiers = usage?.service_tiers || [];
   const counts = [
@@ -223,40 +111,6 @@ export function formatUsageFooterLabel(
     escHtml(result.text) +
     "</span>"
   );
-}
-
-/** Lightweight Python syntax highlighter used for inline code previews.
- * Keeps the same token classes the legacy CSS targets. */
-export function highlightPython(code: string): string {
-  const lines = code.split("\n");
-  return lines
-    .map((line, i) => {
-      const num = '<span class="line-num">' + (i + 1) + "</span>";
-      let hl = escHtml(line);
-      const tokens: string[] = [];
-      hl = hl.replace(
-        /("""[\s\S]*?"""|'''[\s\S]*?'''|"[^"]*"|'[^']*'|#.*$)/gm,
-        (m) => {
-          const idx = tokens.length;
-          const cls = m.startsWith("#") ? "syn-comment" : "syn-string";
-          tokens.push('<span class="' + cls + '">' + m + "</span>");
-          return "\x00TOK" + idx + "\x00";
-        },
-      );
-      hl = hl.replace(
-        /\b(from|import|def|class|return|if|else|elif|for|while|try|except|finally|with|as|raise|yield|pass|break|continue|and|or|not|in|is|lambda|True|False|None)\b/g,
-        '<span class="syn-keyword">$1</span>',
-      );
-      hl = hl.replace(
-        /^(\s*)(@\w+)/gm,
-        '$1<span class="syn-decorator">$2</span>',
-      );
-      hl = hl.replace(/\b(\d+\.?\d*)\b/g, '<span class="syn-number">$1</span>');
-      hl = hl.replace(/\b(self)\b/g, '<span class="syn-self">$1</span>');
-      hl = hl.replace(/\x00TOK(\d+)\x00/g, (_, idx: string) => tokens[Number(idx)]);
-      return num + hl;
-    })
-    .join("\n");
 }
 
 /** Relative time like "3m ago" / "3 分钟前". Shared by the Chats and

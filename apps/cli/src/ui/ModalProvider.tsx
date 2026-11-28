@@ -18,9 +18,6 @@
  *     modal.pop();                      // close current
  *     modal.clear();                    // close all (used by /clear)
  *
- *     // Inside a modal child:
- *     const ctx = useCurrentModal();    // { close, replace } for this layer
- *
  * Rendering: <ModalHost> sits inside <Shell>, replaces the prompt /
  * picker slot when the stack is non-empty. Only the top-of-stack
  * renders — non-top entries are kept in state for "back" but not
@@ -137,26 +134,3 @@ export const ModalHost: React.FC = () => {
   if (!top) return null;
   return <React.Fragment key={top.id}>{top.content}</React.Fragment>;
 };
-
-/**
- * Inside a modal child, get a per-layer close/replace handle.
- * Useful when the modal wants to navigate forward without writing
- * ``modal.replace(...)`` from each picker — they call
- * ``ctx.replace(<NextThing/>)``. Falls back to no-ops outside a
- * modal so components can be reused as inline widgets too.
- */
-export interface CurrentModalApi {
-  close: () => void;
-  replace: (content: ReactNode, opts?: { onClose?: () => void; title?: string }) => void;
-}
-
-export function useCurrentModal(): CurrentModalApi {
-  const api = useContext(ModalContext);
-  if (!api) {
-    return { close: () => {}, replace: () => {} };
-  }
-  return {
-    close: api.pop,
-    replace: api.replace,
-  };
-}

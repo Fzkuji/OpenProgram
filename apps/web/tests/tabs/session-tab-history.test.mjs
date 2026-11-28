@@ -536,7 +536,7 @@ test("visible route names restore independently and retain background conversati
 test("settings sections and unknown routes use the current page label", () => {
   const tab = { id: "s:page", kind: "session", title: "Research discussion" };
   for (const [route, expected] of [["/agents", "Agents"], ["/programs", "Abilities"],
-    ["/applications", "Applications"], ["/settings/providers/ollama", "Model services"],
+    ["/applications", "Applications"], ["/settings/providers/ollama", "Model Services"],
     ["/settings/general", "General"], ["/tasks", "Tasks"], ["/unknown-page", "/unknown-page"]]) {
     assert.equal(label({ ...tab, navigationRoute: route }), expected);
   }

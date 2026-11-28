@@ -21,8 +21,6 @@ const glyphs = {
   browser: Globe, office: FilePen, recording: CircleDot, meeting: Mic,
 } as const;
 
-export const APPLICATION_GLYPHS = Object.keys(glyphs);
-
 export function ApplicationGlyph({ icon, size }: { icon?: string; size: number }) {
   const Icon = (icon && glyphs[icon as keyof typeof glyphs]) || AppWindow;
   return <Icon size={size} aria-hidden="true" />;

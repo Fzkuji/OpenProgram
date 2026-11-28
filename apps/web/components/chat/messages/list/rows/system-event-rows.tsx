@@ -10,8 +10,6 @@ import { useTranslation } from "@/lib/i18n";
 import { renderMarkdown, useMarkdownReady } from "../../bubbles/markdown";
 import { formatMessageTime } from "@/lib/chat/transcript/message-time";
 
-export const SYSTEM_EVENT_KINDS = new Set(["compaction", "snip", "event"]);
-
 function formatEventTime(timestamp?: number): string {
   if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) {
     return "";

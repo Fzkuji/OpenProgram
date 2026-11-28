@@ -342,10 +342,6 @@ export type MeasureFunction = (
   width: number
   height: number
 }
-export type Size = {
-  width: number
-  height: number
-}
 export type Config = {
   pointScaleFactor: number
   errata: Errata
@@ -2317,10 +2313,6 @@ const YOGA_INSTANCE: Yoga = {
     createWithConfig: (config: Config) => new Node(config),
     destroy() {}
   }
-}
-
-export function loadYoga(): Promise<Yoga> {
-  return Promise.resolve(YOGA_INSTANCE)
 }
 
 export default YOGA_INSTANCE

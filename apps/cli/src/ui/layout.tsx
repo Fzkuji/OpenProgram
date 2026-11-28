@@ -4,7 +4,6 @@
  * <Stack>  — vertical flex with gap between children
  * <Row>    — horizontal flex with gap between children
  * <Spacer> — re-export from ink for symmetry; pushes neighbors apart
- * <Center> — center children both axes
  *
  * The kit's primary unit is "row" (one terminal cell tall). gap=1
  * means one blank cell between children, like CSS gap. Use these
@@ -76,21 +75,3 @@ export const Row: React.FC<StackRowProps> = ({
 };
 
 export { InkSpacer as Spacer };
-
-export interface CenterProps {
-  children?: ReactNode;
-  /** Center along main axis only. Default: both. */
-  axis?: 'both' | 'horizontal' | 'vertical';
-  flexGrow?: number;
-}
-
-export const Center: React.FC<CenterProps> = ({ children, axis = 'both', flexGrow }) => (
-  <Box
-    flexDirection="column"
-    flexGrow={flexGrow}
-    alignItems={axis === 'both' || axis === 'horizontal' ? 'center' : 'stretch'}
-    justifyContent={axis === 'both' || axis === 'vertical' ? 'center' : 'flex-start'}
-  >
-    {children}
-  </Box>
-);

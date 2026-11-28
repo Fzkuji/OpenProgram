@@ -324,7 +324,7 @@ export interface ChatMsg {
    *  runtime block. */
   contextTree?: TreeNode;
   /** Provider usage for the runtime block footer. Opaque — passed
-   *  straight to the legacy `formatUsageFooterLabel`. */
+   *  straight to `formatUsageFooterLabel`. */
   usage?: unknown;
   /** Exact committed file-mutation summary embedded on the assistant node.
    *  Historical transcripts render the file card from this field without

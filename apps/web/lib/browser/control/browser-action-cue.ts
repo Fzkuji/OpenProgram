@@ -2,7 +2,6 @@ export type CuePoint = { x: number; y: number };
 
 export const FLOAT_DRAG_THRESHOLD = 6;
 export const FLOAT_CONTROL_SIZE = 36;
-export const ACTION_CUE_ICON_SIZE = 28;
 
 export function controlSurfaceVisible(state: string | undefined): boolean {
   return state !== "idle" && state !== "closed" && !!state;

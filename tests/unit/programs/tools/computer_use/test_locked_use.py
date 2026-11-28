@@ -1,12 +1,8 @@
 """Working while the screen is locked: who may unlock, the one armed attempt, the unlock rule, and the lock check."""
 from __future__ import annotations
 
-import shutil
-import socket
 import sys
-import tempfile
 import time
-from pathlib import Path
 
 import pytest
 
@@ -27,30 +23,6 @@ def test_an_armed_attempt_is_answered_once_and_never_while_paused(state):
     assert locked_use._take_attempt() is False
     state.armed_until, state.paused = time.monotonic() + 5, True
     assert locked_use._take_attempt() is False
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="Unix sockets")
-def test_the_socket_says_allow_only_for_the_armed_attempt(state, monkeypatch):
-    # A Unix socket path has to be short, shorter than pytest's own temporary folders.
-    folder = Path(tempfile.mkdtemp(prefix="opu-", dir="/tmp")) / "unlock"
-    monkeypatch.setattr(locked_use, "SOCKET_DIRECTORY", folder)
-    monkeypatch.setattr(locked_use, "SOCKET_PATH", folder / "s.sock")
-    locked_use._serve()
-
-    def ask(question: bytes = b"unlock\n") -> bytes:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.connect(str(locked_use.SOCKET_PATH))
-            client.sendall(question)
-            return client.recv(16)
-    try:
-        assert ask() == b"deny\n"
-        state.armed_until = time.monotonic() + 5
-        assert ask(b"other\n") == b"deny\n"
-        assert ask() == b"allow\n"
-        assert ask() == b"deny\n"
-    finally:
-        state.server.close()
-        shutil.rmtree(folder.parent, ignore_errors=True)
 
 
 def test_only_an_attended_turn_the_owner_wrote_unlocks(state, monkeypatch):

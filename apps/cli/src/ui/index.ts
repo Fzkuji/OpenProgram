@@ -26,13 +26,11 @@ export {
   ModalProvider,
   ModalHost,
   useModal,
-  useCurrentModal,
 } from './ModalProvider.js';
 export type {
   ModalApi,
   ModalEntry,
   ModalProviderProps,
-  CurrentModalApi,
 } from './ModalProvider.js';
 
 export { Select } from './Select.js';
@@ -50,8 +48,8 @@ export type { MultiSelectOption, MultiSelectProps } from './MultiSelect.js';
 export { Form } from './Form.js';
 export type { FormProps, FormStep, FormStepContext } from './Form.js';
 
-export { Stack, Row, Spacer, Center } from './layout.js';
-export type { StackRowProps, CenterProps } from './layout.js';
+export { Stack, Row, Spacer } from './layout.js';
+export type { StackRowProps } from './layout.js';
 
 export { Card, Panel } from './Card.js';
 export type { CardProps } from './Card.js';
@@ -73,6 +71,5 @@ export type {
 export {
   useTerminalSize,
   useBreakpoint,
-  useResponsive,
 } from './hooks.js';
-export type { TerminalSize, Breakpoint, ResponsiveValue } from './hooks.js';
+export type { TerminalSize, Breakpoint } from './hooks.js';

@@ -19,10 +19,6 @@
  * persisted to `localStorage` under the same keys the legacy
  * `right-dock.js` used (`rightSidebarOpen`, `rightSidebarView`) so a
  * stale tab from before the migration restores into the same state.
- *
- * Imperative entry points for callers that don't own this component
- * (`rightDock.{show, close, toggle, restore}` from `lib/tabs/panes/right-dock.ts`)
- * are registered on mount — see `setRightDockApi` below.
  */
 
 import { memo, useEffect, useRef, useState } from "react";
@@ -55,7 +51,6 @@ import { PANEL_SNAP_WIDTHS } from "./running/agent-chart/agent-chart-model";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { resourceSessionId } from "@/lib/chat/resources/session-resources";
 import { useCurrentProject } from "@/lib/files/files-shared";
-import { setRightDockApi } from "@/lib/tabs/panes/right-dock";
 import { activateOnKey } from "@/lib/utils";
 import { useResizableRail } from "../layout/use-resizable-rail";
 import {
@@ -161,50 +156,6 @@ export const RightSidebar = memo(function RightSidebar() {
     activeTab?.kind === "file"
       ? (activeTab.projectId ?? null)
       : currentProject !== undefined ? (currentProject?.id ?? null) : heldProjectId;
-
-  // Register the imperative rightDock handle so callers that don't own
-  // this component (e.g. the turn file chips' "reveal in tree") can
-  // drive open/close + view switching without reaching into the React
-  // store. Each method resolves the current state via
-  // useSessionStore.getState() at call time so the values are always
-  // fresh — no stale closure capture.
-  useEffect(() => {
-    function getState() {
-      return useSessionStore.getState();
-    }
-    function show(v?: string) {
-      const s = getState();
-      if (v) s.setRightDockView(v);
-      s.setRightDockOpen(true);
-    }
-    function close() {
-      getState().setRightDockOpen(false);
-    }
-    function toggle(v?: string) {
-      const s = getState();
-      const cur = s.rightDock;
-      if (!v) {
-        s.setRightDockOpen(!cur.open);
-        return;
-      }
-      if (!cur.open) {
-        s.setRightDockView(v);
-        s.setRightDockOpen(true);
-      } else if (cur.view === v) {
-        s.setRightDockOpen(false);
-      } else {
-        s.setRightDockView(v);
-      }
-    }
-    function restore() {
-      // The store reads localStorage at create time; nothing to do here.
-      // Kept for compatibility — AppShell still references it on the
-      // fallback path.
-    }
-
-    setRightDockApi({ show, close, toggle, restore });
-    return () => setRightDockApi(null);
-  }, []);
 
   function onToggleRail() {
     setRightDockOpen(!open);

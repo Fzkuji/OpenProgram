@@ -140,10 +140,6 @@ export function getTheme(name: ThemeName): ColorTheme {
   return THEMES[name] ?? THEMES[DEFAULT_THEME];
 }
 
-export function isThemeName(s: string): s is ThemeName {
-  return (THEME_NAMES as readonly string[]).includes(s);
-}
-
 export function isThemeSetting(s: string): s is ThemeSetting {
   return (THEME_SETTINGS as readonly string[]).includes(s);
 }

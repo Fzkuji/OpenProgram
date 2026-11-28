@@ -11,12 +11,12 @@
 //    'undefined'`) so a single source file runs under Node and Bun.
 //    We don't depend on @types/bun (much larger surface than we
 //    need); the typed shape below covers only the APIs the runtime
-//    actually calls (stringWidth, semver, wrapAnsi).
+//    actually calls (stringWidth, wrapAnsi).
 //  - `react/compiler-runtime` ships in React 19's package but lacks
 //    a typed export for `c` (used by the React Forget compiler).
 //  - `bidi-js` doesn't ship its own types.
 //
-// `react-reconciler`, `semver`, `lodash-es/*` and `stack-utils` use
+// `react-reconciler`, `lodash-es/*` and `stack-utils` use
 // the @types packages installed in devDependencies.
 //
 // This file is a SCRIPT (no top-level import/export) so its global
@@ -33,14 +33,8 @@ declare module 'bidi-js' {
   export default bidiFactory
 }
 
-interface BunSemver {
-  order(a: string, b: string): -1 | 0 | 1
-  satisfies(version: string, range: string): boolean
-}
-
 interface BunRuntime {
   stringWidth(s: string, opts?: { ambiguousIsNarrow?: boolean }): number
-  semver: BunSemver
   wrapAnsi?(input: string, columns: number, options?: { hard?: boolean; wordWrap?: boolean; trim?: boolean }): string
 }
 

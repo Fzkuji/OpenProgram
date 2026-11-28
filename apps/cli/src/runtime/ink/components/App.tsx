@@ -1,8 +1,6 @@
 import React, { PureComponent, type ReactNode } from 'react'
 
-import { updateLastInteractionTime } from '../../bootstrap/state.js'
 import { logForDebugging } from '../../utils/debug.js'
-import { stopCapturingEarlyInput } from '../../utils/earlyInput.js'
 import { isMouseClicksDisabled } from '../../utils/fullscreen.js'
 import { logError } from '../../utils/log.js'
 import type { DOMElement } from '../dom.js'
@@ -256,11 +254,6 @@ export default class App extends PureComponent<Props, State> {
     if (isEnabled) {
       // Ensure raw mode is enabled only once
       if (this.rawModeEnabledCount === 0) {
-        // Stop early input capture right before we add our own readable handler.
-        // Both use the same stdin 'readable' + read() pattern, so they can't
-        // coexist -- our handler would drain stdin before Ink's can see it.
-        // The buffered text is preserved for REPL.tsx via consumeEarlyInput().
-        stopCapturingEarlyInput()
         stdin.ref()
         stdin.setRawMode(true)
         stdin.addListener('readable', this.handleReadable)
@@ -493,18 +486,6 @@ export default class App extends PureComponent<Props, State> {
 // Helper to process all keys within a single discrete update context.
 // discreteUpdates expects (fn, a, b, c, d) -> fn(a, b, c, d)
 function processKeysInBatch(app: App, items: ParsedInput[], _unused1: undefined, _unused2: undefined): void {
-  // Update interaction time for notification timeout tracking.
-  // This is called from the central input handler to avoid having multiple
-  // stdin listeners that can cause race conditions and dropped input.
-  // Terminal responses (kind: 'response') are automated, not user input.
-  // Mode-1003 no-button motion is also excluded — passive cursor drift is
-  // not engagement (would suppress idle notifications + defer housekeeping).
-  if (
-    items.some(i => i.kind === 'key' || (i.kind === 'mouse' && !((i.button & 0x20) !== 0 && (i.button & 0x03) === 3)))
-  ) {
-    updateLastInteractionTime()
-  }
-
   for (const item of items) {
     // Terminal responses (DECRPM, DA1, OSC replies, etc.) are not user
     // input — route them to the querier to resolve pending promises.

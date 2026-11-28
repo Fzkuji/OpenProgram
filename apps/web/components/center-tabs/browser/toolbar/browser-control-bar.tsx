@@ -1,7 +1,7 @@
 "use client";
 
 import { CircleHelp, Clock3, Eye, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   browserTakeoverKind,
   presentedControlState,
@@ -385,41 +385,4 @@ export function ActionCueTravel({
       <AgentCursor play={play} playSeq={playSeq} />
     </div>
   );
-}
-
-export function BrowserPageCue({
-  x,
-  y,
-  play,
-}: {
-  x: number;
-  y: number;
-  play: "once" | "never";
-}) {
-  return (
-    <ActionCueTravel
-      point={{ x, y }}
-      cancelKey={`${x}:${y}:${play}`}
-      resourceKey="page"
-      operationKey={`${x}:${y}:${play}`}
-      reducedMotion={play === "never"}
-    />
-  );
-}
-
-export function useFloatViewport(el: HTMLElement | null): { width: number; height: number } {
-  const [size, setSize] = useState({ width: 640, height: 400 });
-  const update = useCallback(() => {
-    if (!el) return;
-    const box = el.getBoundingClientRect();
-    setSize({ width: box.width, height: box.height });
-  }, [el]);
-  useEffect(() => {
-    update();
-    if (!el) return;
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [el, update]);
-  return size;
 }

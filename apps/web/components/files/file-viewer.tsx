@@ -8,7 +8,7 @@ import type { FileSectionNavigation } from "@/lib/tabs/panes/file-section-reques
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { lazy, Suspense } from "react";
-import { fileCapabilities, fileExtension, IMAGE_EXTENSIONS } from "@/lib/documents/file-formats";
+import { fileCapabilities, fileExtension } from "@/lib/documents/file-formats";
 import { isArchivePath } from "@/lib/files/archive";
 import { ImagePreview } from "./preview/image/image-preview";
 import { MediaPreview } from "./preview/media-preview";
@@ -30,7 +30,6 @@ import {
 import styles from "./files-panel.module.css";
 import previewStyles from "./preview/preview.module.css";
 
-export const IMAGE_EXTS = IMAGE_EXTENSIONS;
 const PdfPreview = lazy(() => import("./preview/pdf-preview").then((module) => ({ default: module.PdfPreview })));
 const ArchivePreview = lazy(() => import("./preview/archive-preview").then((module) => ({ default: module.ArchivePreview })));
 const LayeredImagePreview = lazy(() => import("./preview/image/layered-image-preview").then((module) => ({ default: module.LayeredImagePreview })));
