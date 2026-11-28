@@ -376,6 +376,7 @@ writer=controller</pre>
 <tbody>
 <tr><th scope="row">尝试记录</th><td>worker 每 10 分钟及干净关闭时截断；启动时没抢到 worker 锁会收回自己的条目，所以条目只统计异常结束</td></tr>
 <tr><th scope="row">服务管理器</th><td>launchd、计划任务和 systemd 都调用稳定的启动器路径</td></tr>
+<tr><th scope="row">macOS 登录项</th><td>受管 worker 每次启动都把 <code translate="no">ai.openprogram.worker.plist</code> 改写成指向启动器，环境里不带 base 路径（由 CLI 补当前 base），带 App 的 <code translate="no">OPENPROGRAM_APP_PATH</code>；已加载但没有进程的过期任务会被卸载，不加载新的，launchd 在下次登录时启动 worker。<code translate="no">KeepAlive={SuccessfulExit=false}</code>：崩溃会重启，切换或 shell 发的 <code translate="no">SIGTERM</code> 不会。登录启动时发现 App 的 worker 已在跑就以 0 退出。</td></tr>
 <tr><th scope="row">macOS 辅助程序</th><td><code translate="no">identity/OpenProgram.app</code> 保持同一路径和签名，隐私授权得以保留；它带有 <code translate="no">com.apple.security.cs.disable-library-validation</code></td></tr>
 </tbody>
 </table>

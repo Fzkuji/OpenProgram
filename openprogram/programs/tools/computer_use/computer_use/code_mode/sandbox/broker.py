@@ -164,6 +164,26 @@ class GuiBroker:
         with self._lock:
             self._invocation_id = invocation_id
 
+    def bind_execution(self, *, effects: EffectStore | SubprocessGuiSteps, execution_id: str, attempt_id: str,
+                       generation: int, invocation_id: str):
+        """Host-only: a later run of the same agent takes over this interpreter between calls.
+
+        Its primitives are recorded and admitted for that run, and they run in
+        its context, so the turn's permissions and run control are its own.
+        """
+        if not all((execution_id, attempt_id, invocation_id)) or generation < 1:
+            raise ValueError("GUI broker requires host execution and invocation identity")
+        with self._lock:
+            if self._revoked.is_set():
+                raise PermissionError("GUI broker revoked")
+            if self._resources:
+                raise RuntimeError("GUI broker still serves a call")
+            self._owner_context = copy_context()
+            self._effects = effects
+            self._steps = effects if isinstance(effects, SubprocessGuiSteps) else _RunTableSteps(effects)
+            self._execution_id, self._attempt_id = execution_id, attempt_id
+            self._generation, self._invocation_id = generation, invocation_id
+
     def revoke_resource(self, handle: str):
         with self._lock:
             self._resources.pop(handle, None)

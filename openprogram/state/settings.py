@@ -404,6 +404,16 @@ SETTINGS: list[SettingSpec] = [
              "application at a time.",
     ),
     SettingSpec(
+        key="computer_use.locked_use", path=("computer_use", "locked_use"),
+        group="Computer use", label="Work while the screen is locked", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="When on (macOS), a computer_use turn you attend, such as one you start from your phone, unlocks "
+             "the locked Mac to operate its applications: every display shows that OpenProgram is using it, any "
+             "key or pointer touch locks it again, and it locks when the turn ends. Scheduled runs never unlock "
+             "it. Turning it on installs an unlock plug-in and asks for an administrator's password; off removes "
+             "it. Off by default.",
+    ),
+    SettingSpec(
         key="computer_use.paired_devices", path=("computer_use", "paired_devices"),
         group="Computer use", label="Let paired devices operate this computer", widget="toggle",
         apply=APPLY_LIVE, default=False,

@@ -53,9 +53,10 @@ import { useBoundChat } from "../bound-chat";
 import { BotIcon } from "@/components/animated-icons";
 import { AgentMark } from "../chips/model-mark";
 
-/** OpenProgram's own engine: the App's icon, as the outside agents show theirs. */
+/** OpenProgram's own engine: its small mark (a half disc, a quarter disc and
+ *  a disc in a 2 x 2 grid), sized and popping on hover as the outside agents' logos do. */
 function OpenProgramMark() {
-  return <img src="/icon.svg" alt="" width={16} height={16} draggable={false} className="size-4 shrink-0" aria-hidden="true" />;
+  return <AgentMark harness={OPENPROGRAM_HARNESS} />;
 }
 
 export interface HarnessState {

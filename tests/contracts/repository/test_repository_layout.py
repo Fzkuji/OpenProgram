@@ -15,7 +15,6 @@ TOP_LEVEL_DIRECTORIES = {
     "docs",
     "examples",
     "openprogram",
-    "references",
     "scripts",
     "website",
     "tests",

@@ -39,12 +39,17 @@ const NOT_PUBLISHED = "not-published";
 // its plain download address (no API call). The file carries its signature,
 // `{"signed": text, "signature": hex}`, and is trusted only with a signature
 // from RELEASE_PUBLIC_KEYS over the UTF-8 bytes of that text. It names announced releases
-// only (daily syncs go to latest.json, which Apps never read). A version-store
-// App checks only this; the Python updater fetches and builds what it names.
+// only. latest.json names every publish, daily syncs included: an App on the
+// Preview channel reads that instead. A version-store App checks only its
+// pointer; the Python updater fetches and builds what it names.
 const CHANNEL_TAG = "updates";
 const CHANNEL_FILE = "channel.json";
+const PREVIEW_FILE = "latest.json";
 // The signed text names its pointer, so latest.json cannot pass as channel.json.
 const CHANNEL_POINTER = "channel";
+const PREVIEW_POINTER = "latest";
+// Stable takes announced releases; Preview takes every publish.
+const UPDATE_CHANNELS = ["stable", "preview"];
 const CHANNEL_SCHEMA = 2;
 const MAX_POINTER_BYTES = 1024 * 1024;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
@@ -289,6 +294,7 @@ function defaultPersistedState() {
   return {
     schema: 1,
     automaticChecks: true,
+    updateChannel: "stable",
     lastAttemptAt: 0,
     lastSuccessAt: 0,
     release: null,
@@ -306,6 +312,7 @@ function normalizePersistedState(value) {
   return {
     schema: 1,
     automaticChecks: typeof value.automaticChecks === "boolean" ? value.automaticChecks : true,
+    updateChannel: UPDATE_CHANNELS.includes(value.updateChannel) ? value.updateChannel : "stable",
     lastAttemptAt: Number.isFinite(value.lastAttemptAt) && value.lastAttemptAt >= 0 ? value.lastAttemptAt : 0,
     lastSuccessAt: Number.isFinite(value.lastSuccessAt) && value.lastSuccessAt >= 0 ? value.lastSuccessAt : 0,
     release: value.release && typeof value.release === "object" ? value.release : null,
@@ -729,10 +736,14 @@ function channelReleaseUrl(version) {
  * and upload that replace it; the next check finds it). channel.json must
  * name an announced release, like channel.py's `parse`.
  */
-async function readChannel(fetchImpl, keys = RELEASE_PUBLIC_KEYS) {
+async function readChannel(fetchImpl, keys = RELEASE_PUBLIC_KEYS, updateChannel = "stable") {
+  const preview = updateChannel === "preview";
   let blob;
   try {
-    blob = await readLimited(await requestWithRedirects(fetchImpl, channelAssetUrl(CHANNEL_FILE)), MAX_POINTER_BYTES);
+    blob = await readLimited(
+      await requestWithRedirects(fetchImpl, channelAssetUrl(preview ? PREVIEW_FILE : CHANNEL_FILE)),
+      MAX_POINTER_BYTES,
+    );
   } catch (error) {
     if (error.httpStatus === 404) return null;
     throw error;
@@ -758,8 +769,9 @@ async function readChannel(fetchImpl, keys = RELEASE_PUBLIC_KEYS) {
   }
   if (
     channel?.schema !== CHANNEL_SCHEMA
-    || channel.pointer !== CHANNEL_POINTER
-    || channel.announce !== true
+    || channel.pointer !== (preview ? PREVIEW_POINTER : CHANNEL_POINTER)
+    || typeof channel.announce !== "boolean"
+    || (!preview && channel.announce !== true)
     || !Number.isSafeInteger(channel.sequence) || channel.sequence < 0
     || typeof channel.published_at !== "string" || Number.isNaN(Date.parse(channel.published_at))
     || typeof channel.version !== "string" || !PLAIN_VERSION_RE.test(channel.version)
@@ -786,6 +798,8 @@ function shellFits(running, shellCompat) {
 
 /** The channel as a release the rest of the service handles. */
 function channelRelease(channel, running, currentVersion) {
+  // A Preview publish that is not a release is told apart by its build.
+  const latestVersion = channel.announce ? channel.version : `${channel.version} Preview ${channel.build.slice(0, 7)}`;
   return {
     channel: CHANNEL_TAG,
     sequence: channel.sequence,
@@ -794,9 +808,9 @@ function channelRelease(channel, running, currentVersion) {
     shellCompat: channel.shell_compat,
     status: sequenceStatus(channel.sequence, running),
     currentVersion,
-    latestVersion: channel.version,
+    latestVersion,
     publishedAt: channel.published_at,
-    releaseName: `OpenProgram ${channel.version} Release`,
+    releaseName: `OpenProgram ${latestVersion}`,
     releaseNotes: channel.notes,
     releaseUrl: channelReleaseUrl(channel.version),
     artifactKind: null,
@@ -964,6 +978,7 @@ class DesktopUpdateService {
       status: this.persisted.release?.status || "idle",
       currentVersion,
       automaticChecks: this.persisted.automaticChecks,
+      updateChannel: this.persisted.updateChannel,
       checkedAt: this.persisted.lastSuccessAt || null,
       release: publicRelease(this.persisted.release),
       progress: null,
@@ -1001,6 +1016,21 @@ class DesktopUpdateService {
     this.persisted = next;
     this.publish({ automaticChecks: next.automaticChecks });
     return this.getState();
+  }
+
+  /**
+   * Stable or Preview. A switch checks at once; leaving Preview keeps the
+   * running version until Stable reaches it (a lower sequence is not newer).
+   */
+  async setUpdateChannel(channel) {
+    if (!UPDATE_CHANNELS.includes(channel)) throw new Error(`unknown update channel: ${channel}`);
+    if (channel === this.persisted.updateChannel) return this.getState();
+    const next = { ...this.persisted, updateChannel: channel, release: null };
+    saveStateFileAtomic(this.statePath, next);
+    this.persisted = next;
+    this.prepared = null;
+    this.publish({ updateChannel: channel, release: null, readyVersion: null, status: "idle" });
+    return this.check({ force: true });
   }
 
   runningBuild() {
@@ -1094,7 +1124,7 @@ class DesktopUpdateService {
   }
 
   /**
-   * A version-store App's check: channel.json only. A missing channel, or one
+   * A version-store App's check: its channel's pointer only (channel.json, or latest.json on Preview). A missing channel, or one
    * older than one already seen (a replay), means no update. An update that
    * needs a newer shell brings it as a shell layer, which the updater stages
    * beside it on an App that can replace itself. Elsewhere (Linux, a
@@ -1102,7 +1132,7 @@ class DesktopUpdateService {
    * release carries the channel's code or newer.
    */
   async resolveChannel() {
-    const channel = await readChannel(this.fetchImpl, this.updateSourceKeys);
+    const channel = await readChannel(this.fetchImpl, this.updateSourceKeys, this.persisted.updateChannel);
     if (!channel || channel.sequence < this.persisted.channelSequence) {
       const kept = this.persisted.release;
       return { release: kept && { ...kept, status: "up-to-date" }, status: "up-to-date", needsNewShell: null };
@@ -1245,7 +1275,7 @@ class DesktopUpdateService {
   async runVersionUpdate(release) {
     this.publish({ status: "downloading", progress: null, updateKind: "version", error: null, errorKind: null });
     try {
-      const outcome = await this.applyVersionUpdate();
+      const outcome = await this.applyVersionUpdate(this.persisted.updateChannel);
       this.noteShellSwap(outcome);
       if (waitingFor(outcome, WAITING_FOR_SHELL)) {
         this.publish({
@@ -1272,7 +1302,7 @@ class DesktopUpdateService {
   async runVersionPrepare(release) {
     this.publish({ status: "downloading", progress: null, updateKind: "version", error: null, errorKind: null });
     try {
-      const outcome = await this.prepareVersionUpdate();
+      const outcome = await this.prepareVersionUpdate(this.persisted.updateChannel);
       this.noteShellSwap(outcome);
       if (waitingFor(outcome, WAITING_FOR_SHELL)) {
         this.publish({
@@ -1344,7 +1374,7 @@ class DesktopUpdateService {
     let failure = null;
     let switched = true;
     try {
-      const outcome = await this.applyVersionUpdate();
+      const outcome = await this.applyVersionUpdate(this.persisted.updateChannel);
       this.noteShellSwap(outcome);
       // A new App was staged only now (the one prepared earlier went missing): Restart to update swaps it in.
       if (outcome.ok && outcome.prepared === true && outcome.applied === false) return this.markPrepared(release);

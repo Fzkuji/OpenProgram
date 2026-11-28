@@ -6,8 +6,10 @@ the pointer, ``version.json``, ``unapplied/<stamp>/manifest.json`` and the
 guard's lines in ``recovery.log``.
 
 Two small files are written here, both under ``<root>``. ``version-numbers.json``
-gives each version the number the owner sees, once, so a number never changes
-and is never reused when older versions are deleted. ``notices-seen.json``
+gives each version its number and the name the owner sees, once, so neither
+changes or is reused when older versions are deleted. An official version is
+named by its release (``1.6.0``); one made here on top of it by the release and a
+three-digit count (``1.6.0.001``). ``notices-seen.json``
 remembers which notices were shown, so each is shown once.
 """
 from __future__ import annotations
@@ -34,6 +36,7 @@ UNAPPLIED_DIRECTORY = "unapplied"
 NOTICE_WINDOW_SECONDS = 7 * 86400
 _SEEN_LIMIT = 200
 _LOG_TAIL_BYTES = 256 * 1024
+_RELEASE = re.compile(r"\d+\.\d+\.\d+(?:\.\d+)?")
 _GUARD_LINE = re.compile(r"^(\S+) launcher: moved from (\S+) to (\S+): (.*)$")
 # A move during probation belongs to an update, which reports it in its own conversation.
 _UPDATE_OWNED = "probation"
@@ -62,6 +65,53 @@ def _timestamp(text: Any, pattern: str) -> float | None:
         return None
 
 
+def is_official(manifest: dict) -> bool:
+    """Built from a release as published: the installer's own, or an update with none of the owner's commits."""
+    official = manifest.get("official")
+    return manifest.get("built_by") == "release" or (
+        isinstance(official, dict) and official.get("commit") == manifest.get("commit"))
+
+
+def _release(manifest: dict) -> str | None:
+    """The release a version's code reports, from its manifest."""
+    for text in (manifest.get("release"), manifest.get("built_by"), manifest.get("summary")):
+        found = _RELEASE.search(str(text or ""))
+        if found:
+            return found[0]
+    return None
+
+
+def names(layout: Layout, *, manifests: list[dict] | None = None) -> dict[str, str]:
+    """Each sealed version's name, handing out new ones oldest first."""
+    found = sealed.list_versions(layout) if manifests is None else manifests
+    recorded = _read_json(layout.root / NUMBERS_FILE)
+    recorded = recorded if isinstance(recorded, dict) else {}
+    known = {key: value for key, value in dict(recorded.get("names") or {}).items() if isinstance(value, str)}
+    counts = {key: value for key, value in dict(recorded.get("local_counts") or {}).items() if type(value) is int}
+    by_id = {str(item["id"]): item for item in found}
+    changed = False
+    for manifest in sorted(found, key=lambda item: str(item["id"])):
+        identifier = str(manifest["id"])
+        if identifier in known:
+            continue
+        parent = by_id.get(str(manifest.get("parent") or ""))
+        release = _release(manifest) or (_release(parent) if parent else None)
+        if release is None:
+            continue  # Named by its number instead.
+        if is_official(manifest):
+            known[identifier] = release
+        else:
+            counts[release] = counts.get(release, 0) + 1
+            known[identifier] = f"{release}.{counts[release]:03d}"
+        changed = True
+    if changed:
+        try:
+            _write_json(layout.root / NUMBERS_FILE, {**recorded, "names": known, "local_counts": counts})
+        except OSError:
+            pass  # The names still hold for this read; the next read writes them.
+    return known
+
+
 def numbers(layout: Layout, *, manifests: list[dict] | None = None) -> dict[str, int]:
     """Each sealed version's number, handing out new ones oldest first."""
     found = sealed.list_versions(layout) if manifests is None else manifests
@@ -82,13 +132,17 @@ def numbers(layout: Layout, *, manifests: list[dict] | None = None) -> dict[str,
                 known[identifier], following, changed = following, following + 1, True
     if changed:
         try:
-            _write_json(layout.root / NUMBERS_FILE, {"next": following, "numbers": known})
+            kept = recorded if isinstance(recorded, dict) else {}
+            _write_json(layout.root / NUMBERS_FILE, {**kept, "next": following, "numbers": known})
         except OSError:
             pass  # The numbers still hold for this read; the next read writes them.
     return known
 
 
 def version_label(layout: Layout, version_id: str) -> str | None:
+    name = names(layout).get(version_id)
+    if name is not None:
+        return name
     number = numbers(layout).get(version_id)
     return None if number is None else f"Version {number}"
 
@@ -165,6 +219,7 @@ def read(layout: Layout) -> dict[str, Any]:
     pointer = pointers.read(layout)
     manifests = sealed.list_versions(layout)
     number = numbers(layout, manifests=manifests)
+    name = names(layout, manifests=manifests)
     kept = _kept(layout, manifests, pointer)
     in_use = _on_local_line(layout)
     fallback = (pointer.fallback() or ("",))[0]
@@ -179,17 +234,22 @@ def read(layout: Layout) -> dict[str, Any]:
         "current": {
             "id": pointer.version,
             "number": number.get(pointer.version),
+            "name": name.get(pointer.version),
             "since": since,
             "on_probation": bool(pointer.probation),
             "returned_from": None if latest is None else {
-                "id": latest["from"], "number": number.get(latest["from"]), "at": latest["at"],
+                "id": latest["from"], "number": number.get(latest["from"]), "name": name.get(latest["from"]),
+                "at": latest["at"],
             },
         },
-        "fallback": None if not fallback else {"id": fallback, "number": number.get(fallback)},
+        "fallback": None if not fallback else {"id": fallback, "number": number.get(fallback), "name": name.get(fallback)},
         "versions": [
             {
                 "id": item["id"],
                 "number": number.get(str(item["id"])),
+                "name": name.get(str(item["id"])),
+                # Made here on top of a release; the page lists these only when asked.
+                "local": not is_official(item),
                 "summary": str(item.get("summary") or "").split("\n", 1)[0],
                 "built_at": _timestamp(item.get("built_at"), "%Y-%m-%dT%H:%M:%SZ"),
                 "commit": item.get("commit"),
@@ -232,7 +292,7 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-def _rolled_back(store: Any, number: dict[str, int], since: float) -> list[dict[str, Any]]:
+def _rolled_back(store: Any, number: dict[str, int], since: float, name: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Updates that returned to the previous version; each says why in its conversation."""
     from ..control.projection import _exists, _records
     from ..types import UpdatePhase, SelfUpdateError
@@ -254,6 +314,7 @@ def _rolled_back(store: Any, number: dict[str, int], since: float) -> list[dict[
             "kind": "returned",
             "at": record.state.updated_at,
             "number": number.get(candidate) if candidate else None,
+            "name": (name or {}).get(candidate) if candidate else None,
             # An official release was asked for outside any conversation.
             "session_id": None if getattr(record.request, "kind", "") == "official" else record.request.session_id,
         })
@@ -265,7 +326,8 @@ def pending_notices(layout: Layout, store: Any, *, now: float | None = None) -> 
     moment = time.time() if now is None else now
     since = moment - NOTICE_WINDOW_SECONDS
     number = numbers(layout)
-    notices = _rolled_back(store, number, since)
+    name = names(layout)
+    notices = _rolled_back(store, number, since, name)
     for move in guard_moves(layout):
         if move["at"] >= since and _UPDATE_OWNED not in move["reason"]:
             notices.append({
@@ -273,6 +335,7 @@ def pending_notices(layout: Layout, store: Any, *, now: float | None = None) -> 
                 "kind": "returned",
                 "at": move["at"],
                 "number": number.get(move["from"]),
+                "name": name.get(move["from"]),
                 "session_id": None,
             })
     for entry in unapplied(layout):
@@ -289,5 +352,5 @@ def pending_notices(layout: Layout, store: Any, *, now: float | None = None) -> 
 
 __all__ = [
     "NOTICE_WINDOW_SECONDS", "acknowledge", "current_label", "find_unapplied", "find_version",
-    "guard_moves", "numbers", "pending_notices", "read", "unapplied", "version_label",
+    "guard_moves", "is_official", "names", "numbers", "pending_notices", "read", "unapplied", "version_label",
 ]

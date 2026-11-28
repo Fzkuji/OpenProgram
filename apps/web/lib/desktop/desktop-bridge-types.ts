@@ -269,6 +269,8 @@ export interface DesktopUpdateState {
     | "ready" | "installing" | "not-published" | "error";
   currentVersion: string;
   automaticChecks: boolean;
+  /** Stable takes releases; Preview takes every publish. Older shells lack it. */
+  updateChannel?: "stable" | "preview";
   checkedAt: number | null;
   release: DesktopUpdateRelease | null;
   progress: { downloaded: number; total: number } | null;
@@ -303,6 +305,8 @@ export interface DesktopUpdateApi {
   getState(): Promise<DesktopUpdateState | null>;
   check(): Promise<DesktopUpdateState | null>;
   setAutomaticChecks(enabled: boolean): Promise<DesktopUpdateState | null>;
+  /** Older shells lack it. */
+  setChannel?(channel: "stable" | "preview"): Promise<DesktopUpdateState | null>;
   download(): Promise<DesktopUpdateState | null>;
   /** Quit, swap in the prepared version and start it. Older shells lack it. */
   install?(): Promise<DesktopUpdateState | null>;

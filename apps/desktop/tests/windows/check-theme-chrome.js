@@ -190,6 +190,15 @@ function checkErrorPageAndListingUseThemeSurface() {
   const url = themeChrome.buildErrorPageUrl(chrome, "openprogram worker start");
   assert.equal(themeChrome.isErrorPageUrl(url), true);
   assert.equal(themeChrome.waitPagePhase(url), "waiting");
+  // A starting backend shows the App's background and nothing on top.
+  assert.doesNotMatch(html, /<h2>|<p>|<pre/);
+  // Restarting to update, it shows the picture of the UI the window had.
+  const picture = "data:image/jpeg;base64,/9j/AAAA";
+  const pictured = themeChrome.buildErrorPageHtml(chrome, "", "waiting", { snapshot: picture });
+  assert.match(pictured, /<img alt="" src="data:image\/jpeg;base64,\/9j\/AAAA"/);
+  assert.equal(themeChrome.waitPagePhase(themeChrome.buildErrorPageUrl(chrome, "", "waiting", { snapshot: picture })), "waiting");
+  assert.doesNotMatch(themeChrome.buildErrorPageHtml(chrome, "", "waiting", { snapshot: "javascript:alert(1)" }), /<img/);
+  assert.doesNotMatch(themeChrome.buildErrorPageHtml(chrome, "", "updating", { snapshot: picture }), /<img/);
   assert.equal(themeChrome.isErrorPageUrl("http://127.0.0.1:18100/chat"), false);
   assert.equal(themeChrome.waitPagePhase("http://127.0.0.1:18100/chat"), null);
   // While an installer replaces the App the page says so and shows no

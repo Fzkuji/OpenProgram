@@ -12,6 +12,7 @@ import { useSettingsData } from "@/lib/prefs/settings-cache";
 import { SYSTEM_VERSION_URL } from "@/lib/settings/settings-urls";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { SettingsRow, SettingsSection } from "../settings-ui";
 
 /** What /api/system/version answers; checked field by field before use. */
@@ -102,6 +103,39 @@ export function ApplicationSection() {
               onCheckedChange={(checked) => { void runUpdateAction(() => bridge.updates.setAutomaticChecks(checked)); }}
             />
           </SettingsRow>
+          {bridge.updates.setChannel && (
+            <SettingsRow
+              label={text("Update channel", "更新通道")}
+              description={updateState?.updateChannel === "preview"
+                ? text("Every new build, before it is released. Switching back keeps this version until a release passes it.",
+                  "每次新构建都会收到，比正式版早。切回正式版后，保留当前版本，直到正式版超过它。")
+                : text("Releases only.", "只收正式版。")}
+            >
+              <ToggleGroup
+                type="single"
+                variant="segmented"
+                value={updateState?.updateChannel ?? "stable"}
+                aria-label={text("Update channel", "更新通道")}
+                onValueChange={(value) => {
+                  if (value === "stable" || value === "preview") {
+                    void runUpdateAction(() => bridge.updates.setChannel!(value));
+                  }
+                }}
+              >
+                {/* Without an updater (a copy run from source) the channel cannot change:
+                    the other option is there but cannot be chosen. */}
+                {(["stable", "preview"] as const).map((channel) => (
+                  <ToggleGroupItem
+                    key={channel}
+                    value={channel}
+                    disabled={!updateState && channel !== "stable"}
+                  >
+                    {channel === "stable" ? text("Stable", "正式版") : text("Preview", "Preview")}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </SettingsRow>
+          )}
           <SettingsRow label={text("Update status", "更新状态")} description={statusDetail}>
             <span
               className="text-fs-base text-text-muted"

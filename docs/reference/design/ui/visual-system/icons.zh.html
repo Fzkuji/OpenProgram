@@ -49,11 +49,11 @@
 <dl class="pairs">
 <dt>方框</dt><dd>16 × 16px</dd>
 <dt>测量</dt><dd>实际绘制的墨迹，不是 view box</dd>
-<dt>缩放</dt><dd><code translate="no">s = 16 / max(inkWidth, inkHeight)</code></dd>
-<dt>放置</dt><dd>墨迹中心对齐方框中心</dd>
+<dt>缩放</dt><dd><code translate="no">s = 16 × optical.scale / max(inkWidth, inkHeight)</code></dd>
+<dt>放置</dt><dd>墨迹中心对齐方框中心，再向右移 <code translate="no">optical.x</code> px</dd>
 <dt>悬停</dt><dd>控件悬停时 18 × 18px（<code translate="no">HOVER_POP_FILL</code>，1.125）</dd>
 </dl>
-<p class="note">宽图形宽 16px（微信 16 × 13.1px），高图形高 16px。</p>
+<p class="note">宽图形宽 16px（微信 16 × 13.1px），高图形高 16px。<code translate="no">optical</code> 默认 1 和 0，只有凭眼睛调过的标志才设。</p>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">图形</th><th scope="col">做法</th></tr></thead>
@@ -84,6 +84,16 @@
 <tr><th scope="row">侧栏渠道行</th><td>14px</td></tr>
 <tr><th scope="row">命令面板、Chats 页</th><td>16px</td></tr>
 <tr><th scope="row">设置的底板，标志内缩 2px</th><td>列表 20px，路由概览 16px，供应商页 40px</td></tr>
+</tbody>
+</table>
+<p>Harness 胶囊和菜单里，OpenProgram 自己的引擎用小标志 <code translate="no">openprogram-mark.svg</code>：半圆、四分之一圆和整圆拼在 2 × 2 方格里，缝宽一致，用品牌的靛蓝、紫、天蓝。</p>
+<ul><li>不用 App 图标：底板、波浪格和偏心的三个圆缩到 16px 会糊，看着歪。</li><li>Claude Code 和其他智能体一样用官方标志。</li></ul>
+<p>Harness 菜单里 Codex、Gemini 和 OpenProgram 都是 16px 宽。两个标志在 <code translate="no">provider-icons.json</code> 里带 <code translate="no">optical</code> 修正，对着这三个凭眼睛调：</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">标志</th><th scope="col">scale</th><th scope="col">x</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">Claude</th><td>1.06</td><td>−0.5px</td><td>细射线显小</td></tr>
+<tr><th scope="row">DeepSeek</th><td>1.08</td><td>+0.75px</td><td>鲸鱼的分量偏在外框左边</td></tr>
 </tbody>
 </table>
 <p class="note">添加标志：放入文件，运行 <code translate="no">npm run generate:brand-ink-bounds --workspace apps/web</code>。生成表过期时有测试失败；<code translate="no">components/brand-mark</code> 之外的组件直接绘制标志文件时另有测试失败。</p>

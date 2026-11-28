@@ -49,11 +49,11 @@
 <dl class="pairs">
 <dt>Box</dt><dd>16 × 16px</dd>
 <dt>Measure</dt><dd>The painted ink, not the view box</dd>
-<dt>Scale</dt><dd><code translate="no">s = 16 / max(inkWidth, inkHeight)</code></dd>
-<dt>Place</dt><dd>Ink centre on box centre</dd>
+<dt>Scale</dt><dd><code translate="no">s = 16 × optical.scale / max(inkWidth, inkHeight)</code></dd>
+<dt>Place</dt><dd>Ink centre on box centre, moved <code translate="no">optical.x</code> px right</dd>
 <dt>Hover</dt><dd>18 × 18px on the control's hover (<code translate="no">HOVER_POP_FILL</code>, 1.125)</dd>
 </dl>
-<p class="note">A wide glyph is 16px wide (WeChat 16 × 13.1px), a tall one 16px high.</p>
+<p class="note">A wide glyph is 16px wide (WeChat 16 × 13.1px), a tall one 16px high. <code translate="no">optical</code> is 1 and 0 except where a logo is set by eye.</p>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Drawing</th><th scope="col">How</th></tr></thead>
@@ -84,6 +84,16 @@
 <tr><th scope="row">Sidebar channel rows</th><td>14px</td></tr>
 <tr><th scope="row">Command palette, Chats page</th><td>16px</td></tr>
 <tr><th scope="row">Settings plate, logo 2px inside</th><td>20px lists, 16px routing overview, 40px provider page</td></tr>
+</tbody>
+</table>
+<p>OpenProgram's own engine in the Harness chip and menu shows its small mark, <code translate="no">openprogram-mark.svg</code>: a half disc, a quarter disc and a disc in a 2 × 2 grid with even gaps, in the brand's indigo, violet and sky.</p>
+<ul><li>Why not the App icon: its tile, wave cell and three off-centre discs blur at 16px and read as tilted.</li><li>Claude Code shows Claude's own mark, like the other agents.</li></ul>
+<p>Codex, Gemini and OpenProgram are each 16px wide in the Harness menu. Two logos carry an <code translate="no">optical</code> correction in <code translate="no">provider-icons.json</code>, set by eye against them:</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Logo</th><th scope="col">scale</th><th scope="col">x</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Claude</th><td>1.06</td><td>−0.5px</td><td>Thin rays look small</td></tr>
+<tr><th scope="row">DeepSeek</th><td>1.08</td><td>+0.75px</td><td>The whale's weight sits left of its frame</td></tr>
 </tbody>
 </table>
 <p class="note">Add a logo: add the file, run <code translate="no">npm run generate:brand-ink-bounds --workspace apps/web</code>. One test fails on a stale table; another when a component outside <code translate="no">components/brand-mark</code> draws a logo file.</p>

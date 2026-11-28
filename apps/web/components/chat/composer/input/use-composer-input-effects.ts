@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type RefObject } from "react";
-import { COMPOSER_TUCK_SHIFT_EVENT, composerSliding, visibleComposerHeight } from "@/lib/chat/history/chat-scroll";
+import { COMPOSER_RESERVE_SHRINK_EVENT, COMPOSER_TUCK_SHIFT_EVENT, composerSliding, visibleComposerHeight } from "@/lib/chat/history/chat-scroll";
 
 interface Options {
   bound: string | null;
@@ -37,6 +37,9 @@ export function useComposerInputEffects({
       if (element.offsetHeight > 0) {
         const value = `${Math.round(visibleComposerHeight(element))}px`;
         if (value === published) return;
+        if (published && parseFloat(value) < parseFloat(published)) {
+          host.dispatchEvent(new Event(COMPOSER_RESERVE_SHRINK_EVENT, { bubbles: true }));
+        }
         published = value;
         host.style.setProperty("--main-composer-height", value);
       }

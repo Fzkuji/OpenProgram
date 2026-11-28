@@ -83,6 +83,13 @@ describe("the fit rule", () => {
     }
   });
 
+  test("an optical correction scales the ink and moves it right by px of a 16 px box", () => {
+    const fit = fitInk(wholeViewBox(), 32, { scale: 1.1, x: -0.5 });
+    near(24 * fit.scale, 35.2, "ink side");
+    near(fit.left + 12 * fit.scale, 15, "centre x");
+    near(fit.top + 12 * fit.scale, 16, "centre y");
+  });
+
   test("a character in the Agent chip and menu follows the same rule", () => {
     for (const shape of BOT_SHAPES) {
       const [x0, y0, x1, y1] = BOT_EXTENTS[shape];

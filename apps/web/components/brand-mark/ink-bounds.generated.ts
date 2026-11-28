@@ -92,6 +92,7 @@ export const INK_BOUNDS: Readonly<Record<string, InkBounds>> = {
   "/images/providers/openclaw.svg": { x: 3.11, y: 5.8, width: 113.79, height: 104.18, viewBox: [0, 0, 120, 120] },
   "/images/providers/opencode.svg": { x: 4, y: 2, width: 16.01, height: 19.99, viewBox: [0, 0, 24, 24] },
   "/images/providers/openmausbot-color.svg": { x: 100, y: 100, width: 824, height: 824, viewBox: [0, 0, 1024, 1024] },
+  "/images/providers/openprogram-mark.svg": { x: 0, y: 0, width: 24.6, height: 24, viewBox: [0, 0, 24.6, 24] },
   "/images/providers/openrouter-color.svg": { x: 0, y: 3.87, width: 24, height: 16.96, viewBox: [0, 0, 24, 24] },
   "/images/providers/paimon.svg": { x: 6.2, y: 2.2, width: 14.99, height: 20.1, viewBox: [0, 0, 24, 24] },
   "/images/providers/penguin-color.svg": { x: 139, y: 129, width: 954, height: 954, viewBox: [139, 129, 954, 954] },

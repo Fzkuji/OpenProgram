@@ -52,7 +52,7 @@ function Tabs({
 }
 
 const tabsListVariants = cva(
-  "group/tabs-list relative isolate inline-flex w-fit shrink-0 items-center justify-center bg-groove shadow-groove group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col group-data-vertical/tabs:rounded-lg",
+  "group/tabs-list relative isolate inline-flex select-none w-fit shrink-0 items-center justify-center bg-groove shadow-groove group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col group-data-vertical/tabs:rounded-lg",
   {
     variants: {
       variant: {

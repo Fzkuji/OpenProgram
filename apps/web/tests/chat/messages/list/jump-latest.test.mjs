@@ -75,10 +75,11 @@ test("MessageList reads showJump only after useChatAreaStick", () => {
 test("the room under the last row is the composer plus a fixed gap, in main and split panes", () => {
   const css = readFileSync(new URL("../../../../app/styles/chat/pane/transcript.css", import.meta.url), "utf8");
   const pad = css.slice(css.indexOf(".chat-messages {")).match(/padding:\s*([^;]+);/)[1];
-  assert.equal(pad, "24px 0 calc(var(--main-composer-height, 0px) + 24px) 0");
+  assert.equal(pad, "24px 0 max(calc(var(--main-composer-height, 0px) + 24px), var(--composer-hold, 0px)) 0");
   assert.doesNotMatch(pad, /vh/, "a share of the window height made the gap differ per window and composer");
   const pane = readFileSync(new URL("../../../../components/chat/pane/peer-session-pane.tsx", import.meta.url), "utf8");
-  assert.match(pane, /--peer-composer-h", `\$\{Math\.round\(h\) \+ 24\}px`/);
+  assert.match(pane, /const value = Math\.round\(visibleComposerHeight\(target\)\) \+ 24;/);
+  assert.match(pane, /pane\.style\.setProperty\("--peer-composer-h", `\$\{value\}px`\)/);
 });
 
 test("a conversation's first render mounts its last screen of rows", async () => {

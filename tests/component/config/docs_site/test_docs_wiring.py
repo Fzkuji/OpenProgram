@@ -67,6 +67,7 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, target)
     _write(repository / "scripts/docs_site/check.py", STUB_CHECK)
+    _write(repository / "scripts/docs_site/check_landing.py", "")
     _write(repository / "docs/good.html", "<h1>Good</h1>\n")
     _write(repository / ".gitignore", ".venv/\n")
     assert _git(repository, "add", ".").returncode == 0

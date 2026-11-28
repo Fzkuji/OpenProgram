@@ -21,6 +21,7 @@ irm https://fzkuji.github.io/OpenProgram/install.ps1 | iex</code></pre>
 <ul>
 <li>macOS：选择架构匹配的完整 DMG，下载到你指定的位置，验证字节数和 SHA-256 后打开。应用外壳和完整 product runtime 一起替换。未签名安装包：<a href="install.zh.html#macos">仍要打开</a>。</li>
 <li>App 在启动 30 秒后检查更新，之后每小时一次。</li>
+<li><strong>设置 → 版本与更新 → 更新通道</strong>：<strong>正式版</strong>只收发布的版本；<strong>Preview</strong> 每次新构建都会收到，比正式版早。切回正式版后，App 保留当前版本，直到正式版超过它。</li>
 <li>Windows、Linux：在版本库里运行 <code translate="no">openprogram upgrade</code>；更新的 App 外壳随同一次更新到达，重启时换上。只有 deb 在发行版需要更新的外壳时取 App 文件。</li>
 <li>Windows App 文件：验证 release metadata、文件长度和 SHA-256。已签名的 App 还要求同一发布者的有效 Authenticode 签名；只有未签名构建的 App 才接受未签名的安装程序。</li>
 <li>下载走系统代理，断线后接着下。GitHub API 拒绝或不响应时，App 通过 GitHub 网页找到发行版。</li>

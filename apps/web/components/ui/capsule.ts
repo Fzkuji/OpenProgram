@@ -10,7 +10,7 @@
 /** The groove of a view, filter or setting choice: 32px, its corner the
  *  option's 8px plus the 3px around it. */
 export const CAPSULE_GROOVE =
-  "relative isolate inline-flex w-fit shrink-0 items-center rounded-groove bg-groove p-[3px] shadow-groove"
+  "relative isolate inline-flex w-fit shrink-0 select-none items-center rounded-groove bg-groove p-[3px] shadow-groove"
 
 /** One option in CAPSULE_GROOVE. */
 export const CAPSULE_OPTION =
@@ -18,7 +18,7 @@ export const CAPSULE_OPTION =
 
 /** The groove of a page's section switch: one size up (4px around 8px). */
 export const SECTION_GROOVE =
-  "relative isolate inline-flex w-fit shrink-0 items-center rounded-xl bg-groove p-1 shadow-groove"
+  "relative isolate inline-flex w-fit shrink-0 select-none items-center rounded-xl bg-groove p-1 shadow-groove"
 
 /** One section in SECTION_GROOVE. */
 export const SECTION_OPTION =

@@ -58,7 +58,7 @@ def interpreter(tmp_path, monkeypatch):
     broker = GuiBroker(effects=effects, execution_id="exec", attempt_id="attempt",
                        generation=active.generation, invocation_id="call-1")
     runner = GuiPythonRunner(broker=broker).__enter__()
-    monkeypatch.setattr(code, "_runner", lambda session: (broker, runner, session))
+    monkeypatch.setattr(code, "_runner", lambda session, operator: (broker, runner, session))
     answers = {}
     targets = {
         "app": _Target("window", extras=("list_apps", "list_windows"), approval=app_approval, answers=answers),
@@ -96,7 +96,7 @@ def test_code_stays_inside_the_target_and_subject_its_call_named(interpreter):
     assert other.is_error and "this code call operates app='Numbers'; a step cannot name app='Finder'" in other.text
     # The user's own Chrome is a target of its own: a built-in browser call cannot reach it.
     away = code.run("await cu.chrome.click(element='e1')", targets["browser"], {}, "s")
-    assert away.is_error and 'computer_use(type="browser", app="chrome", code=...)' in away.text
+    assert away.is_error and 'cu.use(type="browser", app="chrome")' in away.text
     # An upload from the built-in browser is approved alone, which code cannot wait for.
     upload = code.run("await cu.upload_file(path='/tmp/a.txt', element='e1')", targets["browser"], {}, "s")
     assert upload.is_error and "upload_file needs its own approval" in upload.text

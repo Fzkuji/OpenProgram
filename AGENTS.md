@@ -41,7 +41,7 @@
 | `main` | GitHub 上唯一的分支，历史和 `dev` 分开，每次同步一个压缩提交 | 只有 `scripts/publishing/publish-github.sh` |
 
 - 日常提交只进 `dev`。禁止在 `main` 上提交（`pre-commit` 会拒绝），禁止把 `main` 合进 `dev`，两边历史本来就不同。
-- **每天同步一次代码**：当天 `dev` 有新提交时运行 `scripts/publishing/publish-github.sh -m "今天的改动摘要"`（不带 `--tag`），把 `dev` 的文件树压成一个提交接到 `main` 上，在 `refs/publish/last` 记下来源，推送 `main`，再把这次的代码层传到 `updates` 发行版、更新 `latest.json`（只给开发版看）。不触发任何 GitHub Action，用户也收不到提醒，不用问。先加 `--dry-run` 看提交说明和要上传的东西；`--no-push` 只更新本地 `main`。依赖或外壳变了而 `updates` 上还没有对应的运行时层时，脚本会拒绝上传并给出补层的命令。
+- **每天同步一次代码**：当天 `dev` 有新提交时运行 `scripts/publishing/publish-github.sh -m "今天的改动摘要"`（不带 `--tag`），把 `dev` 的文件树压成一个提交接到 `main` 上，在 `refs/publish/last` 记下来源，推送 `main`，再把这次的代码层传到 `updates` 发行版、更新 `latest.json`（选了 Preview 通道的 App 会收到）。不触发任何 GitHub Action，正式版用户收不到提醒，不用问。先加 `--dry-run` 看提交说明和要上传的东西；`--no-push` 只更新本地 `main`。依赖或外壳变了而 `updates` 上还没有对应的运行时层时，脚本会拒绝上传并给出补层的命令。
 - **用户只在发 Release 时收到更新**：只有用户说要发版时才加 `--tag`。版本号和发布说明先提交，`--dry-run` 能看到检查结果。
   - **小版本** `vX.Y.Z`（Z>0）或 `vX.Y.Z.W`：只发代码，不跑构建。脚本推送 `main` 和标签，上传代码层，签好 `channel.json`，再建好 Release 页面，用户的 App 一小时内提示更新。依赖或 App 外壳变了会被拒绝，这种改动要发功能版本。
   - **功能版本** `vX.Y.0`：要跑 Release 工作流，构建新安装包、五个平台的运行时层和 App 外壳层。不演练，`--dry-run` 看过后直接运行 `publish-github.sh -m "…" --tag vX.Y.0`，脚本推送 `main` 和标签并启动工作流；工作流完成后运行 `.venv/bin/python scripts/release/publish-updates.py announce vX.Y.0` 通知用户。

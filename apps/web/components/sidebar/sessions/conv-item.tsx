@@ -1,6 +1,6 @@
 "use client";
 /** One conversation row in the Recents list: title, status marker, inline
- *  rename, drag handles and its context / ⋯ menu. */
+ *  rename (double-click or the menu), drag handles and its context / ⋯ menu. */
 
 import { memo, useEffect, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
@@ -244,6 +244,13 @@ export function ConvItem({
         }}
         onMouseEnter={renaming ? undefined : measureMarquee}
         onMouseLeave={stopMarquee}
+        // Double-click renames in place, as Finder and the Claude app do;
+        // the two clicks before it have already opened the chat.
+        onDoubleClick={renaming ? undefined : (event) => {
+          if (event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+          event.preventDefault();
+          startRename();
+        }}
         onContextMenu={openMenu}
         /* 不给 title：悬停时标题自己滚动（measureMarquee 起的 marquee），
            原生 tooltip 会浮在相邻行上盖住列表，两者只留滚动这一种。 */

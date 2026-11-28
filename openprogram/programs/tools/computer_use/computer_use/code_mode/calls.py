@@ -11,10 +11,13 @@ resource, for its own provider, and defines ``cu`` over it, so
 target the call names. A step may leave out the subject the call names (the
 application, the tab) and may not name another. Code is approved exactly as
 an action call with that target and subject is, and every step takes its own
-locks. Work on two targets takes two calls.
+locks. ``cu.use(...)`` binds another target for the rest of the call when an
+action call to it would run now without asking (its approval is held), so one
+call can move data between two applications; code never asks the user.
 
-One interpreter lives for one execution attempt of a conversation, so
-variables carry across the code calls of a turn, whatever their targets.
+One interpreter lives for one agent of a conversation, across its turns, so
+variables carry from call to call and turn to turn, whatever their targets,
+until the conversation goes away or the interpreter is idle for six hours.
 """
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ import json
 import logging
 from pathlib import Path
 import threading
+import time
 from typing import Any, Callable
 
 from openprogram.runtime.agent.tool_execution import ToolReturn
@@ -46,7 +50,13 @@ class _Cu:
         self._names, self._own, self._others = set(names), set(own), dict(others)
 
     def __dir__(self):
-        return sorted(self._docs)
+        return sorted([*self._docs, "use"])
+
+    async def use(self, type, app="", title="", device="", display=""):
+        # Another target for the rest of this call, when it is already approved: its own cu.
+        arguments = {"type": type, "app": app, "title": title, "device": device, "display": display}
+        value = (await ui.call(self._handle, "use", {k: v for k, v in arguments.items() if v}))["value"]
+        return _Cu(*value["json_data"]["binding"])
 
     def __getattr__(self, name):
         if name.startswith("_"):
@@ -55,9 +65,9 @@ class _Cu:
             raise AttributeError(f"cu is already this call's target, {self._target}: write cu.<action>(...), "
                                  f"not cu.{name}.<action>(...).")
         if name in self._others:
-            calls = " or ".join(f'computer_use({target}, code=...)' for target in self._others[name])
-            raise AttributeError(f"cu is this call's target, {self._target}. {name} takes a call of its own: "
-                                 f"{calls}.")
+            calls = " or ".join(f'cu.use({target})' for target in self._others[name])
+            raise AttributeError(f"cu is this call's target, {self._target}. Bind {name} with {calls}, which "
+                                 f"returns its own cu.")
         if name not in self._names:
             raise AttributeError(f"UNKNOWN_ACTION: {self._target} has no action {name!r}. "
                                  f"Actions: {', '.join(sorted(self._docs))}.")
@@ -74,8 +84,10 @@ cu = _Cu(*{binding})
 """
 
 _lock = threading.Lock()
-# conversation -> (execution identity, broker, runner)
-_runners: dict[str, tuple[tuple, Any, Any]] = {}
+# slot -> (run identity, broker, runner, the execution using it now or None, when it was last used)
+_runners: dict[str, tuple[tuple, Any, Any, str | None, float]] = {}
+# An interpreter unused this long is stopped.
+IDLE_SECONDS = 6 * 3600
 
 
 class CodeError(RuntimeError):
@@ -107,12 +119,16 @@ def _identity() -> tuple[str, str, int, str]:
     return execution_id, execution.current_attempt_id, execution.owner_lease.get("generation"), invocation
 
 
-def _runner(session: str):
-    """This agent's interpreter for the running attempt, started on first use.
+def _runner(session: str, operator: str):
+    """This agent's interpreter, started on first use and kept across its runs.
 
-    Each agent of a conversation (the main turn and every agent it starts)
-    has its own: one agent's code never replaces another's interpreter, whose
-    variables and running operations would be lost with it.
+    Each agent of a conversation (the conversation's own turns, and every
+    agent it starts) has its own: one agent's code never replaces another's
+    interpreter, whose variables and running operations would be lost with
+    it. The conversation's turns share one agent, so variables carry from one
+    turn to the next, as in a notebook; a later run takes the interpreter over
+    between calls (``bind_execution``). A run that finds it busy with another
+    run of the same agent gets one of its own for that run.
     """
     from openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox.broker import (GuiBroker,
         SubprocessGuiSteps)
@@ -122,21 +138,48 @@ def _runner(session: str):
 
     execution_id, attempt_id, generation, invocation = _identity()
     key = (execution_id, attempt_id, generation)
-    slot = run_slot(session, execution_id)
+    effects = SubprocessGuiSteps() if run_table_calls() is not None else default_control_service().effects
+    _reap()
     with _lock:
+        slot = operator or session
         held = _runners.get(slot)
-        if held and held[0] == key and not held[2]._closed:
-            held[1].bind_invocation(invocation)
+        if held and not held[2]._closed and held[0] != key and held[3] is not None:
+            # Another run of this agent is using it right now.
+            slot = run_slot(session, execution_id)
+            held = _runners.get(slot)
+        if held and not held[2]._closed:
+            if held[0] == key:
+                held[1].bind_invocation(invocation)
+            else:
+                held[1].bind_execution(effects=effects, execution_id=execution_id, attempt_id=attempt_id,
+                                       generation=generation, invocation_id=invocation)
+            _runners[slot] = (key, held[1], held[2], execution_id, time.monotonic())
             return held[1], held[2], slot
         if held:
             held[2].close()
-        effects = SubprocessGuiSteps() if run_table_calls() is not None else default_control_service().effects
         broker = GuiBroker(effects=effects, execution_id=execution_id,
                            attempt_id=attempt_id, generation=generation, invocation_id=invocation)
         runner = GuiPythonRunner(broker=broker)
         runner.__enter__()
-        _runners[slot] = (key, broker, runner)
+        _runners[slot] = (key, broker, runner, execution_id, time.monotonic())
         return broker, runner, slot
+
+
+def _done(slot: str) -> None:
+    """The call using this slot's interpreter ended: another run of the agent may take it over."""
+    with _lock:
+        held = _runners.get(slot)
+        if held:
+            _runners[slot] = (*held[:3], None, time.monotonic())
+
+
+def _reap() -> None:
+    """Stop the interpreters nobody has used for ``IDLE_SECONDS``; their variables go with them."""
+    now = time.monotonic()
+    with _lock:
+        idle = [slot for slot, held in _runners.items() if held[3] is None and now - held[4] > IDLE_SECONDS]
+    for slot in idle:
+        close(slot)
 
 
 def close(slot: str) -> None:
@@ -148,7 +191,7 @@ def close(slot: str) -> None:
 
 
 def run_slot(session: str, execution: str) -> str:
-    """The slot of one run's interpreter: each run of a conversation has its own."""
+    """The slot of the interpreter of a run that is an agent of its own (a job), whose operator key it is too."""
     return f"{session}\n{execution}"
 
 
@@ -322,35 +365,86 @@ def _others(provider: Provider, session: str) -> dict[str, list[str]]:
     return {name: sorted(targets) for name, targets in sorted(found.items())}
 
 
+def _binding(broker, provider: Provider, subject: dict, session: str, operator: str, *, no_scripts: bool,
+             judge: Judge | None, opener: Callable | None) -> list:
+    """Register ``provider`` with the broker for one call; what the interpreter builds a ``cu`` from."""
+    from ..type_guides import _family_text
+    surface = provider.surface()
+    granted = provider.approval(subject, provider.opening(subject))
+    names = [*surface.actions(), *vocabulary.carried(provider.family)]
+    methods = {name: _adapter(provider, surface, name, subject, session, operator) for name in names}
+    reads = _reads(provider.family)
+    if opener is not None:
+        methods["use"] = opener
+    handle = broker.register(target=provider.target, methods=methods,
+                             validate=_validator(provider, surface, subject, granted, no_scripts, judge),
+                             reads=lambda method, arguments: method == "use" or reads(method, arguments))
+    own = sorted({provider.family, *_ALIASES.get(provider.family, ())})
+    return [handle, provider.address(), _docs(surface, _family_text(provider.family)), names, own,
+            _others(provider, session)]
+
+
+def _allowed_now(provider: Provider, named: dict) -> bool:
+    """Whether an action call to this target would run now without asking: its approval is held, or the turn
+    is Bypass and the owner's rules allow it. Code cannot wait for an answer."""
+    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.permissions.policy import permission_decision
+    request, tool = get_turn_request(), _computer_use_tool()
+    if request is None or tool is None:
+        return False
+    args = {key: value for key, value in named.items() if key != "type" and value not in (None, "")}
+    return permission_decision(tool, request, {**provider.addressed(), "args": args}).outcome == "allow"
+
+
 def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: float = 60, operator: str = "",
         tool_args: dict | None = None) -> ToolReturn:
-    """Run ``code`` with ``cu`` bound to ``provider``, within ``subject``."""
+    """Run ``code`` with ``cu`` bound to ``provider``, within ``subject``.
+
+    ``cu.use(type=..., app=..., title=...)`` binds another target for the
+    rest of the call, when an action call to it would run now without asking.
+    """
+    from contextlib import ExitStack
     from openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox.runner import GuiRunnerError
     from openprogram.host.sandbox import SandboxUnavailable
+    from ..routing import registry
 
     timeout = max(1.0, min(float(timeout or 60), MAX_TIMEOUT))
+    operator = operator or session
     try:
-        broker, runner, slot = _runner(session)
+        broker, runner, slot = _runner(session, operator)
     except (CodeError, SandboxUnavailable, PermissionError) as exc:
         return ToolReturn(text=f"Error: code is unavailable here: {exc}", is_error=True)
-    surface = provider.surface()
-    handle = None
+    handles: list[str] = []
     stopped, result, unreported = None, None, 0
     # Read here, on the thread of the call: the broker checks each step on its own.
     no_scripts = _no_scripts()
     unrestricted = _unrestricted(tool_args or {**provider.addressed(), "args": subject, "code": code})
     judge = _as_action_calls(provider) if unrestricted else None
-    granted = provider.approval(subject, provider.opening(subject))
+    held = ExitStack()
+
+    def opener(arguments: dict, observation, context) -> ToolReturn:
+        from .. import tool as tool_module
+        named = {key: arguments.get(key) for key in ("device", "type", "app", "display", "title")}
+        try:
+            other, other_subject = tool_module.code_target(named, session)
+            if other.target == provider.target:
+                raise errors.BadArgument("cu is already that target; cu.use names another one.")
+            if not _allowed_now(other, named):
+                raise errors.PermissionMissing(
+                    f"{other.address()} is not approved for this conversation yet, and code cannot ask: call it "
+                    "once as an action call (computer_use(..., action=\"get_state\")), then use it here.")
+            held.enter_context(registry.operating(other, Call(conversation=session, agent=operator)))
+            binding = _binding(broker, other, other_subject, session, operator, no_scripts=no_scripts,
+                               judge=_as_action_calls(other) if unrestricted else None, opener=None)
+        except errors.CallError as exc:
+            return refused(exc)
+        handles.append(binding[0])
+        return ToolReturn(text=f"cu.use bound {other.address()}", json_data={"binding": binding})
+
     try:
-        from ..type_guides import _family_text
-        names = [*surface.actions(), *vocabulary.carried(provider.family)]
-        methods = {name: _adapter(provider, surface, name, subject, session, operator or session) for name in names}
-        handle = broker.register(target=provider.target, methods=methods,
-                                 validate=_validator(provider, surface, subject, granted, no_scripts, judge),
-                                 reads=_reads(provider.family))
-        own = sorted({provider.family, *_ALIASES.get(provider.family, ())})
-        binding = [handle, provider.address(), _docs(surface, _family_text(provider.family)), names, own,
-                   _others(provider, session)]
+        binding = _binding(broker, provider, subject, session, operator, no_scripts=no_scripts, judge=judge,
+                           opener=opener)
+        handles.append(binding[0])
         prelude = runner.execute(_PRELUDE.replace("{binding}", repr(json.loads(json.dumps(binding)))), timeout=10)
         if prelude.error:
             raise GuiRunnerError(prelude.error)
@@ -359,13 +453,15 @@ def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: 
         close(slot)
         stopped = exc
     finally:
-        if handle is not None:
+        for handle in handles:
             broker.revoke_resource(handle)
+        held.close()
         # Steps this call leaves without a result are reported by the call itself.
         try:
             unreported = broker.settle()
         except Exception:
             _log.warning("could not settle the steps of a code call", exc_info=True)
+        _done(slot)
     if stopped is not None:
         return ToolReturn(text=_stopped_text(stopped, timeout, unreported), is_error=True)
     parts = []

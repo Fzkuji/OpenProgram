@@ -5,8 +5,8 @@ never latest), read only through its download address (:data:`UPDATES_URL`),
 never the REST API:
 
 * ``channel.json``: the newest announced release, what installs take;
-* ``latest.json``: every publish, daily syncs included, for the development
-  instance and tests (``OPENPROGRAM_UPDATE_POINTER=latest``);
+* ``latest.json``: every publish, daily syncs included, what an App on the
+  Preview channel takes (``OPENPROGRAM_UPDATE_POINTER=latest``);
 * ``pack-<12 hex>.pack``: the objects, fetched as byte ranges;
 * ``runtime-<platform>-<base>.json``: a runtime layer the Release workflow
   built and uploaded, waiting for the publish that names it;

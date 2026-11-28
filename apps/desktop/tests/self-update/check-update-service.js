@@ -1223,6 +1223,46 @@ async function checkChannel(directory) {
   assert.equal(make(standIn(channel)).getState().status, "up-to-date");
   assert.equal((await make(standIn(channel)).check({ force: true })).status, "up-to-date", "the running sequence is current");
 
+  // Preview reads latest.json, which names every publish, and passes its channel to the updater.
+  {
+    const previewPath = path.join(directory, "preview-state.json");
+    const latest = { ...channel, pointer: "latest", sequence: 60, announce: false, notes: "daily sync" };
+    const files = {
+      "channel.json": Buffer.from(JSON.stringify(seal(channel), null, 1)),
+      "latest.json": Buffer.from(JSON.stringify(seal(latest), null, 1)),
+    };
+    const both = async (requestUrl, options) => {
+      const name = requestUrl.split("/").pop();
+      if (requestUrl.startsWith("https://github.com/Fzkuji/OpenProgram/releases/download/updates/") && files[name]) {
+        return new Response(files[name]);
+      }
+      return githubStandIn(releaseWith("1.0.0", [])).fetchImpl(requestUrl, options);
+    };
+    const channels = [];
+    const previewRunning = { sequence: 42, shell_compat: 1, shellCompat: { min: 1, max: 1 } };
+    const service = make(both, {
+      statePath: previewPath,
+      readRunningBuild: () => previewRunning,
+      prepareVersionUpdate: async (picked) => { channels.push(picked); return { ok: true, outcome: "prepared", prepared: true, applied: false }; },
+    });
+    assert.equal((await service.check({ force: true })).status, "up-to-date", "Stable has nothing newer");
+    const preview = await service.setUpdateChannel("preview");
+    assert.equal(preview.updateChannel, "preview");
+    assert.equal(preview.status, "available", "Preview offers the daily sync");
+    assert.equal(preview.release.latestVersion, "1.0.1 Preview ddddddd");
+    assert.equal(preview.release.releaseNotes, "daily sync");
+    await service.download();
+    assert.deepEqual(channels, ["preview"], "the updater is told to read latest.json");
+    assert.equal(readStateFile(previewPath).updateChannel, "preview");
+    const back = await service.setUpdateChannel("stable");
+    assert.equal(back.updateChannel, "stable");
+    assert.equal(back.readyVersion, null);
+    await assert.rejects(service.setUpdateChannel("nightly"), /unknown update channel/);
+    // latest.json is not taken as channel.json, nor channel.json as latest.json.
+    files["channel.json"] = files["latest.json"];
+    assert.equal((await service.check({ force: true })).status, "error");
+  }
+
   // A replayed, older channel is no update and no error.
   running = { ...running, sequence: 30 };
   const replay = await make(standIn({ ...channel, sequence: 41 })).check({ force: true });

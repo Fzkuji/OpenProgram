@@ -17,7 +17,7 @@ installLoader();
 const window = installDom();
 const { createElement: h, useRef } = await import("react");
 const { useTuckBackdrop, tuckedShift } = await import("../../../../components/chat/composer/controls/use-tuck-backdrop.ts");
-const { visibleComposerHeight, COMPOSER_TUCK_SHIFT_EVENT, COMPOSER_RESERVE_SLIDE_EVENT, COMPOSER_SLIDING_ATTR } = await import("../../../../lib/chat/history/chat-scroll.ts");
+const { visibleComposerHeight, COMPOSER_TUCK_SHIFT_EVENT, COMPOSER_SLIDING_ATTR } = await import("../../../../lib/chat/history/chat-scroll.ts");
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -87,14 +87,10 @@ test("a toggle moves the mask at once and the covered height after the slide", a
   const view = await render(h(Area, { store }));
   const area = view.container.querySelector("[data-area]");
   let told = 0;
-  const slides = [];
   area.addEventListener(COMPOSER_TUCK_SHIFT_EVENT, () => { told += 1; });
-  area.addEventListener(COMPOSER_RESERVE_SLIDE_EVENT, (event) => { slides.push(event.detail); });
   await view.act(async () => { store.set(true); });
   assert.equal(area.style.getPropertyValue("--composer-tuck-shift"), "28px");
   assert.ok(area.hasAttribute(COMPOSER_SLIDING_ATTR));
-  assert.equal(slides.length, 1);
-  assert.equal(slides[0].by, 28);
   assert.equal(told, 0);
   await view.act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
   assert.equal(told, 1);
@@ -102,7 +98,7 @@ test("a toggle moves the mask at once and the covered height after the slide", a
   await view.unmount();
 });
 
-test("the mask, the rows and the reserve move on the compositor, on one spring", () => {
+test("the mask and the rows move on the compositor, on one spring; the transcript's text stays", () => {
   const css = read("components/chat/composer/composer.module.css");
   assert.match(css, /inset: 12px 0 0;\n  transform: translateY\(var\(--composer-tuck-shift, 0px\)\);/);
   assert.match(css, /top: -16px;\n  transform: translateY\(var\(--composer-tuck-shift, 0px\)\);/);
@@ -113,5 +109,8 @@ test("the mask, the rows and the reserve move on the compositor, on one spring",
   assert.match(read("components/chat/composer/input/use-composer-input-effects.ts"), /visibleComposerHeight\(element\)/);
   assert.match(read("components/chat/pane/peer-session-pane.tsx"), /visibleComposerHeight\(target\)/);
   assert.match(read("components/chat/composer/index.tsx"), /useTuckBackdrop\(inputAreaRef, tuck\.store, tuck\.enabled\)/);
-  assert.match(read("components/chat/messages/list/use-chat-area-stick.ts"), /document\.addEventListener\(COMPOSER_RESERVE_SLIDE_EVENT, onReserveSlide\)/);
+  const stick = read("components/chat/messages/list/use-chat-area-stick.ts");
+  assert.match(stick, /if \(column && reserveOnly && !sendWaiting && !jumpingRef\.current && area\.clientHeight > 0\) keepPlace\(\);/);
+  assert.doesNotMatch(stick, /\.animate\(/);
+  assert.match(read("app/styles/chat/pane/transcript.css"), /max\(calc\(var\(--main-composer-height, 0px\) \+ 24px\), var\(--composer-hold, 0px\)\)/);
 });

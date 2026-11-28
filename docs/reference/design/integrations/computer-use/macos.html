@@ -121,6 +121,24 @@
 </tbody>
 </table>
 
+<h2 id="working-while-locked">Working while the screen is locked</h2>
+
+<p>Codex keeps operating a locked Mac when the user turns it on. On this computer it installed an authorization plug-in and changed the unlock rule; ours is the same design under our signing team (P7U5M4PX5L).</p>
+
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col"></th></tr></thead>
+<tbody>
+<tr><th scope="row">Unlock rule</th><td><code translate="no">system.login.screensaver</code> becomes one of two: a rule whose mechanism is the plug-in's <code translate="no">allow</code>, then <code translate="no">use-login-window-ui</code>, the password. Codex's rule is <code translate="no">com.openai.sky.CUAService.AuthorizationPlugin.remote</code> (<code translate="no">evaluate-mechanisms</code>, one try).</td></tr>
+<tr><th scope="row">Plug-in</th><td>A bundle in <code translate="no">/Library/Security/SecurityAgentPlugins</code>. Its mechanism connects to a Unix socket the worker opens, checks from the peer's audit token that the other end is signed by our team with our identifier, and allows only on an answer for the unlock attempt in progress; anything else falls through to the password.</td></tr>
+<tr><th scope="row">When the worker allows</th><td>Only with <code translate="no">computer_use.locked_use</code> on, during a turn the user attends and wrote (never a scheduled run or outside text), for one attempt that expires in seconds.</td></tr>
+<tr><th scope="row">Unlocking</th><td><code translate="no">_unlocked</code> asks <code translate="no">locked_use.unlock</code>, which wakes the display, arms one attempt and confirms the login window's password field; on failure the call fails as not dispatched, saying why it stays locked.</td></tr>
+<tr><th scope="row">While unlocked</th><td>A shield covers every display, saying OpenProgram is using the Mac. Any physical key or pointer input locks it again at once and pauses automatic unlock until the user unlocks by hand. Our own events do not count: they are posted to processes, not from the HID system.</td></tr>
+<tr><th scope="row">Locking again</th><td>Each unlock is leased to its run. The Mac locks when the last run ends, after 60 s with no step, on physical input, or if the shield dies.</td></tr>
+<tr><th scope="row">Installing</th><td>Writing the bundle and the rule needs an administrator, once, when the user turns the setting on; turning it off restores the rule.</td></tr>
+<tr><th scope="row">Signature</th><td>The plug-in answers only the Developer ID signed runtime, so it works in a release, not in an ad-hoc signed build.</td></tr>
+</tbody>
+</table>
+
 <h2 id="implementation-status">Implementation status</h2>
 
 <table class="stack fixed">
@@ -129,6 +147,7 @@
 <tr><th scope="row">Implemented</th><td>windows on other Spaces, tested from Desktop 1 against Calculator on Desktop 2 (listing, screenshot, element presses computing 7×6, a coordinate click, a scroll, the key errors), with the pointer and the front app unchanged and the window left on its Space; inserting text there is not covered, since Calculator has no text field.</td></tr>
 <tr><th scope="row">Implemented on macOS</th><td>following a newly opened window, file-dialog detection with the key refusal, and <code translate="no">open_file</code>, tested against Preview and PDF Expert (Open dialog followed, keys refused, Cancel pressed, a PDF opened and its text read) with the front app unchanged throughout, plus unit tests.</td></tr>
 <tr><th scope="row">Implemented on macOS</th><td>following a dialog that leaves the focus where it was, telling the out-of-process dialog by the window list, reading it from the service process, refusing keys while it is open beside the focused window, and cancelling it from <code translate="no">open_file</code> have unit tests; of these only the window-list detection has run live, against PDF Expert's Open dialog. Not implemented on Linux and Windows.</td></tr>
+<tr><th scope="row">Implemented on macOS, not run live</th><td>working while the screen is locked (<a href="#working-while-locked">above</a>), in <a href="https://github.com/Fzkuji/OpenProgram/tree/main/openprogram/programs/tools/computer_use/computer_use/desktop/macos/locked_use"><code translate="no">locked_use/</code></a>: the plug-in compiles and the rule merge was checked on a real rule; who may unlock, the one attempt, leases and the lock check have unit tests.</td></tr>
 </tbody>
 </table>
 

@@ -684,5 +684,6 @@
   "Codex subagent and memory models, what it applies to, and background compaction": "Codex 的子智能体和记忆模型、作用范围，以及后台压缩",
   "The model Codex's subagents start on and the one it writes its memories with, each left out for Codex's own; scope profile wires only `codex -p openprogram`; async turns on Codex's background compaction, at its own 65% of the window or at the share given.": "Codex 子智能体启动时用的模型和它写记忆用的模型，不填则用 Codex 自己的；作用范围为 profile 时只接入 `codex -p openprogram`；async 打开 Codex 的后台压缩，在它自己的窗口 65% 处，或在给定的比例处。",
   "Claude Code Opus, Sonnet, Haiku and subagent models": "Claude Code 的 Opus、Sonnet、Haiku 和子智能体模型",
-  "The model each Claude Code tier and its subagents run on; one left out uses the Claude Code model.": "Claude Code 每一档和它的子智能体使用的模型；未填的使用 Claude Code 模型。"
+  "The model each Claude Code tier and its subagents run on; one left out uses the Claude Code model.": "Claude Code 每一档和它的子智能体使用的模型；未填的使用 Claude Code 模型。",
+  "When on (macOS), a computer_use turn you attend, such as one you start from your phone, unlocks the locked Mac to operate its applications: every display shows that OpenProgram is using it, any key or pointer touch locks it again, and it locks when the turn ends. Scheduled runs never unlock it. Turning it on installs an unlock plug-in and asks for an administrator's password; off removes it. Off by default.": "开启后（macOS），你在场的 computer_use 回合（比如从手机发起的）会解锁已锁定的 Mac 来操作应用：每块屏幕都显示 OpenProgram 正在使用，按任意键或碰一下指针就重新锁上，回合结束也会锁上。定时运行从不解锁。开启时会安装解锁插件并要求管理员密码；关闭则移除。默认关闭。"
 }

@@ -46,7 +46,7 @@ from ...actions import vocabulary
 from ...contract import Approval, Call, Described, Provider, Row, Steps
 from .built_in import shortcut_line, with_include
 from .tabs import _Table, _guard, _public, _table, _turn, identify
-from . import tabs
+from . import snapshot_changes, tabs
 
 
 _log = logging.getLogger(__name__)
@@ -103,9 +103,10 @@ class UserBrowser(Provider):
                 "signed-in state; otherwise leave app out for OpenProgram's own browser. A tab's id from list_tabs "
                 "(such as tk3fa) stays the same across calls; a step without tab acts on the tab you used last here, "
                 "at first the tab {first}; once that tab is gone otherwise than by your close_tab, such a step "
-                "answers BAD_ARGUMENT until you pass title. close_tab closes only a tab the call names. Here "
-                "get_state always returns the whole page, never only what changed, and every other step returns the "
-                "page after it. ")
+                "answers BAD_ARGUMENT until you pass title. close_tab closes only a tab the call names. As in "
+                "OpenProgram's own browser, every step returns what changed on the page since you last saw it "
+                "(<changed> lines; [unchanged] stands for parts you have seen), or the whole page on a new address; "
+                "get_state(full=true) returns the whole page. ")
         if self.engine == "safari":
             return head.format(how="AppleScript", first="in front in Safari's front window") + (
                 "Safari runs these scripts only while Develop → \"Allow JavaScript from Apple Events\" is on; a call "
@@ -273,7 +274,7 @@ class UserBrowser(Provider):
             if opened is not None:
                 with _guard:
                     tabs._current[self._agent(call)] = opened["id"]
-            return self._answer(result, opened, "opened")
+            return self._answer(result, opened, "opened", seen=(self._agent(call), True))
         if action == "close_tab":
             if row is None:
                 raise errors.BadArgument("close_tab closes only a tab the call names: pass title, an id from list_tabs.")
@@ -284,15 +285,18 @@ class UserBrowser(Provider):
                     table.ids.pop(key)
                 table.urls.pop(row["id"], None)
                 table.present.discard(row["id"])
+                for key in [key for key in tabs._seen if key[:2] == (call.conversation, self.name) and key[3] == row["id"]]:
+                    tabs._seen.pop(key)
                 # Only the caller's own tab is forgotten: another agent that used it gets BAD_ARGUMENT naming it
                 # rather than act on whichever tab the browser selects next.
                 if tabs._current.get(self._agent(call)) == row["id"]:
                     tabs._current.pop(self._agent(call))
             return f"closed tab {row['id']} · {row.get('title') or '(untitled)'} · {row.get('url') or ''}", [], \
                 {"ok": True, "tab": row["id"]}, False
+        whole = bool(args.pop("full", False)) if action == "get_state" else False
         result = session.run(action, args)
         self._raise(result, action)
-        return self._answer(result, row, "")
+        return self._answer(result, row, "", seen=None if action == "find" else (self._agent(call), whole))
 
     def _agent(self, call: Call) -> tuple[str, str, str]:
         return call.conversation, self.name, call.agent
@@ -368,8 +372,8 @@ class UserBrowser(Provider):
             return f"no tab of {self.label} is shared with the extension"
         return f"no tab of {self.label} is open"
 
-    def _answer(self, result: dict[str, Any], row: dict[str, Any] | None,
-                verb: str) -> tuple[str, list[bytes], Any, bool]:
+    def _answer(self, result: dict[str, Any], row: dict[str, Any] | None, verb: str,
+                seen: tuple[tuple[str, str, str], bool] | None = None) -> tuple[str, list[bytes], Any, bool]:
         images = result.pop("_images", [])
         said = str(result.get("result") or result.get("message") or "")
         failed = result.get("ok") is False
@@ -379,12 +383,30 @@ class UserBrowser(Provider):
             title = self.extension.ExtensionBrowser.page_title(said) or str(row.get("title") or "")
             lines.append(f"{verb + ' ' if verb else ''}tab {row['id']} · {title or '(untitled)'} · {url}")
             result["tab"] = row["id"]
+            said = self._changed(said, url, (*seen[0], row["id"]), whole=seen[1]) if seen and not failed else said
+            if seen and not failed:
+                result["result"] = said
         if "found" in result:
             found = result.pop("found")
             lines.append("found:\n" + ("\n".join(found) if found else "(nothing on the page matches)"))
         elif said:
             lines.append(said)
         return "\n".join(lines), images, result, failed
+
+    @staticmethod
+    def _changed(said: str, url: str, key: tuple[str, str, str, str], *, whole: bool) -> str:
+        """``said`` with its page outline as what changed since this agent last saw the tab, as in OpenProgram's
+        own browser; the whole outline when asked for (``full``), on a new address, or when nothing was seen."""
+        outline = snapshot_changes.outline(said)
+        if outline is None:
+            return said
+        with _guard:
+            before = tabs._seen.get(key)
+            tabs._seen[key] = (url, outline)
+        if whole or before is None or before[0] != url:
+            return said
+        shown = snapshot_changes.changes(before[1], outline)
+        return said if shown is None else snapshot_changes.replace(said, shown)
 
     def _raise(self, result: dict[str, Any], action: str) -> None:
         """The coded failure a result stands for; a failure without a code is answered in its own words."""
@@ -453,6 +475,8 @@ class UserBrowser(Provider):
         key = (call.conversation, self.name)
         with _guard:
             tabs._current.pop(self._agent(call), None)
+            for seen in [seen for seen in tabs._seen if seen[:3] == self._agent(call)]:
+                tabs._seen.pop(seen)
             users = tabs._users.get(key)
             if users is None:
                 return

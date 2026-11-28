@@ -376,6 +376,7 @@ writer=controller</pre>
 <tbody>
 <tr><th scope="row">Attempts</th><td>The worker truncates them every 10 minutes and on clean shutdown, and a start losing the worker lock takes its entry back, so entries count abnormal ends only</td></tr>
 <tr><th scope="row">Service managers</th><td>launchd, Scheduled Task and systemd all call the stable launcher path</td></tr>
+<tr><th scope="row">macOS login job</th><td>Each managed worker start rewrites <code translate="no">ai.openprogram.worker.plist</code> for the launcher, with no base path in its environment (the CLI adds the current base) and the App's <code translate="no">OPENPROGRAM_APP_PATH</code>; it unloads a stale job that has no process and loads nothing, so launchd starts the worker at the next login. <code translate="no">KeepAlive={SuccessfulExit=false}</code>: a crash is restarted, a <code translate="no">SIGTERM</code> from a switch or the shell is not. A login start that finds the App's worker running exits 0.</td></tr>
 <tr><th scope="row">macOS helper</th><td><code translate="no">identity/OpenProgram.app</code> keeps one path and signature, so privacy grants stay; it carries <code translate="no">com.apple.security.cs.disable-library-validation</code></td></tr>
 </tbody>
 </table>

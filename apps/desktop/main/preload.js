@@ -271,6 +271,8 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
   updates: {
     getState: () => ipcRenderer.invoke("updates:get-state"),
     check: () => ipcRenderer.invoke("updates:check"),
+    setChannel: (channel) =>
+      ipcRenderer.invoke("updates:set-channel", channel === "preview" ? "preview" : "stable"),
     setAutomaticChecks: (enabled) =>
       ipcRenderer.invoke("updates:set-automatic-checks", Boolean(enabled)),
     download: () => ipcRenderer.invoke("updates:download"),

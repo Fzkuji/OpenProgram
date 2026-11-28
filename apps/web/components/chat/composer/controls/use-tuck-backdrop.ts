@@ -13,23 +13,19 @@
  * on the composer root; it moves the mask by a transform, and while a
  * toggle slides the root carries COMPOSER_SLIDING_ATTR, which gives that
  * transform the rows' spring as a CSS transition. The transcript does not
- * restyle during the slide: COMPOSER_RESERVE_SLIDE_EVENT tells it, at the
- * toggle, how far its reserve will move, so a transcript following the
- * latest rides that distance as a transform (use-chat-area-stick.ts), and
- * COMPOSER_TUCK_SHIFT_EVENT fires once the slide has ended, when the
- * height publishers write the new covered height (visibleComposerHeight)
- * and the ride is dropped in the same frame. Every frame of the slide is
- * the compositor's; the page's own style and layout work happens at the
+ * restyle during the slide: COMPOSER_TUCK_SHIFT_EVENT fires once the slide
+ * has ended, when the height publishers write the new covered height
+ * (visibleComposerHeight). The transcript's text stays where it is either
+ * way (use-chat-area-stick.ts). Every frame of the slide is the
+ * compositor's; the page's own style and layout work happens at the
  * toggle (the box and its rows only) and after the slide.
  */
 import { useLayoutEffect, type RefObject } from "react";
 import { useReducedMotion } from "framer-motion";
 import {
-  COMPOSER_RESERVE_SLIDE_EVENT,
   COMPOSER_TUCK_SHIFT_EVENT,
   COMPOSER_TUCK_SHIFT_VAR,
   COMPOSER_SLIDING_ATTR,
-  type ReserveSlide,
 } from "@/lib/chat/history/chat-scroll";
 import type { TuckStore } from "./use-tucked-controls";
 
@@ -51,16 +47,6 @@ export function tuckedShift(area: HTMLElement): number {
   return Math.max(0, next.offsetTop - row.offsetTop - BACKDROP_MARGIN);
 }
 
-/** The slide's timing, from the --composer-tuck-* tokens. */
-function slideTiming(area: HTMLElement): { duration: number; easing: string } {
-  const style = getComputedStyle(area);
-  const duration = parseFloat(style.getPropertyValue("--composer-tuck-duration"));
-  return {
-    duration: Number.isFinite(duration) ? duration : 500,
-    easing: style.getPropertyValue("--composer-tuck-easing").trim() || "ease-out",
-  };
-}
-
 export function useTuckBackdrop(areaRef: RefObject<HTMLElement | null>, store: TuckStore, enabled: boolean) {
   const reduced = useReducedMotion();
 
@@ -70,9 +56,6 @@ export function useTuckBackdrop(areaRef: RefObject<HTMLElement | null>, store: T
     let shift = 0;
     let tucked: boolean | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    // The tokens are fixed: read once here, not in the click, where the
-    // read forced a style pass right after the mask's shift was written.
-    const timing = slideTiming(area);
     const publish = () => area.dispatchEvent(new Event(COMPOSER_TUCK_SHIFT_EVENT));
     const write = (value: number) => {
       shift = value;
@@ -95,8 +78,6 @@ export function useTuckBackdrop(areaRef: RefObject<HTMLElement | null>, store: T
       write(target);
       if (instant || target === from) { publish(); return; }
       area.setAttribute(COMPOSER_SLIDING_ATTR, "");
-      const detail: ReserveSlide = { by: target - from, ...timing };
-      area.dispatchEvent(new CustomEvent(COMPOSER_RESERVE_SLIDE_EVENT, { bubbles: true, detail }));
       timer = setTimeout(() => { settle(); publish(); }, SLIDE_MS);
     };
     apply();

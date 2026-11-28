@@ -225,11 +225,16 @@ Changed devices, as they are now:
 <tr><th scope="row">有自己提示的回合</th><td>签到、验证或为任务启动的 agent 没有更早的说明可比，所以整张列表放进它系统提示的能力段（<code translate="no">components._build_tool_sections</code>，取自 <code translate="no">computer_use</code> 登记的段落）。</td></tr>
 <tr><th scope="row">回合中途连上的设备</th><td>在下一条用户消息旁边出现。在那之前指名它的调用会被拒绝，并附上现在列出的目标，和其他未知目标一样。</td></tr>
 <tr><th scope="row">指南</th><td>某一类型（<code translate="no">window</code>、<code translate="no">screen</code>、<code translate="no">browser</code>）的指南随第一次操作该类型目标的调用送出。某个目标第一次被操作时再送出几行目标说明：它在哪台机器、什么操作系统、缺什么、快捷键是什么。</td></tr>
+<tr><th scope="row">先用连接的工具</th><td>API 做应用的事比点窗口更快、更稳，所以工具描述要求有直接做这件事的工具就先用它；会话里第一次调用某个应用的窗口时，会写出名字和它对得上的已连接 MCP 服务器，以及本轮能调用的工具（<code translate="no">routing/connectors.py</code>）。</td></tr>
+<tr><th scope="row">对上服务器</th><td>Codex 也是这样：<code translate="no">@Slack</code> 先走它的 Slack 插件，再轮到 Computer Use。两边名字共享一个产品词才算对上，厂商词（Microsoft、Google……）单独不算。每个会话、每个应用只说一次，只针对这台电脑的窗口。</td></tr>
 <tr><th scope="row">结果抬头</th><td>来自另一台设备的结果以调用对它的写法开头：<code translate="no">[device="lab", type="screen"]</code>。环境是另一台机器的对话里，来自这台电脑的结果也加抬头：<code translate="no">[type="window", this computer]</code>。</td></tr>
 <tr><th scope="row">缺少权限</th><td>目标照样列出并附注；调用时回答 <code translate="no">PERMISSION_MISSING:</code>，并说明在哪里授权。</td></tr>
 <tr><th scope="row">代码</th><td><code translate="no">cu</code> 只是这次调用的目标，且限于调用写明的对象；它的授权和一次动作调用完全一样，在 Bypass 下每一步也照样受主人的拒绝和询问规则约束，和一次动作调用一样。无人值守的回合，或依据非主人所写文字工作的回合（交接、自动 Goal 回合），代码不运行页面脚本。</td></tr>
-<tr><th scope="row">在两个目标上用代码</th><td>要操作两个目标就调用两次，解释器里的变量会在两次之间保留。每一步各自取锁。</td></tr>
-<tr><th scope="row"><code translate="no">cu</code></th><td>它的方法就是目标的动作（<code translate="no">await cu.click(element=3)</code>）；用另一个目标命名的属性会报错并给出该发的调用，只提现在列出的目标；用它自己类型命名的属性也会报错，因为 <code translate="no">cu</code> 本身就是这个目标。某一步指定了别的应用、窗口、标签页或显示器，回答 <code translate="no">BAD_ARGUMENT:</code>。</td></tr>
+<tr><th scope="row">在两个目标上用代码</th><td><code translate="no">cu.use(type=…, app=…, title=…)</code> 在这次调用剩下的部分里绑定另一个目标，返回它自己的 <code translate="no">cu</code>；前提是对它的动作调用现在不用询问就能运行：已经有批准，或者本轮是 Bypass 且主人的规则允许。否则回答 <code translate="no">PERMISSION_MISSING:</code>，模型先用一次动作调用这个目标，因为代码没法等用户回答。</td></tr>
+<tr><th scope="row">为什么在代码里绑定</th><td>和 Codex 的 <code translate="no">cua_repl</code> 一样（一个脚本能绑定任何应用或标签），一次调用就能把一个应用里的内容抄到另一个应用。每一步各自取锁。</td></tr>
+<tr><th scope="row">解释器的寿命</th><td>会话里每个智能体一个解释器：会话自己的回合共用一个，所以变量跨回合保留，和 Codex 的 REPL 一样；为任务启动的智能体有自己的，随它的运行结束。</td></tr>
+<tr><th scope="row">之后的运行</th><td>之后的运行在两次调用之间接管解释器（<code translate="no">GuiBroker.bind_execution</code>），它的步骤按那次运行记录和放行，在那次运行的上下文里执行。发现解释器正被同一智能体的另一次运行占用时，这次运行另起一个。闲置六小时的解释器会停掉，会话删除时也会停掉。</td></tr>
+<tr><th scope="row"><code translate="no">cu</code></th><td>它的方法就是目标的动作（<code translate="no">await cu.click(element=3)</code>）；用另一个目标命名的属性会报错并给出绑定它的 <code translate="no">cu.use(...)</code>，只提现在列出的目标；用它自己类型命名的属性也会报错，因为 <code translate="no">cu</code> 本身就是这个目标。某一步指定了别的应用、窗口、标签页或显示器，回答 <code translate="no">BAD_ARGUMENT:</code>。</td></tr>
 <tr><th scope="row">隐藏</th><td>一个目标都没有时，不提供这个工具。</td></tr>
 </tbody>
 </table>

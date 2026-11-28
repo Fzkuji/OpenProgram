@@ -21,6 +21,7 @@ irm https://fzkuji.github.io/OpenProgram/install.ps1 | iex</code></pre>
 <ul>
 <li>macOS: picks the complete DMG for the architecture, downloads it to the location you choose, verifies byte count and SHA-256, and opens it. The shell and complete product runtime are replaced together. Unsigned packages: <a href="install.html#macos">Open Anyway</a>.</li>
 <li>The App looks for an update 30 s after it starts, then every hour.</li>
+<li><strong>Settings → Versions and Updates → Update channel</strong>: <strong>Stable</strong> offers releases only; <strong>Preview</strong> offers every new build before it is released. Back on Stable, the App keeps its version until a release passes it.</li>
 <li>Windows, Linux: run <code translate="no">openprogram upgrade</code> in the version store; a newer App shell comes in the same update and is swapped in on restart. Only a deb takes the App file, when the release needs a newer shell.</li>
 <li>Windows App file: verifies release metadata, file length and SHA-256. A signed App also requires a valid Authenticode signature from the same publisher; only an App built unsigned accepts an unsigned installer.</li>
 <li>Downloads go through the system proxy and resume after a dropped connection. When GitHub's API refuses or does not answer, the App finds the release through GitHub's web pages.</li>

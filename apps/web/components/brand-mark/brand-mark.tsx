@@ -22,7 +22,7 @@ import { motion, useAnimation, useReducedMotion } from "framer-motion";
 import { HOVER_POP_FILL, HOVER_SPRING, followHostHover } from "@/components/ui/hover-pop";
 import { cn } from "@/lib/utils";
 
-import { fitInk, wholeViewBox, type InkBounds } from "./fit";
+import { fitInk, wholeViewBox, type InkBounds, type Optical } from "./fit";
 import { INK_BOUNDS } from "./ink-bounds.generated";
 
 export interface BrandLogo {
@@ -33,6 +33,8 @@ export interface BrandLogo {
   /** The picture shown on a dark theme, for a logo whose own background would glare there
    *  (Codex's white tile). */
   darkUrl?: string;
+  /** Size and place corrections in a filled box (fit="fill"); see Optical in ./fit. */
+  optical?: Optical;
 }
 
 /** Where a logo's ink sits; a logo the generator has not measured counts
@@ -98,8 +100,8 @@ function ContainedBrandMark({ logo, size = 16, color = "currentColor", className
 }
 
 /** Where a logo's dark-theme picture sits in the box: fitted by its own ink. */
-function darkDrawing(url: string, size: number): CSSProperties {
-  const fit = fitInk(inkBoundsFor(url), size);
+function darkDrawing(url: string, size: number, optical?: Optical): CSSProperties {
+  const fit = fitInk(inkBoundsFor(url), size, optical);
   return { left: fit.left, top: fit.top, width: fit.width, height: fit.height };
 }
 
@@ -115,7 +117,7 @@ function FilledBrandMark({ logo, size = 16, color = "currentColor", className, a
     return followHostHover(element, () => void pop.start("animate"), () => void pop.start("normal"));
   }, [pop, reduced]);
 
-  const fit = fitInk(inkBoundsFor(logo.url), size);
+  const fit = fitInk(inkBoundsFor(logo.url), size, logo.optical);
   const drawing: CSSProperties = {
     position: "absolute",
     left: fit.left,
@@ -145,7 +147,7 @@ function FilledBrandMark({ logo, size = 16, color = "currentColor", className, a
         logo.darkUrl ? (
           <>
             <img src={logo.url} alt="" draggable={false} style={drawing} data-logo-theme="light" />
-            <img src={logo.darkUrl} alt="" draggable={false} style={{ ...drawing, ...darkDrawing(logo.darkUrl, size) }}
+            <img src={logo.darkUrl} alt="" draggable={false} style={{ ...drawing, ...darkDrawing(logo.darkUrl, size, logo.optical) }}
               data-logo-theme="dark" />
           </>
         ) : <img src={logo.url} alt="" draggable={false} style={drawing} />

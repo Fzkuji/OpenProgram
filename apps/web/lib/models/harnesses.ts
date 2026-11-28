@@ -80,7 +80,9 @@ export function harnessOf(provider: string | null | undefined): string | null {
 const AGENT_LOGOS: Record<string, string> = {
   // Codex lives in the ChatGPT app now, so it shows ChatGPT's mark.
   codex: "openai", "codex-harness": "openai",
-  "claude-code": "claudecode", "claude-code-harness": "claudecode",
+  "claude-code": "anthropic", "claude-code-harness": "anthropic",
+  // OpenProgram's own engine: its small mark, not the App's icon, which blurs at 16 px.
+  [OPENPROGRAM_HARNESS]: "openprogram",
   "deepseek-harness": "deepseek", "gemini-cli-harness": "google", "gemini-cli": "google",
 };
 /** Agent names as people know them, for marks, hover cards and the

@@ -237,15 +237,30 @@ def restrict_workspace_permissions(base: Path) -> int:
     return changed
 
 
+def _owner_only_marker(base: Path) -> Path:
+    """Left in a workspace once every path in it is owner-only."""
+    return base / ".git" / "openprogram-owner-only"
+
+
 def _migrate_permissions_once(base: Path) -> None:
+    # Once per workspace, not per process: the walk stats every path, and
+    # a worker start would pay for it every time.
     if base in _permissions_migrated:
         return
     _permissions_migrated.add(base)
+    marker = _owner_only_marker(base)
+    if marker.is_file():
+        return
     changed = restrict_workspace_permissions(base)
     if changed:
         logger.info(
             "memory: restricted %d workspace path(s) to owner-only", changed,
         )
+    try:
+        if marker.parent.is_dir():
+            marker.touch(mode=_MEMORY_FILE_MODE)
+    except OSError:
+        pass
 
 
 def ensure() -> Path:

@@ -200,6 +200,7 @@ def test_an_existing_world_readable_workspace_is_migrated(tmp_path, monkeypatch)
         path.chmod(0o755 if path.is_dir() else 0o644)
     root.chmod(0o755)
     store._permissions_migrated.discard(root)
+    store._owner_only_marker(root).unlink(missing_ok=True)
 
     store.ensure()
 

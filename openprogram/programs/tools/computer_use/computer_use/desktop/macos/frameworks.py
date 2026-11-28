@@ -201,12 +201,21 @@ def _screen_locked() -> bool:
 
 
 def _unlocked() -> None:
-    """Stop a read or a step while the screen is locked, before anything is asked of the app."""
-    if _screen_locked():
+    """Stop a read or a step while the screen is locked, before anything is asked of the app.
+
+    With ``computer_use.locked_use`` on, a turn the owner attends unlocks it
+    first (``locked_use``); a step on a Mac OpenProgram opened keeps it open.
+    """
+    from . import locked_use
+    if not _screen_locked():
+        locked_use.touch()
+        return
+    why = locked_use.unlock()
+    if why:
         raise NotDispatched(
             "The Mac's screen is locked. macOS lets no application window be read or operated while it is "
-            "locked; the applications and their windows are still open. Continue once the user has unlocked "
-            "the screen.")
+            f"locked; the applications and their windows are still open. It stays locked: {why}. Continue "
+            "once the user has unlocked the screen.")
 
 
 def _appkit():

@@ -40,8 +40,9 @@
 <tr><th scope="row">浮层</th><td><code translate="no">--main-composer-height</code>，实测的输入框高度</td><td>输入框根节点，实测</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">latestScrollTop = max(0, scrollHeight - clientHeight)</code>。留白随输入框变高变矮，所以最后一行下面的空间每次打开都是同一个大小。</p>
-<p class="note">输入框滑到新高度时（上下两行收起、函数表单展开或收起），根元素带 <code translate="no">data-composer-sliding</code>，并用 <code translate="no">composer-reserve-slide</code> 告知要移动的距离。留白在滑动结束后才写入；期间停在最新处的对话记录以合成层位移跟着走，留白落定的那一帧去掉位移。滑动的每一帧都不重算对话记录的样式和布局。</p>
+<p class="note"><code translate="no">latestScrollTop = max(0, scrollHeight - clientHeight)</code>。留白随输入框变高变矮，所以定位视图时最后一行下面的空间总是同一个大小。</p>
+<p class="note">输入框从不挪动文字。输入框变高时留白加长但视图不动，最后几行被盖住，直到读者自己滚动。变矮时视图本会被截到新的底部，所以内容列用 <code translate="no">--composer-hold</code> 保留原来的空间，等视图因别的原因移动时（向上滚动、回复变长、发送、跳到最新）再收回。</p>
+<p class="note">输入框滑到新高度时（上下两行收起、函数表单展开或收起），根元素带 <code translate="no">data-composer-sliding</code>，留白在滑动结束后才写入。</p>
 <p class="note">两个留白变量都注册为不继承的自定义属性，只有滚动层、内容列和“跳到最新”按钮显式 <code translate="no">inherit</code>，新值只重算这几个元素的样式，不波及每一行。</p>
 <h3 id="distances">三个距离</h3>
 <table class="stack fixed">
@@ -76,7 +77,7 @@
 <tr><th scope="row">发送：输入框提交、欢迎页首条、真正调用 <code translate="no">sendChatMessage</code> 的队列出队、被接受的排队或转向、斜杠或内置命令提交</th><td>在最新窗口上立即为真。在旧窗口上保持假，跳转按钮保留，最新页加载后为真</td><td>瞬时定位，<a href="#send-latch">锁定</a>。定位时才隐藏跳转按钮，等待时不隐藏</td></tr>
 <tr><th scope="row">跳到最新（主会话：挂在 <code translate="no">#chatView</code> 上；并排会话：头部按钮，无挂载、无实时条）</th><td>确认最新已在屏幕上后为真</td><td>等最新页，再逐帧驱动 480 ms 缓动滚动，起点最多在最新处上方 1.5 屏；减少动态时瞬时。<a href="#jump-completion">完成判定</a></td></tr>
 <tr><th scope="row">滚轮、指针、滚动键、定位到某条消息</th><td>顶部上移就脱离。滚到底部重新贴底；停在底部之前，视图留在原处。没有纵向位移的滚轮事件不算</td><td>无。取消<a href="#lifecycle">待完成的工作</a></td></tr>
-<tr><th scope="row">增长：流式、工具、KaTeX、行测量和回收、上方插入一页更早的行、留白或输入框尺寸变化、窗口变矮</th><td>绝不脱离。唯一例外是读者自己引起的增长：指针按住时，或点击、向上滚轮、向上键之后 600 ms 内，增长把最新处推到 240 px 以下才脱离（手动展开一个块）</td><td>贴底、在最新窗口、无跳转进行中时贴到最新；读者那次输入期间不贴</td></tr>
+<tr><th scope="row">增长：流式、工具、KaTeX、行测量和回收、上方插入一页更早的行、窗口变矮</th><td>绝不脱离。唯一例外是读者自己引起的增长：指针按住时，或点击、向上滚轮、向上键之后 600 ms 内，增长把最新处推到 240 px 以下才脱离（手动展开一个块）</td><td>贴底、在最新窗口、无跳转进行中时贴到最新；读者那次输入期间不贴</td></tr>
 <tr><th scope="row">打开会话（<code translate="no">chatKey</code> 变化，或重新显示）</th><td>为真：见<a href="#bottom-restoration">打开</a></td><td>瞬时定位到最新，和发送一样锁定。待处理标记只转给这份草稿采用的会话</td></tr>
 <tr><th scope="row">非发送或跳转引起的历史窗口加载</th><td>设有 <code translate="no">after</code> 时为假。加载中的页不改变什么：更早的行出现在最新处读者的上方，属于增长</td><td>贴底时：贴到最新。脱离时：<a href="#history-ownership">按区域恢复锚点</a></td></tr>
 <tr><th scope="row">远端 <code translate="no">local_command</code>、压缩、状态、跟进、<code translate="no">chat_response</code></th><td>不变</td><td>只通过贴底时的增长</td></tr>

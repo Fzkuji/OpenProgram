@@ -245,3 +245,96 @@ def test_launchd_named_profile_gets_its_own_job(monkeypatch) -> None:
     assert launchd._plist_path() != default_plist
     assert launchd._plist_path().name == f"{plist['Label']}.plist"
     assert plist["EnvironmentVariables"]["OPENPROGRAM_PROFILE"] == "demo"
+
+
+def _managed_runtime(monkeypatch, root: Path):
+    from types import SimpleNamespace
+
+    from openprogram.host._platform import runtime_layout
+
+    layout = SimpleNamespace(root=root, launcher=lambda: root / "identity" / "OpenProgram.app" / "Contents" / "MacOS" / "OpenProgram")
+    monkeypatch.setattr(runtime_layout, "current_runtime", lambda prefix=None: SimpleNamespace(layout=layout))
+    return layout
+
+
+def test_a_managed_login_job_names_no_version_and_restarts_only_a_crash(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.operations.worker.services import launchd
+
+    root = tmp_path / "runtime"
+    layout = _managed_runtime(monkeypatch, root)
+    plist_path = tmp_path / "ai.openprogram.worker.plist"
+    plist_path.write_bytes(plistlib.dumps({"EnvironmentVariables": {"OPENPROGRAM_APP_PATH": "/Applications/OpenProgram.app/Contents/MacOS"}}))
+    monkeypatch.setattr(launchd, "_plist_path", lambda: plist_path)
+    base = root / "bases" / "py3.12-1"
+    environ = {
+        "PATH": f"{base}/git/bin:{base}/bin:/usr/bin:/bin",
+        "PLAYWRIGHT_BROWSERS_PATH": f"{base}/assets/playwright",
+        "OPENPROGRAM_IMMUTABLE_RUNTIME": "1",
+    }
+
+    job = launchd._build_plist(environ)
+
+    # The launcher picks the version; nothing in the job names one.
+    assert job["ProgramArguments"][0] == str(layout.launcher())
+    assert job["EnvironmentVariables"]["PATH"] == "/usr/bin:/bin"
+    assert "PLAYWRIGHT_BROWSERS_PATH" not in job["EnvironmentVariables"]
+    # A refresh that does not know the App keeps the one the job had.
+    assert job["EnvironmentVariables"]["OPENPROGRAM_APP_PATH"] == "/Applications/OpenProgram.app/Contents/MacOS"
+    assert job["KeepAlive"] == {"SuccessfulExit": False}
+
+
+def test_the_worker_refreshes_a_stale_login_job_without_starting_another(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.operations.worker.services import launchd
+
+    _managed_runtime(monkeypatch, tmp_path / "runtime")
+    plist_path = tmp_path / "ai.openprogram.worker.plist"
+    plist_path.write_bytes(plistlib.dumps({"Label": launchd.LABEL, "ProgramArguments": ["/gone/python"]}))
+    monkeypatch.setattr(launchd, "_plist_path", lambda: plist_path)
+    calls = []
+
+    def fake_launchctl(*args):
+        calls.append(args)
+        # Loaded, failing, with no process.
+        return 0, '{\n\t"LastExitStatus" = 19968;\n\t"Label" = "ai.openprogram.worker";\n};'
+
+    monkeypatch.setattr(launchd, "_launchctl", fake_launchctl)
+
+    assert launchd.refresh_login_item() is True
+    assert plistlib.loads(plist_path.read_bytes()) == launchd._build_plist()
+    # The stale job stops retrying; nothing is loaded, so no second worker starts.
+    assert calls == [("list", launchd.LABEL), ("unload", str(plist_path))]
+
+    calls.clear()
+    assert launchd.refresh_login_item() is False
+    assert calls == []
+
+
+def test_the_worker_leaves_a_running_login_job_loaded(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.operations.worker.services import launchd
+
+    _managed_runtime(monkeypatch, tmp_path / "runtime")
+    plist_path = tmp_path / "ai.openprogram.worker.plist"
+    plist_path.write_bytes(plistlib.dumps({"Label": launchd.LABEL}))
+    monkeypatch.setattr(launchd, "_plist_path", lambda: plist_path)
+    calls = []
+
+    def fake_launchctl(*args):
+        calls.append(args)
+        return 0, '{\n\t"PID" = 4242;\n\t"Label" = "ai.openprogram.worker";\n};'
+
+    monkeypatch.setattr(launchd, "_launchctl", fake_launchctl)
+
+    assert launchd.refresh_login_item() is True
+    assert calls == [("list", launchd.LABEL)]
+
+
+def test_a_command_line_install_writes_no_login_item(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.host._platform import runtime_layout
+    from openprogram.operations.worker.services import launchd
+
+    monkeypatch.setattr(runtime_layout, "current_runtime", lambda prefix=None: None)
+    plist_path = tmp_path / "ai.openprogram.worker.plist"
+    monkeypatch.setattr(launchd, "_plist_path", lambda: plist_path)
+
+    assert launchd.refresh_login_item() is False
+    assert not plist_path.exists()

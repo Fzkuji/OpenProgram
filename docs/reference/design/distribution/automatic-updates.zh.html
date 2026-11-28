@@ -2,7 +2,7 @@
 <meta name="description" content="OpenProgram 如何把更新发布成按内容寻址的层，已安装的 App 如何发现、下载、构建并切换到它。">
 <h1>自动更新</h1>
 <p>用户只安装一次，用最新 <code translate="no">vX.Y.0</code> 的安装包。之后的每次更新都在 App 内到达：检查到新版本时侧栏标志旁显示 <strong>New</strong>；点<strong>下载更新</strong>只下载变了的文件，构建并试运行新版本；点<strong>重启以更新</strong>就切换过去。</p>
-<p>只有 GitHub Release 会到达已安装的 App；<code translate="no">main</code> 的每日同步不会。</p>
+<p>只有 GitHub Release 会到达正式版通道的 App；<code translate="no">main</code> 的每日同步只到达 Preview 通道。</p>
 
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 300" role="img" aria-label="发布端在发布用的电脑上运行，不用 GitHub Actions：先运行 publish-github.sh，再运行 publish-updates.py run，它构建代码层，把新对象写成一个包，并给指针签名。这些文件上传到滚动的 updates 发行版：channel.json 对应已宣布的发行版，latest.json 对应每次发布，各自带着签名，包文件里是永不改变的对象。已安装的 App 在启动 30 秒后检查，之后每小时一次：校验指针的签名和序号，读取通往每处改动的层 tree，按字节范围从包里下载缺少的对象，组装、构建并试运行版本，保留到用户点重启以更新。">
@@ -47,7 +47,7 @@
 <thead class="sr"><tr><th scope="col">文件</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">channel.json</code></th><td>最新的已宣布发行版。已安装的 App 读它</td></tr>
-<tr><th scope="row"><code translate="no">latest.json</code></th><td>每次发布，包括每日同步。只在设置 <code translate="no">OPENPROGRAM_UPDATE_POINTER=latest</code> 时读取：开发版和测试</td></tr>
+<tr><th scope="row"><code translate="no">latest.json</code></th><td>每次发布，包括每日同步。选了 Preview 通道的 App 读它，更新程序在设置 <code translate="no">OPENPROGRAM_UPDATE_POINTER=latest</code> 时读它</td></tr>
 <tr><th scope="row"><code translate="no">pack-&lt;12 hex&gt;.pack</code></th><td>对象首尾相接，没有文件头，以自身 sha256 的前缀命名。发布后永不改变</td></tr>
 <tr><th scope="row"><code translate="no">runtime-&lt;platform&gt;-&lt;base&gt;.json</code></th><td>Release 工作流构建并连同包一起上传的运行时层，等待引用它的那次发布</td></tr>
 <tr><th scope="row"><code translate="no">shell-&lt;platform&gt;-&lt;version&gt;.json</code></th><td>App 外壳层的同类文件，由所属 vX.Y.0 的 Release 工作流上传</td></tr>
@@ -90,7 +90,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">检查</th><td>启动约 30 秒后一次，之后每小时一次，失败的也一样。<code translate="no">update-service.js</code> 读取 <code translate="no">channel.json</code>；检查只发现并显示更新。<strong>下载更新</strong>运行 <code translate="no">openprogram upgrade --prepare --json</code>，由它完成其余步骤</td></tr>
+<tr><th scope="row">通道</th><td><strong>正式版</strong>（默认）读 <code translate="no">channel.json</code>，只有发布的版本。<strong>Preview</strong> 读 <code translate="no">latest.json</code>，每次发布都有，并以 <code translate="no">OPENPROGRAM_UPDATE_POINTER=latest</code> 运行更新程序；不是正式发布的版本显示为 <code translate="no">X.Y.Z Preview &lt;build&gt;</code>。切换后立即检查；保留见过的最高序号，所以切回正式版后，直到有发布版本超过它才会提示，和 Chrome 从 Beta 切回 Stable 一样</td></tr>
+<tr><th scope="row">检查</th><td>启动约 30 秒后一次，之后每小时一次，失败的也一样。<code translate="no">update-service.js</code> 读取所选通道的指针；检查只发现并显示更新。<strong>下载更新</strong>运行 <code translate="no">openprogram upgrade --prepare --json</code>，由它完成其余步骤</td></tr>
 <tr><th scope="row">指针</th><td>先对签名文本验签。序号低于已见过的最高值（<code translate="no">&lt;runtime&gt;/channel-seen.json</code>）就拒绝，重放的旧指针不能把 App 带回旧代码。指针正好处在替换它的删除和上传之间而缺失时，这次检查当作没有新内容，不提示；下一次每小时检查会读到</td></tr>
 <tr><th scope="row">Tree</th><td>读代码层的；本平台运行时层的只在它的 base 在本机是新的时候才读。本机已有的 tree 不再下载。单个 tree 上限 16 MiB。树或文件所在的包不在指针列表里就拒绝：指针列出它各层的文件和树所在的每个包，包括沿用在旧包里的，垃圾回收保留的也正是这些包</td></tr>
 <tr><th scope="row">App 外壳</th><td>在能替换自己的 App 上（没被转移、所在文件夹可写、macOS 上有 Developer ID 团队、Linux 上是 AppImage 而不是 deb），本机的外壳层版本比运行中的 App（<code translate="no">OPENPROGRAM_SHELL_VERSION</code>）新时读取它，代码已经在本机时也一样</td></tr>
@@ -121,7 +122,7 @@
 <tr><th scope="row">官方线</th><td>每接受一次更新，在 <code translate="no">refs/heads/release</code> 上加一个本地提交。不需要 GitHub 的历史：只需要新的官方提交，以及 <code translate="no">local</code> 上它不包含的提交</td></tr>
 <tr><th scope="row">重放</th><td>所有者的提交是 <code translate="no">release..local</code>。从旧到新在 <code translate="no">work/official-&lt;release&gt;</code> 里 cherry-pick。冲突的提交存到 <code translate="no">unreplayable/&lt;release&gt;/</code>，其余继续。release 已包含的提交跳过。候选基于官方版本构建，没动过的 Web 包直接克隆</td></tr>
 <tr><th scope="row">失败</th><td>构建或试运行失败时保存最新的提交并尝试其余的，最多重试 5 次，然后直接试未修改的官方版本。磁盘不足不丢弃提交。切换失败不重试</td></tr>
-<tr><th scope="row">先准备，重启时切换</th><td>App 的<strong>下载更新</strong>运行 <code translate="no">openprogram upgrade --prepare --json</code>。它下载、构建并试运行候选版本，然后停在 <code translate="no">ready</code>，标记为 <code translate="no">held</code> 并记下目标，App 于是显示<strong>重启以更新</strong>，什么都不切换。检查从不下载，下载由用户发起。worker 启动、看门狗和队列都不会推进被保留的更新</td></tr>
+<tr><th scope="row">先准备，重启时切换</th><td>App 的<strong>下载更新</strong>运行 <code translate="no">openprogram upgrade --prepare --json</code>。它下载、构建并试运行候选版本，然后停在 <code translate="no">ready</code>，标记为 <code translate="no">held</code> 并记下目标，App 于是显示<strong>重启以更新</strong>，什么都不切换。检查从不下载，下载由用户发起。worker 启动、看门狗和队列都不会推进被保留的更新。重启期间显示主窗口的截图，直到新界面加载（<code translate="no">update-snapshot.jpg</code>）</td></tr>
 <tr><th scope="row">被保留的更新</th><td>对同一目标再次准备什么都不做；更新的目标会先取消保留的那个。下一次 <code translate="no">upgrade --json</code> 在保留的更新仍是应安装的版本时（离线也一样）切换到它（结果 <code translate="no">activated</code>）；如果 <code translate="no">local</code> 在这之后移动过，就取消它，按常规方式安装。任何需要更新槽的其他更新（包括 <code translate="no">self_update</code> 工具）都会先取消它。<code translate="no">upgrade --check --json</code> 在 <code translate="no">prepared</code> 下列出它</td></tr>
 </tbody>
 </table>
@@ -153,7 +154,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">发布</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row">每日同步<span class="arg">不带 <code translate="no">--tag</code></span></th><td>只移动 <code translate="no">latest.json</code>。已安装的 App 看不到</td></tr>
+<tr><th scope="row">每日同步<span class="arg">不带 <code translate="no">--tag</code></span></th><td>只移动 <code translate="no">latest.json</code>。只有选了 Preview 的 App 看得到</td></tr>
 <tr><th scope="row">功能版本<span class="arg"><code translate="no">--tag vX.Y.0</code></span></th><td><code translate="no">publish-github.sh</code> 推送 <code translate="no">main</code> 和标签，只派发 Release 工作流（先演练，再等 12 小时）。工作流构建安装包、全部运行时层和全部外壳层。然后由 <code translate="no">publish-updates.py announce vX.Y.0</code> 宣布，所以 <code translate="no">channel.json</code> 最后才动。只有这一种可以改变运行时或外壳</td></tr>
 <tr><th scope="row">只含代码的版本<span class="arg"><code translate="no">--tag vX.Y.Z</code>、<code translate="no">vX.Y.Z.W</code></span></th><td>不跑工作流。发布端更新 <code translate="no">channel.json</code>，推送标签（不触发任何东西），并创建带说明的 Release 页面，不标为 latest，链接 X.Y.0 的安装包。运行时或外壳输入变了就拒绝：<code translate="no">this needs a feature release vX.Y.0 (runtime/shell changed)</code></td></tr>
 </tbody>

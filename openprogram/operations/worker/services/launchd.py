@@ -12,6 +12,7 @@ worker was launched.
 from __future__ import annotations
 
 import hashlib
+import os
 import plistlib
 import shutil
 import subprocess
@@ -43,12 +44,55 @@ def _plist_path() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{_label()}.plist"
 
 
-def _build_plist() -> dict[str, Any]:
+def _without_version_paths(environment: dict[str, str]) -> dict[str, str]:
+    """Drop what names one sealed version's base from a managed runtime's job.
+
+    The job outlives every update: its launcher picks the current version
+    and the CLI points the process at that version's base on each start
+    (``apply_base_environment``), so a base named here would only go stale.
+    """
+    from openprogram.host._platform.runtime_layout import current_runtime
+
+    runtime = current_runtime()
+    if runtime is None:
+        return environment
+    root = str(runtime.layout.root)
+
+    def inside(value: str) -> bool:
+        return value == root or value.startswith(root.rstrip("/") + "/")
+
+    if inside(environment.get("PLAYWRIGHT_BROWSERS_PATH", "")):
+        del environment["PLAYWRIGHT_BROWSERS_PATH"]
+    if "PATH" in environment:
+        kept = [entry for entry in environment["PATH"].split(":") if entry and not inside(entry)]
+        if kept:
+            environment["PATH"] = ":".join(kept)
+        else:
+            del environment["PATH"]
+    return environment
+
+
+def _previous_environment() -> dict[str, str]:
+    try:
+        with open(_plist_path(), "rb") as handle:
+            previous = plistlib.load(handle).get("EnvironmentVariables") or {}
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return {}
+    return {str(k): str(v) for k, v in previous.items()} if isinstance(previous, dict) else {}
+
+
+def _build_plist(environ: dict[str, str] | None = None) -> dict[str, Any]:
     from openprogram.operations.worker.lifecycle import _detached_worker_command
     from openprogram.operations.worker.services.systemd import _service_environment
 
     log = str(worker_paths.log_path())
-    environment = _service_environment()
+    environment = _without_version_paths(_service_environment(environ))
+    # The App that installed this worker, which updates replace beside it.
+    # A command-line refresh does not know it, so the job keeps the one it had.
+    if "OPENPROGRAM_APP_PATH" not in environment:
+        app_path = _previous_environment().get("OPENPROGRAM_APP_PATH")
+        if app_path:
+            environment["OPENPROGRAM_APP_PATH"] = app_path
     environment.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
     environment["HOME"] = str(Path.home())
     return {
@@ -57,10 +101,50 @@ def _build_plist() -> dict[str, Any]:
         "EnvironmentVariables": environment,
         "WorkingDirectory": str(Path.home()),
         "RunAtLoad": True,
-        "KeepAlive": True,
+        # A crash is restarted; a stop is not. Updates and the App stop the
+        # worker with a signal and start the next version themselves, and a
+        # job that came back at once would run whatever version the pointer
+        # named before the switch.
+        "KeepAlive": {"SuccessfulExit": False},
         "StandardOutPath": log,
         "StandardErrorPath": log,
     }
+
+
+def started_by_launchd() -> bool:
+    """Whether this process is this profile's launchd job."""
+    return os.environ.get("XPC_SERVICE_NAME") == _label()
+
+
+def refresh_login_item() -> bool:
+    """Keep a managed runtime's login job current, from the running worker.
+
+    The App starts its worker itself, so nothing else rewrites the job after
+    the App or a version moves: this writes the file (launchd reads it at the
+    next login) and, when a stale job is loaded with no process, unloads it
+    so launchd stops retrying a launcher that is gone. A running job is left
+    as it is. Returns whether the file changed.
+    """
+    from openprogram.host._platform.runtime_layout import current_runtime
+
+    if current_runtime() is None:
+        return False
+    plist_file = _plist_path()
+    wanted = plistlib.dumps(_build_plist())
+    try:
+        if plist_file.read_bytes() == wanted:
+            return False
+    except OSError:
+        pass
+    loaded, _rc, msg = _loaded_state()
+    if loaded and '"PID"' not in msg:
+        _launchctl("unload", str(plist_file))
+    plist_file.parent.mkdir(parents=True, exist_ok=True)
+    staged = plist_file.with_name(f".{plist_file.name}.{os.getpid()}.tmp")
+    staged.write_bytes(wanted)
+    from openprogram.host._platform.filesystem import replace_file
+    replace_file(staged, plist_file)
+    return True
 
 
 def _launchctl(*args: str) -> tuple[int, str]:
@@ -87,7 +171,7 @@ def _loaded_state() -> tuple[bool | None, int, str]:
     return None, rc, msg
 
 
-def install() -> int:
+def install(environ: dict[str, str] | None = None) -> int:
     plist_file = _plist_path()
     plist_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -109,7 +193,7 @@ def install() -> int:
         return 1
 
     with open(plist_file, "wb") as f:
-        plistlib.dump(_build_plist(), f)
+        plistlib.dump(_build_plist(environ), f)
 
     rc, msg = _launchctl("load", "-w", str(plist_file))
     if rc != 0:

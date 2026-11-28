@@ -440,21 +440,13 @@ export function composerSliding(root: Element): boolean {
   return root.hasAttribute(COMPOSER_SLIDING_ATTR);
 }
 
-/** Fired (bubbling) from the composer root when a slide starts: the
- *  covered height will change by `-by` once the slide ends, when
- *  COMPOSER_TUCK_SHIFT_EVENT fires. A transcript following the latest
- *  rides `by` meanwhile, on the slide's own timing, so the step its
- *  reserve takes at the end does not show. */
-export const COMPOSER_RESERVE_SLIDE_EVENT = "composer-reserve-slide";
+/** Room a transcript column keeps at its bottom after the composer got
+ *  shorter (use-chat-area-stick.ts), so the text above does not move. */
+export const COMPOSER_HOLD_VAR = "--composer-hold";
 
-export interface ReserveSlide {
-  /** How far the transcript's latest row moves down (px). */
-  by: number;
-  duration: number;
-  easing: string;
-}
+/** Fired (bubbling) from the element that carries a composer's reserve
+ *  variable right before it writes a smaller value, so the transcript under
+ *  it keeps its room first (COMPOSER_HOLD_VAR) and the browser never clamps
+ *  a view at the bottom, which moved the text. */
+export const COMPOSER_RESERVE_SHRINK_EVENT = "composer-reserve-shrink";
 
-/** The pane a scroller or a composer belongs to. */
-export function chatPaneOf(element: Element): Element | null {
-  return element.closest("#chatView, .peer-session-pane");
-}

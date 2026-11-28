@@ -154,7 +154,7 @@
 }
 /* The transcript runs to the top of the screen and scrolls under the bar. */
 .phone-conversation .peer-session-pane .chat-messages {
-  padding: calc(var(--f7-navbar-height) + var(--f7-safe-area-top) + 8px) 16px var(--peer-composer-h, 180px);
+  padding: calc(var(--f7-navbar-height) + var(--f7-safe-area-top) + 8px) 16px max(var(--peer-composer-h, 180px), var(--composer-hold, 0px));
 }
 /* Messages. The person's own: a light bubble whose corner by the edge is
    tucked; the reply: plain text (Paseo). No row of icons under each

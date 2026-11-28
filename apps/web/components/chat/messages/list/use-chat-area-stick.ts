@@ -4,7 +4,6 @@ import {
   animateJumpToLatest,
   followAfterGrowth,
   followAfterScroll,
-  chatPaneOf,
   isProvisionalSessionBind,
   jumpVisible,
   lastSettledTakeLatest,
@@ -19,9 +18,8 @@ import {
   subscribeTakeLatest,
   scrolledAwayFromLatest,
   CHAT_READER_SEEK_EVENT,
-  COMPOSER_RESERVE_SLIDE_EVENT,
-  COMPOSER_SLIDING_ATTR,
-  type ReserveSlide,
+  COMPOSER_HOLD_VAR,
+  COMPOSER_RESERVE_SHRINK_EVENT,
 } from "@/lib/chat/history/chat-scroll";
 import { typesetMath } from "@/lib/runtime-bridge/dom/markdown-render";
 import { useSessionHistory } from "@/lib/chat/history/session-history";
@@ -82,6 +80,8 @@ export function useChatAreaStick(
   const lastAppliedByKeyRef = useRef<Record<string, number>>({});
   const effectGenRef = useRef(0);
   const opRef = useRef<FollowOp | null>(null);
+  // The column keeps room the composer gave back (COMPOSER_HOLD_VAR).
+  const heldRef = useRef(false);
   const [noteTick, setNoteTick] = useState(0);
   const [detached, setDetached] = useState(false);
   const [showJump, setShowJump] = useState(false);
@@ -124,11 +124,23 @@ export function useChatAreaStick(
     });
   }, []);
 
+  const columnOf = useCallback(() =>
+    (columnRef ? columnRef.current : document.getElementById("chatMessages")), [columnRef]);
+
+  /** Give back room the column kept for a shorter composer. Only before
+   *  the view moves anyway: a snap to the latest, a Jump. */
+  const releaseHold = useCallback(() => {
+    if (!heldRef.current) return;
+    heldRef.current = false;
+    columnOf()?.style.removeProperty(COMPOSER_HOLD_VAR);
+  }, [columnOf]);
+
   const applySnap = useCallback((area: HTMLElement) => {
+    releaseHold();
     markProgrammatic();
     snapToLatest(area);
     scrollTopRef.current = area.scrollTop;
-  }, [markProgrammatic]);
+  }, [markProgrammatic, releaseHold]);
 
   /** Publish the follow state and the button from it. */
   const publish = useCallback((area: HTMLElement) => {
@@ -179,18 +191,47 @@ export function useChatAreaStick(
     const msgs = columnRef ? columnRef.current : document.getElementById("chatMessages");
     if (!area || !msgs) return;
 
-    // A tuck toggle (use-tuck-backdrop.ts) moves the composer's covered
-    // height only once its slide has ended. Meanwhile a column following
-    // the latest rides the distance its reserve will move, as a transform
-    // the compositor runs; when the reserve lands, the scroll that
-    // follows it and the end of the ride share one frame.
-    let ride: { animation: Animation; composer: Element } | null = null;
-    const endRide = () => {
-      ride?.animation.cancel();
-      ride = null;
+    // The composer floats over the transcript and its height never moves
+    // the text. A taller composer grows the column's reserve (its bottom
+    // padding) and the view stays: the last rows sit under the composer
+    // until the reader scrolls. A shorter one shrinks the reserve, which
+    // would clamp a view at the bottom and pull the text down, so the
+    // column keeps the room it had (COMPOSER_HOLD_VAR) until the view
+    // moves for another reason: the reader scrolling up, a reply growing,
+    // a send, a Jump.
+    const keepPlace = () => {
+      const before = scrollTopRef.current;
+      if (area.scrollTop < before - 0.5) {
+        const pad = parseFloat(getComputedStyle(msgs).paddingBottom) || 0;
+        const base = area.scrollHeight - pad;
+        msgs.style.setProperty(COMPOSER_HOLD_VAR, `${Math.ceil(before + area.clientHeight - base)}px`);
+        heldRef.current = true;
+        markProgrammatic();
+        area.scrollTop = before;
+      }
+      publish(area);
+    };
+    // The composer is about to give room back: keep what the column has,
+    // so the browser does not clamp a view at the bottom. keepPlace is the
+    // fallback for a change that came without this notice.
+    const onReserveShrink = (event: Event) => {
+      const host = event.target as Element | null;
+      if (!host?.contains?.(area) || area.clientHeight <= 0) return;
+      const pad = parseFloat(getComputedStyle(msgs).paddingBottom) || 0;
+      msgs.style.setProperty(COMPOSER_HOLD_VAR, `${Math.ceil(pad)}px`);
+      heldRef.current = true;
+    };
+    /** The reader scrolled while room is held: keep only what the view
+     *  still stands on, and none once the composer's own reserve covers it. */
+    const trimHold = () => {
+      const base = area.scrollHeight - (parseFloat(getComputedStyle(msgs).paddingBottom) || 0);
+      const need = area.scrollTop + area.clientHeight - base;
+      msgs.style.removeProperty(COMPOSER_HOLD_VAR);
+      const own = parseFloat(getComputedStyle(msgs).paddingBottom) || 0;
+      if (need > own + 0.5) msgs.style.setProperty(COMPOSER_HOLD_VAR, `${Math.ceil(need)}px`);
+      else heldRef.current = false;
     };
     const cancelPending = () => {
-      endRide();
       const op = opRef.current;
       interactionRef.current += 1;
       pendingJumpRef.current = false;
@@ -218,6 +259,7 @@ export function useChatAreaStick(
       // A view taken up to a message (rail, search hit, parent return) is
       // not pulled back by the late snap of an earlier placement.
       if (movedUp && opRef.current) opRef.current.nextResizeArmed = false;
+      if (heldRef.current && !programmatic) trimHold();
       if (!jumpingRef.current) {
         stuckRef.current = followAfterScroll({
           following: stuckRef.current,
@@ -225,31 +267,12 @@ export function useChatAreaStick(
           remaining: remainingScroll(area),
           movedUp,
         });
-        if (stuckRef.current && !movedUp && !readerActive()) applySnap(area);
+        if (stuckRef.current && !movedUp && !readerActive() && !heldRef.current) applySnap(area);
       }
       publish(area);
       scrollTopRef.current = area.scrollTop;
     };
 
-    const onReserveSlide = (event: Event) => {
-      const composer = event.target as Element;
-      const pane = chatPaneOf(area);
-      if (!pane || chatPaneOf(composer) !== pane) return;
-      if (!stuckRef.current || jumpingRef.current || !atLatestWindow() || area.clientHeight <= 0) return;
-      const { by, duration, easing } = (event as CustomEvent<ReserveSlide>).detail;
-      endRide();
-      ride = {
-        animation: msgs.animate(
-          [{ transform: "none" }, { transform: `translateY(${by}px)` }],
-          { duration, easing, fill: "forwards" },
-        ),
-        composer,
-      };
-    };
-    const pin = () => {
-      follow();
-      if (ride && !ride.composer.hasAttribute(COMPOSER_SLIDING_ATTR)) endRide();
-    };
     const follow = () => {
       typesetMath(msgs);
       if (area.clientHeight <= 0) return;
@@ -320,14 +343,36 @@ export function useChatAreaStick(
     // A seek started outside the area is the reader moving, like a wheel up.
     area.addEventListener(CHAT_READER_SEEK_EVENT, onSeek);
     area.addEventListener("keydown", onKey);
-    document.addEventListener(COMPOSER_RESERVE_SLIDE_EVENT, onReserveSlide);
+    document.addEventListener(COMPOSER_RESERVE_SHRINK_EVENT, onReserveShrink);
     // The border box: a taller composer grows only the column's bottom
-    // padding (its reserve), which leaves the content box as it was.
-    const ro = new ResizeObserver(pin);
+    // padding (its reserve), which leaves the content box as it was. A
+    // change of the reserve alone keeps the view (keepPlace); a change of
+    // the content or of the area follows the latest as before. A send
+    // waiting for its first resize snaps either way.
+    let contentSize = "";
+    let areaSize = "";
+    const ro = new ResizeObserver((entries) => {
+      let reserveOnly = true;
+      let column = false;
+      for (const entry of entries ?? []) {
+        if (entry.target === area) {
+          const size = `${area.clientWidth}x${area.clientHeight}`;
+          if (size !== areaSize) { areaSize = size; reserveOnly = false; }
+        } else if (entry.target === msgs) {
+          column = true;
+          const size = `${entry.contentRect.width}x${entry.contentRect.height}`;
+          if (size !== contentSize) { contentSize = size; reserveOnly = false; }
+        }
+      }
+      const op = opRef.current;
+      const sendWaiting = !!op && opCurrent(op) && op.nextResizeArmed;
+      if (column && reserveOnly && !sendWaiting && !jumpingRef.current && area.clientHeight > 0) keepPlace();
+      else follow();
+    });
     ro.observe(msgs, { box: "border-box" });
     // The area too: a window made only shorter changes its clientHeight
     // but neither the column's box nor scrollTop, so nothing else would
-    // run pin and the latest would slide under the composer.
+    // follow the latest and it would slide under the composer.
     ro.observe(area);
     return () => {
       // A new key's layout effect may already own a follow operation. Old
@@ -348,11 +393,12 @@ export function useChatAreaStick(
       area.removeEventListener("wheel", onWheel);
       area.removeEventListener(CHAT_READER_SEEK_EVENT, onSeek);
       area.removeEventListener("keydown", onKey);
-      document.removeEventListener(COMPOSER_RESERVE_SLIDE_EVENT, onReserveSlide);
-      endRide();
+      document.removeEventListener(COMPOSER_RESERVE_SHRINK_EVENT, onReserveShrink);
       ro.disconnect();
+      heldRef.current = false;
+      msgs.style.removeProperty(COMPOSER_HOLD_VAR);
     };
-  }, [paintRows, chatKey, sessionId, areaRef, columnRef, applySnap, atLatestWindow, opCurrent, publish, readerActive, setApplied]);
+  }, [paintRows, chatKey, sessionId, areaRef, columnRef, applySnap, atLatestWindow, markProgrammatic, opCurrent, publish, readerActive, setApplied]);
 
   useLayoutEffect(() => {
     const area = areaRef ? areaRef.current : document.getElementById("chatArea");
@@ -638,6 +684,7 @@ export function useChatAreaStick(
             awaitingLatest: false,
           }
         : null;
+      releaseHold();
       cancelJumpRef.current = animateJumpToLatest(
         area,
         () => {
@@ -662,7 +709,7 @@ export function useChatAreaStick(
     } finally {
       if (isCurrent()) pendingJumpRef.current = false;
     }
-  }, [sessionId, areaRef, setApplied]);
+  }, [sessionId, areaRef, setApplied, releaseHold]);
 
   // `detached`: the view no longer follows the latest. `showJump`: the
   // reader is far enough above it for the button.

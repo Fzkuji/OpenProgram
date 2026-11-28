@@ -25,6 +25,8 @@ _guard = threading.Lock()
 _tables: dict[tuple[str, str], _Table] = {}
 # (conversation, browser, agent) -> the id of the tab that agent used last.
 _current: dict[tuple[str, str, str], str] = {}
+# (conversation, browser, agent, tab) -> (address, outline) of the page as that agent last saw it whole or changed.
+_seen: dict[tuple[str, str, str, str], tuple[str, str]] = {}
 # A key's lock is never dropped: a call may be waiting on it, and a fresh one would let two calls hold the turn.
 _turns: dict[tuple[str, str], threading.Lock] = {}
 # (conversation, browser) -> the agents that have used the connection; it ends with the last of them.

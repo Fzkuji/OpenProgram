@@ -651,6 +651,7 @@ def _build(
         "base": base_id,
         "shell_compat": shell_compat,
         "built_by": request.built_by or f"openprogram {package_version}",
+        "release": package_version,
         "built_at": built_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "components": list(components),
         "parent": request.parent,

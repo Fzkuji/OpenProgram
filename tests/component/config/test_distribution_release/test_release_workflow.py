@@ -600,6 +600,7 @@ def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
     subprocess.run(["git", "init", "--quiet", "-b", "dev", str(repository)], check=True)
     monkeypatch.setenv("OPENPROGRAM_DOCS_PYTHON", sys.executable)
     _file(repository / "scripts/docs_site/check.py", "")  # the real check has its own tests
+    _file(repository / "scripts/docs_site/check_landing.py", "")  # so has the landing check
     for relative in (
         "scripts/publishing/publish-github.sh", "scripts/git-hooks/pre-push",
         "scripts/git-hooks/pre-commit", "scripts/git-hooks/install.sh",
@@ -837,7 +838,9 @@ def test_a_code_only_release_runs_no_workflow_and_makes_its_own_page(
         f"run --commit {main} --release v{version}", f"release-page --tag v{version}",
     ]
     gh = (tmp_path / "gh.log").read_text() if (tmp_path / "gh.log").exists() else ""
-    assert "workflow run" not in gh and "release create" not in gh
+    # Only the website is rebuilt: no Release build, and the page comes from the update publisher.
+    runs = [line for line in gh.splitlines() if "workflow run" in line]
+    assert all("docs-pages.yml" in line for line in runs) and "release create" not in gh
 
 
 def test_a_release_the_publisher_refuses_moves_nothing(publishing, monkeypatch: pytest.MonkeyPatch) -> None:

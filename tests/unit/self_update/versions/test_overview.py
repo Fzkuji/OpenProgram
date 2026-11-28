@@ -15,12 +15,13 @@ A, B, C = "20261101T100000Z-aaaaaaaaaaaa", "20261102T100000Z-bbbbbbbbbbbb", "202
 BASE = "py3.12-0123456789abcdef"
 
 
-def _version(layout, identifier, parent="", summary="A change"):
+def _version(layout, identifier, parent="", summary="A change", **fields):
     directory = layout.version(identifier)
     directory.mkdir(parents=True)
     (directory / "version.json").write_text(json.dumps({
         "id": identifier, "commit": identifier[-12:] * 3, "base": BASE, "shell_compat": 1, "built_by": "t",
         "built_at": "2026-11-08T10:42:00Z", "components": [], "parent": parent, "frontend_sha": "", "summary": summary,
+        **fields,
     }))
 
 
@@ -44,11 +45,34 @@ def test_read_names_current_fallback_and_kept_versions(layout):
     page = overview.read(layout)
     assert page["managed"] is True
     assert (page["current"]["id"], page["current"]["number"]) == (C, 3)
-    assert page["fallback"] == {"id": B, "number": 2}
+    assert (page["fallback"]["id"], page["fallback"]["number"]) == (B, 2)
     assert [item["id"] for item in page["versions"]] == [C, B, A]
     assert page["versions"][0]["current"] is True
     assert page["versions"][0]["summary"] == "A change"
     assert [item["can_undo_change"] for item in page["versions"]] == [True, True, False]
+
+
+def test_releases_are_named_by_number_and_local_versions_count_on_top(tmp_path, monkeypatch):
+    built = paths.Layout(tmp_path / "runtime")
+    built.root.mkdir()
+    D, E = "20261104T100000Z-dddddddddddd", "20261105T100000Z-eeeeeeeeeeee"
+    _version(built, A, built_by="release", summary="OpenProgram 1.6.0")
+    _version(built, B, parent=A, release="1.6.0", summary="Fixed a bug")
+    _version(built, C, parent=B, release="1.6.0", summary="Another change")
+    _version(built, D, parent=C, release="1.6.1", built_by="official 1.6.1",
+             official={"commit": D[-12:] * 3})
+    _version(built, E, parent=D, release="1.6.1", built_by="official 1.6.1", official={"commit": "f" * 36})
+    pointers.create(built, pointers.Pointer(generation=1, version=E, base=BASE, writer="controller"))
+    monkeypatch.setattr(sealed, "committed_versions", lambda _layout: {A, B, C, D, E})
+    assert overview.names(built) == {A: "1.6.0", B: "1.6.0.001", C: "1.6.0.002", D: "1.6.1", E: "1.6.1.001"}
+    page = overview.read(built)
+    assert {item["name"]: item["local"] for item in page["versions"]} == {
+        "1.6.1.001": True, "1.6.1": False, "1.6.0.002": True, "1.6.0.001": True, "1.6.0": False}
+    # A name, once given, stays when the versions before it are gone.
+    import shutil
+    shutil.rmtree(built.version(B))
+    assert overview.names(built)[C] == "1.6.0.002"
+    assert overview.version_label(built, E) == "1.6.1.001"
 
 
 def test_a_failed_candidate_is_not_offered(layout, monkeypatch):

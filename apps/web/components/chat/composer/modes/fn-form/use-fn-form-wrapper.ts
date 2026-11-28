@@ -33,10 +33,8 @@ import {
 
 import type { AgenticFunction } from "@/lib/session-store";
 import {
-  COMPOSER_RESERVE_SLIDE_EVENT,
   COMPOSER_SLIDING_ATTR,
   COMPOSER_TUCK_SHIFT_EVENT,
-  type ReserveSlide,
 } from "@/lib/chat/history/chat-scroll";
 
 // Crossfade slack: keep the outgoing layer mounted slightly longer
@@ -276,8 +274,7 @@ function runOpenTransition(
 /**
  * The form's height transition moves the composer's covered height. The
  * transcript's reserve is published once, when the transition ends
- * (COMPOSER_SLIDING_ATTR, chat-scroll.ts); meanwhile a transcript following
- * the latest rides the distance as a transform. Published every frame, the
+ * (COMPOSER_SLIDING_ATTR, chat-scroll.ts). Published every frame, the
  * reserve restyled and laid out the whole transcript in each frame of the
  * transition, about 8 ms (traced). The slide ends with the height
  * transition (or a fallback timer), not with the React effect that
@@ -293,16 +290,10 @@ function slideCoveredHeight(el: HTMLElement, from: number, to: number): void {
   const style = getComputedStyle(el);
   const properties = style.transitionProperty.split(",").map((p) => p.trim());
   const at = Math.max(0, properties.indexOf("height"));
-  const pick = (list: string) => {
-    const items = list.split(/,(?![^(]*\))/).map((v) => v.trim());
-    return items[at % items.length] ?? items[0];
-  };
-  const seconds = parseFloat(pick(style.transitionDuration));
+  const durations = style.transitionDuration.split(",").map((v) => v.trim());
+  const seconds = parseFloat(durations[at % durations.length] ?? durations[0]);
   const duration = Number.isFinite(seconds) ? seconds * 1000 : 300;
-  const easing = pick(style.transitionTimingFunction) || "ease";
   area.setAttribute(COMPOSER_SLIDING_ATTR, "");
-  const detail: ReserveSlide = { by: from - to, duration, easing };
-  area.dispatchEvent(new CustomEvent(COMPOSER_RESERVE_SLIDE_EVENT, { bubbles: true, detail }));
   const onEnd = (ev: TransitionEvent) => {
     if (ev.target === el && ev.propertyName === "height") end();
   };

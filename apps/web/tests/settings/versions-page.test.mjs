@@ -21,7 +21,7 @@ const { createElement: h } = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { VersionsSettings } = await import("../../components/settings/sections/versions-settings.tsx");
 const {
-  createNoticeRunner, fallbackDescription, keptDescription, noticeToast, runningDescription, savedEditsTitle, versionName,
+  createNoticeRunner, listedVersions, noticeToast, savedEditsTitle, versionName,
 } = await import("../../lib/settings/versions.ts");
 
 const en = (english) => english;
@@ -35,25 +35,20 @@ const page = (overrides = {}) => ({
   ...overrides,
 });
 
-test("the running row says how the version got here", () => {
-  assert.match(runningDescription(page(), en), /^Passed its tests and has been working since /);
-  assert.match(runningDescription(page({ current: { ...page().current, on_probation: true } }), en),
-    /still being checked. If a check fails, OpenProgram returns to Version 13\./);
-  const returned = page({ current: { ...page().current, returned_from: { id: "c", number: 15, at: 1794100000 } } });
-  assert.match(runningDescription(returned, en), /^Version 15 stopped starting, so OpenProgram came back to this version on /);
-});
-
-test("the fallback row names the version it returns to", () => {
-  assert.equal(fallbackDescription(page(), en),
-    "Version 13. If Version 14 stops starting, OpenProgram goes back to it by itself. You don't need to do anything.");
-  assert.equal(fallbackDescription(page({ fallback: null }), en), "There is no earlier version to return to yet.");
-});
-
-test("a kept version reads as its summary and then its date", () => {
-  const version = { id: "a", number: 12, summary: "Fixed scheduled jobs", built_at: 1794100000, current: false, can_undo_change: true };
-  assert.match(keptDescription(version, en), /^Fixed scheduled jobs\. [A-Z][a-z]{2} \d+, \d\d:\d\d$/);
-  assert.equal(keptDescription({ ...version, summary: "", built_at: null }, en), "");
+test("a version reads as its release name", () => {
+  assert.equal(versionName({ number: 3, name: "1.6.0.001" }, en), "1.6.0.001");
+  assert.equal(versionName({ number: 3 }, en), "Version 3");
   assert.equal(versionName(null, en), "This version");
+});
+
+test("local versions are listed only when asked, and the one in use always", () => {
+  const versions = [
+    { id: "c", name: "1.6.0.002", local: true, current: true },
+    { id: "b", name: "1.6.0.001", local: true, current: false },
+    { id: "a", name: "1.6.0", local: false, current: false },
+  ];
+  assert.deepEqual(listedVersions(versions, false).map((v) => v.name), ["1.6.0.002", "1.6.0"]);
+  assert.deepEqual(listedVersions(versions, true).map((v) => v.name), ["1.6.0.002", "1.6.0.001", "1.6.0"]);
 });
 
 test("saved edits count their files", () => {
@@ -125,34 +120,38 @@ async function mount(overview) {
 }
 
 function button(view, row, label) {
-  const field = [...view.container.querySelectorAll("[data-slot=field]")].find((el) => el.textContent.includes(row));
+  const field = [...view.container.querySelectorAll("[data-slot=version-row]")].find((el) => el.textContent.includes(row));
   return [...(field?.querySelectorAll("button") ?? [])].find((el) => el.textContent === label);
 }
 
 const keptPage = page({
   versions: [
-    { id: "b", number: 14, summary: "Added a summary", built_at: 1794100000, commit: "c", current: true, can_undo_change: true },
-    { id: "a", number: 13, summary: "Fixed a bug", built_at: 1794000000, commit: "d", current: false, can_undo_change: true },
+    { id: "c", number: 15, name: "1.6.1", local: false, summary: "", built_at: 1794200000, commit: "e", current: true, can_undo_change: false },
+    { id: "b", number: 14, name: "1.6.0.001", local: true, summary: "Added a summary", built_at: 1794100000, commit: "c", current: false, can_undo_change: true },
+    { id: "a", number: 13, name: "1.6.0", local: false, summary: "", built_at: 1794000000, commit: "d", current: false, can_undo_change: false },
   ],
   unapplied: [{ stamp: "s1", files: 3, found_at: 1794100000 }],
 });
 
-test("the page shows the mockup's sections and buttons", async () => {
+test("the page lists releases, with local versions behind a switch", async () => {
   const { view } = await mount(keptPage);
   const body = view.container.textContent;
-  for (const heading of ["Right now", "Running now", "Returns here if something breaks", "Kept versions", "Edits saved but not in use"]) {
+  for (const heading of ["Versions on this computer", "Show local versions", "In use", "Edits saved but not in use"]) {
     assert.ok(body.includes(heading), heading);
   }
-  assert.ok(button(view, "Added a summary", "Undo change"));
-  assert.equal(button(view, "Added a summary", "Go back"), undefined, "the running version has nothing to go back to");
-  assert.ok(button(view, "Fixed a bug", "Go back"));
+  assert.equal(body.includes("1.6.0.001"), false, "a local version is hidden by default");
+  assert.equal(button(view, "1.6.1", "Switch to this version"), undefined, "the version in use has no switch");
+  assert.ok(button(view, "1.6.0", "Switch to this version"));
+  await view.act(async () => { view.container.querySelector("[role=switch]").click(); await settle(); });
+  assert.ok(view.container.textContent.includes("1.6.0.001"));
+  assert.ok(view.container.textContent.includes("Local"));
   await view.unmount?.();
 });
 
 test("Go back asks the server and opens the conversation without a dialog", async () => {
   globalThis.__opened = null;
   const { view, posts } = await mount(keptPage);
-  await view.act(async () => { button(view, "Fixed a bug", "Go back").click(); await settle(); await settle(); });
+  await view.act(async () => { button(view, "1.6.0", "Switch to this version").click(); await settle(); await settle(); });
   assert.deepEqual(posts, [["/api/versions/undo", { version: "a", how: "go_back" }]]);
   assert.equal(globalThis.__opened, "versions_1");
   await view.unmount?.();

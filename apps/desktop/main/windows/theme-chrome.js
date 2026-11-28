@@ -462,7 +462,7 @@ function portPageBody(c, detail = {}) {
 
 /**
  * The page shown while the backend is unreachable. `waiting` is the plain
- * case (the worker is starting or has to be started by hand); `updating`
+ * case (the worker is starting), an empty page in the App's background; `updating`
  * is shown while an installer holds the App install lock and is replacing
  * the App and its runtime, which the App must sit out; `port` says that a
  * port the user set is held by another program or account (`detail` names
@@ -477,13 +477,20 @@ function buildErrorPageHtml(chrome, workerCommand, phase = "waiting", detail = {
         <p>OpenProgram will reconnect automatically when it finishes.</p>`
     : shown === "port"
       ? portPageBody(c, detail)
-      : `<h2>Waiting for backend to start...</h2>
-        <p>OpenProgram will reconnect automatically when the backend is ready.</p>
-        <p>If it does not start, run:</p>
-        <pre style="background:${c.surface};padding:0.8em;border-radius:6px">${workerCommand}</pre>`;
+      // A backend start takes a moment: the window keeps the App's own
+      // background until the UI replaces it, with no notice on top. One
+      // that does not come up is restarted, and an App on the managed
+      // shell offers its recovery page.
+      : "";
+  // Restarting to update, the window shows the picture of the UI it had
+  // (`detail.snapshot`, a data URL) until the new UI replaces it.
+  const snapshot = shown === "waiting" && typeof detail.snapshot === "string"
+    && /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(detail.snapshot)
+    ? `<img alt="" src="${detail.snapshot}" style="position:fixed;inset:0;width:100vw;height:100vh;object-fit:cover;object-position:top left;user-select:none;pointer-events:none">`
+    : "";
   return `<body data-openprogram-wait="${shown}" style="background:${c.bg};color:${c.text};font-family:-apple-system,sans-serif;
         display:flex;align-items:center;justify-content:center;height:100vh;margin:0;color-scheme:${c.colorScheme}">
-      <div style="max-width:32rem;text-align:center">
+      ${snapshot}<div style="max-width:32rem;text-align:center">
         ${body}
       </div>
     </body>`;

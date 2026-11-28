@@ -124,9 +124,10 @@ const UI_ORIGIN = new URL(START_URL).origin;
 const selfUpdateReopen = createSelfUpdateReopen({ argv: process.argv, origin: UI_ORIGIN });
 const HEALTH_URL = new URL("/healthz", START_URL).toString();
 const WORKER_COMMAND = "openprogram worker start";
-// A worker boot takes a few seconds; probing every second shows the UI
-// about as soon as it is up instead of up to three seconds later.
-const RECOVERY_INTERVAL_MS = 1_000;
+// A worker boot takes a couple of seconds; a probe of a port nobody listens
+// on fails at once, so probing four times a second shows the UI as soon as
+// the worker answers.
+const RECOVERY_INTERVAL_MS = 250;
 const TRANSFER_TIMEOUT_MS = 15_000;
 const DESTINATION_UNDO_TIMEOUT_MS = 2_000;
 const COMMIT_RECONCILE_INITIAL_MS = 100;
@@ -196,7 +197,7 @@ function updateFileFilters() {
  * ``--prepare`` downloads, builds and tries the update and stops before the
  * switch; without it a prepared update is switched to.
  */
-function runVersionStoreUpdate(extraArgs = []) {
+function runVersionStoreUpdate(extraArgs = [], updateChannel = "stable") {
   const launch = shellContext.resolveWorker();
   const env = { ...process.env, ...webPort.workerPortEnv(WEB_PORT_CHOICE), ...launch.env };
   // The worker lists this App among the version store's users, so the last
@@ -208,6 +209,9 @@ function runVersionStoreUpdate(extraArgs = []) {
   }
   delete env.PYTHONHOME;
   if (!launch.env.PYTHONPATH) delete env.PYTHONPATH;
+  // Preview takes every publish (latest.json); Stable only releases.
+  if (updateChannel === "preview") env.OPENPROGRAM_UPDATE_POINTER = "latest";
+  else delete env.OPENPROGRAM_UPDATE_POINTER;
   return new Promise((resolve, reject) => {
     let output = "";
     const child = spawn(launch.authCommand, [...launch.authArgs, "upgrade", ...extraArgs, "--json"], {
@@ -230,7 +234,7 @@ function desktopShellSwap(appImage) {
     appImage,
     appVersion: app.getVersion(),
     isNewer: (version) => compareVersions(version, app.getVersion()) > 0,
-    quit: () => setTimeout(() => app.quit(), 300),
+    quit: () => { void captureUpdateSnapshot().finally(() => setTimeout(() => app.quit(), 300)); },
   });
 }
 
@@ -252,13 +256,15 @@ function initializeDesktopUpdates() {
     windowsLine: readLine,
     versionStore,
     readCurrentVersion: versionStore ? runningReleaseVersion : null,
-    applyVersionUpdate: versionStore ? () => runVersionStoreUpdate() : null,
-    prepareVersionUpdate: versionStore ? () => runVersionStoreUpdate(["--prepare"]) : null,
+    applyVersionUpdate: versionStore ? (channel) => runVersionStoreUpdate([], channel) : null,
+    prepareVersionUpdate: versionStore ? (channel) => runVersionStoreUpdate(["--prepare"], channel) : null,
     // After the switch the new version's own App code runs from the next start.
-    relaunchApp: () => setTimeout(() => {
-      app.relaunch(shellContext?.relaunchOptions?.());
-      app.exit(0);
-    }, 300),
+    relaunchApp: () => {
+      void captureUpdateSnapshot().finally(() => setTimeout(() => {
+        app.relaunch(shellContext?.relaunchOptions?.());
+        app.exit(0);
+      }, 300));
+    },
     readRunningBuild: versionStore
       ? () => readRunningBuild(shellContext.runtimeRoot, shellContext.versionId, shellContext.shellCompat || null)
       : null,
@@ -302,6 +308,9 @@ function registerUpdateIpc() {
   ipcMain.handle("updates:get-state", () => desktopUpdates?.getState() || null);
   ipcMain.handle("updates:check", async () => {
     return await desktopUpdates?.check() || null;
+  });
+  ipcMain.handle("updates:set-channel", (_event, channel) => {
+    return desktopUpdates?.setUpdateChannel(channel) || null;
   });
   ipcMain.handle("updates:set-automatic-checks", (_event, enabled) => {
     return desktopUpdates?.setAutomaticChecks(enabled) || null;
@@ -384,12 +393,56 @@ app.commandLine.appendSwitch("remote-debugging-port", String(INSTANCE.debugPort)
 
 let currentChrome = themeChrome.chromeForTheme("beige-dark");
 
+// "Restart to update" pictures the main window first; the next start shows
+// that picture while its worker comes up, so the UI seems to stay put. A
+// picture older than a few minutes is no longer what the window showed.
+const UPDATE_SNAPSHOT_MAX_AGE_MS = 5 * 60_000;
+function updateSnapshotPath() {
+  return path.join(app.getPath("userData"), "update-snapshot.jpg");
+}
+
+let updateSnapshot;
+function readUpdateSnapshot() {
+  if (updateSnapshot !== undefined) return updateSnapshot;
+  updateSnapshot = null;
+  try {
+    const file = updateSnapshotPath();
+    if (Date.now() - fs.statSync(file).mtimeMs < UPDATE_SNAPSHOT_MAX_AGE_MS) {
+      updateSnapshot = `data:image/jpeg;base64,${fs.readFileSync(file).toString("base64")}`;
+    } else {
+      fs.rmSync(file, { force: true });
+    }
+  } catch {
+    /* no picture: the plain background */
+  }
+  return updateSnapshot;
+}
+
+function forgetUpdateSnapshot() {
+  updateSnapshot = null;
+  fs.rm(updateSnapshotPath(), { force: true }, () => {});
+}
+
+async function captureUpdateSnapshot() {
+  try {
+    const win = windows.get("main")?.win;
+    if (!win || win.isDestroyed() || !win.isVisible() || isErrorPageUrl(win.webContents.getURL?.())) return;
+    const image = await win.webContents.capturePage();
+    const { width } = win.getContentBounds();
+    const picture = image.getSize().width > width ? image.resize({ width, quality: "good" }) : image;
+    fs.writeFileSync(updateSnapshotPath(), picture.toJPEG(85));
+  } catch (error) {
+    console.error(`[desktop] could not picture the window before the update: ${error.message}`);
+  }
+}
+
 function errorPageUrl(phase = "waiting") {
   return themeChrome.buildErrorPageUrl(currentChrome, WORKER_COMMAND, phase, {
     port: WEB_PORT,
     holder: portHeldBy,
     setting: WEB_PORT_CHOICE.source,
     chinese: /^zh/i.test(app.getLocale?.() || ""),
+    snapshot: phase === "waiting" ? readUpdateSnapshot() : null,
   });
 }
 
@@ -605,7 +658,7 @@ function followMovedWebPort() {
 }
 
 // While a port the user set is held by someone else, nothing changes until
-// they quit it; ask a little less often than the one-second startup probe.
+// they quit it; ask far less often than the startup probe.
 const PORT_HELD_INTERVAL_MS = 5_000;
 
 function authenticatedStartUrl() {
@@ -2187,6 +2240,8 @@ async function createWindow(options = {}) {
   // Renderer reload (Cmd+R) resets the renderer's view bookkeeping —
   // orphaned WebContentsViews would leak until quit. Start clean.
   win.webContents.on("did-navigate", (_event, url) => {
+    // The real UI is back: the picture it stood in for is done with.
+    if (windowId === "main" && updateSnapshot && !isErrorPageUrl(url)) forgetUpdateSnapshot();
     clearOwnedViews(ctx);
     selfUpdateReopen.observeNavigation(ctx, url);
   });

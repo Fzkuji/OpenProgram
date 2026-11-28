@@ -69,6 +69,16 @@ test('a row renders again only when what it draws changes, and runs the latest h
     assert.deepEqual(clicked, ['b@2'], 'the click runs the latest render\'s handler');
     await act(async () => root.render(list(3, 'b')));
     assert.deepEqual(globalThis.rowRenders.slice(2), ['working'], 'only the chat that started running renders');
+    // A double-click opens the title for editing in place.
+    const renamed = [];
+    source.current.get('a').onRename = (title) => renamed.push(title);
+    await act(async () => {
+      host.querySelector('[data-chat-row="a"]').dispatchEvent(new window.Event('dblclick', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    const input = host.querySelector('input');
+    assert.ok(input, 'a double-click starts renaming');
+    assert.equal(input.value, 'Chat a');
   } finally {
     await act(async () => root.unmount());
     host.remove();

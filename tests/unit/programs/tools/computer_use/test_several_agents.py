@@ -177,6 +177,9 @@ def test_one_agents_code_keeps_its_interpreter_when_another_agent_runs_code(monk
         def bind_invocation(self, invocation):
             pass
 
+        def bind_execution(self, **kwargs):
+            self.execution = kwargs["execution_id"]
+
     import openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox.broker as broker_module
     import openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox.runner as runner_module
     import openprogram.runtime.execution.control.shared as shared
@@ -184,11 +187,14 @@ def test_one_agents_code_keeps_its_interpreter_when_another_agent_runs_code(monk
     monkeypatch.setattr(runner_module, "GuiPythonRunner", lambda broker: Runner(broker.execution))
     monkeypatch.setattr(shared, "default_control_service", lambda: type("S", (), {"effects": None})())
     monkeypatch.setattr(code_mode, "_runners", {})
-    for execution in ("main", "j_child", "main"):
+    # The conversation's turns (two runs, one agent) keep one interpreter; the child agent has its own.
+    for execution, agent in (("main", "chat"), ("j_child", "chat\nj_child"), ("next", "chat")):
         monkeypatch.setattr(code_mode, "_identity", lambda e=execution: (e, "attempt", 1, "call"))
-        code_mode._runner("chat")
+        _, _, slot = code_mode._runner("chat", agent)
+        code_mode._done(slot)
     assert closed == []
     assert len(code_mode._runners) == 2
+    assert code_mode._runners["chat"][0][0] == "next"
 
 
 def test_a_guide_in_a_prompt_from_another_agent_counts_as_read(monkeypatch):

@@ -121,6 +121,24 @@
 </tbody>
 </table>
 
+<h2 id="锁屏时操作">锁屏时操作</h2>
+
+<p>用户打开设置后，Codex 能继续操作锁着的 Mac。它在这台电脑上装了一个授权插件，并改了解锁规则；我们照同样的设计做，用自己的签名团队（P7U5M4PX5L）。</p>
+
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col"></th></tr></thead>
+<tbody>
+<tr><th scope="row">解锁规则</th><td><code translate="no">system.login.screensaver</code> 改成二选一：先是机制为插件 <code translate="no">allow</code> 的规则，再是 <code translate="no">use-login-window-ui</code>，也就是输密码。Codex 的规则叫 <code translate="no">com.openai.sky.CUAService.AuthorizationPlugin.remote</code>（<code translate="no">evaluate-mechanisms</code>，只试一次）。</td></tr>
+<tr><th scope="row">插件</th><td>放在 <code translate="no">/Library/Security/SecurityAgentPlugins</code> 的一个 bundle。它的机制连到 worker 打开的 Unix 套接字，用对端的 audit token 核对对方是我们团队签名、标识符也对，只有对正在进行的这次解锁给出允许时才放行；其他情况一律落到输密码。</td></tr>
+<tr><th scope="row">worker 什么时候允许</th><td>只在 <code translate="no">computer_use.locked_use</code> 打开、回合有用户在场且是用户自己写的（定时运行和外来文字都不算）时，只管一次解锁，几秒内过期。</td></tr>
+<tr><th scope="row">解锁</th><td><code translate="no">_unlocked</code> 调 <code translate="no">locked_use.unlock</code>：唤醒屏幕，准备一次解锁，确认登录窗口的密码框；失败时这次调用以“未发出”返回，说明为什么仍然锁着。</td></tr>
+<tr><th scope="row">解锁期间</th><td>每块屏幕都盖上一层遮罩，写明 OpenProgram 正在使用这台 Mac。本机键盘或指针一有输入就立刻重新锁上，并暂停自动解锁，直到用户手动解锁。我们自己的事件不算：它们是发给进程的，不来自 HID 系统。</td></tr>
+<tr><th scope="row">重新锁上</th><td>每次解锁都归属于发起它的运行。最后一个运行结束、60 秒没有步骤、本机有输入或遮罩进程退出时，Mac 重新锁上。</td></tr>
+<tr><th scope="row">安装</th><td>写入 bundle 和规则需要管理员权限，在用户打开设置时做一次；关闭设置时把规则改回去。</td></tr>
+<tr><th scope="row">签名</th><td>插件只回应 Developer ID 签名的运行时，所以正式版能用，临时签名的构建不能用。</td></tr>
+</tbody>
+</table>
+
 <h2 id="实现状态">实现状态</h2>
 
 <table class="stack fixed">
@@ -129,6 +147,7 @@
 <tr><th scope="row">已实现</th><td>另一个桌面空间里的窗口。测试时从桌面 1 操作桌面 2 上的计算器（列出窗口、截图、按元素算出 7×6、坐标点击、滚动、按键报错），鼠标指针和前台应用都没变，窗口留在原桌面空间；向那里的输入框插入文字没有测到，因为计算器没有输入框。</td></tr>
 <tr><th scope="row">macOS 上已实现</th><td>跟随新打开的窗口、识别文件对话框并拒绝按键、<code translate="no">open_file</code>，在预览和 PDF Expert 上实测（跟随打开对话框、拒绝按键、按下取消、打开一个 PDF 并读出文字），全程前台应用不变，另有单元测试。</td></tr>
 <tr><th scope="row">macOS 上已实现</th><td>跟随不夺焦点的对话框、凭窗口列表识别进程外对话框、从服务进程读取它、它开在焦点窗口旁边时拒绝按键、<code translate="no">open_file</code> 先取消它，这些有单元测试；其中只有窗口列表识别实际运行过，对象是 PDF Expert 的打开对话框。Linux 和 Windows 未实现。</td></tr>
+<tr><th scope="row">macOS 上已实现，未实际运行</th><td>锁屏时操作（<a href="#锁屏时操作">见上</a>），代码在 <a href="https://github.com/Fzkuji/OpenProgram/tree/main/openprogram/programs/tools/computer_use/computer_use/desktop/macos/locked_use"><code translate="no">locked_use/</code></a>：插件能编译，规则合并在真实规则上核对过；谁能解锁、单次解锁、租约和锁屏检查有单元测试。</td></tr>
 </tbody>
 </table>
 

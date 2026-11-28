@@ -15,7 +15,7 @@ installLoader({
 });
 installDom();
 
-const { ModelMark, MODEL_FALLBACK_ICON } = await import("../../../components/chat/top-bar/chips/model-mark.tsx");
+const { AgentMark, ModelMark, MODEL_FALLBACK_ICON } = await import("../../../components/chat/top-bar/chips/model-mark.tsx");
 const { providerLogo } = await import("../../../components/settings/providers/icons/provider-icon.tsx");
 const source = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
 
@@ -39,6 +39,26 @@ test("a logo fills its 16 px box", async () => {
   const html = await mark("openai");
   assert.match(html, /^<span style="width:16px;height:16px[;"]/);
   assert.match(html, /<span style="position:absolute;left:0;top:0\.07px;width:16px;height:16px;/);
+});
+
+test("Claude's and DeepSeek's marks carry their optical corrections", () => {
+  assert.deepEqual(providerLogo("anthropic")?.optical, { scale: 1.06, x: -0.5 });
+  assert.deepEqual(providerLogo("deepseek")?.optical, { scale: 1.08, x: 0.75 });
+  assert.equal(providerLogo("openai")?.optical, undefined);
+  assert.equal(providerLogo("openprogram")?.optical, undefined);
+});
+
+test("the Harness menu shows Claude Code's official mark and OpenProgram's small mark", async () => {
+  const agent = async (harness) => {
+    const view = await render(h(AgentMark, { harness }));
+    const html = view.container.innerHTML;
+    await view.unmount();
+    return html;
+  };
+  assert.match(await agent("claude-code"), /src="\/images\/providers\/claude-color\.svg"/);
+  const own = await agent("openprogram");
+  assert.match(own, /data-brand-mark="fill"/);
+  assert.match(own, /src="\/images\/providers\/openprogram-mark\.svg"/);
 });
 
 test("a coloured logo is the brand's own picture", async () => {

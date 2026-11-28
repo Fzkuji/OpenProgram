@@ -87,7 +87,9 @@
      panel、attachment chips、multi-line textarea — and the last row always
      rests 24px above it, in any window height. The split pane reserves the
      same way (--peer-composer-h). */
-  padding: 24px 0 calc(var(--main-composer-height, 0px) + 24px) 0;
+  /* --composer-hold: room the column keeps after the composer got
+     shorter, so the text does not move (use-chat-area-stick.ts). */
+  padding: 24px 0 max(calc(var(--main-composer-height, 0px) + 24px), var(--composer-hold, 0px)) 0;
   display: flex;
   flex-direction: column;
   gap: 0;

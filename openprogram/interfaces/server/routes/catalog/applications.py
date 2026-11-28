@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 import mimetypes
 import re
 from urllib.parse import quote
@@ -18,6 +20,34 @@ from openprogram.programs._host.ui.service import ApplicationService
 # Application windows ship their own fonts (font-src 'self'); not every system maps the type.
 mimetypes.add_type("font/woff2", ".woff2")
 
+logger = logging.getLogger(__name__)
+
+
+def _report_load_failure(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("installed applications did not load", exc_info=task.exception())
+
+
+#: Requests that reach loaded applications wait for the start's load.
+_LOADED_PATHS = ("/api/application", "/application-assets/")
+
+
+class _AfterApplicationsLoad:
+    """Hold application requests until the start's load has finished."""
+
+    def __init__(self, app, loading: dict):
+        self.app = app
+        self.loading = loading
+
+    async def __call__(self, scope, receive, send):
+        task = self.loading.get("task")
+        if (task is not None and not task.done() and scope["type"] in ("http", "websocket")
+                and scope.get("path", "").startswith(_LOADED_PATHS)):
+            with contextlib.suppress(Exception):
+                await asyncio.shield(task)
+        await self.app(scope, receive, send)
+
+
 CSP = "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
 
 
@@ -29,6 +59,8 @@ def register(app):
     catalog_file = catalog.catalog_store.path()
     changes.watch(catalog_file.parent, "applications", names={catalog_file.name})
     app.state.applications = service
+    loading: dict = {}
+    app.add_middleware(_AfterApplicationsLoad, loading=loading)
     previous_lifespan = app.router.lifespan_context
     @asynccontextmanager
     async def lifespan(current):
@@ -36,11 +68,17 @@ def register(app):
             service.recover()
             # Recordings hand their chunks to operations through this service.
             audio.attach(service, asyncio.get_running_loop())
-            # Installed applications load in the worker, from their sources.
-            await asyncio.to_thread(loader.sync)
+            # Installed applications load in the worker, from their sources,
+            # while the server already answers: loading digests every file
+            # of every application, and each one that loads tells open
+            # Launchpads and pages through the "applications" topic.
+            loading["task"] = asyncio.create_task(asyncio.to_thread(loader.sync))
+            loading["task"].add_done_callback(_report_load_failure)
             try:
                 yield value
             finally:
+                with contextlib.suppress(Exception):
+                    await loading.pop("task")
                 await asyncio.to_thread(audio.stop_all)
                 audio.detach()
                 await service.close()

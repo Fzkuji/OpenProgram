@@ -16,6 +16,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 from openprogram.state.paths import get_active_profile
@@ -80,7 +81,7 @@ def _unit_quote(value: str, *, command_argument: bool = False) -> str:
     return f'"{escaped}"'
 
 
-def _service_environment() -> dict[str, str]:
+def _service_environment(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     """Environment a login service must retain from the CLI launcher.
 
     Managed runtimes locate bundled browsers and the GUI detector through
@@ -100,8 +101,9 @@ def _service_environment() -> dict[str, str]:
         "OPENPROGRAM_WEB_PORT",
         "OPENPROGRAM_WORKDIR",
         "OPENPROGRAM_NO_WEB",
+        "OPENPROGRAM_APP_PATH",
     ):
-        value = os.environ.get(name)
+        value = (os.environ if environ is None else environ).get(name)
         if value:
             values[name] = value
     return values

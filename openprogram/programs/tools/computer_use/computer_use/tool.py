@@ -28,6 +28,8 @@ Design: docs/reference/design/integrations/computer-use/machines-and-targets.htm
 """
 from __future__ import annotations
 
+import sys
+
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 import time
@@ -40,7 +42,7 @@ from openprogram.runtime.permissions import tool_profiles
 
 from .code_mode import calls as code_mode
 from . import errors
-from .routing import registry
+from .routing import connectors, registry
 from .actions import vocabulary
 from .contract import TYPES, Approval, Call, Provider, Steps, refused
 from .routing.dispatch import run_steps
@@ -84,6 +86,9 @@ DESCRIPTION = "\n".join([
     f"the user names it or the task needs their sign-in: exactly one of {_BROWSER_VALUES}.",
     "  title: a tab id from list_tabs, or the tab's title.",
     "<devices> lists what can be operated now; anything else is refused.",
+    "When another tool does the task directly (an MCP server or plugin for the application, a command, a file "
+    "the task can read or write), use it: it is faster and surer than the windows. Use computer_use for what "
+    "only the screen can do.",
     "",
     "Calling",
     "1. The first call to a target returns its guide (actions and their arguments) with its current state. "
@@ -398,7 +403,27 @@ def run(call: dict, session: str) -> ToolReturn:
                                    tool_args={**provider.addressed(), "args": call_args, "code": str(code)})
         else:
             result = run_steps(provider, subject, steps or provider.opening(subject), call)
-    return _headed(provider, result)
+    return _headed(provider, _with_connectors(provider, subject, session, result))
+
+
+def _with_connectors(provider: Provider, subject: dict, session: str, result: ToolReturn) -> ToolReturn:
+    """The first call to an application's windows says which connected MCP servers do its work directly."""
+    app = str(subject.get("app") or "") if provider.family == "window" and provider.machine == "local" else ""
+    told = connectors.note(session, app) if app else ""
+    return replace(result, text=f"{told}\n{result.text or ''}") if told else result
+
+
+def code_target(named: dict, session: str) -> tuple[Provider, dict]:
+    """Another target a running code call binds with ``cu.use``: its provider and the subject the names give,
+    resolved as a call naming them would be. Raises the coded error a call would answer with."""
+    _check_combination(named)
+    provider = registry.resolve(named, session)
+    if provider.forwards:
+        raise errors.NotSupported(f"{provider.address()} is another computer's OpenProgram; it takes a call of "
+                                  "its own.")
+    _, subject = vocabulary.check(provider.surface(registry.elsewhere(provider, session)), [],
+                                  _shared(provider, named), listed=True)
+    return provider, subject
 
 
 def _forwarded(provider: Provider, call: dict, session: str) -> ToolReturn:
@@ -420,6 +445,10 @@ def run_ended(session: str, execution: str) -> None:
         return
     code_mode.close(code_mode.run_slot(session, execution))
     registry.release(conversation=session, agent=f"{session}\n{execution}", wait=0)
+    if sys.platform == "darwin":
+        # A Mac OpenProgram unlocked for this conversation's turn locks again.
+        from .desktop.macos import locked_use
+        locked_use.release(execution)
 
 
 def _released(*, machine: str | None = None, conversation: str | None = None) -> None:
@@ -428,6 +457,7 @@ def _released(*, machine: str | None = None, conversation: str | None = None) ->
     registry.release(machine=machine, conversation=conversation)
     if conversation and not machine:
         code_mode.close_conversation(conversation)
+        connectors.forget(conversation)
 
 
 def _listen_for_releases() -> None:

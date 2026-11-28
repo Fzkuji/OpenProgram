@@ -44,8 +44,20 @@ def _execution_released(session_id: str, execution_id: str) -> None:
     tool.run_ended(session_id, execution_id)
 
 
+def _locked_use_changed(value, _config) -> str | None:
+    """Turning on working while the screen is locked installs the unlock plug-in first; off removes it. An
+    error (the administrator password not given, a runtime without the signature) keeps the setting as it was."""
+    import sys
+    if sys.platform != "darwin":
+        return "working while the screen is locked is only on macOS" if value is True else None
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import locked_use
+
+    return locked_use.apply_setting(value)
+
+
 def register() -> None:
     from openprogram.runtime.conversation import screen_tool, turn_hooks
+    from openprogram.state import setting_rules
 
     screen_tool.register(
         available_targets=_available_targets,
@@ -54,3 +66,4 @@ def register() -> None:
         page_surface_call=_page_surface_call,
     )
     turn_hooks.register("execution_released", "computer_use", _execution_released)
+    setting_rules.register("computer_use.locked_use", check=_locked_use_changed)

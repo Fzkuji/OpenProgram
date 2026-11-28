@@ -2,9 +2,9 @@
 
 /**
  * Settings > Versions and Updates. The app's own version and updates come
- * first (ApplicationSection); below them, each change OpenProgram makes to itself is kept as a
- * version; this page shows which one runs, which it falls back to, and lets
- * the owner undo. Going back and undoing run in a conversation, so the page
+ * first (ApplicationSection); below them, one list of the versions kept here:
+ * releases by their number (1.6.0), and, behind "Show local versions", the
+ * ones made here on top of a release (1.6.0.001). Any of them can be switched to. Going back and undoing run in a conversation, so the page
  * only starts them and opens that conversation.
  */
 import { useState } from "react";
@@ -12,14 +12,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { useTranslation } from "@/lib/i18n";
 import { settingsSend } from "@/lib/settings/settings-request";
 import { openSession } from "@/lib/tabs/navigation/open-session";
 import {
-  fallbackDescription,
-  keptDescription,
-  runningDescription,
+  listedVersions,
   savedEditsTitle,
+  versionDate,
   versionName,
   versionsQuery,
 } from "@/lib/settings/versions";
@@ -31,6 +31,7 @@ export function VersionsSettings() {
   const client = useQueryClient();
   const versions = useQuery(versionsQuery);
   const [starting, setStarting] = useState(false);
+  const [showLocal, setShowLocal] = useState(false);
   const page = versions.data;
 
   async function start(url: string, body: unknown) {
@@ -66,50 +67,41 @@ export function VersionsSettings() {
       ) : null}
       {page?.managed ? (
         <>
-          <SettingsSection title={text("Right now", "当前")}>
-            <SettingsRow
-              label={<>{text("Running now", "正在运行")} <Badge>{versionName(page.current?.number, text)}</Badge></>}
-              description={runningDescription(page, text)}
-            />
-            <SettingsRow
-              label={text("Returns here if something breaks", "出问题时回到这里")}
-              description={fallbackDescription(page, text)}
-            />
-          </SettingsSection>
-
           <SettingsSection
-            title={text("Kept versions", "保留的版本")}
+            title={text("Versions on this computer", "这台电脑上的版本")}
             description={text(
-              "Use these when a change made things worse. Go back returns to exactly that version and removes everything after it. Undo change removes only that one change and keeps the rest. OpenProgram tests the result first, then restarts for about a minute. Conversations, settings and files stay as they are.",
-              "某次修改让情况变差时用这里。“回到此版本”会精确回到那个版本，并去掉它之后的所有修改。“撤销修改”只去掉那一次修改，其余保留。OpenProgram 会先测试结果，然后重启大约一分钟。对话、设置和文件都不受影响。",
+              "If something stopped working, switch to an earlier version. Your conversations, settings and files stay as they are.",
+              "有东西不正常了，就切换到之前的版本。对话、设置和文件都不受影响。",
             )}
           >
-            {page.versions.map((version) => (
-              <SettingsRow
+            {listedVersions(page.versions, showLocal).map((version) => (
+              <div
                 key={version.id}
-                label={<>{versionName(version.number, text)} {version.current ? <Badge>{text("Current", "当前")}</Badge> : null}</>}
-                description={keptDescription(version, text)}
+                data-slot="version-row"
+                className="grid grid-cols-[6rem_4.5rem_1fr_auto] items-center gap-x-3 py-3 min-h-13"
               >
-                {version.can_undo_change ? (
-                  <Button
-                    variant="elevated"
-                    disabled={starting}
-                    onClick={() => void start("/api/versions/undo", { version: version.id, how: "undo_change" })}
-                  >
-                    {text("Undo change", "撤销修改")}
-                  </Button>
-                ) : null}
-                {version.current ? null : (
+                <span className="font-medium tabular-nums">{versionName(version, text)}</span>
+                <span className="flex">
+                  {version.current ? <Badge>{text("In use", "正在使用")}</Badge>
+                    : version.local ? <Badge variant="secondary">{text("Local", "本地")}</Badge> : null}
+                </span>
+                <span className="text-fs-base text-text-muted tabular-nums">{versionDate(version.built_at, text)}</span>
+                {version.current ? <span /> : (
                   <Button
                     variant="elevated"
                     disabled={starting}
                     onClick={() => void start("/api/versions/undo", { version: version.id, how: "go_back" })}
                   >
-                    {text("Go back", "回到此版本")}
+                    {text("Switch to this version", "切换到这个版本")}
                   </Button>
                 )}
-              </SettingsRow>
+              </div>
             ))}
+            {page.versions.some((version) => version.local && !version.current) ? (
+              <SettingsRow label={text("Show local versions", "显示本地版本")} htmlFor="show-local-versions">
+                <Switch id="show-local-versions" checked={showLocal} onCheckedChange={setShowLocal} />
+              </SettingsRow>
+            ) : null}
           </SettingsSection>
 
           {page.unapplied.length ? (

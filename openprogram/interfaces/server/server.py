@@ -808,7 +808,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     app.state.owner_auth = owner_auth
     _office = office_editor()
     if _office is not None:
-        _office.load()  # verify the installed Office pack once, at startup
+        # Verify the installed Office pack once, beside the start: it hashes
+        # every file (about a second), and a request that needs the pack
+        # waits on load()'s lock until it is verified.
+        threading.Thread(target=_office.load, daemon=True, name="office-pack-verify").start()
     app.add_middleware(
         OwnerAuthMiddleware,
         auth_state=owner_auth,

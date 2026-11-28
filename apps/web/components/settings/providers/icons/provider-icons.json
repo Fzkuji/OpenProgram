@@ -37,7 +37,8 @@
   },
   "anthropic": {
     "file": "claude-color.svg",
-    "mono": false
+    "mono": false,
+    "optical": { "scale": 1.06, "x": -0.5 }
   },
   "antigravity": {
     "file": "antigravity-color.svg",
@@ -118,7 +119,8 @@
   },
   "deepseek": {
     "file": "deepseek-color.svg",
-    "mono": false
+    "mono": false,
+    "optical": { "scale": 1.08, "x": 0.75 }
   },
   "devin": {
     "file": "devin.svg",
@@ -288,6 +290,10 @@
   "openai": {
     "file": "openai.svg",
     "mono": true
+  },
+  "openprogram": {
+    "file": "openprogram-mark.svg",
+    "mono": false
   },
   "opencode": {
     "file": "opencode.svg",

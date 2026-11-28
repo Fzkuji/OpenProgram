@@ -2,6 +2,7 @@
 """Package the managed interpreter with a stable, visible macOS identity."""
 from __future__ import annotations
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,17 @@ NAME = 'OpenProgram'
 BUNDLE = 'OpenProgram.app'
 IDENTIFIER = 'ai.openprogram.runtime'
 RELATIVE = f'{BUNDLE}/Contents/MacOS/{NAME}'
+# The unlock plug-in for working while the screen is locked ships inside the runtime, so a release signs it with it.
+UNLOCK_PLUGIN = (Path(__file__).resolve().parents[2] / 'openprogram/programs/tools/computer_use/computer_use'
+                 / 'desktop/macos/locked_use/plugin.py')
+
+
+def build_unlock_plugin(resources: Path) -> Path:
+    """Build the unlock plug-in's bundle into ``resources``, loading only its own module."""
+    spec = importlib.util.spec_from_file_location('openprogram_unlock_plugin', UNLOCK_PLUGIN)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.build(resources / module.BUNDLE)
 
 
 # The capability registry is the source of truth for usage descriptions. This
@@ -52,6 +64,7 @@ def build(root: Path, python: Path, icon: Path, *, name: str = NAME,
         resources = contents / 'Resources'
         resources.mkdir()
         shutil.copyfile(icon, resources / 'icon.icns')
+        build_unlock_plugin(resources)
         with (contents / 'Info.plist').open('wb') as stream:
             plistlib.dump({'CFBundleIdentifier': identifier, 'CFBundleName': name,
                 'CFBundleDisplayName': name, 'CFBundleExecutable': name,

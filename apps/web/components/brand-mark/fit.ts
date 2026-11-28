@@ -33,14 +33,23 @@ export interface InkFit {
 
 const tidy = (value: number) => Math.round(value * 100) / 100;
 
-export function fitInk(ink: InkBounds, size: number): InkFit {
+/** A hand-set correction for a logo that does not look its size or place
+ *  under the rule: Claude's sparse rays look small, DeepSeek's wide whale
+ *  sits off. `scale` multiplies the ink's longer side; `x` moves it right,
+ *  in px of a 16 px box (scaled with the box). */
+export interface Optical {
+  scale?: number;
+  x?: number;
+}
+
+export function fitInk(ink: InkBounds, size: number, optical?: Optical): InkFit {
   const [minX, minY, boxWidth, boxHeight] = ink.viewBox;
-  const scale = size / Math.max(ink.width, ink.height);
+  const scale = (size * (optical?.scale ?? 1)) / Math.max(ink.width, ink.height);
   const centreX = ink.x - minX + ink.width / 2;
   const centreY = ink.y - minY + ink.height / 2;
   return {
     scale,
-    left: tidy(size / 2 - centreX * scale),
+    left: tidy(size / 2 + ((optical?.x ?? 0) * size) / 16 - centreX * scale),
     top: tidy(size / 2 - centreY * scale),
     width: tidy(boxWidth * scale),
     height: tidy(boxHeight * scale),

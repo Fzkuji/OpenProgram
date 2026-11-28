@@ -29,7 +29,7 @@
      inputArea padding + 32px stack inset), and the design keeps the
      input WIDER than the transcript — so the text column insets past
      it, 64px per side. */
-  padding: 12px 64px var(--peer-composer-h, 180px) 64px;
+  padding: 12px 64px max(var(--peer-composer-h, 180px), var(--composer-hold, 0px)) 64px;
   margin: 0 auto;
 }
 /* The composer floats OVER the transcript rather than taking a flex row —

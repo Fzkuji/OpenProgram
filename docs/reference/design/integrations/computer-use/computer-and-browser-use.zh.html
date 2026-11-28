@@ -258,6 +258,8 @@
 <thead class="sr"><tr><th scope="col">项</th><th scope="col"></th></tr></thead>
 <tbody>
 <tr><th scope="row">动作</th><td>OpenProgram 的浏览器和用户自己的浏览器用浏览器类型的动作，参数相同（<a href="machines-and-targets.zh.html#动作">机器和目标</a>）；只有内置浏览器有窗格和视频。</td></tr>
+<tr><th scope="row">只回变化</th><td>用户的浏览器每一步都回整页大纲；<code translate="no">providers/browser/snapshot_changes.py</code> 把它换成这个智能体上次看到这个标签以来的变化，格式和 OpenProgram 浏览器一样（<code translate="no">&lt;changed&gt;</code> 行，已经看过的部分写成 <code translate="no">- ref=e5 [unchanged]</code>），所以在用户 Chrome 里走一步不比在 App 里贵。</td></tr>
+<tr><th scope="row">为什么在这里算</th><td>Playwright MCP 用的 Playwright 1.63 已经不提供增量快照，所以这里按 ref 比较两份整页大纲。新地址、<code translate="no">get_state(full=true)</code>、<code translate="no">create_tab</code> 之后，以及变化不比整页短时，回整页。</td></tr>
 <tr><th scope="row">先选浏览器</th><td>与 Codex 一样，浏览器用 <code translate="no">app</code> 先选定，动作不随它变化。</td></tr>
 <tr><th scope="row">列出</th><td>无论扩展现在是否连上，用户的 Chromium 系浏览器都会列出；对连不上的那个调用会用错误码回答。没有扩展时，那个浏览器里的页面是它窗口的一部分，用 <code translate="no">type="window"</code> 操作。</td></tr>
 <tr><th scope="row">服务</th><td><code translate="no">providers/browser/user.py</code> 把每一步交给浏览器应用的 <code translate="no">extension.py</code>，它通过自己的 MCP 客户端运行固定版本的 <code translate="no">@playwright/mcp --extension</code>，使用 <code translate="no">--browser &lt;渠道&gt;</code>，没有渠道的浏览器用 <code translate="no">--executable-path</code>，每个对话和浏览器一个服务，在调用之间保留，只要用过它的 agent（哪怕只列过标签页）还有一个在运行就一直保留；最后一个结束时，连接和它的标签页表一起结束。</td></tr>

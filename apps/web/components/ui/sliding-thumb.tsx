@@ -10,7 +10,8 @@
 // The groove also takes a press the way a finger would: pressed anywhere,
 // the face glides under the pointer and follows it while held, and on
 // release the option under the pointer is chosen, the way the option's own
-// press would choose it.
+// press would choose it. An option that cannot be chosen (disabled) does not
+// draw the face over: it shakes in place toward it, and nothing moves.
 //
 // Its slide runs past the option by a share of the distance (up to 8px),
 // swings back a little and settles, like a damped spring; the groove's
@@ -152,10 +153,29 @@ export function SlidingThumb({ selector, memory, className }: {
       }
       press.frame = requestAnimationFrame(follow)
     }
+    /** A shake in place toward ``option``: it is there, and cannot be chosen. */
+    const refuse = (option: HTMLElement) => {
+      const at = current()
+      if (!at || typeof face.animate !== "function" || still()) return
+      const toward = Math.sign(spotOf(option).x - at.x) || 1
+      const nudge = (dx: number) => ({ transform: `translate(${at.x + dx}px, ${at.y}px)` })
+      face.animate([nudge(0), nudge(4 * toward), nudge(-3 * toward), nudge(2 * toward), nudge(0)], { duration: 320, easing: "ease-out" })
+    }
     const onDown = (event: PointerEvent) => {
       if (event.button !== 0 || !event.isPrimary || press) return
+      // A disabled option takes no pointer events, so the press lands on the groove.
       const option = options().find((child) => child.contains(event.target as Node))
-      if (!option || !live().includes(option) || typeof requestAnimationFrame !== "function") return
+        ?? (event.target === groove ? options().find((child) => {
+          const spot = spotOf(child)
+          const x = inner(event.clientX)
+          return x >= spot.x && x <= spot.x + spot.width
+        }) : undefined)
+      if (!option) return
+      if (!live().includes(option)) {
+        if (option !== chosenOption()) refuse(option)
+        return
+      }
+      if (typeof requestAnimationFrame !== "function") return
       // Keep the browser from choosing on press (Tabs choose on mouse down)
       // and from selecting the options' text; the release chooses.
       event.preventDefault()
@@ -182,6 +202,10 @@ export function SlidingThumb({ selector, memory, className }: {
         // groups and plain buttons on click.
         target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
         target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }))
+        // A choice the page did not take (refused, or decided later) leaves
+        // the chosen option as it was: the face returns to it. One that was
+        // taken has already moved it, so this finds it in place.
+        requestAnimationFrame(() => place(true))
       } else {
         place(true)
       }

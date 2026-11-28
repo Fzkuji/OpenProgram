@@ -378,6 +378,27 @@ def _register_install() -> None:
         worker_print(f"install not listed among the version store's users: {exc}")
 
 
+def _refresh_login_item() -> None:
+    """Keep the login job naming the launcher that picks the current version.
+
+    The App starts its worker itself and an update moves the version and the
+    App beside it, so the worker brings the job up to date each time it
+    starts; launchd starts it at the next login.
+    """
+    if trial_mode() or sys.platform != "darwin":
+        return
+
+    def refresh() -> None:
+        from openprogram.operations.worker.services import launchd
+        try:
+            if launchd.refresh_login_item():
+                worker_print("login item updated")
+        except Exception as exc:  # noqa: BLE001 - the worker runs either way
+            worker_print(f"login item not updated: {type(exc).__name__}: {exc}")
+
+    threading.Thread(target=refresh, daemon=True, name="login-item").start()
+
+
 def trial_mode() -> bool:
     """Whether this worker is a candidate version's trial.
 
@@ -511,7 +532,10 @@ def run_foreground() -> int:
             + ". Exiting."
         )
         _forget_refused_start()
-        return 1
+        # A login job that finds the App's worker already running has
+        # nothing to do: exiting cleanly keeps launchd from retrying it.
+        from openprogram.operations.worker.services.launchd import started_by_launchd
+        return 0 if started_by_launchd() else 1
 
     web_port = _settle_web_port()
     if web_port is None:
@@ -526,6 +550,7 @@ def run_foreground() -> int:
     runtime_gate.register()
     _remember_worker_environment()
     _register_install()
+    _refresh_login_item()
     # A request left for an earlier worker with this PID is not for this one.
     from .lifecycle import clear_stop_request
     clear_stop_request()

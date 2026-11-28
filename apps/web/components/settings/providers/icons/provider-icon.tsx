@@ -1,6 +1,6 @@
 "use client";
 
-import { BrandMark, type BrandLogo } from "@/components/brand-mark";
+import { BrandMark, type BrandLogo, type Optical } from "@/components/brand-mark";
 
 import icons from "./provider-icons.json";
 import styles from "../provider-pane.module.css";
@@ -10,10 +10,11 @@ export type ProviderLogo = BrandLogo;
 /** The brand logo shipped for a provider id, or null when there is none
  *  (custom, local and generic OpenAI-compatible providers). */
 export function providerLogo(id: string | undefined): ProviderLogo | null {
-  const icon = id ? (icons as Record<string, { file: string; dark?: string; mono: boolean }>)[id] : undefined;
+  const icon = id ? (icons as Record<string, { file: string; dark?: string; mono: boolean; optical?: Optical }>)[id] : undefined;
   return icon ? {
     url: `/images/providers/${icon.file}`, mono: icon.mono,
     ...(icon.dark ? { darkUrl: `/images/providers/${icon.dark}` } : {}),
+    ...(icon.optical ? { optical: icon.optical } : {}),
   } : null;
 }
 

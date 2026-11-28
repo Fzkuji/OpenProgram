@@ -23,6 +23,7 @@
 <tr><th scope="row">能操作什么</th><td>你的消息旁边有一段 <code translate="no">&lt;devices&gt;</code> 说明，按设备列出，这台电脑在前：开始时和压缩后发整张列表，之后只发变化。连上设备不改变工具的描述，提示缓存因此保留。缺少权限的目标仍列出，并写明要授予什么。一台电脑约一分钟没有回应时会写明，恢复后也会说明。没有任何目标时不提供该工具。</td></tr>
 <tr><th scope="row">首次调用某目标</th><td>返回其类型的指南（<code translate="no">window</code>、<code translate="no">screen</code> 或 <code translate="no">browser</code>）、该目标的简短说明（系统、缺什么、按键）和当前状态。能运行代码时，代码指南一并送达。</td></tr>
 <tr><th scope="row">指南送达</th><td>不会因指南退回调用。指南留在模型上下文中才算读过；压缩后下一次调用重新送达。<code translate="no">action="guide"</code> 或 <code translate="no">help("computer_use.window")</code> 可查看。</td></tr>
+<tr><th scope="row">先用连接的工具</th><td>连着一个名字和应用对得上的 MCP 服务器时（Slack 和 <code translate="no">slack</code>，Microsoft Outlook 和 <code translate="no">outlook-mail</code>），会话里第一次调用这个应用的窗口，会写出这个服务器和本轮能调用的工具，模型用它们做它们能做的事。</td></tr>
 <tr><th scope="row">一种写法</th><td>一个动作在每个目标上只有一个名字和一组参数。其他工具的名字会被改写而不是拒绝：<code translate="no">left_click</code> 改为 <code translate="no">click</code>，<code translate="no">double_click</code> 改为带 <code translate="no">click_count=2</code> 的 <code translate="no">click</code>，<code translate="no">element_index</code> 和 <code translate="no">ref</code> 改为 <code translate="no">element</code>，<code translate="no">tabs</code> 改为 <code translate="no">list_tabs</code>。</td></tr>
 <tr><th scope="row">检查调用</th><td>在任何动作运行前。写错的调用立即失败，并给出带代码的错误，说明怎样做可行；见<a href="#what-the-tool-refuses">工具拒绝做的事</a>。</td></tr>
 </tbody>
@@ -118,7 +119,7 @@ computer_use(type="screen", display="2", action="click", args={"x": 640, "y": 41
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">范围</th><td>代码只作用于调用写明的目标及其应用、标签页或显示器，能力与单个动作相同。操作两个目标要两次调用；本轮内变量在两次调用间保留。</td></tr>
+<tr><th scope="row">范围</th><td>代码只作用于调用写明的目标及其应用、标签页或显示器，能力与单个动作相同。<code translate="no">cu.use(...)</code> 可以在这次调用里再绑定一个已批准的目标，一次调用就能把数据从一个应用搬到另一个。变量跨调用、跨回合保留，解释器闲置六小时后才停掉。</td></tr>
 <tr><th scope="row">失败的步骤</th><td>在代码中抛出；之前的步骤保持已完成</td></tr>
 <tr><th scope="row">超时</th><td>返回错误：已做的保留，当前步骤可能生效也可能没有，下次调用启动新解释器</td></tr>
 <tr><th scope="row">agent 状态</th><td>每个 agent 有自己的窗口状态、元素编号和解释器。会话的各轮共用，所以后续消息沿用同样的编号。</td></tr>
@@ -321,6 +322,7 @@ computer_use(lab:*)       everything on device lab</code></pre>
 <thead><tr><th scope="col">情况</th><th scope="col">行为</th><th scope="col">接下来</th></tr></thead>
 <tbody>
 <tr><th scope="row">屏幕锁定（macOS）</th><td>应用调用返回错误，不发送；应用和窗口仍开着</td><td>解锁后继续。内置浏览器和其他机器不受影响。</td></tr>
+<tr><th scope="row">屏幕锁定，设置已开</th><td>打开设置 <em>Work while the screen is locked</em> 后，你在场的回合会解锁 Mac，每块屏幕盖上遮罩</td><td>按任意键或碰一下指针就重新锁上；回合结束也会锁上。</td></tr>
 <tr><th scope="row">应用正忙（保存、刚打开的对话框）</th><td>步骤发送一次并最多等 10 秒。更久：视为完成，并注明无法读取状态。</td><td>模型等待后再读，绝不重复该步骤</td></tr>
 <tr><th scope="row">读取或步骤前应用正忙</th><td>最多等 10 秒，然后失败且不发送</td><td><code translate="no">wait</code> 总能运行</td></tr>
 <tr><th scope="row">步骤后结果读不到，如点击后应用退出</th><td>步骤算完成；结果说明原因</td><td>—</td></tr>

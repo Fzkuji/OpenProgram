@@ -83,7 +83,7 @@ class _Runner:
 def interpreter(monkeypatch, tmp_path):
     broker = _Broker()
     runner = _Runner(broker, free=lambda: _free(MACHINE))
-    monkeypatch.setattr(code_mode, "_runner", lambda session: (broker, runner, "slot"))
+    monkeypatch.setattr(code_mode, "_runner", lambda session, operator: (broker, runner, "slot"))
     monkeypatch.setattr(code_mode, "_no_scripts", lambda: False)
     monkeypatch.setattr(code_mode, "_unrestricted", lambda tool_args: False)
     monkeypatch.setattr(cu_context, "_code_available", lambda: True)
@@ -146,7 +146,7 @@ def test_cu_of_its_own_family_says_cu_is_already_the_target(interpreter, targets
 def test_another_surface_is_named_by_the_targets_listed_under_it(interpreter, targets):
     # Only the lab's screen is listed: the hint never sends the model to this computer's screen.
     result = _run("window", "await cu.screen.click(x=1, y=2)", app="Numbers")
-    assert result.is_error and 'screen takes a call of its own: computer_use(device="lab", type="screen", code=...)' \
+    assert result.is_error and 'Bind screen with cu.use(device="lab", type="screen")' \
         in result.text
     # A surface with no listed target is no hint at all.
     result = _run("window", "await cu.mobile.click(x=1, y=2)", app="Numbers")
@@ -156,8 +156,8 @@ def test_another_surface_is_named_by_the_targets_listed_under_it(interpreter, ta
 def test_another_surface_raises_with_the_call_to_make(interpreter, targets):
     result = _run("window", "await cu.browser.click(element='e1')", app="Numbers")
     assert result.is_error
-    assert "cu is this call's target, type=\"window\". browser takes a call of its own" in result.text
-    assert 'computer_use(type="browser", code=...)' in result.text
+    assert "cu is this call's target, type=\"window\". Bind browser with" in result.text
+    assert 'cu.use(type="browser")' in result.text
     assert targets.browser.calls == []
 
 

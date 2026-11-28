@@ -27,7 +27,9 @@ globalThis.chatState={currentSessionId:'a',welcomeVisible:false};globalThis.hist
 const {act,createElement}=await import('react');const {createRoot}=await import('react-dom/client');
 const {useChatAreaStick}=await import(pathToFileURL(output));
 const area=document.querySelector('#area'),column=document.querySelector('#messages');let height=1500,top=0,client=500;
-Object.defineProperties(area,{scrollHeight:{get:()=>height},clientHeight:{get:()=>client},scrollTop:{get:()=>top,set:v=>{top=Math.max(0,Math.min(v,height-client));}}});
+// Room the column holds for a shorter composer extends the scroll range (padding 0 here).
+const held=()=>parseFloat(column.style.getPropertyValue('--composer-hold'))||0;
+Object.defineProperties(area,{scrollHeight:{get:()=>height+held()},clientHeight:{get:()=>client},scrollTop:{get:()=>top,set:v=>{top=Math.max(0,Math.min(v,height+held()-client));}}});
 const options={sessionId:'a',areaRef:{current:area},columnRef:{current:column}};
 let stick;function View({id,visible=true,seed='seed'}){options.sessionId=id;stick=useChatAreaStick(id,seed,visible,options);return null;}
 const wheel=deltaY=>Object.assign(new window.Event('wheel'),{deltaY});
@@ -135,4 +137,29 @@ test('a window made shorter keeps the latest above the composer, and a reader in
  assert.equal(top,1500,'a reader in history is left where they are');
  assert.equal(stick.showJump,true,'and the button reflects the new distance');
  client=500;await act(async()=>root.unmount());
+});
+
+test('the composer changing height never moves the text',async()=>{
+ const root=createRoot(document.querySelector('#root'));
+ height=1500;top=0;client=500;globalThis.historyState={pages:{}};
+ await act(async()=>root.render(createElement(View,{id:'composer'})));assert.equal(top,1000);
+ const columnBox=(h)=>[{target:column,contentRect:{width:600,height:h}}];
+ await act(async()=>resize(columnBox(1400)));assert.equal(top,1000);
+ // Only the reserve (the column's bottom padding) grows: the view stays.
+ height=1600;await act(async()=>resize(columnBox(1400)));
+ assert.equal(top,1000,'a taller composer covers the last rows instead of moving them');
+ assert.equal(stick.showJump,false);
+ // The reserve shrinks: the browser clamps the view; the column keeps the room.
+ height=1400;top=Math.min(top,height-client);await act(async()=>resize(columnBox(1400)));
+ assert.equal(top,1000,'a shorter composer leaves the text where it was');
+ assert.equal(column.style.getPropertyValue('--composer-hold'),'100px');
+ // A reply growing is content: the room goes and the view follows the latest.
+ height=1700;await act(async()=>resize(columnBox(1700)));
+ assert.equal(column.style.getPropertyValue('--composer-hold'),'');
+ assert.equal(top,1200);
+ // Told before the reserve shrinks, the column keeps its room at once.
+ await act(async()=>{document.body.dispatchEvent(new window.Event('composer-reserve-shrink',{bubbles:true}));});
+ assert.equal(column.style.getPropertyValue('--composer-hold'),'0px','the current padding (0 in this stub) is kept');
+ await act(async()=>root.unmount());
+ assert.equal(column.style.getPropertyValue('--composer-hold'),'','unmounting gives the room back');
 });
