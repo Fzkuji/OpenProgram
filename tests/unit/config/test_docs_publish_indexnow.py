@@ -56,8 +56,6 @@ def test_indexnow_payload_is_deduplicated_and_protocol_complete(tmp_path: Path) 
 @pytest.mark.parametrize("url", [
     SITE_URL.replace("https://", "http://", 1),
     "https://example.com/",
-    # The right host but outside the site, such as another project's pages.
-    f"https://{SITE_HOST}/elsewhere/",
 ])
 def test_indexnow_rejects_noncanonical_urls(tmp_path: Path, url: str) -> None:
     sitemap = tmp_path / "sitemap.xml"
@@ -132,3 +130,13 @@ def test_indexnow_submits_later_batches_after_an_earlier_failure(tmp_path: Path)
         (ENDPOINT, 30, b"{}"),
         (ENDPOINT, 30, b"{}"),
     ]
+
+
+def test_indexnow_rejects_outside_a_project_mount(tmp_path: Path, monkeypatch) -> None:
+    from scripts.docs_site import indexnow
+
+    monkeypatch.setattr(indexnow.project_site, "SITE_URL", f"https://{SITE_HOST}/project/")
+    sitemap = tmp_path / "sitemap.xml"
+    sitemap.write_text(_sitemap([f"https://{SITE_HOST}/elsewhere/"]))
+    with pytest.raises(ValueError, match="non-canonical"):
+        payloads(sitemap)

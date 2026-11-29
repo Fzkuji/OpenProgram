@@ -5,7 +5,7 @@
   "description": "Electron desktop shell for OpenProgram",
   "author": "FuzzyKuji",
   "license": "AGPL-3.0-or-later",
-  "homepage": "https://fzkuji.github.io/OpenProgram/",
+  "homepage": "https://openprogram.io/",
   "repository": "https://github.com/Fzkuji/OpenProgram",
   "main": "shell/loader.js",
   "desktopName": "ai.openprogram.OpenProgram.desktop",

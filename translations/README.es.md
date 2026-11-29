@@ -36,7 +36,7 @@
 </p>
 
 <p align="center">
-  <a href="https://fzkuji.github.io/OpenProgram/"><b>Sitio web</b></a> · <a href="https://fzkuji.github.io/OpenProgram/docs/"><b>Documentación</b></a> · <a href="https://fzkuji.github.io/OpenProgram/docs/install/download.html"><b>Descargar la App</b></a> · <a href="https://arxiv.org/abs/2606.15874"><b>Artículo</b></a>
+  <a href="https://openprogram.io/"><b>Sitio web</b></a> · <a href="https://openprogram.io/docs/"><b>Documentación</b></a> · <a href="https://openprogram.io/docs/install/download.html"><b>Descargar la App</b></a> · <a href="https://arxiv.org/abs/2606.15874"><b>Artículo</b></a>
 </p>
 
 <p align="center">
@@ -44,7 +44,7 @@
 </p>
 
 <p align="center">
-  <a href="https://fzkuji.github.io/OpenProgram/">
+  <a href="https://openprogram.io/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="../docs/images/openprogram-tour-dark.webp">
       <source media="(prefers-color-scheme: light)" srcset="../docs/images/openprogram-tour-light.webp">
@@ -60,16 +60,16 @@
 **macOS · Linux**
 
 ```bash
-curl -fsSL https://fzkuji.github.io/OpenProgram/install | sh
+curl -fsSL https://openprogram.io/install | sh
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-irm https://fzkuji.github.io/OpenProgram/install.ps1 | iex
+irm https://openprogram.io/install.ps1 | iex
 ```
 
-**App de escritorio** — [macOS Apple Silicon](https://fzkuji.github.io/OpenProgram/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://fzkuji.github.io/OpenProgram/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://fzkuji.github.io/OpenProgram/docs/latest.html?OpenProgram-win-x64.exe) · [Linux (deb, AppImage)](https://fzkuji.github.io/OpenProgram/docs/install/download.html). La App se actualiza sola.
+**App de escritorio** — [macOS Apple Silicon](https://openprogram.io/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://openprogram.io/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://openprogram.io/docs/latest.html?OpenProgram-win-x64.exe) · [Linux (deb, AppImage)](https://openprogram.io/docs/install/download.html). La App se actualiza sola.
 
 Después, ejecuta:
 
@@ -78,7 +78,7 @@ openprogram        # conecta un modelo y chatea en la terminal
 openprogram web    # abre el espacio de trabajo en http://localhost:18100
 ```
 
-Si el sitio web no responde: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`. Más opciones: [guía de instalación](https://fzkuji.github.io/OpenProgram/docs/install/install.html) · [primeros pasos](https://fzkuji.github.io/OpenProgram/docs/start/GETTING_STARTED.html).
+Si el sitio web no responde: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`. Más opciones: [guía de instalación](https://openprogram.io/docs/install/install.html) · [primeros pasos](https://openprogram.io/docs/start/GETTING_STARTED.html).
 
 ## Por qué OpenProgram
 
@@ -93,7 +93,7 @@ Si el sitio web no responde: `curl -fsSL https://raw.githubusercontent.com/Fzkuj
 <tr><td><b>Cualquier modelo</b></td><td>Más de 300 proveedores y modelos locales; varias claves por proveedor, con cambio automático al llegar a un límite.</td></tr>
 </table>
 
-Todas las funciones, con su diseño: [índice de funciones](https://fzkuji.github.io/OpenProgram/docs/reference/design/README.html).
+Todas las funciones, con su diseño: [índice de funciones](https://openprogram.io/docs/reference/design/README.html).
 
 ## Un vistazo rápido
 
@@ -110,7 +110,7 @@ class SupportAgent(Agent):
         return self("Draft a short reply.")
 ```
 
-Consulta [cómo escribir agentes](https://fzkuji.github.io/OpenProgram/docs/capabilities/agentic-programming/writing-functions/agent.html).
+Consulta [cómo escribir agentes](https://openprogram.io/docs/capabilities/agentic-programming/writing-functions/agent.html).
 
 ## Novedades
 

@@ -185,12 +185,12 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <p><code translate="no">.github/release-notes/</code> 只保存这些版本的说明，1.0.0 的说明不链接任何更早的版本。</p>
 
 <h2 id="website">网站</h2>
-<p>落地页和文档由 docs-pages 工作流发布为 <code translate="no">Fzkuji/OpenProgram</code> 自己的 GitHub Pages 站点，地址 <code translate="no">https://fzkuji.github.io/OpenProgram/</code>，文档在 <code translate="no">docs/</code> 下。放在另一个账号下的独立站点仓库会随那个账号一起失效，所以站点和代码放在一起。地址只有一处设置：<code translate="no">openprogram/operations/project_site.py</code> 里的 <code translate="no">SITE_URL</code>。</p>
+<p>落地页和文档由 docs-pages 工作流发布为 <code translate="no">Fzkuji/OpenProgram</code> 自己的 GitHub Pages 站点，地址 <code translate="no">https://openprogram.io/</code>，文档在 <code translate="no">docs/</code> 下。放在另一个账号下的独立站点仓库会随那个账号一起失效，所以站点和代码放在一起。地址只有一处设置：<code translate="no">openprogram/operations/project_site.py</code> 里的 <code translate="no">SITE_URL</code>。</p>
 <p>每次发版都会启动这个工作流，所以网站跟着发版更新，不跟每天的同步。工作流会拒绝发布链接没写 <code translate="no">pyproject.toml</code> 里版本号的落地页，所以每次同步都对要发布的提交跑 <code translate="no">scripts.docs_site.check_landing --source-only</code>（同样的检查，不看构建出的站点），改版本号时落地页的版本号要一起改。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">要点</th><th scope="col">决定</th></tr></thead>
 <tbody>
-<tr><th scope="row">不用 <code translate="no">openprogram.io</code></th><td>GitHub 不肯把这个域名接到站点仓库：一个已停用的 Pages 站点仍占着它。这个域名的每个路径都返回 GitHub 的 404，所以不再有任何地方链接它</td></tr>
+<tr><th scope="row">已验证的独立域名</th><td><code translate="no">openprogram.io</code> 已在 Fzkuji 账号下验证并绑定此仓库。保留 DNS TXT 所有权验证记录；<code translate="no">www</code> 指向该账号的 Pages 主机。个人主页独立保留。</td></tr>
 <tr><th scope="row">在代码里推导</th><td>canonical 和语言链接、sitemap、Markdown 副本、<code translate="no">llms.txt</code>、<code translate="no">robots.txt</code>、社交卡片地址、IndexNow 的主机和密钥、更新源及其主机。<code translate="no">docs/_static_root</code> 里的文件写 <code translate="no">{{SITE_URL}}</code>；只有自定义域名时构建才写 <code translate="no">CNAME</code></td></tr>
 <tr><th scope="row">挂载路径</th><td>构建写出的链接以 <code translate="no">OPENPROGRAM_DOCS_BASE</code> 开头：worker 里是 <code translate="no">/docs/</code>，工作流里是 <code translate="no">project_site.DOCS_PATH</code>。它们保持从根开始的绝对路径，因为站点脚本换页时保留侧栏、按路径匹配。放在站点根的文件（如 <code translate="no">favicon.ico</code>）通过这个路径的上一级链接，所以在地址自带的路径下也能找到</td></tr>
 <tr><th scope="row">相对链接</th><td>文档页之间手写的链接，包括指向 <code translate="no">../latest.html?&lt;name&gt;</code> 的最新版下载链接，以及落地页上的所有链接。<code translate="no">latest.js</code> 只读 GitHub 和页面自己的查询串</td></tr>

@@ -228,9 +228,9 @@ all = [
 openprogram = "openprogram.interfaces.cli:main"
 
 [project.urls]
-Homepage = "https://fzkuji.github.io/OpenProgram/"
+Homepage = "https://openprogram.io/"
 Repository = "https://github.com/Fzkuji/OpenProgram"
-Documentation = "https://fzkuji.github.io/OpenProgram/docs/"
+Documentation = "https://openprogram.io/docs/"
 Issues = "https://github.com/Fzkuji/OpenProgram/issues"
 Changelog = "https://github.com/Fzkuji/OpenProgram/releases"
 Discussions = "https://github.com/Fzkuji/OpenProgram/discussions"

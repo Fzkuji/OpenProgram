@@ -36,7 +36,7 @@
 </p>
 
 <p align="center">
-  <a href="https://fzkuji.github.io/OpenProgram/"><b>官网</b></a> · <a href="https://fzkuji.github.io/OpenProgram/docs/README.zh.html"><b>文档</b></a> · <a href="https://fzkuji.github.io/OpenProgram/docs/install/download.zh.html"><b>下载 App</b></a> · <a href="https://arxiv.org/abs/2606.15874"><b>论文</b></a>
+  <a href="https://openprogram.io/"><b>官网</b></a> · <a href="https://openprogram.io/docs/README.zh.html"><b>文档</b></a> · <a href="https://openprogram.io/docs/install/download.zh.html"><b>下载 App</b></a> · <a href="https://arxiv.org/abs/2606.15874"><b>论文</b></a>
 </p>
 
 <p align="center">
@@ -44,7 +44,7 @@
 </p>
 
 <p align="center">
-  <a href="https://fzkuji.github.io/OpenProgram/">
+  <a href="https://openprogram.io/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="../docs/images/openprogram-tour-dark.webp">
       <source media="(prefers-color-scheme: light)" srcset="../docs/images/openprogram-tour-light.webp">
@@ -60,16 +60,16 @@
 **macOS · Linux**
 
 ```bash
-curl -fsSL https://fzkuji.github.io/OpenProgram/install | sh
+curl -fsSL https://openprogram.io/install | sh
 ```
 
 **Windows（PowerShell）**
 
 ```powershell
-irm https://fzkuji.github.io/OpenProgram/install.ps1 | iex
+irm https://openprogram.io/install.ps1 | iex
 ```
 
-**桌面 App** — [macOS Apple Silicon](https://fzkuji.github.io/OpenProgram/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://fzkuji.github.io/OpenProgram/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://fzkuji.github.io/OpenProgram/docs/latest.html?OpenProgram-win-x64.exe) · [Linux（deb、AppImage）](https://fzkuji.github.io/OpenProgram/docs/install/download.zh.html)。App 会自动更新。
+**桌面 App** — [macOS Apple Silicon](https://openprogram.io/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://openprogram.io/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://openprogram.io/docs/latest.html?OpenProgram-win-x64.exe) · [Linux（deb、AppImage）](https://openprogram.io/docs/install/download.zh.html)。App 会自动更新。
 
 然后运行：
 
@@ -78,7 +78,7 @@ openprogram        # 连接模型，然后在终端里聊天
 openprogram web    # 打开工作区，地址 http://localhost:18100
 ```
 
-网站打不开时：`curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`。更多方式：[安装说明](https://fzkuji.github.io/OpenProgram/docs/install/install.zh.html) · [快速上手](https://fzkuji.github.io/OpenProgram/docs/start/GETTING_STARTED.zh.html)。
+网站打不开时：`curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`。更多方式：[安装说明](https://openprogram.io/docs/install/install.zh.html) · [快速上手](https://openprogram.io/docs/start/GETTING_STARTED.zh.html)。
 
 ## 为什么选 OpenProgram
 
@@ -93,7 +93,7 @@ openprogram web    # 打开工作区，地址 http://localhost:18100
 <tr><td><b>任意模型</b></td><td>300 多个服务商和本地模型；每个服务商可放多个密钥，到限额时自动切换。</td></tr>
 </table>
 
-每项功能及其设计：[功能索引](https://fzkuji.github.io/OpenProgram/docs/reference/design/README.zh.html)。
+每项功能及其设计：[功能索引](https://openprogram.io/docs/reference/design/README.zh.html)。
 
 ## 一眼看懂
 
@@ -110,7 +110,7 @@ class SupportAgent(Agent):
         return self("Draft a short reply.")
 ```
 
-参见[编写 Agent](https://fzkuji.github.io/OpenProgram/docs/capabilities/agentic-programming/writing-functions/agent.zh.html)。
+参见[编写 Agent](https://openprogram.io/docs/capabilities/agentic-programming/writing-functions/agent.zh.html)。
 
 ## 动态
 

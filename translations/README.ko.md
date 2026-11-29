@@ -36,7 +36,7 @@
 </p>
 
 <p align="center">
-  <a href="https://fzkuji.github.io/OpenProgram/"><b>웹사이트</b></a> · <a href="https://fzkuji.github.io/OpenProgram/docs/"><b>문서</b></a> · <a href="https://fzkuji.github.io/OpenProgram/docs/install/download.html"><b>App 다운로드</b></a> · <a href="https://arxiv.org/abs/2606.15874"><b>논문</b></a>
+  <a href="https://openprogram.io/"><b>웹사이트</b></a> · <a href="https://openprogram.io/docs/"><b>문서</b></a> · <a href="https://openprogram.io/docs/install/download.html"><b>App 다운로드</b></a> · <a href="https://arxiv.org/abs/2606.15874"><b>논문</b></a>
 </p>
 
 <p align="center">
@@ -44,7 +44,7 @@
 </p>
 
 <p align="center">
-  <a href="https://fzkuji.github.io/OpenProgram/">
+  <a href="https://openprogram.io/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="../docs/images/openprogram-tour-dark.webp">
       <source media="(prefers-color-scheme: light)" srcset="../docs/images/openprogram-tour-light.webp">
@@ -60,16 +60,16 @@
 **macOS · Linux**
 
 ```bash
-curl -fsSL https://fzkuji.github.io/OpenProgram/install | sh
+curl -fsSL https://openprogram.io/install | sh
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-irm https://fzkuji.github.io/OpenProgram/install.ps1 | iex
+irm https://openprogram.io/install.ps1 | iex
 ```
 
-**데스크톱 App** — [macOS Apple Silicon](https://fzkuji.github.io/OpenProgram/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://fzkuji.github.io/OpenProgram/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://fzkuji.github.io/OpenProgram/docs/latest.html?OpenProgram-win-x64.exe) · [Linux (deb, AppImage)](https://fzkuji.github.io/OpenProgram/docs/install/download.html). App은 스스로 업데이트됩니다.
+**데스크톱 App** — [macOS Apple Silicon](https://openprogram.io/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://openprogram.io/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://openprogram.io/docs/latest.html?OpenProgram-win-x64.exe) · [Linux (deb, AppImage)](https://openprogram.io/docs/install/download.html). App은 스스로 업데이트됩니다.
 
 그다음 실행:
 
@@ -78,7 +78,7 @@ openprogram        # 모델을 연결한 뒤 터미널에서 채팅
 openprogram web    # 작업 공간 열기 http://localhost:18100
 ```
 
-웹사이트에 연결되지 않으면: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`. 다른 방법: [설치 안내](https://fzkuji.github.io/OpenProgram/docs/install/install.html) · [시작하기](https://fzkuji.github.io/OpenProgram/docs/start/GETTING_STARTED.html).
+웹사이트에 연결되지 않으면: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`. 다른 방법: [설치 안내](https://openprogram.io/docs/install/install.html) · [시작하기](https://openprogram.io/docs/start/GETTING_STARTED.html).
 
 ## 왜 OpenProgram인가
 
@@ -93,7 +93,7 @@ openprogram web    # 작업 공간 열기 http://localhost:18100
 <tr><td><b>어떤 모델이든</b></td><td>300개 이상의 프로바이더와 로컬 모델. 프로바이더마다 여러 키를 두고 한도에 닿으면 자동으로 전환합니다.</td></tr>
 </table>
 
-모든 기능과 그 설계: [기능 색인](https://fzkuji.github.io/OpenProgram/docs/reference/design/README.html).
+모든 기능과 그 설계: [기능 색인](https://openprogram.io/docs/reference/design/README.html).
 
 ## 한눈에 보기
 
@@ -110,7 +110,7 @@ class SupportAgent(Agent):
         return self("Draft a short reply.")
 ```
 
-[에이전트 작성하기](https://fzkuji.github.io/OpenProgram/docs/capabilities/agentic-programming/writing-functions/agent.html)를 보세요.
+[에이전트 작성하기](https://openprogram.io/docs/capabilities/agentic-programming/writing-functions/agent.html)를 보세요.
 
 ## 소식
 

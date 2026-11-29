@@ -17,7 +17,7 @@ from pathlib import Path
 
 _log = logging.getLogger(__name__)
 
-PUBLIC_DOCS_URL = "https://fzkuji.github.io/OpenProgram/docs/"
+PUBLIC_DOCS_URL = "https://openprogram.io/docs/"
 
 
 def _repo_root() -> Path:

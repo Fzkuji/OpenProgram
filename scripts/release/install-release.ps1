@@ -18,7 +18,7 @@ function Assert-AllowedUrl {
     $AllowedHosts = @(
         "github.com",
         "release-assets.githubusercontent.com",
-        "fzkuji.github.io"
+        "openprogram.io"
     )
     if ($Parsed.Scheme -ne "https" -or $Parsed.UserInfo -or $Parsed.Host -notin $AllowedHosts) {
         throw "release URL is not allowed: $Url"

@@ -60,7 +60,8 @@ def stale_site_links(text: str) -> list[str]:
         )
         if on_site and not (url + "/").startswith(project_site.SITE_URL):
             stale.append(url)
-    stale.extend(match.group(0) for match in _BARE_FORMER_HOST.finditer(_URL.sub("", text)))
+    if project_site.SITE_HOST != "openprogram.io":
+        stale.extend(match.group(0) for match in _BARE_FORMER_HOST.finditer(_URL.sub("", text)))
     return stale
 
 
@@ -117,12 +118,10 @@ def test_the_app_reads_the_update_source_from_the_configured_address() -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "curl -fsSL https://openprogram.io/install | sh",
-        "see openprogram.io for more",
-        "maintainer: OpenProgram <noreply@openprogram.io>",
+        "curl -fsSL https://fzkuji.github.io/OpenProgram/install | sh",
         "https://someone-else.github.io/OpenProgram/docs/",
         "https://fuzzykuji.github.io/openprogram-site/install",
-        f"https://{project_site.SITE_HOST}/OpenProgram-old/",
+        "https://fzkuji.github.io/OpenProgram-old/",
     ],
 )
 def test_a_stale_address_is_found(text: str) -> None:
@@ -135,7 +134,10 @@ def test_a_stale_address_is_found(text: str) -> None:
         f"curl -fsSL {project_site.INSTALL_SCRIPT_URL} | sh",
         f"[docs]({project_site.DOCS_URL}install/install.html)",
         project_site.SITE_URL.rstrip("/"),
+        "see openprogram.io for more",
+        "maintainer: OpenProgram <noreply@openprogram.io>",
         "https://openai.github.io/openai-agents-python/",
+        "https://fzkuji.github.io/",
     ],
 )
 def test_the_configured_address_and_other_sites_pass(text: str) -> None:

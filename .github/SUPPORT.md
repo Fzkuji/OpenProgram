@@ -1,7 +1,7 @@
 # OpenProgram Support
 
-- Read the [documentation](https://fzkuji.github.io/OpenProgram/docs/) and
-  [troubleshooting guide](https://fzkuji.github.io/OpenProgram/docs/server/troubleshooting.html).
+- Read the [documentation](https://openprogram.io/docs/) and
+  [troubleshooting guide](https://openprogram.io/docs/server/troubleshooting.html).
 - Ask usage and design questions in
   [GitHub Discussions](https://github.com/Fzkuji/OpenProgram/discussions/categories/q-a).
 - Report reproducible bugs through the

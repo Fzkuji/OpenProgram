@@ -6,16 +6,15 @@ versions read the update source below it; and a repository test keeps the
 READMEs, install scripts, release notes and the desktop App (which cannot
 import Python) pointing at the same address.
 
-The site is the GitHub Pages site of the Fzkuji/OpenProgram repository. The landing page sits at the root, the documentation one level
-down under ``docs/``. Pages serves a project site below the account's
-``github.io`` host, so the address has a path, and every link the build
-writes has to carry it.
+The site is served from the verified custom domain openprogram.io by the
+Fzkuji/OpenProgram Pages deployment. The landing page sits at the root and
+the documentation under /docs/.
 """
 from __future__ import annotations
 
 from urllib.parse import urlparse
 
-SITE_URL = "https://fzkuji.github.io/OpenProgram/"
+SITE_URL = "https://openprogram.io/"
 
 SITE_HOST = urlparse(SITE_URL).hostname or ""
 DOCS_URL = SITE_URL + "docs/"
