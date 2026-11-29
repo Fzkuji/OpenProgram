@@ -1,6 +1,4 @@
 import { BackendClient } from '../ws/client.js';
-import { existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { PickerKind } from '../screens/repl/types.js';
 import { allSlashCommands } from './registry.js';
 import { backendBase, backendFetch, openInBrowser, webUiUrls } from '../utils/backend.js';
@@ -44,9 +42,6 @@ export interface SlashContext {
   showAgentInfo: () => void;
   /** Export the current transcript to a markdown file. */
   exportTranscript: (filename?: string) => string;
-  /** Override workspace seed writes for host adapters and deterministic
-   *  failure tests. Normal TUI calls use node:fs writeFileSync. */
-  writeWorkspaceSeed?: (path: string, content: string) => void;
   /** Get the most recent assistant reply text (for /copy). */
   lastAssistantText?: () => string | null;
   /** Copy the given text to the system clipboard. */
@@ -676,42 +671,11 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     }
 
     case 'init': {
-      try {
-        const cwd = process.cwd();
-        const seeds: Array<[string, string]> = [
-          [
-            'AGENTS.md',
-            '# Agents\n\nDescribe agent personas in this directory: name, role, what they should know.\n',
-          ],
-          [
-            'SOUL.md',
-            '# Soul\n\nThe project\'s mission, voice, and guardrails go here.\n',
-          ],
-          [
-            'USER.md',
-            '# User profile\n\nWho the user is, how they communicate, what to remember.\n',
-          ],
-        ];
-        const created: string[] = [];
-        const skipped: string[] = [];
-        const writeSeed = ctx.writeWorkspaceSeed ?? writeFileSync;
-        for (const [name, content] of seeds) {
-          const path = join(cwd, name);
-          if (existsSync(path)) {
-            skipped.push(name);
-          } else {
-            writeSeed(path, content);
-            created.push(name);
-          }
-        }
-        ctx.pushSystem(
-          `Initialized OpenProgram workspace at ${cwd}\n` +
-          `Created: ${created.join(', ') || 'none'}\n` +
-          `Skipped existing: ${skipped.join(', ') || 'none'}`,
-        );
-      } catch (e) {
-        ctx.pushSystem(`/init failed: ${(e as Error).message}`);
+      if (!ctx.submitChat) {
+        ctx.pushSystem('Init is unavailable in this terminal session.');
+        return true;
       }
+      ctx.submitChat(INIT_PROMPT);
       return true;
     }
 
@@ -1095,6 +1059,16 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
 
 /** /context as text: the same five categories as the Web context panel
  *  (apps/web/components/chat/badges/context-breakdown-panel.tsx). */
+/** What /init asks the agent to do, as Claude Code's and Codex's /init ask
+ *  theirs: read the project and write the AGENTS.md every turn reads. */
+export const INIT_PROMPT = [
+  'Write the AGENTS.md for this project, the instructions file OpenProgram reads every turn in this folder.',
+  'First read the project: its README, build and package files, CI configuration, the layout of the source and tests, and any CLAUDE.md, .cursorrules or similar instruction files already here.',
+  'Then write AGENTS.md at the project root, short and specific to this project: the commands to build, test, lint and run it (a single test too); the layout and where things belong; conventions a newcomer would get wrong; and anything the existing instruction files say that still holds.',
+  'Leave out generic advice and anything easy to see from the file list.',
+  'If AGENTS.md already exists, improve it in place: keep what is still true, fix what is wrong, add what is missing.',
+].join(' ');
+
 export function contextBreakdownText(d: Record<string, any>): string {
   const n = (key: string) => Math.max(0, Number(d[key]) || 0);
   const rows: [string, number][] = [

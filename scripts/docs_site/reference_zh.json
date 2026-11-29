@@ -15,7 +15,6 @@
   "Account to remove credentials from": "要移除凭据的账号",
   "Add a binding: inbound messages matching (channel, account, optional peer) go to the given agent": "添加绑定：匹配渠道、账号和可选对端的入站消息发送给指定 Agent",
   "Add a new MCP server (stdio command). Persists to mcp_servers.json and spawns immediately.": "添加 MCP 服务器（stdio 命令），保存到 mcp_servers.json 并立即启动。",
-  "Ask the agent to end the commit messages it writes with `Co-Authored-By: OpenProgram <noreply@openprogram.dev>`, and add it to the message `/commit-message` suggests, so the AI contribution shows in `git log`. Turning this off removes both.": "让智能体在它写的提交说明末尾加上 `Co-Authored-By: OpenProgram <noreply@openprogram.dev>`，`/commit-message` 给出的说明也带上它，使 `git log` 显示 AI 贡献。关闭后两处都不加。",
   "Adopt a discovered credential into the store": "将发现的凭据导入存储",
   "Adopt every credential discover() finds. Skips pools that already contain the same credential_id.": "导入 discover() 发现的全部凭据；跳过已包含相同 credential_id 的凭据池。",
   "Advanced: force a specific login method. Omit it and the right one for the provider is picked automatically.": "高级选项：指定登录方式。省略时自动选择适合该模型服务的方式。",

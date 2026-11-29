@@ -44,7 +44,7 @@ def test_the_system_prompt_runs_in_this_order():
     ordered = [c.name for layer in ("L0", "L1")
                for c in sorted(comp._REGISTRY[layer], key=lambda c: c.order)]
     assert ordered == [
-        "base", "output_style", "messaging", "inline_prompt",
+        "base", "output_style", "messaging", "product_docs", "inline_prompt",
         "environment", "chat_surface", "agents_md", "memory", "open_work", "capabilities",
         "plan_mode",
     ]

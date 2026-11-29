@@ -369,6 +369,27 @@ def _build_base(agent: Any) -> str:
     ).strip()
 
 
+def product_docs_dir() -> Optional[Path]:
+    """The documentation site this install ships, as the server's ``/docs``
+    serves it; None when the build has none."""
+    import openprogram
+    site = Path(openprogram.__file__).resolve().parent / "interfaces" / "server" / "_frontend" / "docs"
+    return site if (site / "index.html.md").is_file() else None
+
+
+def _build_product_docs(agent: Any) -> str:
+    """Where OpenProgram's own documentation is, so a question about the
+    product is answered from it, as Pi's prompt points at its bundled docs
+    and Claude Code's at its own."""
+    site = product_docs_dir()
+    if site is None:
+        return ""
+    return (f"OpenProgram's documentation is on disk at {site}. When asked about OpenProgram itself "
+            "(its settings, commands, Programs, models, channels or Apps), read index.html.md there and "
+            "the pages it links before answering; do not answer from memory. A link to .../docs/<page>.html "
+            "is the file <page>.html.md in that folder.")
+
+
 def _build_agents_md(agent: Any) -> str:
     """The AGENTS.md chain at the turn's working directory: the global file,
     then the project root down to the working directory (``agents_md``)."""
@@ -495,19 +516,6 @@ def worktree_notice(cwd: str) -> str:
             "here by their relative path; re-read a file here before editing it.")
 
 
-def _commit_attribution() -> str:
-    """The trailer to end a commit with, as Claude Code's commit instructions
-    ask for one; empty when ``git.co_author`` is off."""
-    try:
-        from openprogram.state.co_author import co_author_trailer
-        trailer = co_author_trailer()
-    except Exception:
-        return ""
-    if not trailer:
-        return ""
-    return f"Commits: end each commit message you write with the trailer `{trailer}`."
-
-
 def _remote_environment_lines(env: Any, tools: Optional[list]) -> list[str]:
     """Where a conversation on another machine runs, and that everything else stays here.
 
@@ -556,9 +564,6 @@ def environment_block(tools: Optional[list] = None,
     root = _git_root(cwd)
     if root:
         lines.append(f"Git repository: {root}")
-        attribution = _commit_attribution()
-        if attribution:
-            lines.append(attribution)
     notice = worktree_notice(str(cwd))
     if notice:
         lines.append(notice)
@@ -795,6 +800,7 @@ register(ContextComponent("base", "L0", 10, _build_base))
 register(ContextComponent("output_style", "L0", 20, _build_output_style))
 # Constant text, so ordinary turns of an always-on chat keep their cache.
 register(ContextComponent("messaging", "L0", 25, _build_messaging, _always_on_chat_turn))
+register(ContextComponent("product_docs", "L0", 28, _build_product_docs))
 register(ContextComponent("inline_prompt", "L0", 30, _build_inline))
 register(ContextComponent("environment", "L1", 10, _build_environment))
 register(ContextComponent("chat_surface", "L1", 12, _build_chat_surface, _always_on_chat_turn))

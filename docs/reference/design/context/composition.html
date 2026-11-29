@@ -69,6 +69,7 @@ class ContextComponent:
 <tbody>
 <tr><th scope="row">10</th><td><code translate="no">base</code>: who the agent is, how it works, when it stops, what it owns, how it reports, what it trusts (<code translate="no">context/prompt_assembly/guides/base.md</code>)</td><td>Always</td></tr>
 <tr><th scope="row">20</th><td><code translate="no">output_style</code></td><td>Non-default style</td></tr>
+<tr><th scope="row">28</th><td><code translate="no">product_docs</code>: where this install's documentation is, read for questions about OpenProgram itself, as Pi points at its bundled docs</td><td>The build ships <code translate="no">_frontend/docs</code></td></tr>
 <tr><th scope="row">30</th><td><code translate="no">inline_prompt</code>: the agent's own instructions; wins conflicts</td><td><code translate="no">system_prompt</code> set</td></tr>
 <tr><th scope="row">—</th><td>Tools and MCP schema, in the request's tool list</td><td>Always</td></tr>
 </tbody>
@@ -141,7 +142,6 @@ class ContextComponent:
 OS: {os} · Shell: {name} ({path})            # the shell commands run in (the sandbox's when it is on), not the login shell
 Working directory: {cwd}
 Git repository: {root}                       # when cwd is inside one
-Commits: end each commit message you write with the trailer `Co-Authored-By: OpenProgram &lt;noreply@openprogram.dev&gt;`.  # in a repository, unless git.co_author is off
 Environment: machine {id} ({name}; {shell}) …  # environment on another machine
 The chat itself and OpenProgram run on this computer …
 Also writable: {dirs}

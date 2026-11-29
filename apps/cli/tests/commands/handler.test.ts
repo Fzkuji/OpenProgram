@@ -1,13 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import {
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { contextBreakdownText, handleSlash, SlashContext } from '../../src/commands/handler.js';
+import { contextBreakdownText, handleSlash, INIT_PROMPT, SlashContext } from '../../src/commands/handler.js';
 
 const originalCwd = process.cwd();
 
@@ -338,47 +330,15 @@ describe('handleSlash', () => {
     expect(send).toHaveBeenCalledWith({ action: 'compact', session_id: 'session-123' });
   });
 
-  it('/init reports exactly which seed files were created and skipped', () => {
-    const workspace = mkdtempSync(join(tmpdir(), 'openprogram-init-'));
-    try {
-      writeFileSync(join(workspace, 'SOUL.md'), 'keep me\n');
-      process.chdir(workspace);
-      const cwd = process.cwd();
-      const ctx = makeCtx();
+  it('/init asks the agent to read the project and write its AGENTS.md', () => {
+    const submitChat = vi.fn();
+    const ctx = makeCtx({ submitChat });
 
-      expect(handleSlash('/init', ctx)).toBe(true);
+    expect(handleSlash('/init', ctx)).toBe(true);
 
-      expect(ctx.pushSystem).toHaveBeenCalledWith(
-        `Initialized OpenProgram workspace at ${cwd}\n` +
-        'Created: AGENTS.md, USER.md\n' +
-        'Skipped existing: SOUL.md',
-      );
-      expect(readFileSync(join(workspace, 'SOUL.md'), 'utf8')).toBe('keep me\n');
-    } finally {
-      process.chdir(originalCwd);
-      rmSync(workspace, { recursive: true, force: true });
-    }
-  });
-
-  it('/init reports a synchronous seed write failure', () => {
-    const workspace = mkdtempSync(join(tmpdir(), 'openprogram-init-failure-'));
-    try {
-      process.chdir(workspace);
-      const ctx = makeCtx({
-        writeWorkspaceSeed: () => {
-          throw new Error('simulated write failure');
-        },
-      });
-
-      expect(handleSlash('/init', ctx)).toBe(true);
-
-      expect(ctx.pushSystem).toHaveBeenCalledWith(
-        '/init failed: simulated write failure',
-      );
-    } finally {
-      process.chdir(originalCwd);
-      rmSync(workspace, { recursive: true, force: true });
-    }
+    expect(submitChat).toHaveBeenCalledWith(INIT_PROMPT);
+    expect(INIT_PROMPT).toContain('AGENTS.md');
+    expect(INIT_PROMPT).not.toMatch(/SOUL\.md|USER\.md/);
   });
 
   it('/doctor renders the backend health report', async () => {

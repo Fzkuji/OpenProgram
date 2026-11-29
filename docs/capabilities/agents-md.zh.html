@@ -11,6 +11,7 @@
 <tr><th scope="row">比工作目录更深或在另一个项目里的 <code translate="no">AGENTS.md</code></th><td>该文件夹及其下</td><td>首次在那里读、写或编辑时；附在那次工具结果后，每个对话一次</td></tr>
 </tbody>
 </table>
+<p class="note">项目里的文件夹没有 <code translate="no">AGENTS.md</code>、但有 <code translate="no">CLAUDE.md</code> 时读后者，为 Claude Code 准备的项目不用另抄一份。</p>
 <p class="note">后面的文件离工作更近，冲突时以它为准。项目根以上的文件夹不读。没有 <code translate="no">.git</code> 时只读工作目录自身的文件。工作目录是对话的项目文件夹或 worktree，否则是 <code translate="no">OPENPROGRAM_WORKDIR</code> 或 <code translate="no">~/.openprogram/config.json</code> 的 <code translate="no">default_workdir</code>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">限制</th><th scope="col">行为</th></tr></thead>

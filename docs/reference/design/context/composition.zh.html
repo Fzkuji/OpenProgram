@@ -69,6 +69,7 @@ class ContextComponent:
 <tbody>
 <tr><th scope="row">10</th><td><code translate="no">base</code>：智能体是谁、怎么工作、何时停下、项目归谁、怎么汇报、信任什么（<code translate="no">context/prompt_assembly/guides/base.md</code>）</td><td>恒</td></tr>
 <tr><th scope="row">20</th><td><code translate="no">output_style</code></td><td>选了非默认风格</td></tr>
+<tr><th scope="row">28</th><td><code translate="no">product_docs</code>：本机安装自带文档的位置，回答 OpenProgram 自身问题时先读，做法同 Pi 指向随包文档</td><td>构建里有 <code translate="no">_frontend/docs</code></td></tr>
 <tr><th scope="row">30</th><td><code translate="no">inline_prompt</code>：智能体自身指令，冲突时优先</td><td>设置了 <code translate="no">system_prompt</code></td></tr>
 <tr><th scope="row">—</th><td>工具和 MCP schema，在请求的工具列表中</td><td>恒</td></tr>
 </tbody>
@@ -141,7 +142,6 @@ class ContextComponent:
 OS: {os} · Shell: {name} ({path})            # 命令实际运行的 shell（沙箱开着时是沙箱里的），不是登录 shell
 Working directory: {cwd}
 Git repository: {root}                       # cwd 在仓库内时
-Commits: end each commit message you write with the trailer `Co-Authored-By: OpenProgram &lt;noreply@openprogram.dev&gt;`.  # 在仓库内且 git.co_author 没关时
 Environment: machine {id} ({name}; {shell}) …  # 环境在另一台机器上
 The chat itself and OpenProgram run on this computer …
 Also writable: {dirs}

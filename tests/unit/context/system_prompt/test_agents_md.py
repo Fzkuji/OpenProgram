@@ -38,6 +38,19 @@ def test_without_git_only_cwd_is_read(tree, tmp_path):
     assert agents_md.chain(loose) == [loose / "AGENTS.md"]
 
 
+def test_a_directory_without_agents_md_gives_its_claude_md(tree):
+    (tree.repo / "pkg" / "AGENTS.md").unlink()
+    (tree.repo / "pkg" / "CLAUDE.md").write_text("claude rules", encoding="utf-8")
+    (tree.repo / "CLAUDE.md").write_text("shadowed", encoding="utf-8")
+    paths = agents_md.chain(tree.repo / "pkg")
+    assert paths == [tree.repo / "AGENTS.md", tree.repo / "pkg" / "CLAUDE.md"]
+    text = agents_md.render(paths)
+    assert "claude rules" in text and "shadowed" not in text
+    nested, _ = agents_md.nested_for("read", {"file_path": str(tree.repo / "pkg" / "sub" / "x.py")},
+                                     set(), cwd=tree.repo)
+    assert nested == [str(tree.repo / "pkg" / "CLAUDE.md"), str(tree.repo / "pkg" / "sub" / "AGENTS.md")]
+
+
 def test_files_share_one_budget(tree):
     (tree.repo / "AGENTS.md").write_text("R" * 100, encoding="utf-8")
     (tree.repo / "pkg" / "AGENTS.md").write_text("P" * 100, encoding="utf-8")

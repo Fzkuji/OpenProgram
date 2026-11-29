@@ -58,4 +58,41 @@ function readRunningBuild(root, fallbackId, shellCompat = null) {
   return { sequence, shell_compat: running.shell_compat, shellCompat: range };
 }
 
-module.exports = { pointedVersion, readRunningBuild };
+/**
+ * The release a version holds: its own OpenProgram Python package, the same
+ * number its worker reports. A code-only update keeps the App shell, so the
+ * shell's version says nothing about the code running in it. Null when the
+ * package cannot be read.
+ */
+function versionRelease(root, id) {
+  if (!root || !id || !ID.test(id)) return null;
+  const venv = path.join(root, "versions", id, "venv");
+  const sites = [path.join(venv, "Lib", "site-packages")];
+  try {
+    for (const name of fs.readdirSync(path.join(venv, "lib"))) {
+      if (name.startsWith("python")) sites.push(path.join(venv, "lib", name, "site-packages"));
+    }
+  } catch {
+    // A Windows venv has only Lib/.
+  }
+  for (const site of sites) {
+    let entries;
+    try {
+      entries = fs.readdirSync(site);
+    } catch {
+      continue;
+    }
+    const info = entries.find((name) => /^openprogram-[^-]+\.dist-info$/.test(name));
+    if (!info) continue;
+    try {
+      const metadata = fs.readFileSync(path.join(site, info, "METADATA"), "utf8");
+      const version = /^Version:\s*(\S+)\s*$/m.exec(metadata)?.[1];
+      if (version) return version;
+    } catch {
+      // Fall through to the next site directory.
+    }
+  }
+  return null;
+}
+
+module.exports = { pointedVersion, readRunningBuild, versionRelease };

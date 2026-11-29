@@ -3,6 +3,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { resolvePackagedWorker } = require("../../main/self-update/packaged-runtime");
+const { versionRelease } = require("../../main/self-update/running-build");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-runtime-check-"));
 try {
@@ -108,6 +109,16 @@ try {
     () => resolvePackagedWorker(root, "0.6.1", "win32"),
     /escapes runtime resources/,
   );
+  // A code-only update runs new code in the old shell: the release is the version's Python package.
+  const store = path.join(root, "store");
+  for (const [id, site] of [["mac", ["lib", "python3.12", "site-packages"]], ["win", ["Lib", "site-packages"]]]) {
+    const info = path.join(store, "versions", id, "venv", ...site, "openprogram-1.6.3.dist-info");
+    fs.mkdirSync(info, { recursive: true });
+    fs.writeFileSync(path.join(info, "METADATA"), "Metadata-Version: 2.4\nName: openprogram\nVersion: 1.6.3\n");
+    assert.strictEqual(versionRelease(store, id), "1.6.3");
+  }
+  assert.strictEqual(versionRelease(store, "missing"), null);
+  assert.strictEqual(versionRelease(store, "../mac"), null);
   console.log("packaged runtime checks passed");
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

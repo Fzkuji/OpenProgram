@@ -31,6 +31,7 @@ HINT = ("the default prefix changed; review the diff, then regenerate with "
 
 WORKDIR = "/workspace/project"
 PROGRAMS = "/home/user/.openprogram/programs"
+DOCS = Path("/opt/openprogram/interfaces/server/_frontend/docs")
 GUIDE = "/opt/openprogram/docs/capabilities/workflows/authoring.html"
 
 
@@ -55,6 +56,7 @@ def canonical(monkeypatch):
     monkeypatch.setattr(worktree_context, "current_worktree_path", lambda: None)
     monkeypatch.setattr(paths, "get_default_workdir", lambda: WORKDIR)
     monkeypatch.setattr(components, "_git_root", lambda _cwd: "")
+    monkeypatch.setattr(components, "product_docs_dir", lambda: DOCS)
     monkeypatch.setattr(components, "worktree_notice", lambda _cwd: "")
     monkeypatch.setattr(agents_md, "system_prompt_block", lambda: "")
     monkeypatch.setattr(policy, "prompt_for_agent", lambda _agent: "")

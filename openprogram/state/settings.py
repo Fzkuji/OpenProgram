@@ -924,15 +924,6 @@ SETTINGS: list[SettingSpec] = [
              "doctor` says the path is not used. Ignored on macOS and Linux.",
     ),
     SettingSpec(
-        key="git.co_author", path=("git", "co_author"), group="Git",
-        label="Co-author commits", widget="toggle", apply=APPLY_LIVE,
-        default=True,
-        help="Ask the agent to end the commit messages it writes with "
-             "`Co-Authored-By: OpenProgram <noreply@openprogram.dev>`, and add "
-             "it to the message `/commit-message` suggests, so the AI "
-             "contribution shows in `git log`. Turning this off removes both.",
-    ),
-    SettingSpec(
         key="update.channel", path=("update", "channel"), group="Updates",
         label="Update channel", widget="enum", apply=APPLY_LIVE,
         default="stable", choices=_update_channels,

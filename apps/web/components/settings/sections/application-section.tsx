@@ -107,9 +107,8 @@ export function ApplicationSection() {
             <SettingsRow
               label={text("Update channel", "更新通道")}
               description={updateState?.updateChannel === "preview"
-                ? text("Every new build, before it is released. Switching back keeps this version until a release passes it.",
-                  "每次新构建都会收到，比正式版早。切回正式版后，保留当前版本，直到正式版超过它。")
-                : text("Releases only.", "只收正式版。")}
+                ? text("Gets every new build.", "接收每个新构建。")
+                : text("Gets releases only.", "只接收正式版。")}
             >
               <ToggleGroup
                 type="single"

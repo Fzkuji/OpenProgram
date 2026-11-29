@@ -1,7 +1,9 @@
 """AGENTS.md instructions, layered by directory.
 
-Instructions come from one file name, ``AGENTS.md``, at three kinds of
-place, the way Codex and Claude Code read theirs:
+Instructions come from ``AGENTS.md``, at three kinds of place, the way
+Codex and Claude Code read theirs. A directory with no ``AGENTS.md`` but a
+``CLAUDE.md`` gives that file instead, as Pi and OpenCode read it, so a
+project set up for Claude Code needs no copy:
 
 1. **Global** — ``<state>/AGENTS.md`` (``~/.openprogram/AGENTS.md``),
    for every project.
@@ -28,13 +30,15 @@ from pathlib import Path
 from typing import Any, Iterable
 
 FILENAME = "AGENTS.md"
+#: Read in a directory that has no AGENTS.md.
+FALLBACK = "CLAUDE.md"
 #: Budget for the global and chain files together, as Codex sets it.
 MAX_BYTES = 32 * 1024
 #: File tools whose ``file_path`` argument reveals a directory being worked in.
 FILE_TOOLS = frozenset({"read", "write", "edit", "Read", "Write", "Edit"})
 
 _PREAMBLE = (
-    "Instructions from AGENTS.md files. Each applies to the directory it sits "
+    "Instructions from AGENTS.md (or CLAUDE.md) files. Each applies to the directory it sits "
     "in and everything below it; a file closer to the files being worked on is "
     "more specific and wins on a conflict."
 )
@@ -58,6 +62,15 @@ def project_root(directory: Path) -> Path | None:
     return None
 
 
+def instructions_in(directory: Path) -> Path | None:
+    """The instruction file of ``directory``: AGENTS.md, else CLAUDE.md."""
+    for name in (FILENAME, FALLBACK):
+        path = directory / name
+        if path.is_file():
+            return path
+    return None
+
+
 def _chain_dirs(directory: Path) -> list[Path]:
     """Directories from ``directory``'s project root down to it."""
     root = project_root(directory)
@@ -72,11 +85,11 @@ def _chain_dirs(directory: Path) -> list[Path]:
 def chain(cwd: Path | None = None) -> list[Path]:
     """Every AGENTS.md that applies at ``cwd``: global first, then root to cwd."""
     cwd = (cwd or working_dir()).resolve()
-    candidates = [global_path(), *(d / FILENAME for d in _chain_dirs(cwd))]
+    candidates = [global_path(), *(instructions_in(d) for d in _chain_dirs(cwd))]
     seen: set[Path] = set()
     found = []
     for path in candidates:
-        if path.is_file() and path.resolve() not in seen:
+        if path is not None and path.is_file() and path.resolve() not in seen:
             seen.add(path.resolve())
             found.append(path)
     return found
@@ -107,7 +120,7 @@ def _read(path: Path, limit: int) -> tuple[str, bool]:
     truncated = len(data) > limit
     text = data[:limit].decode("utf-8", errors="ignore").strip()
     if truncated:
-        text += f"\n... (truncated: AGENTS.md files share a {MAX_BYTES // 1024} KB budget)"
+        text += f"\n... (truncated: instruction files share a {MAX_BYTES // 1024} KB budget)"
     return text, truncated
 
 
@@ -155,8 +168,8 @@ def nested_for(tool: str, args: Any, seen: "set[str]", cwd: Path | None = None) 
     in_prompt = {p.resolve() for p in chain(cwd)}
     fresh = []
     for d in _chain_dirs(directory):
-        path = d / FILENAME
-        if path.is_file() and path.resolve() not in in_prompt and str(path.resolve()) not in seen:
+        path = instructions_in(d)
+        if path is not None and path.resolve() not in in_prompt and str(path.resolve()) not in seen:
             fresh.append(path)
     if not fresh:
         return [], ""

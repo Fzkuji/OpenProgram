@@ -43,7 +43,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'doctor', description: 'Run health diagnostics' },
   { name: 'review', description: 'Review the diff' },
   { name: 'diff', description: 'Show git working-tree diff' },
-  { name: 'init', description: 'Initialize an OpenProgram workspace' },
+  { name: 'init', description: "Have the agent read this project and write its AGENTS.md" },
   { name: 'channel', description: 'Connect this conversation to a chat channel (wechat/telegram/...)' },
   { name: 'attach', description: 'Attach a channel peer to this session' },
   { name: 'detach', description: 'Detach a channel peer' },

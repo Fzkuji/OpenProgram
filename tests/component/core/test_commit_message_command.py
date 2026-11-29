@@ -9,8 +9,6 @@ from openprogram.interfaces.cli.repl import handlers
 from openprogram.runtime.commands import registry
 from openprogram.runtime.commands.dispatch import invoke
 
-TRAILER = "Co-Authored-By: OpenProgram <noreply@openprogram.dev>"
-
 
 @pytest.fixture()
 def isolated_commands(monkeypatch: pytest.MonkeyPatch):
@@ -98,7 +96,7 @@ def test_commit_message_reads_diff_without_changing_repository(
         text=True,
     ).stdout
 
-    assert output == {"text": "Add project settings\n\n" + TRAILER}
+    assert output == {"text": "Add project settings"}
     assert "+enabled = true" in seen["user"]
     assert "Do not modify" in seen["system"]
     assert git_envs and all(env and env.get("GIT_OPTIONAL_LOCKS") == "0" for env in git_envs)
@@ -148,7 +146,7 @@ def test_commit_message_bounds_combined_status_and_diff_context(
         {"cwd": str(tmp_path)}, "",
     )
 
-    assert result == {"text": "Bound generated commit context\n\n" + TRAILER}
+    assert result == {"text": "Bound generated commit context"}
     assert len(seen["user"]) <= 80_000
     assert "[status truncated]" in seen["user"]
     assert "Diff:\n" in seen["user"]

@@ -1,46 +1,17 @@
-"""Read-only commit-message generation (``/commit-message``).
-
-The candidate ends with the co-author trailer of ``state.co_author``.
-"""
+"""Read-only commit-message generation (``/commit-message``)."""
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 from pathlib import Path
 from typing import Any
 import logging
-from openprogram.state.co_author import co_author_trailer
 
 _log = logging.getLogger(__name__)
 
 
 _MAX_STATUS_CHARS = 20_000
 _MAX_CHANGE_CONTEXT_CHARS = 80_000
-
-
-# A trailer line: "Token: value" / "Token-Name: value". Git's own rule, minus
-# the "---" separator handling we do not need here.
-_TRAILER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*:\s|^[A-Za-z-]+ #")
-
-
-def apply_trailers(message: str, *, co_author: str | None) -> str:
-    """Append ``co_author`` to ``message`` as a git trailer. Idempotent.
-
-    A blank line is inserted before the trailer when the message does not
-    already end in a trailer block; when it does (e.g. ``Signed-off-by:``)
-    the new trailer joins that block directly.
-    """
-    body = message.rstrip()
-    if not co_author:
-        return body
-    lines = body.splitlines()
-    if any(line.strip() == co_author for line in lines):
-        return body
-    if not lines:
-        return co_author
-    separator = "\n" if _TRAILER_RE.match(lines[-1]) else "\n\n"
-    return body + separator + co_author
 
 
 def _truncate(text: str, limit: int, label: str) -> str:
@@ -134,6 +105,4 @@ def commit_message_builtin_handler(
         candidate = str(llm(system, user) or "").strip()
     except Exception as exc:  # noqa: BLE001 - return a command result, do not crash the host
         return {"text": f"Commit message generation failed: {type(exc).__name__}: {exc}"}
-    if not candidate:
-        return {"text": "Commit message generation returned an empty response."}
-    return {"text": apply_trailers(candidate, co_author=co_author_trailer())}
+    return {"text": candidate or "Commit message generation returned an empty response."}

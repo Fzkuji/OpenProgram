@@ -11,6 +11,7 @@
 <tr><th scope="row"><code translate="no">AGENTS.md</code> deeper than the working directory, or in another project</th><td>That folder and below</td><td>First read, write or edit there; attached to that tool result once per conversation</td></tr>
 </tbody>
 </table>
+<p class="note">A project folder with no <code translate="no">AGENTS.md</code> but a <code translate="no">CLAUDE.md</code> gives that file instead, so a project set up for Claude Code needs no copy.</p>
 <p class="note">Later files are closer to the work and win a conflict. Folders above the root are never read. Without <code translate="no">.git</code>, only the working directory's file. The working directory is the conversation's project folder or worktree, else <code translate="no">OPENPROGRAM_WORKDIR</code> or <code translate="no">default_workdir</code> in <code translate="no">~/.openprogram/config.json</code>.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Limit</th><th scope="col">Behaviour</th></tr></thead>

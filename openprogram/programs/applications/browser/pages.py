@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Mapping
+from openprogram.host.resources.browser_pages import end_previous_process
 from openprogram.host.resources.session import display_target
 
 _log = logging.getLogger(__name__)
@@ -142,21 +143,7 @@ class BrowserResourceStore:
                     (_PROCESS_INCARNATION,),
                 )
             elif meta["value"] != _PROCESS_INCARNATION:
-                now = time.time()
-                db.execute(
-                    """UPDATE browser_resources SET live=0, lifecycle='unavailable',
-                    sequence=sequence+1, connection_generation=0, updated_at=?
-                    WHERE live=1 AND lifecycle NOT IN ('closed','superseded')""",
-                    (now,),
-                )
-                db.execute(
-                    """UPDATE browser_resource_control SET control_state='idle',
-                    pause_command_id=NULL, pause_execution_id=NULL
-                    WHERE resource_id IN (
-                        SELECT resource_id FROM browser_resources
-                        WHERE lifecycle='unavailable' AND live=0
-                    )"""
-                )
+                end_previous_process(db)
                 db.execute(
                     "UPDATE browser_resource_meta SET value=? WHERE key='incarnation'",
                     (_PROCESS_INCARNATION,),

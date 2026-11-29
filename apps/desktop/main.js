@@ -38,7 +38,7 @@ const {
   desktopUpdateFetch,
   parseUpgradeOutcome,
 } = require("./main/self-update/update-service");
-const { readRunningBuild } = require("./main/self-update/running-build");
+const { readRunningBuild, versionRelease } = require("./main/self-update/running-build");
 const { shellSwap } = require("./main/self-update/app-replace");
 const { DesktopAttentionService } = require("./main/windows/attention-service");
 const {
@@ -176,13 +176,9 @@ function startAutomaticUpdateChecks() {
 /** The release this App runs: a sealed version's own, otherwise the App's. */
 function runningReleaseVersion() {
   if (!shellContext?.versionId) return app.getVersion();
-  const recorded = shellContext.runningRelease?.();
-  if (recorded) return recorded;
-  try {
-    return JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8")).version;
-  } catch {
-    return app.getVersion();
-  }
+  return versionRelease(shellContext.runtimeRoot, shellContext.versionId)
+    || shellContext.runningRelease?.()
+    || app.getVersion();
 }
 
 function updateFileFilters() {

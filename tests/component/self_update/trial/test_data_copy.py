@@ -282,6 +282,24 @@ def test_queued_jobs_and_live_processes_end_in_the_copy(live, tmp_path):
     connection.close()
 
 
+def test_the_owners_live_browser_pages_end_in_the_copy_so_the_trials_start_rewrites_nothing(live, tmp_path,
+                                                                                           monkeypatch):
+    from openprogram.operations.self_update.trial import schema_guard
+    import openprogram.programs.applications.browser.pages as pages
+
+    store = pages.BrowserResourceStore(live / "session-resources.db")
+    store.retain(page_key="page:owner:1", window_id="win", tab_id="tab", title="Docs", target="https://example.com/",
+                 connection_generation=3, session_id="chat", conversation_session_id="chat", live=True)
+    target = tmp_path / "copy"
+    report = data_copy.copy_state(live, target, model_base_url=MODEL_URL)
+    assert report.sanitized["browser_pages"] == 1
+    before = schema_guard.snapshot(target / "session-resources.db")
+    monkeypatch.setattr(pages, "_PROCESS_INCARNATION", "trialworker1")
+    page = pages.BrowserResourceStore(target / "session-resources.db").get_resource("page:owner:1")
+    assert page["lifecycle"] == "unavailable" and not int(page["live"])
+    assert schema_guard.compare_database("session-resources.db", target / "session-resources.db", before) == []
+
+
 def test_a_database_past_the_limit_is_sampled_and_reported(live, tmp_path):
     big = sqlite3.connect(live / "usage.db")
     big.execute("CREATE TABLE usage (id INTEGER PRIMARY KEY, payload TEXT)")

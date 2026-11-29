@@ -93,8 +93,8 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
 
     assert result.feature_count == 160
     assert result.harness_count == 18
-    assert result.openprogram_score == 106.0
-    assert result.openprogram_gaps == 41
+    assert result.openprogram_score == 110.0
+    assert result.openprogram_gaps == 38
     assert result.openprogram_only == 0
     assert result.openprogram_only_full == 7
     assert result.json_schema_status == "●"
@@ -107,9 +107,9 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
         (
             lambda text: _replace_number(
                 text,
-                '<th scope="row"><b>OpenProgram</b></th><td>106.0</td>',
-                '<th scope="row"><b>OpenProgram</b></th><td>106.0</td>',
-                "106",
+                '<th scope="row"><b>OpenProgram</b></th><td>110.0</td>',
+                '<th scope="row"><b>OpenProgram</b></th><td>110.0</td>',
+                "110",
             ),
             "score",
         ),
@@ -125,7 +125,7 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
         (_promote_alma_feedback, "published score for Alma"),
         (
             lambda text: _replace_number(
-                text, "OpenProgram 未确认的 41 项", "41 features unconfirmed in OpenProgram", "41"
+                text, "OpenProgram 未确认的 38 项", "38 features unconfirmed in OpenProgram", "38"
             ),
             "published gaps",
         ),
@@ -195,7 +195,7 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
         ),
         (
             lambda text: _replace_number(
-                text, "待进一步评估，21", "For further assessment, 21", "21"
+                text, "待进一步评估，17", "For further assessment, 17", "17"
             ),
             "gap detail group count",
         ),

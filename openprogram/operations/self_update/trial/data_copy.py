@@ -446,6 +446,27 @@ def _clear_tables(path: Path, tables: tuple[str, ...]) -> int:
     return removed
 
 
+def _end_browser_pages(path: Path) -> int:
+    """Pages live in the owner's Worker end as its next start ends them, and
+    the copy names no Worker, so the trial's first start finds nothing of
+    another process to reset and only adds its own mark."""
+    from openprogram.host.resources.browser_pages import end_previous_process
+
+    if not path.is_file():
+        return 0
+    connection = sqlite3.connect(path)
+    try:
+        if not (_table_columns(connection, "browser_resources") and _table_columns(connection, "browser_resource_control")):
+            return 0
+        ended = end_previous_process(connection)
+        if _table_columns(connection, "browser_resource_meta"):
+            connection.execute("DELETE FROM browser_resource_meta WHERE key='incarnation'")
+        connection.commit()
+        return ended
+    finally:
+        connection.close()
+
+
 def _end_jobs(target: Path) -> int:
     """Queued and running Jobs in the copied conversations end here; each log keeps a ``jobs.json`` document."""
     from openprogram.state.store.session.session_store.service import SessionStore
@@ -479,6 +500,7 @@ def sanitize(target: Path) -> dict[str, int]:
     counts = _sanitize_run_state(target)
     counts["processes"] = _clear_tables(target / "processes.db", ("processes", "process_commands"))
     counts["resources"] = _clear_tables(target / "session-resources.db", ("resource_uses",))
+    counts["browser_pages"] = _end_browser_pages(target / "session-resources.db")
     counts["jobs"] = _end_jobs(target)
     return counts
 
