@@ -14,11 +14,12 @@ import threading
 import time
 from typing import Any
 
-from openprogram.programs.tools.computer_use.computer_use.desktop.common import keys as keymap
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import keys as keymap
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _Frameworks
-from openprogram.programs.tools.computer_use.computer_use.desktop.common.tree import role_name
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.tree import role_name
 
 from .session import Recording, RecordingError
+from openprogram.state.store.session.reading.text_clip import shorten
 
 MAX_IMAGE_SIDE = 1440
 MAX_TEXT = 160
@@ -61,10 +62,7 @@ _SCROLL_Y, _SCROLL_X = 11, 12   # kCGScrollWheelEventDeltaAxis1/2
 
 
 def _clip(value: Any, limit: int = MAX_TEXT) -> str:
-    if not isinstance(value, str):
-        return ""
-    value = " ".join(value.split())
-    return value if len(value) <= limit else value[: limit - 1] + "…"
+    return shorten(value, limit) if isinstance(value, str) else ""
 
 
 def check_access() -> None:

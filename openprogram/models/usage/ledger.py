@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import atexit
 import json
+import logging
 import os
-import re
 import sqlite3
 import threading
 import time
@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from .event import UsageEvent
+
+_log = logging.getLogger(__name__)
 
 _COLUMNS = [
     "event_id", "ts", "session_id", "parent_session_id", "agent_id",
@@ -291,7 +293,7 @@ def _usage_changed(events: Iterable[UsageEvent]) -> None:
         if sessions:
             changes.signal(ROSTER_TOPIC, *sorted(sessions))
     except Exception:  # noqa: BLE001 - readers read again on their next change
-        pass
+        _log.debug("usage change not signalled for %d sessions", len(sessions), exc_info=True)
 
 
 class UsageLedger:
@@ -336,7 +338,6 @@ class UsageLedger:
                 )
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
-                self._migrate_legacy_job_schema(conn)
                 self._migrate_usage_columns(conn)
                 conn.executescript(_SCHEMA)
             except sqlite3.Error as exc:
@@ -357,104 +358,6 @@ class UsageLedger:
             self._conn_pid = os.getpid()
             return conn
         raise RuntimeError("SQLite bootstrap retries exhausted")
-
-    @staticmethod
-    def _migrate_legacy_job_schema(conn: sqlite3.Connection) -> None:
-        """Rename persisted async-task tables and columns in place."""
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            conn.execute("DROP INDEX IF EXISTS ix_usage_task")
-            tables = {
-                str(row[0]) for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table'"
-                )
-            }
-            for old, new in (
-                ("task_admissions", "job_admissions"),
-                ("task_finalizations", "job_finalizations"),
-            ):
-                if old in tables and new in tables:
-                    old_count = conn.execute(f"SELECT COUNT(*) FROM {old}").fetchone()[0]
-                    if old_count:
-                        raise RuntimeError(
-                            f"cannot migrate legacy {old}: {new} already exists"
-                        )
-                    conn.execute(f"DROP TABLE {old}")
-                    tables.remove(old)
-                if old in tables and new not in tables:
-                    conn.execute(f"ALTER TABLE {old} RENAME TO {new}")
-                    tables.remove(old)
-                    tables.add(new)
-
-            def rename_column(table: str, old: str, new: str) -> None:
-                if table not in tables:
-                    return
-                columns = {
-                    str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")
-                }
-                if old in columns and new not in columns:
-                    conn.execute(
-                        f"ALTER TABLE {table} RENAME COLUMN {old} TO {new}"
-                    )
-
-            for table, old, new in (
-                ("usage_events", "task_id", "job_id"),
-                ("job_admissions", "task_id", "job_id"),
-                ("job_admissions", "parent_task_id", "parent_job_id"),
-                (
-                    "job_admissions",
-                    "borrowed_parent_task_id",
-                    "borrowed_parent_job_id",
-                ),
-                ("job_finalizations", "task_id", "job_id"),
-                ("usage_reservations", "task_id", "job_id"),
-            ):
-                rename_column(table, old, new)
-
-            if "budget_scopes" in tables:
-                columns = {
-                    str(row[1])
-                    for row in conn.execute("PRAGMA table_info(budget_scopes)")
-                }
-                schema_row = conn.execute(
-                    "SELECT sql FROM sqlite_master "
-                    "WHERE type = 'table' AND name = 'budget_scopes'"
-                ).fetchone()
-                schema = str(schema_row[0]) if schema_row else ""
-                if "task_id" in columns or "'task'" in schema:
-                    job_column = "task_id" if "task_id" in columns else "job_id"
-                    conn.execute("ALTER TABLE budget_scopes RENAME TO budget_scopes_legacy")
-                    conn.execute("""
-                        CREATE TABLE budget_scopes (
-                            budget_scope_id TEXT PRIMARY KEY,
-                            scope_kind TEXT NOT NULL
-                                CHECK (scope_kind IN ('session','job')),
-                            session_id TEXT NOT NULL,
-                            job_id TEXT UNIQUE,
-                            parent_scope_id TEXT,
-                            max_total_tokens INTEGER,
-                            max_cost_microusd INTEGER,
-                            max_runtime_seconds INTEGER,
-                            idle_timeout_seconds INTEGER,
-                            created_at REAL NOT NULL
-                        )
-                    """)
-                    conn.execute(f"""
-                        INSERT INTO budget_scopes
-                        SELECT budget_scope_id,
-                               CASE scope_kind WHEN 'task' THEN 'job'
-                                               ELSE scope_kind END,
-                               session_id, {job_column}, parent_scope_id,
-                               max_total_tokens, max_cost_microusd,
-                               max_runtime_seconds, idle_timeout_seconds,
-                               created_at
-                        FROM budget_scopes_legacy
-                    """)
-                    conn.execute("DROP TABLE budget_scopes_legacy")
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
 
     @staticmethod
     def _migrate_usage_columns(conn: sqlite3.Connection) -> None:

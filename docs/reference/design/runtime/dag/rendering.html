@@ -311,7 +311,7 @@
 <tr><th scope="row">Open</th><td>A solid branch-colour line down the anchor's column, one stub and one real chip per event. Later rows move down; fold reclaims them</td></tr>
 <tr><th scope="row">Spawn</th><td>The head is a call-thread chip with the sub-agent's character. The dispatch call (<code translate="no">agent</code>, <code translate="no">send_message</code>) folds into it unless no spawn opened. Internal turns merge in; its thread sits one column right. Recursive</td></tr>
 <tr><th scope="row">Return</th><td>No line: the followup merges into the same anchor, so dispatch, work and return read top to bottom</td></tr>
-<tr><th scope="row">Name</th><td>Tooltip, inspector and name tag; from <code translate="no">spawned_from.label</code>, stamped by the runner (<code translate="no">attach["label"]</code>, <code translate="no">runtime/jobs/runner/progress.py</code>; <code translate="no">ws_actions/session/transcript.py</code>), else the branch name</td></tr>
+<tr><th scope="row">Name</th><td>Tooltip, inspector and name tag; from <code translate="no">spawned_from.label</code>, stamped by the runner (<code translate="no">attach["label"]</code>, <code translate="no">runtime/jobs/runner/progress.py</code>; <code translate="no">websocket_actions/session/transcript.py</code>), else the branch name</td></tr>
 <tr><th scope="row">Visibility</th><td>An item shows only while every thread above it is open</td></tr>
 </tbody>
 </table>
@@ -335,7 +335,7 @@
 <tr><th scope="row">Storage</th><td>Files move to <code translate="no">&lt;sessions root&gt;/.deleted-nodes/&lt;session&gt;/&lt;op_id&gt;/</code> with a journal; purged after 24 hours on the next delete</td></tr>
 <tr><th scope="row">Undo</th><td>Replays the journal; anything moved since keeps its newer value. Stack is per session, for the page's life</td></tr>
 <tr><th scope="row">During a turn</th><td>Both refused</td></tr>
-<tr><th scope="row">Wire</th><td><code translate="no">delete_nodes {session_id, node_ids}</code> → <code translate="no">nodes_deleted {ok, op_id, deleted, error}</code>; <code translate="no">restore_deleted_nodes {session_id, op_id}</code> → <code translate="no">nodes_restored</code>; on success an open chat gets <code translate="no">window_stale</code> and reads again. Any attach, merge or deletion also sends <code translate="no">branches_changed</code>, and the client asks <code translate="no">list_branches</code> again, which refreshes the graph. Store: <code translate="no">session_store/node_deletion.py</code>; socket: <code translate="no">ws_actions/dag_nodes.py</code></td></tr>
+<tr><th scope="row">Wire</th><td><code translate="no">delete_nodes {session_id, node_ids}</code> → <code translate="no">nodes_deleted {ok, op_id, deleted, error}</code>; <code translate="no">restore_deleted_nodes {session_id, op_id}</code> → <code translate="no">nodes_restored</code>; on success an open chat gets <code translate="no">window_stale</code> and reads again. Any attach, merge or deletion also sends <code translate="no">branches_changed</code>, and the client asks <code translate="no">list_branches</code> again, which refreshes the graph. Store: <code translate="no">session_store/node_deletion.py</code>; socket: <code translate="no">websocket_actions/dag_nodes.py</code></td></tr>
 </tbody>
 </table>
 

@@ -19,27 +19,29 @@
 </table>
 
 <h2 id="list">供应商列表</h2>
-<ul>
-<li>列表只放已连接的供应商：存有密钥或已登录，或已启用的本地服务。目录（约 236 个供应商）放在添加供应商里。</li>
-<li>卡片和紧凑行是同一个列表的两种视图。页头的分段控件切换它们；选择按用户记住，默认是卡片。</li>
-<li>一张卡片是一个页头（标志、名称、默认模型、一个 +），下面每个凭据一行：公司每种接入方式的每把密钥、每个已登录账号。还没有凭据的方式、本地服务各占一行。</li>
-<li>一行是固定的三部分，每张卡片都一样。是谁：账号的邮箱、密钥的名字、末四位或它的环境变量，下面写方式和套餐（"Go"、"Plus"、"API key"）；有多个时，绿点标出正在用的那个。</li>
-<li>额度：最多三个圆环（5h、Week、Month、Req/m、Tok/m、Limit），下面写重置时间或上限，窗口短的在前；多于三个时取最紧的三个。读取失败时是虚线的 Unread 圆环，悬停显示原因。</li>
-<li>最后一列在凭据能用时放金额：Credits、Balance，密钥写 30 天花费；包含在套餐里的为空。</li>
-<li>否则写不能用的原因：Limited、Cooling 用琥珀色加恢复时间；Invalid、Signed out、Not running 用红色加发现的时间；余额用完时红色显示；停用的密钥灰色写 Off。</li>
-<li>没有动作词：点红色的格子就处理它写的问题（重新登录、更换密钥、打开充值页、怎么启动服务）；点行的其他地方打开供应商页面。</li>
-<li>数字超过 15 分钟没更新的行变淡，悬停显示读取时间。一张卡片最多显示四行；再多时，留下正在用的和有问题的，其余收成"还有 N 个"，并写出其中的问题（"1 invalid"）。</li>
-<li>卡片用对话里按钮的那种浮起表面：一圈细边框加柔和阴影，鼠标移上去阴影加深。卡片里每一行是一块圆角小卡，材质和改文件卡片一样，行间隔 8 px，离卡片左右和底边都是 12 px，没有分隔线；鼠标移上去阴影加深，底色不变。</li>
-<li>用多种方式接入的同一家公司是一张卡片；卡片排成瀑布流（见下表）。</li>
-<li>紧凑行把同样的信息放在一行：最先用完的那个限额的进度条，然后是"62% 5h · 14:30 · 15% Week"、"$18.42 balance · ≈ 26 wk"或"46/50 rpm · no balance data"；30 天花费或 Included、走势、token、缓存占比和默认模型。</li>
-<li>紧凑行列宽固定：每个单元格在自己的列里以省略号结尾，悬停看完整文字，所以再长的状态、额度文字或模型 id 在 640 px 及以上的窗格里也不会让表格横向滚动；窄于 1040 px 时先隐藏 Tokens 和 Cache。</li>
-<li>美元余额在有三天花费后显示可用时长（"≈ 26 weeks at this pace"）。</li>
-<li>已登出或已停止的供应商数字变淡；超过 15 分钟的快照在两种视图里都变淡，悬停显示"Updated 3 h ago"，不单独占一行。</li>
-<li>供应商只报告有这个限额而不给数字时写"Unlimited"。额度端点读取失败时写"Couldn't read the quota"，原因放在悬停提示里。</li>
-<li>计费标签写 API key、Local 或 Subscription。知道套餐的订阅在这个标签里写套餐名（“Plus”“Pro”）；紧凑行在原本写 Included 的位置显示同一个标签，悬停显示“Included in the Plus plan”和按 API 价的金额。不知道套餐时不变。</li>
-<li>页头有 Providers | Routing、最近更新时间、刷新、卡片 | 列表切换和添加供应商。没有说明段落。</li>
-<li>刷新按顺序重新读取每个供应商：先读登录所在的位置，再读额度端点；健康状态由两者得出。结果替换卡片之前，按钮上的图标一直转，更新时间也算上这次读取。</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">列出什么</th><td>只放已连接的供应商：存有密钥或已登录，或已启用的本地服务。目录（约 236 个供应商）放在添加供应商里</td></tr>
+<tr><th scope="row">两种视图</th><td>同一个列表的卡片和紧凑行，用页头的分段控件切换；选择按用户记住，默认是卡片</td></tr>
+<tr><th scope="row">页头</th><td>Providers | Routing、最近更新时间、刷新、卡片 | 列表切换和添加供应商。没有说明段落</td></tr>
+<tr><th scope="row">刷新</th><td>按顺序重新读取每个供应商：先读登录所在的位置，再读额度端点；健康状态由两者得出。结果替换卡片之前，按钮上的图标一直转，更新时间也算上这次读取</td></tr>
+<tr><th scope="row">卡片</th><td>一个页头（标志、名称、默认模型、一个 +），下面每个凭据一行：公司每种接入方式的每把密钥、每个已登录账号。还没有凭据的方式、本地服务各占一行。用多种方式接入的同一家公司是一张卡片；卡片排成瀑布流（见下表）</td></tr>
+<tr><th scope="row">卡片表面</th><td>对话里按钮的那种浮起表面：一圈细边框加柔和阴影，鼠标移上去阴影加深</td></tr>
+<tr><th scope="row">行</th><td>一块圆角小卡，材质和改文件卡片一样，行间隔 8 px，离卡片左右和底边都是 12 px，没有分隔线；鼠标移上去阴影加深，底色不变</td></tr>
+<tr><th scope="row">每张卡片的行数</th><td>最多四行；再多时，留下正在用的和有问题的，其余收成“还有 N 个”，并写出其中的问题（“1 invalid”）</td></tr>
+<tr><th scope="row">行：是谁</th><td>账号的邮箱、密钥的名字、末四位或它的环境变量，下面写方式和套餐（“Go”、“Plus”、“API key”）；有多个时，绿点标出正在用的那个</td></tr>
+<tr><th scope="row">行：额度</th><td>最多三个圆环（5h、Week、Month、Req/m、Tok/m、Limit），下面写重置时间或上限，窗口短的在前；多于三个时取最紧的三个。读取失败时是虚线的 Unread 圆环，悬停显示原因。只报告有这个限额而不给数字时写“Unlimited”</td></tr>
+<tr><th scope="row">行：最后一列</th><td>凭据能用时放金额：Credits、Balance，密钥写 30 天花费；包含在套餐里的为空。否则写不能用的原因：Limited、Cooling 用琥珀色加恢复时间；Invalid、Signed out、Not running 用红色加发现的时间；余额用完时红色显示；停用的密钥灰色写 Off</td></tr>
+<tr><th scope="row">点击</th><td>没有动作词：点红色的格子就处理它写的问题（重新登录、更换密钥、打开充值页、怎么启动服务）；点行的其他地方打开供应商页面</td></tr>
+<tr><th scope="row">紧凑行</th><td>同样的信息放在一行：最先用完的那个限额的进度条，然后是“62% 5h · 14:30 · 15% Week”、“$18.42 balance · ≈ 26 wk”或“46/50 rpm · no balance data”；30 天花费或 Included、走势、token、缓存占比和默认模型</td></tr>
+<tr><th scope="row">紧凑行的列</th><td>宽度固定：每个单元格在自己的列里以省略号结尾，悬停看完整文字，所以在 640 px 及以上的窗格里不会横向滚动；窄于 1040 px 时先隐藏 Tokens 和 Cache</td></tr>
+<tr><th scope="row">可用时长</th><td>美元余额在有三天花费后显示“≈ 26 weeks at this pace”</td></tr>
+<tr><th scope="row">计费标签</th><td>API key、Local 或 Subscription；知道套餐的订阅写套餐名（“Plus”“Pro”）。紧凑行在原本写 Included 的位置显示同一个标签，悬停显示“Included in the Plus plan”和按 API 价的金额。不知道套餐时不变</td></tr>
+<tr><th scope="row">变淡</th><td>已登出或已停止的供应商数字；两种视图里超过 15 分钟的快照也变淡，悬停显示“Updated 3 h ago”，不单独占一行</td></tr>
+<tr><th scope="row">额度没读到</th><td>“Couldn't read the quota”，原因放在悬停提示里</td></tr>
+</tbody>
+</table>
 <table class="stack fixed">
 <thead><tr><th scope="col">公司</th><th scope="col">显示</th></tr></thead>
 <tbody>

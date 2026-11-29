@@ -3,7 +3,7 @@ import asyncio
 import subprocess
 import pytest
 from openprogram.state.store.project import project_store as store
-from openprogram.interfaces.server.ws_actions import project as actions
+from openprogram.interfaces.server.websocket_actions import project as actions
 from .test_project_metadata import WS
 
 
@@ -33,7 +33,7 @@ def test_hide_restore_preserves_files_and_bindings(tmp_path, monkeypatch):
 
 
 def test_archive_persists_only_project_sessions_and_reports_partial_failure(tmp_path, monkeypatch):
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     monkeypatch.setattr(store, "_registry_path", lambda: tmp_path / "registry.json")
     p = store.resolve_project(tmp_path)
     for sid in ("a", "b", "gone"):
@@ -46,7 +46,7 @@ def test_archive_persists_only_project_sessions_and_reports_partial_failure(tmp_
             if self.fail and sid == "b": raise OSError("disk failure")
             rows[sid].update(fields)
     db=DB()
-    monkeypatch.setattr(session_db, "default_db", lambda:db)
+    monkeypatch.setattr(session_database, "default_db", lambda:db)
     db.fail=True
     result=invoke("archive_project_chats", p.id)
     assert not result["ok"] and result["session_ids"]==["a"]
@@ -81,7 +81,7 @@ def test_worktree_real_git_and_retry(tmp_path, monkeypatch):
 
 
 def test_default_archive_includes_legacy_unbound_chats(tmp_path, monkeypatch):
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     monkeypatch.setattr(store, "_registry_path", lambda:tmp_path / "registry.json")
     home=store.get_default_project()
     project=store.resolve_project(tmp_path)
@@ -91,7 +91,7 @@ def test_default_archive_includes_legacy_unbound_chats(tmp_path, monkeypatch):
         def list_sessions(self, **kw): return list(rows.values())
         def get_session(self, sid): return rows.get(sid)
         def update_session(self, sid, **fields): rows[sid].update(fields)
-    monkeypatch.setattr(session_db, "default_db", lambda:DB())
+    monkeypatch.setattr(session_database, "default_db", lambda:DB())
     stopped=[]
     monkeypatch.setattr("openprogram.runtime.conversation.always_on.runtime.archive_changed", lambda sid, archived: stopped.append((sid, archived)))
     result=invoke("archive_project_chats", home.id)
@@ -101,7 +101,7 @@ def test_default_archive_includes_legacy_unbound_chats(tmp_path, monkeypatch):
 
 
 def test_archiving_a_project_again_does_not_stop_a_goal_someone_resumed(tmp_path, monkeypatch):
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     monkeypatch.setattr(store, "_registry_path", lambda:tmp_path / "registry.json")
     home=store.get_default_project()
     rows={"done":{"id":"done","archived":True}}
@@ -109,7 +109,7 @@ def test_archiving_a_project_again_does_not_stop_a_goal_someone_resumed(tmp_path
         def list_sessions(self, **kw): return list(rows.values())
         def get_session(self, sid): return rows.get(sid)
         def update_session(self, sid, **fields): rows[sid].update(fields)
-    monkeypatch.setattr(session_db, "default_db", lambda:DB())
+    monkeypatch.setattr(session_database, "default_db", lambda:DB())
     stopped=[]
     monkeypatch.setattr("openprogram.runtime.conversation.always_on.runtime.archive_changed", lambda sid, archived: stopped.append((sid, archived)))
     assert invoke("archive_project_chats", home.id)["ok"]

@@ -331,8 +331,8 @@ _MANAGED_FACTORY_NAMES = frozenset(
         "openprogram.host.security.safe_http.safe_async_client",
         "openprogram.host.security.safe_http.configured_safe_client",
         "openprogram.host.security.safe_http.configured_safe_async_client",
-        "openprogram.models.providers.utils.http_transport.http_client.get_shared_async_client",
-        "utils.http_transport.http_client.get_shared_async_client",
+        "openprogram.models.providers.http_transport.http_client.get_shared_async_client",
+        "http_transport.http_client.get_shared_async_client",
     }
 )
 _MANAGED_CONSUMER_CALL_NAMES = frozenset(
@@ -958,8 +958,8 @@ class _HTTPVisitor(ast.NodeVisitor):
                     return self._constant_string(keyword.value)
             return None
         if name in {
-            "openprogram.models.providers.utils.http_transport.http_client.build_google_http_options",
-            "utils.http_transport.http_client.build_google_http_options",
+            "openprogram.models.providers.http_transport.http_client.build_google_http_options",
+            "http_transport.http_client.build_google_http_options",
         }:
             return "provider.google.sdk"
         if (

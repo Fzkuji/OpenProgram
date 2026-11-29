@@ -34,6 +34,7 @@ def test_independent_verification_uses_real_read_and_persisted_result(runtime, m
     from openprogram.runtime.conversation.turn_runtime import loop_runner
     from openprogram.models.providers.types import AgentTool
     from openprogram.models.providers.types import Model
+    from openprogram.programs._authoring import helpers
     from openprogram.programs.tools.planning.todo import shared
     from openprogram.programs.tools.planning.todo.task_start.task_start import _task_start_impl
     from openprogram.programs.tools.planning.todo.task_step.task_step import _task_step_impl
@@ -71,7 +72,7 @@ def test_independent_verification_uses_real_read_and_persisted_result(runtime, m
     monkeypatch.setattr(dispatcher, "_resolve_model", lambda *a: Model(id="fake", name="fake", provider="openai", api="openai-completions", base_url="https://example.invalid"))
     monkeypatch.setattr("openprogram.runtime.context.prompt_assembly.components.build_system_prompt", lambda *a, **kw: "System")
     monkeypatch.setattr(shared, "todos_path", lambda sid: tmp_path / "todos.json")
-    monkeypatch.setattr(shared, "current_session_id", lambda: "goal-chat")
+    monkeypatch.setattr(helpers, "current_session_id", lambda: "goal-chat")
 
     def persist(request, text):
         source = store.get_execution_input(get_current_execution_id())

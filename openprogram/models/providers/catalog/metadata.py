@@ -372,7 +372,7 @@ def _provider_dir(provider_id: str) -> Path | None:
     # Same hyphen->underscore resolution as provider_models._provider_dir, but
     # WITHOUT importing webui (that would re-create the cycle this module breaks).
     # Read-only: never creates a dir.
-    from openprogram.models.providers.catalog.plugin_dirs import find
+    from openprogram.models.providers.catalog.plugin_directories import find
     for name in (provider_id, provider_id.replace("-", "_")):
         d = find(name)
         if d is not None and (d / "provider.json").is_file():
@@ -446,7 +446,7 @@ def shipped_provider_ids() -> list[str]:
     only wire-format metadata (thinking specs — ``openai_completions``,
     ``openai_responses``) are not providers a user
     can enable and are excluded by the endpoints check."""
-    from openprogram.models.providers.catalog.plugin_dirs import iter_dirs
+    from openprogram.models.providers.catalog.plugin_directories import iter_dirs
     out: list[str] = []
     for d in iter_dirs():
         f = d / "provider.json"

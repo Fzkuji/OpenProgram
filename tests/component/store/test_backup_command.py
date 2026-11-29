@@ -27,7 +27,6 @@ def profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     import openprogram.state.paths as paths
 
-    monkeypatch.setattr(paths, "_migration_checked", True)
     monkeypatch.setattr(paths, "_root_mode_checked", set())
 
     state = home / ".openprogram"

@@ -40,7 +40,7 @@ def _append_msg(conv: dict, msg: dict, *, strict: bool = False) -> None:
     # advance_head fills in a predecessor from that potentially stale mirror.
     # Explicit predecessors, including None for a root fork, remain exact.
     if msg.get("role") == "user" and "predecessor" not in msg and conv.get("id"):
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         session = default_db().get_session(conv["id"]) or {}
         msg["predecessor"] = session.get("head_id") or "ROOT"
 
@@ -63,7 +63,7 @@ def _append_msg(conv: dict, msg: dict, *, strict: bool = False) -> None:
     if not cid or not msg_id:
         return
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         db = default_db()
         if db.get_session(cid) is None:
             create_kwargs = {}
@@ -331,7 +331,7 @@ def _branch_at_head(conv, head_id) -> dict | None:
         BranchConfigConflict, config_for_branch,
     )
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         row = default_db().get_session(conv["id"]) or {}
     except Exception:
         return None
@@ -401,7 +401,7 @@ def _conv_model_ref(conv, head_id=None) -> tuple[str | None, str]:
     row: dict = {}
     if conv.get("id"):
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             row = default_db().get_session(conv["id"]) or {}
         except Exception:
             row = {}
@@ -500,7 +500,7 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
     measured_total = None
     try:
         import json
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         session = default_db().get_session(session_id) or {}
         usage = session.get("_usage") or {}
         if isinstance(usage, str):

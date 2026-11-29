@@ -148,7 +148,7 @@ def _canonical_store(store: Any | None = None) -> Any:
     except Exception:
         # Fall back to the default session database.
         _log.debug("bound session writer unavailable", exc_info=True)
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     return default_db()
 
 

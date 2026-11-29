@@ -323,7 +323,7 @@ def test_the_applications_page_exports_and_shows_only_its_own_exports(tmp_path, 
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from openprogram.interfaces.server.routes.catalog import applications
-    from openprogram.interfaces.server.ws_actions.files import mutations
+    from openprogram.interfaces.server.websocket_actions.files import mutations
     from openprogram.programs._host.ui import export
     written: list[tuple] = []
 

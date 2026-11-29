@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from openprogram.interfaces.server.ws_actions.chat import (
+from openprogram.interfaces.server.websocket_actions.chat import (
     _record_canonical_context_stats, _record_context_usage,
 )
 
 
 def test_canonical_ws_turn_publishes_measured_context_and_saves(monkeypatch):
     from openprogram.interfaces.server import server as srv
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
 
     sid = "canonical-context-test"
     conv = {"provider_name": "anthropic", "model_override": "example-model",

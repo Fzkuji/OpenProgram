@@ -204,7 +204,7 @@ def test_full_texts_live_and_die_with_their_conversation(tmp_path, monkeypatch):
 
     store = SessionStore(tmp_path / "sessions")
     store.create_session("s", "main", title="t")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     shared = tmp_path / "shared"
     token = _bind_session("s")
     try:

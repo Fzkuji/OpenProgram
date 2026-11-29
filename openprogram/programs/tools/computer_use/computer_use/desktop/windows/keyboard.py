@@ -4,8 +4,8 @@ from __future__ import annotations
 import struct
 import time
 
-from ..common.base import MAX_TEXT_CHARS, BadArgument, NotDispatched, ComputerUseError, seconds_arg
-from ..common.tree import role_name
+from ..cross_platform.base import MAX_TEXT_CHARS, BadArgument, NotDispatched, ComputerUseError, seconds_arg
+from ..cross_platform.tree import role_name
 from .formats import key_chord
 from .send_input import _send_key, _send_unicode
 from .win32 import WM_CHAR, WM_KEYDOWN, WM_KEYUP, _EXTENDED_VKS, _NOT_TEXT_ROLES

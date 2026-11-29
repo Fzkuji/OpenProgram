@@ -14,7 +14,7 @@ import pytest
 @pytest.fixture
 def store(tmp_path, monkeypatch, request):
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
 
     s = SessionStore(tmp_path / "sessions-git")
     request.addfinalizer(s.close)
@@ -74,7 +74,7 @@ def fake_dispatcher(monkeypatch):
         captured["prompt"] = req.user_text
         captured["session_id"] = req.session_id
         captured["history_override"] = req.history_override
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         # Snapshot attach pointers on the target as the dispatcher
         # sees them — useful because process_merge_turn drops them
         # again after the turn completes for DAG hygiene.

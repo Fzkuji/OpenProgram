@@ -101,7 +101,7 @@ _KEY_REFUSED_MARKERS = ("invalid api key", "incorrect api key", "invalid_api_key
 
 def classify(exc: BaseException) -> Outcome:
     """What a failed request says about the credential that sent it."""
-    from openprogram.models.providers.utils.failures.errors import (
+    from openprogram.models.providers.failures.errors import (
         ErrorReason, LLMError, _PERMANENT_MARKERS_QUOTA, _chain, classify_error,
         is_billing_exhausted, parse_retry_after, web_page_text,
     )
@@ -124,7 +124,7 @@ def classify(exc: BaseException) -> Outcome:
             status == 403 and web_page_text(text) is not None):
         return Outcome("other", status, text=text)
     if status == 402 or is_billing_exhausted(low) or any(m in low for m in _PERMANENT_MARKERS_QUOTA):
-        from openprogram.models.providers.utils.failures.errors import _body_reset
+        from openprogram.models.providers.failures.errors import _body_reset
         resets_at, _plan = _body_reset(text, time.time())
         if resets_at is None and retry_after:
             resets_at = time.time() + retry_after
@@ -469,7 +469,7 @@ _WAITING = ("cooling", "quota", "model_blocked")
 
 def _llm_error(provider: str, model: Any, none: NoUsableCredential):
     """The error a request ends with when no credential can be used."""
-    from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
     if none.pinned_id:
         # The pinned row decides: a wait is a limit, a refusal is the key's,
         # and a key turned off or removed is a setting to change, not a

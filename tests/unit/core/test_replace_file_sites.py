@@ -77,17 +77,9 @@ def _schedule(state: Path) -> Path:
     return state / "schedule.json"
 
 
-def _cron_worker_state(state: Path) -> Path:
-    from openprogram.runtime.scheduler import worker
-
-    worker._write_json(str(state / "worker-state.json"), {"job": {"last_run": 1}})
-    return state / "worker-state.json"
-
-
-def _agent_registry(state: Path) -> Path:
-    from openprogram.runtime.agent_registry import manager
-
-    manager._write_json(state / "agents" / "main" / "agent.json", {"id": "main"})
+def _json_state(state: Path) -> Path:
+    """The cron worker's state, the Agent registry and the update overview."""
+    filesystem.write_json_atomic(state / "agents" / "main" / "agent.json", {"id": "main"})
     return state / "agents" / "main" / "agent.json"
 
 
@@ -151,13 +143,6 @@ def _program_meta(state: Path) -> Path:
     return state / "programs-meta.json"
 
 
-def _update_overview(state: Path) -> Path:
-    from openprogram.operations.self_update.versions import overview
-
-    overview._write_json(state / "overview.json", {"current": "v1"})
-    return state / "overview.json"
-
-
 def _systemd_unit(state: Path) -> Path:
     from openprogram.operations.worker.services import systemd
 
@@ -173,9 +158,9 @@ def _trash_record(state: Path) -> Path:
 
 
 SITES = [
-    _task_runs, _run_ending, _schedule, _cron_worker_state, _agent_registry, _session_aliases,
+    _task_runs, _run_ending, _schedule, _json_state, _session_aliases,
     _channel_bindings, _topics, _project_registry, _project_identity, _checkpoint_manifest,
-    _mutation_sequence, _program_meta, _update_overview, _systemd_unit, _trash_record,
+    _mutation_sequence, _program_meta, _systemd_unit, _trash_record,
 ]
 
 

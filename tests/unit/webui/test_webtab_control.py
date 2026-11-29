@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.interfaces.server.ws_actions import webtab
+from openprogram.interfaces.server.websocket_actions import webtab
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]

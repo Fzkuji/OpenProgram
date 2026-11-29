@@ -55,14 +55,14 @@
 <tr><th scope="row"><code translate="no">GET /files/raw</code></th><td><code translate="no">?project_id=&amp;path=</code> 图片、PDF 内联，其余下载。<code translate="no">nosniff</code>；除 PDF 外 <code translate="no">CSP: sandbox</code>。</td></tr>
 </tbody>
 </table>
-<p class="note">所有路径都经 <code translate="no">_resolve</code>：项目已知、位置检查、拒绝绝对路径、<code translate="no">realpath</code> 落在项目根内。读取上限 1 MB。二进制：前 8 KiB 含 NUL。点文件照列；<code translate="no">.git/</code>、<code translate="no">node_modules/</code>、<code translate="no">.venv/</code>、<code translate="no">__pycache__/</code> 不预取。代码：<code translate="no">openprogram/interfaces/server/ws_actions/files/</code>。</p>
+<p class="note">所有路径都经 <code translate="no">_resolve</code>：项目已知、位置检查、拒绝绝对路径、<code translate="no">realpath</code> 落在项目根内。读取上限 1 MB。二进制：前 8 KiB 含 NUL。点文件照列；<code translate="no">.git/</code>、<code translate="no">node_modules/</code>、<code translate="no">.venv/</code>、<code translate="no">__pycache__/</code> 不预取。代码：<code translate="no">openprogram/interfaces/server/websocket_actions/files/</code>。</p>
 
 <h2>复用部件</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部件</th><th scope="col">位置</th></tr></thead>
 <tbody>
 <tr><th scope="row">项目存储、settings.json</th><td><code translate="no">openprogram/state/store/project/project_store.py</code></td></tr>
-<tr><th scope="row">项目动作，含 <code translate="no">list_project_sessions</code>、<code translate="no">set_session_project</code></th><td><code translate="no">openprogram/interfaces/server/ws_actions/project.py</code></td></tr>
+<tr><th scope="row">项目动作，含 <code translate="no">list_project_sessions</code>、<code translate="no">set_session_project</code></th><td><code translate="no">openprogram/interfaces/server/websocket_actions/project.py</code></td></tr>
 <tr><th scope="row">项目页</th><td><code translate="no">apps/web/components/projects/projects-page.tsx</code></td></tr>
 <tr><th scope="row">聊天、右侧栏</th><td><code translate="no">apps/web/components/chat/</code>, <code translate="no">apps/web/components/right-sidebar/</code></td></tr>
 <tr><th scope="row"><code translate="no">wsRequest</code></th><td><code translate="no">apps/web/lib/net/ws/ws-request.ts</code></td></tr>

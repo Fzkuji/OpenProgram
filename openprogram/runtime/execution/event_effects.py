@@ -246,7 +246,7 @@ class ExecutionEventEffects:
 
         Control invokes this immediately; the event effect covers every other path.
         """
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store import SessionNodeWriter
 
         current = self.store.get_execution(execution.execution_id)
@@ -351,7 +351,7 @@ class ExecutionEventEffects:
             return
         if (self.store.get_agent_turn_input(execution.execution_id) or {}).get("kind") != "chat":
             return
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from .projections.foreground import settle_session_status
 
         settle_session_status(default_db(), self.store, execution.session_id)
@@ -364,7 +364,7 @@ class ExecutionEventEffects:
             return
         if status == "paused" and execution.reason_code == "continuation_contract_mismatch":
             return
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store import SessionNodeWriter
 
         current = self.store.get_execution(execution.execution_id)
@@ -399,7 +399,7 @@ class ExecutionEventEffects:
 
     def _project_recovered_assistant(self, execution: ExecutionRecord) -> None:
         """Clear a prior continuation error only after canonical recovery."""
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store import SessionNodeWriter
 
         current = self.store.get_execution(execution.execution_id)
@@ -421,7 +421,7 @@ class ExecutionEventEffects:
         })
 
     def _project_failed_assistant(self, execution: ExecutionRecord) -> None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store import SessionNodeWriter
 
         current = self.store.get_execution(execution.execution_id)

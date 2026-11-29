@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from functools import wraps
 
 import openprogram.programs.tools.planning.goal as goals
+from openprogram.programs._authoring import guides
 # The turn's Goal binding is owned by the usage ledger's port, which reads it.
 from openprogram.models.usage.goal_port import turn_goal as _turn_goal
 
@@ -244,7 +245,7 @@ def user_waiting(session_id: str) -> bool:
 
 def used_tools(store, execution_id: str) -> bool:
     """Whether the turn's journal shows a tool call, read-only ones included."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution.agent_journal import DECISION
 
     execution = store.get_execution(execution_id)
@@ -663,7 +664,8 @@ def instructions(session_id: str, branch_id: str | None = None) -> str:
         "Only mark blocked if the same verified blocker persists for at least three consecutive "
         "Goal turns and no independent work remains. Ordinary difficulty is not a blocker. "
         "User corrections take precedence over continuation instructions. "
-        "Never expand authorization because Goal is active."
+        "Never expand authorization because Goal is active.\n"
+        + guides.activation_note(["update_goal"])
     )
 
 
@@ -699,7 +701,6 @@ def verify_from_controls(session_id: str, expected: dict | None = None) -> dict:
 
 @contextmanager
 def turn_context(session_id: str, execution_id: str, expected: dict | None = None):
-    goal = goals.load_goal(session_id)
     token = _turn_goal.set(dict(expected or {}))
 
     def begin():

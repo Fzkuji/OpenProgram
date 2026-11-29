@@ -97,7 +97,7 @@ def _socket(sink: list):
 
 
 def _open(session_id: str, socket, **request) -> None:
-    from openprogram.interfaces.server.ws_actions.session import handle_load_session
+    from openprogram.interfaces.server.websocket_actions.session import handle_load_session
 
     asyncio.run(handle_load_session(socket, {"session_id": session_id, **request}))
 
@@ -110,12 +110,12 @@ def _rss_mb() -> float:
 
 def _fresh_store(chat):
     """A new process's store, nothing cached, serving every read from here on."""
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state.store.session import session_store as session_store_module
     from openprogram.state.store.session.session_store import SessionStore
 
     fresh = SessionStore(chat.sessions.root_path)
-    session_db.default_db = lambda: fresh
+    session_database.default_db = lambda: fresh
     session_store_module.shared._default_store = fresh
     with chat.server._sessions_lock:
         chat.server._sessions.pop(chat.session_id, None)

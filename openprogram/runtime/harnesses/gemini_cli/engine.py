@@ -110,7 +110,7 @@ class GeminiTurn(DshTurn):
         return opened
 
     def _reason(self, message: str):
-        from openprogram.models.providers.utils.failures.errors import ErrorReason
+        from openprogram.models.providers.failures.errors import ErrorReason
         text = message.lower()
         if "authentication" in text or "not configured" in text or "log in" in text or "login" in text:
             return ErrorReason.AUTHENTICATION

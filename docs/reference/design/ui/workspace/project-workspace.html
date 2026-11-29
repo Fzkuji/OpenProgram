@@ -55,14 +55,14 @@
 <tr><th scope="row"><code translate="no">GET /files/raw</code></th><td><code translate="no">?project_id=&amp;path=</code> Images, PDF inline, everything else a download. <code translate="no">nosniff</code>; <code translate="no">CSP: sandbox</code> except PDF.</td></tr>
 </tbody>
 </table>
-<p class="note">Every path passes <code translate="no">_resolve</code>: known project, location check, no absolute paths, <code translate="no">realpath</code> inside the project root. Reads cap at 1 MB. Binary: NUL in the first 8 KiB. Dotfiles are listed; <code translate="no">.git/</code>, <code translate="no">node_modules/</code>, <code translate="no">.venv/</code>, <code translate="no">__pycache__/</code> are not prefetched. Code: <code translate="no">openprogram/interfaces/server/ws_actions/files/</code>.</p>
+<p class="note">Every path passes <code translate="no">_resolve</code>: known project, location check, no absolute paths, <code translate="no">realpath</code> inside the project root. Reads cap at 1 MB. Binary: NUL in the first 8 KiB. Dotfiles are listed; <code translate="no">.git/</code>, <code translate="no">node_modules/</code>, <code translate="no">.venv/</code>, <code translate="no">__pycache__/</code> are not prefetched. Code: <code translate="no">openprogram/interfaces/server/websocket_actions/files/</code>.</p>
 
 <h2>Reused pieces</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Piece</th><th scope="col">Location</th></tr></thead>
 <tbody>
 <tr><th scope="row">Project store, settings.json</th><td><code translate="no">openprogram/state/store/project/project_store.py</code></td></tr>
-<tr><th scope="row">Project actions, including <code translate="no">list_project_sessions</code>, <code translate="no">set_session_project</code></th><td><code translate="no">openprogram/interfaces/server/ws_actions/project.py</code></td></tr>
+<tr><th scope="row">Project actions, including <code translate="no">list_project_sessions</code>, <code translate="no">set_session_project</code></th><td><code translate="no">openprogram/interfaces/server/websocket_actions/project.py</code></td></tr>
 <tr><th scope="row">Projects page</th><td><code translate="no">apps/web/components/projects/projects-page.tsx</code></td></tr>
 <tr><th scope="row">Chat, right sidebar</th><td><code translate="no">apps/web/components/chat/</code>, <code translate="no">apps/web/components/right-sidebar/</code></td></tr>
 <tr><th scope="row"><code translate="no">wsRequest</code></th><td><code translate="no">apps/web/lib/net/ws/ws-request.ts</code></td></tr>

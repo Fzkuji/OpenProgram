@@ -15,7 +15,7 @@ the client's protocol. The design follows yetone/magpie (MIT License).
   chat_completions.py   OpenAI Chat Completions in and out
   gemini.py             Google's Gemini API in and out (Gemini CLI)
   ollama.py             the Ollama API (VS Code's Copilot and others)
-  models_info.py        the model list with what clients read of each model
+  model_information.py        the model list with what clients read of each model
   conversion.py         shared pieces: model lookup, signatures, tool choice
   stream.py             one upstream call; errors in the client's shape
   attribution.py        which agent a request came from: path, key, User-Agent

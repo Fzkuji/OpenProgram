@@ -97,12 +97,6 @@ def _entries(lines: list[str], mapping: yaml.MappingNode, limit: int, where: str
     return out
 
 
-def _end_line(lines: list[str], node) -> int:
-    """The line after the last line holding part of ``node``."""
-    end = node.end_mark.line + (1 if node.end_mark.column > 0 else 0)
-    return min(max(end, node.start_mark.line + 1), len(lines))
-
-
 def _set(lines: list[str], parts: list[str], value: Any, where: str) -> list[str]:
     root = _root("".join(lines), where)
     if root is None:

@@ -179,14 +179,14 @@ def test_a_goal_turn_started_from_the_controls_holds_the_run_slot(monkeypatch):
 
 @pytest.fixture
 def session(tmp_path, monkeypatch):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     import openprogram.programs.tools.planning.goal as goals
     db = SessionDB(tmp_path / "sessions")
     db.create_session("chat-goal", "main")
     monkeypatch.setattr(goals, "_db", lambda: db)
     # The todo board is per branch and reads the selected branch from the
     # same store the Goal records its branch in.
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(goals, "_emit_goal_update", lambda *a, **k: None)
     monkeypatch.setattr(goals, "goal_usage", lambda *a: {"total_tokens": 0, "cost_usd": 0, "cost_known": True})
     yield goals, db
@@ -238,11 +238,11 @@ def test_resume_sends_its_continuation_unmarked(session, monkeypatch):
 
 def test_the_message_that_sets_a_goal_is_written_with_its_mark(tmp_path, monkeypatch):
     from openprogram.runtime.agent.turn_request import TurnRequest
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.conversation import turn_runtime
 
     db = SessionDB(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: db)
     monkeypatch.setattr(turn_runtime, "_run_loop_blocking", lambda **_kw: ("done", {}, []))
@@ -297,13 +297,14 @@ def test_a_dropped_step_does_not_hold_the_goal_back(session, monkeypatch):
 
 def test_task_tools_publish_current_goal_progress(session, monkeypatch, tmp_path):
     from openprogram.programs.tools.planning.goal import chat
+    from openprogram.programs._authoring import helpers
     from openprogram.programs.tools.planning.todo import shared
     from openprogram.programs.tools.planning.todo.task_start.task_start import _task_start_impl
     from openprogram.programs.tools.planning.todo.task_step.task_step import _task_step_impl
     from openprogram.state.store import _current_turn_id
     goals, _ = session
     monkeypatch.setattr(shared, "todos_path", lambda sid: tmp_path / "todos.json")
-    monkeypatch.setattr(shared, "current_session_id", lambda: "chat-goal")
+    monkeypatch.setattr(helpers, "current_session_id", lambda: "chat-goal")
     goal = chat.create("chat-goal", "verify")
     monkeypatch.setattr(chat, "current_identity", lambda: chat.identity(goal))
     token = _current_turn_id.set("m1_reply")
@@ -340,12 +341,13 @@ def test_task_tools_publish_current_goal_progress(session, monkeypatch, tmp_path
 
 def test_todo_saved_success_survives_goal_projection_failure(session, monkeypatch, tmp_path):
     from openprogram.programs.tools.planning.goal import chat
+    from openprogram.programs._authoring import helpers
     from openprogram.programs.tools.planning.todo import shared
     from openprogram.programs.tools.planning.todo.task_start.task_start import _task_start_impl
     from openprogram.programs.tools.planning.todo.task_step.task_step import _task_step_impl
     goals, _ = session
     monkeypatch.setattr(shared, "todos_path", lambda sid: tmp_path / "todos.json")
-    monkeypatch.setattr(shared, "current_session_id", lambda: "chat-goal")
+    monkeypatch.setattr(helpers, "current_session_id", lambda: "chat-goal")
     goal = chat.create("chat-goal", "verify")
     monkeypatch.setattr(chat, "current_identity", lambda: chat.identity(goal))
     refresh = chat.refresh_todos

@@ -1,6 +1,6 @@
 """Which stored rows make up one turn of the transcript."""
 from openprogram.interfaces.server.transcript.turn_index import turn_groups
-from openprogram.interfaces.server.ws_actions.session.transcript import _rebuild_runtime_cards
+from openprogram.interfaces.server.websocket_actions.session.transcript import _rebuild_runtime_cards
 
 
 def user(row_id, predecessor=None, **fields):

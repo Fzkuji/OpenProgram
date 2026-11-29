@@ -18,9 +18,7 @@ import asyncio
 import base64
 import contextlib
 from copy import deepcopy
-from dataclasses import dataclass, field
 import inspect
-import json
 import logging
 import threading
 import time
@@ -36,233 +34,27 @@ from openprogram.runtime.permissions.approvals.approval import (
 from openprogram.runtime.conversation.event_parsing import (
     agent_event_to_envelope as _agent_event_to_envelope,
     aiter_event_stream as _aiter_event_stream,
-    extract_text as _extract_text,
-    extract_usage as _extract_usage,
-    shorten as _shorten,
 )
-from openprogram.state.reply_text import ReplyText
 from openprogram.runtime.conversation.model_tools import (
     log_resolved_tools as _log_resolved_tools,
     resolve_tools as _resolve_tools,
 )
 from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_agentic_runtime_block
 from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
-from openprogram.models.providers.utils.http_transport.http_client import shutdown_loop_clients as _shutdown_loop_clients
+from openprogram.models.providers.http_transport.http_client import shutdown_loop_clients as _shutdown_loop_clients
 from openprogram.runtime.execution.admission_input.runtime_contract import validate_runtime_contract
 from openprogram.runtime import program_host
+from openprogram.runtime.conversation.turn_runtime.turn_tally import (
+    _TurnTally,
+    _keep_stopped_response,
+    _record_agent_event,
+    _seed_tally_from_continuation,
+)
+from openprogram.runtime.conversation.turn_runtime.continuation import _undeferred
 
 if TYPE_CHECKING:
     from openprogram.runtime.conversation.turn_runtime.types import EventCallback
     from openprogram.runtime.agent.turn_request import TurnRequest
-
-
-def _undeferred(tool):
-    return program_host.host().as_resident(tool)
-
-
-def _keep_signature(ordered: dict, signature: object) -> None:
-    if isinstance(signature, str) and signature:
-        ordered["signature"] = signature
-
-
-def _ordered_block_from_content(block: object) -> dict | None:
-    """Map one provider content block onto the persisted ordered-card shape."""
-    btype = getattr(block, "type", None)
-    if btype == "text":
-        text = getattr(block, "text", "") or ""
-        if not text:
-            return None
-        ordered = {"type": "text", "text": text}
-        _keep_signature(ordered, getattr(block, "text_signature", None))
-        from openprogram.runtime.agent.provider_search import text_citations
-        citations = text_citations(block)
-        if citations:
-            ordered["citations"] = citations
-        return ordered
-    if btype == "serverToolUse":
-        # A search the provider ran: shown and persisted like a tool card,
-        # never executed here.
-        from openprogram.runtime.agent.provider_search import server_tool_card
-        card = server_tool_card(block)
-        return card if card.get("tool_call_id") else None
-    if btype == "thinking":
-        text = getattr(block, "thinking", "") or ""
-        signature = getattr(block, "thinking_signature", None)
-        if not text and not signature:
-            return None
-        # The signature is what the provider takes back (a Responses
-        # reasoning item with its encrypted content): every later request
-        # sends it again, so the next turn's prefix is the bytes this turn
-        # sent (context/session_dag/render.py). The transcript shows only the text.
-        ordered = {"type": "thinking", "text": text}
-        _keep_signature(ordered, signature)
-        if getattr(block, "redacted", None):
-            ordered["redacted"] = True
-        return ordered
-    if btype == "toolCall":
-        tool_id = getattr(block, "id", None)
-        name = getattr(block, "name", None)
-        args = getattr(block, "arguments", None)
-        try:
-            payload = json.dumps(args, default=str) if args is not None else None
-        except (TypeError, ValueError):
-            payload = None
-        return {
-            "type": "tool",
-            "tool": name,
-            "tool_call_id": tool_id,
-            "input": payload,
-        }
-    return None
-
-
-def _cards_are_suffix(haystack: list[dict], needle: list[dict]) -> bool:
-    if not needle:
-        return True
-    if len(haystack) < len(needle):
-        return False
-    tail = haystack[-len(needle):]
-    for left, right in zip(tail, needle):
-        if left.get("type") != right.get("type"):
-            return False
-        if left.get("type") == "tool":
-            if str(left.get("tool_call_id") or "") != str(right.get("tool_call_id") or ""):
-                return False
-        elif str(left.get("text") or "") != str(right.get("text") or ""):
-            return False
-    return True
-
-
-def _seed_continuation_cards(
-    continuation,
-    *,
-    ordered_blocks_out: list[dict] | None,
-    tool_calls: list[dict],
-    reply: ReplyText,
-) -> set[str]:
-    """Restore the full pre-pause trace, then current-decision fallback.
-
-    ``reply`` takes the restored trace's blocks: a reply that paused is one
-    reply, so its flat text is every passage it showed, before the pause
-    and after (the stream tap's row already reads that way while it runs).
-    """
-    seen_tool_ids: set[str] = set()
-
-    def _note_tool(tool_id: object, *, tool: object = None, result=None,
-                   is_error=None, input_value=None) -> None:
-        if not tool_id:
-            return
-        key = str(tool_id)
-        existing = next(
-            (row for row in tool_calls if row.get("tool_call_id") == key),
-            None,
-        )
-        if existing is None:
-            tool_calls.append({
-                "id": key,
-                "tool_call_id": key,
-                "tool": tool,
-                "result": result,
-                "is_error": is_error,
-                "input": input_value,
-            })
-        else:
-            if tool is not None and not existing.get("tool"):
-                existing["tool"] = tool
-            if result is not None and existing.get("result") is None:
-                existing["result"] = result
-            if is_error is not None and existing.get("is_error") is None:
-                existing["is_error"] = is_error
-            if input_value is not None and existing.get("input") is None:
-                existing["input"] = input_value
-        seen_tool_ids.add(key)
-
-    decision_cards: list[dict] = []
-    for block in continuation.assistant_message.content:
-        ordered = _ordered_block_from_content(block)
-        if ordered is None:
-            continue
-        decision_cards.append(ordered)
-        if ordered.get("type") == "tool" and not ordered.get("provider_executed"):
-            _note_tool(
-                ordered.get("tool_call_id"),
-                tool=ordered.get("tool"),
-                input_value=ordered.get("input"),
-            )
-
-    display = tuple(getattr(continuation, "display", ()) or ())
-    if display:
-        # The restored trace, kept by the caller or only read for its text.
-        trace = ordered_blocks_out if ordered_blocks_out is not None else []
-        for card in display:
-            if not isinstance(card, Mapping):
-                continue
-            item = dict(card)
-            kind = item.get("type")
-            trace.append(item)
-            if kind == "tool" and not item.get("provider_executed"):
-                _note_tool(
-                    item.get("tool_call_id"),
-                    tool=item.get("tool"),
-                    result=item.get("result"),
-                    is_error=item.get("is_error"),
-                    input_value=item.get("input"),
-                )
-        overlap = 0
-        for n in range(len(decision_cards), 0, -1):
-            if _cards_are_suffix(trace, decision_cards[:n]):
-                overlap = n
-                break
-        present = {
-            str(block.get("tool_call_id"))
-            for block in trace
-            if block.get("type") == "tool" and block.get("tool_call_id")
-        }
-        for ordered in decision_cards[overlap:]:
-            if (
-                ordered.get("type") == "tool"
-                and ordered.get("tool_call_id")
-                and str(ordered["tool_call_id"]) in present
-            ):
-                continue
-            trace.append(dict(ordered))
-        reply.extend(trace)
-        for result in continuation.tool_results:
-            _note_tool(
-                result.tool_call_id,
-                tool=result.tool_name,
-                result=_shorten(result),
-                is_error=result.is_error,
-            )
-        return seen_tool_ids
-
-    reply.extend(decision_cards)
-    for ordered in decision_cards:
-        if ordered_blocks_out is not None:
-            ordered_blocks_out.append(ordered)
-    for result in continuation.tool_results:
-        _note_tool(
-            result.tool_call_id,
-            tool=result.tool_name,
-            result=_shorten(result),
-            is_error=result.is_error,
-        )
-        tool_id = str(result.tool_call_id or "")
-        if (
-            ordered_blocks_out is not None
-            and tool_id
-            and not any(
-                block.get("type") == "tool" and block.get("tool_call_id") == tool_id
-                for block in (ordered_blocks_out or [])
-            )
-        ):
-            ordered_blocks_out.append({
-                "type": "tool",
-                "tool": result.tool_name,
-                "tool_call_id": tool_id,
-                "input": None,
-            })
-    return seen_tool_ids
 
 
 _log = logging.getLogger(__name__)
@@ -389,12 +181,11 @@ def _prompt_channel(req) -> str:
     if source != "web":
         return source
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         session = default_db().get_session(req.session_id) or {}
     except Exception:  # noqa: BLE001 - no store means no binding
         return source
     return "" if str(session.get("channel") or "").strip() else source
-
 
 
 def _chat_delivery(req) -> str | None:
@@ -957,7 +748,6 @@ def _stored_turn_message(db, req, *, assistant_msg_id, history) -> dict:
     return {}
 
 
-
 def _off_selection(db, req) -> bool:
     """Whether the turn's branch is no longer the selected one: the person
     switched branches while it ran. It keeps reading and writing its own."""
@@ -972,7 +762,6 @@ def _off_selection(db, req) -> bool:
 # The notes decided from the view: plan mode's and those of the ``turn_notes``
 # moment, which a chat Goal registers.
 _VIEW_NOTES = ("plan_mode", "goal", "todo_reminder")
-
 
 
 def _devices(tools: Any, session_id: str) -> Optional[dict]:
@@ -1532,7 +1321,7 @@ def _wake_on_stop(cancel_event: threading.Event, loop_cancel: asyncio.Event):
     handle = wakeups.register(cancel_event, wake, loop=loop)
 
     async def backstop() -> None:
-        while not cancel_event.is_set():
+        while not cancel_event.is_set():  # noqa: ASYNC110 - a threading.Event set without firing its wakeup
             await asyncio.sleep(_STOP_BACKSTOP_S)
         wake()
 
@@ -1593,356 +1382,6 @@ def _start_agent_stream(req, context, config, continuation, loop_cancel, stream_
     return agent_loop_resume(
         continuation, context, config, loop_cancel, stream_fn,
     )
-
-
-@dataclass
-class _TurnTally:
-    """What the drain accumulates from the event stream for the turn's result."""
-
-    # The turn's flat text so far (``reply_text``): every response's blocks
-    # in order, so passages a tool call, reasoning or a steering message
-    # came between are a blank line apart.
-    reply: ReplyText = field(default_factory=ReplyText)
-    usage_total: dict = field(default_factory=lambda: {
-        "input_tokens": 0, "output_tokens": 0,
-        "cache_read_tokens": 0, "cache_write_tokens": 0,
-        "provider_request_count": 0, "agent_iteration_count": 0,
-        "context_tokens": 0,
-    })
-    tool_calls: list[dict] = field(default_factory=list)
-    seen_tool_ids: set[str] = field(default_factory=set)
-    # Capture tool_use inputs so we can rebuild the same
-    # collapsible scaffold on reload. tool_execution_end events
-    # don't carry the input args, so we stash them at start time.
-    tool_inputs_by_id: dict[str, dict] = field(default_factory=dict)
-    # The provider response streaming now (``open_response``) and the one
-    # that ended but whose tools have not all returned (``ended_response``):
-    # a Stop keeps what they hold (``_keep_stopped_response``).
-    open_response: Any = None
-    ended_response: Any = None
-    # The text and reasoning of the response streaming now that were sent
-    # on as stream frames, one entry per content block. A provider adds a
-    # delta to its partial message before the loop reads the delta's event,
-    # so the partial can hold text nobody was sent; a cut response keeps
-    # this, never the partial.
-    forwarded: list[dict] = field(default_factory=list)
-
-
-_TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
-
-
-def _seed_tally_from_continuation(tally: _TurnTally, continuation, ordered_blocks_out) -> None:
-    """Carry the turn's cards, tool calls and usage from before the pause into the tally.
-
-    A turn that paused and went on is one reply: its usage, like its text,
-    covers every provider response the turn got, each counted the way a live
-    response is (``_record_turn_end``). The journal holds one decision per
-    response; the last is the one the turn paused on. This is the reply
-    row's own count; what a Goal or a budget is charged comes from the
-    ledger's receipt of each request, written when that request ended, so
-    nothing is charged again here.
-    """
-    tally.seen_tool_ids = _seed_continuation_cards(
-        continuation,
-        ordered_blocks_out=ordered_blocks_out,
-        tool_calls=tally.tool_calls,
-        reply=tally.reply,
-    )
-    journal = getattr(continuation, "journal", None)
-    responses = [decision.message for decision in getattr(journal, "decisions", None) or ()]
-    if not responses:
-        responses = [continuation.assistant_message]
-    tiers: list = []
-    totals = dict.fromkeys(_TOKEN_KEYS, 0)
-    for response in responses:
-        usage = _extract_usage(response)
-        tiers.extend(usage.get("service_tiers") or ())
-        for key in _TOKEN_KEYS:
-            totals[key] += int(usage.get(key) or 0)
-    if tiers:
-        tally.usage_total["service_tiers"] = tiers
-    tally.usage_total.update(
-        totals,
-        provider_request_count=len(responses),
-        agent_iteration_count=len(responses),
-    )
-
-
-def _raise_provider_error(msg) -> None:
-    """Re-raise a stream-level provider failure as LLMError."""
-    # Stream-level provider failure (HTTP 4xx/5xx
-    # surfaced as an error event, not an exception).
-    # Without this the turn "succeeds" with empty
-    # text — a blank assistant bubble. Re-raise as
-    # LLMError so the dispatcher's exception path
-    # renders the red error bubble with taxonomy,
-    # same as a synchronously-raised failure.
-    from openprogram.models.providers.utils.failures.errors import (
-        ErrorReason, LLMError,
-    )
-    _reason_val = getattr(msg, "error_reason", None)
-    try:
-        _reason = (ErrorReason(_reason_val)
-                   if _reason_val else ErrorReason.UNKNOWN)
-    except ValueError:
-        _reason = ErrorReason.UNKNOWN
-    raise LLMError(
-        message=(getattr(msg, "error_message", "") or
-                 "provider returned an error"),
-        reason=_reason,
-        retryable=bool(
-            getattr(msg, "error_retryable", None) or False),
-        retry_after_s=getattr(
-            msg, "error_retry_after_s", None),
-        provider=getattr(msg, "provider", None),
-        model=getattr(msg, "model", None),
-        failure=getattr(msg, "error_cause", None),
-    )
-
-
-def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out,
-                     model=None) -> None:
-    """Fold one provider call's message into the turn's text, usage and ordered cards.
-
-    ``model`` is the Model the turn resolved; its context-usage report names
-    it and its window, so occupancy shows the window compaction reads.
-    """
-    tally.usage_total["provider_request_count"] += 1
-    tally.usage_total["agent_iteration_count"] += 1
-    msg = getattr(ev, "message", None)
-    if getattr(msg, "structured_output_mode", None) is not None:
-        req.structured_output = getattr(msg, "structured_output", None)
-        req.structured_output_mode = msg.structured_output_mode
-        req.structured_output_attempt = getattr(
-            msg, "structured_output_attempt", None
-        )
-    if getattr(msg, "stop_reason", None) == "error":
-        _raise_provider_error(msg)
-    text = _extract_text(msg)
-    _add_response_text(tally, msg)
-    if text:
-        req.last_round_text = text
-    usage = _extract_usage(msg)
-    if usage.get("service_tiers"):
-        tally.usage_total.setdefault("service_tiers", []).extend(usage["service_tiers"])
-    for k in ("input_tokens", "output_tokens",
-              "cache_read_tokens", "cache_write_tokens"):
-        tally.usage_total[k] += usage.get(k, 0)
-    # The context in use is the prompt of the last request (input, cache
-    # reads and writes), by the one rule of ``token_accounting.measure``.
-    # A reply that ran provider-side tools reports several passes summed,
-    # and an implausible count measured no single request: either leaves
-    # the previous reading in place. Summed over a turn, inputs are billing.
-    from openprogram.runtime.context.token_accounting import measure as _measure
-    from openprogram.runtime.context.token_accounting.tokens import known_context_window
-    prompt_tokens = (
-        usage.get("input_tokens", 0)
-        + usage.get("cache_read_tokens", 0)
-        + usage.get("cache_write_tokens", 0)
-    )
-    if prompt_tokens > 0 and not (
-        _measure.single_pass(msg)
-        and _measure.plausible(prompt_tokens, int(usage.get("request_input_estimate") or 0),
-                               known_context_window(model) if model is not None else None)):
-        prompt_tokens = 0
-    # Empty terminal events must not erase the last request.
-    if prompt_tokens > 0:
-        tally.usage_total["context_tokens"] = prompt_tokens
-        tally.usage_total["request_input_estimate"] = usage.get("request_input_estimate", 0)
-    if prompt_tokens > 0:
-        report = {
-            "type": "context_usage",
-            "session_id": req.session_id,
-            "msg_id": req.user_msg_id,
-            "usage": usage,
-        }
-        if model is not None and getattr(model, "provider", None) and getattr(model, "id", None):
-            from openprogram.runtime.context.token_accounting.tokens import known_context_window
-            report["model"] = f"{model.provider}/{model.id}"
-            report["context_window"] = known_context_window(model)
-        on_event({"type": "chat_response", "data": report})
-    # Build ordered blocks from msg.content so the
-    # webui can render thinking / text / tool cards
-    # interleaved in their original LLM emission
-    # order. Without this the bubble shows all LLM
-    # text first and then every tool card stacked at
-    # the bottom — wrong when the LLM said something,
-    # called a tool, then kept narrating.
-    if ordered_blocks_out is not None and msg is not None:
-        _append_response_blocks(msg, tally, ordered_blocks_out)
-
-
-def _add_response_text(tally: _TurnTally, msg) -> None:
-    """Add one provider response's blocks to the turn's flat text."""
-    content = getattr(msg, "content", None)
-    if isinstance(content, str):
-        tally.reply.add({"type": "text", "text": content})
-        return
-    for blk in content or []:
-        ordered = _ordered_block_from_content(blk)
-        if ordered is not None:
-            tally.reply.add(ordered)
-
-
-def _append_response_blocks(msg, tally: _TurnTally, ordered_blocks_out: list[dict]) -> None:
-    """Add one provider response's cards to the turn's ordered blocks."""
-    try:
-        # The first card of each provider response says so: a later
-        # render sends this response back as the one message it was
-        # (context/session_dag/render.py), its calls together and its text before them.
-        round_start = True
-        for blk in getattr(msg, "content", None) or []:
-            ordered = _ordered_block_from_content(blk)
-            if ordered is None:
-                continue
-            tool_id = ordered.get("tool_call_id")
-            if (
-                ordered.get("type") == "tool"
-                and tool_id
-                and str(tool_id) in tally.seen_tool_ids
-            ):
-                continue
-            if round_start:
-                ordered["round_start"] = True
-                round_start = False
-            ordered_blocks_out.append(ordered)
-            if ordered.get("type") == "tool" and tool_id:
-                tally.seen_tool_ids.add(str(tool_id))
-    except Exception:
-        # Provider block shapes vary; a normalisation miss
-        # costs one rendered block, not the turn.
-        _log.debug(
-            "provider block normalisation failed",
-            exc_info=True,
-        )
-
-
-def _keep_stopped_response(tally: _TurnTally, ordered_blocks_out: list[dict] | None) -> None:
-    """What a Stop keeps of the response it cut (OpenCode ``to-llm-message``).
-
-    Responses that ended are already in the ordered blocks, signatures and
-    all. A response that ended while its tools ran goes in whole: its calls
-    are complete and each gets a result (``persistence``). A response cut
-    while streaming keeps the text that was sent on (``tally.forwarded``)
-    as one last unsigned response (``partial``); its reasoning is shown but
-    never sent (an unsigned thinking block is left out of a request,
-    ``context.session_dag.render``) and a call whose arguments had not all arrived is
-    dropped. The kept text joins the turn's text, so the reply's content,
-    its result frame and its blocks say the same.
-    """
-    ended, cut = tally.ended_response, tally.open_response
-    if ended is not None and getattr(ended, "stop_reason", None) not in ("aborted", "error"):
-        _add_response_text(tally, ended)
-        if ordered_blocks_out is not None:
-            _append_response_blocks(ended, tally, ordered_blocks_out)
-        return
-    if cut is None and ended is None:
-        return
-    kept = [
-        {"type": block["type"], "text": block["text"], "partial": True}
-        for block in tally.forwarded if block["text"] and block["type"] in ("text", "thinking")
-    ]
-    tally.reply.extend(tally.forwarded)
-    if kept and ordered_blocks_out is not None:
-        kept[0]["round_start"] = True
-        ordered_blocks_out.extend(kept)
-
-
-def _note_forwarded(tally: _TurnTally, inner) -> None:
-    """Record one delta of the open response that went out as a stream frame."""
-    kind = {"text_delta": "text", "thinking_delta": "thinking"}.get(getattr(inner, "type", None))
-    if kind is None:
-        if getattr(inner, "type", None) == "retry" and getattr(inner, "restart", None):
-            # The request goes out again; what it streamed is void.
-            tally.forwarded.clear()
-        elif getattr(inner, "type", None) == "servertool_start":
-            # A search the provider runs was shown as a card: the text
-            # after it is another passage (``reply_text``).
-            tally.forwarded.append({"type": "tool", "index": getattr(inner, "content_index", None), "text": ""})
-        return
-    delta = getattr(inner, "delta", None)
-    if not isinstance(delta, str) or not delta:
-        return
-    index = getattr(inner, "content_index", None)
-    last = tally.forwarded[-1] if tally.forwarded else None
-    if last is not None and last["type"] == kind and last["index"] == index:
-        last["text"] += delta
-    else:
-        tally.forwarded.append({"type": kind, "index": index, "text": delta})
-
-
-def _record_agent_event(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out,
-                        model=None) -> None:
-    """Record the side effects of one agent event that the turn's result needs."""
-    # Side-effects we care about for the final result.
-    # Approval is gated INSIDE the wrapped tool execute (see
-    # _wrap_with_approval) — by the time tool_execution_start
-    # fires, the user has already approved (or the wrapper
-    # short-circuited with a denial result).
-    if hasattr(ev, "type"):
-        if ev.type == "tool_execution_start":
-            _tid = getattr(ev, "tool_call_id", None)
-            _args = getattr(ev, "args", None)
-            if _tid is not None:
-                tally.tool_inputs_by_id[_tid] = {
-                    "tool": getattr(ev, "tool_name", None),
-                    "input": json.dumps(_args, default=str)
-                             if _args is not None else None,
-                }
-        if ev.type == "tool_execution_end":
-            _tid = getattr(ev, "tool_call_id", None)
-            _meta = tally.tool_inputs_by_id.get(_tid, {})
-            # The card shows the tool's own output (``event_parsing.card_text``).
-            from openprogram.runtime.conversation.event_parsing import card_text, stored_tool_result
-            _shown, _truncated = card_text(
-                stored_tool_result(getattr(ev, "result", "")),
-                getattr(getattr(ev, "result", None), "details", None))
-            _tc = {
-                "id": _tid,
-                "tool_call_id": _tid,
-                "tool": getattr(ev, "tool_name", None) or _meta.get("tool"),
-                "input": _meta.get("input"),
-                "result": _shown,
-                "is_error": bool(getattr(ev, "is_error", False)),
-                "outcome": getattr(ev, "outcome", None),
-            }
-            if _truncated:
-                _tc["full_output"] = _truncated
-            tally.tool_calls.append(_tc)
-        if ev.type == "message_update":
-            # A request sent again after a transport failure is one more
-            # provider request of this turn; its reply's turn_end counts one.
-            _inner = getattr(ev, "assistant_message_event", None)
-            if (getattr(_inner, "type", None) == "retry"
-                    and getattr(_inner, "reason", None) in ("transport", "network_wait")):
-                tally.usage_total["provider_request_count"] += 1
-            # Another of the provider's credentials took over: the line the
-            # chat shows over the reply is kept with it
-            # (``persistence.persist_assistant`` stores ``credential_notices``).
-            _switch = getattr(_inner, "credential", None)
-            if (getattr(_inner, "type", None) == "retry" and getattr(_inner, "reason", None) == "credential"
-                    and isinstance(_switch, dict) and _switch.get("to")):
-                tally.usage_total.setdefault("credential_notices", []).append({
-                    "to": str(_switch["to"]), "from": str(_switch.get("from") or ""),
-                    **({"cause": str(_switch["cause"])} if _switch.get("cause") else {}),
-                })
-        if ev.type in ("message_start", "message_update", "message_end"):
-            _msg = getattr(ev, "message", None)
-            if getattr(_msg, "role", None) == "assistant":
-                if ev.type == "message_end":
-                    tally.open_response, tally.ended_response = None, _msg
-                else:
-                    tally.open_response = _msg
-                    if ev.type == "message_start":
-                        tally.forwarded = []
-                    else:
-                        _note_forwarded(tally, getattr(ev, "assistant_message_event", None))
-        if ev.type == "turn_end":
-            tally.ended_response = None
-            _record_turn_end(
-                ev, tally, req=req, on_event=on_event,
-                ordered_blocks_out=ordered_blocks_out, model=model,
-            )
 
 
 async def _drain_agent_events(
@@ -2168,8 +1607,8 @@ async def _finish_turn_loop(left_by_turn: "set[asyncio.Task] | frozenset" = froz
     two rounds in a row find nothing. All of it shares one bound; what is
     still running when it is spent is cancelled and named in a warning.
     """
-    from openprogram.models.providers.utils.streams.event_stream import settle_unwinding
-    from openprogram.models.providers.utils.http_transport.http_client import aclose_current_loop_clients
+    from openprogram.models.providers.streams.event_stream import settle_unwinding
+    from openprogram.models.providers.http_transport.http_client import aclose_current_loop_clients
 
     loop = asyncio.get_running_loop()
     for step in (settle_unwinding, aclose_current_loop_clients):

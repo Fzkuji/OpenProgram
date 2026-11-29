@@ -25,7 +25,7 @@ def write_branch_settings(session_id: str, body: dict, values: dict) -> tuple[di
     ``row`` is the session with that branch's settings on top; ``selected``
     says whether the selected branch was written (its live mirror follows).
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.branch_config import config_for_branch
     db = default_db()
     target = branch_target(body)
@@ -44,7 +44,7 @@ def write_branch_settings(session_id: str, body: dict, values: dict) -> tuple[di
 
 
 def current_branch(session_id: str | None):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     return (default_db().get_session(session_id) or {}).get("active_branch_id") if session_id else None
 
 
@@ -61,7 +61,7 @@ def prepare_initial_guard(session_id: str | None, body: dict) -> str | None:
     check_branch(session_id, body)
     if not session_id or "expected_branch_id" not in body or body["expected_branch_id"] is not None:
         return None
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.branch_config import branch_identity
     db = default_db()
     row = db.get_session(session_id) or {}
@@ -82,7 +82,7 @@ def refresh_mirror(session_id: str) -> dict:
     Checkout uses the same mirror lock after its durable CAS. Whichever
     operation committed last therefore also supplies the displayed settings.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.branch_config import BRANCH_CONFIG_FIELDS
     from openprogram.interfaces.server import server as server
     with server._sessions_lock:
@@ -104,7 +104,7 @@ def commit_model(session_id: str, body: dict, provider: str, model: str, conv: d
     and ``branch_id != active_branch_id`` tells the caller not to announce
     it as the selected branch's.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.branch_config import branch_identity, BRANCH_CONFIG_FIELDS, config_for_branch
     from openprogram.models.providers.catalog.last_used import record_last_used_model
     from openprogram.interfaces.server import server as server

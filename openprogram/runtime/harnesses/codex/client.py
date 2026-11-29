@@ -349,8 +349,8 @@ class AppServer:
         try:
             for raw in process.stderr:
                 self._stderr.append(raw.decode("utf-8", "replace").rstrip())
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:  # noqa: BLE001 - a thread entry point; the pipe closes with the process
+            _log.debug("codex stderr reader stopped", exc_info=True)
 
 
 def default_answer(message: Message) -> dict:

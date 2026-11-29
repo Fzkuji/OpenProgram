@@ -24,7 +24,7 @@ def _client(monkeypatch, tmp_path):
 
 def test_close_by_resource_id_closes_a_page_whose_tab_is_gone(tmp_path, monkeypatch):
     from openprogram.programs.applications.browser.pages import BrowserResourceStore
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     client = _client(monkeypatch, tmp_path)
     store = BrowserResourceStore(tmp_path / "session-resources.db")

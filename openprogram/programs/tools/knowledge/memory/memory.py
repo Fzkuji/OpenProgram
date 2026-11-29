@@ -25,7 +25,7 @@ from typing import Any
 
 from openprogram.runtime.permissions.authority import authority_from_message, turn_origin
 from openprogram.state.authority import normalize_authority
-from openprogram.state.memory import chat_refs, store
+from openprogram.state.memory import chat_references, store
 from openprogram.state.memory.management import MemoryWorkspace
 from openprogram.state.memory.management.config import load_memory_config
 from openprogram.state.memory.management.transaction import TransactionError
@@ -138,8 +138,8 @@ def memory_search(
         where = str(hit.get("path") or "?")
         block = hit.get("event_id")
         cites = [
-            chat_refs.link(ref) for ref in hit.get("refs") or []
-            if chat_refs.split(ref) is not None
+            chat_references.link(ref) for ref in hit.get("refs") or []
+            if chat_references.split(ref) is not None
         ]
         origin = SOURCE_LINES.get(str(hit.get("origin") or ""))
         lines.append(
@@ -209,7 +209,7 @@ def memory_get(
             target = _derived_path(block_id) or ""
         if not target:
             return _overview()
-        cited = chat_refs.from_target(target)
+        cited = chat_references.from_target(target)
         if cited is not None:
             return _cited_chat(cited)
         found = _memory().read_file(
@@ -236,15 +236,15 @@ def _derived_path(block_id: str) -> str | None:
 
 def _cited_chat(ref: str) -> str:
     """The cited message in its conversation, if this turn may read it."""
-    session_id, _message_id = chat_refs.split(ref)
+    session_id, _message_id = chat_references.split(ref)
     current, turn_id = _turn()
     authority = normalize_authority(authority_from_message(current, turn_id))
     # Another conversation is the owner's to read, like read_conversation.
     if session_id != current and authority.get("authority_tier") != "owner":
         from openprogram.runtime.permissions import refusal
         raise refusal.memory_access(f'memory_get "{ref}"')
-    excerpt = chat_refs.ChatLookup().excerpt(ref)
-    return sanitize_context(chat_refs.render_excerpt(excerpt))
+    excerpt = chat_references.ChatLookup().excerpt(ref)
+    return sanitize_context(chat_references.render_excerpt(excerpt))
 
 
 def _overview() -> str:
@@ -407,7 +407,7 @@ def memory_update(
         ))
         owner = authority.get("authority_tier") == "owner"
         current_ref = (
-            chat_refs.ref(session_id, turn_id) if session_id and turn_id else None
+            chat_references.ref(session_id, turn_id) if session_id and turn_id else None
         )
         from openprogram.state.memory.project_layer import (
             PROJECT, first_write_root,
@@ -475,10 +475,10 @@ def memory_update(
 def _session_refs(session_id: str) -> set[str]:
     if not session_id:
         return set()
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     return {
-        chat_refs.ref(session_id, str(row["id"]))
+        chat_references.ref(session_id, str(row["id"]))
         for row in default_db().get_messages(session_id) or []
         if row.get("id")
     }
@@ -525,7 +525,7 @@ for _memory_name, _memory_spec, _memory_write in (
     ('memory_update', UPDATE_SPEC, True),
 ):
     _memory_spec['parameters']['properties']['space'] = {
-        'type': 'string', 'enum': ['self', 'legacy_global'],
+        'type': 'string', 'enum': ['self', 'global'],
         'description': 'Omit to use this execution\'s memory. Pass a space only when the user names one; an unauthorized space is denied.',
     }
     globals()[_memory_name] = _guard_memory_tool(globals()[_memory_name], write=_memory_write)

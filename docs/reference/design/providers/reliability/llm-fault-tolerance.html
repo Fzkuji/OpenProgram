@@ -33,9 +33,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">utils/http_transport/timeouts.py</code></th><td>The one timeout source, with context-scaling helpers</td></tr>
-<tr><th scope="row"><code translate="no">utils/http_transport/http_client.py</code></th><td>Keepalive, per OS. Force-IPv4 binds an IPv4 source, since httpx has no Happy Eyeballs. <code translate="no">get_shared_async_client</code> is loop-keyed, so Codex reuses TLS across turns. Proxy through httpx <code translate="no">proxy=</code>.</td></tr>
-<tr><th scope="row"><code translate="no">utils/http_transport/rate_limit.py</code></th><td>Parses <code translate="no">x-ratelimit-*</code>, <code translate="no">anthropic-ratelimit-*</code>; Codex warns when a bucket is low</td></tr>
+<tr><th scope="row"><code translate="no">http_transport/timeouts.py</code></th><td>The one timeout source, with context-scaling helpers</td></tr>
+<tr><th scope="row"><code translate="no">http_transport/http_client.py</code></th><td>Keepalive, per OS. Force-IPv4 binds an IPv4 source, since httpx has no Happy Eyeballs. <code translate="no">get_shared_async_client</code> is loop-keyed, so Codex reuses TLS across turns. Proxy through httpx <code translate="no">proxy=</code>.</td></tr>
+<tr><th scope="row"><code translate="no">http_transport/rate_limit.py</code></th><td>Parses <code translate="no">x-ratelimit-*</code>, <code translate="no">anthropic-ratelimit-*</code>; Codex warns when a bucket is low</td></tr>
 <tr><th scope="row"><code translate="no">retry_after_beyond_cap</code></th><td>One rule for the stream retry and <code translate="no">Runtime.exec</code></td></tr>
 <tr><th scope="row">openai-completions retry</th><td>After <code translate="no">EventStart</code>, before content: a retryable <code translate="no">APIError</code>, including xAI's status-less <code translate="no">Internal error during token generation</code>, reopens on the same model. Otherwise the outer handler records cooldown and re-raises.</td></tr>
 <tr><th scope="row">gemini_cli</th><td>Same client and timeouts</td></tr>
@@ -43,7 +43,7 @@
 </table>
 
 <h2 id="failover">Failover</h2>
-<p><code translate="no">utils/failures/failover.py</code> and <code translate="no">stream_with_failover</code> try each fallback on a failover-worthy failure before content, forwarding events and suppressing the duplicate <code translate="no">start</code>.</p>
+<p><code translate="no">failures/failover.py</code> and <code translate="no">stream_with_failover</code> try each fallback on a failover-worthy failure before content, forwarding events and suppressing the duplicate <code translate="no">start</code>.</p>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">model_fallback.mode</code></th><th scope="col">Tries</th><th scope="col">Crosses providers</th></tr></thead>
 <tbody>

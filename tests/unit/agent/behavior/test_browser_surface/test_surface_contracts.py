@@ -7,7 +7,7 @@ from ._support import _WS
 
 
 def test_webtab_connection_and_target_replacement_advance_page_revision(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     first = webtab.register_binding(owner, "window-1", "tab-1", "target-1")
@@ -38,7 +38,7 @@ def test_webtab_connection_and_target_replacement_advance_page_revision(monkeypa
 
 
 def test_webtab_result_is_claimed_only_by_expected_socket():
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     other = _WS()
@@ -61,7 +61,7 @@ def test_webtab_result_is_claimed_only_by_expected_socket():
 
 def test_open_page_preserves_parent_cleanup_failure(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     monkeypatch.setenv("OPENPROGRAM_IN_AGENTIC_SUBPROCESS", "1")
     monkeypatch.setattr(webtab, "_request", lambda *_args, **_kwargs: {
@@ -117,7 +117,7 @@ def test_open_page_rolls_back_unusable_success_result(
 ):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     sent = []
@@ -171,7 +171,7 @@ def test_open_page_retries_rejected_identity_rollback(
 ):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     monkeypatch.setattr(server, "_ws_connections", [owner])
@@ -219,7 +219,7 @@ def test_open_page_retries_rejected_identity_rollback(
 
 def test_close_page_forwards_exact_identity_through_child_bridge(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     sent = []
     monkeypatch.setenv("OPENPROGRAM_IN_AGENTIC_SUBPROCESS", "1")
@@ -256,7 +256,7 @@ def test_close_page_forwards_exact_identity_through_child_bridge(monkeypatch):
 ])
 def test_close_page_standardizes_cleanup_failure(monkeypatch, close_result):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     monkeypatch.setenv("OPENPROGRAM_IN_AGENTIC_SUBPROCESS", "1")
     monkeypatch.setattr(webtab, "_request", lambda *_args, **_kwargs: close_result)
@@ -302,7 +302,7 @@ def test_close_page_missing_exact_identity_requires_manual_cleanup():
 
 def test_open_page_rejects_non_http_scheme_without_desktop_ipc(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     def fail_request(*_args, **_kwargs):
         raise AssertionError("invalid scheme must not reach desktop")
@@ -318,7 +318,7 @@ def test_open_page_rejects_non_http_scheme_without_desktop_ipc(monkeypatch):
 def test_open_page_reports_missing_desktop(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     monkeypatch.setattr(server, "_ws_connections", [])
     monkeypatch.setattr(webtab, "registered_desktop_windows", lambda: [])
@@ -332,7 +332,7 @@ def test_open_page_reports_missing_desktop(monkeypatch):
 def test_open_page_requires_origin_window_when_multiple_desktops(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owners = [_WS(), _WS()]
     for index, owner in enumerate(owners, start=1):
@@ -354,7 +354,7 @@ def test_open_page_requires_origin_window_when_multiple_desktops(monkeypatch):
 def test_open_page_goes_to_the_turns_own_window_among_several(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owners = [_WS(), _WS()]
     for index, owner in enumerate(owners, start=1):

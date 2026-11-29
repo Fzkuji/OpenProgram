@@ -4,7 +4,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from openprogram.interfaces.server.ws_actions import webtab
+from openprogram.interfaces.server.websocket_actions import webtab
 from openprogram.interfaces.server.routes.execution import processes
 from openprogram.programs.applications.browser.pages import BrowserResourceStore
 
@@ -15,7 +15,7 @@ def setup_attach(tmp_path, monkeypatch):
     monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: tmp_path)
     from openprogram.state.store.session.session_store import SessionStore
     db = SessionStore(tmp_path / 'sessions')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: db)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     monkeypatch.setattr('openprogram.runtime.execution.default_store', lambda: None)
     # Authorization is exercised separately; avoid depending on an unrelated session DB fixture.
     monkeypatch.setattr(processes, '_authorize', lambda *args, **kwargs: None)
@@ -108,7 +108,7 @@ def test_attachment_response_uses_same_branch_identity_as_resource_snapshot(setu
     writer.append(Call(id='u1', role='user', predecessor='ROOT', seq=1))
     writer.append(Call(id='a1', role='llm', predecessor='u1', seq=2))
     db.set_head('a', 'a1')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: db)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     monkeypatch.setattr('openprogram.runtime.execution.default_store', lambda: None)
     binding = webtab.register_binding(ws, 'win', 'b', 'native-b', allow_background=True)
     key = webtab.binding_page_key(binding)

@@ -796,7 +796,7 @@ def _run_turn_core(
     except Exception:  # noqa: BLE001
         _log.exception("channel turn broadcast failed for %s", session_key)
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         refreshed = default_db().get_session(session_key)
         if refreshed is not None:
             refreshed.setdefault("_last_touched", time.time())

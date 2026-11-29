@@ -16,7 +16,7 @@
 </tbody>
 </table>
 
-<p class="note">其中只有丢弃需要审批。工具返回一行文本，或 <code translate="no">[tool error] code: detail</code>。WebSocket 提供 <code translate="no">session_worktrees</code>、<code translate="no">create_branch_worktree</code>、list、get、merge、discard、keep（<code translate="no">ws_actions/worktree.py</code>）。没有切换工具：每条分支一个活动工作树，更多只能通过子代理和 Job。</p>
+<p class="note">其中只有丢弃需要审批。工具返回一行文本，或 <code translate="no">[tool error] code: detail</code>。WebSocket 提供 <code translate="no">session_worktrees</code>、<code translate="no">create_branch_worktree</code>、list、get、merge、discard、keep（<code translate="no">websocket_actions/worktree.py</code>）。没有切换工具：每条分支一个活动工作树，更多只能通过子代理和 Job。</p>
 
 <h2 id="states">状态</h2>
 <table class="stack">
@@ -170,7 +170,7 @@
 <p class="note">Job 取消时以 <code translate="no">force=True</code> 丢弃其工作树（<code translate="no">jobs/runner/projection.py</code>）；其他方式结束时，没有内容的 ephemeral 工作树会被删除。Job 完成不会自动合并。轻量 Job 不需要工作树。工作树工具是同步 git 调用，并发创建由 git 自身的锁串行化。</p>
 
 <h2 id="pull-requests">从 Pull Request 打开</h2>
-<p><code translate="no">pr</code> 接受 <code translate="no">123</code>、<code translate="no">#123</code> 或 GitHub PR URL（<code translate="no">state/worktree/pr_ref.py</code>），并忽略 <code translate="no">branch_name</code> 和 <code translate="no">base_ref</code>。</p>
+<p><code translate="no">pr</code> 接受 <code translate="no">123</code>、<code translate="no">#123</code> 或 GitHub PR URL（<code translate="no">state/worktree/pull_request_reference.py</code>），并忽略 <code translate="no">branch_name</code> 和 <code translate="no">base_ref</code>。</p>
 <ol>
 <li><code translate="no">gh pr view &lt;n&gt; --json headRefName,headRepositoryOwner,isCrossRepository</code>。</li>
 <li>获取：同仓库 <code translate="no">git fetch origin &lt;headRefName&gt;:&lt;ref&gt;</code>；fork 用 <code translate="no">git fetch origin pull/&lt;n&gt;/head:&lt;ref&gt;</code>，无需注册远端。</li>

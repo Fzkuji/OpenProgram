@@ -32,7 +32,7 @@
 <table class="stack">
 <thead><tr><th scope="col">端口</th><th scope="col">承载</th><th scope="col">由谁注册；未注册时</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram/host/resources/desktop_link.py</code></th><td>桌面窗口和 Page：绑定、解析、捕获、关闭，向一个确切连接发送命令</td><td><code translate="no">ws_actions/webtab.py</code>。agentic 子进程在同一端口安装父进程桥，不加载 Server 就能转发 Page 请求。未注册：视同没有客户端连接。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/host/resources/desktop_link.py</code></th><td>桌面窗口和 Page：绑定、解析、捕获、关闭，向一个确切连接发送命令</td><td><code translate="no">websocket_actions/webtab.py</code>。agentic 子进程在同一端口安装父进程桥，不加载 Server 就能转发 Page 请求。未注册：视同没有客户端连接。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/interface_link.py</code></th><td>客户端通知（目标、待办、未完工作、标题、分支列表、原生窗口和执行流帧、上下文环）、Server 的内存会话、需要更新它的 HEAD 移动、会话迁移的忙碌检查、随附的文档页</td><td><code translate="no">server_runtime/interface_link.py</code>，由 <code translate="no">server.py</code> 注册。未注册：视同没有客户端连接。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/channel_link.py</code></th><td>向频道会话发送（提醒、常驻报告）、常驻投递读取的账号和对端绑定、<code translate="no">chat_send</code> 投入的运行中频道轮次</td><td><code translate="no">interfaces/channels/link_registration.py</code>，导入 <code translate="no">openprogram.interfaces.channels</code> 时注册。未注册：抛出 <code translate="no">ChannelsUnavailable</code>，记录为发送失败。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/speech_link.py</code></th><td>computer-use 录音的语音转文字</td><td><code translate="no">interfaces/speech/link_registration.py</code>，导入 <code translate="no">openprogram.interfaces.speech</code> 时注册。未注册：抛出 <code translate="no">SpeechUnavailable</code>（一种 <code translate="no">TranscriptionError</code>），工具报告为未转写。</td></tr>
@@ -110,7 +110,7 @@ python -m scripts.docs_site.checklinks</pre>
 <tr><th scope="row">权限</th><td><code translate="no">auto_mode/</code> Auto 模式对一次操作的审查；<code translate="no">approvals/</code> 审批等待及其文件前置条件；判定用的词汇留在包顶层</td></tr>
 <tr><th scope="row">渠道</th><td><code translate="no">inbound/</code> 从平台消息到 Agent 回合；<code translate="no">delivery/</code> 把回复送到平台</td></tr>
 <tr><th scope="row">Provider 工具</th><td><code translate="no">streams/</code> 一次响应的事件流；<code translate="no">http_transport/</code> 客户端、超时、限流；<code translate="no">failures/</code> 判断失败的请求并修复或切换</td></tr>
-<tr><th scope="row">CLI</th><td>命令模块放在 <code translate="no">commands/capabilities/</code>、<code translate="no">commands/conversations/</code>、<code translate="no">commands/services/</code>、<code translate="no">commands/maintenance/</code> 和 <code translate="no">commands/updates/</code>；<code translate="no">print_mode/</code> 是一次 <code translate="no">openprogram --print</code> 运行</td></tr>
+<tr><th scope="row">CLI</th><td>命令模块放在 <code translate="no">commands/capabilities/</code>、<code translate="no">commands/conversations/</code>、<code translate="no">commands/background_processes/</code>、<code translate="no">commands/maintenance/</code> 和 <code translate="no">commands/updates/</code>；<code translate="no">print_mode/</code> 是一次 <code translate="no">openprogram --print</code> 运行</td></tr>
 <tr><th scope="row">作业、资源治理、Agent 生产执行、工作流运行时、会话存储</th><td>操作模块共享所属实例和规范模块状态</td></tr>
 <tr><th scope="row">Desktop main</th><td>组合窗口和 IPC 注册，以及传输、原生视图、布局、菜单、下载、覆盖层模块。清单包含嵌套模块，刷新脚本保留相对路径</td></tr>
 <tr><th scope="row">Web Desktop 桥</th><td>状态、恢复、传输、菜单、事件、表面；文件树操作和查询工具保持请求生命周期</td></tr>

@@ -277,7 +277,7 @@ async def _websocket_handler(ws):
             await state.asyncio.gather(*side_tasks, return_exceptions=True)
         from openprogram.programs._host.framework.interface import release
         release(ws)
-        from openprogram.interfaces.server.ws_actions.webtab import release_connection
+        from openprogram.interfaces.server.websocket_actions.webtab import release_connection
 
         release_connection(ws)
         from openprogram.interfaces.server.transcript import publisher
@@ -310,12 +310,12 @@ async def _websocket_handler(ws):
 def _build_ws_action_registry() -> dict:
     """Lazy-build the action → handler dispatch table.
 
-    Done at module import time but populated from ws_actions/* modules
+    Done at module import time but populated from websocket_actions/* modules
     that internally `from openprogram.interfaces.server import server as _s` — safe
     because lookup only happens when an action fires at WS-message time,
     well after server.py has finished loading.
     """
-    from openprogram.interfaces.server.ws_actions import (
+    from openprogram.interfaces.server.websocket_actions import (
         agent as _ws_agent,
         branch as _ws_branch,
         dag_nodes as _ws_dag_nodes,

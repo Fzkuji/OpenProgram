@@ -213,11 +213,11 @@ class _Bidi:
             self.send("session.end", {}, timeout=3)
         except Exception:
             # Teardown: the agent may already be gone.
-            pass
+            _log.debug("Firefox session.end not sent", exc_info=True)
         try:
             self._socket.close()
         except Exception:
-            pass
+            _log.debug("Firefox socket did not close cleanly", exc_info=True)
 
 
 def _checked(answer: Any) -> dict[str, Any]:

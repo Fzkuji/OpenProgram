@@ -103,7 +103,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Mechanism</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">iter_until_cancelled</code></th><td>In <code translate="no">providers/utils/streams/cancelable_stream.py</code>: polls the cancel signal every 250ms at most while one <code translate="no">__anext__</code> stays outstanding, then exits so <code translate="no">async with</code> closes the stream. Used by the Anthropic and OpenAI Completions adapters.</td></tr>
+<tr><th scope="row"><code translate="no">iter_until_cancelled</code></th><td>In <code translate="no">providers/streams/cancelable_stream.py</code>: polls the cancel signal every 250ms at most while one <code translate="no">__anext__</code> stays outstanding, then exits so <code translate="no">async with</code> closes the stream. Used by the Anthropic and OpenAI Completions adapters.</td></tr>
 <tr><th scope="row">No <code translate="no">wait_for</code></th><td>Do not <code translate="no">wait_for</code> the next chunk: the timeout cancels that read and kills httpx and OpenAI SSE iterators. Grok thinking often has no chunk for longer than 250ms, which would finalize an empty reply.</td></tr>
 <tr><th scope="row"><code translate="no">finish_reason</code></th><td>ends the turn. Grok and xAI often leave SSE open after the last token, so usage drains for <code translate="no">USAGE_DRAIN_S</code> (1.5 s), then <code translate="no">EventDone</code>.</td></tr>
 </tbody>

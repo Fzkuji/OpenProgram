@@ -36,7 +36,6 @@ If a binding has multiple fields, all specified fields must match
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 import uuid

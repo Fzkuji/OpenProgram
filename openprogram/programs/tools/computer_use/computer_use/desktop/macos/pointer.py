@@ -5,8 +5,8 @@ import math
 import time
 from typing import Any
 
-from ..common import keys as keymap
-from ..common.base import BadArgument, ComputerUseError, NotDispatched, StaleElement, check_cancelled as _check_cancelled
+from ..cross_platform import keys as keymap
+from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, StaleElement, check_cancelled as _check_cancelled
 from .skylight import SUBTYPE_DEFAULT, SUBTYPE_TOUCH
 from .frameworks import (LINES_PER_TICK, MAX_DRAG_STEPS, PIXELS_PER_EVENT, SCROLL_SETTLE_MAX, TICKS_PER_PAGE,
     WindowState, _BUTTONS)

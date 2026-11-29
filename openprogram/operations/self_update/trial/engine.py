@@ -247,10 +247,13 @@ class _Run:
             )
         except subprocess.TimeoutExpired as exc:
             output = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout or ""
+            errors = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr or ""
+            self._keep_desktop_output(None, output, errors)
             if SHELL_STARTED not in output:
                 self._desktop_unavailable("start")
                 return
             raise TrialError("the desktop main process did not reach its ready handshake") from exc
+        self._keep_desktop_output(done.returncode, done.stdout, done.stderr)
         if SHELL_STARTED not in done.stdout:
             self._desktop_unavailable("start")
             return
@@ -262,6 +265,12 @@ class _Run:
         if done.returncode != 0 or "OPENPROGRAM_MAIN_READY" not in done.stdout:
             raise TrialError("the desktop main process did not reach its ready handshake")
         self._record("desktop_smoke")
+
+    def _keep_desktop_output(self, code: int | None, output: str, errors: str) -> None:
+        """What the App printed, beside the other evidence, so a failed check says why."""
+        ended = "timed out" if code is None else f"exit code {code}"
+        (self.evidence / "desktop.log").write_text(
+            f"{ended}\n--- stdout\n{output[-_OUTPUT_LIMIT:]}\n--- stderr\n{errors[-_OUTPUT_LIMIT:]}\n", encoding="utf-8")
 
     def _desktop_unavailable(self, step: str) -> None:
         """Nothing of the candidate was judged; the switch's relaunch handshake still is."""

@@ -14,10 +14,10 @@ from openprogram.models.providers.types import (
     TextContent,
     Usage,
 )
-from openprogram.models.providers.utils.streams.event_stream import AssistantMessageEventStream
-from openprogram.models.providers.utils.failures.failover import stream_with_failover
-from openprogram.models.providers.utils.failures.failover import FailoverCategory, failover_category
-from openprogram.models.providers.utils.streams.stream_retry import ProviderStreamError
+from openprogram.models.providers.streams.event_stream import AssistantMessageEventStream
+from openprogram.models.providers.failures.failover import stream_with_failover
+from openprogram.models.providers.failures.failover import FailoverCategory, failover_category
+from openprogram.models.providers.streams.stream_retry import ProviderStreamError
 
 
 class _Model:
@@ -152,7 +152,7 @@ def _stalling_provider(started: list, ended: list):
 
 
 def test_a_stop_reaches_the_provider_request_under_the_failover_wrapper() -> None:
-    from openprogram.models.providers.utils.streams.event_stream import close_stream
+    from openprogram.models.providers.streams.event_stream import close_stream
 
     async def run() -> None:
         started: list[str] = []

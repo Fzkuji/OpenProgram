@@ -27,12 +27,12 @@ def _close_store(store) -> None:
 @pytest.fixture
 def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import openprogram.state.paths as paths
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import store
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     db = SessionDB(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     try:
         yield db, store.ensure()
     finally:
@@ -328,7 +328,7 @@ def test_merge_marker_preserves_updated_at_and_refreshes_one_stale_index(
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
 ):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import store
 
     writer, _memory = environment
@@ -368,7 +368,7 @@ def test_batch_metadata_merge_rebuilds_each_store_once_after_the_batch(
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
 ):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import store
 
     writer, _memory = environment
@@ -515,7 +515,7 @@ def test_graphstore_update_keeps_fields_across_an_interleaved_external_append(
     expected_output: str,
     expect_status: bool,
 ):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.store.session.session_node_writer import SessionNodeWriter
 
     root = tmp_path / "sessions"

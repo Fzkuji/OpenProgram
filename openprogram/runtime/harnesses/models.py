@@ -364,11 +364,9 @@ def warm(provider: str) -> None:
     def read_then_tell(harness_id: str) -> None:
         read_harness(harness_id)
         # A conversation asked before the reading sees its model's efforts now.
-        try:
-            from openprogram.runtime.events import emit_ws_frame
-            emit_ws_frame({"type": "agent_settings_changed", "data": {}})
-        except Exception:  # noqa: BLE001 - the next read of the settings has them
-            pass
+        # emit_ws_frame swallows and logs its own failures.
+        from openprogram.runtime.events import emit_ws_frame
+        emit_ws_frame({"type": "agent_settings_changed", "data": {}})
 
     for harness_id in _READERS:
         if harness_id == HARNESS_IDS.get(provider):

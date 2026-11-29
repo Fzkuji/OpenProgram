@@ -13,7 +13,7 @@ from openprogram.runtime.conversation.turn_runtime import next_prompt
 def history(monkeypatch):
     rows: list[dict] = []
     next_prompt._cache.clear()
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     monkeypatch.setattr(session_db, "default_db", lambda: SimpleNamespace(get_branch=lambda sid: rows))
     return rows
 

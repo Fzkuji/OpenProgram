@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..common.base import ComputerUseError, Report, menu_key as _menu_key, menu_path
+from ..cross_platform.base import ComputerUseError, Report, menu_key as _menu_key, menu_path
 from . import frameworks
 
 

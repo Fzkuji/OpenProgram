@@ -119,10 +119,10 @@ def test_every_setting_a_row_names_is_a_real_setting():
 def test_the_route_serves_the_report():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
 
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     response = TestClient(app).get("/api/system/features")
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     assert [row["id"] for row in response.json()["features"]] == [feature[0] for feature in host_features.FEATURES]

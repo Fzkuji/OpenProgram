@@ -81,30 +81,6 @@ def exit(session_id: str, branch_id: Optional[str] = None) -> None:  # noqa: A00
         _by_tier.discard(key)
 
 
-def sync_tier(session_id: str, plan_tier: bool, branch_id: Optional[str] = None) -> None:
-    """Reconcile the flag with the turn's permission tier.
-
-    Called by the execute path once per turn with ``plan_tier =
-    (effective_permission == "plan")``. Tier plan → set the flag (write
-    tools hidden + plan system prompt, same as enter_plan_mode). Tier
-    left plan → clear the flag ONLY if the tier set it; a plan the LLM
-    entered via enter_plan_mode still exits through the approved
-    exit_plan_mode call. While the tier stays "plan", an exit_plan_mode
-    mid-turn lasts until the next turn re-syncs — switching the tier off
-    plan (chip / shift+tab) is the durable way out.
-    """
-    if not session_id:
-        return
-    key = _key(session_id, branch_id)
-    with _lock:
-        if plan_tier:
-            _active.add(key)
-            _by_tier.add(key)
-        elif key in _by_tier:
-            _by_tier.discard(key)
-            _active.discard(key)
-
-
 def current() -> bool:
     """Convenience: ``True`` iff the current contextvar session is in
     plan mode. Tools running on the dispatcher's loop can call this

@@ -113,7 +113,7 @@ class _Embedder:
 
 @pytest.fixture
 def actions(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import embedded_window as module
+    from openprogram.interfaces.server.websocket_actions import embedded_window as module
     monkeypatch.setattr(module, "_holders", {})
     monkeypatch.setattr(module, "_placed", set())
     monkeypatch.setattr(module, "_follower", None)

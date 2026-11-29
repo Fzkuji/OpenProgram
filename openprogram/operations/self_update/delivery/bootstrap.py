@@ -17,6 +17,7 @@ from ..store import SelfUpdateStore
 from ..types import TERMINAL_PHASES
 from ..types import _validate_update_id
 from ..verification.verification_channel import _digest
+from openprogram.host._platform import filesystem
 
 
 def _agents_directory() -> Path:
@@ -65,7 +66,7 @@ def _publish(path: Path, value: bytes, mode: int):
         except FileExistsError:
             if _bytes(path, mode) != value:
                 raise ValueError("recovery publication conflicts with an existing file") from None
-        SelfUpdateStore._fsync_directory(path.parent)
+        filesystem.sync_directory(path.parent)
 
 
 def _expected(store, record, bundle, *, process_type="Standard"):
@@ -169,7 +170,7 @@ def _remove_login_entry(store, plist):
     """Called under the store lock with an already validated login entry."""
     if plist.exists():
         plist.unlink()
-        store._fsync_directory(plist.parent)
+        filesystem.sync_directory(plist.parent)
 
 
 def cleanup_bootstrap(store, update_id):

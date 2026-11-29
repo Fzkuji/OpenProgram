@@ -32,7 +32,7 @@
 <tbody>
 <tr><th scope="row">Pick</th><td><code translate="no">WorkingDirChips</code>, <code translate="no">POST /api/pick-folder</code></td><td>Recent projects, or “Choose folder…” in the native picker</td></tr>
 <tr><th scope="row">Send</th><td><code translate="no">set_working_dirs {session_id, dirs}</code></td><td>Whole list. A draft has no id yet, so the list rides on its first <code translate="no">chat</code> frame</td></tr>
-<tr><th scope="row">Validate and save</th><td><code translate="no">handle_set_working_dirs</code> in <code translate="no">ws_actions/session/run_config.py</code></td><td>Each <code translate="no">expanduser()</code> must be a directory; one bad entry rejects the frame with a reason. Stores the expanded path, not the realpath. Broadcasts <code translate="no">working_dirs</code></td></tr>
+<tr><th scope="row">Validate and save</th><td><code translate="no">handle_set_working_dirs</code> in <code translate="no">websocket_actions/session/run_config.py</code></td><td>Each <code translate="no">expanduser()</code> must be a directory; one bad entry rejects the frame with a reason. Stores the expanded path, not the realpath. Broadcasts <code translate="no">working_dirs</code></td></tr>
 <tr><th scope="row">Persist</th><td><code translate="no">save_session_run_config</code></td><td><code translate="no">None</code> leaves the list unchanged, so a chat frame never clears it</td></tr>
 <tr><th scope="row">Reload</th><td><code translate="no">session_loaded.data.settings</code></td><td>Restores the list after a refresh or client switch</td></tr>
 <tr><th scope="row">Each turn</th><td><code translate="no">load_session_run_config</code> → <code translate="no">TurnRequest.additional_working_dirs</code></td><td></td></tr>

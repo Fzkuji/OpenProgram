@@ -29,7 +29,7 @@ from openprogram.programs._host import runtime as R
 from openprogram.runtime.agent import tool_execution
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.agent import turn_request as agent_turn_request
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.state.reply_text import ReplyText, reply_text, stream_text
 
@@ -49,7 +49,7 @@ def _message(content, *, stop_reason=None) -> AssistantMessage:
 def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     store = SessionDB(tmp_path / "sessions-git")
     store.test_root = tmp_path / "sessions-git"
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: store)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: store)
     monkeypatch.setattr(D, "_resolve_model", lambda profile, override=None: _model())
@@ -428,8 +428,10 @@ def test_a_resumed_reply_reads_as_every_passage_it_showed_with_one_blank_line_ea
     repeats a separator the trace before the pause already has."""
     from types import SimpleNamespace
 
-    from openprogram.runtime.conversation.turn_runtime.loop_runner import (
-        _TurnTally, _seed_tally_from_continuation)
+    from openprogram.runtime.conversation.turn_runtime.turn_tally import (
+        _TurnTally,
+        _seed_tally_from_continuation,
+    )
     from openprogram.runtime.conversation.turn_runtime.stream_tap import make_stream_tap
     from openprogram.state.store import SessionNodeWriter
     from openprogram.state.store.session.nodes import Call
@@ -469,7 +471,7 @@ def test_a_resumed_reply_reads_as_every_passage_it_showed_with_one_blank_line_ea
         tool_results=())
     tally, ordered = _TurnTally(), []
     _seed_tally_from_continuation(tally, continuation, ordered)
-    D.loop_runner._add_response_text(tally, _message([TextContent(text="B is fine.")], stop_reason="stop"))
+    D.turn_tally._add_response_text(tally, _message([TextContent(text="B is fine.")], stop_reason="stop"))
 
     whole = paused + "\n\nB is fine."
     assert tally.reply.text == whole

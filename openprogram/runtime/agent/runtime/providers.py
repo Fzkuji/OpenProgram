@@ -117,7 +117,7 @@ class ProvidersOperations:
         # retrying, but a provider can remain silent after opening a stream.
         # Bound the whole coroutine as well so Runtime.exec(timeout_s=...) is
         # a real wall-clock limit rather than only a retry-boundary check.
-        from openprogram.models.providers.utils.http_transport.deadline import remaining
+        from openprogram.models.providers.http_transport.deadline import remaining
 
         time_left = remaining()
         if time_left is not None:
@@ -161,7 +161,7 @@ class ProvidersOperations:
         request_context, request_doc_text, history, current = (
             self._render_request_messages(content, session_model)
         )
-        workflow_role, system_prompt = self._compose_system_prompt(agent_tools)
+        program_role, system_prompt = self._compose_system_prompt(agent_tools)
         model_call_budget = _current_model_call_budget.get(None)
         structured_format = self._resolve_structured_format(
             response_format, model_call_budget
@@ -187,12 +187,12 @@ class ProvidersOperations:
             structured_format=structured_format,
             stream_fn=_stream_fn,
             context_transform=context_transform,
-            # A workflow role sees only its instructions: no recalled memory
+            # A Program role sees only its instructions: no recalled memory
             # and no date. A model call built on a prompt of its own is told
             # the date beside its message; a host-supplied ``call`` gets the
             # content it was given.
-            recall=not workflow_role,
-            dated=not workflow_role and self._call_fn is None,
+            recall=not program_role,
+            dated=not program_role and self._call_fn is None,
         )
         _unsub, capture = self._subscribe_stream_forwarding(session, model_call_budget)
         _frame_token = self._bind_llm_call_frame()
@@ -214,9 +214,8 @@ class ProvidersOperations:
                 try:
                     _unsub()
                 except Exception:
-                    # Cleanup: the session is closed right after regardless.
+                    # Cleanup: the session is dropped right after regardless.
                     _log.debug("agent subscription not removed", exc_info=True)
-            session.close()
 
         self._freeze_stream_blocks(final, capture)
         self._raise_for_session_error(final, model_call_budget, session_max_iterations)
@@ -347,7 +346,7 @@ class ProvidersOperations:
 
         request_context = Context.current()
         request_context = request_context.derive() if request_context is not None else Context()
-        from openprogram.runtime.agent.workflow_site import request_doc, request_history
+        from openprogram.runtime.agent.program_site import request_doc, request_history
         # The docstring of the function that made this call, for this
         # request only. Read before the tool loop repoints the call frame.
         request_doc_text = request_doc()
@@ -364,7 +363,7 @@ class ProvidersOperations:
 
 
     def _compose_system_prompt(self, agent_tools):
-        """Compose the system prompt; a workflow role sees only its own instructions."""
+        """Compose the system prompt; a Program role sees only its own instructions."""
         # One assembler (dag/overview.md §7): a model call inside a function
         # body gets the same project background as the chat model, so the
         # provider prefix cache is shared. ``self.system`` — the per-runtime
@@ -372,10 +371,10 @@ class ProvidersOperations:
         # block stays appended here because it is exec's *own* skill dirs
         # (``Runtime(skills=...)``), which the agent-level capabilities
         # component doesn't know about.
-        from openprogram.runtime.agent.workflow_site import in_role_call
-        workflow_role = in_role_call() is not None
-        if workflow_role:
-            # A workflow role sees its own instructions and nothing else.
+        from openprogram.runtime.agent.program_site import in_role_call
+        program_role = in_role_call() is not None
+        if program_role:
+            # A Program role sees its own instructions and nothing else.
             from openprogram.runtime.agent.runtime.shared import _current_instructions
             system_prompt = _current_instructions.get() or ""
         else:
@@ -391,7 +390,7 @@ class ProvidersOperations:
                     if system_prompt
                     else skills_block.lstrip("\n")
                 )
-        return workflow_role, system_prompt
+        return program_role, system_prompt
 
 
     def _resolve_structured_format(self, response_format, model_call_budget):
@@ -471,7 +470,7 @@ class ProvidersOperations:
                     try:
                         check_cancelled()
                     except _CE:
-                        from openprogram.models.providers.utils.failures.errors import ExecInterrupt
+                        from openprogram.models.providers.failures.errors import ExecInterrupt
                         raise ExecInterrupt("cancelled") from None
                 # A new trailing tool-result round permits the next normal
                 # Agent turn. Credit it once: retries see the same call ids
@@ -488,7 +487,7 @@ class ProvidersOperations:
                     model_call_budget["remaining"] += 1
                 # Transport retries have their own allowance on the shared
                 # recovery state; a reconnect must not spend an answer attempt.
-                from openprogram.models.providers.utils.failures.recovery import current_recovery
+                from openprogram.models.providers.failures.recovery import current_recovery
                 recovery = current_recovery.get()
                 if recovery is not None:
                     seen = model_call_budget.get("transport_reserves_seen", 0)
@@ -1099,7 +1098,7 @@ class ProvidersOperations:
                 and not final.error_transport_exhausted
             )
             if not inferred_unknown and (final.error_retryable is not None or final.error_reason is not None):
-                from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+                from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
                 error = LLMError(
                     message=message,

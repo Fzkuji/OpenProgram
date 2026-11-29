@@ -16,14 +16,12 @@ from tests.support.thread_scope import fake_threads_started_by
 def scheduler_env(tmp_path, monkeypatch):
     import openprogram.state.paths as paths
     from openprogram.runtime.permissions import authority
-    from openprogram.runtime.scheduler import store as task_store
     from openprogram.runtime.scheduler import hooks
 
     schedule = tmp_path / "scheduler" / "tasks.json"
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     authority._reset_owner_cache_for_tests()
     monkeypatch.setenv("OPENPROGRAM_SCHEDULER_PATH", str(schedule))
-    monkeypatch.delenv(task_store.DEFAULT_CRON_ENV, raising=False)
     monkeypatch.setattr(hooks, "_last_fired", {})
     return tmp_path
 

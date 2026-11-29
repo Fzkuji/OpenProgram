@@ -81,7 +81,7 @@ def annotate_messages(session_id: str, messages: list[dict], *, executions: dict
     already knows them, so a page need not scan the session's executions.
     """
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from .verification import digest, message_snapshot
 
     store = default_store()

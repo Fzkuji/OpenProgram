@@ -29,7 +29,6 @@ def agent_run(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
-    monkeypatch.setattr("openprogram.state.paths._migration_checked", True)
     monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"sandbox": {"mode": "danger-full-access"}})
     token = begin_turn("session/one", "turn:two")
     sid_token = set_current_session_id("session/one")
@@ -721,6 +720,7 @@ def test_wheel_contains_both_runtime_shims(tmp_path):
         "openprogram/host/lower_layers.py",
         "openprogram/models/__init__.py",
         "openprogram/models/lower_layers.py",
+        "openprogram/models/part_ports.py",
         "openprogram/state/__init__.py",
         "openprogram/state/host_facts.py",
         "openprogram/state/model_facts.py",

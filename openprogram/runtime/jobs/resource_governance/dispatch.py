@@ -191,13 +191,6 @@ class DispatchOperations:
             ) == 1
 
 
-    def reclaim_paused(self, job_id: str, *, admission_id: str, command_id: str) -> bool:
-        """Public name for the paused continuation claim queue transition."""
-        return self.queue_resume(
-            job_id, admission_id=admission_id, command_id=command_id, paused=True,
-        )
-
-
     def claim_execution(
         self,
         job_id: str,

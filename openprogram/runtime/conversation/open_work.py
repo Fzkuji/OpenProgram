@@ -45,7 +45,7 @@ def lock(session_id: str) -> threading.RLock:
 
 def path(session_id: str):
     """The conversation's open_work.json; None when the conversation is gone."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     sessions = default_db()
     if not sessions._session_dir(session_id).exists():  # noqa: SLF001 — same as todos.json
         return None

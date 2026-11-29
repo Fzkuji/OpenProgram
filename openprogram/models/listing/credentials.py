@@ -74,7 +74,7 @@ class CredentialResult:
     def to_dict(self) -> dict:
         return asdict(self)
 
-    def to_legacy(self) -> dict:
+    def to_connectivity(self) -> dict:
         """The shape the React ``Connectivity`` component + ``verify_key``
         already read: ``{ok, latency_ms, model?, via?, note?, error?}``."""
         d: dict[str, Any] = {"ok": self.ok, "latency_ms": self.latency_ms}
@@ -147,7 +147,7 @@ def _is_not_available(status: int, body: str) -> bool:
     """A 403 whose body says the region or the plan is not served."""
     if status != 403:
         return False
-    from openprogram.models.providers.utils.failures.errors import _NOT_AVAILABLE_MARKERS
+    from openprogram.models.providers.failures.errors import _NOT_AVAILABLE_MARKERS
     low = (body or "").lower()
     return any(marker in low for marker in _NOT_AVAILABLE_MARKERS if marker not in (
         "permission_denied", "permission_error"))
@@ -203,7 +203,7 @@ def _is_no_balance(status: int, body: str) -> bool:
     with 401 ``CreditsError``."""
     if status == 402:
         return True
-    from openprogram.models.providers.utils.failures.errors import is_billing_exhausted
+    from openprogram.models.providers.failures.errors import is_billing_exhausted
     return is_billing_exhausted(body)
 
 
@@ -767,7 +767,7 @@ def validate_credential(
 
     ``prove_usable=True`` is for an explicit user Validate / Check: after an
     auth-only layer-1 200 it runs a cheap layer-2 ping so ``valid`` means
-    usable now. On-mount and ``provider_auth_status`` must leave this False.
+    usable now. On-mount checks must leave this False.
     """
     from openprogram.models.auth.provider_policy import UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED
     if provider_id in UNSUPPORTED_PROVIDERS:
@@ -844,50 +844,3 @@ def provider_id_for_env_var(env_var: str) -> str | None:
     from openprogram.models.auth.env_api_keys import provider_id_for_env_var as _canon
     return _canon(env_var)
 
-
-def provider_auth_status(
-    provider_ids: list[str] | None = None, refresh: bool = False,
-) -> dict[str, dict]:
-    """Batch credential status (mirrors OpenClaw ``models.authStatus``). Live +
-    60s-cached per provider; ``refresh=True`` bypasses the cache. Pass explicit
-    ``provider_ids`` to avoid probing the full registry."""
-    if provider_ids is None:
-        try:
-            from openprogram.models.providers.catalog.registry import check_providers
-            provider_ids = list(check_providers().keys())
-        except Exception:
-            provider_ids = []
-    out: dict[str, dict] = {}
-    for pid in provider_ids:
-        out[pid] = validate_credential(pid, use_cache=not refresh).to_dict()
-    return out
-
-
-async def provider_auth_status_async(
-    provider_ids: list[str] | None = None, refresh: bool = False,
-) -> dict[str, dict]:
-    """Async, concurrent variant of :func:`provider_auth_status`.
-
-    Each per-provider probe (a synchronous network call) runs in a worker
-    thread via ``asyncio.to_thread`` and they are awaited together with
-    ``asyncio.gather`` — so the event loop is never blocked on a sequential
-    chain of probes, and the batch's wall-clock is the slowest single probe
-    instead of their sum. ``validate_credential`` itself stays synchronous for
-    its many sync callers (the save-key verify path, the single-provider
-    routes); only the batch is parallelised. The 60s cache still applies.
-    """
-    import asyncio
-
-    if provider_ids is None:
-        try:
-            from openprogram.models.providers.catalog.registry import check_providers
-            provider_ids = list(check_providers().keys())
-        except Exception:
-            provider_ids = []
-
-    async def _one(pid: str) -> tuple[str, dict]:
-        res = await asyncio.to_thread(validate_credential, pid, use_cache=not refresh)
-        return pid, res.to_dict()
-
-    pairs = await asyncio.gather(*[_one(p) for p in provider_ids])
-    return dict(pairs)

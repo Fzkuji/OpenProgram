@@ -39,7 +39,7 @@ def test_linux_without_a_desktop_says_so():
 
 
 def test_the_reveal_action_answers_with_the_reason_instead_of_an_errno(monkeypatch, tmp_path):
-    from openprogram.interfaces.server.ws_actions.files import mutations
+    from openprogram.interfaces.server.websocket_actions.files import mutations
 
     started = []
     monkeypatch.setattr(mutations.subprocess, "Popen", lambda command: started.append(command))

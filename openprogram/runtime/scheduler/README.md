@@ -13,8 +13,8 @@ back from there.
 
 ## Files in this directory
 
+- **`cron_expression.py`** — Cron expressions: parsing one and finding the times it matches
 - **`hooks.py`** — Webhook tasks: an outside service starts a Scheduler task with a POST
-- **`migration.py`** — One-time migration from Memory Commitments into Scheduler tasks
 - **`reminders.py`** — Reminders: a scheduled moment the user hears about, or the agent acts on
 - **`run_finish.py`** — How a run of a scheduled task comes to its end
 - **`service.py`** — Scheduler CRUD shared by the Agent tool, REST API, and worker

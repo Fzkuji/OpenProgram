@@ -45,6 +45,7 @@ from typing import Optional
 from openprogram.interfaces.channels.base import Channel
 from openprogram.host.security.safe_http import configured_safe_client
 from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
+from openprogram.host._platform.terminal import print_qr
 
 _log = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ class WechatChannel(Channel):
 
     def __init__(self, account_id: str = "default") -> None:
         self.account_id = account_id
-        self._wechat_uin = _make_wechat_uin()
+        self._wechat_uin = make_wechat_uin()
 
     def run(self, stop: threading.Event) -> None:
         from openprogram.interfaces.channels import accounts as _accounts
@@ -287,7 +288,7 @@ def _qr_login() -> dict[str, str] | None:
         return None
 
     print()  # noqa: T201 - terminal prompt
-    rendered = _print_qr_terminal(qr_url)
+    rendered = print_qr(qr_url)
     if not rendered:
         print(f"[wechat] QR payload URL: {qr_url}")  # noqa: T201 - terminal prompt
         print("[wechat] QR rendering is unavailable in this installation; "  # noqa: T201 - terminal prompt
@@ -339,7 +340,7 @@ def _qr_to_ascii(payload: str) -> Optional[str]:
 
     Used by the TUI / web frontend QR-login flows so they can paste
     the rendered code into the transcript instead of relying on the
-    server's stdout. Same parameters as ``_print_qr_terminal``.
+    server's stdout. Same parameters as ``host._platform.terminal.print_qr``.
     """
     try:
         import qrcode
@@ -459,35 +460,9 @@ def login_account_event_driven(
         time.sleep(2)
 
 
-def _print_qr_terminal(payload: str) -> bool:
-    """Render ``payload`` as an ASCII QR code to stdout. Returns True
-    on success, False if the ``qrcode`` library isn't installed.
-
-    Uses ``print_ascii(invert=True)`` so the QR has a white background
-    and black squares — same orientation WeChat's phone camera expects.
-    Half-block rendering isn't used because many terminal font pairings
-    still clip at 1x row heights; the full-block ASCII path is
-    reliable across iTerm / Terminal.app / VS Code terminal.
-    """
-    try:
-        import qrcode
-    except ImportError:
-        return False
-    qr = qrcode.QRCode(
-        version=None,
-        error_correction=qrcode.constants.ERROR_CORRECT_L,
-        box_size=1,
-        border=2,
-    )
-    qr.add_data(payload)
-    qr.make(fit=True)
-    qr.print_ascii(invert=True)
-    return True
-
-
 # --- Misc helpers -----------------------------------------------------------
 
-def _make_wechat_uin() -> str:
+def make_wechat_uin() -> str:
     """Stable-per-process X-WECHAT-UIN the iLink server expects."""
     uin = random.getrandbits(32)
     decimal = str(uin)

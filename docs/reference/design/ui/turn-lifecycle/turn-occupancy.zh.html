@@ -103,7 +103,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">机制</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">iter_until_cancelled</code></th><td>位于 <code translate="no">providers/utils/streams/cancelable_stream.py</code>：在一个 <code translate="no">__anext__</code> 未完成时最多每 250ms 轮询取消信号，取消后退出，让 <code translate="no">async with</code> 关闭流。Anthropic 和 OpenAI Completions 适配器使用它。</td></tr>
+<tr><th scope="row"><code translate="no">iter_until_cancelled</code></th><td>位于 <code translate="no">providers/streams/cancelable_stream.py</code>：在一个 <code translate="no">__anext__</code> 未完成时最多每 250ms 轮询取消信号，取消后退出，让 <code translate="no">async with</code> 关闭流。Anthropic 和 OpenAI Completions 适配器使用它。</td></tr>
 <tr><th scope="row">不用 <code translate="no">wait_for</code></th><td>不要对下一块 <code translate="no">wait_for</code>：超时会取消那次读取，杀死 httpx 和 OpenAI 的 SSE 迭代器。Grok 思考时常超过 250ms 没有分块，会结束成空回复。</td></tr>
 <tr><th scope="row"><code translate="no">finish_reason</code></th><td>结束轮次。Grok 和 xAI 常在最后一个 token 后不关闭 SSE，所以用量只收 <code translate="no">USAGE_DRAIN_S</code>（1.5 秒），随后 <code translate="no">EventDone</code>。</td></tr>
 </tbody>

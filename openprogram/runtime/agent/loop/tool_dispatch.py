@@ -12,8 +12,8 @@ from openprogram.models.providers.types import (
     ToolCall,
     ToolResultMessage,
 )
-from openprogram.models.providers.utils.streams.event_stream import EventStream
-from openprogram.models.providers.utils.validation import validate_tool_arguments
+from openprogram.models.providers.streams.event_stream import EventStream
+from openprogram.models.providers.schema.validation import validate_tool_arguments
 
 from openprogram.runtime.events import emit_safe, get_event_bus, make_event
 from openprogram.runtime.events import decide_tool_gate
@@ -465,9 +465,9 @@ async def _dispatch_tool_calls(
         skipped_repeat = streak >= 2
         from openprogram.runtime.permissions.execution import ToolExecution, current_execution, mark_started
 
-        async def notify_started():
+        async def notify_started(call_id: str = str(tool_call.id)):
             if safe_point_hook is not None:
-                if await safe_point_hook("tool.started", {"tool_call_id": str(tool_call.id)}):
+                if await safe_point_hook("tool.started", {"tool_call_id": call_id}):
                     raise _SafePointStop()
 
         execution = ToolExecution(notify_started)
@@ -500,18 +500,25 @@ async def _dispatch_tool_calls(
             if validation_error is not None:
                 raise _with_schema_hint(validation_error, tool, loaded)
 
-            def on_update(partial_result: AgentToolResult) -> None:
+            # Bound to this call: a tool left running on a thread after its
+            # timeout or stop can still report progress once the loop has
+            # moved on to the next call.
+            def on_update(
+                partial_result: AgentToolResult,
+                _call: ToolCall = tool_call,
+                _output: list[str] = partial_output,
+            ) -> None:
                 _record_job_activity("tool_progress")
                 # What the call had produced so far stays in its result if
                 # the turn is stopped (``stopped_tool_text``).
-                partial_output[0] = "".join(
+                _output[0] = "".join(
                     c.text for c in (getattr(partial_result, "content", None) or [])
                     if isinstance(getattr(c, "text", None), str)
                 )
                 ev_stream.push(AgentEventToolUpdate(
-                    tool_call_id=tool_call.id,
-                    tool_name=tool_call.name,
-                    args=tool_call.arguments,
+                    tool_call_id=_call.id,
+                    tool_name=_call.name,
+                    args=_call.arguments,
                     partial_result=partial_result,
                 ))
 

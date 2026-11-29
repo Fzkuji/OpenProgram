@@ -15,6 +15,7 @@ from ..types import _validate_update_id
 from ..verification.verification_channel import _read
 from ..verification.verification_channel import _digest
 from ..verification.verification_channel import job_digest
+from openprogram.host._platform import filesystem
 
 PREFIX = "source-repair-config-sha256:"
 SECONDS = 600
@@ -97,7 +98,7 @@ def _finish(store, record, status, reason, candidate=None):
     prepare(store, record)
     if _pointer(store) == record.request.update_id:
         (store.root / "source-repair-pending.json").unlink()
-        store._fsync_directory(store.root)
+        filesystem.sync_directory(store.root)
 
 
 def cancel_pending(store, *, reason="superseded by a new update"):

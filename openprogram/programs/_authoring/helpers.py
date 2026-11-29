@@ -156,3 +156,27 @@ __all__ = [
     "is_available",
     "is_available_agent_tool",
 ]
+
+
+def current_session_id() -> str | None:
+    """The conversation the running call belongs to, or None outside one."""
+    try:
+        from openprogram.runtime.execution.run_control.binding import (
+            _current_session_id,
+        )
+        return _current_session_id.get(None)
+    except Exception:
+        return None
+
+
+def read_duration_limit(value: Any, *, default: float, maximum: float) -> float:
+    """A recording's ``max_duration`` in seconds: ``default`` when unset, at most ``maximum``."""
+    if value in (None, ""):
+        return default
+    try:
+        limit = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("max_duration must be a number of seconds") from exc
+    if not 0 < limit <= maximum:
+        raise ValueError(f"max_duration must be between 0 and {maximum:g} seconds")
+    return limit

@@ -92,10 +92,10 @@ PROGRAM_ENTRIES = [project_report]</code></pre>
 </tbody></table>
 <p class="note">History goes in <code translate="no">Context(..., history=...)</code> or <code translate="no">ctx.derive(history=...)</code>.</p>
 <p>Built-in providers show a model where its call sits:</p>
-<pre translate="no" tabindex="0"><code>from openprogram.runtime.context import call_path, workflow_source
+<pre translate="no" tabindex="0"><code>from openprogram.runtime.context import call_path, program_source
 
-ctx = Context(providers={"call path": call_path, "program": workflow_source})</code></pre>
-<p class="note"><code translate="no">call_path</code> lists Workflow functions on the stack (<code translate="no">project_report → check</code>); <code translate="no">call_path(docs=True)</code> adds docstrings. <code translate="no">workflow_source</code> returns the entry's source. A plain block such as <code translate="no">{"flow": "Draft first, then review."}</code> also works.</p>
+ctx = Context(providers={"call path": call_path, "program": program_source})</code></pre>
+<p class="note"><code translate="no">call_path</code> lists Workflow functions on the stack (<code translate="no">project_report → check</code>); <code translate="no">call_path(docs=True)</code> adds docstrings. <code translate="no">program_source</code> returns the entry's source. A plain block such as <code translate="no">{"flow": "Draft first, then review."}</code> also works.</p>
 <h3 id="entry-options">Entry options</h3>
 <pre translate="no" tabindex="0"><code>ENTRY_OPTIONS = {
     "project_report": {

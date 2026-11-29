@@ -152,7 +152,7 @@ def cite_chats_directly(base: Path) -> bool:
     imported Claude Code transcript, becomes the link of a chat that does
     not exist, which shows as a deleted original.
     """
-    from . import chat_refs
+    from . import chat_references
     from .management.transaction import git_commit_state, workspace_write_lock
 
     sources = base / "sources"
@@ -174,9 +174,9 @@ def cite_chats_directly(base: Path) -> bool:
             if not (thread and message):
                 thread = match.group("file")
                 message = "source-" + match.group("anchor")
-            if provider and provider != chat_refs.PROVIDER:
+            if provider and provider != chat_references.PROVIDER:
                 thread = f"{provider}-{thread}"
-            return f"]({chat_refs.link(chat_refs.ref(thread, message))})"
+            return f"]({chat_references.link(chat_references.ref(thread, message))})"
 
         rewritten = 0
         candidates = [base / "MEMORY.md", base / "core.md"]

@@ -23,7 +23,7 @@ Typical usage::
     store.commit_after_edit(turn_id, abs_path, operation="modify")
 """
 from .store import CheckpointStore, BackupStore, MutationJournalError
-from .gc import evict_old as gc_evict_old, MAX_TURNS
+from .garbage_collection import evict_old as gc_evict_old, MAX_TURNS
 from .prompt_checkpoints import PromptCheckpoints
 
 __all__ = [

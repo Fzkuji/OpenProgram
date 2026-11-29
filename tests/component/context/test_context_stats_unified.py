@@ -44,7 +44,7 @@ class _FakeDB:
 
 @pytest.fixture
 def fake_db(monkeypatch):
-    import openprogram.runtime.context.session_db as _sdb
+    import openprogram.runtime.context.session_database as _sdb
     monkeypatch.setattr(_sdb, "default_db", lambda: _FakeDB())
     return _FakeDB()
 
@@ -139,7 +139,7 @@ def test_refresh_never_reuses_an_old_ratio(monkeypatch, session):
 
 
 def test_websocket_usage_carries_paired_request_estimate(monkeypatch, session):
-    from openprogram.interfaces.server.ws_actions.chat import _record_context_usage
+    from openprogram.interfaces.server.websocket_actions.chat import _record_context_usage
     conv, sent = session
     conv["runtime"] = type("Runtime", (), {"model": "m1"})()
     monkeypatch.setattr(srv, "_save_session", lambda _sid: None)
@@ -273,8 +273,8 @@ def test_refresh_recovers_provider_usage_newer_than_stale_badge(monkeypatch, ses
         "basis": "estimated", "total_used": 38_000,
         "window": 1_000_000, "timestamp": 100.0,
     }
-    import openprogram.runtime.context.session_db as session_db
-    monkeypatch.setattr(session_db, "default_db", lambda: type("DB", (), {
+    from openprogram.runtime.context import session_database
+    monkeypatch.setattr(session_database, "default_db", lambda: type("DB", (), {
         "get_session": lambda self, _sid: {
             "updated_at": 150.0,
             "_usage": json.dumps({"context_usage_version": 2, "last_updated_at": 200.0,
@@ -294,8 +294,8 @@ def test_refresh_does_not_reuse_usage_after_later_branch_change(monkeypatch, ses
         "basis": "estimated", "total_used": 38_000,
         "window": 1_000_000, "timestamp": 100.0,
     }
-    import openprogram.runtime.context.session_db as session_db
-    monkeypatch.setattr(session_db, "default_db", lambda: type("DB", (), {
+    from openprogram.runtime.context import session_database
+    monkeypatch.setattr(session_database, "default_db", lambda: type("DB", (), {
         "get_session": lambda self, _sid: {
             "updated_at": 250.0,
             "_usage": {"last_updated_at": 200.0,
@@ -343,23 +343,23 @@ def test_every_graph_change_calls_refresh(monkeypatch):
         / "openprogram/interfaces/server"
     )
     wired = {
-        "ws_actions/chat/context_usage.py": "in-flight context usage",
-        "ws_actions/chat/commands.py": "manual /compact",
+        "websocket_actions/chat/context_usage.py": "in-flight context usage",
+        "websocket_actions/chat/commands.py": "manual /compact",
         "routes/execution/runtime.py": "model switch (REST)",
-        "ws_actions/runtime.py": "model switch (WS)",
-        "ws_actions/branch.py": "branch checkout / delete",
+        "websocket_actions/runtime.py": "model switch (WS)",
+        "websocket_actions/branch.py": "branch checkout / delete",
         "routes/chat_branches.py": "sibling checkout",
     }
     for rel, what in wired.items():
         text = (root / rel).read_text(encoding="utf-8")
         assert "refresh_context_stats" in text, f"{what} lost its refresh"
     # branch.py holds two separate call sites (checkout and delete).
-    assert (root / "ws_actions/branch.py").read_text(
+    assert (root / "websocket_actions/branch.py").read_text(
         encoding="utf-8").count("refresh_context_stats") == 2
 
 
 def test_missing_last_request_does_not_display_turn_billing(monkeypatch, session):
-    from openprogram.interfaces.server.ws_actions.chat import _record_context_usage
+    from openprogram.interfaces.server.websocket_actions.chat import _record_context_usage
     conv, sent = session
     conv["_last_context_stats"] = {
         "total_used": 2404285, "basis": "measured",
@@ -421,7 +421,7 @@ def _real_window():
 @pytest.mark.parametrize("stored", ["openai-codex/gpt-6.1-sol", "openai-codex:gpt-6.1-sol"])
 def test_a_session_row_model_gets_the_window_compaction_reads(monkeypatch, registry, stored):
     """Sessions store ``provider/model``; both spellings name the provider."""
-    import openprogram.runtime.context.session_db as _sdb
+    import openprogram.runtime.context.session_database as _sdb
 
     class _Row(_FakeDB):
         def get_session(self, session_id):
@@ -435,7 +435,7 @@ def test_a_session_row_model_gets_the_window_compaction_reads(monkeypatch, regis
 
 
 def test_an_unresolvable_model_has_no_window(monkeypatch, registry):
-    import openprogram.runtime.context.session_db as _sdb
+    import openprogram.runtime.context.session_database as _sdb
 
     class _Row(_FakeDB):
         def get_session(self, session_id):
@@ -451,15 +451,15 @@ def test_an_unresolvable_model_has_no_window(monkeypatch, registry):
 def test_the_turn_report_carries_its_model_and_window(registry):
     """The in-flight report names the Model the turn resolved."""
     from types import SimpleNamespace
-    from openprogram.runtime.conversation.turn_runtime import loop_runner
+    from openprogram.runtime.conversation.turn_runtime import turn_tally
 
     frames = []
     msg = SimpleNamespace(role="assistant", content=[], stop_reason="stop",
                           usage=SimpleNamespace(input=120_000, output=10, cache_read=0,
                                                 cache_write=0))
     model = registry.get_model("openai-codex", "gpt-6.1-sol")
-    loop_runner._record_turn_end(
-        SimpleNamespace(type="turn_end", message=msg), loop_runner._TurnTally(),
+    turn_tally._record_turn_end(
+        SimpleNamespace(type="turn_end", message=msg), turn_tally._TurnTally(),
         req=SimpleNamespace(session_id="s", user_msg_id="u"),
         on_event=frames.append, ordered_blocks_out=None, model=model,
     )
@@ -471,7 +471,7 @@ def test_the_turn_report_carries_its_model_and_window(registry):
 
 def test_a_chat_following_its_agent_broadcasts_the_turn_model_window(monkeypatch, registry, session):
     """No pin and no runtime model: the turn's own model decides."""
-    from openprogram.interfaces.server.ws_actions.chat import (
+    from openprogram.interfaces.server.websocket_actions.chat import (
         _record_canonical_context_stats, _record_context_usage,
     )
     conv, sent = session
@@ -500,7 +500,7 @@ def test_a_chat_following_its_agent_reads_the_agent_model_after_reload(monkeypat
 
 def test_a_stored_128k_window_is_replaced_by_the_real_one(monkeypatch, registry, session):
     """Records saved while the lookup failed carry 128k; it must not stick."""
-    from openprogram.interfaces.server.ws_actions.session.load import _context_stats_for_load
+    from openprogram.interfaces.server.websocket_actions.session.load import _context_stats_for_load
     conv, _sent = session
     conv["model_override"] = "gpt-6.1-sol"
     conv["provider_override"] = "openai-codex"
@@ -538,7 +538,7 @@ def test_a_reopened_record_from_summed_passes_is_worked_out_again(monkeypatch, s
     """A conversation reopened with a record that scaled by a ratio, or that
     measured more than its window, does not show it: the ring is worked
     out again from the graph."""
-    from openprogram.interfaces.server.ws_actions.session.load import _context_stats_for_load
+    from openprogram.interfaces.server.websocket_actions.session.load import _context_stats_for_load
     conv, _sent = session
     monkeypatch.setattr(srv, "_conv_context_window", lambda *_a, **_k: 256_000)
     conv["_last_context_stats"] = {"context_usage_version": 2, "type": "context_stats",
@@ -621,7 +621,7 @@ class _BranchedDB(_FakeDB):
 
 @pytest.fixture
 def branched(monkeypatch, registry, session):
-    import openprogram.runtime.context.session_db as _sdb
+    import openprogram.runtime.context.session_database as _sdb
     monkeypatch.setitem(_REAL, _REAL_BIG, 1_000_000)
     monkeypatch.setattr(_sdb, "default_db", lambda: _BranchedDB())
     conv, sent = session
@@ -670,7 +670,7 @@ def test_an_unselected_branch_without_a_model_follows_its_agent(monkeypatch, bra
             row["branch_refs"]["branch-b"]["config"] = {"agent_id": "writer"}
             return row
 
-    import openprogram.runtime.context.session_db as _sdb
+    import openprogram.runtime.context.session_database as _sdb
     monkeypatch.setattr(_sdb, "default_db", lambda: _AgentBranch())
     asked = []
     monkeypatch.setattr(session_model, "new_session_chat_model",
@@ -687,7 +687,7 @@ def test_a_branch_switch_drops_the_left_branchs_turn_model(monkeypatch, tmp_path
     from openprogram.state.store.session.nodes import ROLE_USER, Call
 
     store = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: store)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: store)
     try:
@@ -719,11 +719,11 @@ def test_breakdown_asked_at_the_same_time_is_computed_once(monkeypatch):
     import threading
     import types
 
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.context.token_accounting import session_stats
 
     monkeypatch.setattr(
-        session_db, "default_db",
+        session_database, "default_db",
         lambda: types.SimpleNamespace(get_session=lambda _sid: {"head_id": "n9"}))
     started = threading.Event()
     release = threading.Event()

@@ -36,16 +36,13 @@ from ...types import (
     EventToolCallDelta,
     EventToolCallEnd,
     EventToolCallStart,
-    ImageContent,
     Model,
     ServerToolUse,
     SimpleStreamOptions,
     TextContent,
     ThinkingContent,
     ToolCall,
-    ToolResultMessage,
     Usage,
-    UserMessage,
 )
 
 
@@ -172,7 +169,7 @@ async def stream_simple(
     # (``models/providers/streaming/credential_failover.py``) and the stream's re-send see every
     # failure once.
     from google.genai.types import HttpRetryOptions
-    from openprogram.models.providers.utils.http_transport.http_client import build_google_http_options
+    from openprogram.models.providers.http_transport.http_client import build_google_http_options
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
     sdk_attempts = 1
     configured_origin = normalize_origin(
@@ -245,7 +242,7 @@ async def stream_simple(
             # Caller cancel (Stop button): raising abandons the SDK stream;
             # the except below finalizes the turn as "aborted".
             if _cancelled():
-                from openprogram.models.providers.utils.failures.errors import StreamAborted
+                from openprogram.models.providers.failures.errors import StreamAborted
                 raise StreamAborted("stream cancelled by caller signal")
             if chunk.usage_metadata is not None:
                 um = chunk.usage_metadata

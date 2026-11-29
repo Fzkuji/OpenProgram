@@ -76,7 +76,7 @@ def test_page_pause_is_rejected_without_pausing_canonical_execution(tmp_path, mo
     writer = SessionNodeWriter(db, "parent")
     writer.append(Call(id="u1", role="user", predecessor="ROOT", seq=1))
     writer.append(Call(id="a1", role="llm", predecessor="u1", seq=2))
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     executions, attempts, running, active = _running_execution(tmp_path)
     registry = DriverRegistry()
     driver = _PauseDriver(executions)
@@ -159,7 +159,7 @@ def test_page_resume_is_rejected_without_resuming_canonical_execution(
     writer = SessionNodeWriter(db, "parent")
     writer.append(Call(id="u1", role="user", predecessor="ROOT", seq=1))
     writer.append(Call(id="a1", role="llm", predecessor="u1", seq=2))
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     executions, attempts, running, active = _running_execution(tmp_path)
     registry = DriverRegistry()
     driver = _PauseDriver(executions)
@@ -202,7 +202,7 @@ def test_page_resume_is_rejected_without_resuming_canonical_execution(
 
 def test_retain_does_not_erase_title_when_binding_has_no_url(tmp_path, monkeypatch):
     from openprogram.programs.applications.browser.pages import BrowserResourceStore, retain_from_binding
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     store = BrowserResourceStore(tmp_path / "session-resources.db")

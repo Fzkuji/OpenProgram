@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.interfaces.server.ws_actions import session as ws_session
+from openprogram.interfaces.server.websocket_actions import session as ws_session
 from openprogram.state.store import SessionStore
 
 SESSION = "flat-chat"
@@ -28,7 +28,7 @@ def chat(tmp_path, monkeypatch):
     from openprogram.interfaces.server import server
 
     store = SessionStore(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     store.create_session(SESSION, "main")
     previous = None
     for turn in range(3):

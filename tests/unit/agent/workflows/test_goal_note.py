@@ -35,6 +35,8 @@ def test_the_first_goal_turn_gets_the_full_note(goal):
     text, disclosure, full = _next(None)
     assert full
     assert "An active Goal persists" in text and "update_goal" in text
+    # update_goal is deferred; the note says how to load it.
+    assert "tool_search select:update_goal" in text
     assert "ship the release" in text and "Usage so far: 100 tokens" in text
     assert "todos" not in text
 

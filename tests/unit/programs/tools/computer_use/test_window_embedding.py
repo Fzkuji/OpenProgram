@@ -9,7 +9,7 @@ import pytest
 from openprogram.programs.tools.computer_use.computer_use.desktop import embedding
 from openprogram.programs.tools.computer_use.computer_use.desktop.embedding import keycodes, linux, windows
 from openprogram.programs.tools.computer_use.computer_use.desktop.embedding.macos import candidate_rows
-from openprogram.programs.tools.computer_use.computer_use.desktop.common.keys import COMMAND, OPTION, SHIFT
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.keys import COMMAND, OPTION, SHIFT
 
 
 def test_host_is_validated():
@@ -103,7 +103,7 @@ class _Embedder:
 
 @pytest.fixture
 def actions(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import embedded_window as module
+    from openprogram.interfaces.server.websocket_actions import embedded_window as module
     monkeypatch.setattr(module, "_holders", {})
     monkeypatch.setattr(module, "_placed", set())
     return module

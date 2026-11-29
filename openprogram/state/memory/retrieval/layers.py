@@ -87,23 +87,6 @@ class LayeredMemory:
     def qualify(self, layer: Layer, path: str) -> str:
         return path if self.single else f"{layer.name}{SEPARATOR}{path}"
 
-    def layer_revision(self, revision: str, layer: Layer) -> str:
-        """The one layer's revision out of a combined revision string.
-
-        A bare revision (no ``name=``) passes through untouched, so a
-        caller holding a single layer's revision can still use it. An
-        unparseable string also passes through: the workspace's own
-        comparison then rejects it as CONCURRENT_UPDATE instead of this
-        code guessing.
-        """
-        if self.single or "=" not in revision:
-            return revision
-        for token in revision.split():
-            name, _, value = token.partition("=")
-            if name == layer.name:
-                return value
-        return revision
-
     def status(self, **kwargs: Any) -> dict[str, Any]:
         if self.single:
             return inspect.status(self.default.root, **kwargs)

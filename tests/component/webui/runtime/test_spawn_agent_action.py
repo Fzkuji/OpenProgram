@@ -15,7 +15,7 @@ class _FakeWS:
 
 
 def test_spawn_agent_does_not_hold_the_socket_for_the_run(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import sub_agent
+    from openprogram.interfaces.server.websocket_actions import sub_agent
 
     release = threading.Event()
 
@@ -47,7 +47,7 @@ def test_spawn_agent_does_not_hold_the_socket_for_the_run(monkeypatch):
 
 
 def test_spawn_agent_rejects_a_bad_request_immediately():
-    from openprogram.interfaces.server.ws_actions import sub_agent
+    from openprogram.interfaces.server.websocket_actions import sub_agent
 
     ws = _FakeWS()
     asyncio.run(sub_agent.handle_spawn_agent(ws, {"session_id": "s1", "prompt": ""}))

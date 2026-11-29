@@ -10,7 +10,7 @@ Two families of shapes, each used where it fits:
 * :func:`remove_secrets` replaces the high-precision shapes of
   :data:`SECRET_PATTERNS` and :data:`SECRET_ASSIGNMENT_PATTERNS` in free
   text: the same shapes request redaction swaps for placeholders
-  (``models.providers.utils.redaction``), without keeping the value, for
+  (``models.providers.request_hygiene.redaction``), without keeping the value, for
   copies that must never hold it, such as an imported transcript.
 
 Both live in the state layer because the store's import and export paths

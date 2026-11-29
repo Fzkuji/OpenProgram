@@ -1,198 +1,288 @@
 <title>框架对比</title>
-<meta name="description" content="OpenProgram 与十二个参考框架的对比：产品形态、强项、缺口与候选项。">
+<meta name="description" content="OpenProgram 与 FrontierHarness Eval v1.1 排行榜上的框架对比：整体定位、评测结果，以及决定成本和通过率的机制。">
 <h1>框架对比</h1>
-<p class="note">只比完整框架。子系统细节见<a href="#status">相关对比页</a>。</p>
+<p>OpenProgram 对比 FrontierHarness Eval v1.1 排行榜上的 22 个配置，评测运行于 2026-11-16。这项评测是本对比要准备应对的工作负载，不代表认可它的排名。功能清单见<a href="feature-matrix.zh.html">功能矩阵</a>，缺口和挑战见<a href="capability-differences.zh.html">能力差异</a>。</p>
 
-<h2 id="three">结论</h2>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">发现</th><th scope="col">结果</th></tr></thead>
-<tbody>
-<tr><th scope="row">最强</th><td>会话是图，代码执行记录成节点。</td></tr>
-<tr><th scope="row">最弱</th><td>有标准本地入口，没有稳定的远程控制契约。</td></tr>
-<tr><th scope="row">意外</th><td>Codex code mode：模型写代码调用工具。</td></tr>
-</tbody>
-</table>
-<details><summary>最强：证据</summary>
-<ul>
-<li>十二家中，没有确认第二家把函数调用树记入对话历史。</li>
-<li>模型工具结果，以及持久化成功的 Agent method 调用（会话 DAG 记录开启且 <code translate="no">expose</code> 不是 <code translate="no">hidden</code>），都是 code 节点。它们和 user、llm 节点共用 caller、predecessor 边，写在该会话的追加日志里。多个 head 指向不同历史分支。</li>
-<li>OpenClaw Control UI 有 fork、rewind、branch；pi-mono 的 JSONL 带 parentId，<code translate="no">/tree</code> 切换分支。OpenProgram 多出的是横跨 user、llm、code 节点的一张 DAG，code 节点同时承载工具结果与嵌套调用。</li>
-<li>对话分支与 worktree 相互独立。Agent 分支共用工作目录；只有绑定 <code translate="no">worktree_id</code> 的 job 才隔离文件改动。</li>
-</ul>
-<p><code translate="no">runtime/context/git/dag.py</code> · <code translate="no">state/store/session/session_store/</code> · <code translate="no">runtime/agent/call_state.py</code></p>
-</details>
-<details><summary>最弱：证据</summary>
-<ul>
-<li>已有：内置、动态社区与自定义 provider，MCP client，skills，plugins，供外部调用工具的认证 stdio MCP server，驱动会话的 ACP server，Worker 上 OpenAI 兼容的 <code translate="no">/v1/chat/completions</code>。</li>
-<li>未确认：稳定的版本化远程控制 SDK、完整公开的 headless 事件协议、自维护 IDE 扩展。Owner 认证的 WebSocket 与 Python 库入口属内部或内嵌接口，不承诺外部兼容。</li>
-<li>OpenProgram 和 OpenClaw 都把 agent 指引放在 agent workspace。OpenClaw 有 <code translate="no">migrate-claude</code>、<code translate="no">migrate-hermes</code>；Codex 桌面版与 CLI 能导入 Claude Code、Cursor 的配置和近期工作。OpenProgram 没有外部会话、配置或 skills 的导入器。</li>
-</ul>
-<p><code translate="no">interfaces/mcp_server/server.py</code> · <code translate="no">interfaces/acp/server.py</code> · <code translate="no">interfaces/cli/commands/capabilities/mcp.py</code> · <code translate="no">runtime/agent_registry/workspace.py</code></p>
-</details>
-<details><summary>意外：证据</summary>
-<ul>
-<li>模型写 JavaScript，在当前轮调用工具。<code translate="no">CodeModeOnly</code> 下可见工具只有 <code translate="no">exec</code> 和 <code translate="no">wait</code>。由四个 crate 和一个 V8 运行时实现，功能台账默认关闭，只看默认行为会漏掉。</li>
-<li>OpenProgram 让模型生成工作流包，经静态校验和原子发布后运行版本化 Python 工作流。它没有逐轮 code mode，也没有收缩成 <code translate="no">exec</code>、<code translate="no">wait</code> 的工具面。</li>
-</ul>
-<p><code translate="no">codex-rs/features/src/lib.rs</code> · <code translate="no">code-mode</code>、<code translate="no">code-mode-host</code>、<code translate="no">code-mode-protocol</code>、<code translate="no">code-mode-runtime</code>、<code translate="no">v8-poc</code></p>
-</details>
-<p class="note">按场景分。编程：三个 core Python、TypeScript LSP 工具（diagnostics、references、definition）；没有自维护 IDE 扩展、格式化器集合、tree-sitter 索引或 GitHub Action。通用 harness：OpenClaw、Hermes 的接入远多于 OpenProgram 的四个渠道。</p>
-
-<h2 id="now">OpenProgram</h2>
-<p>面向单个本地用户的通用 Python agent harness：<code translate="no">openprogram</code> 命令加端口 <code translate="no">18100</code> 上的常驻 worker。</p>
-<dl class="pairs">
-<dt>入口</dt><dd>TUI（Ink、React）、Web（Next.js）、Electron 桌面、四个渠道：Telegram、Discord、Slack、微信</dd>
-<dt>轮次处理</dt><dd>各入口共用 <code translate="no">ChatAgent().run_turn</code>；Python 库经 <code translate="no">Agent</code> 或 Runtime 直接进 <code translate="no">agent_loop</code>。上下文组装 L0、L1、L2；超预算先压缩；<code translate="no">tool.before</code> gate 可拒绝；finalize 回填 ContextCommit 并做 Git 提交</dd>
-<dt>线程</dt><dd>Web、TUI：每轮一个 daemon 线程。JobRunner：有界线程池。Dispatcher：每轮一个 asyncio loop。Scheduler：线程与进程</dd>
-<dt>会话存储</dt><dd>每会话一份追加日志为事实来源，三种角色（user、llm、code），caller、predecessor 边，分支 head。<code translate="no">context/commits/</code> 存每轮上下文记录</dd>
-<dt>其他存储</dt><dd><code translate="no">usage.db</code>：SQLite 用量账本。记忆：Markdown 加可重建的内存 BM25、embedding 索引，后台写入，三个 <code translate="no">memory_*</code> 工具</dd>
-<dt>工具</dt><dd>四个域的动态注册表（todo、task、agent、message）；延迟目录加 <code translate="no">tool_search</code></dd>
-<dt>扩展</dt><dd>MCP client 与 server、ACP、skills、plugins、37 个事件、<code translate="no">agent.json</code>；内置、动态与自定义 provider</dd>
-<dt>认证</dt><dd>Web、WebSocket：<code translate="no">owner_auth</code>，每次启动一个 token，按 profile 区分 cookie。渠道：配对与 allowlist（<code translate="no">interfaces/channels/inbound/_access.py</code>），是独立的来源身份边界。不是多租户服务</dd>
-</dl>
-
-<h3 id="scale">代码规模</h3>
-<table class="stack fixed">
-<thead><tr><th scope="col">项目</th><th scope="col">一方源码行数</th></tr></thead>
-<tbody>
-<tr><th scope="row">openclaw</th><td>1,987,813</td></tr>
-<tr><th scope="row">codex-cli</th><td>1,070,595</td></tr>
-<tr><th scope="row">hermes-agent</th><td>544,917</td></tr>
-<tr><th scope="row">opencode</th><td>366,499</td></tr>
-<tr><th scope="row">OpenProgram</th><td>254,320：Web 7.3 万，TUI 3.5 万，<code translate="no">openprogram/</code> 13.4 万</td></tr>
-<tr><th scope="row">pi-mono</th><td>116,599</td></tr>
-<tr><th scope="row">weclaw</th><td>5,723：微信转发和 ACP 调用</td></tr>
-<tr><th scope="row">pi-ai</th><td>4,021：pi-mono <code translate="no">packages/ai</code> 的只读切片，Python Codex provider 的协议参考，不参与能力对比</td></tr>
-</tbody>
-</table>
-<p class="note">只数 .py、.ts、.tsx、.js、.rs、.go；不含测试、node_modules、dist、target、vendor。固定版本的静态计数。规模说明复杂度，不说明质量。OpenClaw、Codex 多出的主要是渠道、TUI 和 IDE 集成。</p>
-
-<h2 id="others">十二个参考</h2>
-<p class="note">Claude Code、Codex、OpenClaw、OpenCode 的能力取自<a href="#method">证据表</a>里的官方稳定版。代码计数、内部实现和其余参考用固定版本。两类证据不是同一次审计。</p>
-
-<h3 id="exec">四种执行模型</h3>
+<h2 id="standing">OpenProgram 的位置</h2>
 <table class="stack">
-<thead><tr><th scope="col">模型</th><th scope="col">形态</th><th scope="col">例子与状态</th></tr></thead>
+<thead><tr><th scope="col">维度</th><th scope="col">OpenProgram</th><th scope="col">参考集</th><th scope="col">位置</th></tr></thead>
 <tbody>
-<tr><th scope="row">单进程</th><td>终端、agent loop、模型。结束即退出</td><td>pi-mono：JSONL 会话树，parentId 相连，leaf 是当前位置。weclaw：转发给外部 ACP agent</td></tr>
-<tr><th scope="row">本地客户端与服务端</th><td>TUI 客户端经 RPC 连 worker 内的 HTTP 服务</td><td>仅 opencode：SQLite 加 Drizzle，消息进 seq 日志，系统上下文快照放 epoch 表</td></tr>
-<tr><th scope="row">常驻 daemon</th><td>渠道、Web、TUI 共用一个带会话路由和注册表的进程</td><td>OpenProgram：每会话一份追加日志。hermes-agent、codex：SQLite。openclaw。claude-code：按项目的 JSONL</td></tr>
-<tr><th scope="row">远程执行</th><td>本地会话，远程或云端执行命令</td><td>codex：远程与云任务。claude-code：cloud teleport。openclaw：可选 cloud workers、managed worktrees。hermes：七种后端。OpenProgram：<code translate="no">docker.py</code>、<code translate="no">ssh.py</code> 后端，未接沙箱，没有托管服务</td></tr>
+<tr><th scope="row">产品形态</th><td>面向单个本地用户的 Python harness：常驻 worker、TUI、Web、Electron 桌面版、iPhone App、四个聊天渠道</td><td>14 个编程 CLI；四个带宿主进程、桌面和渠道的助手平台：Hermes Agent、Maka、Alma、Exo</td><td>最接近助手平台</td></tr>
+<tr><th scope="row">执行模型</th><td>一个 worker 服务所有界面；<code translate="no">openprogram -p</code> 跑单条提示</td><td>每次运行一个进程：Pi、mini-SWE-agent、Codex CLI <code translate="no">exec</code>。客户端接入的本地宿主：OpenCode、Maka、Alma、Cline CLI hub、DeepSeek Harness web</td><td>相当</td></tr>
+<tr><th scope="row">智能体循环</th><td>单循环；回复只有文字、没有工具调用时结束；长度截断或空回复后继续；<code translate="no">turn.stop</code> 钩子</td><td>全部是单循环。额外机制：必须调用的完成工具（Cline CLI）、最多 10 次自动续跑（Alma）、提示里检查最后一段（ZCode）</td><td>相当</td></tr>
+<tr><th scope="row">工具面</th><td>35 个默认工具：20 个以 schema 发送（含 <code translate="no">read_conversation</code>），约 7.7k token；16 个在 <code translate="no">tool_search</code> 后面</td><td>评测中发送的工具数：Pi 4、Cline CLI 4、Codex CLI 约 8、DeepSeek Harness Minimal 10、Oh My Pi 11、Hermes Agent 约 14、Alma 约 18、DeepSeek Harness Standard 23、KimiCode 31</td><td>偏重的一半</td></tr>
+<tr><th scope="row">编辑格式</th><td>精确 <code translate="no">str_replace</code>、Codex <code translate="no">apply_patch</code>、整文件写入；先读后改，过期文件拒绝</td><td>几乎都是 <code translate="no">str_replace</code>；GPT 系模型用 <code translate="no">apply_patch</code>；Hermes Agent、Maka、Alma、ZCode 有模糊匹配级联；Oh My Pi 默认 hashline</td><td>严格：没有模糊匹配</td></tr>
+<tr><th scope="row">Shell</th><td>Codex 式：每条命令一个新进程，30 秒后返回而命令继续运行，<code translate="no">write_stdin</code> 轮询</td><td>长命令存活：Codex CLI、KimiCode、DeepSeek Harness、Claude Code、Grok Build、MiniMax Code、Alma。30 秒杀掉：Cline CLI、mini-SWE-agent。没有超时：Exo</td><td>与最好的一致</td></tr>
+<tr><th scope="row">上下文组装</th><td>L0/L1/L2 组件注册表，最稳定的在前；日期随用户消息发送；AGENTS.md 从用户目录和 Git 根往下读</td><td>稳定到易变的排序很常见：OpenCode v2、Hermes Agent、KimiCode、Grok Build、Oh My Pi、GitHub Copilot CLI</td><td>相当</td></tr>
+<tr><th scope="row">提示缓存</th><td>Anthropic 断点放在工具和最新用户消息；OpenAI <code translate="no">prompt_cache_key</code>；每个请求与上一个比对，说出缓存失效原因</td><td>在评测的 Chat Completions 通路上几乎都依赖服务商的前缀缓存；KimiCode 发缓存键，Alma 发 <code translate="no">cache_control</code></td><td>诊断领先</td></tr>
+<tr><th scope="row">压缩</th><td>窗口的 80%（含 16K 预留）时做 LLM 摘要；可在轮内进行；未知模型按 128K 窗口算</td><td>评测中的触发点：Pi 112K、Cline CLI 约 115K、ZCode 约 166K、Grok Build 约 170K、KimiCode 约 212K、Codex CLI 245K。实际上从不触发：DeepSeek Harness、Hermes Agent、Oh My Pi、OpenCode。没有压缩：mini-SWE-agent、Exo</td><td>触发最早</td></tr>
+<tr><th scope="row">工具输出截断</th><td>每个结果约 4 万字符，bash 约 3 万；保留 60% 开头、40% 结尾，全文落到文件；请求放得下时不修剪</td><td>紧：Alma bash 3.8k、Maka 7.5 KB、Cline CLI 请求中 8k 字符、Codex CLI 10k token。宽：Hermes Agent 和 KimiCode 5 万字符、DeepSeek Harness 12.5k token</td><td>宽松</td></tr>
+<tr><th scope="row">子智能体</th><td><code translate="no">agent</code> 工具，深度 1，每个对话同时运行 6 个；基础提示说没被要求就不委派</td><td>大多有。没有：Pi、mini-SWE-agent、Exo、评测预设下的 Cline CLI。群体：KimiCode 128、Oh My Pi 32</td><td>相当</td></tr>
+<tr><th scope="row">权限</th><td>五种模式，默认 <code translate="no">bypass</code>；规则；<code translate="no">tool.before</code> 关卡；auto 模式用 LLM 分类器；Seatbelt 和 bubblewrap 默认关；Docker、SSH 后端</td><td>Codex CLI、Grok Build、GitHub Copilot CLI、MiniMax Code 的系统沙箱默认关。LLM 审批：Codex CLI、GitHub Copilot CLI、Antigravity CLI、Hermes Agent、Alma</td><td>相当</td></tr>
+<tr><th scope="row">会话</th><td>每个会话一份追加日志：user、llm、code 节点组成的 DAG，带分支 head；可导入 Claude Code 和 Codex</td><td>树：Pi、Oh My Pi。事件日志：Maka、DeepSeek Harness、Exo。导入：Maka 四个来源、Cline CLI 三个、Hermes Agent 和 Oh My Pi 两个</td><td>code 节点领先</td></tr>
+<tr><th scope="row">扩展</th><td>MCP client 和 server、ACP、skills、插件、37 个事件、<code translate="no">/v1/chat/completions</code></td><td>MCP、skills、插件、钩子已是标配；DeepSeek Harness 一切由插件组成</td><td>相当</td></tr>
+<tr><th scope="row">界面</th><td>TUI、Web、Electron 桌面版、iPhone App、Discord、Slack、Telegram、WeChat；<code translate="no">-p</code> 输出 text、json、stream-json；Python SDK</td><td>渠道：Hermes Agent 约 25、Maka 8、Cline CLI 6、Alma 4。IDE 扩展：Claude Code、KimiCode、Cline CLI、OpenCode</td><td>渠道和 IDE 落后</td></tr>
+<tr><th scope="row">服务商</th><td>约 28 个适配器、六种线协议、跨服务商历史归一化。Chat Completions 把过往推理放回它来时的字段发回</td><td>Pi、KimiCode、Maka 在 Chat Completions 上把推理发回；Exo 丢掉</td><td>一致</td></tr>
+<tr><th scope="row">成本记录</th><td><code translate="no">usage.db</code>，含缓存读、缓存写和按部分计的美元</td><td>Pi、Hermes Agent、Maka 本地计价；Grok Build 只显示 xAI 盖章的成本且不含旁路调用；KimiCode 不显示金额</td><td>领先</td></tr>
 </tbody>
 </table>
-
-<h3 id="matrix">按维度</h3>
-<table class="stack"><thead><tr><th scope="col">维度</th><th scope="col">OpenProgram</th><th scope="col">位置</th></tr></thead><tbody>
-<tr><th scope="row">定位形态</th><td>通用harness</td><td>—</td></tr>
-<tr><th scope="row">目标用户</th><td>单人本机</td><td>—</td></tr>
-<tr><th scope="row">执行模型</th><td>常驻worker</td><td>相当</td></tr>
-<tr><th scope="row">状态存哪</th><td>每会话一份追加日志</td><td>领先</td></tr>
-<tr><th scope="row">上下文装配</th><td>L0/L1/L2组件注册表</td><td>领先</td></tr>
-<tr><th scope="row">项目说明文件</th><td>agent工作区AGENTS.md</td><td>相当</td></tr>
-<tr><th scope="row">工具面</th><td>动态 registry，常驻 preset 加 tool_search 延迟目录</td><td>相当</td></tr>
-<tr><th scope="row">权限审批</th><td>5种模式加规则加tool.before门</td><td>相当</td></tr>
-<tr><th scope="row">扩展口</th><td>插件加skills加MCP客户端加37事件</td><td>相当</td></tr>
-<tr><th scope="row">多渠道</th><td>4个</td><td>落后</td></tr>
-<tr><th scope="row">界面</th><td>TUI加网页加Electron</td><td>相当</td></tr>
-<tr><th scope="row">对外接口</th><td>认证stdio MCP server加ACP；无稳定远程SDK</td><td>相当</td></tr>
-<tr><th scope="row">观测与计费</th><td>追加账本含缓存读写与分项成本</td><td>相当</td></tr>
-</tbody></table>
-<details><summary>其余七家，按维度</summary>
-<table class="stack"><thead><tr><th scope="col">维度</th><th scope="col">claude-code</th><th scope="col">codex</th><th scope="col">opencode</th><th scope="col">pi-mono</th></tr></thead><tbody>
-<tr><th scope="row">定位形态</th><td>编码CLI加云端</td><td>编码CLI加云端</td><td>编码CLI加SaaS周边</td><td>编码TUI加库</td></tr>
-<tr><th scope="row">目标用户</th><td>单人，订阅或企业</td><td>单人，配置分七层</td><td>单个开发者</td><td>单人本机</td></tr>
-<tr><th scope="row">执行模型</th><td>进程内加后台supervisor加云端VM</td><td>进程内加App Server加云端</td><td>本机也拆服务端客户端</td><td>单进程</td></tr>
-<tr><th scope="row">状态存哪</th><td>每项目一组JSONL</td><td>rollout JSONL加5个SQLite</td><td>SQLite加drizzle</td><td>JSONL会话树</td></tr>
-<tr><th scope="row">上下文装配</th><td>稳定内容放前面以利提示词缓存</td><td>每模型提示词编进二进制</td><td>13套按模型提示词</td><td>按已启用工具裁提示词</td></tr>
-<tr><th scope="row">项目说明文件</th><td>CLAUDE.md四层含系统级</td><td>AGENTS.md从git根往下拼</td><td>全局加项目，首个命中</td><td>祖先目录全走一遍</td></tr>
-<tr><th scope="row">工具面</th><td>官方参考列约45个，多数有条件，ToolSearch</td><td>约28个，code mode可压到2个</td><td>16个，按模型换apply_patch</td><td>7个，3个默认关</td></tr>
-<tr><th scope="row">权限审批</th><td>6种模式：default/acceptEdits/plan/auto/dontAsk/bypassPermissions</td><td>4种含Granular，execpolicy DSL</td><td>默认ask，bash命令分词</td><td>没有，靠工具白名单</td></tr>
-<tr><th scope="row">扩展口</th><td>插件市场加33个钩子事件，命令数未公开</td><td>插件市场加11钩子，模型可自装</td><td>插件19钩子，可往TUI里渲染</td><td>约40事件加包管理器，无MCP</td></tr>
-<tr><th scope="row">多渠道</th><td>Remote Control，Slack；Telegram、Discord、iMessage 频道处于研究预览</td><td>Slack 集成，依赖 cloud 账户与工作区配置</td><td>GitHub加Slack加ACP加两个IDE</td><td>没有</td></tr>
-<tr><th scope="row">界面</th><td>终端界面加Vim加语音听写</td><td>ratatui，IDE经socket提供上下文</td><td>OpenTUI加网页加Electron</td><td>自研TUI框架，能跑DOOM</td></tr>
-<tr><th scope="row">对外接口</th><td>Agent SDK加Remote Control</td><td>App Server加Python/TypeScript SDK；<code translate="no">codex mcp-server</code> 已 deprecated</td><td>HTTP服务加JS SDK加ACP</td><td>RPC模式加JSON模式加SDK</td></tr>
-<tr><th scope="row">观测与计费</th><td>OTel，print模式预算上限与团队花费上限</td><td>OTel加分析上报，只有token没有金额</td><td>OTel加数据湖，stats命令</td><td>安装计数可关，脚本聚合成本</td></tr>
-</tbody></table>
-<table class="stack"><thead><tr><th scope="col">维度</th><th scope="col">openclaw</th><th scope="col">hermes-agent</th><th scope="col">weclaw</th></tr></thead><tbody>
-<tr><th scope="row">定位形态</th><td>多渠道网关平台</td><td>私人助理加研究harness</td><td>微信转接器</td></tr>
-<tr><th scope="row">目标用户</th><td>单人运营，多人经渠道进</td><td>单人，陌生人靠配对码</td><td>单人，零鉴权</td></tr>
-<tr><th scope="row">执行模型</th><td>网关加 paired devices、opt-in cloud workers 与 managed worktrees</td><td>进程内加网关守护</td><td>守护进程转发</td></tr>
-<tr><th scope="row">状态存哪</th><td>每agent SQLite保存运行态与transcript；JSONL仅归档或旧格式迁移</td><td>SQLite加FTS5</td><td>内存，重启即失</td></tr>
-<tr><th scope="row">上下文装配</th><td>工作区文件加引导预算</td><td>stable/context/volatile三层</td><td>没有</td></tr>
-<tr><th scope="row">项目说明文件</th><td>工作区AGENTS/SOUL/TOOLS</td><td>四种格式加子目录提示</td><td>没有</td></tr>
-<tr><th scope="row">工具面</th><td>约35个分11组，tool_search</td><td>约82个，32个toolset</td><td>0个</td></tr>
-<tr><th scope="row">权限审批</th><td>分层裁剪，审批卡进聊天</td><td>55条危险模式，辅助LLM自动批</td><td>自动全批</td></tr>
-<tr><th scope="row">扩展口</th><td>126插件加59skills加ClawHub</td><td>20钩子加shell脚本钩子加178skills</td><td>只有配置文件</td></tr>
-<tr><th scope="row">多渠道</th><td>原生10个，插件渠道20多个</td><td>约26个，另加webhook与cron</td><td>1个</td></tr>
-<tr><th scope="row">界面</th><td>TUI加控制台加macOS / iOS / watchOS / Android节点</td><td>Ink TUI加React网页</td><td>只有终端</td></tr>
-<tr><th scope="row">对外接口</th><td>MCP server三种加OpenAI兼容加74个RPC</td><td>MCP server加OpenAI兼容加ACP</td><td>本机HTTP推送</td></tr>
-<tr><th scope="row">观测与计费</th><td>轨迹导出加OTel加Prometheus</td><td>日志脱敏加Langfuse，拉供应商配额</td><td>一个日志文件</td></tr>
-</tbody></table>
+<details><summary>OpenProgram 一列的代码路径</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">维度</th><th scope="col"><code translate="no">openprogram/</code> 下的路径</th></tr></thead>
+<tbody>
+<tr><th scope="row">智能体循环</th><td><code translate="no">runtime/agent/loop/loop.py</code> · <code translate="no">runtime/agent/loop/tool_loop_guard.py</code> · <code translate="no">runtime/conversation/turn_runtime/stop_hook.py</code></td></tr>
+<tr><th scope="row">工具面</th><td><code translate="no">programs/__init__.py</code>（<code translate="no">DEFAULT_TOOLS</code>、延迟列表、<code translate="no">TOOLSETS</code>）</td></tr>
+<tr><th scope="row">编辑</th><td><code translate="no">programs/tools/files/edit.py</code> · <code translate="no">programs/tools/files/apply_patch.py</code> · <code translate="no">state/store/snapshot/read_tracking.py</code></td></tr>
+<tr><th scope="row">Shell</th><td><code translate="no">programs/tools/files/bash/session.py</code> · <code translate="no">programs/tools/files/bash/bash.py</code></td></tr>
+<tr><th scope="row">截断</th><td><code translate="no">state/store/session/files/spill.py</code> · <code translate="no">runtime/context/compaction/request.py</code></td></tr>
+<tr><th scope="row">上下文</th><td><code translate="no">runtime/context/prompt_assembly/components.py</code> · <code translate="no">runtime/context/prompt_assembly/guides/base.md</code></td></tr>
+<tr><th scope="row">缓存</th><td><code translate="no">models/providers/settings/cache_policy.py</code> · <code translate="no">models/usage/prefix_fingerprint.py</code></td></tr>
+<tr><th scope="row">压缩</th><td><code translate="no">runtime/context/engine.py</code> · <code translate="no">runtime/context/compaction/summarize.py</code> · <code translate="no">runtime/context/token_accounting/tokens.py</code></td></tr>
+<tr><th scope="row">子智能体</th><td><code translate="no">programs/tools/agents/agent/agent/agent.py</code> · <code translate="no">runtime/jobs/chain_budgets.py</code></td></tr>
+<tr><th scope="row">权限</th><td><code translate="no">runtime/permissions/modes.py</code> · <code translate="no">runtime/permissions/auto_mode/classifier.py</code> · <code translate="no">state/sandbox_settings.py</code></td></tr>
+<tr><th scope="row">会话</th><td><code translate="no">state/store/session/nodes.py</code> · <code translate="no">state/store/session/external_import/</code></td></tr>
+<tr><th scope="row">服务商</th><td><code translate="no">models/providers/catalog/register.py</code> · <code translate="no">models/providers/shared/transform_messages.py</code> · <code translate="no">models/providers/adapters/openai_completions/openai_completions.py</code></td></tr>
+<tr><th scope="row">成本</th><td><code translate="no">models/usage/ledger.py</code></td></tr>
+</tbody>
+</table>
 </details>
-<p class="note">OpenProgram、OpenClaw、Hermes 都用常驻服务承载多入口。剩余差距：渠道广度、稳定远程 SDK、跨 worker 会话放置、完整版本化 headless 事件契约。未固定的 star、fork、skill 数量不算证据。</p>
 
-<h2 id="more">独立页面</h2>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">页面</th><th scope="col">内容</th></tr></thead>
+<h3 id="groups">按组</h3>
+<p class="note">厂商 CLI 出自模型或平台厂商；开源编程智能体是独立项目。单元格描述的是评测跑的配置。</p>
+<details><summary>厂商 CLI，开源：Codex CLI、ZCode、KimiCode、DeepSeek Harness</summary>
+<table class="stack even">
+<thead><tr><th scope="col">维度</th><th scope="col">Codex CLI</th><th scope="col">ZCode</th><th scope="col">KimiCode</th><th scope="col">DeepSeek Harness</th></tr></thead>
 <tbody>
-<tr id="blind"><th scope="row"><a href="capability-differences.zh.html#blind">缺失能力</a></th><td>十二家有、子系统对比漏掉的机制</td></tr>
-<tr id="ours"><th scope="row"><a href="capability-differences.zh.html#ours">独特机制</a></th><td>OpenProgram 有什么，最接近的对应物是谁</td></tr>
-<tr id="cn"><th scope="row"><a href="capability-differences.zh.html#cn">国产四家 CLI</a></th><td>每个腾讯 CLI 相对上游改了什么</td></tr>
+<tr><th scope="row">形态</th><td>Rust TUI、<code translate="no">exec</code>、app server、SDK</td><td>TUI、桌面、Web、Android、两个机器人</td><td>TUI、Web、桌面、VS Code、ACP、SDK</td><td>Web、桌面、headless、ACP、SDK；没有 TUI</td></tr>
+<tr><th scope="row">工具与编辑</th><td>约 8 个；补丁经 shell 发送</td><td>约 17 个，Claude Code 的形状；带归一化的 <code translate="no">str_replace</code></td><td>31 个，约 14k token；<code translate="no">str_replace</code></td><td>Minimal 10、Standard 23、Code 只有 <code translate="no">run_code</code></td></tr>
+<tr><th scope="row">Shell</th><td>PTY 会话，用 <code translate="no">write_stdin</code> 轮询</td><td>120 秒后转后台</td><td>60 秒后转后台</td><td>60 秒后转后台</td></tr>
+<tr><th scope="row">输出上限</th><td>10k token，保留头尾</td><td>30 KB，之后落文件</td><td>5 万字符，之后落文件</td><td>12.5k token，之后落文件</td></tr>
+<tr><th scope="row">压缩</th><td>245K，本地摘要</td><td>约 166K；90% 时先清旧结果</td><td>约 212K，交接摘要</td><td>约 839K：从不触发</td></tr>
+<tr><th scope="row">通过率手段</th><td>“持续到解决为止”，验证一节</td><td>最后一段规则；长度截断后续写</td><td>“交付工作”验证；重复熔断</td><td>重复提醒；缓存稳定的工具目录</td></tr>
+<tr><th scope="row">会话</th><td>JSONL rollout、fork、SQLite 状态</td><td>SQLite、fork、连文件一起回退</td><td>事件日志、fork、搜索</td><td>追加日志、fork</td></tr>
 </tbody>
 </table>
+</details>
+<details><summary>厂商 CLI，闭源：Claude Code、GitHub Copilot CLI、Grok Build、Antigravity CLI、MiniMax Code</summary>
+<table class="stack even">
+<thead><tr><th scope="col">维度</th><th scope="col">Claude Code</th><th scope="col">GitHub Copilot CLI</th><th scope="col">Grok Build</th><th scope="col">Antigravity CLI</th><th scope="col">MiniMax Code</th></tr></thead>
+<tbody>
+<tr><th scope="row">形态</th><td>TUI、IDE、桌面、Web、Agent SDK</td><td>Ink TUI 下的 Rust 运行时、ACP、SDK</td><td>Rust TUI、ACP</td><td>Go TUI、ACP、远程控制</td><td>Pi 运行时上的 TUI、ACP</td></tr>
+<tr><th scope="row">工具与编辑</th><td>文档列约 50 个，未知模型下很多被关闭；<code translate="no">str_replace</code></td><td>约 20 个；<code translate="no">str_replace</code> 或 <code translate="no">apply_patch</code></td><td>实现约 30 个，很多常开；<code translate="no">str_replace</code></td><td>约 30 个；精确块替换加一次 LLM 修复调用</td><td>基础约 13 个；Claude Code 的形状</td></tr>
+<tr><th scope="row">Shell</th><td>2 分钟后转后台</td><td>按 id 的持久 shell</td><td>15–30 秒后转后台</td><td>等待后转后台</td><td>60 秒后转后台</td></tr>
+<tr><th scope="row">输出上限</th><td>3 万字符，之后落文件</td><td>20 KiB，之后落文件</td><td>2 万字符，截中间</td><td>截中间</td><td>24 KiB，保留头尾</td></tr>
+<tr><th scope="row">压缩</th><td>接近假定的 200K</td><td>假定 128K 的 80%，后台进行</td><td>200K 的 85%</td><td>服务端默认值</td><td>约 174K，先归档</td></tr>
+<tr><th scope="row">旁路调用</th><td>子智能体、压缩</td><td>子智能体用会话模型</td><td>摘要模型就是评测模型</td><td>checkpoint 和编辑修复调用</td><td>可能生成会话标题</td></tr>
+<tr><th scope="row">缓存命中</th><td>94.3%</td><td>88.6%</td><td>92.4%</td><td>95.6%</td><td>92.3%</td></tr>
+</tbody>
+</table>
+</details>
+<details><summary>开源编程智能体：Pi、Oh My Pi、OpenCode、Cline CLI、mini-SWE-agent</summary>
+<table class="stack even">
+<thead><tr><th scope="col">维度</th><th scope="col">Pi</th><th scope="col">Oh My Pi</th><th scope="col">OpenCode</th><th scope="col">Cline CLI</th><th scope="col">mini-SWE-agent</th></tr></thead>
+<tbody>
+<tr><th scope="row">形态</th><td>TUI、JSON、RPC、SDK</td><td>Pi 的分支：TUI、ACP、RPC、SDK</td><td>本地服务上的 TUI、桌面、Web、ACP</td><td>TUI、VS Code、JetBrains、hub 守护进程</td><td>研究用 CLI 和库</td></tr>
+<tr><th scope="row">工具与编辑</th><td>4 个；<code translate="no">str_replace</code></td><td>11 个 schema，其余只发 <code translate="no">xd://</code> 名称；按模型用 hashline 或 <code translate="no">str_replace</code></td><td>v1 约 12 个，v2 更少更短；<code translate="no">str_replace</code></td><td>评测预设 4 个；<code translate="no">str_replace</code></td><td>1 个：bash；用 <code translate="no">sed</code> 编辑</td></tr>
+<tr><th scope="row">提示</th><td>约 1.5k token</td><td>连 schema 约 7–10k token</td><td>v1 每个模型 8.5 KB，v2 756 字节</td><td>4.6 KB 的基准提示</td><td>一行，加 4.5 KB 任务模板</td></tr>
+<tr><th scope="row">Shell</th><td>默认没有超时</td><td>常驻的内嵌 bash，300 秒</td><td>2 分钟</td><td>30 秒后杀掉</td><td>30 秒后杀掉</td></tr>
+<tr><th scope="row">输出上限</th><td>50 KB，保留结尾</td><td>50 KB、读文件给摘要、修剪过期读取</td><td>50 KiB，之后落文件</td><td>请求中 8k 字符</td><td>1 万字符，保留头尾</td></tr>
+<tr><th scope="row">压缩</th><td>112K</td><td>1M 的 85%：从不触发</td><td>窗口未知时没有</td><td>约 115K</td><td>没有</td></tr>
+<tr><th scope="row">会话</th><td>JSONL 树</td><td>JSONL 树、导入</td><td>SQLite、fork、分享</td><td>SQLite、fork、导入</td><td>轨迹文件</td></tr>
+</tbody>
+</table>
+</details>
+<details><summary>助手平台：Hermes Agent、Maka、Alma、Exo</summary>
+<table class="stack even">
+<thead><tr><th scope="col">维度</th><th scope="col">Hermes Agent</th><th scope="col">Maka</th><th scope="col">Alma</th><th scope="col">Exo</th></tr></thead>
+<tbody>
+<tr><th scope="row">形态</th><td>Python CLI、TUI、Web、桌面、约 25 个渠道</td><td>运行时宿主，带桌面、TUI、8 个渠道</td><td>闭源桌面和服务端、iOS、4 个渠道</td><td>托管其他 harness 的运行时；评测跑的是它的示例 harness</td></tr>
+<tr><th scope="row">工具与编辑</th><td>约 14 个；<code translate="no">patch</code> 有 9 种模糊策略</td><td>完整交互工具集；模糊 <code translate="no">str_replace</code></td><td>约 18 个；带回退的 <code translate="no">str_replace</code></td><td>23 个，其中一个是 <code translate="no">shell</code>；没有编辑工具</td></tr>
+<tr><th scope="row">Shell</th><td>180 秒，保留 cwd 和环境变量</td><td>120 秒，可选后台</td><td>60 秒后转后台</td><td>没有超时</td></tr>
+<tr><th scope="row">输出上限</th><td>5 万字符，之后落文件</td><td>7.5 KB 占位，其余分页读</td><td>Bash 3.8k 字符，归档</td><td>只留开头 4k 字符，退出码丢失</td></tr>
+<tr><th scope="row">压缩</th><td>约 1M 的 50%：很少触发</td><td>只在溢出后</td><td>80%，可在轮内</td><td>没有</td></tr>
+<tr><th scope="row">通过率手段</th><td>给 GLM、DeepSeek、Muse、Kimi 的持续工作提示块</td><td>进度汇报约定</td><td>针对评分的规则；10 次自动续跑</td><td>没有；推理被丢弃</td></tr>
+<tr><th scope="row">旁路调用</th><td>单次运行中没有</td><td>标题、记忆提取</td><td>Bash 风险分析、技能选择</td><td>没有</td></tr>
+</tbody>
+</table>
+</details>
+<details><summary>代码规模</summary>
+<table class="stack fixed">
+<thead><tr><th scope="col">项目</th><th scope="col">自有代码行数</th></tr></thead>
+<tbody>
+<tr><th scope="row">Hermes Agent</th><td>约 1,607,000</td></tr>
+<tr><th scope="row">Grok Build</th><td>约 1,438,000 行 Rust，1.0.45 镜像</td></tr>
+<tr><th scope="row">Oh My Pi</th><td>约 1,410,000：TypeScript 1.07M，Rust 342K</td></tr>
+<tr><th scope="row">Codex CLI</th><td>1,199,720</td></tr>
+<tr><th scope="row">ZCode</th><td>约 1,136,000；Agent CLI 约 365,000</td></tr>
+<tr><th scope="row">OpenCode</th><td>v2 842,906；v1 496,564</td></tr>
+<tr><th scope="row">Maka</th><td>约 812,000</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td>约 535,000</td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">openprogram/</code> 下 433,183 行 Python，另有 Web 和 TUI 客户端</td></tr>
+<tr><th scope="row">KimiCode</th><td>约 407,000</td></tr>
+<tr><th scope="row">Cline CLI</th><td>CLI 实际运行的部分约 216,800</td></tr>
+<tr><th scope="row">Pi</th><td>208,798</td></tr>
+<tr><th scope="row">Exo</th><td>146,011</td></tr>
+<tr><th scope="row">mini-SWE-agent</th><td>5,080</td></tr>
+<tr><th scope="row">Claude Code、GitHub Copilot CLI、Antigravity CLI、Alma、MiniMax Code</th><td>闭源，未统计</td></tr>
+</tbody>
+</table>
+<p class="note">统计 .py、.ts、.tsx、.js、.rs、.go；不含测试、vendor、dist 和生成代码。规模反映范围，不反映质量。</p>
+</details>
 
-<h2 id="plan">候选项</h2>
+<h2 id="eval">评测结果</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 370" role="img" aria-label="22 个配置按每题平均成本和通过率排布的散点图，虚线是每次通过成本相等的线：1.00、1.20、1.50 美元。只有 Codex CLI 低于 1.00。Pi、OpenCode v2、Oh My Pi 每题一样便宜，但通过率低一些。ZCode 和 KimiCode 通过率最高，成本居中。Claude Code 和 Antigravity CLI 每题最贵。Exo 通过率最低。">
+  <line class="ln" x1="70" y1="320" x2="640" y2="320"/>
+  <line class="ln" x1="70" y1="24" x2="70" y2="320"/>
+  <text class="t-soft mid" x="155" y="338">0.6</text>
+  <text class="t-soft mid" x="298" y="338">0.7</text>
+  <text class="t-soft mid" x="441" y="338">0.8</text>
+  <text class="t-soft mid" x="583" y="338">0.9</text>
+  <text class="t-soft" x="32" y="324">50%</text>
+  <text class="t-soft" x="32" y="210">55%</text>
+  <text class="t-soft" x="32" y="96">60%</text>
+  <text class="t-soft mid" x="355" y="362">每题平均成本（美元）</text>
+  <text class="t-soft" x="32" y="16">通过率</text>
+  <line class="ln-faint" x1="70" y1="229" x2="198" y2="24"/>
+  <text class="t-soft" x="202" y="28">$1.00</text>
+  <line class="ln-faint" x1="155" y1="320" x2="378" y2="24"/>
+  <text class="t-soft" x="382" y="28">$1.20</text>
+  <line class="ln-faint" x1="369" y1="320" x2="640" y2="32"/>
+  <text class="t-soft" x="644" y="36">$1.50</text>
+  <circle class="head" cx="117" cy="67" r="4"/>
+  <text class="t-note" x="129" y="71">Codex CLI</text>
+  <circle class="head" cx="103" cy="145" r="4"/>
+  <circle class="head" cx="100" cy="154" r="4"/>
+  <circle class="head" cx="104" cy="154" r="4"/>
+  <circle class="head" cx="240" cy="49" r="4"/>
+  <text class="t-note" x="248" y="53">ZCode</text>
+  <circle class="head" cx="231" cy="88" r="4"/>
+  <text class="t-note" text-anchor="end" x="223" y="92">KimiCode</text>
+  <circle class="head" cx="221" cy="152" r="4"/>
+  <circle class="head" cx="232" cy="145" r="4"/>
+  <circle class="head" cx="222" cy="165" r="4"/>
+  <circle class="head" cx="242" cy="152" r="4"/>
+  <circle class="head" cx="287" cy="95" r="4"/>
+  <text class="t-note" text-anchor="end" x="279" y="111">Hermes Agent</text>
+  <circle class="head" cx="282" cy="145" r="4"/>
+  <text class="t-note" x="290" y="139">Cline CLI</text>
+  <circle class="head" cx="331" cy="92" r="4"/>
+  <text class="t-note" x="339" y="86">Grok Build</text>
+  <circle class="head" cx="342" cy="99" r="4"/>
+  <text class="t-note" x="350" y="111">Alma</text>
+  <circle class="head" cx="294" cy="206" r="4"/>
+  <text class="t-note" text-anchor="end" x="286" y="210">DSH Standard</text>
+  <circle class="head" cx="317" cy="181" r="4"/>
+  <text class="t-note" x="325" y="177">DSH Creator</text>
+  <circle class="head" cx="379" cy="124" r="4"/>
+  <text class="t-note" x="387" y="128">mini-SWE-agent</text>
+  <circle class="head" cx="344" cy="202" r="4"/>
+  <text class="t-note" x="352" y="214">DSH Code</text>
+  <circle class="head" cx="285" cy="306" r="4"/>
+  <text class="t-note" x="293" y="310">Exo</text>
+  <circle class="head" cx="422" cy="163" r="4"/>
+  <text class="t-note" x="430" y="167">Copilot CLI</text>
+  <circle class="head" cx="604" cy="117" r="4"/>
+  <text class="t-note" text-anchor="end" x="604" y="105">Claude Code</text>
+  <circle class="head" cx="579" cy="206" r="4"/>
+  <text class="t-note" text-anchor="end" x="579" y="226">Antigravity CLI</text>
+  <text class="t-note" x="93" y="180">Pi · OpenCode v2 · Oh My Pi</text>
+  <line class="ln-faint" x1="101" y1="160" x2="101" y2="168"/>
+  <text class="t-note" x="155" y="243">OpenCode v1 · Maka · MiniMax Code · DSH Minimal</text>
+  <line class="ln-faint" x1="231" y1="171" x2="231" y2="230"/>
+  <text class="t-soft" x="638" y="16" text-anchor="end">每次通过</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>每次通过最便宜</strong><small>Codex CLI：0.94 美元，每题成本接近最低，通过 61.1%</small></li>
+  <li><strong>一样便宜，通过少些</strong><small>Pi、OpenCode v2、Oh My Pi：每题约 0.56 美元，通过 57–58%</small></li>
+  <li><strong>通过最多，成本居中</strong><small>ZCode 61.9%、KimiCode 60.2%、Grok Build 60.0%、Hermes Agent 59.9%、Alma 59.7%</small></li>
+  <li class="flow-end"><strong>最贵</strong><small>Claude Code 和 Antigravity CLI 贵在每题 token 多；Exo 贵在只通过 50.6%</small></li>
+</ol>
+</figure>
 <table class="stack">
-<thead><tr><th scope="col">条目</th><th scope="col">状态</th><th scope="col">位置</th></tr></thead>
+<thead><tr><th scope="col">排名</th><th scope="col">Harness</th><th scope="col">版本</th><th scope="col">每次通过成本</th><th scope="col">每题成本</th><th scope="col">通过率</th><th scope="col">缓存命中</th></tr></thead>
 <tbody>
-<tr><th scope="row">脚本化 provider</th><td>部分：仅测试用</td><td><code translate="no">tests/component/providers/scripted_provider.py</code></td></tr>
-<tr><th scope="row">MCP server</th><td>已完成：认证 stdio，只暴露允许的工具，复用现有注册、权限模式和 allow 模式。不含远程 SDK、OpenAI 兼容端点和入站 webhook</td><td><code translate="no">interfaces/mcp_server/server.py</code>、<code translate="no">interfaces/cli/commands/capabilities/mcp.py</code></td></tr>
-<tr><th scope="row">轨迹导出</th><td>部分：Markdown 或 HTML，默认脱敏</td><td><code translate="no">state/store/session/reading/export.py</code></td></tr>
-<tr><th scope="row">可恢复删除</th><td>部分：<code translate="no">trash list</code>、<code translate="no">trash restore</code>、清单</td><td><code translate="no">host/sandbox/recoverable_delete.py</code>、<code translate="no">interfaces/cli/commands/maintenance/trash.py</code></td></tr>
-<tr><th scope="row">功能台账与默认阶段</th><td>未实现</td><td>无</td></tr>
-<tr><th scope="row">外部会话与配置导入</th><td>未实现。外部 CLI 凭据发现不迁移这些内容</td><td>无</td></tr>
+<tr><th scope="row">1</th><td>Codex CLI</td><td>0.164.0</td><td>$0.937</td><td>$0.573</td><td>61.1%</td><td>93.9%</td></tr>
+<tr><th scope="row">2</th><td>Pi</td><td>1.4.0</td><td>$0.976</td><td>$0.563</td><td>57.7%</td><td>94.5%</td></tr>
+<tr><th scope="row">3</th><td>OpenCode v2</td><td>2.2.7</td><td>$0.978</td><td>$0.561</td><td>57.3%</td><td>94.3%</td></tr>
+<tr><th scope="row">4</th><td>Oh My Pi</td><td>18.12.6</td><td>$0.983</td><td>$0.564</td><td>57.3%</td><td>93.1%</td></tr>
+<tr><th scope="row">5</th><td>ZCode</td><td>0.17.0</td><td>$1.06</td><td>$0.659</td><td>61.9%</td><td>92.0%</td></tr>
+<tr><th scope="row">6</th><td>KimiCode</td><td>2.3.1</td><td>$1.09</td><td>$0.653</td><td>60.2%</td><td>93.3%</td></tr>
+<tr><th scope="row">7</th><td>OpenCode v1</td><td>1.19.4</td><td>$1.12</td><td>$0.646</td><td>57.4%</td><td>94.6%</td></tr>
+<tr><th scope="row">8</th><td>Maka</td><td>0.2.2-dev.92.20261019</td><td>$1.13</td><td>$0.654</td><td>57.7%</td><td>91.5%</td></tr>
+<tr><th scope="row">9</th><td>MiniMax Code</td><td>0.6.13</td><td>$1.14</td><td>$0.647</td><td>56.8%</td><td>92.3%</td></tr>
+<tr><th scope="row">10</th><td>DeepSeek Harness: Minimal</td><td>0.2.1-rc.3</td><td>$1.15</td><td>$0.661</td><td>57.4%</td><td>95.1%</td></tr>
+<tr><th scope="row">11</th><td>Hermes Agent</td><td>0.22.5</td><td>$1.16</td><td>$0.692</td><td>59.9%</td><td>93.0%</td></tr>
+<tr><th scope="row">12</th><td>Cline CLI</td><td>3.0.73</td><td>$1.19</td><td>$0.689</td><td>57.7%</td><td>86.4%</td></tr>
+<tr><th scope="row">13</th><td>Grok Build</td><td>1.0.67</td><td>$1.20</td><td>$0.723</td><td>60.0%</td><td>92.4%</td></tr>
+<tr><th scope="row">14</th><td>Alma</td><td>0.4.212</td><td>$1.22</td><td>$0.731</td><td>59.7%</td><td>91.0%</td></tr>
+<tr><th scope="row">15</th><td>DeepSeek Harness: Standard</td><td>0.2.1-rc.3</td><td>$1.27</td><td>$0.697</td><td>55.0%</td><td>94.6%</td></tr>
+<tr><th scope="row">16</th><td>DeepSeek Harness: Creator</td><td>0.2.1-rc.3</td><td>$1.27</td><td>$0.713</td><td>56.1%</td><td>95.5%</td></tr>
+<tr><th scope="row">17</th><td>mini-SWE-agent</td><td>2.4.6</td><td>$1.29</td><td>$0.757</td><td>58.6%</td><td>94.7%</td></tr>
+<tr><th scope="row">18</th><td>DeepSeek Harness: Code</td><td>0.2.1-rc.3</td><td>$1.32</td><td>$0.732</td><td>55.2%</td><td>94.5%</td></tr>
+<tr><th scope="row">19</th><td>Exo</td><td><code translate="no">825318306c0e</code></td><td>$1.36</td><td>$0.691</td><td>50.6%</td><td>91.1%</td></tr>
+<tr><th scope="row">20</th><td>GitHub Copilot CLI</td><td>1.0.103</td><td>$1.38</td><td>$0.787</td><td>56.9%</td><td>88.6%</td></tr>
+<tr><th scope="row">21</th><td>Claude Code</td><td>2.1.308</td><td>$1.55</td><td>$0.915</td><td>58.9%</td><td>94.3%</td></tr>
+<tr><th scope="row">22</th><td>Antigravity CLI</td><td>1.4.6</td><td>$1.63</td><td>$0.897</td><td>55.0%</td><td>95.6%</td></tr>
 </tbody>
 </table>
-<p class="note">剩余工作需单独设计、估算和批准。排除：训练数据管线、原生移动 App、完整格式化器集合、新的 execpolicy 式参数 DSL。保留 ToolName 前缀、glob、精确规则和 Python、TypeScript LSP 工具；更多语言按实际需求。</p>
+<p class="note">62 道题，每题 4 次尝试，五个开放模型（GLM-5.3、GLM-5.3-Flash、DeepSeek-V4.1-Flash-1017、Muse Spark Open、Kimi-K3）以最高推理档经 LiteLLM 代理调用 Baseten；成本是标价乘以上报的 token。OpenProgram 没有参加。图中 DSH 指 DeepSeek Harness。</p>
 
-<h2 id="ideal">目标</h2>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">目标</th><th scope="col">内容</th></tr></thead>
+<h2 id="drivers">什么决定成本和通过率</h2>
+<p class="note">原因是研究笔记根据源码的推断；评测只公布总数。</p>
+<table class="stack">
+<thead><tr><th scope="col">机制</th><th scope="col">评测显示</th><th scope="col">OpenProgram</th></tr></thead>
 <tbody>
-<tr><th scope="row">会话可迁移、可分享、可复现</th><td>会话日志已含完整的图。交给另一台机器接着跑、脱敏发布、从任意节点分叉：同一种表示，不是三种导出格式。</td></tr>
-<tr><th scope="row">外部程序通过稳定契约操作 OpenProgram</th><td>MCP server 和 ACP 已有。仍需且未批准：稳定的版本化远程控制契约，外部会话与配置导入。</td></tr>
-<tr><th scope="row">一份能力台账，一份可复现记录</th><td>每项能力有阶段和默认开关；每次运行可导出脱敏的完整轨迹。</td></tr>
+<tr><th scope="row">小的固定前缀</th><td>每题最便宜的四家发送的内容都少：Pi 4 个工具、约 1.5k token 提示；Codex CLI 约 8 个一行描述的工具；OpenCode v2 把提示从 8.5 KB 砍到 756 字节，通过率不变、便宜 13%；Oh My Pi 发 11 个 schema，其余只给名称。前缀最重的成本最高：Antigravity CLI 10–30k token、KimiCode 18–20k、Alma 11–13k</td><td><b>减轻了。</b>约 1.7k 的系统提示之前有 20 个常驻 schema，约 7.7k token；快照测试固定了两者。<code translate="no">programs/__init__.py</code></td></tr>
+<tr><th scope="row">工具少胜过工具多</th><td>DeepSeek Harness Minimal（10 个工具，没有子智能体、待办和目标）比 Standard（23 个）既便宜又更常做对：1.15 美元、57.4% 对 1.27 美元、55.0%</td><td><b>部分做到。</b>基础提示禁止没被要求的委派，目标工具和四个 MCP 元工具已延迟；<code translate="no">agent</code> 和 <code translate="no">computer_use</code> 仍常驻</td></tr>
+<tr><th scope="row">稳定前缀</th><td>命中率在 86.4–95.6% 之间。改写历史的最低：Cline CLI 改写过期读取（86.4%），GitHub Copilot CLI 按假定的 128K 窗口压缩（88.6%）。命中率高本身不等于便宜：Antigravity CLI 命中率最高，每次通过成本也最高</td><td><b>一致。</b>稳定组件在前、日期在用户消息里、请求放得下时不修剪、说出缓存失效原因。<code translate="no">runtime/context/compaction/request.py</code> · <code translate="no">models/usage/prefix_fingerprint.py</code></td></tr>
+<tr><th scope="row">上下文有界</th><td>Pi 在 112K、Codex CLI 在 245K 压缩，都在最便宜之列。mini-SWE-agent 从不压缩，提示最小，每题却比 Codex CLI 贵 32%。DeepSeek Harness 和 Hermes Agent 被给了约 1M 窗口，实际从不压缩</td><td><b>一致。</b>含预留的 80%、可在轮内、未知模型按 128K：比 Pi 还早。<code translate="no">runtime/context/engine.py</code></td></tr>
+<tr><th scope="row">工具输出上限</th><td>Codex CLI 保留头尾共 10k token；Maka 超过 7.5 KB 就分页。上限宽松的（Hermes Agent 和 KimiCode 5 万字符）成本居中</td><td><b>与 Codex CLI 相当。</b>每个结果约 4 万字符；Codex CLI 的 10k token 约 40 KB。<code translate="no">state/store/session/files/spill.py</code></td></tr>
+<tr><th scope="row">没有旁路调用</th><td>最便宜的几家都没有。Alma 对很多 Bash 命令用评测模型做风险分析；Grok Build 和 GitHub Copilot CLI 把摘要和子智能体交给会话模型；Antigravity CLI 多出 checkpoint 和编辑修复调用</td><td><b>很少。</b>第 1、6、16、40 轮生成一次 LLM 标题。<code translate="no">runtime/conversation/turn_runtime/titles.py</code></td></tr>
+<tr><th scope="row">防止过早停止的提示</th><td>通过率最高的 ZCode 要求最后一段不能是计划或承诺。Codex CLI：“持续到解决为止”。Hermes Agent 给评测的几个模型家族加持续工作提示块。Alma 最多续跑 10 次未完成的回合。Exo 没有，任何文字回复都结束</td><td><b>有。</b>“Finishing work”禁止在还欠着工作时停下，结束前像 ZCode 一样检查最后一段；长度截断或空回复后续跑。<code translate="no">runtime/context/prompt_assembly/guides/base.md</code> · <code translate="no">runtime/agent/loop/loop.py</code></td></tr>
+<tr><th scope="row">验证</th><td>KimiCode（60.2%）要求按用户收到的形式检查成果；Cline CLI 不调用 <code translate="no">submit_and_exit</code> 并标记已验证就不结束；Alma 的规则针对评分会检查什么。GitHub Copilot CLI 提示里大量要求验证，通过率仍只有 56.9%</td><td><b>有。</b>按用户拿到的样子验证结果：运行测试、命令或改过的程序；目标模式另有单独的验证回合。<code translate="no">programs/tools/planning/goal/verification.py</code></td></tr>
+<tr><th scope="row">长命令存活</th><td>Codex CLI、KimiCode、Grok Build、Claude Code 把慢命令转到后台。Cline CLI 和 mini-SWE-agent 30 秒杀掉；Exo 可能永远挂住</td><td><b>一致。</b>Codex unified-exec 模型。<code translate="no">programs/tools/files/bash/session.py</code></td></tr>
+<tr><th scope="row">工具轮之间保留推理</th><td>五个评测模型都会思考。Pi、KimiCode、Maka 把推理发回；Exo 丢掉，通过率最低（还有别的缺陷）</td><td><b>一致。</b>推理放回它来时的字段，本轮和之后的轮次都发；DeepSeek 的每条助手消息都带 <code translate="no">reasoning_content</code>。<code translate="no">models/providers/adapters/openai_completions/openai_completions.py</code>（<code translate="no">_replay_reasoning</code>）</td></tr>
+<tr><th scope="row">循环熔断</th><td>KimiCode 在 3、5、8 次相同调用时提醒，12 次停止；Cline CLI 5 次停止；DeepSeek Harness 在 3、5、8 次提醒</td><td><b>一致。</b>失败调用从第三次重复起跳过；8 轮完全相同就结束本轮。<code translate="no">runtime/agent/loop/tool_loop_guard.py</code></td></tr>
 </tbody>
 </table>
+<p class="note">便宜的框架共有小前缀、稳定历史、没有旁路调用。通过率高的框架另加持续和验证规则，并让长命令活着。OpenProgram 在缓存、shell、循环熔断、推理回放和输出上限上一致，前缀更重。</p>
 
-<h2 id="method">证据</h2>
+<h2 id="method">证据与版本</h2>
+<table class="stack">
+<thead><tr><th scope="col">Harness</th><th scope="col">读过的证据</th><th scope="col">与评测所跑版本的差别</th></tr></thead>
+<tbody>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">openprogram/</code> 下的当前代码</td><td>未参加评测</td></tr>
+<tr><th scope="row">Codex CLI</th><td>标签 <code translate="no">rust-v0.164.0</code></td><td>相同。未知模型名回落到 272K 窗口且没有 <code translate="no">apply_patch</code> 工具，行为不同于 OpenAI 模型</td></tr>
+<tr><th scope="row">Pi</th><td>标签 <code translate="no">v1.4.0</code> 和 npm 包</td><td>相同。评测没给窗口，Pi 按 128K 算</td></tr>
+<tr><th scope="row">OpenCode</th><td>标签 <code translate="no">v1.19.4</code> 和 <code translate="no">v2.2.7</code></td><td>相同</td></tr>
+<tr><th scope="row">Oh My Pi</th><td>标签 <code translate="no">v18.12.6</code> 和 npm 包</td><td>相同；每个模型的编辑格式按别名规则推断</td></tr>
+<tr><th scope="row">ZCode</th><td>提交 <code translate="no">3c5b2276</code>，即评测构建的那个</td><td>相同；具体工具列表取决于启动时注入的端口</td></tr>
+<tr><th scope="row">KimiCode</th><td>标签 2.3.1 和 npm 包</td><td>相同</td></tr>
+<tr><th scope="row">Maka</th><td>标签 <code translate="no">v0.2.2-dev.92.20261019</code> 和 npm 包</td><td>版本相同；评测跑的是交互组合，不是 Maka 自己的基准配置</td></tr>
+<tr><th scope="row">MiniMax Code</th><td>npm 0.6.13 的打包代码和模板</td><td>没有公开源码；工具数和旁路调用未确认</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td>标签 <code translate="no">dsh-v0.2.1-rc.3</code>，录制的提示和 schema 快照</td><td>相同；四个配置是评测打的补丁</td></tr>
+<tr><th scope="row">Hermes Agent</th><td>提交 <code translate="no">bf0203a7</code></td><td>相同</td></tr>
+<tr><th scope="row">Cline CLI</th><td>标签 <code translate="no">cli-v3.0.73</code> 和 npm 包</td><td>相同</td></tr>
+<tr><th scope="row">Grok Build</th><td>1.0.45 的公开镜像；1.0.67 二进制的字符串</td><td>提示文字和机制来自早 22 个版本的 1.0.45；1.0.67 加密了提示</td></tr>
+<tr><th scope="row">Alma</th><td>0.4.212 桌面版发布包</td><td>闭源。评测从私有源码包构建 headless 服务端；打包差异未确认</td></tr>
+<tr><th scope="row">mini-SWE-agent</th><td>标签 <code translate="no">v2.4.6</code></td><td>相同</td></tr>
+<tr><th scope="row">Exo</th><td>公开提交 <code translate="no">825318306c0e</code></td><td>评测用同一提交的私有源码包，并打了修复工具调用重放的补丁</td></tr>
+<tr><th scope="row">GitHub Copilot CLI</th><td>1.0.103 包文件、运行时的字符串、当前文档</td><td>闭源；文档描述的是更新的版本</td></tr>
+<tr><th scope="row">Claude Code</th><td>官方文档、公开仓库的更新日志、公开 npm 文件</td><td>文档描述当前版本；2.1.308 的行为只通过更新日志确定</td></tr>
+<tr><th scope="row">Antigravity CLI</th><td>1.5.19 二进制的字符串、更新日志、当前文档</td><td>1.4.6 无法下载；评测的安装器也无法固定它</td></tr>
+</tbody>
+</table>
+<p class="note">源码放在 <code translate="no">references/&lt;slug&gt;/</code>，不进版本库；索引是 <code translate="no">references/README.md</code>。</p>
 
-<table class="stack"><thead><tr><th scope="col">对象</th><th scope="col">证据</th><th scope="col">注意</th></tr></thead><tbody>
-<tr><th scope="row">OpenProgram</th><td>当前代码、CLI、Web、TUI 入口及对应测试</td><td>MCP server、ACP、LSP、mid-turn steer、Scheduler、跨会话 agent provenance、会话导出、跨供应商历史兼容与可恢复删除按当前实现边界复核；未实现候选不按设计文档记为完成</td></tr>
-<tr><th scope="row">claude-code</th><td><a href="https://github.com/anthropics/claude-code/releases/tag/v2.1.252">官方稳定版 <code translate="no">v2.1.252</code></a>及<a href="https://code.claude.com/docs/en/overview">官方文档</a></td><td>只用公开文档和发布记录；其中没写的一律按未公开处理</td></tr>
-<tr><th scope="row">codex</th><td><a href="https://github.com/openai/codex/releases/tag/rust-v0.152.0">官方稳定版 <code translate="no">rust-v0.152.0</code></a>及<a href="https://learn.chatgpt.com/docs">官方文档</a></td><td>worktree、cloud、Web、GitHub、Slack、Automations、import 与 App Server/SDK 按正式公开能力计；旧本地源码只用于内部结构补充</td></tr>
-<tr><th scope="row">openclaw</th><td><a href="https://github.com/openclaw/openclaw/releases/tag/v2026.8.1">官方稳定版 <code translate="no">v2026.8.1</code></a>及<a href="https://docs.openclaw.ai/">官方文档</a></td><td>session SQLite/search/archive、paired devices、<a href="https://docs.openclaw.ai/gateway/cloud-workers">需显式配置 profiles 的 cloud workers</a>、managed worktrees、Control UI 与 Workboard 按版本对应文档复核</td></tr>
-<tr><th scope="row">opencode</th><td><a href="https://github.com/anomalyco/opencode/releases/tag/v1.18.25">官方稳定版 <code translate="no">v1.18.25</code></a>、tag-pinned 源码及<a href="https://opencode.ai/docs/">官方文档</a></td><td>Scout 存在 docs/source 冲突，按稳定源码记为未确认；worktree core 存在但路由仍属 experimental</td></tr>
-<tr><th scope="row">其余四家</th><td><code translate="no">references/</code> 下固定源码：Hermes、pi-mono、weclaw 与协议参考 pi-ai</td><td>不声明为项目最新发布版；功能结论只限列明证据</td></tr>
-<tr><th scope="row">国产四家</th><td>本机<code translate="no">~/.npm-global/lib/node_modules/</code>下的npm包，读<code translate="no">dist/</code>打包产物</td><td>前三个是包装器，改动集中在环境变量与配置层；gemini那个是真源码分支</td></tr>
-<tr><th scope="row">Trae</th><td>未获取到实现</td><td>本机没装，<code translate="no">/Applications</code>、应用支持目录、VS Code与Cursor扩展目录里都没有。不写猜测</td></tr>
-</tbody></table>
-<p class="note">支撑改动判断的官方页面见<a href="feature-matrix.zh.html#current-evidence">功能矩阵证据</a>。</p>
-<h3 id="disagree">来源差异</h3>
-<table class="stack"><thead><tr><th scope="col">条目</th><th scope="col">源码</th><th scope="col">判断</th></tr></thead><tbody>
-<tr><th scope="row">codex的长期记忆</th><td>源码里是完整子系统（读写两阶段管线加独立数据库），功能台账里标Stable但<code translate="no">default_enabled: false</code>。只看默认行为会判成"没有"，今天已经误判过一次。</td><td>按存在计。默认关闭的子系统仍然存在；早先的判断漏掉过它。</td></tr>
-</tbody></table>
-
-<h3 id="status">状态与相关页面</h3>
-<p class="note">候选项不等于批准，目标尚未完全实现。代码规模和内部结构描述固定的本地版本。</p>
+<h3 id="status">相关页面</h3>
 <dl class="pairs">
-<dt><a href="../framework-overview.zh.html">框架总览</a></dt><dd>一次对话在 OpenProgram 内部怎么跑</dd>
-<dt><a href="feature-matrix.zh.html">功能矩阵</a></dt><dd>同样十二家，按功能清单比：160 条规范条目，56 个候选差异。数字不能和本页合并</dd>
-<dt><a href="../runtime/security/sandbox-architecture.zh.html">沙箱</a></dt><dd><a href="../runtime/security/sandbox-architecture.zh.html">架构图</a></dd>
-<dt><a href="../runtime/collaboration/agent-collab-comparison.zh.html">Agent 协作</a></dt><dd>只有 OpenProgram 按剩余消息预算限制子 agent 工具</dd>
-<dt><a href="../memory/comparison.zh.html">长期记忆</a></dt><dd><a href="../memory/adoption.zh.html">采纳</a></dd>
-<dt><a href="../memory/speaker-identity.zh.html">说话人身份</a></dt><dd>多人对话</dd>
-<dt><a href="../ui/chat/chat-attachments.zh.html">聊天附件</a></dt><dd></dd>
+<dt><a href="../framework-overview.zh.html">框架概览</a></dt><dd>一次对话在 OpenProgram 里怎么跑</dd>
+<dt><a href="feature-matrix.zh.html">功能矩阵</a></dt><dd>同一参考集，按功能清单</dd>
+<dt><a href="capability-differences.zh.html">能力差异</a></dt><dd>参考集有而 OpenProgram 没有的</dd>
 <dt><a href="../context/comparison.zh.html">上下文组成</a></dt><dd></dd>
+<dt><a href="../runtime/collaboration/agent-collab-comparison.zh.html">智能体协作</a></dt><dd></dd>
+<dt><a href="../runtime/security/sandbox-architecture.zh.html">沙箱</a></dt><dd></dd>
+<dt><a href="../memory/comparison.zh.html">长期记忆</a></dt><dd></dd>
 <dt><a href="../extension-gating/reference-comparison.zh.html">扩展准入</a></dt><dd></dd>
 </dl>

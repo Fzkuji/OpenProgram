@@ -663,8 +663,10 @@ def test_core_route_distinguishes_rendered_from_disabled_injection(
 
 def test_core_route_counts_literal_tiktoken_special_text(client, memory):
     content = CORE.replace("Always on.", "Keep literal <|endoftext|> text.")
+    from openprogram.state.memory.runtime.memory_guide import write_core
+
     (memory / "topics/core.md").write_text(content, encoding="utf-8")
-    (memory / "core.md").write_text(content, encoding="utf-8")
+    write_core(memory, content)
 
     response = client.get("/api/memory/core")
 

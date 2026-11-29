@@ -15,7 +15,6 @@ def routine_env(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     authority._reset_owner_cache_for_tests()
     monkeypatch.setenv("OPENPROGRAM_SCHEDULER_PATH", str(tmp_path / "scheduler" / "tasks.json"))
-    monkeypatch.delenv(task_store.DEFAULT_CRON_ENV, raising=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(task_store, "_origin_session", lambda: ("sess-1", "main"))
     monkeypatch.setattr(task_store, "_authorize", lambda _action: (local_owner_authority(), None))

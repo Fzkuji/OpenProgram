@@ -232,9 +232,9 @@ def _report_read_conversation():
 
 
 def _report_conversation_session():
-    from openprogram.programs.tools.knowledge.read_conversation import _current_session
+    from openprogram.programs._authoring.helpers import current_session_id
 
-    return _current_session()
+    return current_session_id()
 
 
 def _report_list_agents():
@@ -267,7 +267,7 @@ class _ProgramHost:
         "get": ("openprogram.programs._host.runtime", "get"),
         "get_agent_tool": ("openprogram.programs", "get_agent_tool"),
         "as_resident": ("openprogram.programs._host.runtime", "as_resident"),
-        "unavailable_tool": ("openprogram.programs._host.runtime", "unavailable_tool"),
+        "unavailable_tool": ("openprogram.programs._host.tool_search", "unavailable_tool"),
         "agent_tools": ("openprogram.programs", "agent_tools"),
         "apply_tool_policy": ("openprogram.programs", "apply_tool_policy"),
         "unsafe_in_for": ("openprogram.programs", "_unsafe_in_for"),
@@ -282,7 +282,7 @@ class _ProgramHost:
         "is_verifier_read_tool": ("openprogram.programs", "_is_verifier_read_tool"),
         "allowed_tool_names": ("openprogram.programs._host.runtime", "_allowed_tool_names"),
         "build_and_register_tool": ("openprogram.programs._host.runtime", "_build_and_register_tool"),
-        "schema_hint": ("openprogram.programs._host.runtime", "schema_hint"),
+        "schema_hint": ("openprogram.programs._host.tool_search", "schema_hint"),
         "call_problem": ("openprogram.programs._authoring.prechecks", "call_problem"),
         "CallProblem": ("openprogram.programs._authoring.prechecks", "CallProblem"),
         "services": ("openprogram.programs._host.services", None),
@@ -296,8 +296,8 @@ class _ProgramHost:
         "tool_tier": ("openprogram.programs._host.runtime", "tool_tier"),
         "ProgramContext": ("openprogram.programs._host.context", "ProgramContext"),
         # The conversation runtime.
-        "install_open_applications": ("openprogram.programs._host.runtime", "install_open_applications"),
-        "reset_open_applications": ("openprogram.programs._host.runtime", "reset_open_applications"),
+        "install_open_applications": ("openprogram.programs._host.tool_search", "install_open_applications"),
+        "reset_open_applications": ("openprogram.programs._host.tool_search", "reset_open_applications"),
     }
 
     def __getattr__(self, name: str):

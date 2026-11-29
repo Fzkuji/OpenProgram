@@ -10,10 +10,10 @@ from openprogram.programs._authoring.reports.evidence_gate import EvidenceGate
 @pytest.mark.parametrize("max_chars", [1000, 0])
 def test_native_visible_owner_stays_bound_at_minimum_transcript_budget(tmp_path, monkeypatch, max_chars):
     from openprogram.state.store import SessionStore
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.permissions.authority import owner_authority
     from openprogram.models.providers.types import Tool, ToolCall
-    from openprogram.models.providers.utils.validation import validate_tool_call
+    from openprogram.models.providers.schema.validation import validate_tool_call
     db = SessionStore(tmp_path / "sessions")
     db.create_session("research", agent_id="main")
     db.append_message("research", {"id":"owner", "role":"user", "content":"本周完成实验；下周继续验证。",
@@ -21,7 +21,7 @@ def test_native_visible_owner_stays_bound_at_minimum_transcript_budget(tmp_path,
         **owner_authority("owner/install/" + "a" * 16)})
     db.append_message("research", {"id":"assistant", "role":"assistant", "content":"x" * 3000,
         "predecessor":"owner"})
-    monkeypatch.setattr(session_db, "default_db", lambda: db)
+    monkeypatch.setattr(session_database, "default_db", lambda: db)
     gate = EvidenceGate("2026-W40", "personal_chat")
     args = {"session_id":"research", "max_chars": max_chars}
     descriptor = Tool(name=gate.tool.name, description=gate.tool.description, parameters=gate.tool.parameters)
@@ -36,10 +36,10 @@ def test_native_visible_owner_stays_bound_at_minimum_transcript_budget(tmp_path,
 
 def test_a_null_budget_reads_like_the_native_default(tmp_path, monkeypatch):
     from openprogram.state.store import SessionStore
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     db = SessionStore(tmp_path / "sessions")
     db.create_session("research", agent_id="main")
-    monkeypatch.setattr(session_db, "default_db", lambda: db)
+    monkeypatch.setattr(session_database, "default_db", lambda: db)
     gate = EvidenceGate("2026-W40", "personal_chat")
     args = {"session_id":"research", "max_chars":None}
     original = asyncio.run(gate.native.execute("native", args, None, None))

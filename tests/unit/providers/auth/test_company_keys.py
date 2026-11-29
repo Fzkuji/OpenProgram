@@ -182,7 +182,7 @@ def test_a_request_refused_on_its_way_is_sent_on_another(store, monkeypatch):
     import asyncio
     from types import SimpleNamespace
     from openprogram.models.providers.streaming import routing
-    from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
     row = store.add_credential(_key("minimax"))
     store.update("minimax", row.id, lambda c: setattr(c, "status", "invalid_key"))

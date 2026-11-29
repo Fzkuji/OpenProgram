@@ -85,10 +85,9 @@ export type WsRequest =
   | { action: 'get_settings'; session_id?: string }
   | { action: 'set_setting'; key: string; value: unknown }
   | { action: 'sandbox'; session_id?: string }
-  | { action: 'context'; session_id?: string }
   | { action: 'compact'; session_id: string }
   | { action: 'operation.cancel'; session_id: string; op_id: string }
-  // Branch surface — mirrors webui/ws_actions/branch.py. handler.ts and
+  // Branch surface — mirrors webui/websocket_actions/branch.py. handler.ts and
   // pickerRouter drive these from /branch and the branch picker;
   // head_msg_id omitted = the branch the session is checked out to.
   | { action: 'list_branches'; session_id: string }
@@ -543,7 +542,7 @@ export type WsEnvelope =
       };
     }
   | { type: 'spawn_job_result'; data: Record<string, unknown> }
-  // Branch frames (webui/ws_actions/branch.py) — the list reply plus
+  // Branch frames (webui/websocket_actions/branch.py) — the list reply plus
   // the structural-change broadcasts useWsEvents re-fetches on.
   | { type: 'branches_list'; data: { session_id: string; branches?: unknown[]; active?: string } }
   | { type: 'branch_renamed'; data: { session_id: string; head_msg_id?: string; name?: string } }

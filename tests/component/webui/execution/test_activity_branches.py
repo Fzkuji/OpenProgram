@@ -59,7 +59,7 @@ def test_session_endpoint_returns_branch_membership_after_authorization(tmp_path
     writer = SessionNodeWriter(db, 'session')
     writer.append(Call(id='user', role='user', predecessor='ROOT'))
     writer.append(Call(id='assistant', role='llm', predecessor='user'))
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: db)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     monkeypatch.setattr('openprogram.runtime.execution.default_store', lambda: SimpleNamespace(
         get_agent_turn_input=lambda _: {}, list_for_session=lambda _: [], list_inputs_for_session=lambda _: []))
     execution = SimpleNamespace(execution_id='run', session_id='session', status=SimpleNamespace(value='completed'), created_at=1, status_version=1)
@@ -141,7 +141,7 @@ def test_spawned_agent_branch_is_named_by_its_task_label_while_it_runs(tmp_path,
     from openprogram.runtime.jobs.runner import admission
 
     db = SessionStore(tmp_path / 'sessions')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: db)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     db.create_session('c', 'main', title='t')
     db.append_message('c', {'id': 'u1', 'role': 'user', 'content': 'go', 'predecessor': ''})
     db.append_message('c', {'id': 'a1', 'role': 'assistant', 'content': 'spawning', 'predecessor': 'u1'})

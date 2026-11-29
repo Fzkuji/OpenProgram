@@ -17,7 +17,6 @@ from typing import Any, Mapping
 
 
 
-from ..model import TERMINAL_EXECUTION_STATUSES
 
 
 from .shared import (
@@ -65,41 +64,6 @@ class StateBlobsOperations:
             "byte_length": len(payload), "media_type": str(row["media_type"]),
             "schema_version": int(row["schema_version"]), "payload": payload,
         }
-
-
-    def gc_state_blobs(self, execution_id: str) -> int:
-        """Remove only terminal, unreferenced state owned by this execution."""
-        with self._transaction() as connection:
-            execution = self._require_execution(connection, execution_id)
-            if execution.status not in TERMINAL_EXECUTION_STATUSES:
-                raise ExecutionConflict("state_gc_not_terminal", "state blobs remain while execution is nonterminal")
-            referenced = self._referenced_state_refs(connection, execution_id)
-            return connection.delete(
-                "execution_state_blobs", execution_id=execution_id,
-                where=lambda row: row["ref"] not in referenced,
-            )
-
-
-    def _referenced_state_refs(self, connection: TableHandle, execution_id: str) -> set[str]:
-        """Every state blob of this execution that something still points at.
-
-        Checkpoints (and the Agent payload their manifests expand to),
-        effect receipts, and refs attached by name all count.
-        """
-        referenced: set[str] = set()
-        for row in connection.rows("checkpoints", execution_id=execution_id):
-            for raw in (row["state_refs_json"], row["effect_receipts_json"]):
-                self._collect_state_refs(json.loads(raw), referenced)
-        self._expand_state_blob_refs(connection, execution_id, referenced)
-        for row in connection.rows("effects", execution_id=execution_id):
-            self._collect_state_refs(json.loads(row["receipt_json"]), referenced)
-        self._expand_state_blob_refs(connection, execution_id, referenced)
-        # A blob explicitly attached by name (ExecutionStateBlobStore.attach_ref)
-        # is referenced too; the refs table also constrains the blob row.
-        for row in connection.rows("execution_state_blob_refs", execution_id=execution_id):
-            referenced.add(str(row["ref"]))
-        self._expand_state_blob_refs(connection, execution_id, referenced)
-        return referenced
 
 
     @classmethod
@@ -158,12 +122,6 @@ class StateBlobsOperations:
                 cls._collect_state_refs(state_refs, refs)
             if len(refs) > before:
                 pending.extend(refs - visited)
-
-
-    def get_agent_wait(self, execution_id: str, kind: str) -> None:
-        """Agent P0 does not persist waits; this explicit query stays empty."""
-        self.get_execution(execution_id)
-        return None
 
 
     @staticmethod

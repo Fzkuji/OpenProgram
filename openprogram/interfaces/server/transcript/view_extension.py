@@ -128,7 +128,7 @@ def _adds_version(db: Any, session_id: str, row: dict) -> bool:
 def extend_view(db: Any, view: TranscriptView, state: tuple) -> bool:
     """Bring ``view`` up to ``state`` in place. False means a full build is needed."""
     from openprogram.interfaces.server.persistence import aggregate_tool_messages
-    from openprogram.interfaces.server.ws_actions.session.transcript import _rebuild_runtime_cards
+    from openprogram.interfaces.server.websocket_actions.session.transcript import _rebuild_runtime_cards
     from openprogram.programs.tools.planning.goal.presentation import verification_executions
 
     span = _appended_range(view, state)

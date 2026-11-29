@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.interfaces.server.transcript import publisher, turn_index
-from openprogram.interfaces.server.ws_actions import merge as merge_actions
+from openprogram.interfaces.server.websocket_actions import merge as merge_actions
 from openprogram.operations.self_update.delivery import owner_notice
 from openprogram.runtime.conversation.peer_agents.merge import MergeTurnResult
 from openprogram.state.store.session.files import session_log

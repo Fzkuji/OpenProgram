@@ -195,11 +195,11 @@ def _session_with_reply(db, session_id):
 def test_the_notice_lands_once_in_the_newest_conversation(tmp_path, monkeypatch):
     from openprogram.operations.self_update.delivery import owner_notice
     from openprogram.runtime import context as _context  # noqa: F401
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state.store import SessionStore
 
     db = SessionStore(tmp_path / "sessions")
-    monkeypatch.setattr(session_db, "default_db", lambda: db)
+    monkeypatch.setattr(session_database, "default_db", lambda: db)
     assert owner_notice.tell("n1", "nothing to attach to") is False
     db.create_session("channel", "main", source="wechat")
     assert owner_notice.tell("n1", "nothing to attach to") is False

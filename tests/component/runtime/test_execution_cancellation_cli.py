@@ -30,7 +30,7 @@ _FAKE_TOKEN = "A" * 43
 @pytest.fixture
 def store(tmp_path, monkeypatch) -> SessionStore:
     value = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: value)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: value)
     import openprogram.state.store.session.session_store as store_module
 
     monkeypatch.setattr(store_module.shared, "_default_store", value)

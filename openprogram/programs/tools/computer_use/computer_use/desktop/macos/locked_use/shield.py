@@ -12,11 +12,14 @@ user unlocks by hand. It also exits when the worker closes its stdin.
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import select
 import subprocess
 import sys
 import time
+
+_log = logging.getLogger(__name__)
 
 PHYSICAL_INPUT = 3
 # Input in the first moments after the unlock is the unlock itself (its wake and its Return).
@@ -32,7 +35,7 @@ def lock_now() -> None:
         login.SACLockScreenImmediate()
         return
     except Exception:
-        pass
+        _log.debug("SACLockScreenImmediate unavailable; sleeping the display instead", exc_info=True)
     subprocess.run(["/usr/bin/pmset", "displaysleepnow"], check=False)
 
 

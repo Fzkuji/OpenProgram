@@ -68,12 +68,24 @@ except Exception:
 <tr><th scope="row"><code translate="no">T201</code></th><td>库代码中的 <code translate="no">print</code></td></tr>
 </tbody>
 </table>
+<h3 id="bug-patterns">缺陷模式</h3>
+<p>同一门禁还查能运行但做错事的代码。不是缺陷的发现写 <code translate="no"># noqa: RULE - &lt;reason&gt;</code>。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">捕获</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">B023</code></th><td>循环里创建的闭包在运行时才读循环变量；活过本轮迭代就读错</td></tr>
+<tr><th scope="row"><code translate="no">RUF006</code></th><td>没有引用的任务，可能运行到一半被回收；用 <code translate="no">host._platform.asyncio.run_in_background</code> 启动，它保留引用并记录失败</td></tr>
+<tr><th scope="row"><code translate="no">B039</code>、<code translate="no">B008</code></th><td>可变的 <code translate="no">ContextVar</code> 默认值、参数默认值里的调用：所有使用共享同一个值。FastAPI 参数标记和冻结 dataclass 列为不可变</td></tr>
+<tr><th scope="row"><code translate="no">B033</code>、<code translate="no">F811</code>、<code translate="no">PLE0605</code></th><td>集合里重复的成员、被后面同名定义遮住的定义、不是列表或元组的 <code translate="no">__all__</code></td></tr>
+<tr><th scope="row"><code translate="no">ASYNC110</code>、<code translate="no">ASYNC230</code>、<code translate="no">ASYNC240</code></th><td>轮询条件的 sleep 循环、异步函数里阻塞的文件和路径 I/O：会卡住事件循环。慢操作交给 <code translate="no">asyncio.to_thread</code> 或普通 <code translate="no">def</code> 路由</td></tr>
+</tbody>
+</table>
 <h3 id="scope">范围</h3>
 <ul>
-<li>覆盖整个 <code translate="no">openprogram/</code>。<code translate="no">tests/</code> 和 <code translate="no">scripts/</code> 静默：测试故意吞异常以断言后续行为；脚本手动运行。</li>
+<li>覆盖整个 <code translate="no">openprogram/</code>。<code translate="no">tests/</code> 和 <code translate="no">scripts/</code> 静默：测试故意吞异常以断言后续行为，并按名字重定义 fixture；脚本手动运行。</li>
 <li><code translate="no">per-file-ignores</code> 的 <code translate="no">*</code> 跨越 <code translate="no">/</code>，所以 <code translate="no">openprogram/*.py</code> 会静默每个模块。新模式要对照嵌套文件检查。</li>
 <li><code translate="no">BLE001</code> 关闭：记录日志并降级的边界处理器是正确设计，按“边界”一节评审。</li>
-<li>Ruff 只做这一门禁；格式和导入顺序不管。</li>
+<li>Ruff 只查这些规则；格式和导入顺序不管。<code translate="no">B904</code> 和 <code translate="no">B905</code> 关闭：在处理器里抛出的异常 Python 会保留原因，大多数 <code translate="no">zip</code> 配对的列表按构造等长。</li>
 </ul>
 
 <h2 id="6-logging-not-print">用 logging，不用 print</h2>
@@ -109,7 +121,7 @@ except Exception:
 <details id="appendix-implementation-status">
 <summary>实现状态</summary>
 <ul>
-<li>已实现。整个包通过 <code translate="no">E722</code>、<code translate="no">S110</code> 和 <code translate="no">T201</code>。<code translate="no">ruff</code> 在 <code translate="no">dev</code> extra 中，配置于 <code translate="no">[tool.ruff]</code>；CI 对 <code translate="no">openprogram</code>、<code translate="no">tests</code>、<code translate="no">scripts</code> 运行。</li>
+<li>已实现。整个包通过 <code translate="no">E722</code>、<code translate="no">S110</code>、<code translate="no">T201</code> 和缺陷模式规则。<code translate="no">ruff</code> 在 <code translate="no">dev</code> extra 中，配置于 <code translate="no">[tool.ruff]</code>；契约测试 <code translate="no">tests/contracts/repository/test_ruff_gate.py</code> 对 <code translate="no">openprogram</code>、<code translate="no">tests</code>、<code translate="no">scripts</code> 运行它，所以每次 <code translate="no">affected_tests</code> 都会检查；只在发版前手动启动的 CI 也运行它。</li>
 <li>包裹不可能抛出或自行吞错调用（<code translate="no">emit_safe</code>、<code translate="no">emit_ws_frame</code>）的处理器已移除。</li>
 <li>Server 运行日志函数（<code translate="no">interfaces/server/runtime_management.py</code>、<code translate="no">server_runtime/broadcasts.py</code>）中同时写 <code translate="no">runtime.log</code> 的 <code translate="no">print</code> 保留并已标注。</li>
 </ul>

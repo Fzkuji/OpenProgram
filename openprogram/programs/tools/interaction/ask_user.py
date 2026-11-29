@@ -31,7 +31,7 @@ _log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _follow_up_handler: contextvars.ContextVar[Optional[Callable]] = contextvars.ContextVar(
-    "workflow_follow_up_handler", default=None,
+    "program_follow_up_handler", default=None,
 )
 
 

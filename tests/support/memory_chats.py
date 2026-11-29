@@ -21,7 +21,7 @@ class Chats:
         self, session_id: str, message_id: str, content: str, *,
         role: str = "user", timestamp: float = 1_786_000_000.0, **extra: Any,
     ) -> str:
-        from openprogram.state.memory.chat_refs import ref
+        from openprogram.state.memory.chat_references import ref
 
         self.sessions.setdefault(session_id, []).append({
             "id": message_id, "role": role, "content": content,
@@ -30,7 +30,7 @@ class Chats:
         return ref(session_id, message_id)
 
     def link(self, session_id: str, message_id: str, content: str = "said", **kw: Any) -> str:
-        from openprogram.state.memory.chat_refs import link
+        from openprogram.state.memory.chat_references import link
 
         return link(self.say(session_id, message_id, content, **kw))
 
@@ -46,8 +46,8 @@ class Chats:
 
 @pytest.fixture
 def chats(monkeypatch) -> Chats:
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
 
     store = Chats()
-    monkeypatch.setattr(session_db, "default_db", lambda *a, **k: store)
+    monkeypatch.setattr(session_database, "default_db", lambda *a, **k: store)
     return store

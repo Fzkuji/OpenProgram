@@ -15,7 +15,7 @@
 
 import type { EventCursor, ExecutionSnapshot } from "@/lib/execution/execution-debugger";
 
-/** `openprogram/interfaces/server/ws_actions/session/permission_rules.py:_broadcast_permission_rules` */
+/** `openprogram/interfaces/server/websocket_actions/session/permission_rules.py:_broadcast_permission_rules` */
 export interface PermissionRulesDetail {
   project_id?: string;
   allow?: string[];

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from openprogram.models.providers.utils.streams.event_stream import EventStream
+from openprogram.host._platform.asyncio import run_in_background
+from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.runtime.agent.loop.types import (
     AgentEvent,
     AgentMessage,
@@ -35,7 +36,7 @@ def _job_operation_timeout(declared: float | None) -> float | None:
 
 def _finish_interrupted_stream(stream, exc, messages, cancel_event) -> None:
     from openprogram.host.cancellation import CancelledError, check_cancelled
-    from openprogram.models.providers.utils.failures.errors import ExecInterrupt
+    from openprogram.models.providers.failures.errors import ExecInterrupt
 
     cancelled = isinstance(exc, (CancelledError, asyncio.CancelledError)) or bool(
         cancel_event is not None and cancel_event.is_set()
@@ -91,7 +92,7 @@ def _attach_cancellable_producer(stream, coroutine, cancel_event):
         if producer.done():
             return
         cut()
-        asyncio.ensure_future(finish_cut())
+        run_in_background(finish_cut(), what="cancelling a stopped provider stream")
 
     # The signal is part of request option snapshots, so nothing is attached
     # to it (deep-copying a pending Event is invalid): the producer's cut is
@@ -100,7 +101,7 @@ def _attach_cancellable_producer(stream, coroutine, cancel_event):
 
     async def backstop() -> None:
         # Only for code that sets the signal without firing it.
-        while not cancel_event.is_set():
+        while not cancel_event.is_set():  # noqa: ASYNC110 - a threading.Event set without firing its wakeup
             await asyncio.sleep(_STOP_BACKSTOP_S)
         on_stop()
 

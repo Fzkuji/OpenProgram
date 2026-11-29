@@ -224,15 +224,6 @@ from openprogram.interfaces.server.runtime_management import (  # noqa: F401 -- 
 from openprogram.interfaces.server import persistence as _persist  # noqa: F401 -- server namespace, read as server.<name>
 
 
-def _load_config() -> dict:
-    """Load config from ~/.openprogram/config.json.
-
-    Delegates to the single canonical reader in ``openprogram.state.config`` so the
-    web and CLI never diverge on read/error-handling policy."""
-    from openprogram.state import config as user_config
-    return user_config.read_config()
-
-
 def _get_api_key(env_var: str) -> str:
     """The key a search / speech variable name stands for, from the
     credential store (``services.key_for_env_var``)."""
@@ -427,16 +418,6 @@ async def _recover_execution_control() -> None:
     start_event_effects(default_store())
 
 
-async def _finish_open_permissions_migration() -> None:
-    """Executions are recovered now, so an approval the new policy drops can resume."""
-    from openprogram.operations.migrations.open_permissions import resume_open_approvals
-
-    try:
-        await resume_open_approvals()
-    except Exception as exc:  # noqa: BLE001 - retried at the next start
-        _log(f"[startup] open permissions migration not finished: {type(exc).__name__}: {exc}")
-
-
 def create_app(*, owner_auth=None, port: int = 18100):
     """Create the FastAPI application with mandatory owner authentication."""
     from contextlib import asynccontextmanager
@@ -514,7 +495,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             # Chats tied to a channel account before the chip wrote routing
             # aliases get theirs, so the account's messages reach them.
             try:
-                from openprogram.interfaces.server.ws_actions.chat.conversation_channel import (
+                from openprogram.interfaces.server.websocket_actions.chat.conversation_channel import (
                     restore_channel_aliases,
                 )
                 from openprogram.interfaces.server import server as _server
@@ -703,7 +684,6 @@ def create_app(*, owner_auth=None, port: int = 18100):
         _install_builtin_agents,
         _rewire_gateway_agents,
         _recover_execution_control,
-        _finish_open_permissions_migration,
         _reconcile_interrupted_runs,
         _start_mcp_servers,
         _load_plugins,
@@ -714,7 +694,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
     )
     async def _release_embedded_windows():
         # A window still inside the App goes back to the desktop as it was.
-        from openprogram.interfaces.server.ws_actions.embedded_window import stop_following
+        from openprogram.interfaces.server.websocket_actions.embedded_window import stop_following
         from openprogram.programs.tools.computer_use.computer_use.desktop.embedding import release_all
         await asyncio.to_thread(stop_following)
         await asyncio.to_thread(release_all)
@@ -758,13 +738,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
         from openprogram.interfaces.server.remote_machines.links import run_remote_machines
         remote_machines_task = asyncio.create_task(run_remote_machines(checkpoint_stop))
         from openprogram.state.store.session.external_import.codex_sync import run_sync as run_codex_sync
-        from openprogram.interfaces.server.ws_actions.session.listing import broadcast_sessions_list
+        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_list
         codex_sync_task = asyncio.create_task(run_codex_sync(checkpoint_stop, broadcast_sessions_list))
         from openprogram.state.store.session.external_import.app_sync import run_sync as run_app_sync
         app_sync_task = asyncio.create_task(run_app_sync(checkpoint_stop, broadcast_sessions_list))
         from openprogram.interfaces.server import lan_listener
         if _app.state.owner_auth is not None and lan_listener.configured():
-            asyncio.create_task(lan_listener.apply(_app.state.owner_auth, _app))
+            from openprogram.host._platform.asyncio import run_in_background
+            run_in_background(lan_listener.apply(_app.state.owner_auth, _app), what="starting the LAN listener")
         try:
             yield
         finally:
@@ -854,12 +835,12 @@ def create_app(*, owner_auth=None, port: int = 18100):
     @app.get("/files/raw")
     async def _files_raw(project_id: str = "", path: str = ""):
         import mimetypes
-        from openprogram.interfaces.server.ws_actions.files import _resolve
+        from openprogram.interfaces.server.websocket_actions.files import _resolve
         target, error = _resolve(project_id, path)
         if target is None:
             status = 403 if error == "path escapes project root" else 404
             return _PlainResponse(error, status_code=status, media_type="text/plain")
-        if not os.path.isfile(target):
+        if not os.path.isfile(target):  # noqa: ASYNC240 - one stat of a local file
             return _PlainResponse("not found", status_code=404, media_type="text/plain")
         # Untrusted repo bytes: never let the browser sniff or execute them.
         headers = {
@@ -996,10 +977,6 @@ def create_app(*, owner_auth=None, port: int = 18100):
     from openprogram.interfaces.server.routes.settings import config as _routes_config
     _routes_config.register(app)
 
-    # Function source / editor + node lookup — routes.functions
-    from openprogram.interfaces.server.routes.catalog import functions as _routes_functions
-    _routes_functions.register(app)
-
     # Memory API — routes registered from openprogram.interfaces.server.routes.settings.memory
     from openprogram.interfaces.server.routes.settings import memory as _routes_memory
     _routes_memory.register(app)
@@ -1027,8 +1004,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     from openprogram.interfaces.server.routes.files import export as _routes_export
     _routes_export.register(app)
 
-    from openprogram.interfaces.server.routes.settings import misc as _routes_misc
-    _routes_misc.register(app)
+    from openprogram.interfaces.server.routes.settings import system as _routes_system
+    _routes_system.register(app)
 
     # /api/agents — agent list (used by settings/channels binding picker)
     from openprogram.interfaces.server.routes.catalog import agents as _routes_agents
@@ -1165,7 +1142,7 @@ def start_server(port: int = 18100, open_browser: bool = False) -> threading.Thr
                 _emit_frame)
             # Shown windows of other applications are followed by their
             # events; the thread starts with the first one shown.
-            from openprogram.interfaces.server.ws_actions.embedded_window import start_following
+            from openprogram.interfaces.server.websocket_actions.embedded_window import start_following
             start_following()
             from openprogram.host._platform.asyncio import install_asyncio_exception_handler
 

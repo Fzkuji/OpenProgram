@@ -244,7 +244,7 @@ def test_retired_group_access_setting_is_dropped_once_read(_tmp_state) -> None:
 
 
 def _cli(*argv: str) -> None:
-    from openprogram.interfaces.cli.commands.services.channels import _dispatch_accounts_verb
+    from openprogram.interfaces.cli.commands.background_processes.channels import _dispatch_accounts_verb
     from openprogram.interfaces.cli.parser import build_parser
 
     args = build_parser().parse_args(["channels", "accounts", *argv])

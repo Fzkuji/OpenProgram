@@ -286,7 +286,7 @@ class ACPServer:
         directory it runs in, so the session's tools start in ``cwd``.
         """
         from openprogram.state.store.project.project_store import working_directory_project
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         project_id = working_directory_project(cwd)
         default_db().create_session(sid, self._agent_id, title="", source="acp",
@@ -298,7 +298,7 @@ class ACPServer:
         cwd = params.get("cwd") or os.getcwd()
         if not sid:
             raise RPCError(INVALID_PARAMS, "sessionId is required")
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
         if db.get_session(sid) is None:

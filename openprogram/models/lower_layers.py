@@ -55,7 +55,7 @@ def _provider_status() -> dict[str, dict[str, Any]]:
 
 
 def _classify_failure(exc: BaseException) -> tuple[str, bool]:
-    from openprogram.models.providers.utils.failures import errors
+    from openprogram.models.providers.failures import errors
 
     reason, retryable = errors.classify_error(exc)
     return reason.value, retryable
@@ -131,7 +131,7 @@ def _catalogue_providers() -> list[dict]:
 
 
 def _is_billing_exhausted(text: str) -> bool:
-    from openprogram.models.providers.utils.failures import errors
+    from openprogram.models.providers.failures import errors
 
     return errors.is_billing_exhausted(text)
 

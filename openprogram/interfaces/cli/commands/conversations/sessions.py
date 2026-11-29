@@ -15,7 +15,7 @@ def _cmd_session_archive(session_id: str, archived: bool) -> None:
     write, so its live session list and every open window update too;
     without one the flag is set in the store.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.host.security.backend_endpoint import OwnerAuthError, resolve_backend_endpoint
     verb = "Archived" if archived else "Unarchived"
     try:
@@ -44,7 +44,7 @@ def _cmd_session_archive(session_id: str, archived: bool) -> None:
 
 def _cmd_chat_sessions(scope: str = "active") -> None:
     """List chat sessions. ``scope`` is active | archived | all."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     kwargs: dict = {"limit": 10_000}
     if scope == "archived":
         kwargs["archived"] = True
@@ -64,7 +64,7 @@ def _cmd_chat_sessions(scope: str = "active") -> None:
 
 def _cmd_resume(session_id, answer):
     """Resume a waiting follow-up session."""
-    from openprogram.runtime.agent.follow_up_session import Session
+    from openprogram.state.follow_up_session import Session
     session = Session(session_id)
     if not session.exists():
         print(json.dumps({"type": "error", "message": f"Session not found: {session_id}"}))
@@ -79,7 +79,7 @@ def _cmd_resume(session_id, answer):
 
 def _cmd_sessions():
     """List active follow-up sessions."""
-    from openprogram.runtime.agent.follow_up_session import list_sessions
+    from openprogram.state.follow_up_session import list_sessions
     sessions = list_sessions()
     if not sessions:
         print("No active sessions.")
@@ -95,7 +95,7 @@ def _cmd_sessions():
 
 def _cmd_sessions_export(session_id, export_format="md", output=None):
     """Write a session out as a shareable Markdown or HTML file."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.reading.export import export_session
 
     store = default_db()

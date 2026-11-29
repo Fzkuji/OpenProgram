@@ -26,7 +26,7 @@ NOTE = (
 )
 
 
-def _stamp(*, agent="main", mode="read_write", write_space="legacy_global",
+def _stamp(*, agent="main", mode="read_write", write_space="global",
            eligible=True):
     """The ``memory_policy`` an Agent's turn is stored with."""
     return {
@@ -54,7 +54,7 @@ def memory(tmp_path, monkeypatch, chats):
         return {"mode": "read_write", "read_spaces": [name], "write_space": name}
 
     agents = {
-        "main": SimpleNamespace(memory=space("legacy_global"),
+        "main": SimpleNamespace(memory=space("global"),
                                 memory_policy_epoch=1, created_at=AGENT_CREATED),
         "keeper": SimpleNamespace(memory=space("self"),
                                   memory_policy_epoch=1, created_at=AGENT_CREATED),
@@ -173,13 +173,13 @@ def test_the_record_api_cites_the_owners_stamped_conversation(client, memory):
 
 
 def test_outside_a_persons_edit_a_stamped_turn_needs_its_own_execution(memory):
-    from openprogram.runtime.context import session_db
-    from openprogram.state.memory import chat_refs
+    from openprogram.runtime.context import session_database
+    from openprogram.state.memory import chat_references
 
-    message = session_db.default_db().get_messages("s2")[0]
+    message = session_database.default_db().get_messages("s2")[0]
     # A background pass with no scope writes legacy turns only; the stamped
     # ones are written by their own execution's pass.
-    assert not chat_refs.citable(message)
+    assert not chat_references.citable(message)
 
 
 def test_a_topic_saved_with_its_title_only_is_kept(client, memory):

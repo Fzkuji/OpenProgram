@@ -3,8 +3,16 @@
 <h1>认证</h1>
 <p>OpenProgram 要求安全、合法、合规地使用 Anthropic 服务：官方 API、合法获取的 API 密钥、按 API 账户计费，所有调用遵守 Anthropic 的服务条款和使用政策。</p>
 <h2>存放位置</h2>
-<p><code translate="no">~/.openprogram/auth/&lt;provider&gt;/&lt;account&gt;.json</code>，权限 0600。用 <code translate="no">--profile &lt;name&gt;</code> 时根目录是 <code translate="no">~/.openprogram-&lt;name&gt;/</code>。</p>
-<p>运行时只读凭据库。环境变量里的密钥要先导入，之后改变量不影响已导入的凭据。例外，运行时自动检测：Amazon Bedrock（<code translate="no">AWS_PROFILE</code>、访问密钥、bearer token 等）和 Google Vertex（ADC）。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">存什么</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">~/.openprogram/auth/&lt;provider&gt;/credentials.json</code></th><td>这个 Provider 的有序列表：它的登录和它自己的 key，以及每把厂商 key 和环境变量 key 的一行（不含密钥）</td></tr>
+<tr><th scope="row"><code translate="no">~/.openprogram/auth/_keys/&lt;company&gt;.json</code></th><td>API 密钥，按签发它的厂商只存一份</td></tr>
+<tr><th scope="row">环境变量</th><td>设置了就是只读的一行，比如 <code translate="no">OPENAI_API_KEY</code>；每次使用时读取，从不复制</td></tr>
+<tr><th scope="row">Amazon Bedrock、Google Vertex</th><td>云 SDK 自己的凭据链，运行时检测：<code translate="no">AWS_PROFILE</code>、访问密钥、bearer token 等；ADC</td></tr>
+</tbody>
+</table>
+<p class="note">文件权限 0600。用 <code translate="no">--profile &lt;name&gt;</code> 时根目录是 <code translate="no">~/.openprogram-&lt;name&gt;/</code>。</p>
 <h2>来源</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">来源</th><th scope="col">方式</th></tr></thead>
@@ -24,7 +32,6 @@ openprogram providers adopt qwen_cli  # 导入一项；--all 导入全部</code>
 <tbody>
 <tr><th scope="row">Qwen CLI</th><td><code translate="no">~/.qwen/oauth_creds.json</code></td><td><code translate="no">qwen</code></td></tr>
 <tr><th scope="row">gh CLI</th><td><code translate="no">~/.config/gh/hosts.yml</code></td><td><code translate="no">github</code></td></tr>
-<tr><th scope="row">环境变量</th><td><code translate="no">OPENAI_API_KEY</code>、<code translate="no">ANTHROPIC_API_KEY</code> 等</td><td>对应的 Provider</td></tr>
 </tbody>
 </table>
 <p class="note">外部 CLI 还在时存一个指针，每次调用重读其文件。否则复制 token，由 OpenProgram 刷新。</p>
@@ -44,8 +51,15 @@ openprogram providers adopt qwen_cli  # 导入一项；--all 导入全部</code>
 <p class="note">企业 SSO（<code translate="no">sso</code>）未实现；API 和解析器都会拒绝。</p>
 <h2>管理</h2>
 <p>命令见<a href="README.html">配置模型</a>。</p>
-<p>一个 Provider 的 key 和登录组成一个有序列表。对话一直用开始时的 key；它被限流、额度用完或被拒时换到下一个可用的，回复里显示一行提示。</p>
-<p>策略：<code translate="no">in-order</code>（默认，用第一个可用的）、<code translate="no">evenly</code>、<code translate="no">least-used</code>。对话可以固定用某一个 key：<a href="several-keys.html">使用多个密钥</a>。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">一个列表</th><td>一个 Provider 的 key 和登录，有先后顺序</td></tr>
+<tr><th scope="row">换 key</th><td>对话一直用开始时的 key；它被限流、额度用完或被拒时换到下一个可用的，回复里显示一行提示</td></tr>
+<tr><th scope="row">策略</th><td><code translate="no">in-order</code>（默认，用第一个可用的）、<code translate="no">evenly</code>、<code translate="no">least-used</code></td></tr>
+<tr><th scope="row">固定</th><td>对话可以固定用某一个 key：<a href="several-keys.html">使用多个密钥</a></td></tr>
+</tbody>
+</table>
 <pre translate="no"><code>openprogram providers keys openai list
 openprogram providers keys openai add --name work
 openprogram providers keys openai move work --to 1

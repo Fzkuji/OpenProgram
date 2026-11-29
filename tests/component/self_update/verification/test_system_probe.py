@@ -25,7 +25,7 @@ installation = _test_install_transaction.installation
 @pytest.fixture
 def live(tmp_path, monkeypatch):
     from openprogram.operations.self_update.verification import system_probe
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
     from openprogram.operations.diagnostics import checks as doctor
     from tests.component.webui.owner_auth import test_web_owner_auth_listener as listener
@@ -38,13 +38,13 @@ def live(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.runtime.permissions.authority.owner_principal_id", lambda: owner)
     monkeypatch.setattr("openprogram.operations.worker.lifecycle.current_worker_pid", lambda: flags["pid"])
     monkeypatch.setattr(system_probe, "_PORT", port)
-    monkeypatch.setattr(misc, "_HEAD_SHA", "2" * 40)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: SimpleNamespace(list_sessions=lambda **_: [], count_recent_nodes=lambda _: 0))
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", "2" * 40)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: SimpleNamespace(list_sessions=lambda **_: [], count_recent_nodes=lambda _: 0))
     monkeypatch.setattr(doctor, "run_checks", lambda: [
         {"id": fn.__name__, "ok": flags["doctor"], "label": fn.__name__, "detail": "test"} for fn in doctor.CHECKS
     ])
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     @app.middleware("http")
     async def echoed_credential(request, call_next):
         response = await call_next(request)
@@ -207,9 +207,9 @@ def test_current_and_restored_probes_use_observed_revision_even_after_timeout(li
     from openprogram.operations.self_update.verification.system_probe import probe_restored_system
     from openprogram.operations.self_update.verification.system_probe import probe_system
     from openprogram.operations.self_update.verification.system_probe import SystemProbeError
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     record, _, _ = live
-    monkeypatch.setattr(misc, "_HEAD_SHA", revision)
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", revision)
     assert probe_current_system(record)["candidate_sha"] == revision != record.request.base_sha
     expired = replace(record, request=replace(record.request, created_at=0, timeout_seconds=1))
     assert probe_restored_system(expired, revision)["candidate_sha"] == revision
@@ -222,9 +222,9 @@ def test_current_and_restored_probes_use_observed_revision_even_after_timeout(li
 def test_old_worker_with_unknown_revision_cannot_pass_preflight(live, monkeypatch):
     from openprogram.operations.self_update.verification.system_probe import probe_current_system
     from openprogram.operations.self_update.verification.system_probe import SystemProbeError
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     record, _, _ = live
-    monkeypatch.setattr(misc, "_HEAD_SHA", "unknown")
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", "unknown")
     with pytest.raises(SystemProbeError, match="identity"):
         probe_current_system(record)
 
@@ -271,7 +271,7 @@ def test_supervisor_real_gate_controls_startup_job(store_fixture, live, monkeypa
     from openprogram.operations.self_update.control import recovery
     from openprogram.operations.self_update.verification.verifier_config import freeze_verifier_config
     from openprogram.operations.self_update.verification.verifier_config import config_evidence
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
 
     # This fixture drives the controller directly; do not also launch a native
     # service. Startup-to-launcher integration has its own public-entry tests.
@@ -282,8 +282,8 @@ def test_supervisor_real_gate_controls_startup_job(store_fixture, live, monkeypa
     goal_case = scenario in {"goal_pass", "goal_fail", "forged_evidence"} or resume in {"ready", "verifying", *committed_resumes}
     doctor_ok = scenario == "success" or goal_case
     record, flags, _ = live
-    monkeypatch.setattr(misc, "_HEAD_SHA", "3" * 40)  # Old live SHA differs from source base.
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store_fixture)
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", "3" * 40)  # Old live SHA differs from source base.
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store_fixture)
     store = SelfUpdateStore()
     # The listener fixture has no worker or session side effects. Replace its
     # example update with a fully frozen request at the public building entry.
@@ -404,7 +404,7 @@ def test_supervisor_real_gate_controls_startup_job(store_fixture, live, monkeypa
                               active_sha256="a" * 64, previous_sha256="b" * 64,
                               app=False, worker=False, launchd=False, reopen_update_id=request.update_id))
         flags["doctor"] = doctor_ok
-        monkeypatch.setattr(misc, "_HEAD_SHA", "2" * 40)
+        monkeypatch.setattr(system_routes, "_HEAD_SHA", "2" * 40)
         thread.start()  # As with installation, Web is serving before recovery.
         if resume == "activating" and not interrupted:
             interrupted = True
@@ -430,7 +430,7 @@ def test_supervisor_real_gate_controls_startup_job(store_fixture, live, monkeypa
             native_installer(argument, directory, sha, mode)
             assert version(target) == "0.6.1" and phase(transaction) == "rolled_back"
         flags["doctor"] = True
-        monkeypatch.setattr(misc, "_HEAD_SHA", ("4" if scenario == "wrong_restored" else "3") * 40)
+        monkeypatch.setattr(system_routes, "_HEAD_SHA", ("4" if scenario == "wrong_restored" else "3") * 40)
         old_thread.start()
         return str(transaction)
     monkeypatch.setattr(supervisor, "_installer_command", installer_command)
@@ -449,7 +449,7 @@ def test_supervisor_real_gate_controls_startup_job(store_fixture, live, monkeypa
                 monkeypatch.setattr(time, "time", lambda: original_time() + 4000)
             if resume == "new_worker":
                 flags["pid"] = os.getpid() + 1
-                monkeypatch.setattr(misc, "os", SimpleNamespace(getpid=lambda: flags["pid"]))
+                monkeypatch.setattr(system_routes, "os", SimpleNamespace(getpid=lambda: flags["pid"]))
         result = supervisor.run_supervisor(request.update_id, state_root=store.root, installer_sha256=digest)
         if resume:
             assert store.load(request.update_id).state.phase is (UpdatePhase.ROLLED_BACK if resume == "activating" else UpdatePhase.SUCCEEDED)
@@ -520,15 +520,15 @@ def test_hot_swap_identity_is_the_installed_revision(live, monkeypatch, restart)
     from openprogram.operations.self_update.verification.system_probe import probe_current_system
     from openprogram.operations.self_update.verification.system_probe import probe_system
     from openprogram.operations.self_update.verification.system_probe import SystemProbeError
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     record, _, _ = live
     if restart is not None:
         plan = {"schema": 1, "scope": "incremental", "restart": restart, "components": ["web"],
                 "installed_revision": "1" * 40, "reason": "fixture"}
         (SelfUpdateStore().root / record.request.update_id / "activation.json").write_text(json.dumps(plan))
     # The kept worker still reports the revision it started with.
-    monkeypatch.setattr(misc, "_HEAD_SHA", "1" * 40)
-    monkeypatch.setattr(misc, "_installed_revision", lambda: record.request.candidate_sha)
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", "1" * 40)
+    monkeypatch.setattr(system_routes, "_installed_revision", lambda: record.request.candidate_sha)
     assert probe_current_system(record)["candidate_sha"] == record.request.candidate_sha
     if restart == "hot":
         assert probe_system(record)["candidate_sha"] == record.request.candidate_sha

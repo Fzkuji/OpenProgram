@@ -3,9 +3,12 @@
 An application registers it through its ProgramContext when it loads, so
 install, enable, update and remove take effect without restarting the worker.
 """
+import logging
 from urllib.parse import quote
 
 from openprogram.host.resources.registry import ResourceProvider
+
+_log = logging.getLogger(__name__)
 
 
 def application_provider(app: dict) -> ResourceProvider:
@@ -67,4 +70,4 @@ def _announce(app_id, title, action, arguments, result):
             from openprogram.host.resources.native_window import note_used_application
             note_used_application(app_id, instance, title)
     except Exception:
-        pass
+        _log.debug("use of application %s not announced", app_id, exc_info=True)

@@ -1,7 +1,7 @@
 """Public file management query regression tests."""
 from .test_project_files import _run
 from . import test_project_files as _test_project_files
-from openprogram.interfaces.server.ws_actions import files as ws_files
+from openprogram.interfaces.server.websocket_actions import files as ws_files
 import os
 import time
 import pytest
@@ -47,7 +47,7 @@ def test_metadata_and_folder_size(project_root):
 
 
 def test_size_cancel_and_resume_are_bound_to_directory(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import metadata as metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata as metadata
     monkeypatch.setattr(metadata, '_BATCH', 1)
     for n in range(3):
         (project_root / 'src' / f'{n}.txt').write_bytes(b'123')
@@ -92,7 +92,7 @@ def _handles_under(root):
 
 @pytest.mark.skipif(not os.path.isdir('/dev/fd'), reason='needs /dev/fd to count open handles')
 def test_paused_size_scan_holds_one_handle_per_level(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import metadata as metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata as metadata
     monkeypatch.setattr(metadata, '_BATCH', 1)
     deep = project_root / 'src'
     for level in range(6):
@@ -182,7 +182,7 @@ def test_size_counts_search_ignored_cache_directories(project_root):
 
 
 def test_size_sample_survives_worker_cache_reload(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata
     cmd = {'project_id': 'p1', 'path': 'src'}
     sample = _measured(cmd)
     assert sample['state'] == 'complete'
@@ -208,8 +208,8 @@ def test_size_sample_survives_a_fresh_worker_process(project_root):
 import asyncio, json, sys, types
 from openprogram.state.store.project import project_store
 from openprogram.state.store.project.identity import capture_directory_identity
-from openprogram.interfaces.server.ws_actions import files
-from openprogram.interfaces.server.ws_actions.files import metadata
+from openprogram.interfaces.server.websocket_actions import files
+from openprogram.interfaces.server.websocket_actions.files import metadata
 root = sys.argv[1]
 project_store.get_project = lambda _: types.SimpleNamespace(id='p1', path=root, **capture_directory_identity(root))
 def no_walk(*args):
@@ -229,7 +229,7 @@ asyncio.run(files.handle_project_folder_size(WS(), {'project_id': 'p1', 'path': 
 
 
 def test_persistent_incomplete_sample_preserves_skipped_entries(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata
     (project_root / 'src' / 'link').symlink_to(project_root.parent)
     cmd = {'project_id': 'p1', 'path': 'src'}
     sample = _measured(cmd)
@@ -263,7 +263,7 @@ def test_size_cache_unavailable_or_corrupt_still_allows_queries(project_root, mo
 
 
 def test_persisted_size_is_bound_to_directory_identity(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata
     cmd = {'project_id': 'p1', 'path': 'src'}
     assert _run(ws_files.handle_project_folder_size, {**cmd, 'operation': 'start'})['data']['state'] == 'complete'
     (project_root / 'src').rename(project_root / 'old-src')
@@ -280,7 +280,7 @@ def test_persisted_size_is_bound_to_directory_identity(project_root, monkeypatch
     ('create', {'kind': 'file'}),
 ])
 def test_file_mutation_invalidates_persisted_ancestor_size(project_root, monkeypatch, action, extra):
-    from openprogram.interfaces.server.ws_actions.files import metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata
     (project_root / 'src' / 'nested').mkdir()
     (project_root / 'src' / 'nested' / 'one').write_bytes(b'12345')
     cmd = {'project_id': 'p1', 'path': 'src'}
@@ -298,7 +298,7 @@ def test_file_mutation_invalidates_persisted_ancestor_size(project_root, monkeyp
 
 
 def test_mutation_cancels_affected_scan_and_retains_unrelated_sample(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata
     unrelated = {'project_id': 'p1', 'path': 'Alpha_dir'}
     assert _run(ws_files.handle_project_folder_size, {**unrelated, 'operation': 'start'})['data']['state'] == 'complete'
     monkeypatch.setattr(metadata, '_BATCH', 1)
@@ -315,7 +315,7 @@ def test_mutation_cancels_affected_scan_and_retains_unrelated_sample(project_roo
 
 
 def test_mutation_invalidates_project_root_sample_and_scan(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata
     cmd = {'project_id': 'p1', 'path': ''}
     page = _run(ws_files.handle_project_folder_size, {**cmd, 'operation': 'start'})['data']
     while page.get('token'):
@@ -352,7 +352,7 @@ def _counting_walk(metadata, monkeypatch):
 
 
 def test_measure_answers_a_folder_in_one_request_and_reuses_the_sample(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata
     walks = _counting_walk(metadata, monkeypatch)
     cmd = {'project_id': 'p1', 'path': 'src', 'operation': 'measure'}
     first = _run(ws_files.handle_project_folder_size, cmd)['data']
@@ -368,7 +368,7 @@ def test_measure_answers_a_folder_in_one_request_and_reuses_the_sample(project_r
 
 
 def test_measure_saves_a_budget_limited_sample_for_the_next_view(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata
     monkeypatch.setattr(metadata, '_BATCH', 1)
     monkeypatch.setattr(metadata, '_MEASURE_BUDGET', 0)
     for n in range(5):
@@ -398,7 +398,7 @@ def test_measure_saves_a_budget_limited_sample_for_the_next_view(project_root, m
 
 
 def test_measure_partial_does_not_replace_a_newer_sample(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import metadata
+    from openprogram.interfaces.server.websocket_actions.files import metadata
     monkeypatch.setattr(metadata, '_BATCH', 1)
     monkeypatch.setattr(metadata, '_MEASURE_BUDGET', 0)
     for n in range(5):

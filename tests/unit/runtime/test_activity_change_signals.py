@@ -41,7 +41,7 @@ def test_topic_sorting_signals_each_batch_and_its_end(heard, monkeypatch, tmp_pa
         def _session_dir(self, _sid):
             return tmp_path
 
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: Database())
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: Database())
     listener = heard("runs")
     topics._running.add("c1")
     topics._sort_session("c1")

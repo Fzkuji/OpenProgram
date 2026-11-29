@@ -8,17 +8,17 @@ import sys
 
 
 MODULES = (
-    "openprogram.interfaces.server.ws_actions.files.shared",
-    "openprogram.interfaces.server.ws_actions.files.query",
-    "openprogram.interfaces.server.ws_actions.files.mutations",
-    "openprogram.interfaces.server.ws_actions.files.ws",
-    "openprogram.interfaces.server.ws_actions.files",
-    "openprogram.interfaces.server.ws_actions.turn_files.shared",
-    "openprogram.interfaces.server.ws_actions.turn_files.diff_shared",
-    "openprogram.interfaces.server.ws_actions.turn_files.scope",
-    "openprogram.interfaces.server.ws_actions.turn_files.diff",
-    "openprogram.interfaces.server.ws_actions.turn_files.history",
-    "openprogram.interfaces.server.ws_actions.turn_files",
+    "openprogram.interfaces.server.websocket_actions.files.shared",
+    "openprogram.interfaces.server.websocket_actions.files.query",
+    "openprogram.interfaces.server.websocket_actions.files.mutations",
+    "openprogram.interfaces.server.websocket_actions.files.websocket",
+    "openprogram.interfaces.server.websocket_actions.files",
+    "openprogram.interfaces.server.websocket_actions.turn_files.shared",
+    "openprogram.interfaces.server.websocket_actions.turn_files.diff_shared",
+    "openprogram.interfaces.server.websocket_actions.turn_files.scope",
+    "openprogram.interfaces.server.websocket_actions.turn_files.diff",
+    "openprogram.interfaces.server.websocket_actions.turn_files.history",
+    "openprogram.interfaces.server.websocket_actions.turn_files",
 )
 
 

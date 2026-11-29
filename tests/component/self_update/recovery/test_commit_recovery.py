@@ -33,7 +33,7 @@ pytestmark = [pytest.mark.macos, MACOS_DESKTOP_INSTALL]
 @pytest.fixture
 def accepted(verifier, installation, monkeypatch):
     from openprogram.operations.self_update.verification import verification_channel as channel
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
 
     v = verifier
     install, artifact, target, tmp = installation
@@ -73,7 +73,7 @@ def accepted(verifier, installation, monkeypatch):
         commands.append(mode)
         result = native_command(argument, directory, sha, mode)
         if mode == "--rollback":
-            monkeypatch.setattr(misc, "_HEAD_SHA", "3" * 40)
+            monkeypatch.setattr(system_routes, "_HEAD_SHA", "3" * 40)
         return result
     monkeypatch.setattr(supervisor, "_installer_command", command)
     return SimpleNamespace(v=v, update=update, digest=digest, transaction=transaction, target=target,

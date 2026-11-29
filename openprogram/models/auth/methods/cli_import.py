@@ -87,7 +87,7 @@ class CliImportMethod(LoginMethod):
         self._cfg = config
 
     async def run(self, ui: LoginUi) -> Credential:
-        path = Path(self._cfg.store_path).expanduser()
+        path = Path(self._cfg.store_path).expanduser()  # noqa: ASYNC240 - path arithmetic, no I/O
         if not path.exists():
             raise FileNotFoundError(
                 f"external auth store {path} not found — "

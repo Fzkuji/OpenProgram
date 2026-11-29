@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from openprogram.interfaces.server.ws_actions import harnesses as action
+from openprogram.interfaces.server.websocket_actions import harnesses as action
 
 
 class _Socket:

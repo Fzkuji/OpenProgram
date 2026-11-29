@@ -25,6 +25,8 @@ import logging
 import threading
 from typing import Any
 
+from openprogram.host._platform.asyncio import run_in_background
+
 _log = logging.getLogger(__name__)
 
 #: Seconds between attempts while a machine cannot be reached.
@@ -136,7 +138,7 @@ def _lists_changed() -> None:
     """Every page lists again: the merged conversations now, the projects on request."""
     try:
         from openprogram.interfaces.server import server as _s
-        from openprogram.interfaces.server.ws_actions.session.listing import broadcast_sessions_list
+        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_list
         broadcast_sessions_list()
         _s._broadcast(json.dumps({"type": "projects_changed", "data": {}}))
     except Exception:
@@ -215,7 +217,7 @@ async def _session(machine_id: str, socket) -> None:
             def fire() -> None:
                 nonlocal pending
                 pending = None
-                asyncio.ensure_future(ask())
+                run_in_background(ask(), what="asking a remote machine for its lists")
             pending = loop.call_later(REFRESH_DELAY_SECONDS, fire)
 
     try:

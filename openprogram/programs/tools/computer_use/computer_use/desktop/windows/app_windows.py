@@ -4,7 +4,7 @@ from __future__ import annotations
 import ctypes
 import time
 
-from ..common.base import ComputerUseError, Report
+from ..cross_platform.base import ComputerUseError, Report
 from .win32 import App, Win, WindowState, _class, _rect, _text, _thread
 from . import win32
 

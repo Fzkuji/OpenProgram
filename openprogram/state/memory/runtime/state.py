@@ -33,7 +33,7 @@ class ChatTurn:
     @property
     def ref(self) -> str:
         """The chat reference a Topic cites this message by."""
-        from ..chat_refs import ref
+        from ..chat_references import ref
 
         return ref(self.session_id, self.message_id)
 
@@ -127,7 +127,6 @@ class RuntimeStateStore:
         candidates = [
             value for value in (
                 "core.md", "MEMORY.md", "recent_events.jsonl",
-                "commitments.jsonl",
                 "relations.json", "sources", "topics", "timeline",
             )
             # A removed file is still staged so its deletion is committed

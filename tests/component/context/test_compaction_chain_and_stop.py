@@ -54,7 +54,7 @@ def _turn(store, sid, tag, prev, size=400):
 def store(tmp_path, monkeypatch):
     """Main branch a0..a5; a side branch s2..s5 forks after a1; head on a5."""
     store = SessionStore(tmp_path / 'sessions')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: store)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: store)
     store.create_session('c', 'main')
     prev = None
     for i in range(6):

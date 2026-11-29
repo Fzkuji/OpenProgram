@@ -30,7 +30,7 @@ from .management.transaction import (
 )
 from .runtime.online import OnlineMemoryRuntime
 from .runtime.state import ChatTurn, RuntimeStateStore
-from .chat_refs import citable, is_runtime_turn, observed_at
+from .chat_references import citable, is_runtime_turn, observed_at
 
 if TYPE_CHECKING:
     from .writer_agent import MemoryWriterAgent

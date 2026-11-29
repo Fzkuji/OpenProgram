@@ -18,7 +18,7 @@ from openprogram.models.usage.ledger import UsageLedger
 def runtime(tmp_path, monkeypatch):
     import openprogram.programs.tools.planning.goal as goals
     from openprogram.programs.tools.planning.goal import chat
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.models.usage import ledger, recorder
 
     db = SessionDB(tmp_path / "sessions")

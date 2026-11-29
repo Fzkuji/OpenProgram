@@ -11,9 +11,8 @@ import json
 from openprogram.operations.diagnostics.checks import run_checks
 
 
-def _cmd_doctor_credentials(repair: bool = False, as_json: bool = False) -> int:
+def _cmd_doctor_credentials(as_json: bool = False) -> int:
     """Report that credential filesystem checks are disabled."""
-    del repair
     if as_json:
         print(json.dumps({"enabled": False, "findings": []}, indent=2))
     else:

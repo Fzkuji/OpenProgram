@@ -3,10 +3,10 @@ from fastapi.testclient import TestClient
 
 
 def test_session_resource_limit_route_returns_effective_dto_and_requires_owner(tmp_path, monkeypatch):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     db = SessionDB(tmp_path / "sessions")
     db.create_session("s1", "main")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.runtime.permissions.authority.owner_principal_id", lambda: "owner/id")
     app = FastAPI()
     from openprogram.interfaces.server.routes.settings.config import register

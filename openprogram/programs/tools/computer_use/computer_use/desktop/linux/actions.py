@@ -4,9 +4,9 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ..common.base import (MAX_COPY_CHARS, MAX_TEXT_CHARS, BadArgument, NotDispatched, ComputerUseError, Report,
+from ..cross_platform.base import (MAX_COPY_CHARS, MAX_TEXT_CHARS, BadArgument, NotDispatched, ComputerUseError, Report,
     check_cancelled, find_text, menu_key, menu_path, seconds_arg)
-from ..common.tree import role_name
+from ..cross_platform.tree import role_name
 from .x11 import App, _MENU_ITEMS, _NOT_TEXT_ROLES, _TOGGLE_ROLES, _atspi
 from . import x11
 

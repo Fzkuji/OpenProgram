@@ -71,7 +71,7 @@ def _tool_calls(job: Job) -> Optional[int]:
     if not job.head_id:
         return None
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         db = default_db()
         since = float(job.started_at or job.created_at or 0.0)
         turns = {

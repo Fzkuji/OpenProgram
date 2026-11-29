@@ -36,7 +36,6 @@ import os
 import re
 import subprocess
 import tempfile
-import time
 from pathlib import Path, PurePosixPath
 from typing import Optional
 from urllib.parse import urljoin, urlparse
@@ -45,7 +44,6 @@ import urllib.request
 from openprogram.host.security import safe_http
 from openprogram.operations import project_site
 from openprogram.host.security.url_policy import URLPolicyError
-from openprogram.host._platform import filesystem
 
 
 HTTP_TIMEOUT = 5.0
@@ -60,7 +58,6 @@ VIA_API = "github-api"
 VIA_REDIRECT = "github-redirect"
 VIA_UPDATE_SOURCE = "update-source"
 DOWNLOAD_ATTEMPTS = 4
-DOWNLOAD_RETRY_SECONDS = 2.0
 _SMALL_FILE_BYTES = 2 * 1024 * 1024
 _REDIRECTS = {301, 302, 303, 307, 308}
 _VERSION_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -298,16 +295,6 @@ def moved_repository(release: dict) -> tuple[str, ...]:
     return (source["owner"], source["repo"]) if source["via"] == VIA_UPDATE_SOURCE else ()
 
 
-def release_file_url(source: dict, version: str, name: str) -> str:
-    """Where a file of the release described by ``release_source`` is."""
-    return f"{source['web_root']}/{source['owner']}/{source['repo']}/releases/download/v{version}/{name}"
-
-
-def release_file(source: dict, version: str, name: str) -> Optional[bytes]:
-    """A small file of the release, or ``None``."""
-    return _curl_release_bytes(release_file_url(source, version, name))
-
-
 def release_installer(
     version: str,
     owner: str = DEFAULT_OWNER,
@@ -508,76 +495,3 @@ def _final_download_url(url: str, name: str) -> str:
         raise DownloadFailed(f"{name} answered HTTP {status}", permanent=status in {401, 404, 410})
     raise DownloadFailed(f"{name} redirected too many times", permanent=True)
 
-
-def _curl_download(url: str, part: Path, size: int, *, progress: bool) -> tuple[int, str]:
-    """Fetch or resume into ``part``. Returns curl's exit code and the HTTP status."""
-    try:
-        completed = subprocess.run(
-            [
-                "curl",
-                "--disable",
-                "--proto", _CURL_PROTOCOLS,
-                "--tlsv1.2",
-                "--fail",
-                "--connect-timeout", "15",
-                # A link slower than 1 KB/s for a minute is retried from where it stopped.
-                "--speed-limit", "1024",
-                "--speed-time", "60",
-                "--max-filesize", str(size),
-                "--continue-at", "-",
-                "--write-out", "%{http_code}",
-                "--output", str(part),
-                *(("--progress-bar",) if progress else ("--silent", "--show-error")),
-                url,
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=None if progress else subprocess.PIPE,
-            check=False,
-            env=_curl_environment(),
-        )
-    except FileNotFoundError as exc:
-        raise DownloadFailed("this update needs the curl command, and it is not installed", permanent=True) from exc
-    return completed.returncode, completed.stdout.decode("ascii", "replace").strip()
-
-
-def download_release_file(url: str, target: Path, *, size: int, progress: bool = False) -> None:
-    """Download exactly ``size`` bytes to ``target``, resuming what is already here.
-
-    Raises :class:`DownloadFailed`. A failure that retrying could fix leaves
-    the partial file for the next run.
-    """
-    name = target.name
-    part = target.with_name(f"{name}.part")
-    problem = "it did not finish"
-    for attempt in range(DOWNLOAD_ATTEMPTS):
-        if attempt:
-            time.sleep(DOWNLOAD_RETRY_SECONDS * attempt)
-        if part.is_file() and part.stat().st_size > size:
-            part.unlink()
-        if not part.is_file() or part.stat().st_size < size:
-            try:
-                final = _final_download_url(url, name)
-            except DownloadFailed as exc:
-                if exc.permanent:
-                    raise
-                problem = str(exc)
-                continue
-            code, status = _curl_download(final, part, size, progress=progress)
-            if code == 63:
-                part.unlink(missing_ok=True)
-                raise DownloadFailed(f"{name} is larger than the signed manifest says", permanent=True)
-            if code in {33, 36} or status == "416":
-                part.unlink(missing_ok=True)  # The server cannot continue this file; start it again.
-                problem = "the server could not resume it"
-                continue
-            if code != 0:
-                problem = f"curl stopped with code {code}"
-                continue
-        actual = part.stat().st_size if part.is_file() else 0
-        if actual != size:
-            part.unlink(missing_ok=True)
-            raise DownloadFailed(f"{name} is {actual} bytes, and the signed manifest says {size}", permanent=True)
-        filesystem.replace_file(part, target)
-        return
-    raise DownloadFailed(f"{name} could not be downloaded: {problem}")

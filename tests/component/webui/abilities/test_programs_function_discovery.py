@@ -18,24 +18,6 @@ def test_goal_launcher_keeps_original_prompt_schema_through_ownership_wrapper():
     assert row["filepath"].endswith("/goal/goal.py")
 
 
-def test_goal_source_endpoint_returns_goal_instead_of_ownership_wrapper(monkeypatch):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from openprogram.programs.tools.planning.goal.goal import goal
-    from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.routes.catalog import functions
-
-    monkeypatch.setattr(server, "_load_function", lambda _name: goal)
-    app = FastAPI()
-    functions.register(app)
-    response = TestClient(app).get("/api/function/goal/source")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["filepath"].endswith("/goal/goal.py")
-    assert "def goal(" in data["source"]
-    assert "def run(" not in data["source"]
-
-
 def test_workflow_category_has_no_authoring_entries() -> None:
     workflow_dir = Path(__file__).parents[4] / "openprogram" / "programs" / "workflow"
     for filename in (
@@ -198,7 +180,7 @@ def test_registered_user_package_is_available_to_favorites(
         SimpleNamespace(
             _is_agent_method=True,
             _python_callable=namespace["favorite_workflow"],
-            _workflow_owner="favorite_workflow",
+            _package_owner="favorite_workflow",
         ),
     )
 

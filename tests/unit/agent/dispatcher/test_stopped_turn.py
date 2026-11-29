@@ -22,7 +22,7 @@ from openprogram.models.providers.types import (
     TextContent, ThinkingContent, ToolCall, Usage,
 )
 from openprogram.runtime.agent import turn_request as agent_turn_request
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation import turn_runtime as D
 
 STOPPED_NOTE = "The user stopped your previous reply before it finished; its last part is incomplete."
@@ -42,7 +42,7 @@ def _message(content, *, stop_reason=None) -> AssistantMessage:
 @pytest.fixture
 def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     store = SessionDB(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: store)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: store)
     monkeypatch.setattr(D, "_resolve_model", lambda profile, override=None: _model())
@@ -201,7 +201,10 @@ def test_a_reply_that_fails_mid_stream_keeps_only_what_was_sent(db) -> None:
 
 
 def test_a_stop_while_tools_ran_keeps_the_response_and_closes_every_call() -> None:
-    from openprogram.runtime.conversation.turn_runtime.loop_runner import _TurnTally, _keep_stopped_response
+    from openprogram.runtime.conversation.turn_runtime.turn_tally import (
+        _TurnTally,
+        _keep_stopped_response,
+    )
 
     tally = _TurnTally()
     tally.ended_response = _message([
@@ -220,7 +223,10 @@ def test_a_stop_while_tools_ran_keeps_the_response_and_closes_every_call() -> No
 
 
 def test_a_stream_cut_mid_call_drops_the_call_and_its_reasoning_signature() -> None:
-    from openprogram.runtime.conversation.turn_runtime.loop_runner import _TurnTally, _keep_stopped_response
+    from openprogram.runtime.conversation.turn_runtime.turn_tally import (
+        _TurnTally,
+        _keep_stopped_response,
+    )
 
     tally = _TurnTally()
     tally.open_response = _message([

@@ -514,7 +514,7 @@ def test_submitted_child_uses_native_transaction_and_new_verifier(
     from openprogram.operations.self_update.control import supervisor
     from openprogram.operations.self_update.control import recovery
     from openprogram.operations.self_update.verification import system_probe
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
     from tests.component.webui.owner_auth import test_web_owner_auth_listener as listener
 
@@ -555,12 +555,12 @@ def test_submitted_child_uses_native_transaction_and_new_verifier(
     monkeypatch.setattr(supervisor, "_wait_for_quiescence", lambda _: True)
     port = listener._free_port()
     monkeypatch.setattr(system_probe, "_PORT", port)
-    monkeypatch.setattr(misc, "_HEAD_SHA", "3" * 40)
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", "3" * 40)
     monkeypatch.setattr("openprogram.operations.worker.lifecycle.current_worker_pid", os.getpid)
     monkeypatch.setattr(doctor, "run_checks", lambda: [
         dict(id=fn.__name__, ok=True, label=fn.__name__, detail="fixture") for fn in doctor.CHECKS])
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     @app.get("/chat")
     async def chat():
         return HTMLResponse('<script src="/_next/test.js"></script>')
@@ -602,7 +602,7 @@ def test_submitted_child_uses_native_transaction_and_new_verifier(
     def install(*args):
         result = activate(*args)
         assert version(target) == "0.6.2"
-        monkeypatch.setattr(misc, "_HEAD_SHA", child.request.candidate_sha)
+        monkeypatch.setattr(system_routes, "_HEAD_SHA", child.request.candidate_sha)
         restart()
         return result
     monkeypatch.setattr(supervisor, "_activate", install)
@@ -612,7 +612,7 @@ def test_submitted_child_uses_native_transaction_and_new_verifier(
         if mode == "--rollback":
             assert (directory / "rollback-2.json").exists()
             assert version(target) == "0.6.1"
-            monkeypatch.setattr(misc, "_HEAD_SHA", "3" * 40)
+            monkeypatch.setattr(system_routes, "_HEAD_SHA", "3" * 40)
             restart()
         return result
     monkeypatch.setattr(supervisor, "_installer_command", finalize)

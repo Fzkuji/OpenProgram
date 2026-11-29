@@ -2,7 +2,7 @@
 import pytest
 
 from openprogram.runtime.agent.questions import UserDeclined
-from openprogram.runtime.agent.runtime.questions import QuestionsOperations
+from openprogram.runtime.agent.runtime.ask_operations import QuestionsOperations
 
 
 class _Runtime(QuestionsOperations):

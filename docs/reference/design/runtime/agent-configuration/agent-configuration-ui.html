@@ -35,7 +35,7 @@
 <tr><th scope="row">Function execution</th><td><code translate="no">agent()</code> and <code translate="no">llm()</code> take model, effort, tools and instructions directly</td><td>Saved-Agent or inline <code translate="no">AgentConfig</code> selection</td></tr>
 <tr><th scope="row">Delegation</th><td><code translate="no">agent</code> tool accepts <code translate="no">agent_id</code>, clean/inherit, background, <code translate="no">to</code></td><td>One resolver for direct calls and durable dispatch</td></tr>
 <tr><th scope="row">Management writes</th><td>Whole-config atomic conditional write against <code translate="no">expected_revision</code> or legacy <code translate="no">updated_at</code>, under the writer lock</td><td>Multi-file lifecycle as one transaction</td></tr>
-<tr><th scope="row">Memory</th><td><code translate="no">self</code> or <code translate="no">legacy_global</code>, applied to execution, background extraction, derived results and recovery, with policy-epoch revalidation</td><td>Catalog of arbitrary shared spaces</td></tr>
+<tr><th scope="row">Memory</th><td><code translate="no">self</code> or <code translate="no">global</code>, applied to execution, background extraction, derived results and recovery, with policy-epoch revalidation</td><td>Catalog of arbitrary shared spaces</td></tr>
 <tr><th scope="row">Workspace</th><td><code translate="no">workspace.py</code> seeds instruction files</td><td>An Agent directory is not isolation</td></tr>
 </tbody>
 </table>
@@ -163,7 +163,7 @@ classify = _example_agent.classify</pre>
 </tbody>
 </table>
 <dl class="pairs">
-<dt>Spaces</dt><dd><code translate="no">self</code> for a saved Agent is its own namespace and invalid for anonymous configs. Implemented: <code translate="no">self</code>, <code translate="no">legacy_global</code>. Target: a selected project or shared space, which allows anonymous memory use. <code translate="no">write_space</code> must be readable. Enabling a new Agent's memory defaults to <code translate="no">self</code>, with no copy of the old global store.</dd>
+<dt>Spaces</dt><dd><code translate="no">self</code> for a saved Agent is its own namespace and invalid for anonymous configs. Implemented: <code translate="no">self</code>, <code translate="no">global</code>. Target: a selected project or shared space, which allows anonymous memory use. <code translate="no">write_space</code> must be readable. Enabling a new Agent's memory defaults to <code translate="no">self</code>, with no copy of the old global store.</dd>
 <dt>Off does not</dt><dd>Delete memory, disable session history or remove user-provided instruction files. Text already in messages cannot be unseen; start a clean context. Pending recalls are invalidated before entering a request. It is not a filesystem sandbox: if shell or file tools can read memory files, the UI shows that.</dd>
 <dt>Failure</dt><dd>An optional backend failure shows degraded memory and continues; <code translate="no">required=true</code> fails before model execution. A write failure keeps the task result and reports separately.</dd>
 <dt>Not offered</dt><dd><code translate="no">write_only</code>. A backend without enforceable namespaces cannot enable scoped memory; prompts never simulate isolation.</dd>
@@ -340,7 +340,7 @@ classify = _example_agent.classify</pre>
 
 <h2 id="status">Implementation status</h2>
 <dl class="pairs">
-<dt>Implemented</dt><dd>Eight-section page with shared draft, catalog model selection, save-conflict comparison, animated icons; built-in saved Agents and <code translate="no">Agent.from_spec</code>; description, revision, atomic conditional saves; memory policy with spaces <code translate="no">self</code> and <code translate="no">legacy_global</code>, defaulting new configurations to off and keeping legacy shared read/write. Web conversations use saved Agents; independent trials persist a read-only-or-off session snapshot. Missing required MCP servers fail before a model request.</dd>
+<dt>Implemented</dt><dd>Eight-section page with shared draft, catalog model selection, save-conflict comparison, animated icons; built-in saved Agents and <code translate="no">Agent.from_spec</code>; description, revision, atomic conditional saves; memory policy with spaces <code translate="no">self</code> and <code translate="no">global</code>, defaulting new configurations to off and keeping legacy shared read/write. Web conversations use saved Agents; independent trials persist a read-only-or-off session snapshot. Missing required MCP servers fail before a model request.</dd>
 <dt>Target</dt><dd>Schema 2 migration, transactional multi-file lifecycle, Python <code translate="no">AgentConfig</code>, resolver parity across entries, shared-space catalogs, effective preview, embedded trial, portable import/export, automatic Agent/model selection.</dd>
 </dl>
 <p class="next"><a href="../../../../capabilities/agents.html">Configure an Agent</a></p>

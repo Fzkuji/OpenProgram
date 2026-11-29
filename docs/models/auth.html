@@ -3,8 +3,16 @@
 <h1>Authentication</h1>
 <p>OpenProgram requires safe, lawful and compliant use of Anthropic services: the official API, legitimately obtained API keys, API-account billing, and calls that comply with Anthropic's terms of service and usage policy.</p>
 <h2>Storage</h2>
-<p><code translate="no">~/.openprogram/auth/&lt;provider&gt;/&lt;account&gt;.json</code>, mode 0600. With <code translate="no">--profile &lt;name&gt;</code> the root is <code translate="no">~/.openprogram-&lt;name&gt;/</code>.</p>
-<p>Runtime reads the store only. A key in an environment variable must be imported first, and later changes to the variable do not affect it. Exceptions, detected at runtime: Amazon Bedrock (<code translate="no">AWS_PROFILE</code>, access keys, bearer token and so on) and Google Vertex (ADC).</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">What it holds</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">~/.openprogram/auth/&lt;provider&gt;/credentials.json</code></th><td>The provider's ordered list: its sign-ins and its own keys, and a row without a secret for each company key and environment key</td></tr>
+<tr><th scope="row"><code translate="no">~/.openprogram/auth/_keys/&lt;company&gt;.json</code></th><td>API keys, stored once for the company that issued them</td></tr>
+<tr><th scope="row">Environment variable</th><td>A read-only row while it is set, such as <code translate="no">OPENAI_API_KEY</code>; read on every use, never copied</td></tr>
+<tr><th scope="row">Amazon Bedrock, Google Vertex</th><td>The cloud SDK's own chain, detected at runtime: <code translate="no">AWS_PROFILE</code>, access keys, bearer token and so on; ADC</td></tr>
+</tbody>
+</table>
+<p class="note">Files are mode 0600. With <code translate="no">--profile &lt;name&gt;</code> the root is <code translate="no">~/.openprogram-&lt;name&gt;/</code>.</p>
 <h2>Sources</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Source</th><th scope="col">How</th></tr></thead>
@@ -24,7 +32,6 @@ openprogram providers adopt qwen_cli  # one entry; --all imports everything</cod
 <tbody>
 <tr><th scope="row">Qwen CLI</th><td><code translate="no">~/.qwen/oauth_creds.json</code></td><td><code translate="no">qwen</code></td></tr>
 <tr><th scope="row">gh CLI</th><td><code translate="no">~/.config/gh/hosts.yml</code></td><td><code translate="no">github</code></td></tr>
-<tr><th scope="row">Environment</th><td><code translate="no">OPENAI_API_KEY</code>, <code translate="no">ANTHROPIC_API_KEY</code> and others</td><td>The matching provider</td></tr>
 </tbody>
 </table>
 <p class="note">While the external CLI is present a pointer is stored and its file re-read on every call. Otherwise the token is copied and OpenProgram refreshes it.</p>
@@ -44,8 +51,15 @@ openprogram providers adopt qwen_cli  # one entry; --all imports everything</cod
 <p class="note">Enterprise SSO (<code translate="no">sso</code>) is not implemented; the API and resolver reject it.</p>
 <h2>Manage</h2>
 <p>Commands: <a href="README.html">Configure models</a>.</p>
-<p>A provider's keys and sign-ins form one ordered list. A conversation keeps the key it started on; one that is rate limited, out of quota or refused gives way to the next usable one, and the reply shows a one-line notice.</p>
-<p>Strategies: <code translate="no">in-order</code> (default, the first usable one), <code translate="no">evenly</code>, <code translate="no">least-used</code>. A conversation can be pinned to one key: <a href="several-keys.html">Use several keys</a>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">One list</th><td>A provider's keys and sign-ins, in order</td></tr>
+<tr><th scope="row">Failover</th><td>A conversation keeps the key it started on; one that is rate limited, out of quota or refused gives way to the next usable one, and the reply shows a one-line notice</td></tr>
+<tr><th scope="row">Strategy</th><td><code translate="no">in-order</code> (default, the first usable one), <code translate="no">evenly</code>, <code translate="no">least-used</code></td></tr>
+<tr><th scope="row">Pin</th><td>A conversation can keep one key: <a href="several-keys.html">Use several keys</a></td></tr>
+</tbody>
+</table>
 <pre translate="no"><code>openprogram providers keys openai list
 openprogram providers keys openai add --name work
 openprogram providers keys openai move work --to 1

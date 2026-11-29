@@ -4,21 +4,12 @@ Session/branch enumeration used by the discovery tool
 (``list_agents``).
 """
 from __future__ import annotations
+from openprogram.state.store.session.reading.text_clip import shorten
 
 
 def _db():
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     return default_db()
-
-
-def _current_session() -> str | None:
-    try:
-        from openprogram.runtime.execution.run_control.binding import (
-            _current_session_id,
-        )
-        return _current_session_id.get(None)
-    except Exception:
-        return None
 
 
 def _last_text(session_id: str, *, head_id: str | None = None) -> str:
@@ -37,10 +28,6 @@ def _last_text(session_id: str, *, head_id: str | None = None) -> str:
     for m in reversed(msgs):
         c = m.get("content")
         if c:
-            return _clip(c)
+            return shorten(c, 70)
     return ""
 
-
-def _clip(text, n: int = 70) -> str:
-    s = str(text or "").replace("\n", " ").strip()
-    return (s[: n - 1] + "…") if len(s) > n else s

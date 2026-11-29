@@ -35,7 +35,6 @@ takes its levels and default from its own table (:data:`BUILTINS`).
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 from pathlib import Path

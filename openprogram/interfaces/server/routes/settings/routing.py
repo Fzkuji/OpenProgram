@@ -27,6 +27,7 @@ moment.
 """
 from __future__ import annotations
 
+import logging
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Any
@@ -35,6 +36,8 @@ from fastapi import Query as QParam
 from fastapi.responses import JSONResponse
 
 from openprogram.host._platform import changes
+
+_log = logging.getLogger(__name__)
 
 #: Signalled when what the overview shows changed (see the module docstring).
 TOPIC = "routing"
@@ -205,7 +208,7 @@ def _recheck_in(now: float, last_call: dict[str, float], sessions: list[dict],
 
 def build_overview(window: float) -> dict:
     from openprogram.models.usage.ledger import default_ledger
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     now = time.time()
     since = now - window
@@ -355,7 +358,7 @@ def register(app):
         from openprogram.models.auth.store import get_store
         get_store().subscribe(lambda _event: changes.signal(TOPIC))
     except Exception:  # noqa: BLE001 - the overview still reads on its other changes
-        pass
+        _log.debug("routing overview does not follow credential changes", exc_info=True)
 
     @app.get("/api/routing/overview")
     def api_routing_overview(window: float = QParam(1800, ge=60, le=7 * 86400)):

@@ -5,10 +5,10 @@ import threading
 import time
 from typing import Any
 
-from ..common.base import StaleElement
-from ..common.base import (BadArgument, ComputerUseError, NotAnswering, PermissionMissing, NotDispatched,
+from ..cross_platform.base import StaleElement
+from ..cross_platform.base import (BadArgument, ComputerUseError, NotAnswering, PermissionMissing, NotDispatched,
     check_cancelled as _check_cancelled)
-from ..common.tree import Node, TRANSPARENT_ROLES, leave_out, rebind
+from ..cross_platform.tree import Node, TRANSPARENT_ROLES, leave_out, rebind
 from .frameworks import (ACTION_TIMEOUT, ANSWER_TIMEOUT, MAX_DEPTH, MAX_NODES, SCREEN_RECORDING_MISSING,
     UNANSWERED_MAX, WindowState, _ATTRS, _ERROR_TYPE, _Frameworks, _INVALID_ELEMENT, _NOT_ANSWERED, _SECURE,
     _SETTABLE_ROLES, _TOGGLE_ROLES, _log)

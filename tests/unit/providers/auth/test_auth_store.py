@@ -321,30 +321,18 @@ def test_set_store_for_testing_override(tmp_path: Path):
     set_store_for_testing(None)
 
 
-# ---- a renamed provider (bailian -> alibaba-token-plan-cn) ----------------------
+# ---- a provider named by an alias (claude -> anthropic) ------------------------
 
-def test_a_key_added_under_an_old_name_lands_in_the_current_list(tmp_path: Path):
+def test_a_key_added_under_an_alias_lands_in_the_canonical_list(tmp_path: Path):
     s = AuthStore(root=tmp_path)
-    s.add_credential(_api_cred(provider="bailian", key="k-alias"))
-    s.add_credential(_api_cred(provider="alibaba-token-plan-cn", key="k-canon"))
-    pool = s.get("alibaba-token-plan-cn")
-    assert pool.provider_id == "alibaba-token-plan-cn"
+    s.add_credential(_api_cred(provider="claude", key="k-alias"))
+    s.add_credential(_api_cred(provider="anthropic", key="k-canon"))
+    pool = s.get("anthropic")
+    assert pool.provider_id == "anthropic"
     assert [c.payload.auth_value for c in pool.credentials] == ["k-alias", "k-canon"]
-    assert not (tmp_path / "auth" / "bailian").exists()
-    s.delete_provider("bailian")
-    assert s.get("alibaba-token-plan-cn").credentials == []
-
-
-def test_an_old_file_under_an_old_name_carries_over_to_the_current_one(tmp_path: Path):
-    legacy = tmp_path / "auth" / "bailian" / "default.json"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text(json.dumps({"provider_id": "bailian", "account_id": "default", "credentials": [
-        {"credential_id": "c1", "kind": "api_key", "payload": {"kind": "api_key", "auth_value": "sk-legacy"}}]}))
-    s = AuthStore(root=tmp_path)
-    # The key is Alibaba Cloud's: every way of it that takes a key lists it.
-    from openprogram.models.auth.company_keys import key_ways
-    assert [p.provider_id for p in s.list_pools()] == sorted(key_ways("alibaba"))
-    assert s.get("alibaba-token-plan-cn").credentials[0].payload.auth_value == "sk-legacy"
+    assert not (tmp_path / "auth" / "claude").exists()
+    s.delete_provider("claude")
+    assert s.get("anthropic").credentials == []
 
 
 # ---- several writers -----------------------------------------------------------

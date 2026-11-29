@@ -182,7 +182,7 @@ def resolve_target(model: Any, conversation_id: Any) -> tuple[str, str | None]:
         if not isinstance(conversation_id, str) or not _CONVERSATION_ID.fullmatch(conversation_id):
             raise OpenAIError(400, "conversation_id is not a conversation id",
                               param=CONVERSATION_FIELD)
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         row = default_db().get_session(conversation_id)
         if not isinstance(row, dict):
@@ -204,7 +204,7 @@ def resolve_target(model: Any, conversation_id: Any) -> tuple[str, str | None]:
 
 
 def _new_conversation(agent_id: str) -> str:
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     db = default_db()
     for _ in range(8):

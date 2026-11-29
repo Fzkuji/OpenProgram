@@ -792,7 +792,17 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
 
     case 'context': {
       const conv = ctx.currentConversation;
-      ctx.client.send({ action: 'context', session_id: conv ?? '' });
+      if (!conv) {
+        ctx.pushSystem('No conversation yet: the context is empty.');
+        return true;
+      }
+      void backendFetch(`${backendBase()}/api/sessions/${encodeURIComponent(conv)}/context`)
+        .then(async (response) => {
+          const data = await response.json().catch(() => ({})) as Record<string, any>;
+          if (!response.ok || data.error) throw new Error(data.error ?? data.detail ?? `HTTP ${response.status}`);
+          ctx.pushSystem(contextBreakdownText(data));
+        })
+        .catch((error) => ctx.pushSystem(`Context failed: ${requestError(error)}`));
       return true;
     }
 
@@ -1081,4 +1091,27 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       // may handle it. We still forward so the user can see what happened.
       return false;
   }
+}
+
+/** /context as text: the same five categories as the Web context panel
+ *  (apps/web/components/chat/badges/context-breakdown-panel.tsx). */
+export function contextBreakdownText(d: Record<string, any>): string {
+  const n = (key: string) => Math.max(0, Number(d[key]) || 0);
+  const rows: [string, number][] = [
+    ['System prompt', n('system_prompt') + n('skills')],
+    ['Tools', n('tools_schema') + n('tools_deferred_catalog') + n('mcp_tools') + n('mcp_tools_deferred')],
+    ['Memory', n('memory')],
+    ['Conversation', n('messages')],
+    ['Unclassified', n('unclassified')],
+  ];
+  const used = n('total_used') || rows.reduce((sum, [, tokens]) => sum + tokens, 0);
+  const window = n('window') || n('context_window');
+  const fmt = (tokens: number) => tokens.toLocaleString('en-US');
+  const share = (tokens: number) => (window ? ` ${((tokens / window) * 100).toFixed(1)}%` : '');
+  const width = Math.max(...rows.map(([label]) => label.length));
+  const head = window
+    ? `Context: ${fmt(used)} of ${fmt(window)} tokens${share(used)}${d.model ? ` · ${d.model}` : ''}`
+    : `Context: ${fmt(used)} tokens${d.model ? ` · ${d.model}` : ''}`;
+  return [head, ...rows.filter(([, tokens]) => tokens > 0)
+    .map(([label, tokens]) => `  ${label.padEnd(width)}  ${fmt(tokens).padStart(9)}${share(tokens)}`)].join('\n');
 }

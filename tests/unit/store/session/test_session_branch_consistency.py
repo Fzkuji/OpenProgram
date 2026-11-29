@@ -47,7 +47,7 @@ def _run(coro):
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     s = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: s)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: s)
     import openprogram.state.store.session.session_store as ss_mod
     monkeypatch.setattr(ss_mod.shared, "_default_store", s)
     # The test HOME is shared by the whole run; executions other tests left
@@ -118,7 +118,7 @@ def test_rewind_syncs_mirror_so_save_session_cannot_revert_it(
     """THE defect: rewind_to wrote the store head directly, leaving
     _sessions[sid]["head_id"] on the rewound node. _save_session then
     flushed that stale head back and silently undid the rewind."""
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
 
     ids = _two_turns(store)
     srv._sessions["s1"] = {
@@ -162,7 +162,7 @@ def test_rewind_to_returns_new_head_for_mirror_sync(store):
 
 
 def test_rewind_ws_defaults_to_read_only_plan(srv, monkeypatch):
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
 
     monkeypatch.setattr(srv, "_is_run_active", lambda _sid: False)
     monkeypatch.setattr(
@@ -190,7 +190,7 @@ def test_rewind_ws_defaults_to_read_only_plan(srv, monkeypatch):
 
 
 def test_rewind_ws_apply_requires_plan_identity(srv, monkeypatch):
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
 
     monkeypatch.setattr(srv, "_is_run_active", lambda _sid: False)
     ws = FakeWS()
@@ -216,7 +216,7 @@ def test_set_active_head_refreshes_messages_mirror(store, srv):
 
 
 def test_conversation_checkout_shares_files_without_alignment(store, srv, monkeypatch):
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
     from openprogram.runtime.conversation.rewinds.rewind_marks import take_rewind_note
     ids = _two_turns(store)
     _last_turn_edited_a_file(store, ids)
@@ -230,7 +230,7 @@ def test_conversation_checkout_shares_files_without_alignment(store, srv, monkey
 def test_checkout_head_race_keeps_head_and_alignment_unchanged(
     store, srv, monkeypatch,
 ):
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     ids = _two_turns(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda _sid: False)
@@ -249,7 +249,7 @@ def test_checkout_head_race_keeps_head_and_alignment_unchanged(
 
 
 def test_legacy_keep_current_files_still_works_after_more_messages(store, srv):
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
     ids = _two_turns(store)
     store.update_session("s1", workspace_alignment={"status": "mismatch", "target_head_id": ids[1]})
     ws = FakeWS()
@@ -265,7 +265,7 @@ def test_attach_branch_invalidates_message_cache(store, srv):
     before it is stale. The attach handler previously left that cache
     (and the conv mirror) untouched, so readers kept the pre-attach view
     until a refresh."""
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     ids = _two_turns(store)
     # A second branch off m1 to attach.
@@ -301,7 +301,7 @@ def test_attach_branch_invalidates_message_cache(store, srv):
 def test_manual_cross_session_attach_has_no_spawn_marker(store, srv):
     """A user-authored cross-session embed is not an agent spawn."""
     from openprogram.state.store.session.graph.builder import build_session_graph
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     source_ids = _two_turns(store, "source")
     anchor_ids = _two_turns(store, "anchor")
@@ -321,7 +321,7 @@ def test_manual_cross_session_attach_has_no_spawn_marker(store, srv):
 
 
 def test_delete_branch_drops_deleted_rows_from_mirror(store, srv):
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     ids = _two_turns(store)
     # An edit of the second question forks at the first reply, so the
@@ -355,7 +355,7 @@ def _edit_second_question(store: SessionStore, sid: str = "s1") -> None:
 def test_branch_actions_refuse_while_run_active(
     store, srv, monkeypatch, action, cmd, frame, errkey,
 ):
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     _two_turns(store)
     _edit_second_question(store)
@@ -370,7 +370,7 @@ def test_branch_actions_refuse_while_run_active(
 
 
 def test_merge_refuses_while_run_active(store, srv, monkeypatch):
-    from openprogram.interfaces.server.ws_actions import merge as merge_actions
+    from openprogram.interfaces.server.websocket_actions import merge as merge_actions
 
     _two_turns(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
@@ -385,7 +385,7 @@ def test_merge_refuses_while_run_active(store, srv, monkeypatch):
 def test_merge_refuses_when_a_peer_is_running(store, srv, monkeypatch):
     """The guard covers peers, not just the target — a merge consumes the
     peer branches too."""
-    from openprogram.interfaces.server.ws_actions import merge as merge_actions
+    from openprogram.interfaces.server.websocket_actions import merge as merge_actions
 
     _two_turns(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: sid == "peer")
@@ -399,7 +399,7 @@ def test_merge_refuses_when_a_peer_is_running(store, srv, monkeypatch):
 
 def test_checkout_goes_ahead_while_a_run_is_active(store, srv, monkeypatch):
     """Switching is a view change; a running turn never refuses it."""
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     ids = _two_turns(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
@@ -412,7 +412,7 @@ def test_checkout_goes_ahead_while_a_run_is_active(store, srv, monkeypatch):
 
 
 def test_rewind_refuses_while_run_active(store, srv, monkeypatch):
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
 
     ids = _two_turns(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
@@ -429,7 +429,7 @@ def test_rewind_refuses_while_run_active(store, srv, monkeypatch):
 
 def test_branch_actions_still_work_when_no_run_active(store, srv, monkeypatch):
     """The guard must not block the normal path."""
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     ids = _two_turns(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: False)
@@ -451,7 +451,7 @@ def test_chat_event_chain_forwards_every_envelope(monkeypatch, evt_type):
     it — the user saw the context ring move with no explanation. The chat
     turn's event sink forwards every envelope it does not consume."""
     import types
-    from openprogram.interfaces.server.ws_actions.chat.turn import _agent_event_sink
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _agent_event_sink
 
     forwarded: list[dict] = []
     server = types.SimpleNamespace(_broadcast_envelope=forwarded.append,
@@ -606,7 +606,7 @@ def test_interrupted_exec_tree_keeps_the_restart_reason():
 def test_attach_failure_reports_error_and_logs(store, srv, monkeypatch):
     logged: list[str] = []
     monkeypatch.setattr(srv, "_log", lambda m: logged.append(m))
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     _two_turns(store)
     ws = FakeWS()
@@ -623,7 +623,7 @@ def test_attach_failure_reports_error_and_logs(store, srv, monkeypatch):
 def test_merge_failure_is_logged(store, srv, monkeypatch):
     logged: list[str] = []
     monkeypatch.setattr(srv, "_log", lambda m: logged.append(m))
-    from openprogram.interfaces.server.ws_actions import merge as merge_actions
+    from openprogram.interfaces.server.websocket_actions import merge as merge_actions
 
     ws = FakeWS()
     _run(merge_actions.handle_merge_branches(ws, {"session_id": "s1"}))
@@ -633,7 +633,7 @@ def test_merge_failure_is_logged(store, srv, monkeypatch):
 
 
 def test_delete_nodes_splices_and_undo_restores(store, srv):
-    from openprogram.interfaces.server.ws_actions import dag_nodes
+    from openprogram.interfaces.server.websocket_actions import dag_nodes
 
     ids = _two_turns(store)
     srv._sessions["s1"] = {
@@ -652,7 +652,7 @@ def test_delete_nodes_splices_and_undo_restores(store, srv):
 
 
 def test_delete_nodes_refuses_while_run_active(store, srv, monkeypatch):
-    from openprogram.interfaces.server.ws_actions import dag_nodes
+    from openprogram.interfaces.server.websocket_actions import dag_nodes
 
     ids = _two_turns(store)
     # The delete touches the selected branch, where a turn runs: only the

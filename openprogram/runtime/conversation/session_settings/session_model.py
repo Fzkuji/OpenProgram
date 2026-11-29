@@ -73,7 +73,7 @@ def _session_pin(session_id: Optional[str]) -> tuple[Optional[str], Optional[str
             from openprogram.models.providers.catalog.models import split_model_ref
             return split_model_ref(override)
         if getattr(request, "branch_id", None):
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             from openprogram.state.store.session.branch_config import config_for_branch
             config = config_for_branch(default_db().get_session(session_id) or {}, request.branch_id)
             return config.get("provider_override"), config.get("model_override")

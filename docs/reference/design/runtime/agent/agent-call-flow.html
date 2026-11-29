@@ -91,6 +91,6 @@
 <li>Delete the duplicate writes in <code translate="no">turn_lifecycle.py</code> (<code translate="no">fold_error_into_placeholder</code>).</li>
 <li>Verify chat end to end: bubbles, cards, tokens, stop, fork.</li>
 </ol>
-<p class="note">The front end is unaffected: <code translate="no">_node_to_msg</code> (<code translate="no">state/store/session/_msg_adapter.py</code>) still returns <code translate="no">assistant</code>; storage has only <code translate="no">user</code>, <code translate="no">llm</code>, <code translate="no">code</code>. Keep the prompt-cache prefix stable, and <code translate="no">_run_loop_blocking</code> as the test seam.</p>
+<p class="note">The front end is unaffected: <code translate="no">_node_to_msg</code> (<code translate="no">state/store/session/_message_adapter.py</code>) still returns <code translate="no">assistant</code>; storage has only <code translate="no">user</code>, <code translate="no">llm</code>, <code translate="no">code</code>. Keep the prompt-cache prefix stable, and <code translate="no">_run_loop_blocking</code> as the test seam.</p>
 
 <p class="next"><a href="../dag/overview.html">Session DAG design</a></p>

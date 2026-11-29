@@ -15,14 +15,12 @@ delete in the same store.
 """
 from __future__ import annotations
 
-import os
 import shutil
 
 from . import shared
 
 TRASH_DIR = ".deleted-nodes"
 TRASH_TTL = 24 * 3600
-_ANY = object()
 
 
 class NodeDeletionError(ValueError):

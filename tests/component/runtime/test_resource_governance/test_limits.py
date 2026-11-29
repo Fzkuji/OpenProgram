@@ -5,7 +5,7 @@ from openprogram.runtime.jobs.resource_governance import (
     ResourceLimitError,
     save_session_resource_limits,
 )
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.models.usage.event import UsageEvent
 from ._support import (
     Job,
@@ -78,7 +78,7 @@ def test_only_owner_can_save_session_resource_limits(
 ) -> None:
     db = SessionDB(tmp_path / "sessions")
     db.create_session("s1", "main")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.runtime.permissions.authority.owner_principal_id", lambda: "owner/install/1234567890abcdef")
 
     with pytest.raises(PermissionError):

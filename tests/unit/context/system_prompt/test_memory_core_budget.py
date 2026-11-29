@@ -19,7 +19,6 @@ import pytest
 
 from openprogram.state.memory.management import MemoryConfig, MemoryWorkspace
 from openprogram.state.memory.runtime.derived_views import (
-    promote_legacy_core,
     render_core_block,
 )
 from openprogram.state.memory.runtime.memory_guide import split as _split_guide
@@ -126,38 +125,6 @@ def test_an_oversized_block_no_longer_refuses_a_transaction(tmp_path: Path, chat
     assert space._synchronize().endswith("blocks")
     assert space.last_core_block.dropped
     assert (space.memory_dir / "topics" / "note.md").is_file()
-
-
-def test_a_hand_written_root_block_moves_into_topics(tmp_path: Path):
-    space = _workspace(tmp_path, limit=2_000)
-    (space.stage_dir / "core.md").write_text(
-        "# Core\n" + _paragraph(0, "Written before the block was derived."),
-        encoding="utf-8",
-    )
-
-    assert promote_legacy_core(space.stage_dir) is True
-
-    master = (space.stage_dir / "topics" / "core.md").read_text(encoding="utf-8")
-    assert "Written before the block was derived." in master
-    assert f"]({LINK})" in master, "a chat link survives the move"
-    assert promote_legacy_core(space.stage_dir) is False, "it moves once"
-
-
-def test_a_root_block_the_topic_format_cannot_parse_is_left_alone(tmp_path: Path):
-    """Replacing it with an empty render would destroy the only copy."""
-    space = _workspace(tmp_path, limit=2_000)
-    (space.stage_dir / "core.md").write_text(
-        "# Core\n\nA bare sentence with no footnote and no block ID.\n",
-        encoding="utf-8",
-    )
-
-    assert promote_legacy_core(space.stage_dir) is False
-    assert not (space.stage_dir / "topics" / "core.md").exists()
-
-    render_core_block(space.stage_dir, budget_tokens=2_000)
-    assert "A bare sentence" in (
-        space.stage_dir / "core.md"
-    ).read_text(encoding="utf-8")
 
 
 def test_a_heading_cut_off_from_its_paragraphs_is_not_rendered(tmp_path: Path):

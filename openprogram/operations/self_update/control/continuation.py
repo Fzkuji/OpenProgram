@@ -97,7 +97,7 @@ def blocking_executions(store, record, executions, session_id):
 
 def reconcile(runner):
     from openprogram.runtime.permissions.authority import owner_principal_id
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from .maintenance import load_maintenance
 
     store = SelfUpdateStore()

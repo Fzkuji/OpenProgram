@@ -31,7 +31,7 @@ class DesktopLink(Protocol):
 
     ``ws`` values are the interface's own connection objects; the core only
     passes them back. Binding identities and revisions are documented on the
-    Server's implementation (``ws_actions/webtab.py``).
+    Server's implementation (``websocket_actions/webtab.py``).
     """
 
     def connections(self) -> list[Any]: ...

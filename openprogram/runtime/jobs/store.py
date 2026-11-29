@@ -27,7 +27,6 @@ startup.
 from __future__ import annotations
 
 import json
-import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Callable, Optional
@@ -41,21 +40,12 @@ from openprogram.runtime.jobs.types import (
     can_transition,
 )
 import logging
+from openprogram.host._platform.locking import KeyedLocks
 
 _log = logging.getLogger(__name__)
 
 
-_locks: dict[str, threading.Lock] = {}
-_locks_master = threading.Lock()
-
-
-def _session_lock(session_id: str) -> threading.Lock:
-    with _locks_master:
-        lk = _locks.get(session_id)
-        if lk is None:
-            lk = threading.Lock()
-            _locks[session_id] = lk
-        return lk
+_session_lock = KeyedLocks()
 
 
 @contextmanager

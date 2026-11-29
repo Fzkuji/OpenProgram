@@ -31,7 +31,7 @@ from openprogram.state.store.session.graph.builder import build_session_graph
 @pytest.fixture
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionStore:
     st = SessionStore(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: st)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: st)
     return st
 
 
@@ -273,7 +273,7 @@ def test_transcript_graph_preserves_semantics_without_computing_geometry(store, 
     monkeypatch.setattr(graph_layout, 'compute_depth', forbidden)
     semantic = build_session_graph('s1', ids[-1], include_layout=False)
     assert semantic == [{k:v for k,v in row.items() if k not in ('_depth','_lane','_tier')} for row in full]
-    from openprogram.interfaces.server.ws_actions.session import _annotate_spawn_origin, splice_compaction_event_rows
+    from openprogram.interfaces.server.websocket_actions.session import _annotate_spawn_origin, splice_compaction_event_rows
     _annotate_spawn_origin(full)
     _annotate_spawn_origin(semantic)
     assert _row(semantic, 'spawn-root')['spawned_from']['caller_id'] == ids[1]

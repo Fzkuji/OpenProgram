@@ -52,25 +52,6 @@ class FinalizationOperations:
         )
 
 
-    def abandon_stopping_job(
-        self, job_id: str, *, owner_instance_id: str, lease_generation: int,
-    ) -> bool:
-        """Revoke a failed stopping claim so reconciliation can finish it."""
-        with self._write() as tables:
-            self.ledger.ensure_job_session(tables, job_id)
-            if self._pending_finalization(tables, job_id):
-                return False
-            return tables.update(
-                "job_admissions",
-                {
-                    "owner_instance_id": None,
-                    "lease_generation": lambda row: row["lease_generation"] + 1,
-                },
-                job_id=job_id, state="stopping",
-                owner_instance_id=owner_instance_id, lease_generation=lease_generation,
-            ) == 1
-
-
     def request_stop(self, job_id: str, reason_code: str) -> None:
         now = time.time()
         with self._write() as tables:

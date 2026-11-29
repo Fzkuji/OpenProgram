@@ -24,7 +24,7 @@ def session_workdir_for(session_id: str) -> Optional[Path]:
     if not session_id:
         return None
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         store = default_db()
     except Exception:
         return None

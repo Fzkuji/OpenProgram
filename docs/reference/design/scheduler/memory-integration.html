@@ -1,7 +1,6 @@
 <title>Memory interface</title>
 <meta name="description" content="How Scheduler tasks reference Memory records through stable IDs without shared state or transactions.">
 <meta name="covers" content="openprogram/runtime/scheduler/service.py openprogram/state/memory/scheduler.py openprogram/programs/tools/jobs/cron/">
-<span id="commitments-migration"></span>
 <h1>Memory interface</h1>
 
 <figure>
@@ -76,17 +75,6 @@
 </tbody>
 </table>
 <p class="note">Deleted content stays recoverable from reachable Git history if it was committed, the repository exists and history was not rewritten. <code translate="no">memory_get</code> queries only HEAD, so an old ID is not queryable through the API.</p>
-
-<h2>Legacy Commitments</h2>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Record</th><th scope="col">Becomes</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">open</code>, dated</th><td>Enabled one-time task at 09:00 local on that date</td></tr>
-<tr><th scope="row"><code translate="no">open</code>, undated</th><td>Paused one-time draft keeping text and provenance until the owner sets a time</td></tr>
-<tr><th scope="row">Original file</th><td><code translate="no">commitments.jsonl</code> moves to the Scheduler migration archive; repeated startups create no duplicates</td></tr>
-<tr><th scope="row">Memory writer</th><td>No <code translate="no">record_commitments</code> tool or prompts. The old parser stays only for migration.</td></tr>
-</tbody>
-</table>
 
 <p>Where the user sees and edits the tasks: <a href="tasks-page.html">Tasks page</a>.</p>
 

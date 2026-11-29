@@ -20,6 +20,7 @@ import time
 from typing import Callable
 
 from openprogram.host._platform.runtime_layout import Layout, valid_id
+from openprogram.host._platform.filesystem import sync_directory
 
 SCHEMA = 1
 LOCK_BREAK_SECONDS = 10.0
@@ -157,16 +158,6 @@ def read_or_recover(layout: Layout) -> Pointer:
     return read(layout)
 
 
-def _fsync_directory(path: Path) -> None:
-    if _WINDOWS:
-        return
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def _replace(source: Path, target: Path) -> None:
     """Rename ``source`` over ``target`` durably."""
     if _WINDOWS:
@@ -186,7 +177,7 @@ def _replace(source: Path, target: Path) -> None:
         _retrying(attempt)
         return
     os.replace(source, target)
-    _fsync_directory(target.parent)
+    sync_directory(target.parent)
 
 
 def _write_durably(path: Path, data: bytes) -> None:

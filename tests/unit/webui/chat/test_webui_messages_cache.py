@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     actually has somewhere to read from.
     """
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db",
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db",
                         lambda: db)
     # A last used model recorded by another test would pin every new
     # conversation here; each test starts from its own config.
@@ -264,29 +264,6 @@ def test_set_active_head_to_none_clears(server) -> None:
     srv._set_active_head("c1", None)
     assert db.get_session("c1")["head_id"] is None
     assert conv["head_id"] is None
-
-
-def test_deepest_leaf_db_finds_subtree_tip(server) -> None:
-    from openprogram.interfaces.server.server_runtime import session_persistence
-
-    _srv, db = server
-    db.create_session("c1", "main")
-    # root → a → b (leaf t=2)
-    #          → c → d (leaf t=4)
-    db.append_message("c1", {"id": "root", "role": "user", "content": "x",
-                              "timestamp": 1.0, "predecessor": None})
-    db.append_message("c1", {"id": "a", "role": "assistant", "content": "x",
-                              "timestamp": 1.5, "predecessor": "root"})
-    db.append_message("c1", {"id": "b", "role": "user", "content": "x",
-                              "timestamp": 2.0, "predecessor": "a"})
-    db.append_message("c1", {"id": "c", "role": "user", "content": "x",
-                              "timestamp": 3.0, "predecessor": "a"})
-    db.append_message("c1", {"id": "d", "role": "assistant", "content": "x",
-                              "timestamp": 4.0, "predecessor": "c"})
-
-    assert session_persistence._deepest_leaf_db("c1", "a") == "d"
-    assert session_persistence._deepest_leaf_db("c1", "b") == "b"
-    assert session_persistence._deepest_leaf_db("c1", "missing") is None
 
 
 def test_agent_method_result_persists_via_append_msg(server) -> None:

@@ -2,7 +2,7 @@
 
 Two pieces glued to :class:`mcp.client.auth.OAuthClientProvider`:
 
-  * :func:`open_browser_redirect` — opens the authorisation URL in the
+  * ``_make_redirect_handler(port)`` — opens the authorisation URL in the
     user's default browser. Hands control back immediately; the user
     completes consent in the browser.
   * :class:`LocalhostCallback` — an ephemeral HTTP server that captures
@@ -132,13 +132,6 @@ def _make_redirect_handler(callback_port: int):
                 _log.debug("browser open failed for MCP OAuth", exc_info=True)
 
     return _redirect
-
-
-# Back-compat module-level export — uses port 0 so the SSH hint will
-# show ``ssh -L 0:127.0.0.1:0``. Always prefer ``_make_redirect_handler``
-# when the callback port is known (every new code path passes it).
-async def open_browser_redirect(url: str) -> None:
-    await _make_redirect_handler(0)(url)
 
 
 def _can_open_browser() -> bool:

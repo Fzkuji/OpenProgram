@@ -326,7 +326,7 @@ export function sendChatMessage({
   const note = applicationNote(sessionId);
   if (note) payload.application_note = note;
   if (attachments && attachments.length > 0) {
-    // Backend (ws_actions/chat/turn.py) reads ``attachments`` and dispatcher
+    // Backend (websocket_actions/chat/turn.py) reads ``attachments`` and dispatcher
     // (TurnRequest.attachments) folds them into the user message as
     // ImageContent blocks. Strip any data-URL prefix the caller might
     // have left behind — backend expects pure base64.

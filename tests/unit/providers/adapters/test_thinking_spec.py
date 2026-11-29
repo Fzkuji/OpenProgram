@@ -5,12 +5,9 @@ Since Task 6 the config lives under provider.json's ``thinking`` key
 primary in-tree path; the legacy standalone fallback + DeprecationWarning
 is covered by ``test_legacy_standalone_fallback``.
 """
-import json
-import warnings
 
 import pytest
 
-from openprogram.models.providers.settings import thinking_spec
 from openprogram.models.providers.settings import cache_spec
 from openprogram.models.providers.settings.thinking_spec import (
     derive_thinking_levels,
@@ -124,29 +121,8 @@ def test_default_effort():
     assert get_default_effort("google") == "medium"
 
 
-def test_reads_from_provider_json_no_deprecation():
-    """In-tree providers read the folded provider.json['thinking'] block —
-    the legacy standalone fallback must NOT fire (no DeprecationWarning)."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", DeprecationWarning)
-        assert get_thinking_spec("anthropic")["wire_format"] == "effort_string"
-        assert cache_spec.get_cache_spec("anthropic")["mode"] == "explicit"
+def test_reads_from_provider_json():
+    """In-tree providers read the provider.json['thinking'] and ['cache'] blocks."""
+    assert get_thinking_spec("anthropic")["wire_format"] == "effort_string"
+    assert cache_spec.get_cache_spec("anthropic")["mode"] == "explicit"
 
-
-def test_legacy_standalone_fallback(tmp_path, monkeypatch):
-    """An out-of-tree provider dir with only a standalone thinking.json still
-    loads, and hitting the fallback emits a DeprecationWarning (kept one
-    version for community dirs not yet folded into provider.json)."""
-    pdir = tmp_path / "community_x"
-    pdir.mkdir()
-    (pdir / "thinking.json").write_text(
-        json.dumps({"wire_format": "effort_string", "effort_map": {"low": "low"}})
-    )
-    (pdir / "cache.json").write_text(json.dumps({"mode": "auto"}))
-    monkeypatch.setattr(thinking_spec, "_PROVIDERS_DIR", tmp_path)
-    invalidate_cache()
-    cache_spec.invalidate_cache()
-    with pytest.warns(DeprecationWarning):
-        assert get_thinking_spec("community-x")["effort_map"] == {"low": "low"}
-    with pytest.warns(DeprecationWarning):
-        assert cache_spec.get_cache_spec("community-x")["mode"] == "auto"

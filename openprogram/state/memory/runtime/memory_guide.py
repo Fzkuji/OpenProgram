@@ -393,17 +393,5 @@ def prompt_text(memory_dir: Path) -> str:
     shown = data[:limit].decode("utf-8", errors="ignore").strip()
     if len(data) > limit:
         shown += "\n… (MEMORY.md continues; read it for the rest)"
-    if not core:
-        core = _legacy_core(Path(memory_dir))
     return "\n\n".join(part for part in (shown, tail, core) if part)
 
-
-def _legacy_core(memory_dir: Path) -> str:
-    """A root ``core.md`` from before the core moved into this file; the
-    next write renders it here and removes it."""
-    try:
-        text = (memory_dir / "core.md").read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
-    body = [line for line in text.splitlines() if not line.startswith("# ")]
-    return text if "\n".join(body).strip() else ""

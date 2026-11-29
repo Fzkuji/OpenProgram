@@ -36,11 +36,12 @@ import logging
 import os
 import random
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
 
 if TYPE_CHECKING:
-    from openprogram.models.providers.utils.failures.errors import (
+    from openprogram.models.providers.failures.errors import (
         ErrorReason,
         LLMError,
         RetryInfo,
@@ -220,7 +221,7 @@ def _build_llm_error(
     RuntimeError. Localised to this helper so the two retry loops
     stay tidy.
     """
-    from openprogram.models.providers.utils.failures.errors import (
+    from openprogram.models.providers.failures.errors import (
         LLMError,
         classify_error,
         had_image as _had_image,
@@ -295,7 +296,7 @@ def _fire_on_retry(
     """
     if on_retry is None:
         return
-    from openprogram.models.providers.utils.failures.errors import (
+    from openprogram.models.providers.failures.errors import (
         RetryInfo,
         classify_error,
     )
@@ -386,8 +387,10 @@ _current_direct_content: contextvars.ContextVar[Optional[list[dict]]] = (
 )
 
 
-_current_agent_options: contextvars.ContextVar[dict] = contextvars.ContextVar(
-    "_current_agent_options", default={}
+# Read-only default: every context that has set nothing shares this one
+# object, so a write into it would leak to all of them.
+_current_agent_options: contextvars.ContextVar[Mapping[str, Any]] = contextvars.ContextVar(
+    "_current_agent_options", default=MappingProxyType({})
 )
 
 _current_instructions: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
@@ -458,7 +461,7 @@ def _run_async(coro):
 async def _reap_loop_clients() -> None:
     """Close shared httpx clients bound to the running loop (best-effort)."""
     try:
-        from openprogram.models.providers.utils.http_transport.http_client import (
+        from openprogram.models.providers.http_transport.http_client import (
             aclose_current_loop_clients,
         )
 

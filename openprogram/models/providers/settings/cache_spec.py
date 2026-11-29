@@ -21,7 +21,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
-from openprogram.models.providers.settings.thinking_spec import _load_folded
+from openprogram.models.providers.settings.thinking_spec import provider_json_block
 
 # Providers that share another provider's cache config (same API).
 _CACHE_ALIASES: dict[str, str] = {
@@ -45,7 +45,7 @@ def get_cache_spec(provider_id: str) -> dict[str, Any]:
         return _NONE_FALLBACK
     resolved = _CACHE_ALIASES.get(provider_id, provider_id)
     for dir_name in (resolved, resolved.replace("-", "_")):
-        spec = _load_folded(dir_name, "cache", "cache.json")
+        spec = provider_json_block(dir_name, "cache")
         if spec is not None:
             return spec
     return _NONE_FALLBACK

@@ -60,7 +60,7 @@ def _edit_target(arguments: Mapping[str, Any]) -> str | None:
 
 
 def _sessions():
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     return default_db()
 
@@ -217,6 +217,9 @@ class JournalState:
                                     item.get("thinking_signature"))
                     if item.get("redacted"):
                         block["redacted"] = True
+                    field = item.get("reasoning_field")
+                    if block["text"] and isinstance(field, str) and field:
+                        block["reasoning_field"] = field
                     blocks.append(block)
                 elif kind == "toolCall":
                     block = {

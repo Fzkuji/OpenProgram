@@ -12,16 +12,13 @@ docs, and a 2-5 step "how to get this working" recipe. Consumed by:
     ``setup_steps`` and ``signup_url`` after the user picks an
     unconfigured backend, so the CLI flow tells you where to go next
     without trying to handle key entry itself.
-  * ``apps/web/public/js/shared/ui.js`` (legacy plus-menu) — pulls ``tier``
-    into the Web Search chip tooltip ("Web Search · Brave · Free 2000
-    q/mo").
 
 Why a separate module:
 
   * The provider classes themselves only care about runtime config
     (env vars, endpoint URLs, HTTP transport). Stuffing freeform setup
     prose into each provider's docstring made it hard to surface
-    consistently across three UI surfaces; centralising here means the
+    consistently across UI surfaces; centralising here means the
     UIs can iterate independently from the search runtime.
   * Entries can exist for providers that aren't registered yet
     (moonshot / kimi / ollama-search). UI shows them as "not
@@ -51,8 +48,7 @@ class ProviderInfo:
     name: str
     description: str
     # Short pricing/availability tier blurb. Shown as a chip in the UI
-    # ("Free 1000 q/mo", "Pay-as-you-go", "Self-hosted", etc.). Keep
-    # under ~20 chars so it fits in the legacy tooltip.
+    # ("Free 1000 q/mo", "Pay-as-you-go", "Self-hosted", etc.).
     tier: str = ""
     # Where the user goes to get an API key / set up the backend. Set
     # to None when the backend doesn't need credentials (DDG, SearXNG).

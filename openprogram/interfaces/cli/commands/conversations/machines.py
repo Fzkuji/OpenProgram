@@ -8,6 +8,9 @@ the method's own schema checks them.
 from __future__ import annotations
 
 import json
+import logging
+
+_log = logging.getLogger(__name__)
 
 
 def _load_kinds() -> None:
@@ -15,7 +18,8 @@ def _load_kinds() -> None:
     try:
         import openprogram.programs  # noqa: F401
     except Exception:
-        pass
+        # Programs are optional here: without them only the host's own methods are listed.
+        _log.debug("Programs did not load; their machine methods are not known", exc_info=True)
 
 
 def _print_list(show_kinds: bool) -> int:

@@ -20,9 +20,10 @@ _DESCRIPTION = (
     "Replace an exact string in an existing file with a new string.\n"
     "\n"
     "- Paths MUST be absolute.\n"
-    "- `old_string` must match the target text EXACTLY including whitespace and "
-    "indentation. If it isn't unique in the file, either add more surrounding "
-    "context to make it unique, or pass `replace_all=true`.\n"
+    "- `old_string` must match the target text exactly, including indentation. "
+    "Line endings, `read` line-number prefixes, trailing spaces and curly quotes "
+    "are forgiven when the match stays unique. If it isn't unique in the file, "
+    "add more surrounding context, or pass `replace_all=true`.\n"
     "- Use `write` instead when creating a new file or completely rewriting one."
 )
 
@@ -43,7 +44,7 @@ def edit(file_path: str,
 
     Args:
         file_path: Absolute path of the file to edit.
-        old_string: Exact text to find (must match existing content byte-for-byte).
+        old_string: Text to find (exact, up to the normalizations described above).
         new_string: Replacement text (must differ from old_string).
         replace_all: Replace every occurrence of old_string. Default false.
     """
@@ -87,22 +88,24 @@ def edit(file_path: str,
         _log.debug("freshness check unavailable for %s", file_path, exc_info=True)
 
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        with open(file_path, "r", encoding="utf-8", errors="replace", newline="") as f:
             text = f.read()
     except Exception as e:
         return f"Error reading {file_path}: {type(e).__name__}: {e}"
 
-    count = text.count(old_string)
-    if count == 0:
+    from ._edit_match import plan_edit
+    match = plan_edit(text, old_string, new_string, replace_all)
+    if match.status == "not_found":
         return f"Error: old_string not found in {file_path}"
-    if count > 1 and not replace_all:
+    if match.status == "ambiguous":
+        where = (f" after normalizing {' and '.join(match.normalizations)}"
+                 if match.normalizations else "")
         return (
-            f"Error: old_string occurs {count} times in {file_path}. "
+            f"Error: old_string occurs {match.count} times in {file_path}{where}. "
             "Add surrounding context to make it unique, or set replace_all=true."
         )
-
-    new_text = (text.replace(old_string, new_string) if replace_all
-                else text.replace(old_string, new_string, 1))
+    new_text = match.new_text
+    assert new_text is not None
     # Back up pre-edit state for turn-scoped revert.
     try:
         prepared = checkpoint_before_edit(file_path)
@@ -133,8 +136,9 @@ def edit(file_path: str,
     from openprogram.runtime.events import emit_safe
     emit_safe("file.changed", "tool", {"path": file_path, "op": "edit"})
 
-    replaced = count if replace_all else 1
-    msg = f"Edited {file_path} ({replaced} replacement{'s' if replaced != 1 else ''})"
+    replaced = match.count
+    msg = (f"Edited {file_path} ({replaced} replacement{'s' if replaced != 1 else ''}"
+           f"{match.note()})")
     if outside_warning:
         msg = f"{outside_warning}\n{msg}"
     return msg

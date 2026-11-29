@@ -39,8 +39,8 @@
 <tr><th scope="row">附件</th><td>不支持或过大的文件给出明确反馈</td><td><code translate="no">image-attach.ts</code></td></tr>
 <tr><th scope="row">桌面启动</th><td>窗口以既定布局出现，不从角落缩放</td><td>已安装的桌面 App</td></tr>
 <tr><th scope="row">CLI 恢复</th><td>参数以目标会话到达 Ink 运行时</td><td><code translate="no">openprogram/interfaces/cli/ink.py</code>、<code translate="no">apps/cli/src/index.tsx</code></td></tr>
-<tr><th scope="row">SSO、语音、插件隔离</th><td>文档区分已实现和未实现的方法与供应商；社区插件执行符合隔离契约</td><td><code translate="no">models/auth/methods/sso.py</code>、<code translate="no">interfaces/speech/tts.py</code>、插件加载器</td></tr>
-<tr><th scope="row">函数恢复</th><td>同帧恢复与新建同级重试有区别；间接循环遵循递归策略</td><td><code translate="no">ws_actions/chat/retry.py</code>、<code translate="no">agent/call_state.py</code></td></tr>
+<tr><th scope="row">SSO、语音、插件隔离</th><td>文档区分已实现和未实现的方法与供应商；社区插件执行符合隔离契约</td><td><code translate="no">models/auth/methods/sso.py</code>、<code translate="no">interfaces/speech/text_to_speech.py</code>、插件加载器</td></tr>
+<tr><th scope="row">函数恢复</th><td>同帧恢复与新建同级重试有区别；间接循环遵循递归策略</td><td><code translate="no">websocket_actions/chat/retry.py</code>、<code translate="no">agent/call_state.py</code></td></tr>
 <tr><th scope="row">函数元数据</th><td>动态元数据和源码字面声明遵循表单契约</td><td>函数表单、元数据文档</td></tr>
 <tr><th scope="row">分发</th><td>Linux 桌面产物、升级失败恢复、手动工作流发布和沙箱门禁与安装文档一致</td><td>安装、源码升级、工作流发布</td></tr>
 <tr><th scope="row">命令注册表</th><td>重名有明确的查找顺序，菜单无歧义</td><td><code translate="no">runCommand</code>、命令菜单</td></tr>

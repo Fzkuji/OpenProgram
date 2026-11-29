@@ -24,7 +24,7 @@ import pytest
 @pytest.fixture
 def parent_store(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
 
     s = SessionStore(tmp_path / "sessions-git")
     monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
@@ -74,7 +74,7 @@ def fake_dispatcher(monkeypatch):
             "permission_mode": req.permission_mode,
             "permission_rules": req.permission_rules,
         })
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         store = default_db()
         # Pretend the dispatcher persisted a user + assistant pair.
         u_id = f"u_{len(captured['calls'])}"

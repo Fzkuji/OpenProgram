@@ -32,7 +32,7 @@ def save_meta(agent_id: str, session_id: str, meta: dict) -> None:
     ``agent_id`` is stored as a metadata tag (not a locator). The
     session is keyed by ``session_id`` alone.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     db = default_db()
     meta_fields = dict(meta)
     meta_fields.pop("id", None)
@@ -65,7 +65,7 @@ def list_sessions(agent_id: str = "") -> list[tuple[str, str]]:
     With ``agent_id`` empty (default) every session is listed; pass a
     specific agent_id to filter by that metadata tag.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     db = default_db()
     rows = db.list_sessions(agent_id=agent_id or None, limit=10_000,
                             include_archived=True)
@@ -92,7 +92,7 @@ def load_session(agent_id: str, session_id: str) -> Optional[dict]:
     cache. We filter the aggregated set to the head's branch so all
     surfaces agree on "this conversation" the way the web chat does.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.context.git import active_branch_chain, head_or_tip
     db = default_db()
     sess = db.get_session(session_id)
@@ -284,7 +284,7 @@ def _stringify_input(tool_msg: dict) -> str:
 def delete_session(agent_id: str, session_id: str) -> None:
     """Destroy a session by id. ``agent_id`` is ignored (kept only for
     call-site compatibility); SessionStore deletes by ``session_id``."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     default_db().delete_session(session_id)
 
 
@@ -295,6 +295,6 @@ def resolve_agent_for_conv(session_id: str) -> Optional[str]:
     agent a session belongs to. Reads the metadata tag from SessionStore
     (the old version scanned ghost per-agent dirs on disk and could not
     see store-native sessions at all)."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     sess = default_db().get_session(session_id)
     return (sess.get("agent_id") or None) if sess else None

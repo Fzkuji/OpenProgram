@@ -104,25 +104,29 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 </table>
 
 <ol>
-<li>把 hook 装进共享的 <code translate="no">.git/hooks</code>，每个 worktree 都有。</li>
+<li>真正运行时，把 hook 装进共享的 <code translate="no">.git/hooks</code>，每个 worktree 都有。</li>
 <li>拒绝不在 <code translate="no">dev</code> 上的来源。<code translate="no">main</code> 已是该来源的文件树时没有要同步的，直接到第 8 步。</li>
 <li>来源的文件树或摘要提到<a href="#retired-accounts">停用账号</a>时拒绝，并列出每处 <code translate="no">path:line</code>。每次调用都检查，dry run 也一样。</li>
 <li>扫描新增行中看起来真实的凭据（GitHub token、Anthropic API key、AWS access key、私钥块），命中就拒绝。AWS 文档里的示例 key 和测试里的单行 PEM 字符串不算。</li>
-<li>在来源提交的临时检出上跑 <code translate="no">scripts.docs_site.check --all</code>，失败就拒绝。</li>
+<li>在来源提交的临时检出上跑 <code translate="no">scripts.docs_site.check --all</code> 和 <code translate="no">scripts.docs_site.check_landing --source-only</code>，失败就拒绝。</li>
 <li>写提交说明：摘要、距上一次同步的本地提交数、<code translate="no">Local-Source:</code> trailer。</li>
 <li>用 <code translate="no">git commit-tree</code> 创建提交：来源的文件树，上一个 <code translate="no">main</code> 提交是唯一父提交（第一次同步没有），作者和提交者都是<a href="#publishing-identity">发布身份</a>。移动 <code translate="no">main</code>，把来源记入 <code translate="no">refs/publish/last</code>，下一次同步从这里开始计数。</li>
 <li>确认 GitHub 的 <code translate="no">main</code> 是本地 <code translate="no">main</code> 的更早位置后推送 <code translate="no">main</code>，所以只会 fast-forward。要上传的提交里有任何一个的作者或提交者不是发布身份，或提交说明提到停用账号时，拒绝推送。</li>
-<li>把新的 <code translate="no">main</code> 交给 <code translate="no">publish-updates.py run --commit &lt;main&gt;</code>（只含代码的标签加 <code translate="no">--release vX.Y.Z</code>）；功能发布跳过这一步。没有要同步的运行也会再跑一次，上传失败能自己补上。</li>
-<li>带 <code translate="no">--tag</code> 时给推上去的提交打标签并推送标签，然后 vX.Y.0 用这个标签启动 <code translate="no">release.yml</code> 并停下（工作流结束后再运行 <code translate="no">publish-updates.py announce</code>），其他版本运行 <code translate="no">publish-updates.py release-page --tag</code>。在移动任何东西之前，带标签的运行拒绝：
-<ul>
-<li>已经存在的标签，或不是 <code translate="no">vX.Y.Z</code>、<code translate="no">vX.Y.Z.W</code> 形式的标签；</li>
-<li><a href="#version-places">版本位置</a>不一致的源提交，逐处列出；</li>
-<li>缺少 <code translate="no">.github/release-notes/vX.Y.Z.md</code>（开头必须是 <code translate="no"># OpenProgram X.Y.Z Release Notes</code>，下面接 1 到 8 条编号要点 <code translate="no">1. …</code>，App 只显示这几条）的源提交；</li>
-<li><code translate="no">publish-updates.py plan --release</code> 拒绝的发布（退出码 3），例如运行时或外壳输入变了的纯代码版本（vX.Y.0 缺运行时层而被拒绝是预期的，只显示，因为它的工作流会构建这些层）；</li>
-<li>vX.Y.0 时，用 <code translate="no">--office-archive</code> 给出、却不是固定 <a href="#office-archive">Office 归档</a>的文件；或真正运行时，最新 release 和这个 tag 的草稿都没有归档（用 <code translate="no">gh</code> 询问）且没有给文件。给了文件就改为 seed 草稿。</li>
-</ul>
-<code translate="no">--dry-run</code> 运行这些检查，只跳过询问 GitHub 那一步，说明有没有给本地归档、是否一致，并显示这次发布。</li>
+<li>上传代码层：<code translate="no">publish-updates.py run --commit &lt;main&gt;</code>，只含代码的标签加 <code translate="no">--release</code>，vX.Y.0 不跑。没有要同步的调用也会跑这一步，上传失败能自己补上。</li>
+<li>带 <code translate="no">--tag</code> 时给推上去的提交打标签、推送标签并启动 <code translate="no">docs-pages.yml</code>；之后按<a href="#sync-and-release">对应的那一行</a>继续发布。</li>
 </ol>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">带标签的运行在动任何东西之前拒绝</th><th scope="col">情况</th></tr></thead>
+<tbody>
+<tr><th scope="row">标签</th><td>本地或 GitHub 上已经存在，或不是 <code translate="no">vX.Y.Z</code>、<code translate="no">vX.Y.Z.W</code> 形式</td></tr>
+<tr><th scope="row"><a href="#version-places">版本位置</a></th><td>源提交上有一处不一致，逐处列出</td></tr>
+<tr><th scope="row">发布说明</th><td>源提交缺少 <code translate="no">.github/release-notes/vX.Y.Z.md</code>，或它开头不是 <code translate="no"># OpenProgram X.Y.Z Release Notes</code>、下面不是 1 到 8 条编号要点（<code translate="no">1. …</code>，App 只显示这几条）</td></tr>
+<tr><th scope="row">更新计划</th><td><code translate="no">publish-updates.py plan --release</code> 拒绝（退出码 3），例如运行时或外壳输入变了的纯代码版本。vX.Y.0 缺运行时层而被拒绝只显示出来，因为它的工作流会构建这些层</td></tr>
+<tr><th scope="row"><a href="#office-archive">Office 归档</a>，vX.Y.0</th><td>用 <code translate="no">--office-archive</code> 给出的文件不是固定的那份；或真正运行时没有给文件，最新 release 和这个 tag 的草稿也都没有（用 <code translate="no">gh</code> 询问）。给了文件就用它 seed 草稿</td></tr>
+</tbody>
+</table>
+<p class="note"><code translate="no">--dry-run</code> 运行这些检查，只跳过询问 GitHub 那一步，说明有没有给本地归档、是否一致，并显示这次发布。</p>
 
 <h3 id="version-places">版本位置</h3>
 <p>版本号是 <code translate="no">X.Y.Z</code> 或 <code translate="no">X.Y.Z.W</code>，写在六个地方：</p>
@@ -154,15 +158,18 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 </details>
 
 <h2 id="publishing-identity">发布身份</h2>
-<p>仓库是 <code translate="no">Fzkuji/OpenProgram</code>，项目最初的仓库：<code translate="no">main</code> 上先是到 0.9.8 为止的历史，之后从 1.0.0 起是压缩提交。</p>
-<p>每个同步提交署名 <code translate="no">FuzzyKuji</code>，<code translate="no">9404270+FuzzyKuji@users.noreply.github.com</code>，也就是上传它的账号，GitHub 上新提交不再带主账号的邮箱；不论检出用什么身份提交，脚本都写这个署名，并拒绝上传含有其他署名的同步。只检查 GitHub 还没有的那一段 <code translate="no">main</code>，因为更早的历史有很多作者。</p>
-<p>上传本身走协作者账号 <code translate="no">FuzzyKuji</code>，不管 <code translate="no">gh</code> 当前切到哪个账号：脚本从 <code translate="no">gh</code> 取这个账号的令牌，并让 git 向 <code translate="no">gh</code> 要凭据，主账号的令牌不会用来上传。没有登录 <code translate="no">FuzzyKuji</code> 时，脚本在动任何东西之前就拒绝。</p>
-<p>1.0.0 到 1.3.0 是在 <code translate="no">FuzzyKuji/OpenProgram</code> 构建的，安装包留在那里，它们的发布说明也链接到那里。从 1.4.0 起，版本在 <code translate="no">Fzkuji/OpenProgram</code> 构建：</p>
-<ul>
-<li>下载链接、安装脚本和 App 的更新检查都从它读取，和源码链接一致。</li>
-<li>1.3.0 及更早的 App 检查的是构建它的那个仓库，所以要手动覆盖安装一次 1.4.0 或更新的版本。</li>
-<li><code translate="no">pyproject.toml</code>、<code translate="no">apps/desktop/package.json</code> 的作者和 README 的许可证一行保留 1.x 版本发布时的名字。</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">仓库</th><td><code translate="no">Fzkuji/OpenProgram</code>，项目最初的仓库：<code translate="no">main</code> 上先是到 0.9.8 为止的历史，之后从 1.0.0 起是压缩提交</td></tr>
+<tr><th scope="row">同步提交</th><td>署名 <code translate="no">FuzzyKuji</code>，<code translate="no">9404270+FuzzyKuji@users.noreply.github.com</code>，也就是上传它的账号；不论检出用什么身份提交都写这个署名，GitHub 上的提交不带主账号的邮箱</td></tr>
+<tr><th scope="row">推送之前</th><td>GitHub 还没有的那一段 <code translate="no">main</code> 只能有这个署名，否则什么都不上传；更早的历史有很多作者，不检查</td></tr>
+<tr><th scope="row">上传账号</th><td><code translate="no">FuzzyKuji</code>，不管 <code translate="no">gh</code> 当前切到哪个账号：脚本从 <code translate="no">gh</code> 取它的令牌，并让 git 向 <code translate="no">gh</code> 要凭据，主账号的令牌不会用来上传。没有这个登录时，真正运行一开始就停下</td></tr>
+<tr><th scope="row">1.0.0 到 1.3.0</th><td>在 <code translate="no">FuzzyKuji/OpenProgram</code> 构建，安装包留在那里，发布说明也链接到那里。这些 App 检查的是那个仓库，所以要手动覆盖安装一次 1.4.0 或更新的版本</td></tr>
+<tr><th scope="row">从 1.4.0 起</th><td>在 <code translate="no">Fzkuji/OpenProgram</code> 构建；下载链接、安装脚本、App 的更新检查和源码链接都从它读取</td></tr>
+<tr><th scope="row">作者行</th><td><code translate="no">pyproject.toml</code>、<code translate="no">apps/desktop/package.json</code> 的作者和 README 的许可证一行保留 1.x 版本发布时的名字</td></tr>
+</tbody>
+</table>
 
 <h2 id="retired-accounts">停用账号</h2>
 <p>项目曾在一个现已不再拥有的 GitHub 账号下发布。发布的内容里不出现它：作者、链接、示例、测试数据、说明都不行。</p>

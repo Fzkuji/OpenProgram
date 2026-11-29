@@ -34,7 +34,7 @@ class _FakeDB:
 
 @pytest.fixture
 def client(monkeypatch):
-    import openprogram.runtime.context.session_db as _sdb
+    import openprogram.runtime.context.session_database as _sdb
     monkeypatch.setattr(_sdb, "default_db", lambda: _FakeDB())
 
     app = FastAPI()

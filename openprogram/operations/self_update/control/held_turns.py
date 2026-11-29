@@ -16,7 +16,6 @@ from contextlib import nullcontext
 from dataclasses import asdict, fields, is_dataclass
 import json
 import logging
-import os
 from pathlib import Path
 import threading
 import time
@@ -118,7 +117,7 @@ def count(store: SelfUpdateStore) -> int:
 
 
 def _already_answered(values: dict[str, Any]) -> bool:
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     message = values.get("user_msg_id")
     return bool(message) and default_db().message_exists(values["session_id"], f"{message}_reply")

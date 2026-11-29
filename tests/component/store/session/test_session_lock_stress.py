@@ -28,7 +28,7 @@ WATCHDOG = 60.0
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     s = SessionStore(tmp_path / "projects")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: s)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: s)
     import openprogram.state.store.session.session_store as ss_mod
     monkeypatch.setattr(ss_mod.shared, "_default_store", s)
     yield s
@@ -73,7 +73,7 @@ def _stacks(threads) -> str:
 
 def test_concurrent_branch_actions_finish(store, srv):
     from openprogram.interfaces.server.server_runtime import session_lifecycle
-    from openprogram.interfaces.server.ws_actions.session import load
+    from openprogram.interfaces.server.websocket_actions.session import load
     from openprogram.runtime.conversation.rewinds.rewind import plan_rewind
 
     sid = "stress"

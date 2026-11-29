@@ -4,7 +4,7 @@ from contextvars import ContextVar
 from tempfile import TemporaryDirectory
 import uuid
 
-from .runtime.questions import QuestionsOperations
+from .runtime.ask_operations import QuestionsOperations
 from openprogram.runtime.context.scope import _call_id, _forced_predecessor
 
 

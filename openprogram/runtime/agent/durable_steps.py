@@ -735,7 +735,7 @@ def subprocess_function_execution(
 
 
 def invoke(fn, name, args, kwargs):
-    revision = getattr(fn, "_workflow_revision", None)
+    revision = getattr(fn, "_package_revision", None)
     if revision is not None:
         # A workflow entry is identified by its package revision, not by a
         # source snapshot: it runs the loaded package code, roles included.

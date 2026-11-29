@@ -255,10 +255,6 @@ def write_atomic(path: Path, text: str, *, keep_mode: bool = True, bom: bool = F
     write_bytes_atomic(path, (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"), keep_mode=keep_mode)
 
 
-def newline_of(text: str) -> str:
-    return "\r\n" if "\r\n" in text else "\n"
-
-
 def keep_crlf(out: str, orig: str) -> str:
     """``out`` with ``\\r\\n`` at every break when ``orig`` used it for all of them.
 

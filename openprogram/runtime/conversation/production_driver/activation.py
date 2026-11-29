@@ -266,7 +266,7 @@ class ActivationOperations:
                         continuation, assistant_message_id=record.assistant_message_id,
                         resolved_snapshot=branch_snapshot,
                     )
-                    from openprogram.runtime.context.session_db import default_db
+                    from openprogram.runtime.context.session_database import default_db
                     from openprogram.state.store.session.nodes import Call, ROLE_LLM
                     from openprogram.state.store import SessionNodeWriter
                     db = default_db()
@@ -284,7 +284,7 @@ class ActivationOperations:
                         "checkpoint_schema_invalid",
                         "Agent checkpoint branch anchors differ from immutable admission input",
                     )
-                from openprogram.runtime.context.session_db import default_db
+                from openprogram.runtime.context.session_database import default_db
                 from openprogram.state.store import SessionNodeWriter
                 assistant_node = SessionNodeWriter(default_db(), record.session_id).load().nodes.get(record.assistant_message_id)
                 if assistant_node and assistant_node.predecessor != record.user_message_id:

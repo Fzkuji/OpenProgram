@@ -13,7 +13,6 @@
   tests/         Python tests: layer / product domain / feature
   docs/          User documentation and design records
   scripts/       Development, validation and release tools
-  references/    Reference implementation snapshots
   website/       Official website source
   translations/  Root README in other languages
   pyproject.toml Single Python aggregate-project configuration
@@ -26,7 +25,7 @@
 <thead class="sr"><tr><th scope="col">原则</th><th scope="col">含义</th></tr></thead>
 <tbody>
 <tr><th scope="row">核心与应用分离</th><td>核心领域绝不依赖应用。核心没有兼容命名空间：Server 和 CLI 模块以 <code translate="no">openprogram.interfaces.server.*</code>、<code translate="no">openprogram.interfaces.cli.*</code> 导入。</td></tr>
-<tr><th scope="row">沿可验证的边界拆分</th><td>只有具备独立输入、输出和测试入口的代码才移动。仅因文件长而引入 mixin、manager 或 facade 不算拆分。包内含义相同的模块放进以用途命名的子包；不为一两个文件建文件夹，不建工具杂物夹。</td></tr>
+<tr><th scope="row">沿可验证的边界拆分</th><td>只有具备独立输入、输出和测试入口的代码才移动。仅因文件长而引入 mixin、manager 或 facade 不算拆分。包内含义相同的模块放进以用途命名的子包；不为一两个文件建文件夹，不建工具杂物夹：<code translate="no">tests/contracts/repository/test_repository_layout.py</code> 拒绝名为 <code translate="no">utils</code>、<code translate="no">misc</code>、<code translate="no">helpers</code> 或 <code translate="no">common</code> 的包目录。</td></tr>
 <tr><th scope="row">公开接口稳定</th><td>CLI 命令、HTTP/WS 协议、端口、用户数据目录、必要的 Python 导入。每个应用单独移动、验证、提交。</td></tr>
 <tr><th scope="row">设计与实现记录分开</th><td>本页是长期结构；<a href="structure-implementation.zh.html">仓库结构实现</a>记录位置、兼容和验证。历史看 Git。</td></tr>
 </tbody>
@@ -63,11 +62,11 @@
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">核心顶层</th><td>只放能独立解释的领域：<code translate="no">runtime/</code>、<code translate="no">programs/</code>、<code translate="no">models/</code>、<code translate="no">state/</code>、<code translate="no">host/</code>、<code translate="no">extensions/</code>、<code translate="no">operations/</code>、<code translate="no">interfaces/</code>。子能力放在所属领域内，如 Context 的 Git DAG 在 <code translate="no">runtime/context/git/</code>。</td></tr>
-<tr><th scope="row">Server</th><td><code translate="no">routes/</code>、<code translate="no">ws_actions/</code>、<code translate="no">server_runtime/</code> 和顶层模块；<code translate="no">openprogram.interfaces.server.server</code> 组装应用。每个模块只有一个名字、一份状态。</td></tr>
+<tr><th scope="row">Server</th><td><code translate="no">routes/</code>、<code translate="no">websocket_actions/</code>、<code translate="no">server_runtime/</code> 和顶层模块；<code translate="no">openprogram.interfaces.server.server</code> 组装应用。每个模块只有一个名字、一份状态。</td></tr>
 <tr><th scope="row">CLI</th><td><code translate="no">apps/cli/</code> 只有 Ink 客户端（<code translate="no">src/</code>、<code translate="no">tests/</code>、<code translate="no">package.json</code>）。<code translate="no">openprogram.interfaces.cli</code> 从 <code translate="no">application.py</code> 重新导出 <code translate="no">main</code> 和 <code translate="no">build_parser</code>。</td></tr>
 <tr><th scope="row">分发</th><td>一个用户可安装的 <code translate="no">openprogram</code> wheel，含核心、Server 和 Python CLI，由包发现找到，wheel、可编辑安装和检出共用一种布局。不建无成员的 <code translate="no">[tool.uv.workspace]</code>，不拆三个公开发行包。</td></tr>
 <tr><th scope="row"><code translate="no">packages/</code></th><td>不创建。只有第二个共享包具备稳定公开入口且至少两个使用方时才重新考虑。</td></tr>
-<tr><th scope="row">Profile 状态</th><td>工具配置、收藏等写入 <code translate="no">~/.openprogram[-profile]/</code>，绝不作为源码或 wheel 种子。兼容读取只查旧的 <code translate="no" data-claim="example">openprogram/webui/</code> 位置，一次性复制到 profile 状态，绝不依赖 Server 模块路径。</td></tr>
+<tr><th scope="row">Profile 状态</th><td>工具配置、收藏等写入 <code translate="no">~/.openprogram[-profile]/</code>，绝不作为源码或 wheel 种子。</td></tr>
 <tr><th scope="row">Skills</th><td>不随安装分发；内置工作流由 Programs 提供。<code translate="no">openprogram/extensions/skills/</code> 只负责从远端缓存、插件、<code translate="no">~/.openprogram/skills/</code> 和 <code translate="no">&lt;cwd&gt;/skills/</code> 加载兼容 AgentSkills 的技能。没有 <code translate="no">skills_bundled/</code> 或隐藏副本。</td></tr>
 <tr><th scope="row">测试</th><td><code translate="no">tests/&lt;layer&gt;/&lt;product-domain&gt;/test_*.py</code>，按实际最强依赖选层。测试多的领域按功能分文件夹，以所测的源码包或关注点命名，例如 <code translate="no">tests/unit/context/compaction/</code>、<code translate="no">tests/unit/store/session/</code>、<code translate="no">tests/component/execution/control/</code> 和 <code translate="no">tests/e2e/web/chat/</code>；一个功能文件夹至少有三个测试。见<a href="../testing/test-system.zh.html">测试体系</a>。</td></tr>
 <tr><th scope="row">不算结构</th><td><code translate="no">__pycache__/</code>、<code translate="no">.DS_Store</code>、构建产物和 Finder 冲突副本保持忽略。用户安装的 <code translate="no">programs/packages/</code> 检出是产品数据，重组时保留。</td></tr>

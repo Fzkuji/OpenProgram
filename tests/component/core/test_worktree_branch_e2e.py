@@ -263,7 +263,7 @@ def test_discard_removes_the_worktree_and_leaves_the_checkout(bound, repo):
 
 
 def test_branch_worktree_actions(state, repo, monkeypatch):
-    from openprogram.interfaces.server.ws_actions import worktree as actions
+    from openprogram.interfaces.server.websocket_actions import worktree as actions
 
     monkeypatch.setattr("openprogram.runtime.conversation.session_settings.workdir.project_workdir_for",
                         lambda _sid: repo / "src")

@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
-from openprogram.runtime.conversation.turn_runtime.prep import is_runtime_prompt
+from openprogram.runtime.conversation.turn_runtime.preparation import is_runtime_prompt
 from openprogram.runtime.conversation.turn_runtime.titles import (
     _maybe_auto_title,
     maybe_auto_name_branch,
@@ -101,7 +101,6 @@ def persist_turn_file_summary(
         if node is None:
             return summary
         node.metadata = {**(node.metadata or {}), "turn_files": summary}
-        import json as _json
         session_log.write_history(node.seq, node.role, node.id, node.to_dict())
         return summary
     except Exception:
@@ -271,7 +270,6 @@ def commit_turn_to_shadow_git(
             },
         }
         # Record the stamp so it survives a worker restart.
-        import json as _json
         session_log.write_history(node.seq, node.role, node.id, node.to_dict())
         return after
     except Exception:

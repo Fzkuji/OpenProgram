@@ -320,7 +320,7 @@ def build_view(
     place in the session graph, because the view never moves HEAD.
     """
     from openprogram.interfaces.server.persistence import aggregate_tool_messages
-    from openprogram.interfaces.server.ws_actions.session.transcript import (
+    from openprogram.interfaces.server.websocket_actions.session.transcript import (
         _annotate_spawn_origin,
         _rebuild_runtime_cards,
         _spawned_branch,

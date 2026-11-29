@@ -178,7 +178,7 @@ def compute_breakdown(
     ring), and each computation renders and counts the whole branch: side by
     side they took a second, and held up every other request of the page.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     head = head_id or (default_db().get_session(session_id) or {}).get("head_id")
     key = (session_id, head, context_window)
@@ -220,7 +220,7 @@ def _compute_breakdown(
     breakdown describes that branch. ``None`` falls back to the session's
     global head.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     db = default_db()
     from openprogram.runtime.context.compaction.persistence import rendered_history

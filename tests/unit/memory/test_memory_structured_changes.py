@@ -207,7 +207,7 @@ def test_record_changes_create_update_delete_and_rebuild_views(tmp_path):
 
 
 def test_record_sources_keep_agent_labels_and_cite_the_chat(tmp_path, chats):
-    from openprogram.state.memory.chat_refs import link
+    from openprogram.state.memory.chat_references import link
     from openprogram.state.memory.management import MemoryWorkspace
     from openprogram.state.memory.markdown import parse_topic_tree
 

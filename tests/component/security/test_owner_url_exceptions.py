@@ -15,7 +15,7 @@ from openprogram.host.security.safe_http import (
 from openprogram.host.security.url_policy import OwnerURLException
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.interfaces.server.routes.settings import config as config_routes
-from openprogram.interfaces.server.ws_actions.settings import handle_set_setting
+from openprogram.interfaces.server.websocket_actions.settings import handle_set_setting
 
 
 VALID_SETTINGS = {

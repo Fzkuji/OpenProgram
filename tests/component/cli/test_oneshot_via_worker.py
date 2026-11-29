@@ -843,8 +843,8 @@ def test_a_turn_no_one_answers_says_so_in_the_chat_command(non_interactive):
 ])
 def test_the_worker_runs_a_non_interactive_chat_command_as_one_no_one_answers(
         monkeypatch, interaction, expected):
-    from openprogram.interfaces.server.ws_actions.chat import turn as chat_turn
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import _ChatRequest
+    from openprogram.interfaces.server.websocket_actions.chat import turn as chat_turn
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import _ChatRequest
     from openprogram.runtime.agent.turn_request import TurnRequest
     from openprogram.runtime.conversation import surface_context
     from openprogram.runtime.permissions.policy import can_approve, nobody_answers
@@ -1215,7 +1215,7 @@ def test_print_turn_usage_names_the_worker_execution(monkeypatch, tmp_path, caps
 def test_the_state_read_is_an_action_the_worker_serves():
     """The relay reads the execution's state with the action the Worker
     registers; one it does not know is answered with ``unknown_action``."""
-    from openprogram.interfaces.server.ws_actions import runtime as ws_runtime
+    from openprogram.interfaces.server.websocket_actions import runtime as ws_runtime
 
     sent: list[dict] = []
     relay = worker_turn._Relay(SESSION, "r1", None, None)

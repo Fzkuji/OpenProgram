@@ -129,7 +129,7 @@ def test_carried_names_are_most_recently_used_first_and_cut_to_the_window():
 
 
 def test_the_compaction_writes_the_carried_names(monkeypatch):
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.context.compaction.persistence import Persister
 
     g, _search, covered = _conversation()
@@ -142,7 +142,7 @@ def test_the_compaction_writes_the_carried_names(monkeypatch):
         def append_message(self, _sid, row):
             written.append(row)
 
-    monkeypatch.setattr(session_db, "default_db", lambda: _Db())
+    monkeypatch.setattr(session_database, "default_db", lambda: _Db())
     history = [{"id": nid, "timestamp": 1.0} for nid in covered] + [{"id": "kept", "timestamp": 2.0}]
     assert Persister().insert_summary_node("s1", summary_text="recap", cut_idx=len(covered),
                                            history=history, context_window=200_000)

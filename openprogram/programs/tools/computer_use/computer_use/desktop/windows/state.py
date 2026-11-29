@@ -4,15 +4,16 @@ from __future__ import annotations
 import ctypes
 import time
 
-from ..common import audio
-from ..common import ocr
-from ..common.base import (INCLUDE, OCR_SPARSE_NODES, AudioClip, BadArgument, NotDispatched, claim_line, claimed,
+from ..cross_platform import audio
+from ..cross_platform import ocr
+from ..cross_platform.base import (INCLUDE, OCR_SPARSE_NODES, AudioClip, BadArgument, NotDispatched, claim_line, claimed,
     ComputerUseError, Observation, Report, check_cancelled, save_recording, window_node_count)
-from ..common.tree import diff, leave_out, number, role_name, snapshot
+from ..cross_platform.tree import diff, leave_out, number, role_name, snapshot
 from .formats import png_encode
 from .win32 import (App, BUSY_MAX, MAX_IMAGE_SIDE, MAX_NODES, QUICK_NODES, RANGE_VALUE, SETTLE_MAX, SETTLE_MIN, Win,
     WindowState, _BUSY_ROLES, _CLAIMED_ROLES, _STATE)
 from . import win32
+from openprogram.programs._authoring.helpers import read_duration_limit
 
 
 def _read_text(image: bytes | None) -> list[ocr.TextBox]:
@@ -227,7 +228,7 @@ class WindowReading:
 
     def start_audio(self, session: str, query: str, max_duration=None) -> Report:
         try:
-            limit = audio.seconds(max_duration)
+            limit = read_duration_limit(max_duration, default=audio.DEFAULT_SECONDS, maximum=audio.MAX_SECONDS)
         except ValueError as exc:
             raise ComputerUseError(str(exc)) from exc
         with self._lock:
@@ -288,8 +289,8 @@ class WindowReading:
             role = self._role(el)
             if role in _BUSY_ROLES:
                 ranged = self._pattern(el, RANGE_VALUE)
-                current = self._safe(lambda: float(ranged.CurrentValue)) if ranged is not None else None
-                maximum = self._safe(lambda: float(ranged.CurrentMaximum)) if ranged is not None else None
+                current = self._safe(lambda: float(ranged.CurrentValue)) if ranged is not None else None  # noqa: B023 - _safe calls it at once
+                maximum = self._safe(lambda: float(ranged.CurrentMaximum)) if ranged is not None else None  # noqa: B023 - _safe calls it at once
                 busy = busy or current is None or (maximum is not None and current < maximum)
             out.append((role, self._name(el), self._value_text(el) or "",
                         self._safe(lambda el=el: bool(el.CurrentIsEnabled), True)))

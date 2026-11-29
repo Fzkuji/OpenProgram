@@ -218,14 +218,14 @@ def register(app):
                     content={"path": None, "error": "folder path is required"},
                     status_code=400,
                 )
-            expanded = os.path.expanduser(raw_path.strip())
+            expanded = os.path.expanduser(raw_path.strip())  # noqa: ASYNC240 - path arithmetic, no I/O
             if not os.path.isabs(expanded):
                 return JSONResponse(
                     content={"path": None, "error": "folder path must be absolute"},
                     status_code=400,
                 )
-            path = os.path.abspath(expanded)
-            if not os.path.isdir(path):
+            path = os.path.abspath(expanded)  # noqa: ASYNC240 - path arithmetic, no I/O
+            if not os.path.isdir(path):  # noqa: ASYNC240 - one stat of a local folder
                 return JSONResponse(
                     content={"path": None, "error": f"not a directory: {raw_path.strip()}"},
                     status_code=400,
@@ -233,8 +233,8 @@ def register(app):
             return JSONResponse(content={"path": path, "unsupported": False})
 
         start = payload.get("start") or str(pathlib.Path.home())
-        start = os.path.abspath(os.path.expanduser(start))
-        if not os.path.isdir(start):
+        start = os.path.abspath(os.path.expanduser(start))  # noqa: ASYNC240 - path arithmetic, no I/O
+        if not os.path.isdir(start):  # noqa: ASYNC240 - one stat of a local folder
             start = str(pathlib.Path.home())
         try:
             # Run the blocking dialog off the event loop so the worker
@@ -249,37 +249,6 @@ def register(app):
                 content={"path": None, "error": str(exc), "unsupported": True}
             )
         return JSONResponse(content={"path": path, "unsupported": unsupported})
-
-    @app.get("/api/browse")
-    async def browse_directory(path: str = None):
-        """List subdirectories of a path for the workdir picker."""
-        import pathlib
-        home = str(pathlib.Path.home())
-        target = path or home
-        target = os.path.abspath(os.path.expanduser(target))
-        if not os.path.isdir(target):
-            target = home
-        try:
-            entries = sorted(os.listdir(target))
-        except PermissionError:
-            return JSONResponse(
-                content={"error": f"Permission denied: {target}"},
-                status_code=403,
-            )
-        subdirs = []
-        for name in entries:
-            if name.startswith("."):
-                continue
-            full = os.path.join(target, name)
-            if os.path.isdir(full):
-                subdirs.append({"name": name, "path": full})
-        parent = os.path.dirname(target) if target != "/" else None
-        return JSONResponse(content={
-            "path": target,
-            "parent": parent if parent and parent != target else None,
-            "subdirs": subdirs,
-            "home": home,
-        })
 
     @app.get("/api/history")
     async def get_history():
@@ -320,7 +289,7 @@ def register(app):
         return JSONResponse(content={"saved": False})
 
     @app.get("/api/canvas")
-    async def get_canvas(path: str = None):
+    def get_canvas(path: str = None):
         """Return the current canvas.md content + path + mtime."""
         import os as _os
         from openprogram.programs.tools.interaction.canvas import _resolve_path, _BLOCK_RE

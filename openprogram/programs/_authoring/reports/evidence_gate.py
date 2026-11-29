@@ -118,9 +118,9 @@ class EvidenceGate:
         from openprogram.runtime.agent.loop import _execute_tool_calls, _create_agent_stream
         from openprogram.runtime.agent.call_state import _run_pre_invocation_hooks
         from openprogram.host.cancellation import run_cancellation_check
-        from openprogram.models.providers.utils.http_transport.deadline import remaining
+        from openprogram.models.providers.http_transport.deadline import remaining
         from openprogram.models.providers.types import AssistantMessage, ToolCall
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.memory.policy import allowed
 
         async def checkpoint(_kind=None, _payload=None):
@@ -206,7 +206,7 @@ class EvidenceGate:
 
     def _current_owner(self):
         from openprogram.runtime.conversation.turn_admission.turn_request_context import original_owner_request
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.reading.transcript import session_read_violation, MAX_TEXT_CHARS
         from openprogram.state.memory.policy import allowed, consume_sources
         request = original_owner_request()
@@ -255,7 +255,7 @@ class EvidenceGate:
         return row['id']
 
     async def execute(self, call_id, args, signal, update):
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.programs._authoring.reports.tool_port import conversation_session as _current_session
         from openprogram.state.store.session.reading.transcript import (
             render_session_transcript, session_read_violation, MAX_TEXT_CHARS, MAX_RESULT_CHARS,
@@ -346,7 +346,7 @@ class EvidenceGate:
             self.week = original_week
 
     def verify(self, claims, refs, reporting_week=None):
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.reading.transcript import session_read_violation
         from openprogram.state.memory.policy import allowed
         from datetime import date

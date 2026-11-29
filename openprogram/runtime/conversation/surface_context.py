@@ -311,30 +311,6 @@ def current() -> dict | None:
     return _current.get()
 
 
-def resolve_binding(surface: str = "") -> str:
-    context = current()
-    if not tool_enabled(context):
-        raise RuntimeError("no accessible surface is bound to this turn")
-    key = (surface or "").strip() or context.get("primary_surface_key")
-    key = (context.get("alias_map") or {}).get(key, key)
-    for item in context.get("surfaces") or []:
-        if item.get("surface_key") == key and item.get("binding_id"):
-            return str(item["binding_id"])
-    raise RuntimeError(f"surface {surface!r} is not available in this turn")
-
-
-def resolve_page_key(surface: str = "") -> str:
-    context = current()
-    if not tool_enabled(context):
-        raise RuntimeError("no accessible surface is bound to this turn")
-    key = (surface or "").strip() or context.get("primary_surface_key")
-    key = (context.get("alias_map") or {}).get(key, key)
-    for item in context.get("surfaces") or []:
-        if item.get("surface_key") == key and item.get("binding_id"):
-            return str(item.get("page_key") or item["binding_id"])
-    raise RuntimeError(f"surface {surface!r} is not available in this turn")
-
-
 DESKTOP_UNAVAILABLE_ERROR = (
     "OpenProgram desktop app is not connected. "
     "Launch the desktop app to open a background web tab."

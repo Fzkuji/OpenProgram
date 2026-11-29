@@ -21,7 +21,7 @@ import pytest
 
 @pytest.fixture
 def cross_session_store(tmp_path, monkeypatch):
-    from openprogram.runtime.context import session_db as session_db_module
+    from openprogram.runtime.context import session_database as session_db_module
     from openprogram.state.store.session.session_store import SessionStore
 
     # JobRunner also recovers canonical executions on construction. Isolate

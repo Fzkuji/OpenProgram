@@ -3,7 +3,7 @@
  *
  * The pin lives on the turn's USER message node (server
  * ``metadata.chapter = {"pinned_at": <epoch seconds>}``, None when
- * unpinned; ws_actions/session/chapter.py). The message rail tints a
+ * unpinned; websocket_actions/session/chapter.py). The message rail tints a
  * pinned turn's tick in the theme accent, and a reply's action row pins or
  * unpins the turn above it. Pure helpers only; the WS action is in
  * ./chapter-pin.ts.

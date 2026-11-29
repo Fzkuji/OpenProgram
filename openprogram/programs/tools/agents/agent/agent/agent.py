@@ -52,8 +52,6 @@ _log = logging.getLogger(__name__)
 # (depth.delegation_budget_left), so the limit costs no refused calls.
 # The reasoning and the peers it follows are in depth.py.
 from openprogram.runtime.jobs.chain_budgets import (  # noqa: E402
-    MAX_SPAWN_DEPTH,
-    MAX_SPAWN_FANOUT,
     max_spawn_depth,
     max_spawn_fanout,
 )
@@ -164,7 +162,7 @@ def _resolve_parent() -> tuple[str | None, str | None, str | None]:
     agent_id = None
     if sid:
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             sess = default_db().get_session(sid) or {}
             agent_id = sess.get("agent_id")
         except Exception:
@@ -424,7 +422,7 @@ def _agent_impl(
                 f"[agent error] start_from {start_from!r} — a node address needs "
                 "both parts: 'SID:MSG_ID'."
             )
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         store = default_db()
         if store.get_session(fork_sid) is None:
             release_fanout_slot(sid, aid)
@@ -684,7 +682,7 @@ def _agent_impl(
     if result.head_id and archive_when_done:
         try:
             import time as _time
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             default_db().set_branch_meta(
                 run_session, result.head_id,
                 archived=True, archived_at=_time.time(),

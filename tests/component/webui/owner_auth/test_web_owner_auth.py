@@ -424,7 +424,7 @@ def test_public_challenge_can_bind_proof_to_the_running_revision(monkeypatch):
     state = _state()
     nonce = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
     revision = "a" * 40
-    monkeypatch.setattr("openprogram.interfaces.server.routes.settings.misc._HEAD_SHA", revision)
+    monkeypatch.setattr("openprogram.interfaces.server.routes.settings.system._HEAD_SHA", revision)
     with TestClient(_app(state), base_url=LOCAL_ORIGIN) as client:
         response = client.get(
             f"/api/auth/challenge?nonce={nonce}&revision={revision}"

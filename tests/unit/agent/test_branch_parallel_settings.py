@@ -103,7 +103,7 @@ def lifecycle(monkeypatch):
            "branch_refs": {"m": {"head_id": "m3"}, "t": {"head_id": "t2"},
                            "x": {"head_id": "x1", "status": "aborted"}}}
     chains = {"m3": ["r", "m2", "m3"], "t2": ["r", "t1", "t2"], "x1": ["r", "x1"]}
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: _DB(row, chains))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: _DB(row, chains))
     return session_lifecycle
 
 
@@ -187,7 +187,7 @@ def test_a_run_on_another_branch_says_what_it_waits_for(monkeypatch):
     ("/compact", False), ("/model x", False), ("/review", False), ("hello /clear", False),
 ])
 def test_only_commands_that_change_the_whole_conversation_stay_with_the_selected_branch(text, wide):
-    from openprogram.interfaces.server.ws_actions.chat.turn import conversation_wide_command
+    from openprogram.interfaces.server.websocket_actions.chat.turn import conversation_wide_command
     assert conversation_wide_command(text) is wide
 
 
@@ -294,7 +294,7 @@ def test_a_read_baseline_comes_from_the_branchs_own_history(monkeypatch, tmp_pat
     doc = _Doc()
     anchor = {"node": "a1"}
     lines = {"a1": ({"u1", "a1"}, 0.0), "b1": ({"u1", "b1"}, 0.0)}
-    monkeypatch.setattr(rt, "_current_anchor", lambda: anchor["node"])
+    monkeypatch.setattr(rt, "current_anchor", lambda: anchor["node"])
     monkeypatch.setattr(rt, "_ledger", lambda _sid: doc)
     monkeypatch.setattr(rt, "_line_of", lambda _sid, node: lines.get(node))
     target = tmp_path / "f.txt"
@@ -333,7 +333,7 @@ def test_a_turn_runs_on_its_agents_model_as_it_is_now_and_finds_the_last_turns(m
              {"id": "a1", "role": "assistant"},
              {"id": "u2", "role": "user", "metadata": {"turn_settings": {"model": "p/new"}}},
              {"id": "a2", "role": "assistant"}]
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db",
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db",
                         lambda: SimpleNamespace(get_branch=lambda _sid, _head: chain))
     assert freeze._previous_turn_model("s", "a2") == "p/new"
     assert freeze._previous_turn_model("s", "ROOT") is None

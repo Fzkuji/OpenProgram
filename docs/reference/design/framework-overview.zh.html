@@ -112,7 +112,7 @@
 <h2 id="events">事件</h2>
 <table class="stack">
 <thead><tr><th scope="col">事件</th><th scope="col">谁发</th><th scope="col">谁收</th><th scope="col">备注</th></tr></thead><tbody>
-<tr><th scope="row"><code translate="no">user.prompt_submitted</code></th><td><code translate="no">turn_runtime/prep.py</code></td><td>proactive 状态旁观</td><td>用户消息已提交</td></tr>
+<tr><th scope="row"><code translate="no">user.prompt_submitted</code></th><td><code translate="no">turn_runtime/preparation.py</code></td><td>proactive 状态旁观</td><td>用户消息已提交</td></tr>
 <tr><th scope="row"><code translate="no">tool.before</code></th><td><code translate="no">agent/loop/tool_dispatch.py</code></td><td>tool_gate （同步）、旁观</td><td>唯一拦截点</td></tr>
 <tr><th scope="row"><code translate="no">tool.after</code></th><td><code translate="no">agent/loop/tool_dispatch.py</code></td><td>旁观</td><td>带 is_error</td></tr>
 <tr><th scope="row"><code translate="no">model.response_started</code></th><td><code translate="no">agent/loop/provider_lifecycle.py</code></td><td>旁观</td><td>模型流开始</td></tr>
@@ -139,7 +139,7 @@
 <tr><th scope="row">存储</th><td><code translate="no">state/store/session/session_store/</code>、<code translate="no">memory_index.py</code>、<code translate="no">session_log.py</code></td></tr>
 <tr><th scope="row">事件层</th><td><code translate="no">runtime/events/</code>（<code translate="no">bus.py</code>、<code translate="no">tool_gate.py</code>）、<code translate="no">runtime/agent/questions.py</code></td></tr>
 <tr><th scope="row">上下文引擎</th><td><code translate="no">runtime/context/</code>：<code translate="no">engine.py</code>、<code translate="no">render.py</code>、<code translate="no">compaction/</code>；finalize 在 <code translate="no">conversation/turn_runtime/finalize.py</code></td></tr>
-<tr><th scope="row">Agent 运行</th><td><code translate="no">runtime/agent/loop/</code>、<code translate="no">conversation/peer_agents/sub_agent_run.py</code>、<code translate="no">models/providers/utils/streams/event_stream.py</code>、<code translate="no">agent_registry/gating.py</code></td></tr>
+<tr><th scope="row">Agent 运行</th><td><code translate="no">runtime/agent/loop/</code>、<code translate="no">conversation/peer_agents/sub_agent_run.py</code>、<code translate="no">models/providers/streams/event_stream.py</code>、<code translate="no">agent_registry/gating.py</code></td></tr>
 <tr><th scope="row">协作</th><td><code translate="no">programs/tools/agents/send_message/</code>、<code translate="no">programs/tools/agents/agent/</code></td></tr>
 </tbody>
 </table>
@@ -151,7 +151,7 @@
 </dl>
 <h3 id="event-layer">事件层</h3>
 <dl class="pairs">
-<dt>总线</dt><dd><code translate="no">EventBus.subscribe(handler, types=...)</code>、旧的 <code translate="no">on</code>、进程单例 <code translate="no">get_event_bus()</code></dd>
+<dt>总线</dt><dd><code translate="no">EventBus.subscribe(handler, types=...)</code>、进程单例 <code translate="no">get_event_bus()</code></dd>
 <dt>Gate</dt><dd><code translate="no">register_tool_gate</code>、<code translate="no">decide_tool_gate</code>：取最严，fail-open，必须快（不许调 LLM 或慢 IO）</dd>
 <dt>问询</dt><dd><code translate="no">QuestionRegistry</code>：进程级待答表，只认领一次，线程安全</dd>
 </dl>

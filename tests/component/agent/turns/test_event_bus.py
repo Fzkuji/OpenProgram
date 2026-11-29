@@ -102,26 +102,6 @@ def test_raising_handler_does_not_break_emit_or_other_handlers():
     assert len(got) == 1
 
 
-# legacy channel API stays intact
-
-def test_legacy_channel_emit_still_works():
-    bus = create_event_bus()
-    got = []
-    bus.on("agent", got.append)
-    bus.emit("agent", {"k": 1})
-    assert got == [{"k": 1}]
-
-
-def test_typed_and_legacy_are_isolated():
-    bus = create_event_bus()
-    typed, legacy = [], []
-    bus.subscribe(typed.append)
-    bus.on("agent", legacy.append)
-    bus.emit("agent", {"k": 1})
-    bus.emit(make_event("a", "user"))
-    assert len(typed) == 1 and len(legacy) == 1
-
-
 # singleton
 
 def test_get_event_bus_is_one_instance_across_threads():

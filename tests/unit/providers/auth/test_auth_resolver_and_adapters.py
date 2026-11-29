@@ -64,14 +64,6 @@ def test_resolver_rejects_anthropic_subscription_token(store, monkeypatch):
 
 # ---- Anthropic adapter ---------------------------------------------------
 
-def test_anthropic_import_api_key_wrapper():
-    cred = anthro_adapter.import_api_key("sk-ant-api03-XYZ")
-    assert cred.kind == "api_key"
-    assert cred.payload.auth_value == "sk-ant-api03-XYZ"
-    assert cred.read_only is False
-    assert cred.metadata["imported_from"] == "paste"
-
-
 def test_anthropic_register_is_idempotent():
     anthro_adapter.register_anthropic_auth()
     anthro_adapter.register_anthropic_auth()  # should not raise

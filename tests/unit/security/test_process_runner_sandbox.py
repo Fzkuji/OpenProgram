@@ -394,7 +394,7 @@ def test_subprocess_timeout_reports_late_background_page_cleanup(
     monkeypatch, close_results,
 ):
     from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     open_started = threading.Event()
@@ -538,7 +538,7 @@ def test_child_entry_builds_the_session_selected_custom_runtime(
     from openprogram.state.store import _current_turn_id, _store
     from openprogram.runtime.agent.call_state import _current_runtime
     from openprogram.state.store.session.session_store import SessionStore
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     from openprogram.runtime.execution import run_control as execution_run_control
     import openprogram.programs as programs
     import openprogram.models.providers.settings.config_read as config_read
@@ -602,7 +602,7 @@ def test_child_entry_force_invokes_hidden_agentic_tool(monkeypatch, tmp_path, to
     from openprogram.state.store.session.session_store import SessionStore
     import openprogram.runtime.conversation.turn_runtime as dispatcher
     from openprogram.runtime.execution import run_control as execution_run_control
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.programs as programs
     import openprogram.models.providers.settings.config_read as config_read
     import openprogram.models.providers.catalog.enabled_models as enabled_models

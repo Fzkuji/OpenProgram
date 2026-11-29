@@ -140,17 +140,6 @@ def loaded_records(messages: Any) -> dict[str, dict[str, Any]]:
     return found
 
 
-def result_loaded(messages: Any) -> list[str]:
-    """Names loaded by tool results' own records, leaving out what only a
-    compaction summary carries (the Anthropic ``defer_loading`` items)."""
-    names: dict[str, None] = {}
-    for message in messages or ():
-        if getattr(message, "role", None) == "toolResult" and not getattr(message, "is_error", False):
-            for name in loaded_names(getattr(message, "details", None)):
-                names.setdefault(name, None)
-    return list(names)
-
-
 def durable_details(details: Any) -> dict[str, Any] | None:
     """The part of a tool result's ``details`` its tool node keeps, or None."""
     if not isinstance(details, dict):

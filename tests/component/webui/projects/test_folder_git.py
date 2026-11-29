@@ -149,7 +149,7 @@ class _WS:
 
 
 def test_ws_actions_echo_path_and_report_errors(repo: Path) -> None:
-    from openprogram.interfaces.server.ws_actions import folder_git as actions
+    from openprogram.interfaces.server.websocket_actions import folder_git as actions
 
     ws = _WS()
     asyncio.run(actions.handle_git_folder_status(ws, {"path": str(repo)}))

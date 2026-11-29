@@ -143,7 +143,7 @@ def reply_target(session_id: str, session: Optional[dict] = None) -> Optional[Re
     """Where ``session_id``'s replies go, or None for an unbound chat or
     one whose recipient is unknown."""
     if session is None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         session = default_db().get_session(session_id)
     if not session:
         return None
@@ -374,7 +374,7 @@ def attach(req: Any, assistant_msg_id: str, *, resumed: bool = False) -> Optiona
             or getattr(req, "automation", None) == HANDOFF_MESSAGE):
         return None
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         session = default_db().get_session(req.session_id)
         channel = str((session or {}).get("channel") or "").strip().lower()
         if not channel or not delivered_here(getattr(req, "source", None), channel,

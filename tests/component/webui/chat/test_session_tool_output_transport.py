@@ -8,8 +8,8 @@ import json
 import pytest
 
 from openprogram.state.store import SessionStore
-from openprogram.interfaces.server.ws_actions import session as ws_session
-from openprogram.interfaces.server.ws_actions.session.tool_output import CALL_TREE_MAX_BYTES, call_tree_rows
+from openprogram.interfaces.server.websocket_actions import session as ws_session
+from openprogram.interfaces.server.websocket_actions.session.tool_output import CALL_TREE_MAX_BYTES, call_tree_rows
 
 
 class FakeWS:
@@ -43,7 +43,7 @@ def _reply(rows: list[dict]) -> dict:
 @pytest.fixture
 def session_with_tool_outputs(tmp_path, monkeypatch):
     store = SessionStore(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     store.create_session("session-1", "main")
     large = 'x"\\\n' * (ws_session.TOOL_OUTPUT_INLINE_MAX_BYTES // 2)
     store.append_message(
@@ -313,7 +313,7 @@ def test_a_broken_chain_is_still_walked_over_the_same_rows_and_logged(
     store.set_head("session-1", "cut-off")
     ws = FakeWS()
 
-    with caplog.at_level("WARNING", logger="openprogram.interfaces.server.ws_actions.session.load"):
+    with caplog.at_level("WARNING", logger="openprogram.interfaces.server.websocket_actions.session.load"):
         asyncio.run(ws_session.handle_load_session(ws, {"session_id": "session-1"}))
 
     loaded = next(frame for frame in ws.frames if frame["type"] == "session_loaded")

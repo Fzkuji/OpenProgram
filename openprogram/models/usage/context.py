@@ -41,7 +41,7 @@ class UsageContext:
 
 
 _current: contextvars.ContextVar[UsageContext] = contextvars.ContextVar(
-    "op_usage_ctx", default=UsageContext()
+    "op_usage_ctx", default=UsageContext()  # noqa: B039 - UsageContext is a frozen dataclass
 )
 
 GOAL_FIELDS = frozenset({"goal_id", "goal_revision", "goal_run_id", "goal_session_id"})

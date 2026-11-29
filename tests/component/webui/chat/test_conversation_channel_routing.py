@@ -20,9 +20,9 @@ import pytest
 
 from openprogram.interfaces.channels.inbound import _conversation as C
 from openprogram.interfaces.channels import accounts as _accounts
-from openprogram.interfaces.server.ws_actions.chat import conversation_channel as CC
+from openprogram.interfaces.server.websocket_actions.chat import conversation_channel as CC
 from openprogram.runtime.agent_registry import session_aliases as A
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 
 OWNER = "o9cq80y8K9j5JBUISailVBX4ZvkE@im.wechat"
 BABA_OWNER = "o9cq80wMHqYhx7ZsCK2l4kNnFLbM@im.wechat"
@@ -41,7 +41,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state.mkdir()
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     _write_creds(state, "default", OWNER)
     _write_creds(state, "baba", BABA_OWNER)
     server = SimpleNamespace(

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from openprogram.programs._host.runtime import function
 from .. import shared
+from openprogram.programs._authoring import helpers
 
 #: Closed tasks listed, newest last; older ones are counted.
 _CLOSED_SHOWN = 10
@@ -32,7 +33,7 @@ def _count(steps: list[dict]) -> str:
 def _task_list_impl() -> str:
     """Implementation body — kept apart from the @function binding so
     tests can call it directly (the binding object is not callable)."""
-    sid = shared.current_session_id()
+    sid = helpers.current_session_id()
     if not sid:
         return "[task_list error] no active session context"
     todos = shared.load(sid)

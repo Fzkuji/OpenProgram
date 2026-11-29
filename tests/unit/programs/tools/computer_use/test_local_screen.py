@@ -18,13 +18,13 @@ from openprogram.programs.tools.computer_use.computer_use import errors
 from openprogram.programs.tools.computer_use.computer_use.routing import locks
 from openprogram.programs.tools.computer_use.computer_use.actions import vocabulary
 from openprogram.programs.tools.computer_use.computer_use.contract import Call
-from openprogram.programs.tools.computer_use.computer_use.desktop.common import base
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import base
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import (Display, Owner, hit_row,
     scroll_ticks)
 from openprogram.programs.tools.computer_use.computer_use.routing.dispatch import run_steps
 from openprogram.programs.tools.computer_use.computer_use.providers.screen import local as local_screen
 from openprogram.programs.tools.computer_use.computer_use.providers.screen.local import LocalScreen
-from openprogram.programs.tools.computer_use.computer_use.providers.screen.step_args import Policy
+from openprogram.programs.tools.computer_use.computer_use.providers.screen.step_arguments import Policy
 from openprogram.runtime.permissions.refusal import Refused
 from openprogram.programs.tools.computer_use.computer_use.providers.screen import (local as screen_local, shots as screen_shots)
 

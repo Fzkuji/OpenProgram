@@ -33,7 +33,7 @@ def test_resolve_parent_falls_back_to_head(tmp_path, monkeypatch):
     """When _current_turn_id is unbound but a session is active, the parent
     anchor falls back to the session head (fixes 'no active parent turn')."""
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
     from openprogram.programs.tools.agents.send_message.send_message.send_message import _resolve_parent
 
     s = SessionStore(tmp_path / "g")
@@ -68,7 +68,7 @@ def parent_turn(tmp_path, monkeypatch):
     run_agent_turn_async (the only dispatch path); captured kwargs are
     exposed as ``store.async_calls``."""
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
 
     s = SessionStore(tmp_path / "sessions-git")
     monkeypatch.setattr(sdb_mod, "default_store", lambda: s)

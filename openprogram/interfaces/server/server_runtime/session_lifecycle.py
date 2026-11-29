@@ -132,7 +132,7 @@ def _get_or_create_session(session_id: str = None,
         # Read outside the lock: a first read of a long conversation must
         # not hold every other conversation's lookup.
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             _db = default_db()
             _hydrated = _db.get_branch(session_id) or []
             _sess = _db.get_session(session_id)
@@ -146,7 +146,7 @@ def _get_or_create_session(session_id: str = None,
             resolved_agent = agent_id or state._default_agent_id()
             if known:
                 # Removed while unlocked: read it again.
-                from openprogram.runtime.context.session_db import default_db
+                from openprogram.runtime.context.session_database import default_db
                 _hydrated = default_db().get_branch(session_id) or []
                 _sess = default_db().get_session(session_id)
                 _hydrated_head = _sess.get("head_id") if _sess else None
@@ -219,7 +219,7 @@ def _get_or_create_session(session_id: str = None,
 def _selected_branch(session_id: str) -> str | None:
     """The branch selected now (``active_branch_id``), or ``None`` unread."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         return (default_db().get_session(session_id) or {}).get("active_branch_id")
     except Exception:
         _log.debug("selected branch not read for %s", session_id, exc_info=True)
@@ -642,7 +642,7 @@ def branches_through(session_id: str, node_ids) -> list[str]:
     if not wanted:
         return []
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         db = default_db()
         row = db.get_session(session_id) or {}
     except Exception:
@@ -747,7 +747,7 @@ def _running_branch_at(session_id: str, *, target_head: str | None,
     if not tasks:
         return None
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         db = default_db()
         row = db.get_session(session_id) or {}
     except Exception:
@@ -877,7 +877,7 @@ def _operation_blockers(session_id: str, branch_id: str | None) -> list[dict]:
 def _branch_names(session_id: str) -> tuple[dict[str, str], str | None]:
     """Each recorded branch's name, and the selected branch's id."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         row = default_db().get_session(session_id) or {}
     except Exception:
         return {}, None
@@ -1219,7 +1219,7 @@ def side_branch_target(session_id: str | None, body: dict) -> str | None:
     branch_id = body.get("branch_id") if isinstance(body, dict) else None
     if not session_id or not isinstance(branch_id, str) or not branch_id:
         return None
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.branch_config import BranchConfigConflict
     row = default_db().get_session(session_id) or {}
     if branch_id == row.get("active_branch_id"):
@@ -1345,7 +1345,7 @@ def switch_branch(session_id: str, head_id: str, *, branch_id: str | None = None
     session's process lock, the lock a turn's admission takes; the head
     write takes that lock itself, so it runs before.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.files.session_lock import session_interprocess_lock
     from openprogram.state.store.session.branch_config import branch_identity
     db = default_db()
@@ -1430,7 +1430,7 @@ def _slot_of_branch(session_id: str, branch_id: str | None) -> str:
     if not branch_id:
         return SELECTED
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         row = default_db().get_session(session_id) or {}
     except Exception:
         _log.debug("branch records not read for %s", session_id, exc_info=True)

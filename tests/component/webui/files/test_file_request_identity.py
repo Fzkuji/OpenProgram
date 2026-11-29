@@ -16,8 +16,8 @@ import pytest
 from openprogram.state.store.project import project_store
 from openprogram.state.store.project.identity import capture_directory_identity
 from openprogram.interfaces.server import server
-from openprogram.interfaces.server.ws_actions import files
-from openprogram.interfaces.server.ws_actions import turn_files
+from openprogram.interfaces.server.websocket_actions import files
+from openprogram.interfaces.server.websocket_actions import turn_files
 
 
 class FakeWS:
@@ -575,7 +575,7 @@ def test_idempotency_fingerprint_normalizes_alias_paths(project):
 
 
 def test_active_same_key_retry_returns_in_progress_without_waiting(project):
-    from openprogram.interfaces.server.ws_actions.files import _durable_file_action
+    from openprogram.interfaces.server.websocket_actions.files import _durable_file_action
 
     started = threading.Event()
     release = threading.Event()
@@ -600,7 +600,7 @@ def test_active_same_key_retry_returns_in_progress_without_waiting(project):
 
 def test_review_stale_states_keep_their_protocol_code():
     assert files._normalise_file_result({"error": "path escapes project root"})["error_code"] == "INVALID_REQUEST"
-    from openprogram.interfaces.server.ws_actions import turn_files
+    from openprogram.interfaces.server.websocket_actions import turn_files
 
     for code in ("STALE_SNAPSHOT", "STALE_CURSOR"):
         result = turn_files._stable_file_result({"status": "stale", "error": code})

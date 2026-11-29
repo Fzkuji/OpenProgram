@@ -135,6 +135,9 @@ def trial_profile(policy: TrialPolicy) -> str:
         "(allow ipc-posix-sem ipc-posix-shm)",
         "(allow sysctl-read)",
         "(allow mach-lookup)",
+        # The App's Electron registers the service that hands ports to its
+        # helper processes as it becomes ready; refused, it stops at once.
+        '(allow mach-register (global-name-prefix "ai.openprogram.desktop."))',
         "(allow pseudo-tty)",
         "(allow file-ioctl)",
         "(deny network*)",

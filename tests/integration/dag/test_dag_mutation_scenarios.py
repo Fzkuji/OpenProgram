@@ -26,7 +26,7 @@ from openprogram.state.store.session.session_store import SessionStore
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionStore:
     st = SessionStore(tmp_path / "sessions")
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db", lambda: st)
+        "openprogram.runtime.context.session_database.default_db", lambda: st)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.default_store", lambda: st)
     return st

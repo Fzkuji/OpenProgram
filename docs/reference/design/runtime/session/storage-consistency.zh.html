@@ -239,7 +239,7 @@
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/files/session_lock.py</code></th><td>会话锁：进程锁、flock 持有记录、有界等待</td></tr>
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_stress.py</code></th><td>多线程操作同一会话；卡住的会话返回错误</td></tr>
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_processes.py</code></th><td>两个进程操作同一会话；持有者被杀；缓存失效的撤销</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/interfaces/server/ws_actions/</code>、<code translate="no">openprogram/interfaces/server/routes/</code></th><td>处理器的存储工作放在工作线程</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/</code>、<code translate="no">openprogram/interfaces/server/routes/</code></th><td>处理器的存储工作放在工作线程</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/server_runtime/session_lifecycle.py</code></th><td>槽位准入等锁；<code translate="no">conversation_locked</code> 与 <code translate="no">run_active</code> 分开</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/conversation_work.py</code></th><td>会话的通道，在通道自己的线程池里</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/execution/control/</code></th><td>控制命令的存储工作放在执行的通道里（<code translate="no">off_loop</code>）</td></tr>

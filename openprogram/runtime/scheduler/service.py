@@ -20,7 +20,6 @@ logger = logging.getLogger(__name__)
 TASK_TYPES = frozenset({"once", "recurring", "monitor", "webhook"})
 # Task types whose cron may check a ``watch`` command instead of firing outright.
 WATCH_TYPES = frozenset({"recurring", "monitor"})
-_EXTRA_FIELDS = frozenset({"legacy_commitment_id", "legacy_source"})
 
 
 def _parse_run_at(value: str) -> str:
@@ -84,7 +83,6 @@ def create_task(
     notes: str = "",
     cwd: str | None = None,
     authority: dict[str, Any] | None = None,
-    extra: dict[str, Any] | None = None,
     watch: str | None = None,
 ) -> dict[str, Any]:
     task_type = str(task_type or "").strip().lower()
@@ -156,11 +154,6 @@ def create_task(
             entry["cron"] = cron_value
         if run_at_value:
             entry["run_at"] = run_at_value
-        if extra:
-            unsupported = set(extra) - _EXTRA_FIELDS
-            if unsupported:
-                raise ValueError("unsupported scheduler metadata field")
-            entry.update(extra)
         entry["execution"] = store._build_execution_spec(
             kind=body_kind,
             body=body,

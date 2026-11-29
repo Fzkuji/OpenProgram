@@ -370,17 +370,3 @@ class CancellationOperations:
             return execution.reason_code
         return None
 
-
-    def _cancel_reason_for_finalization(
-        self, job_id: str, _projected_reason: str | None = None,
-    ) -> str:
-        canonical_reason = self._canonical_cancel_reason(job_id)
-        if canonical_reason:
-            return canonical_reason
-        with self._lock:
-            info = self._jobs.get(job_id)
-            in_memory_reason = (
-                info.get("cancel_reason_code") if info is not None else None
-            )
-        return in_memory_reason or "cancel.user"
-

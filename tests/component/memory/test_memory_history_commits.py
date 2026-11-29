@@ -38,7 +38,7 @@ def _write(root: Path, record, path: str, fact: str) -> None:
     """One writer turn: stage a cited paragraph and install it."""
     from openprogram.state.memory.management import MemoryWorkspace
 
-    from openprogram.state.memory.chat_refs import link
+    from openprogram.state.memory.chat_references import link
 
     with closing(MemoryWorkspace(root, allowed_new_source_refs={record.ref})) as space:
         baseline = space.baseline()

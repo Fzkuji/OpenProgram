@@ -33,7 +33,7 @@ class Socket:
 
 
 def test_snapshot_recovery_never_reads_event_payloads(tmp_path, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.runtime import handle_execution_replay
+    from openprogram.interfaces.server.websocket_actions.runtime import handle_execution_replay
 
     store, record = _admit(tmp_path, monkeypatch)
     # Decoding an event body would now raise, and the replay would answer with an error.
@@ -51,7 +51,7 @@ def test_snapshot_recovery_never_reads_event_payloads(tmp_path, monkeypatch):
 
 
 def test_explicit_event_replay_remains_available(tmp_path, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.runtime import handle_execution_replay
+    from openprogram.interfaces.server.websocket_actions.runtime import handle_execution_replay
 
     _, record = _admit(tmp_path, monkeypatch)
     socket = Socket()
@@ -61,7 +61,7 @@ def test_explicit_event_replay_remains_available(tmp_path, monkeypatch):
 
 
 def test_snapshot_recovery_preserves_session_authorization(tmp_path, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.runtime import handle_execution_replay
+    from openprogram.interfaces.server.websocket_actions.runtime import handle_execution_replay
 
     _, record = _admit(tmp_path, monkeypatch)
     socket = Socket("another-session")
@@ -73,7 +73,7 @@ def test_snapshot_recovery_preserves_session_authorization(tmp_path, monkeypatch
 
 
 def test_snapshot_mode_requires_a_boolean(tmp_path, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.runtime import handle_execution_replay
+    from openprogram.interfaces.server.websocket_actions.runtime import handle_execution_replay
 
     _, record = _admit(tmp_path, monkeypatch)
     for malformed in ("true", 1, None, {}):

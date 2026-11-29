@@ -32,7 +32,7 @@
 <tbody>
 <tr><th scope="row">选择</th><td><code translate="no">WorkingDirChips</code>、<code translate="no">POST /api/pick-folder</code></td><td>最近项目，或原生选择器里的“Choose folder…”</td></tr>
 <tr><th scope="row">发送</th><td><code translate="no">set_working_dirs {session_id, dirs}</code></td><td>完整列表。草稿还没有 id，列表随首个 <code translate="no">chat</code> 帧发送</td></tr>
-<tr><th scope="row">校验并保存</th><td><code translate="no">ws_actions/session/run_config.py</code> 的 <code translate="no">handle_set_working_dirs</code></td><td>每项 <code translate="no">expanduser()</code> 后必须是目录；一项非法则整帧拒绝并说明原因。存展开后的路径，不存 realpath。广播 <code translate="no">working_dirs</code></td></tr>
+<tr><th scope="row">校验并保存</th><td><code translate="no">websocket_actions/session/run_config.py</code> 的 <code translate="no">handle_set_working_dirs</code></td><td>每项 <code translate="no">expanduser()</code> 后必须是目录；一项非法则整帧拒绝并说明原因。存展开后的路径，不存 realpath。广播 <code translate="no">working_dirs</code></td></tr>
 <tr><th scope="row">持久化</th><td><code translate="no">save_session_run_config</code></td><td><code translate="no">None</code> 表示不变，chat 帧不会清空列表</td></tr>
 <tr><th scope="row">重新加载</th><td><code translate="no">session_loaded.data.settings</code></td><td>刷新或换客户端后恢复列表</td></tr>
 <tr><th scope="row">每轮</th><td><code translate="no">load_session_run_config</code> → <code translate="no">TurnRequest.additional_working_dirs</code></td><td></td></tr>

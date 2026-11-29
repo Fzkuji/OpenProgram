@@ -141,7 +141,7 @@ def test_withdrawal_survives_store_reload_and_undo_restores_rows(store, tmp_path
 
 def _checkout_server(monkeypatch, store):
     from openprogram.interfaces.server import server
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     for key, value in {"_is_run_active": lambda sid: False, "_save_session": lambda sid: None,
                        "_invalidate_messages": lambda sid: None, "refresh_context_stats": lambda sid: None,
                        "_sessions": {}}.items():
@@ -176,7 +176,7 @@ def test_http_checkout_rejects_withdrawn_version_and_clears_reads_on_switch(stor
 def test_switching_and_rewinding_siblings_preserves_each_identity_and_name(store, monkeypatch):
     import asyncio
     from openprogram.interfaces.server.routes.chat_branches import post_chat_checkout
-    from openprogram.interfaces.server.ws_actions.branch import handle_checkout_branch
+    from openprogram.interfaces.server.websocket_actions.branch import handle_checkout_branch
     from tests.unit.store.session.test_session_branch_consistency import FakeWS
     _checkout_server(monkeypatch, store)
     session = Session(store, "s")

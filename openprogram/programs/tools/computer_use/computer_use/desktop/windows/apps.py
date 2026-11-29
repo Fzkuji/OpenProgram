@@ -7,7 +7,7 @@ import subprocess
 import time
 from typing import Any
 
-from ..common.base import NotDispatched, ComputerUseError, RefusedApps, check_cancelled
+from ..cross_platform.base import NotDispatched, ComputerUseError, RefusedApps, check_cancelled
 from .formats import parse_start_apps
 from .win32 import App, LAUNCH_SECONDS, OWN_APPS
 from . import win32

@@ -173,7 +173,7 @@ jobs:
           python -m zipfile -l dist/openprogram-*.whl | grep 'openprogram/interfaces/server/_frontend/index.html'
           python -m zipfile -l dist/openprogram-*.whl | grep 'openprogram/interfaces/server/server.py'
           python -m zipfile -l dist/openprogram-*.whl | grep 'openprogram/interfaces/server/routes/files/tree.py'
-          python -m zipfile -l dist/openprogram-*.whl | grep 'openprogram/interfaces/server/ws_actions/webtab.py'
+          python -m zipfile -l dist/openprogram-*.whl | grep 'openprogram/interfaces/server/websocket_actions/webtab.py'
           python -m zipfile -l dist/openprogram-*.whl | grep 'openprogram/interfaces/cli/application.py'
           wheel_path="$(realpath "$(find dist -name 'openprogram-*.whl' -print -quit)")"
           checkout_path="$GITHUB_WORKSPACE"

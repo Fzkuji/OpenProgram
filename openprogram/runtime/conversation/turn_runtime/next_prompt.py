@@ -76,7 +76,7 @@ def predict_next_prompt(session_id: str, *, llm=None, max_age: float | None = No
 
     ``max_age`` (seconds) skips a conversation whose last reply is older.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     history = default_db().get_branch(session_id) or []
     turns = _recent_turns(history)

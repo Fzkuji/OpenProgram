@@ -139,7 +139,7 @@ def execution_rows(chain: list[dict], raw_rows: list[dict]) -> list[dict]:
     unless another call of that name in the reply has a tree: same-named blocks
     each need their own root. Each reply's tree stays within one byte budget.
     """
-    from openprogram.interfaces.server.ws_actions.session.tool_output import call_tree_rows
+    from openprogram.interfaces.server.websocket_actions.session.tool_output import call_tree_rows
 
     chain_ids = {row.get("id") for row in chain}
     kids_by_caller: dict[Any, list[dict]] = {}

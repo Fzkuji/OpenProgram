@@ -5,11 +5,10 @@ import logging
 import threading
 import time
 from typing import Mapping
-from .. import hooks
 from ..attempts import AttemptConflict, AttemptStatus
 from ..recovery import restart as restart_policy
 from ..recovery.restart import journal_head, publish_position
-from ..model import CommandKind, CommandStatus, ExecutionStatus, TERMINAL_EXECUTION_STATUSES, _json
+from ..model import CommandKind, CommandStatus, ExecutionStatus, TERMINAL_EXECUTION_STATUSES
 from ..store import ExecutionConflict
 
 from .shared import (

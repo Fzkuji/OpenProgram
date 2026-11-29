@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 from typing import Any
+from openprogram.programs._authoring.helpers import read_duration_limit
 
 ACTIONS = ("list_panes", "start_video_recording", "stop_video_recording")
 
@@ -26,19 +27,6 @@ KEEP_RECORDINGS = 20
 
 _NO_APP = ("Video recording needs the OpenProgram desktop App with a window open; "
            "open it and call again.")
-
-
-def seconds(value: Any) -> float:
-    """The recording limit: 60 seconds by default, at most 600."""
-    if value in (None, ""):
-        return DEFAULT_SECONDS
-    try:
-        limit = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("max_duration must be a number of seconds") from exc
-    if not 0 < limit <= MAX_SECONDS:
-        raise ValueError(f"max_duration must be between 0 and {MAX_SECONDS:g} seconds")
-    return limit
 
 
 def folder() -> Path:
@@ -100,7 +88,7 @@ def run(action: str, args: dict[str, Any], session: str) -> dict[str, Any]:
 
     if action == "start_video_recording":
         try:
-            limit = seconds(args.get("max_duration"))
+            limit = read_duration_limit(args.get("max_duration"), default=DEFAULT_SECONDS, maximum=MAX_SECONDS)
         except ValueError as exc:
             return {"ok": False, "reason_code": "invalid_argument", "error": str(exc)}
         pane = str(args.get("pane") or "").strip()

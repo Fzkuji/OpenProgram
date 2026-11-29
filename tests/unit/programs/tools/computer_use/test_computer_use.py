@@ -8,11 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.programs.tools.computer_use.computer_use.desktop.common import base
-from openprogram.programs.tools.computer_use.computer_use.desktop.common import keys
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import base
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import keys
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer as macos
-from openprogram.programs.tools.computer_use.computer_use.desktop.common import ocr
-from openprogram.programs.tools.computer_use.computer_use.desktop.common.tree import (Node, diff, number, render,
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.tree import (Node, diff, number, render,
     role_name, snapshot)
 from openprogram.host import machines
 from openprogram.programs.tools.computer_use.computer_use import tool as entry
@@ -490,7 +490,7 @@ def test_a_name_read_off_a_running_app_finds_its_bundle_once_it_has_quit(monkeyp
 
 def test_no_application_is_refused_by_default_and_own_windows_only_where_cards_show():
     from types import SimpleNamespace
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common.base import RefusedApps
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import RefusedApps
     from openprogram.runtime.agent.turn_request import reset_turn_request, set_turn_request
     own = frozenset({"ai.openprogram.desktop"})
     assert not RefusedApps(own).hits("com.apple.Passwords")
@@ -504,7 +504,7 @@ def test_no_application_is_refused_by_default_and_own_windows_only_where_cards_s
 
 
 def test_password_fields_are_refused_only_when_the_owner_turns_that_on(monkeypatch):
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common.base import refuse_password_field
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import refuse_password_field
     from openprogram.runtime.permissions.refusal import Refused
     monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
     refuse_password_field("typing")
@@ -517,7 +517,7 @@ def test_password_fields_are_refused_only_when_the_owner_turns_that_on(monkeypat
 # ----------------------------------------------------------------- text helpers
 
 def test_find_text_honours_prefix_and_suffix_and_utf16_offsets():
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common.base import find_text
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import find_text
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos.clipboard import utf16_len
     value = "the cat sat on the mat"
     assert find_text(value, "the") == 0
@@ -669,7 +669,7 @@ def test_every_action_but_list_apps_needs_an_app(fake, listed):
 def _ws_reply(cmd):
     import asyncio
     import json as _json
-    from openprogram.interfaces.server.ws_actions import session
+    from openprogram.interfaces.server.websocket_actions import session
 
     sent = []
 
@@ -736,18 +736,23 @@ def test_app_lookup_rejects_anything_but_a_short_list_of_names():
 # ----------------------------------------------------------------- audio
 
 def test_recording_limits_default_to_a_minute_and_stop_at_five():
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common import audio
-    assert audio.seconds(None) == 60 and audio.seconds("12.5") == 12.5
+    from openprogram.programs._authoring.helpers import read_duration_limit
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import audio
+
+    def seconds(value):
+        return read_duration_limit(value, default=audio.DEFAULT_SECONDS, maximum=audio.MAX_SECONDS)
+
+    assert seconds(None) == 60 and seconds("12.5") == 12.5
     for bad in (0, -1, 301, "long"):
         with pytest.raises(ValueError):
-            audio.seconds(bad)
+            seconds(bad)
 
 
 def test_float_samples_become_a_16_bit_mono_wav_with_their_peak():
     import io
     import wave
     from array import array
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common import audio
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import audio
     data, peak = audio.wav(array("f", [0.0, 0.5, -1.5, 0.25]).tobytes())
     clip = wave.open(io.BytesIO(data))
     assert (clip.getnchannels(), clip.getsampwidth(), clip.getframerate(), clip.getnframes()) == (1, 2, 16000, 4)
@@ -755,7 +760,7 @@ def test_float_samples_become_a_16_bit_mono_wav_with_their_peak():
 
 
 def test_a_recording_keeps_samples_only_up_to_its_limit():
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common import audio
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import audio
     recording = audio.Recording(app="Music", pid=1, limit=1.0)
     recording.take(b"\0" * 4 * 12_000)
     recording.take(b"\0" * 4 * 12_000)
@@ -767,7 +772,7 @@ def _clip(peak, tmp_path):
 
 
 def test_a_stopped_recording_reports_its_file_and_transcript(monkeypatch, tmp_path):
-    from openprogram.interfaces.speech import stt as voice
+    from openprogram.interfaces.speech import speech_to_text as voice
     monkeypatch.setattr(voice, "transcribe", lambda data: {"text": " 你好 ", "engine": "local", "model": "m"})
     text = window_answers._clip_text(_clip(0.3, tmp_path), transcribe=True)
     assert text == f"Recorded 2 seconds of Music, saved to {tmp_path / 'a.wav'}.\nTranscript (local, m):\n你好"

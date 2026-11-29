@@ -68,12 +68,24 @@ except Exception:
 <tr><th scope="row"><code translate="no">T201</code></th><td><code translate="no">print</code> in library code</td></tr>
 </tbody>
 </table>
+<h3 id="bug-patterns">Bug patterns</h3>
+<p>The same gate holds rules for code that runs but does the wrong thing. A finding that is not a defect carries <code translate="no"># noqa: RULE - &lt;reason&gt;</code>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Catches</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">B023</code></th><td>A closure made in a loop that reads the loop variable when it runs; wrong once it outlives its iteration</td></tr>
+<tr><th scope="row"><code translate="no">RUF006</code></th><td>A task nothing references, which can be collected mid-run; start it with <code translate="no">host._platform.asyncio.run_in_background</code>, which keeps it and logs its failure</td></tr>
+<tr><th scope="row"><code translate="no">B039</code>, <code translate="no">B008</code></th><td>A mutable <code translate="no">ContextVar</code> default, a call in an argument default: one value shared by every use. FastAPI markers and frozen dataclasses are listed as immutable</td></tr>
+<tr><th scope="row"><code translate="no">B033</code>, <code translate="no">F811</code>, <code translate="no">PLE0605</code></th><td>A duplicate set member, a definition hidden by a later one, an <code translate="no">__all__</code> that is not a list or tuple</td></tr>
+<tr><th scope="row"><code translate="no">ASYNC110</code>, <code translate="no">ASYNC230</code>, <code translate="no">ASYNC240</code></th><td>A sleep loop polling a condition, blocking file and path I/O in an async function: they stall the event loop. Slow work goes to <code translate="no">asyncio.to_thread</code> or a plain <code translate="no">def</code> route</td></tr>
+</tbody>
+</table>
 <h3 id="scope">Scope</h3>
 <ul>
-<li>Covers all of <code translate="no">openprogram/</code>. <code translate="no">tests/</code> and <code translate="no">scripts/</code> are muted: a test swallows on purpose to assert what follows; scripts run by hand.</li>
+<li>Covers all of <code translate="no">openprogram/</code>. <code translate="no">tests/</code> and <code translate="no">scripts/</code> are muted: a test swallows on purpose to assert what follows and redefines fixtures by name; scripts run by hand.</li>
 <li>A <code translate="no">per-file-ignores</code> <code translate="no">*</code> crosses <code translate="no">/</code>, so <code translate="no">openprogram/*.py</code> mutes every module. Check new patterns against a nested file.</li>
 <li><code translate="no">BLE001</code> is off: a boundary handler that logs and degrades is correct, and those go through review under Boundaries.</li>
-<li>Ruff does only this gate; formatting and import order are left alone.</li>
+<li>Ruff does only these rules; formatting and import order are left alone. <code translate="no">B904</code> and <code translate="no">B905</code> are off: Python keeps the cause of an exception raised in a handler, and most <code translate="no">zip</code> calls pair lists equal by construction.</li>
 </ul>
 
 <h2 id="6-logging-not-print">Logging, not print</h2>
@@ -109,7 +121,7 @@ except Exception:
 <details id="appendix-implementation-status">
 <summary>Implementation status</summary>
 <ul>
-<li>Implemented. The package passes <code translate="no">E722</code>, <code translate="no">S110</code> and <code translate="no">T201</code>. <code translate="no">ruff</code> is in the <code translate="no">dev</code> extra, configured under <code translate="no">[tool.ruff]</code>; CI runs it over <code translate="no">openprogram</code>, <code translate="no">tests</code>, <code translate="no">scripts</code>.</li>
+<li>Implemented. The package passes <code translate="no">E722</code>, <code translate="no">S110</code>, <code translate="no">T201</code> and the bug-pattern rules. <code translate="no">ruff</code> is in the <code translate="no">dev</code> extra, configured under <code translate="no">[tool.ruff]</code>; it runs over <code translate="no">openprogram</code>, <code translate="no">tests</code>, <code translate="no">scripts</code> in the contract test <code translate="no">tests/contracts/repository/test_ruff_gate.py</code>, so every <code translate="no">affected_tests</code> run checks it; CI, which starts only by hand before a release, runs it too.</li>
 <li>Handlers around calls that cannot raise or swallow their own errors (<code translate="no">emit_safe</code>, <code translate="no">emit_ws_frame</code>) are removed.</li>
 <li>The <code translate="no">print</code> in the Server's runtime-log functions (<code translate="no">interfaces/server/runtime_management.py</code>, <code translate="no">server_runtime/broadcasts.py</code>), which also write <code translate="no">runtime.log</code>, stays and is marked.</li>
 </ul>

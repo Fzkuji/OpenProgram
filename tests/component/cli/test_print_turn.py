@@ -1145,7 +1145,7 @@ def test_the_run_note_lives_in_the_runtime_with_the_same_bytes():
     import hashlib
     from pathlib import Path
 
-    from openprogram.interfaces.server.ws_actions.chat import turn as ws_turn
+    from openprogram.interfaces.server.websocket_actions.chat import turn as ws_turn
     from openprogram.runtime.conversation.turn_admission import run_note
 
     assert print_turn.RUN_NOTE is run_note.RUN_NOTE
@@ -1483,15 +1483,15 @@ class _Sessions:
 def test_the_only_conversation_in_the_state_needs_no_name(provider, tmp_path, capsys,
                                                          monkeypatch):
     # As in a trial's fresh home, where the run is the one conversation.
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
 
     provider(1)
     _, written = _run_files(tmp_path)
     sid = written[0]["session_id"]
-    db = session_db.default_db()
-    monkeypatch.setattr(session_db, "default_db", lambda: _Sessions(db, [sid]))
+    db = session_database.default_db()
+    monkeypatch.setattr(session_database, "default_db", lambda: _Sessions(db, [sid]))
     assert _comparable(print_turn.transcript_from_state()) == _comparable(written)
-    monkeypatch.setattr(session_db, "default_db", lambda: _Sessions(db, [sid, "other"]))
+    monkeypatch.setattr(session_database, "default_db", lambda: _Sessions(db, [sid, "other"]))
     with pytest.raises(print_turn.PrintTurnError, match="name one with --session"):
         print_turn.transcript_from_state()
 

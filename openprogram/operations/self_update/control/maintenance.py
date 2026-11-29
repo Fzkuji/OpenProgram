@@ -16,6 +16,7 @@ from typing import Iterator
 
 from openprogram.operations.self_update.store import SelfUpdateStore
 from openprogram.operations.self_update.types import PROTOCOL_VERSION, _validate_update_id
+from openprogram.host._platform import filesystem
 
 
 # The verifier and the post-switch turn check run while admission is closed.
@@ -104,7 +105,7 @@ def _leave_maintenance_unlocked(store: SelfUpdateStore, update_id: str) -> None:
     if current is None:
         return
     _path(store).unlink()
-    store._fsync_directory(store.root)
+    filesystem.sync_directory(store.root)
 
 
 @contextmanager

@@ -13,7 +13,6 @@ been served by a worker, so whoever opens it owns it.
 from __future__ import annotations
 
 import functools
-import os
 import re
 import subprocess
 from pathlib import Path
@@ -68,20 +67,3 @@ def _source_revision() -> str:
         _log.debug("code revision unavailable", exc_info=True)
     return ""
 
-
-def code_revision() -> str | None:
-    """The source revision, else the package version, else ``None``."""
-    revision = _source_revision()
-    if revision:
-        return revision
-    package_version = _package_version()
-    return None if package_version == "unknown" else f"openprogram {package_version}"
-
-
-def code_identity() -> str:
-    """Package version, source revision and pid, for migration log lines."""
-    revision = _source_revision()
-    return (
-        f"openprogram {_package_version()} "
-        f"({revision[:12] or 'unknown revision'}, pid {os.getpid()})"
-    )

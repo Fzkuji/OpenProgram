@@ -648,7 +648,7 @@ def client(tmp_path, monkeypatch):
         {"id": "via-execution", "execution": {"session_id": SESSION}},
         {"id": "theirs", "session_id": "other"},
     ]
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: database)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: database)
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: store)
     monkeypatch.setattr(lifecycle, "_actor_and_session", lambda _: ({}, SESSION))
     monkeypatch.setattr("openprogram.runtime.execution.authorization.authorize_session_action", lambda *_: None)

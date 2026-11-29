@@ -4,7 +4,7 @@ from __future__ import annotations
 import ctypes
 import time
 
-from ..common.base import ComputerUseError, Report, menu_key, menu_path
+from ..cross_platform.base import ComputerUseError, Report, menu_key, menu_path
 from .win32 import EXPAND_COLLAPSE, INVOKE, WM_COMMAND
 from . import win32
 

@@ -1,0 +1,28 @@
+{
+  "system_prompt": 1682,
+  "tool_schemas": 7722,
+  "total": 9404,
+  "resident_tools": 20,
+  "per_tool": {
+    "agent": 808,
+    "apply_patch": 152,
+    "bash": 1170,
+    "chat_send": 224,
+    "computer_use": 1224,
+    "edit": 247,
+    "glob": 204,
+    "grep": 252,
+    "help": 122,
+    "list": 160,
+    "list_agents": 298,
+    "open_work": 212,
+    "read": 323,
+    "read_conversation": 476,
+    "remind": 343,
+    "send_file": 281,
+    "task_start": 459,
+    "tool_search": 291,
+    "write": 234,
+    "write_stdin": 242
+  }
+}

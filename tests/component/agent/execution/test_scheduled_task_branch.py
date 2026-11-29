@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.scheduler import task_branch
 
 TASK = {"id": "t1", "title": "VPS stock"}

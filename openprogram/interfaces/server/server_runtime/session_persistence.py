@@ -42,7 +42,7 @@ def _get_messages(session_id: str) -> list[dict]:
     # Cache miss — load from DB. Out of the lock so concurrent
     # different-conv reads don't serialize.
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         msgs = default_db().get_branch(session_id)
     except Exception:
         msgs = []
@@ -94,7 +94,7 @@ def _set_active_head(
     head move on the next save.
     """
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         db = default_db()
         from openprogram.state.store.session.rewind_view import checkout_meta
         from openprogram.runtime.conversation.rewinds.rewind_marks import forget_read_baselines
@@ -154,18 +154,6 @@ def _set_active_head(
             state._log("_set_active_head: previous runtime could not be closed")
     state._invalidate_messages(session_id)
     return True
-
-
-def _deepest_leaf_db(session_id: str, root_id: str) -> state.Optional[str]:
-    """SessionDB-backed deepest_leaf — finds the tip of the subtree
-    under ``root_id`` so sibling-checkout lands on the latest reply,
-    not the fork point. Mirrors openprogram.runtime.context.git.deepest_leaf
-    but reads from SQL instead of an in-memory message list."""
-    try:
-        from openprogram.runtime.context.session_db import default_db
-        return default_db().get_deepest_leaf(session_id, root_id)
-    except Exception:
-        return None
 
 
 def _emit_running_task_event(
@@ -417,7 +405,7 @@ def _save_session(session_id: str):
         # passes (db.get_session is non-None) and we save normally.
         if not conv.get("messages"):
             try:
-                from openprogram.runtime.context.session_db import default_db
+                from openprogram.runtime.context.session_database import default_db
                 if default_db().get_session(session_id) is None:
                     return
             except Exception:
@@ -425,7 +413,7 @@ def _save_session(session_id: str):
                 # conversation.
                 _log.debug("session row check failed for %s", session_id, exc_info=True)
         runtime = conv.get("runtime")
-        from openprogram.runtime.context.session_db import default_db as _save_db
+        from openprogram.runtime.context.session_database import default_db as _save_db
         _db_sess = _save_db().get_session(session_id)
         agent_id = (_db_sess or {}).get("agent_id") or state._default_agent_id()
         meta = {

@@ -209,7 +209,7 @@ def authority_from_message(session_id: str, message_id: str) -> dict[str, Any]:
     if not session_id or not message_id:
         return {}
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         messages = default_db().get_messages(session_id) or []
     except Exception:
@@ -236,7 +236,7 @@ def turn_origin(session_id: str, turn_id: str) -> tuple[str, dict[str, Any]]:
     if not session_id or not turn_id:
         return str(turn_id or ""), {}
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         messages = default_db().get_messages(session_id) or []
     except Exception:

@@ -18,14 +18,12 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 
 
-from ..model import CapabilitySet, ExecutionInputRecord, ExecutionRecord, ExecutionStatus, RevisionRecord, RunRecord, TERMINAL_EXECUTION_STATUSES, _json, _snapshot_json
+from ..model import CapabilitySet, ExecutionInputRecord, ExecutionRecord, ExecutionStatus, RevisionRecord, TERMINAL_EXECUTION_STATUSES, _json, _snapshot_json
 
 
 from .shared import (
     ExecutionConflict,
-    ExecutionStoreError,
     _fingerprint,
-    _log,
     _event_written,
     _validate_agent_turn_payload,
     _validate_job_agent_payload,
@@ -708,11 +706,6 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
     def get_revision(self, revision_id: str) -> RevisionRecord | None:
         with closing(self._connect()) as connection:
             return self._get_revision(connection, revision_id)
-
-
-    def get_run(self, run_id: str) -> RunRecord | None:
-        with closing(self._connect()) as connection:
-            return self._get_run(connection, run_id)
 
 
     def get_execution(self, execution_id: str) -> ExecutionRecord | None:

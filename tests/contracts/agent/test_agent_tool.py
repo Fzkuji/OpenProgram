@@ -21,7 +21,7 @@ def _runner_lifecycle():
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
     from openprogram.runtime.jobs import runner as runner_mod
     from openprogram.state import store as store_mod
 
@@ -96,7 +96,7 @@ def fake_dispatcher(monkeypatch):
         captured["agent_id"] = req.agent_id
         captured["predecessor"] = req.branch_from
         captured["history_override"] = req.history_override
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         s = default_db()
         u_id = "u_" + str(len(captured))

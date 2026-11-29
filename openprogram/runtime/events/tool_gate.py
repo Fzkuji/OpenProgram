@@ -1,7 +1,7 @@
 """tool.before gate — a thin shell over the bus's gate dispatch.
 
 ``register_tool_gate`` / ``decide_tool_gate`` / ``ToolGateDenied`` keep
-their public signatures (agent_loop and the proactive engine call them);
+their public signatures (agent_loop calls them);
 internally they are the ``tool.before`` slot of ``EventBus.subscribe_gate``
 / ``emit_gate``. Semantics unchanged:
 

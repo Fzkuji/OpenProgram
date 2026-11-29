@@ -354,19 +354,19 @@ def test_backend_poll_uses_challenge_revision_proof(monkeypatch):
 
 
 def test_healthz_reports_sha(monkeypatch):
-    from openprogram.interfaces.server.routes.settings import misc
-    monkeypatch.setattr(misc, "_HEAD_SHA", None)
-    sha = misc._head_sha()
+    from openprogram.interfaces.server.routes.settings import system as system_routes
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", None)
+    sha = system_routes._head_sha()
     assert isinstance(sha, str)
     # This repo is a checkout, so the field is the real HEAD.
     assert sha == subprocess.run(
         ["git", "rev-parse", "HEAD"],
-        cwd=str(__import__("pathlib").Path(misc.__file__).resolve().parents[3]),
+        cwd=str(__import__("pathlib").Path(system_routes.__file__).resolve().parents[3]),
         capture_output=True, text=True).stdout.strip()
 
 
 def test_head_sha_is_cached(monkeypatch):
-    from openprogram.interfaces.server.routes.settings import misc
-    monkeypatch.setattr(misc, "_HEAD_SHA", "cached-value")
+    from openprogram.interfaces.server.routes.settings import system as system_routes
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", "cached-value")
     monkeypatch.setattr(subprocess, "run", _explode)
-    assert misc._head_sha() == "cached-value"
+    assert system_routes._head_sha() == "cached-value"

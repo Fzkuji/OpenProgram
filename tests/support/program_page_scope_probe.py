@@ -10,7 +10,7 @@ from openprogram import Agent
 from openprogram.runtime.agent.runtime import Runtime
 from openprogram.runtime.execution import ExecutionStore
 from openprogram.state.store import SessionStore
-import openprogram.runtime.context.session_db as session_db
+import openprogram.runtime.context.session_database as session_db
 import openprogram.runtime.execution as execution
 import openprogram.runtime.agent.runtime.factory as runtime_factory
 import openprogram.state.store.session.session_store as session_store
@@ -116,7 +116,7 @@ def main():
     from openprogram.runtime.permissions.authority import local_owner_authority
     from openprogram.programs import get_agent_tool
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     scenario = os.environ.get("PAGE_PROBE_SCENARIO", "available")
     ws = object()

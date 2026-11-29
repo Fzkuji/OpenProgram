@@ -18,7 +18,7 @@
 <tr><th scope="row">验收</th><td>独立只读轮次确认每个条件；否则回到工作</td></tr>
 </tbody>
 </table>
-<p class="note">没有默认轮次上限：轮次只用于诊断。<code translate="no">create_goal</code>、<code translate="no">get_goal</code> 和 <code translate="no">update_goal</code> 只读写目标。</p>
+<p class="note">没有默认轮次上限：轮次只用于诊断。<code translate="no">create_goal</code>、<code translate="no">get_goal</code> 和 <code translate="no">update_goal</code> 只读写目标。它们是延迟工具；目标说明最后一行写明用 <code translate="no">tool_search</code> 加载 <code translate="no">update_goal</code>。</p>
 <p>在聊天里，<code translate="no">/goal &lt;目标&gt;</code> 只留下一条消息：目标本身，第一行开头是“目标”标签（靶心图标和“目标”，强调色、中等字重）。</p>
 <ul>
 <li>标签来自这条用户消息上的 <code translate="no">starts_goal</code>，从不按文字判断；只有创建 Goal 的那条消息带它。</li>

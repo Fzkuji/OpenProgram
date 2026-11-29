@@ -139,6 +139,13 @@ def test_bad_pair_requests_are_refused_alike(body):
         assert response.json() == {"error": "pairing_rejected"}
 
 
+def _wrong(credential: str) -> str:
+    """``credential`` with one character of its secret changed. The last
+    character of base64 can carry unused bits, so the one before it changes."""
+    kept = credential[-2]
+    return credential[:-2] + ("B" if kept == "A" else "A") + credential[-1]
+
+
 def test_native_client_gets_a_bearer_that_survives_a_new_owner_token(tmp_path: Path):
     path = tmp_path / "web" / "devices.json"
     first = _state(DeviceRegistry(path))
@@ -167,7 +174,7 @@ def test_native_client_gets_a_bearer_that_survives_a_new_owner_token(tmp_path: P
         assert body == {"tier": "owner", "device": paired["device_id"]}
         # A wrong bearer never falls back to anything.
         assert client.get(
-            "/api/x", headers={"Authorization": f"Bearer {credential[:-1]}A"}
+            "/api/x", headers={"Authorization": f"Bearer {_wrong(credential)}"}
         ).status_code == 401
     assert restarted.devices.list()[0]["label"] == "Work laptop"
 
@@ -204,7 +211,7 @@ def test_the_phone_app_socket_names_its_credential_as_a_subprotocol():
             ({"origin": LAN_ORIGIN}, offered),
             # Without the app's own subprotocol, or with a wrong credential.
             ({"origin": APP_ORIGIN}, [APP_BEARER_PREFIX + credential]),
-            ({"origin": APP_ORIGIN}, [APP_SUBPROTOCOL, APP_BEARER_PREFIX + credential[:-1] + "A"]),
+            ({"origin": APP_ORIGIN}, [APP_SUBPROTOCOL, APP_BEARER_PREFIX + _wrong(credential)]),
             # The app origin with no credential at all.
             ({"origin": APP_ORIGIN}, [APP_SUBPROTOCOL]),
         ]

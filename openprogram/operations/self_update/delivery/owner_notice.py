@@ -58,7 +58,7 @@ def _append(db, session_id: str, notice_id: str, text: str) -> bool:
 
 def tell(notice_id: str, text: str) -> bool:
     """Add the line once; ``False`` when the owner has no conversation to put it in."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     db = default_db()
     for row in db.list_sessions(limit=_SEARCHED):

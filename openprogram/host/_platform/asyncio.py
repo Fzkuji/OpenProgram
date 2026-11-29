@@ -39,3 +39,40 @@ def install_asyncio_exception_handler(loop) -> None:
             active_loop.default_exception_handler(context)
 
     loop.set_exception_handler(_handler)
+
+
+#: Tasks started by :func:`run_in_background` that have not ended. The loop
+#: holds its tasks only weakly, so an unreferenced task can be collected
+#: before it finishes; this set is the reference that keeps each one alive.
+_background: set = set()
+
+
+def run_in_background(coro, *, what: str):
+    """Start ``coro`` on the running loop without awaiting it, and see it through.
+
+    The task is kept referenced until it ends, and a failure is logged with
+    ``what`` instead of surfacing later as "Task exception was never
+    retrieved". Raises ``RuntimeError`` (and closes ``coro``) when no loop is
+    running on this thread.
+    """
+    import asyncio as _asyncio
+    import logging as _logging
+
+    try:
+        loop = _asyncio.get_running_loop()
+    except RuntimeError:
+        coro.close()
+        raise
+    task = loop.create_task(coro)
+    _background.add(task)
+
+    def _finished(done) -> None:
+        _background.discard(done)
+        if done.cancelled():
+            return
+        error = done.exception()
+        if error is not None:
+            _logging.getLogger(__name__).warning("%s failed", what, exc_info=error)
+
+    task.add_done_callback(_finished)
+    return task

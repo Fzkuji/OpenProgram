@@ -73,7 +73,7 @@ PROGRAM_ENTRIES = [weekly_report]</code></pre>
 <thead><tr><th scope="col">Opt-in block</th><th scope="col">Gives the model</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">call_path</code></th><td>Workflow functions on the stack, e.g. <code translate="no">weekly_report → check</code>. <code translate="no">call_path(docs=True)</code> adds docstrings.</td></tr>
-<tr><th scope="row"><code translate="no">workflow_source</code></th><td>Source of the entry function</td></tr>
+<tr><th scope="row"><code translate="no">program_source</code></th><td>Source of the entry function</td></tr>
 <tr><th scope="row">Plain block</th><td>Handwritten, e.g. <code translate="no">{"flow": "Draft first, then review. You are the second step."}</code></td></tr>
 </tbody>
 </table>
@@ -376,4 +376,4 @@ def test_empty_selection_broadens_once(offline):
 </details>
 
 <h2 id="implementation-status">Implementation status</h2>
-<p>Implemented: role calls with all request parts and four history settings, <code translate="no">call_path</code>, <code translate="no">workflow_source</code>; recording; package loading, checked-commit loading from the version cache, watcher reload, load states; <code translate="no">script_roles</code>, <code translate="no">programs check</code>, <code translate="no">list</code>, <code translate="no">run -p/-m</code>; file-tool authoring with no workflow-specific tools or UI; built-in workflows in this form; the example; resume for <code translate="no">resumable</code> entries.</p>
+<p>Implemented: role calls with all request parts and four history settings, <code translate="no">call_path</code>, <code translate="no">program_source</code>; recording; package loading, checked-commit loading from the version cache, watcher reload, load states; <code translate="no">script_roles</code>, <code translate="no">programs check</code>, <code translate="no">list</code>, <code translate="no">run -p/-m</code>; file-tool authoring with no workflow-specific tools or UI; built-in workflows in this form; the example; resume for <code translate="no">resumable</code> entries.</p>

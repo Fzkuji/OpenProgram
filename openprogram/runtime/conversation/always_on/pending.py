@@ -42,7 +42,7 @@ SESSIONS_PER_AGENT = 500
 
 
 def _db():
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     return default_db()
 
 

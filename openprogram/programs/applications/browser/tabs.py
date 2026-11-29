@@ -120,8 +120,6 @@ _READS = {"get_state", "find", "read_console_messages", "read_network_requests"}
 # What the conversation's preview follows as a read: it never marks the page as operated.
 _LOOKS = _READS | {"wait"}
 # The longest a step may hold a button or key, or rest the pointer.
-MAX_HOLD_SECONDS = 10.0
-
 # The file input an element is, or labels. Anything else (an upload button, a drop zone) is
 # clicked, and answered through the file chooser it opens: guessing a nearby input could put
 # the file into another field.
@@ -579,17 +577,6 @@ def _script_failure(exc: Exception) -> str:
     for prefix in ("Page.evaluate: ", "Frame.evaluate: "):
         first = first.removeprefix(prefix)
     return first or type(exc).__name__
-
-
-def _seconds(value: Any, default: float) -> float:
-    """How long a step holds a button or a key, or rests the pointer."""
-    try:
-        seconds = float(default if value in (None, "") else value)
-    except (TypeError, ValueError):
-        raise pa.ActionError("invalid_seconds", "seconds must be a number") from None
-    if not 0 <= seconds <= MAX_HOLD_SECONDS:
-        raise pa.ActionError("invalid_seconds", f"seconds must be between 0 and {MAX_HOLD_SECONDS:g}")
-    return seconds
 
 
 def _http_url(url: Any) -> str:
@@ -1610,7 +1597,7 @@ class Driver:
                                **self._state(page, tab, full=False, before_url=before_url)) from None
         tab.writes.append((next(_writes), _VIEWER.get()))
         del tab.writes[:-50]
-        rest = _seconds(args.get("seconds"), 0.8) if action == "hover" else 0.0
+        rest = pa.hold_seconds(args.get("seconds"), 0.8) if action == "hover" else 0.0
         return _Acted(done=done, before_url=before_url, documents=documents, pending=pending, created=created,
                       rest=rest)
 
@@ -1690,7 +1677,7 @@ class Driver:
 
     def _click(self, page, tab: Tab, args: dict[str, Any], named: bool) -> str:
         click = pa.click_options(args)
-        hold = _seconds(args.get("seconds"), 0.0)
+        hold = pa.hold_seconds(args.get("seconds"), 0.0)
         words = {1: "clicked", 2: "double-clicked", 3: "triple-clicked"}[click["count"]]
         button = f" with the {click['button']} button" if click["button"] != "left" else ""
         if named:
@@ -1727,7 +1714,7 @@ class Driver:
 
     def _drag(self, page, tab: Tab, args: dict[str, Any], named: bool) -> str:
         """From an element or a point to an element or a point; points are pixels of this agent's screenshot."""
-        hold = _seconds(args.get("seconds"), 0.0)
+        hold = pa.hold_seconds(args.get("seconds"), 0.0)
         to_named = bool(args.get("to_element") or args.get("to_role"))
         if named and to_named and not hold:
             source, label = self._locate(page, tab, args)
@@ -1780,7 +1767,7 @@ class Driver:
         written = str(args.get("key") or "").strip()
         if not written:
             raise pa.ActionError("key_required", "press_key needs key, such as Return or ctrl+a")
-        key, hold = playwright(written), _seconds(args.get("seconds"), 0.0)
+        key, hold = playwright(written), pa.hold_seconds(args.get("seconds"), 0.0)
         label = ""
         if named:
             locator, label = self._locate(page, tab, args)

@@ -12,7 +12,7 @@ from openprogram.programs.tools.files.read import read
 from openprogram.programs.tools.files.write import write
 from openprogram.state.store import SessionNodeWriter, SessionStore, _current_turn_id, _store
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore
-from openprogram.interfaces.server.ws_actions import turn_files as turn_files_ws
+from openprogram.interfaces.server.websocket_actions import turn_files as turn_files_ws
 
 
 def _text(result) -> str:

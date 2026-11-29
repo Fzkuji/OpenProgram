@@ -256,7 +256,7 @@ def _sends_path(sender_session_id: str):
     """The sender session's ``sends.json``, or None when it has no folder
     (the window is then kept in memory only)."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         sessions = default_db()
         if not sessions._session_dir(sender_session_id).exists():  # noqa: SLF001 — as notices
             return None

@@ -11,10 +11,6 @@ It is a thin bridge over the unified ``runtime.ask`` user-input base
 same composer popup card as ``runtime.ask`` from inside an
 Agent method. The only difference is the entry point: here the
 *model* drives it via tool-use; there *code* calls it directly.
-
-Legacy: this used to be the single-question ``clarify`` tool. The
-registry name is now ``ask_user_question``; ``clarify`` stays as an
-alias function for any old caller.
 """
 
 from __future__ import annotations

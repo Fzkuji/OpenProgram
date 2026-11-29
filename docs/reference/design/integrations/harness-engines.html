@@ -68,15 +68,18 @@
 <tr><th scope="row">Permission</th><td>Unchanged</td><td>Read Only (untrusted, read-only sandbox), Ask for Approval (on-request, workspace-write), Auto (on-request with auto review), Full Access (never, full access); Plan is hidden and runs as Read Only</td></tr>
 </tbody>
 </table>
-<dl class="pairs">
-<dt>Claude Code</dt><dd>Model lists its own aliases; a full id from a synced transcript shows as its alias. Through OpenProgram: <code translate="no">--settings</code> with a gateway file. Agent lists Default and its named agents. Permission offers Bypass permissions, Auto, Accept edits, Ask and Plan; approving its plan puts the menu back on the mode before Plan, as OpenProgram's own plan mode does.</dd>
-<dt>DeepSeek Harness</dt><dd>Model lists its session's models without the provider prefix. No Through OpenProgram. Permission offers Full access and Ask.</dd>
-<dt>Gemini CLI</dt><dd>Model lists its session's models once a turn has seen them, Default before. No Through OpenProgram and no effort. Permission offers Full access and Ask.</dd>
-<dt>Effort</dt><dd>A harness model that lists no effort levels shows no effort control and is sent none. Before the harness is first read, the control waits; the reading refreshes every conversation's settings. Codex and DeepSeek Harness keep an effort with the thread, so Auto sends the model's default level; Codex's Default agent likewise sends the personality its <code translate="no">config.toml</code> sets.</dd>
-<dt>Options</dt><dd>Web search and Sandbox are not offered, and the Options tip names only files: the agent searches and runs commands its own way. With Unattended on, a question the agent asks is answered that no one is there.</dd>
-<dt>Chips</dt><dd>The Agent chip carries the Agent icon; the harness's mark stays on the Harness chip. It names only a choice the model takes, and Default and Codex's personalities in the interface language. On a phone, the conversation's settings menu has a Harness row.</dd>
-<dt>Cards</dt><dd>Claude Code's tools show under the names OpenProgram's own take the same arguments under: <code translate="no">Bash</code> as a command, <code translate="no">Edit</code> as an edit, <code translate="no">TodoWrite</code> as a checklist. Approving its plan shows the plan as written.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Point</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Claude Code</th><td>Model lists its own aliases; a full id from a synced transcript shows as its alias. Through OpenProgram: <code translate="no">--settings</code> with a gateway file. Agent lists Default and its named agents. Permission offers Bypass permissions, Auto, Accept edits, Ask and Plan; approving its plan puts the menu back on the mode before Plan, as OpenProgram's own plan mode does.</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td>Model lists its session's models without the provider prefix. No Through OpenProgram. Permission offers Full access and Ask.</td></tr>
+<tr><th scope="row">Gemini CLI</th><td>Model lists its session's models once a turn has seen them, Default before. No Through OpenProgram and no effort. Permission offers Full access and Ask.</td></tr>
+<tr><th scope="row">Effort</th><td>A harness model that lists no effort levels shows no effort control and is sent none. Before the harness is first read, the control waits; the reading refreshes every conversation's settings. Codex and DeepSeek Harness keep an effort with the thread, so Auto sends the model's default level; Codex's Default agent likewise sends the personality its <code translate="no">config.toml</code> sets.</td></tr>
+<tr><th scope="row">Options</th><td>Web search and Sandbox are not offered, and the Options tip names only files: the agent searches and runs commands its own way. With Unattended on, a question the agent asks is answered that no one is there.</td></tr>
+<tr><th scope="row">Chips</th><td>The Agent chip carries the Agent icon; the harness's mark stays on the Harness chip. It names only a choice the model takes, and Default and Codex's personalities in the interface language. On a phone, the conversation's settings menu has a Harness row.</td></tr>
+<tr><th scope="row">Cards</th><td>Claude Code's tools show under the names OpenProgram's own take the same arguments under: <code translate="no">Bash</code> as a command, <code translate="no">Edit</code> as an edit, <code translate="no">TodoWrite</code> as a checklist. Approving its plan shows the plan as written.</td></tr>
+</tbody>
+</table>
 <p>The harness is a run setting of the branch beside model, effort and permission. Switching to Codex takes its default model and agent and remembers the OpenProgram model and effort; switching back restores them.</p>
 
 <h2 id="turn">One Codex turn</h2>
@@ -97,14 +100,17 @@
 <p>An approval card shows the agent's reason above what it asks. For a Codex patch it also names the folder that allowing it for the chat opens for writing. When the agent stops, or settles a request itself (an interrupt in the Codex app, a request Claude Code withdraws), the card is taken back.</p>
 
 <h2 id="threads">Threads, machines and switching</h2>
-<dl class="pairs">
-<dt>Machine</dt><dd>The engine runs on the conversation's machine, with that machine's Codex and sign-in; a paired machine's list comes from that machine. The Environment and Channel chips do not change.</dd>
-<dt>Which Codex</dt><dd>The one the user installed: <code translate="no">harnesses.codex.binary</code> when set, else <code translate="no">codex</code> on PATH, else what the login shell finds. Codex lists only the models its version can run, so updating Codex brings its newest models.</dd>
-<dt>Folder</dt><dd>Each <code translate="no">turn/start</code> carries the conversation's current folder.</dd>
-<dt>Branch</dt><dd>Each branch keeps its own Codex thread and the id of the last message it saw.</dd>
-<dt>Handoff</dt><dd>When a thread starts on a conversation with history, or resumes after turns it did not run, it first gets those turns as a budgeted transcript, newest kept. Switching back to OpenProgram needs nothing: Codex's turns are stored as ordinary messages and tool calls.</dd>
-<dt>Crash</dt><dd>A process that exits fails the running turn; the next turn starts a process and resumes the thread. A second turn while one runs gets a process of its own, closed when it ends; the kept process then reloads the thread before its next turn.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Point</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Machine</th><td>The engine runs on the conversation's machine, with that machine's Codex and sign-in; a paired machine's list comes from that machine. The Environment and Channel chips do not change.</td></tr>
+<tr><th scope="row">Which Codex</th><td>The one the user installed: <code translate="no">harnesses.codex.binary</code> when set, else <code translate="no">codex</code> on PATH, else what the login shell finds. Codex lists only the models its version can run, so updating Codex brings its newest models.</td></tr>
+<tr><th scope="row">Folder</th><td>Each <code translate="no">turn/start</code> carries the conversation's current folder.</td></tr>
+<tr><th scope="row">Branch</th><td>Each branch keeps its own Codex thread and the id of the last message it saw.</td></tr>
+<tr><th scope="row">Handoff</th><td>When a thread starts on a conversation with history, or resumes after turns it did not run, it first gets those turns as a budgeted transcript, newest kept. Switching back to OpenProgram needs nothing: Codex's turns are stored as ordinary messages and tool calls.</td></tr>
+<tr><th scope="row">Crash</th><td>A process that exits fails the running turn; the next turn starts a process and resumes the thread. A second turn while one runs gets a process of its own, closed when it ends; the kept process then reloads the thread before its next turn.</td></tr>
+</tbody>
+</table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Keeping it current</th><th scope="col">How</th></tr></thead>
 <tbody>
@@ -132,12 +138,15 @@
 <tr><th scope="row">Errors</th><td>A failed prompt is the turn's error with DeepSeek's message (an empty balance reads as a rate limit)</td></tr>
 </tbody>
 </table>
-<dl class="pairs">
-<dt>Branch</dt><dd>Keeps its session id, folder, the last message the session saw and the ids of the messages it wrote here.</dd>
-<dt>New branch</dt><dd>ACP has no fork, so it starts a session with the handoff transcript, as does a session that no longer resumes. A session resumes only in the folder it was made in.</dd>
-<dt>In the app</dt><dd>Sessions started here are saved by DeepSeek Harness but not listed in its app, which lists only those its own workspaces made.</dd>
-<dt>Images</dt><dd>Sent as image blocks when DeepSeek Harness says at <code translate="no">initialize</code> that it reads them. Otherwise the message says how many images could not be passed on, so the agent can tell the person.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Point</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Branch</th><td>Keeps its session id, folder, the last message the session saw and the ids of the messages it wrote here.</td></tr>
+<tr><th scope="row">New branch</th><td>ACP has no fork, so it starts a session with the handoff transcript, as does a session that no longer resumes. A session resumes only in the folder it was made in.</td></tr>
+<tr><th scope="row">In the app</th><td>Sessions started here are saved by DeepSeek Harness but not listed in its app, which lists only those its own workspaces made.</td></tr>
+<tr><th scope="row">Images</th><td>Sent as image blocks when DeepSeek Harness says at <code translate="no">initialize</code> that it reads them. Otherwise the message says how many images could not be passed on, so the agent can tell the person.</td></tr>
+</tbody>
+</table>
 
 <h2 id="gemini-cli">Gemini CLI over ACP</h2>
 <p>Google's Gemini CLI runs the turn in its own ACP mode (<code translate="no">runtime/harnesses/gemini_cli/</code>): <code translate="no">gemini --acp</code>, the interface Google documents for editors, with DeepSeek Harness's ACP client and turn. Gemini CLI signs in and calls Gemini itself; OpenProgram never reads its credentials, calls Google's endpoints for it or scrapes its terminal output.</p>
@@ -155,12 +164,15 @@
 <tr><th scope="row">Errors</th><td>A missing sign-in reads as one and says how to sign in (<code translate="no">gemini</code> in a terminal, or a Google API key); a rate limit reads as a rate limit</td></tr>
 </tbody>
 </table>
-<dl class="pairs">
-<dt>Why a defaults file</dt><dd>Its ACP server loads a saved session only with an auth type chosen. ACP <code translate="no">authenticate</code> would write the choice into the person's <code translate="no">~/.gemini/settings.json</code> (and clear a cached Google login when it switches), so it is not used; the lowest settings layer chooses it instead, and the person's own files stay as they are.</dd>
-<dt>Replay</dt><dd>From 0.71 the replay comes before the load's answer, earlier after it. The prompt waits until updates are quiet a moment, and the person's messages and finished tool calls, which only a replay sends, are dropped.</dd>
-<dt>Terminal on the gateway</dt><dd>While the terminal's Gemini CLI is on OpenProgram's gateway (<a href="model-gateway.html#registry">Model Gateway</a>), chats here keep the person's earlier setup: the process gets their own base URL and key back, and a system-settings file of OpenProgram's (<code translate="no">GEMINI_CLI_SYSTEM_SETTINGS_PATH</code>) puts back their auth type and model.</dd>
-<dt>Its own conversations</dt><dd>Gemini CLI documents where it saves sessions but not their format, so they are not synced here.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Point</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Why a defaults file</th><td>Its ACP server loads a saved session only with an auth type chosen. ACP <code translate="no">authenticate</code> would write the choice into the person's <code translate="no">~/.gemini/settings.json</code> (and clear a cached Google login when it switches), so it is not used; the lowest settings layer chooses it instead, and the person's own files stay as they are.</td></tr>
+<tr><th scope="row">Replay</th><td>From 0.71 the replay comes before the load's answer, earlier after it. The prompt waits until updates are quiet a moment, and the person's messages and finished tool calls, which only a replay sends, are dropped.</td></tr>
+<tr><th scope="row">Terminal on the gateway</th><td>While the terminal's Gemini CLI is on OpenProgram's gateway (<a href="model-gateway.html#registry">Model Gateway</a>), chats here keep the person's earlier setup: the process gets their own base URL and key back, and a system-settings file of OpenProgram's (<code translate="no">GEMINI_CLI_SYSTEM_SETTINGS_PATH</code>) puts back their auth type and model.</td></tr>
+<tr><th scope="row">Its own conversations</th><td>Gemini CLI documents where it saves sessions but not their format, so they are not synced here.</td></tr>
+</tbody>
+</table>
 
 <h2 id="claude-code">Claude Code</h2>
 <p>The person's own Claude Code runs the turn (<code translate="no">runtime/harnesses/claude_code/</code>): <code translate="no">claude -p</code> in stream-JSON mode, the protocol Anthropic's Agent SDK speaks to it. Claude Code signs in and calls the model itself; OpenProgram never reads its credentials or calls Anthropic for it.</p>
@@ -182,18 +194,21 @@
 <tr><th scope="row">Outside turns</th><td>Restart a live process the transcript moved past</td><td>Manual reload</td><td>Re-reads changed files</td><td>T3's restart, after the app sync wrote them</td></tr>
 </tbody>
 </table>
-<dl class="pairs">
-<dt>App threads</dt><dd>Once an engine went on in an app's thread on one branch, the app's record of it is neither resumed nor forked by another branch; that branch starts a session with the handoff.</dd>
-<dt>Two turns at once</dt><dd>A branch's process runs one turn. A second turn on the same branch gets a process of its own, closed when it ends; the kept process then resumes the session again.</dd>
-<dt>Images</dt><dd>Attached images go in with the message as image blocks.</dd>
-<dt>Lost session</dt><dd>When Claude Code says it has no such session, the turn starts a new one with the handoff, and later turns go on in it once it begins. Any other failure keeps the old session's record.</dd>
-<dt>Steering</dt><dd>A message sent mid-turn may be answered as a turn of its own, and the turn waits for that one's result. A process that took steering is not reused, so nothing queued in it reaches a later turn.</dd>
-<dt>Effort</dt><dd>No request unsets an effort, so going back to Claude Code's own default starts another process. A model change sets the effort again.</dd>
-<dt>Written turns</dt><dd>The person's message goes in with a uuid of its own. That uuid and the record uuids a turn writes are kept while it runs and when it fails, so the app sync never copies them back, even after a Stop. Claude Code's interruption note is not a message.</dd>
-<dt>Unanswered messages</dt><dd>A DeepSeek Harness message stopped before any answer has no id. The sync skips such a message when the conversation here already shows it. An app's last unanswered message waits a minute for an answer, then is written as stopped.</dd>
-<dt>Earlier readings</dt><dd>When an earlier reading counted turns this one does not, the sync finds the newest turn it wrote that the app still has and numbers new turns after it.</dd>
-<dt>A process that ended</dt><dd>A kept process that ended between turns is replaced, and the turn is sent to the new one.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Point</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">App threads</th><td>Once an engine went on in an app's thread on one branch, the app's record of it is neither resumed nor forked by another branch; that branch starts a session with the handoff.</td></tr>
+<tr><th scope="row">Two turns at once</th><td>A branch's process runs one turn. A second turn on the same branch gets a process of its own, closed when it ends; the kept process then resumes the session again.</td></tr>
+<tr><th scope="row">Images</th><td>Attached images go in with the message as image blocks.</td></tr>
+<tr><th scope="row">Lost session</th><td>When Claude Code says it has no such session, the turn starts a new one with the handoff, and later turns go on in it once it begins. Any other failure keeps the old session's record.</td></tr>
+<tr><th scope="row">Steering</th><td>A message sent mid-turn may be answered as a turn of its own, and the turn waits for that one's result. A process that took steering is not reused, so nothing queued in it reaches a later turn.</td></tr>
+<tr><th scope="row">Effort</th><td>No request unsets an effort, so going back to Claude Code's own default starts another process. A model change sets the effort again.</td></tr>
+<tr><th scope="row">Written turns</th><td>The person's message goes in with a uuid of its own. That uuid and the record uuids a turn writes are kept while it runs and when it fails, so the app sync never copies them back, even after a Stop. Claude Code's interruption note is not a message.</td></tr>
+<tr><th scope="row">Unanswered messages</th><td>A DeepSeek Harness message stopped before any answer has no id. The sync skips such a message when the conversation here already shows it. An app's last unanswered message waits a minute for an answer, then is written as stopped.</td></tr>
+<tr><th scope="row">Earlier readings</th><td>When an earlier reading counted turns this one does not, the sync finds the newest turn it wrote that the app still has and numbers new turns after it.</td></tr>
+<tr><th scope="row">A process that ended</th><td>A kept process that ended between turns is replaced, and the turn is sent to the new one.</td></tr>
+</tbody>
+</table>
 
 <h2 id="synced">The Codex app's conversations</h2>
 <p>Every conversation the person has in the Codex app or the Codex CLI is a conversation in OpenProgram too, mixed with OpenProgram's own and linked to the same Codex thread both ways (<code translate="no">state/store/session/external_import/codex_sync.py</code>).</p>

@@ -26,7 +26,7 @@ def test_legacy_job_lifecycle_controls_are_removed_from_public_surfaces() -> Non
     public_sources = (
         "openprogram/runtime/jobs/runner.py",
         "openprogram/programs/tools/agents/agent/agent/agent.py",
-        "openprogram/interfaces/server/ws_actions/job.py",
+        "openprogram/interfaces/server/websocket_actions/job.py",
         "apps/cli/src/ws/client.ts",
         "apps/cli/src/screens/repl/useWsEvents.ts",
     )

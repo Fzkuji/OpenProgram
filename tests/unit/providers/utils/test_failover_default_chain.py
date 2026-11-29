@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from openprogram.models.providers.utils.failures import failover
+from openprogram.models.providers.failures import failover
 
 
 class FakeModel:

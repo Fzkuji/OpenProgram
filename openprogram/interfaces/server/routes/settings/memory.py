@@ -429,11 +429,11 @@ def register(app):
     @router.get("/api/memory/source")
     def memory_source(ref: str):
         """The chat message a footnote cites, with the turns around it."""
-        from openprogram.state.memory import chat_refs
-        cited = chat_refs.from_target(ref)
+        from openprogram.state.memory import chat_references
+        cited = chat_references.from_target(ref)
         if cited is None:
             return JSONResponse(content={"error": "not a chat citation"}, status_code=400)
-        excerpt = chat_refs.ChatLookup().excerpt(cited)
+        excerpt = chat_references.ChatLookup().excerpt(cited)
         if excerpt.get("deleted"):
             return JSONResponse(content={
                 "error": "Original session deleted", "deleted": True,

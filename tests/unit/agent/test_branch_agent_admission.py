@@ -111,7 +111,7 @@ def test_an_agent_switch_on_another_branch_leaves_the_selected_one_running(store
 
 def test_a_turn_admitted_on_a_branch_that_is_not_selected_runs_its_agent_and_permission(store, monkeypatch):
     a, b = two_branches(store)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules",
                         lambda sid, **kwargs: ("rules", kwargs.get("branch_id")))
     from openprogram.runtime.conversation.session_settings.branch_config import freeze_branch_request
@@ -132,7 +132,7 @@ def test_a_turn_admitted_on_a_branch_that_is_not_selected_runs_its_agent_and_per
 
 def test_an_omitted_agent_and_permission_come_from_the_turns_branch(store, monkeypatch):
     a, b = two_branches(store)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules",
                         lambda sid, **kwargs: ("rules", kwargs.get("branch_id")))
     from openprogram.runtime.conversation.session_settings.branch_config import freeze_branch_request
@@ -145,7 +145,7 @@ def test_an_omitted_agent_and_permission_come_from_the_turns_branch(store, monke
 
 def test_a_scheduled_run_gets_its_own_branch_record_with_the_tasks_agent(store, monkeypatch):
     a, b = two_branches(store)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules",
                         lambda sid, **kwargs: ("rules", kwargs.get("branch_id")))
     from openprogram.runtime.scheduler import task_branch
@@ -206,7 +206,7 @@ def test_plan_is_kept_per_branch():
 
 
 def chat_request(session_id, branch_id, **fields):
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import _ChatRequest
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import _ChatRequest
     values = dict(cmd={"expected_branch_id": branch_id}, text="hello", session_id=session_id,
                   agent_id=None, thinking_effort="high", tools_flag=None, web_search_flag=True,
                   permission_mode="ask", sandbox_flag=None, surface_ref=None, service_tier=None,
@@ -220,7 +220,7 @@ def test_a_send_stores_fast_and_not_the_skill_whitelist_or_the_agent(store, monk
     a, b = two_branches(store)
     from openprogram.interfaces.server import server
     from openprogram.interfaces.server.server_runtime.session_persistence import _save_session
-    from openprogram.interfaces.server.ws_actions.chat.turn import _save_run_config
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _save_run_config
     # The live mirror and the real meta save that runs when the turn ends.
     monkeypatch.setattr(server, "_save_session", _save_session)
     conv = server._sessions["s"] = {"id": "s", "messages": [{"id": "ab"}]}
@@ -254,7 +254,7 @@ def test_a_permission_change_names_its_branch(store, monkeypatch):
 
 def test_an_always_allow_grant_belongs_to_the_turns_branch(store, monkeypatch):
     a, b = two_branches(store)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     from openprogram.runtime.agent.turn_request import TurnRequest, set_turn_request, reset_turn_request
     from openprogram.runtime.permissions.session_facts import facts
     token = set_turn_request(TurnRequest("s", "", "alpha", "web", branch_id=a))
@@ -271,7 +271,7 @@ def test_sandbox_goes_back_to_inherit_on_the_named_branch(store, monkeypatch):
     _checkout_server(monkeypatch, store)
     a, b = two_branches(store)
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.session.run_config import handle_set_sandbox
+    from openprogram.interfaces.server.websocket_actions.session.run_config import handle_set_sandbox
     monkeypatch.setattr(server, "_broadcast", lambda *_: None)
     monkeypatch.setattr("openprogram.host.sandbox.ui_state", lambda override: {"sandbox": override})
 
@@ -301,7 +301,7 @@ class FrameSocket:
 def test_a_drafts_sandbox_is_stored_once_its_model_is_picked(store, monkeypatch):
     _checkout_server(monkeypatch, store)
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.session.run_config import handle_set_sandbox
+    from openprogram.interfaces.server.websocket_actions.session.run_config import handle_set_sandbox
     monkeypatch.setattr(server, "_broadcast", lambda *_: None)
     # The product default is on, so switching it off is a choice of the
     # branch's own (a value equal to the inherited one is stored as unset).
@@ -327,8 +327,8 @@ def test_a_permission_request_for_a_branch_with_no_record_is_answered_as_gone(st
     _checkout_server(monkeypatch, store)
     a, b = two_branches(store)
     from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.interfaces.server.ws_actions.permissions import handle_set_permission
-    monkeypatch.setattr("openprogram.interfaces.server.ws_actions.runtime._trusted_runtime_actor",
+    from openprogram.interfaces.server.websocket_actions.permissions import handle_set_permission
+    monkeypatch.setattr("openprogram.interfaces.server.websocket_actions.runtime._trusted_runtime_actor",
                         lambda _: {**local_owner_authority(), "interaction": "interactive"})
     ws = FrameSocket()
     ws.scope = {"state": {}}

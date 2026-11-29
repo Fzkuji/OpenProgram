@@ -109,7 +109,7 @@ author: ...
 <thead><tr><th scope="col">Method</th><th scope="col">Path</th><th scope="col">Description</th></tr></thead>
 <tbody>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills</code></td><td>Merged list with source, enabled, category, optional</td></tr>
-<tr><th scope="row">GET</th><td><code translate="no">/api/skills/_complete</code>, <code translate="no">_search</code>, <code translate="no">_resolve</code></td><td>Completion, search, resolution for the composer and <code translate="no">skill</code> tool</td></tr>
+<tr><th scope="row">GET</th><td><code translate="no">/api/skills/_search</code></td><td>Search for the Skills page</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}</code></td><td>Full text, frontmatter, resource tree</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}/file</code></td><td>One resource file</td></tr>
 <tr><th scope="row">POST, PUT</th><td><code translate="no">/api/skills</code>, <code translate="no">/api/skills/{name}</code></td><td>Create in project or user; edit</td></tr>
@@ -132,7 +132,6 @@ author: ...
 <tbody>
 <tr><th scope="row">GET</th><td><code translate="no">/api/plugins</code></td><td>Installed list, status, errors</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/plugins/inspect</code></td><td>Live self-description for authors</td></tr>
-<tr><th scope="row">GET</th><td><code translate="no">/api/plugins/updates</code></td><td>Available updates</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/plugins/commands</code>, <code translate="no">builtin</code></td><td>Contributed slash commands; built-in entries</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/plugins/{name}</code></td><td>Details, manifest, entrypoint status</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/plugins/install</code></td><td><code translate="no">{source: npm|git|path, spec, ref}</code>; code is refused</td></tr>

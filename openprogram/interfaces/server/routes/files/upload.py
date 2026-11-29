@@ -24,7 +24,7 @@ def _fail(status: int, code: str, message: str) -> JSONResponse:
 
 
 def _prepare(project_id: str, path: str) -> tuple[str | None, JSONResponse | None]:
-    from openprogram.interfaces.server.ws_actions.files.shared import _resolve, _resolve_entry
+    from openprogram.interfaces.server.websocket_actions.files.shared import _resolve, _resolve_entry
 
     if not path or path.endswith("/") or "\\" in path:
         return None, _fail(400, "INVALID_REQUEST", "path must name a file")
@@ -49,8 +49,8 @@ def _prepare(project_id: str, path: str) -> tuple[str | None, JSONResponse | Non
 
 
 def _publish(project_id: str, path: str, staged: str, target: str) -> JSONResponse:
-    from openprogram.interfaces.server.ws_actions.files.metadata import invalidate_cached_sizes
-    from openprogram.interfaces.server.ws_actions.files.shared import _workspace_mutation_lock
+    from openprogram.interfaces.server.websocket_actions.files.metadata import invalidate_cached_sizes
+    from openprogram.interfaces.server.websocket_actions.files.shared import _workspace_mutation_lock
 
     with _workspace_mutation_lock(project_id):
         try:

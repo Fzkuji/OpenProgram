@@ -10,7 +10,7 @@ from openprogram.programs.tools.computer_use.computer_use import devices as cu_d
 
 def test_surface_context_captures_preview_from_the_originating_socket(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     ws = _WS()
 
@@ -63,7 +63,7 @@ def test_surface_context_captures_preview_from_the_originating_socket(monkeypatc
 
 
 def test_webtab_page_key_is_shared_across_recaptures_of_the_same_target():
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     first = webtab.register_binding(
@@ -90,7 +90,7 @@ def test_webtab_page_key_is_shared_across_recaptures_of_the_same_target():
 
 def test_capture_preserves_origin_window_without_granting_page_access():
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     other = _WS()
@@ -121,7 +121,7 @@ def test_capture_preserves_origin_window_without_granting_page_access():
 def test_origin_window_page_inventory_only_lists_that_window(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     other = _WS()
@@ -173,7 +173,7 @@ def test_origin_window_page_inventory_only_lists_that_window(monkeypatch):
 
 def test_origin_window_page_inventory_uses_parent_bridge_in_child(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     expected = {
         "context_id": "page-context",
@@ -216,7 +216,7 @@ def test_origin_window_page_inventory_uses_parent_bridge_in_child(monkeypatch):
 def test_direct_page_inventory_includes_background_and_popup_provenance(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     monkeypatch.setattr(server, "_ws_connections", [owner])
@@ -276,7 +276,7 @@ def test_direct_page_inventory_includes_background_and_popup_provenance(monkeypa
 def test_page_inventory_rejects_unregistered_web_client(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     browser_only = _WS()
     calls = []
@@ -296,7 +296,7 @@ def test_page_inventory_rejects_unregistered_web_client(monkeypatch):
 def test_page_inventory_aggregates_registered_desktop_windows(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     primary = _WS()
     secondary = _WS()
@@ -366,7 +366,7 @@ def test_page_inventory_aggregates_registered_desktop_windows(monkeypatch):
 def test_context_page_inventory_stays_in_originating_window(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     primary = _WS()
     secondary = _WS()
@@ -410,7 +410,7 @@ def test_context_page_inventory_stays_in_originating_window(monkeypatch):
 def test_context_page_inventory_keeps_submitted_page_primary(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     monkeypatch.setattr(server, "_ws_connections", [owner])
@@ -471,7 +471,7 @@ def test_context_page_inventory_keeps_submitted_page_primary(monkeypatch):
 def test_context_page_inventory_does_not_replace_live_primary_on_timeout(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     primary = _WS()
     secondary = _WS()
@@ -523,7 +523,7 @@ def test_context_page_inventory_does_not_replace_live_primary_on_timeout(monkeyp
 def test_direct_page_inventory_preserves_tab_entries_and_split_panes(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     monkeypatch.setattr(server, "_ws_connections", [owner])
@@ -593,7 +593,7 @@ def test_registered_page_inventory_keeps_the_screen_tool_when_preview_is_unavail
     from types import SimpleNamespace
 
     from openprogram.runtime.conversation.turn_runtime.loop_runner import _configure_screen_tool
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
     from openprogram.programs.tools.computer_use.computer_use import tool as screen
 
     # The built-in browser is a target; which one is the providers' business.
@@ -631,7 +631,7 @@ def test_explicitly_disabled_surface_does_not_expose_registered_page_inventory(
     from types import SimpleNamespace
 
     from openprogram.runtime.conversation.turn_runtime.loop_runner import _configure_screen_tool
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
     from openprogram.programs.tools.computer_use.computer_use import tool as screen
 
     # The built-in browser is a target; which one is the providers' business.
@@ -661,7 +661,7 @@ def test_explicitly_disabled_surface_does_not_expose_registered_page_inventory(
 
 def test_registered_page_inventory_does_not_override_tools_off(monkeypatch):
     from openprogram.runtime.conversation.turn_runtime.loop_runner import _configure_screen_tool
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
     from openprogram.programs.tools.computer_use.computer_use import tool as screen
 
     # The built-in browser is a target; which one is the providers' business.
@@ -739,7 +739,7 @@ def test_self_update_capture_payload_preserves_its_exact_protocol_fields():
         set_current_session_id,
         reset_current_session_id,
     )
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     token = set_current_session_id("conversation-a")
     try:

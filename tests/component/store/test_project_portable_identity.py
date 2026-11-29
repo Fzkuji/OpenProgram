@@ -5,7 +5,7 @@ import shutil
 import pytest
 
 from openprogram.state.store.project import project_store as projects
-from openprogram.state.store.project.discovery import discover_moved_projects
+from openprogram.state.store.project.discovery import reconcile_registered_projects
 from openprogram.state.store.project.location import refresh_project_location
 from openprogram.state.store.session.session_store import SessionStore
 
@@ -42,7 +42,7 @@ def test_marker_discovery_keeps_identity_after_parent_move(tmp_path, store):
     folder.mkdir(parents=True)
     project = projects.resolve_project(folder)
     parent.rename(tmp_path / "renamed-group")
-    assert discover_moved_projects() == [project.id]
+    assert reconcile_registered_projects() == [project.id]
     assert projects.get_project(project.id).path == str(tmp_path / "renamed-group" / "paper")
 
 
@@ -65,7 +65,7 @@ def test_multiple_marker_copies_are_not_auto_selected(tmp_path, store):
     shutil.copytree(original, tmp_path / "a")
     shutil.copytree(original, tmp_path / "b")
     shutil.rmtree(original)
-    assert discover_moved_projects(roots=[tmp_path]) == []
+    assert reconcile_registered_projects(roots=[tmp_path]) == []
     assert projects.get_project(project.id).path == str(original)
 
 
@@ -97,7 +97,7 @@ def test_legacy_locate_keeps_sessions_and_enables_future_moves(tmp_path, store):
     projects.relocate_project(project.id, moved, replace_identity=True)
     renamed = tmp_path / "renamed"
     moved.rename(renamed)
-    assert discover_moved_projects() == [project.id]
+    assert reconcile_registered_projects() == [project.id]
     assert store.get_session("s1")["title"] == "Old notes"
 
 
@@ -111,7 +111,7 @@ def test_verified_legacy_record_upgrades_at_original_path(tmp_path, store):
     projects._upsert(project)
     assert refresh_project_location(project.id) == "available"
     folder.rename(tmp_path / "renamed")
-    assert discover_moved_projects() == [project.id]
+    assert reconcile_registered_projects() == [project.id]
 
 
 @pytest.mark.parametrize("contents", ['{"version":1,"id":3}', '{"version":9}', 'not json'])

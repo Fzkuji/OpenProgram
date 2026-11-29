@@ -34,7 +34,7 @@ def test_disabled_surface_is_visible_to_model_but_has_no_preview_or_binding():
 
 def test_surface_preview_cannot_recreate_binding_after_disconnect(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
 
@@ -65,7 +65,7 @@ def test_surface_preview_cannot_recreate_binding_after_disconnect(monkeypatch):
 
 
 def test_bound_webtab_request_uses_only_the_registered_socket(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     binding_id = webtab.register_binding(
@@ -95,7 +95,7 @@ def test_bound_webtab_request_uses_only_the_registered_socket(monkeypatch):
 def test_bound_webtab_request_rejects_stale_expected_revision_before_ipc(
     monkeypatch,
 ):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     binding_id = webtab.register_binding(
@@ -125,7 +125,7 @@ def test_bound_webtab_request_rejects_stale_expected_revision_before_ipc(
 def test_bound_webtab_request_rejects_geometry_changed_during_activation(
     monkeypatch,
 ):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     binding_id = webtab.register_binding(
@@ -154,7 +154,7 @@ def test_bound_webtab_request_rejects_geometry_changed_during_activation(
 
 
 def test_webtab_disconnect_revokes_owned_bindings_and_wakes_waiters():
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     other = _WS()
@@ -185,7 +185,7 @@ def test_open_page_uses_registered_binding_revisions_when_native_geometry_is_set
 ):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     native_revision = webtab.ensure_connection_revision(owner)
@@ -231,7 +231,7 @@ def test_open_page_uses_registered_binding_revisions_when_native_geometry_is_set
 def test_open_page_rolls_back_when_binding_registration_fails(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     sent = []
@@ -291,7 +291,7 @@ def test_open_page_does_not_close_unowned_page_when_binding_fails(
 ):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     sent = []
@@ -336,7 +336,7 @@ def test_open_page_does_not_close_unowned_page_when_binding_fails(
 
 def test_close_page_only_releases_reused_page_binding(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     released = []
     monkeypatch.setattr(
@@ -375,7 +375,7 @@ def test_close_page_only_releases_reused_page_binding(monkeypatch):
 def test_context_page_inventory_rejects_originating_window_disconnect(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     primary = _WS()
     secondary = _WS()
@@ -423,7 +423,7 @@ def test_context_page_inventory_rejects_originating_window_disconnect(monkeypatc
 def test_page_inventory_cannot_recreate_binding_after_disconnect(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     monkeypatch.setattr(server, "_ws_connections", [owner])
@@ -471,7 +471,7 @@ def test_page_inventory_cannot_recreate_binding_after_disconnect(monkeypatch):
 def test_chat_run_thread_always_releases_captured_surface_bindings():
     source = (
         REPO_ROOT
-        / "openprogram/interfaces/server/ws_actions/chat/turn_launch.py"
+        / "openprogram/interfaces/server/websocket_actions/chat/turn_launch.py"
     ).read_text(encoding="utf-8")
     runner_at = source.index("def _canonical_runner")
     finally_at = source.index("finally:", runner_at)

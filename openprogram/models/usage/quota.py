@@ -35,7 +35,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Iterable, Optional
 
-from openprogram.models.providers.utils.http_transport.rate_limit import parse_rate_limit
+from openprogram.models.providers.http_transport.rate_limit import parse_rate_limit
 
 _log = logging.getLogger(__name__)
 

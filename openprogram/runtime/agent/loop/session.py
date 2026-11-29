@@ -4,7 +4,6 @@ AgentSession — lightweight stateful wrapper around LoopDriver with auto-retry.
 What this class provides:
   - Construction: model + tools + system_prompt + thinking_level
   - Auto-retry with exponential backoff on transient errors
-  - Event subscription via an EventBus
   - Manual messages injection (Runtime owns the context, we just run a turn)
 
 What this class deliberately does NOT do (vs. pi_coding_agent's AgentSession):
@@ -24,7 +23,6 @@ from typing import Any, Callable
 from openprogram.models.providers.types import AssistantMessage, ImageContent, Model
 
 from openprogram.runtime.agent.loop.driver import LoopDriver, LoopDriverOptions
-from openprogram.runtime.events import EventBus
 from openprogram.runtime.agent.loop.messages import wrap_convert_to_llm
 from openprogram.runtime.agent.loop.retry import (
     DEFAULT_RETRY_SETTINGS,
@@ -57,7 +55,6 @@ class AgentSession:
         thinking_level: ThinkingLevel = "off",
         api_key: str | None = None,
         retry: RetrySettings | None = None,
-        event_bus: EventBus | None = None,
         block_images: bool = False,
         initial_messages: list[AgentMessage] | None = None,
         session_id: str | None = None,
@@ -73,7 +70,6 @@ class AgentSession:
         dated: bool = False,
     ) -> None:
         self._retry = retry or DEFAULT_RETRY_SETTINGS
-        self._event_bus = event_bus
         self._retry_attempt = 0
 
         initial_state: dict[str, Any] = {
@@ -110,13 +106,6 @@ class AgentSession:
             stream_fn=stream_fn,
             transform_context=transform_context,
         ))
-
-        if event_bus is not None:
-            self._unsubscribe = self._agent.subscribe(
-                lambda ev: event_bus.emit("agent", ev)
-            )
-        else:
-            self._unsubscribe = None
 
     # Accessors
 
@@ -183,7 +172,7 @@ class AgentSession:
         attempt = 0
         transport_reserved = 0
         current_fn = run_fn
-        from openprogram.models.providers.utils.failures.recovery import current_recovery
+        from openprogram.models.providers.failures.recovery import current_recovery
 
         while True:
             await current_fn()
@@ -214,25 +203,12 @@ class AgentSession:
                     last.error_transport_exhausted = True
 
             if not self._retry.enabled or local_exhausted or shared_exhausted:
-                self._emit({
-                    "type": "auto_retry_end",
-                    "success": False,
-                    "attempt": attempt,
-                    "final_error": getattr(last, "error_message", "Unknown error"),
-                })
                 return
 
             attempt += 1
             self._retry_attempt = attempt
             delay_ms = compute_backoff_ms(attempt, self._retry.base_delay_ms)
 
-            self._emit({
-                "type": "auto_retry_start",
-                "attempt": attempt,
-                "max_attempts": recovery.transport_limit if recovery is not None else self._retry.max_retries,
-                "delay_ms": delay_ms,
-                "error_message": getattr(last, "error_message", "Unknown error"),
-            })
 
             msgs = self._agent.state.messages
             if msgs and getattr(msgs[-1], "role", "") == "assistant":
@@ -241,12 +217,6 @@ class AgentSession:
             try:
                 await asyncio.sleep(delay_ms / 1000.0)
             except asyncio.CancelledError:
-                self._emit({
-                    "type": "auto_retry_end",
-                    "success": False,
-                    "attempt": attempt,
-                    "final_error": "Retry cancelled",
-                })
                 return
 
             current_fn = self._agent.continue_from_context
@@ -266,20 +236,3 @@ class AgentSession:
         self._agent.reset()
         self._retry_attempt = 0
 
-    def close(self) -> None:
-        """Unsubscribe from the event bus, if subscribed."""
-        if self._unsubscribe is not None:
-            self._unsubscribe()
-            self._unsubscribe = None
-
-    def _emit(self, data: dict[str, Any]) -> None:
-        if self._event_bus is not None:
-            self._event_bus.emit("session", data)
-
-    # Context manager support
-
-    def __enter__(self) -> "AgentSession":
-        return self
-
-    def __exit__(self, *exc_info: Any) -> None:
-        self.close()

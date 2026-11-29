@@ -57,7 +57,7 @@ answer = agent("Summarize this text", tools=[])
 <p>托管加载器捕获已授权 Program 包内源码定义的函数，不包括任意宿主文件或依赖。把公开入口列入 <code translate="no">PROGRAM_ENTRIES</code>；私有帮助函数保留运行时访问，但不产生 DAG 节点，也不成为工具。确定性组合用 Python；<a href="../choosing-the-next-step/tool-calling.zh.html">由模型选择的调用</a>要提供已注册的工具。</p>
 <h2>持久对话</h2>
 <pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, TurnRequest
-from openprogram.runtime.context.session_db import default_db
+from openprogram.runtime.context.session_database import default_db
 
 context = Context.for_session(default_db(), "example-conversation",
                               blocks={"reference": "User-supplied reference material"})

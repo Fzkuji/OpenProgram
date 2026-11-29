@@ -313,7 +313,7 @@ def test_chat_text_end_forwards_citations_only_when_present():
 
 
 def test_ordered_blocks_carry_provider_search_and_citations():
-    from openprogram.runtime.conversation.turn_runtime.loop_runner import (
+    from openprogram.runtime.conversation.turn_runtime.continuation import (
         _ordered_block_from_content,
     )
 

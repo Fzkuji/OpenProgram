@@ -440,7 +440,7 @@ def read_runs(session_id: str, store: Any = None, index: Any = None) -> dict[str
     if not any(anchor.turn.source == _SOURCE or anchor.turn.task_id for anchor in anchors):
         return {}
     if index is None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         return default_db().read_index(session_id, lambda found: read_runs(session_id, store, found)) or {}
     tasks = run_tasks(index, anchors)
     ended = {status.value for status in TERMINAL_EXECUTION_STATUSES}

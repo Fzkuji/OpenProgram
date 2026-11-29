@@ -310,7 +310,7 @@ def _stub_fetch_pr_branch(monkeypatch, *, source_repo: Path):
         subprocess.run(
             ["git", "branch", local_branch], cwd=source_repo, check=True,
         )
-        from openprogram.state.worktree.pr_ref import PrInfo
+        from openprogram.state.worktree.pull_request_reference import PrInfo
         return PrInfo(
             number=pr_number, head_ref_name="feature",
             is_cross_repository=False, head_owner=None,
@@ -362,7 +362,7 @@ def test_create_worktree_pr_ref_error_surfaces_as_worktree_error(
     isolated_state, repo, monkeypatch,
 ):
     def boom(*args, **kwargs):
-        from openprogram.state.worktree.pr_ref import PrRefError
+        from openprogram.state.worktree.pull_request_reference import PrRefError
         raise PrRefError("gh_not_found: the GitHub CLI (`gh`) is required")
 
     monkeypatch.setattr("openprogram.state.worktree.manager.fetch_pr_branch", boom)

@@ -139,19 +139,6 @@
 </ul>
 <p>一次扫描（<code translate="no">program_directory.program_dirs</code>）服务两个加载器。Watcher 对顶层、每个包的文件和 Git 状态、目录及每个已启用应用的源取指纹，变化时重新发现。</p>
 </details>
-<details><summary>从旧布局迁移</summary>
-<p><code translate="no">program_directory.migrate_user_directory</code> 在 worker 启动、任何加载之前，为该 profile 运行：</p>
-<table class="stack fixed">
-<thead><tr><th scope="col">从</th><th scope="col">到</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">workflows/&lt;entry&gt;</code></th><td><code translate="no">programs/&lt;entry&gt;</code></td></tr>
-<tr><th scope="row"><code translate="no">applications/catalog.json</code> 及其锁</th><td><code translate="no">programs/</code></td></tr>
-<tr><th scope="row"><code translate="no">applications/</code> 其余内容</th><td><code translate="no">programs/.runtime/</code></td></tr>
-<tr><th scope="row"><code translate="no" data-claim="example">openprogram/programs/packages/</code> 或 <code translate="no">applications/</code> 下的克隆（运行中的包，或记录为 <code translate="no">catalog_root</code> 的 checkout）</th><td><code translate="no">programs/&lt;name&gt;</code>，并改写其 <code translate="no">program-sources.json</code>、<code translate="no">catalog.json</code> 行</td></tr>
-</tbody>
-</table>
-<p>只重命名，不复制。目标已存在的项留在原处并记日志。清空的目录被删除；指向其中的目录行被改写。每次移动记一行日志；第二次启动无事可做。没有设置项指向这两个目录。</p>
-</details>
 
 <h2 id="7-cli">CLI</h2>
 <table class="stack fixed">

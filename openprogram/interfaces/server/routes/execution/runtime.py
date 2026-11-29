@@ -109,7 +109,7 @@ def branch_view(session_id: str | None, conv: dict | None, branch_id: str | None
     named, or a branch that is gone."""
     if not (session_id and conv and isinstance(branch_id, str) and branch_id):
         return None
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.branch_config import BranchConfigConflict, config_for_branch
     row = default_db().get_session(session_id) or {}
     if branch_id == row.get("active_branch_id"):
@@ -129,7 +129,7 @@ def stored_branch_settings(session_id: str | None, shown: dict | None) -> dict |
     """
     if not session_id:
         return None
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.branch_config import snapshot
     db = default_db()
     if not db.is_created(session_id):

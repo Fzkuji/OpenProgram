@@ -82,7 +82,7 @@ def session_context(
     """
     # Lazy imports: keep module import cheap and avoid import cycles
     # (dispatcher / providers pull heavy chains).
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store import (
         _store as _store_var,
         _current_turn_id as _turn_id_var,

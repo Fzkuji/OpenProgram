@@ -134,7 +134,7 @@ def test_sandbox_reads_are_correlated_and_only_mutations_broadcast(monkeypatch):
     import asyncio
     import json
     from types import SimpleNamespace
-    from openprogram.interfaces.server.ws_actions.session import handle_set_sandbox
+    from openprogram.interfaces.server.websocket_actions.session import handle_set_sandbox
     from openprogram.interfaces.server import server
     state = {'sandbox': True}
     sent, broadcasts = [], []
@@ -148,7 +148,7 @@ def test_sandbox_reads_are_correlated_and_only_mutations_broadcast(monkeypatch):
     monkeypatch.setattr('openprogram.runtime.conversation.session_settings.session_config.load_session_run_config',
                         lambda sid: SimpleNamespace(sandbox_enabled=state['sandbox']))
     monkeypatch.setattr('openprogram.runtime.conversation.session_settings.session_config.save_session_run_config', save)
-    monkeypatch.setattr('openprogram.interfaces.server.ws_actions.chat._db_agent_id', lambda sid: 'main')
+    monkeypatch.setattr('openprogram.interfaces.server.websocket_actions.chat._db_agent_id', lambda sid: 'main')
     monkeypatch.setattr('openprogram.host.sandbox.ui_state', lambda value: {'sandbox': value})
     monkeypatch.setattr(server, '_broadcast', lambda frame: broadcasts.append(json.loads(frame)))
     ws = SimpleNamespace(send_text=send_text)

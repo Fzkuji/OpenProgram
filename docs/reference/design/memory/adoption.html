@@ -70,7 +70,6 @@
 <tr><th scope="row">Block IDs</th><td>Every block ID present before an edit must survive it, or the transaction fails with <code translate="no">block ID must not be removed</code>. Trimming a file that holds the only copy of an ID cannot pass. Rendered IDs are always a copy of an ID in <code translate="no">topics/</code>.</td></tr>
 <tr><th scope="row">A rejecting limit</th><td>One overflow would roll back the whole transaction, Topic changes included, and every later stable fact would be sent elsewhere, leaving the section frozen.</td></tr>
 <tr><th scope="row">One file kind</th><td><code translate="no">topics/core.md</code> follows the Topic contract. <code translate="no">validate_writable_path</code> refuses edits outside <code translate="no">topics/**/*.md</code> with <code translate="no">READ_ONLY_PATH</code>.</td></tr>
-<tr><th scope="row">Old root <code translate="no">core.md</code></th><td><code translate="no">promote_legacy_core</code> moves it into <code translate="no">topics/</code> once.</td></tr>
 <tr><th scope="row">Reorganization</th><td>The organize prompt keeps <code translate="no">topics/core.md</code> to facts useful across most interactions; being past the budget is no reason to keep a paragraph. Size-based splitting skips this file.</td></tr>
 </tbody>
 </table>
@@ -139,7 +138,7 @@
 <thead><tr><th scope="col">Path</th><th scope="col">Role</th></tr></thead>
 <tbody>
 <tr><th scope="row" colspan="2">Derived core</th></tr>
-<tr><th scope="row"><code translate="no">runtime/derived_views.py</code></th><td><code translate="no">render_core_block</code>, <code translate="no">promote_legacy_core</code></td></tr>
+<tr><th scope="row"><code translate="no">runtime/derived_views.py</code></th><td><code translate="no">render_core_block</code></td></tr>
 <tr><th scope="row"><code translate="no">runtime/memory_guide.py</code></th><td>Writes the core between its markers in <code translate="no">MEMORY.md</code></td></tr>
 <tr><th scope="row"><code translate="no">management/block_views.py</code></th><td>Calls the render after the other views</td></tr>
 <tr><th scope="row"><code translate="no">management/transaction.py</code></th><td>Writable paths</td></tr>

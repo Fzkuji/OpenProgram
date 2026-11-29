@@ -80,7 +80,7 @@ def _resolve_parent() -> tuple[str | None, str | None, str | None]:
     agent_id = None
     if sid:
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             sess = default_db().get_session(sid) or {}
             agent_id = sess.get("agent_id")
             if not aid:
@@ -110,7 +110,7 @@ def _resolve_target(to: str, sid: str) -> tuple[str, object]:
     if not head:
         # A title match comes from a listing row, which may not carry the head.
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             head = (default_db().get_session(target.get("id")) or {}).get("head_id")
         except Exception:  # noqa: BLE001
             head = None
@@ -191,7 +191,7 @@ def _send_message_impl(
     if run_session != sid and not (agent_id or "").strip():
         # Another conversation answers as its own Agent, as a handoff did.
         with contextlib.suppress(Exception):
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             chosen_agent = (default_db().get_session(run_session) or {}).get("agent_id") or chosen_agent
 
     # A watch, not a message: one notice when the target goes idle.

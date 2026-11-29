@@ -8,6 +8,6 @@ copies the list to ``tasks.json.previous``; a task removed by mistake is read
 back from there.
 """
 
-from . import migration, reminders, service
+from . import reminders, service
 
-__all__ = ["migration", "reminders", "service"]
+__all__ = ["reminders", "service"]

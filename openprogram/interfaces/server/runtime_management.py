@@ -347,7 +347,7 @@ def _probe_order() -> list[str]:
 
 
 def _detect_default_provider() -> tuple:
-    """Kept as a back-compat shim; new code goes through `_init_providers`."""
+    """Probe providers in priority order now and return the first that answers."""
     for p in _probe_order():
         result = _probe_one_provider(p)
         if result is not None:

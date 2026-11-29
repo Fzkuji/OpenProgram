@@ -33,8 +33,6 @@ def run_spawn(*, session_id: str, msg_id: str, kwargs: dict, agent_id: str) -> b
     it just checks out that branch in this same chat view; there is
     no separate sub_xxx session to navigate to.
     """
-    import json
-    import time
     import uuid
 
     from openprogram.runtime import interface_link
@@ -180,7 +178,7 @@ def run_spawn_async(
     def _fail_staged_attach(detail: str) -> None:
         """Close a placeholder if async job admission/submission fails."""
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             from openprogram.state.store import SessionNodeWriter
 
             db = default_db()
@@ -212,7 +210,7 @@ def run_spawn_async(
     # 结果异步卡片显示在调用点上面一层。卡片在哪被调用就锚在哪。
     attach_node_id = uuid.uuid4().hex[:12]
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         store = default_db()
         fork_anchor = msg_id
 
@@ -283,7 +281,7 @@ def run_spawn_async(
     # when the job ends, which can come first: merge into the card as it is
     # at the write, so a finished card keeps its outcome.
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store import SessionNodeWriter
         db = default_db()
 

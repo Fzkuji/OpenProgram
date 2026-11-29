@@ -27,7 +27,6 @@ whatever ``CODEBUDDY_CONFIG_DIR`` says, and not ``settings.json``'s
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
 from pathlib import Path
 
 from .base import Agent, App, Wiring, Write, app_bundles

@@ -19,7 +19,7 @@ from openprogram.models.providers.shared.openai_responses import (
 )
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 from openprogram.models.providers.shared.simple_options import build_base_options
-from openprogram.models.providers.utils.streams.event_stream import EventStream
+from openprogram.models.providers.streams.event_stream import EventStream
 
 if TYPE_CHECKING:
     from openprogram.models.providers.types import Context, Model, SimpleStreamOptions
@@ -177,7 +177,7 @@ def _resolve_azure_config(model: "Model", opts: dict[str, Any]) -> tuple[str, st
 
 def _create_client(model: "Model", api_key: str, opts: dict[str, Any]) -> Any:
     from openai import AsyncAzureOpenAI
-    from openprogram.models.providers.utils.http_transport.http_client import get_shared_async_client
+    from openprogram.models.providers.http_transport.http_client import get_shared_async_client
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 
     base_url, api_version = _resolve_azure_config(model, opts)

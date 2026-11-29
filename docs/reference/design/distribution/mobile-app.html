@@ -37,20 +37,31 @@
 </table>
 
 <h2 id="pairing">Pairing and addresses</h2>
-<ul>
-<li>The first screen is one action: scan the code from Settings → Devices → Add device on the computer, or paste its link with the system paste button, which asks no permission.</li>
-<li>The app redeems the code with <code translate="no">POST /api/auth/pair</code> and no <code translate="no">Origin</code>, which returns <code translate="no">{"device_id","token"}</code> instead of a cookie.</li>
-<li>The link names every open address of the computer (Same Wi-Fi, Anywhere). The app keeps them all, asks every one <code translate="no">/api/auth/session</code> at once and uses the first that answers; a local answer within 300ms of a remote one still wins.</li>
-<li>It starts from the address that answered last time and asks again when the network changes or the app comes back. A 401 means revoked only when no address answered. Nobody picks an address.</li>
-<li>An address change keeps the page: requests read the current address, and the page is told the new socket address (<code translate="no">openprogram-mobile-address</code>). Coming back from the background, a socket that does not answer a ping within 2s is replaced at once.</li>
-<li>The page keeps the last chat list and project list per computer and shows it at start, before the socket is up (<code translate="no">lib/mobile/session-list-cache.ts</code>); until the first paint the view shows the page's own background, not white.</li>
-<li>A request that fails on the network is retried on the next address and never shown as a sign-in problem. Only a <code translate="no">401</code> from a reachable computer means the device was revoked; the app then returns to the scan screen for that computer.</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Moment</th><th scope="col">What the app does</th></tr></thead>
+<tbody>
+<tr><th scope="row">First screen</th><td>One action: scan the code from Settings → Devices → Add device on the computer, or paste its link with the system paste button, which asks no permission</td></tr>
+<tr><th scope="row">Redeem</th><td><code translate="no">POST /api/auth/pair</code> with no <code translate="no">Origin</code> returns <code translate="no">{"device_id","token"}</code> instead of a cookie</td></tr>
+<tr><th scope="row">Choose an address</th><td>The link names every open address of the computer (Same Wi-Fi, Anywhere). The app asks every one <code translate="no">/api/auth/session</code> at once and uses the first that answers; a local answer within 300ms of a remote one still wins. Nobody picks an address</td></tr>
+<tr><th scope="row">Network change or return</th><td>Starts from the address that answered last time and asks again</td></tr>
+<tr><th scope="row">Address change</th><td>The page stays: requests read the current address, and the page is told the new socket address (<code translate="no">openprogram-mobile-address</code>). Back from the background, a socket that does not answer a ping within 2s is replaced at once</td></tr>
+<tr><th scope="row">Start</th><td>The page shows the last chat list and project list of that computer before the socket is up (<code translate="no">lib/mobile/session-list-cache.ts</code>); until the first paint the view shows the page's own background, not white</td></tr>
+<tr><th scope="row">Network failure</th><td>Retried on the next address, never shown as a sign-in problem</td></tr>
+<tr><th scope="row">Revoked</th><td>A <code translate="no">401</code> while no address answers; the app returns to the scan screen for that computer</td></tr>
+</tbody>
+</table>
 
 <h2 id="layout">Layout</h2>
-<p>The app's screens are a phone app of their own, built inside the web UI from its data and renderers (<a href="../ui/phone-app.html">phone app</a>): Projects first, then a project's chats, with a docked new-chat field; a conversation with Back and ⓘ, one menu for the turn's settings from the composer, and a details page for changes, files, activity, resources and the chat's actions.</p>
-<p>A swipe from the left edge goes one page back.</p>
-<p>The first version restyled the desktop's three columns as two drawers around the chat; it still read as a computer on a phone and was replaced.</p>
+<p>The app's screens are a phone app of their own, built inside the web UI from its data and renderers (<a href="../ui/phone-app.html">phone app</a>).</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Screen</th><th scope="col">Holds</th></tr></thead>
+<tbody>
+<tr><th scope="row">Projects</th><td>The first page; a project opens its chats, with a docked new-chat field</td></tr>
+<tr><th scope="row">Conversation</th><td>Back and ⓘ; one composer menu for the turn's settings</td></tr>
+<tr><th scope="row">Details</th><td>Changes, files, activity, resources and the chat's actions</td></tr>
+</tbody>
+</table>
+<p class="note">A swipe from the left edge goes one page back. The desktop's three columns as two drawers around the chat is rejected: it reads as a computer on a phone.</p>
 
 <h2 id="later">Implementation status</h2>
 <table class="stack fixed">

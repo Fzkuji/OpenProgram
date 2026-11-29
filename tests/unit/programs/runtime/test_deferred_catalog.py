@@ -10,7 +10,7 @@ that connects never changes it.
 from __future__ import annotations
 
 from openprogram.models.providers.types import AgentTool, AgentToolResult, TextContent
-from openprogram.programs._host.runtime import (
+from openprogram.programs._host.tool_search import (
     CATALOG_MAX_BYTES,
     catalog_note,
     deferred_catalog,

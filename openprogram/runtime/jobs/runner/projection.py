@@ -19,7 +19,7 @@ def _written_reply(execution_store, execution) -> str | None:
     if not head_id:
         return None
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         return head_id if default_db().message_exists(execution.session_id, head_id) else None
     except Exception:
         shared._log.debug("reply row of %s not checked", execution.execution_id, exc_info=True)

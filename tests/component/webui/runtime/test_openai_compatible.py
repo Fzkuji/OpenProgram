@@ -390,7 +390,7 @@ def test_a_named_conversation_whose_lock_is_not_had_is_locked(client, monkeypatc
         def get_session(self, session_id):
             raise SessionLockTimeout(session_id, 60.0, "another process")
 
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: _Locked())
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: _Locked())
     response = client.post("/v1/chat/completions", json=_ask("hi", conversation_id="api_locked"))
     assert response.status_code == 503
     error = response.json()["error"]

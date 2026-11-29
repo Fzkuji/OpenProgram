@@ -14,6 +14,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from ..quota import SOURCE_ENDPOINT, STATUS_EXHAUSTED, QuotaLimit, window_label
+from . import number
 
 PROVIDERS = ("minimax-coding-plan", "minimax-cn-coding-plan")
 VERIFIED = True
@@ -34,26 +35,17 @@ def request(cred: Any) -> tuple[str, dict, Optional[str]]:
     return f"{origin}/v1/token_plan/remains", {"Authorization": f"Bearer {cred.token}"}, origin
 
 
-def _number(value: Any) -> Optional[float]:
-    if isinstance(value, bool):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def _seconds(value: Any) -> Optional[float]:
-    number = _number(value)
-    if number is None or number <= 0:
+    stamp = number(value)
+    if stamp is None or stamp <= 0:
         return None
-    return number / 1000.0 if number > 1e12 else number
+    return stamp / 1000.0 if stamp > 1e12 else stamp
 
 
 def _limit(name: str, key: str, remaining_percent: Any, status: Any, start: Any, end: Any,
            now: float, default_minutes: Optional[int]) -> Optional[QuotaLimit]:
-    left = _number(remaining_percent)
-    exhausted = _number(status) == 2
+    left = number(remaining_percent)
+    exhausted = number(status) == 2
     if left is None and not exhausted:
         return None
     used = 100.0 if exhausted else max(0.0, min(100.0, 100.0 - left))
@@ -78,10 +70,10 @@ def parse(payload: Any, now: float) -> list[QuotaLimit]:
         if not name:
             continue
         not_in_plan = (
-            _number(bucket.get("current_interval_total_count")) == 0
-            and _number(bucket.get("current_weekly_total_count")) == 0
-            and _number(bucket.get("current_interval_status")) == 3
-            and _number(bucket.get("current_weekly_status")) == 3
+            number(bucket.get("current_interval_total_count")) == 0
+            and number(bucket.get("current_weekly_total_count")) == 0
+            and number(bucket.get("current_interval_status")) == 3
+            and number(bucket.get("current_weekly_status")) == 3
         )
         if not_in_plan:
             continue

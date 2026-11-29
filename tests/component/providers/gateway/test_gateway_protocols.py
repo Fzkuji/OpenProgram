@@ -413,7 +413,7 @@ def test_a_level_in_the_model_id_is_asked_over_the_body(client, provider) -> Non
 
 
 def test_models_tell_cursor_private_inference_their_apis(monkeypatch) -> None:
-    from openprogram.models.gateway import conversion, models_info
+    from openprogram.models.gateway import conversion, model_information
     rows = [{"id": "anthropic/claude-sonnet-4-5", "api": "anthropic-messages", "reasoning": True,
              "thinking_levels": ["low", "high"], "context_window": 200000, "max_tokens": 64000, "vision": True},
             {"id": "openai/gpt-5", "api": "openai-responses"},
@@ -421,8 +421,8 @@ def test_models_tell_cursor_private_inference_their_apis(monkeypatch) -> None:
             {"id": "google/gemini-3", "api": "google-generative-ai"},
             {"id": "openrouter/anthropic/claude-x", "api": "openai-completions"}]
     monkeypatch.setattr(conversion, "enabled_model_refs", lambda: rows)
-    assert all("api_types" not in m for m in models_info.models_list()["data"])
-    listed = {m["id"]: m for m in models_info.models_list(models_info.CURSOR_LOCAL)["data"]}
+    assert all("api_types" not in m for m in model_information.models_list()["data"])
+    listed = {m["id"]: m for m in model_information.models_list(model_information.CURSOR_LOCAL)["data"]}
     assert listed["anthropic/claude-sonnet-4-5"]["api_types"] == ["anthropic_messages"]
     assert listed["anthropic/claude-sonnet-4-5"]["capabilities"] == {
         "supports_tool_use": True, "supports_streaming": True, "output_modalities": ["text"],

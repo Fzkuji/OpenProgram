@@ -12,10 +12,10 @@ from __future__ import annotations
 
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.agents.send_message.shared import (
-    _current_session,
     _db,
     _last_text,
 )
+from openprogram.programs._authoring.helpers import current_session_id
 
 
 _DESCRIPTION = (
@@ -181,7 +181,7 @@ def _list_agents_impl(
             'session), or "archived" (this session\'s retired branches).'
         )
     db = _db()
-    cur = _current_session()
+    cur = current_session_id()
 
     if scope != "all":
         # "session" (default) lists the live branches; "archived" lists

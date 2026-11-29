@@ -17,7 +17,7 @@ def sibling_table(chain: list[dict], all_rows: list[dict], by_id: dict) -> dict[
     it: the other top-level entries sharing its fork point. Any other row uses
     the store's chat sibling rule.
     """
-    from openprogram.interfaces.server.ws_actions.session.transcript import (
+    from openprogram.interfaces.server.websocket_actions.session.transcript import (
         _is_top_function_run,
         _ordered_fn_run_siblings,
     )
@@ -54,7 +54,7 @@ def with_navigation(row: dict, fields: tuple) -> dict:
 
 def with_attach_stats(row: dict, session_id: str) -> dict:
     """An attach row with its embed counts, so its card needs no second read."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.graph.branches import _attach_embed_stats, _attach_info
 
     if row.get("function") != "attach":

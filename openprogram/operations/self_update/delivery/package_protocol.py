@@ -132,7 +132,7 @@ def validate_ui_package(app: Path) -> dict:
                 re.escape(prefix) + r"openprogram/interfaces/server/_frontend/_next/static/chunks/[A-Za-z0-9._-]+\.js",
                 bindings[role]["path"]) for role in ("test_object_frontend", "rename_frontend")):
             raise ValueError
-        if data["protocol"] == 4 and bindings["test_object_ws"]["path"] != prefix + "openprogram/interfaces/server/ws_actions/self_update.py":
+        if data["protocol"] == 4 and bindings["test_object_ws"]["path"] != prefix + "openprogram/interfaces/server/websocket_actions/self_update.py":
             raise ValueError
         if (bindings["backend"]["path"] != backend or not re.fullmatch(
                 re.escape(prefix) + r"openprogram/interfaces/server/_frontend/_next/static/chunks/[A-Za-z0-9._-]+\.js",

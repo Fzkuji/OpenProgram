@@ -311,7 +311,7 @@
 <tr><th scope="row">打开</th><td>锚点列一条分支色实线，每事件一条横线和一个真实圆片。后面的行下移，折叠后收回</td></tr>
 <tr><th scope="row">派生</th><td>派生头是调用线上带子 Agent 形象的圆片。派发调用（<code translate="no">agent</code>、<code translate="no">send_message</code>）并入它，没开出派生时除外。内部轮次并入，其调用线在右一列。可递归</td></tr>
 <tr><th scope="row">返回</th><td>无线：followup 并入同一锚点，派发、工作、返回从上到下读完</td></tr>
-<tr><th scope="row">名字</th><td>Tooltip、检查器和名字标签；来自 <code translate="no">spawned_from.label</code>，由 runner 写入（<code translate="no">attach["label"]</code>，<code translate="no">runtime/jobs/runner/progress.py</code>；<code translate="no">ws_actions/session/transcript.py</code>），否则用分支名</td></tr>
+<tr><th scope="row">名字</th><td>Tooltip、检查器和名字标签；来自 <code translate="no">spawned_from.label</code>，由 runner 写入（<code translate="no">attach["label"]</code>，<code translate="no">runtime/jobs/runner/progress.py</code>；<code translate="no">websocket_actions/session/transcript.py</code>），否则用分支名</td></tr>
 <tr><th scope="row">可见性</th><td>只有上方所有调用线都打开时才显示</td></tr>
 </tbody>
 </table>
@@ -335,7 +335,7 @@
 <tr><th scope="row">存储</th><td>文件移到 <code translate="no">&lt;sessions root&gt;/.deleted-nodes/&lt;session&gt;/&lt;op_id&gt;/</code> 并带日志；超过 24 小时在下次删除时清除</td></tr>
 <tr><th scope="row">撤销</th><td>反向重放日志；之后被移动的内容保留新值。按会话的栈，随页面存在</td></tr>
 <tr><th scope="row">轮次运行中</th><td>两者都拒绝</td></tr>
-<tr><th scope="row">线路</th><td><code translate="no">delete_nodes {session_id, node_ids}</code> → <code translate="no">nodes_deleted {ok, op_id, deleted, error}</code>；<code translate="no">restore_deleted_nodes {session_id, op_id}</code> → <code translate="no">nodes_restored</code>；成功后打开的对话收到 <code translate="no">window_stale</code> 并重新读取。任何 attach、合并或删除还会发送 <code translate="no">branches_changed</code>，客户端再次请求 <code translate="no">list_branches</code>，图随之刷新。存储：<code translate="no">session_store/node_deletion.py</code>；套接字：<code translate="no">ws_actions/dag_nodes.py</code></td></tr>
+<tr><th scope="row">线路</th><td><code translate="no">delete_nodes {session_id, node_ids}</code> → <code translate="no">nodes_deleted {ok, op_id, deleted, error}</code>；<code translate="no">restore_deleted_nodes {session_id, op_id}</code> → <code translate="no">nodes_restored</code>；成功后打开的对话收到 <code translate="no">window_stale</code> 并重新读取。任何 attach、合并或删除还会发送 <code translate="no">branches_changed</code>，客户端再次请求 <code translate="no">list_branches</code>，图随之刷新。存储：<code translate="no">session_store/node_deletion.py</code>；套接字：<code translate="no">websocket_actions/dag_nodes.py</code></td></tr>
 </tbody>
 </table>
 

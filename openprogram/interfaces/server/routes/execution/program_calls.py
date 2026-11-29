@@ -132,19 +132,19 @@ def package_calls(root: Path, relative: str, entry_name: str | None = None) -> d
                     imports[alias.asname or alias.name.split('.')[0]] = alias.name if alias.asname else alias.name.split('.')[0]
 
         def visit(item: ast.AST, conditional: bool = False) -> None:
-            if item is not function and isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            if item is not function and isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):  # noqa: B023 - visit runs within this iteration
                 return
             conditional = conditional or isinstance(item, (ast.If, ast.IfExp, ast.Match))
             if isinstance(item, ast.Call):
                 name = ast.unparse(item.func)
                 head, _, tail = name.partition('.')
-                target = (owners[key] + f'.{tail}' if head in {'self', 'cls'} and key in owners
-                          else imports.get(head, f'{module}.{head}') + (f'.{tail}' if tail else ''))
+                target = (owners[key] + f'.{tail}' if head in {'self', 'cls'} and key in owners  # noqa: B023 - visit runs within this iteration
+                          else imports.get(head, f'{module}.{head}') + (f'.{tail}' if tail else ''))  # noqa: B023 - visit runs within this iteration
                 target = next((alias for alias, resolved in aliases.items() if resolved == target), target)
                 if target in functions:
-                    pending.append((node_id, target, depth + 1, 'conditional' if conditional else 'call'))
+                    pending.append((node_id, target, depth + 1, 'conditional' if conditional else 'call'))  # noqa: B023 - visit runs within this iteration
                 elif isinstance(item.func, (ast.Subscript, ast.Call)) or (
-                    isinstance(item.func, ast.Name) and head in local_names
+                    isinstance(item.func, ast.Name) and head in local_names  # noqa: B023 - visit runs within this iteration
                 ):
                     warnings.add('unresolved_dynamic_call')
             for child in ast.iter_child_nodes(item):

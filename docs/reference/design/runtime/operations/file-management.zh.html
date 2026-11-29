@@ -523,8 +523,8 @@
 <table class="stack">
 <thead><tr><th scope="col">模块</th><th scope="col">负责</th><th scope="col">不负责</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram/interfaces/server/ws_actions/files/</code></th><td>根授权、列表、搜索、读取、修改；校验 id 和快照</td><td>Review 计算、浏览器缓存</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/interfaces/server/ws_actions/turn_files/</code></th><td>Review 范围、筛选分页、绑定快照的差异</td><td>项目搜索</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/files/</code></th><td>根授权、列表、搜索、读取、修改；校验 id 和快照</td><td>Review 计算、浏览器缓存</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/turn_files/</code></th><td>Review 范围、筛选分页、绑定快照的差异</td><td>项目搜索</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/conversation/rewinds/revert.py</code>、<code translate="no">rewind.py</code></th><td>单轮和多轮事务</td><td>Git reset 或 revert；它们有单独入口</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/net/ws/ws-request.ts</code></th><td>请求 id、待处理表、超时、响应校验</td><td>按类型匹配</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>有界读取缓存、草稿、失效</td><td>Review 分页、socket 监听</td></tr>

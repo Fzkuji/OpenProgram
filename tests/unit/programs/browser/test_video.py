@@ -23,11 +23,16 @@ def app(monkeypatch, tmp_path):
 
 
 def test_the_limit_is_sixty_seconds_and_at_most_six_hundred():
-    assert video.seconds(None) == 60
-    assert video.seconds("90") == 90
+    from openprogram.programs._authoring.helpers import read_duration_limit
+
+    def seconds(value):
+        return read_duration_limit(value, default=video.DEFAULT_SECONDS, maximum=video.MAX_SECONDS)
+
+    assert seconds(None) == 60
+    assert seconds("90") == 90
     for bad in (0, -1, 601, "soon"):
         with pytest.raises(ValueError):
-            video.seconds(bad)
+            seconds(bad)
 
 
 def test_panes_lists_what_the_window_shows(app):

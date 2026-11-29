@@ -177,7 +177,7 @@ def test_validator_accepts_legacy_protocol_four_for_rollback(package_factory):
     legacy = {
         "test_object_frontend": site / "openprogram/interfaces/server/_frontend/_next/static/chunks/test-object.js",
         "rename_frontend": site / "openprogram/interfaces/server/_frontend/_next/static/chunks/rename-dialog.js",
-        "test_object_ws": site / "openprogram/interfaces/server/ws_actions/self_update.py",
+        "test_object_ws": site / "openprogram/interfaces/server/websocket_actions/self_update.py",
     }
     for path in legacy.values():
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -27,9 +27,9 @@ irm https://fzkuji.github.io/OpenProgram/install.ps1 | iex          # Windows x6
 <details id="env-key">
 <summary>Key already in your environment</summary>
 <pre translate="no"><code>export OPENAI_API_KEY=sk-...
-openprogram providers discover
-openprogram providers adopt env:OPENAI_API_KEY</code></pre>
-<p>Use the matching <code translate="no">env:&lt;VARIABLE&gt;</code> for other providers, or pipe a key to <code translate="no">openprogram providers login &lt;provider&gt; --api-key-stdin</code>. <code translate="no">openprogram providers</code> lists what is stored.</p>
+openprogram restart
+openprogram providers</code></pre>
+<p>A provider's own variable is used as it is: a read-only row in <code translate="no">openprogram providers</code>, read on every use and never copied. The service sees it only when it is set where the service starts. To store the key instead, pipe it to <code translate="no">openprogram providers login &lt;provider&gt; --api-key-stdin</code>.</p>
 </details>
 
 <h2 id="open-the-web-ui">3. Open the Web UI</h2>

@@ -16,7 +16,7 @@ FAKE = Path(__file__).with_name("fake_codex_app_server.py")
 @pytest.fixture
 def codex(tmp_path, monkeypatch):
     from openprogram.runtime.harnesses.codex import client
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.state.store.session.session_store as session_store_module
     from openprogram.state.store.session.session_store import SessionStore
 
@@ -312,7 +312,7 @@ def test_a_stop_before_the_turn_has_an_id_still_stops_it(codex):
 
 
 def test_a_crash_fails_the_turn_and_the_next_one_resumes(codex):
-    from openprogram.models.providers.utils.failures.errors import LLMError
+    from openprogram.models.providers.failures.errors import LLMError
 
     codex.script([[], [{"exit": 3}], []])
     _run(_request(msg="m1"))
@@ -325,7 +325,7 @@ def test_a_crash_fails_the_turn_and_the_next_one_resumes(codex):
 
 
 def test_a_failed_turn_says_why(codex):
-    from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
     codex.script([[{"complete": "failed", "error": {"message": "limit", "codexErrorInfo": "usageLimitExceeded"}}]])
     with pytest.raises(LLMError) as raised:

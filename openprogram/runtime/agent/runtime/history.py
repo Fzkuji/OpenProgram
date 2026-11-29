@@ -421,7 +421,7 @@ class HistoryOperations:
                 "provider_request_count": provider_request_count,
                 "agent_iteration_count": agent_iteration_count,
             }
-            from openprogram.models.providers.utils.failures.recovery import current_recovery
+            from openprogram.models.providers.failures.recovery import current_recovery
             recovery = current_recovery.get()
             if recovery is not None:
                 meta["recovery"] = recovery.snapshot()

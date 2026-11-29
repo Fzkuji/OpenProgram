@@ -54,7 +54,7 @@ def routines(session_id: str) -> list[dict[str, Any]]:
 def _mark_reports_in_chat(session_id: str, reports: list[dict[str, Any]]) -> None:
     """Say which reports reached the conversation: a restart can leave one
     saved but never posted, and Activity is then the only place that has it."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.always_on.store import report_message_id
 
     posted = default_db().read_index(session_id, lambda index: {

@@ -42,11 +42,11 @@ openprogram logs tail runtime    # worker、runtime 或 ink</code></pre>
 <h2 id="providers">Provider</h2>
 <details id="no-provider">
 <summary>Provider 没被检测到，或 "No provider available"</summary>
-<pre translate="no"><code>openprogram providers            # 已存凭据
-openprogram providers discover   # GitHub CLI、Qwen CLI 和环境变量密钥
+<pre translate="no"><code>openprogram providers            # 凭据，含环境变量里的 key
+openprogram providers discover   # GitHub CLI 和 Qwen CLI 的登录
 openprogram providers doctor     # 过期、刷新、冷却、冲突
 openprogram setup                # 重新运行向导</code></pre>
-<p>环境中的 key 必须导入：<a href="GETTING_STARTED.zh.html#env-key">环境中已有 key</a>。重启服务不会导入。</p>
+<p>环境中的 key 只有在服务启动的环境里设置了才算数：<a href="GETTING_STARTED.zh.html#env-key">环境中已有 key</a>。</p>
 </details>
 <details>
 <summary>同一 provider 有多个账户或密钥</summary>
@@ -56,7 +56,16 @@ openprogram setup                # 重新运行向导</code></pre>
 <h2 id="data-and-updates">数据与更新</h2>
 <details>
 <summary>数据在哪里</summary>
-<p><code translate="no">~/.openprogram/</code>，用 <code translate="no">--profile</code> 时是 <code translate="no">~/.openprogram-&lt;name&gt;/</code>：<code translate="no">config.json</code>、<code translate="no">projects/</code>（对话和记忆）、<code translate="no">logs/</code>、<code translate="no">usage.db</code>（token 用量）。<a href="../server/configuration.zh.html#state-directory">完整列表</a>。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">路径</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">config.json</code></th><td>设置</td></tr>
+<tr><th scope="row"><code translate="no">projects/</code></th><td>对话和记忆</td></tr>
+<tr><th scope="row"><code translate="no">logs/</code></th><td>日志</td></tr>
+<tr><th scope="row"><code translate="no">usage.db</code></th><td>token 用量</td></tr>
+</tbody>
+</table>
+<p class="note">在 <code translate="no">~/.openprogram/</code> 下，用 <code translate="no">--profile</code> 时是 <code translate="no">~/.openprogram-&lt;name&gt;/</code>。<a href="../server/configuration.zh.html#state-directory">完整列表</a>。</p>
 </details>
 <details>
 <summary>找回之前的对话</summary>
@@ -85,7 +94,7 @@ openprogram setup                # 重新运行向导</code></pre>
 </details>
 <details id="browser-extensions">
 <summary>Chrome 或 Edge 浏览器扩展</summary>
-<p>不支持。商店页面作为普通网页打开：没有安装按钮、CRX 下载、导入或扩展管理器。Electron/Chromium 只支持部分 Chrome Extensions API，OpenProgram 不为此维护分支或第二套浏览器运行时。随附的 Playwright Chromium 是自动化后端：不承载桌面 Browser Pane，也不承载扩展。</p>
+<p>不支持：商店页面作为普通网页打开，没有安装按钮、CRX 下载、导入或扩展管理器。Electron/Chromium 只支持部分 Chrome Extensions API，OpenProgram 不为此维护分支。随附的 Playwright Chromium 只是自动化后端，不是 Browser Pane。</p>
 <p>要扩展 OpenProgram 本身：<a href="../capabilities/plugins.zh.html">插件</a>、Skill、MCP 服务器、Program 或 agent 工具。</p>
 </details>
 

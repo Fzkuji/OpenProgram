@@ -16,8 +16,8 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.interfaces.server import server
-from openprogram.interfaces.server.ws_actions import session as actions
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.interfaces.server.websocket_actions import session as actions
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation.turn_runtime import titles
 
 SID = "title-ctx"
@@ -34,7 +34,7 @@ GITHUB_TURNS = [
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     store = SessionDB(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     store.create_session(SID, "main", title="")
     return store
 
@@ -134,7 +134,7 @@ def test_all_small_talk_keeps_everything():
 
 
 def test_generate_a_name_uses_the_shared_context(db, model):
-    from openprogram.interfaces.server.ws_actions.session import lifecycle
+    from openprogram.interfaces.server.websocket_actions.session import lifecycle
 
     _append(db, GITHUB_TURNS)
     assert lifecycle._llm_rename(SID) == "Update GitHub profile"

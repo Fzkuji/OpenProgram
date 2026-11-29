@@ -95,7 +95,7 @@ def mark_cancelled(session_id: str, *, execution_id: str) -> None:
 
 def admit_child_execution(session_id: str, parent_execution_id: str, *, store=None) -> None:
     """Refuse spawn when any ancestor is cancelling or cancelled."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     store = default_db() if store is None else store
     current: str | None = parent_execution_id
@@ -141,7 +141,7 @@ def resolve_foreground_execution(session_id: str) -> str | None:
         ]
     if len(ids) == 1:
         return ids[0]
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     store = default_db()
     try:
@@ -165,7 +165,7 @@ def cancel_session_executions(session_id: str) -> list[dict[str, Any]]:
     reaches the session graph, so the store is read first; graph nodes
     then cover function runs that have no canonical record.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution import default_store
 
     results: list[dict[str, Any]] = []
@@ -231,7 +231,7 @@ def cancel_execution(execution_id: str):
     # unavailable execution.
     if _find_job(execution_id) is not None:
         raise ExecutionNotFound(execution_id)
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     store = default_db()
     found = _find_execution(store, execution_id)

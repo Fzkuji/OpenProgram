@@ -208,7 +208,7 @@ def test_ws_public_command_requires_exact_wait_generation(monkeypatch, tmp_path)
     service = RuntimeControlService(executions, attempts, DriverRegistry())
     monkeypatch.setattr(execution_module, "default_store", lambda: executions)
     monkeypatch.setattr(execution_module, "default_control_service", lambda: service)
-    from openprogram.interfaces.server.ws_actions.runtime import submit_execution_control
+    from openprogram.interfaces.server.websocket_actions.runtime import submit_execution_control
     from openprogram.runtime.permissions.authority import owner_authority
 
     command, updated = asyncio.run(submit_execution_control(

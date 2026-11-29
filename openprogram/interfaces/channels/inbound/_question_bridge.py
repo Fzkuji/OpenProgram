@@ -76,7 +76,7 @@ def _on_question_asked(event) -> None:
 def _channel_target_for_session(session_id: str):
     """(channel, account_id, peer_id) for a channel-bound session, else None."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         sess = default_db().get_session(session_id)
     except Exception:
         sess = None

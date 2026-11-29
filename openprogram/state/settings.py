@@ -927,22 +927,10 @@ SETTINGS: list[SettingSpec] = [
         key="git.co_author", path=("git", "co_author"), group="Git",
         label="Co-author commits", widget="toggle", apply=APPLY_LIVE,
         default=True,
-        help="Add the trailer `Co-Authored-By: <model> <noreply@openprogram.dev>` "
-             "to commits OpenProgram writes, so the AI contribution is visible "
-             "in `git log`. The model's display name is used when known, "
-             "otherwise `OpenProgram`. Turning this off stops OpenProgram "
-             "adding any attribution trailer.",
-    ),
-    SettingSpec(
-        key="git.allow_remote_write", path=("git", "allow_remote_write"),
-        group="Git", label="Allow pushes and pull requests", widget="toggle",
-        apply=APPLY_LIVE, default=False,
-        help="Let the `commit-push-pr` flow run `git push` and `gh pr create`. "
-             "Off by default: branching, staging, and committing are local and "
-             "reversible, but a push and a pull request are visible to other "
-             "people and cannot be undone by resetting the local tree. Leave it "
-             "off to keep the flow stopping at the commit, and use "
-             "`git push --dry-run` to see what a push would send.",
+        help="Ask the agent to end the commit messages it writes with "
+             "`Co-Authored-By: OpenProgram <noreply@openprogram.dev>`, and add "
+             "it to the message `/commit-message` suggests, so the AI "
+             "contribution shows in `git log`. Turning this off removes both.",
     ),
     SettingSpec(
         key="update.channel", path=("update", "channel"), group="Updates",

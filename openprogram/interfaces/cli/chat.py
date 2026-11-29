@@ -28,7 +28,6 @@ from openprogram.interfaces.cli.repl.setup import (  # noqa: E402,F401
 from openprogram.interfaces.cli.repl.banner import (  # noqa: E402,F401
     _tool_inventory,
     _skill_inventory,
-    _function_inventory,
     _application_inventory,
     _section_text,
     _print_banner,
@@ -60,7 +59,7 @@ def _say(run, line: str) -> None:
 
 def _version_warning(server: dict) -> None:
     """Say once on stderr when the Worker runs another release than this CLI."""
-    from openprogram.interfaces.server.handshake import package_version
+    from openprogram.host._platform.environment import package_version
 
     mine, theirs = package_version(), server.get("version")
     if mine and isinstance(theirs, str) and theirs != mine and not getattr(
@@ -727,7 +726,7 @@ def run_cli_chat(oneshot: str | None = None,
         )
         # Fire-and-forget TTS; no-ops unless tts.provider is set.
         try:
-            from openprogram.interfaces.speech.tts import speak
+            from openprogram.interfaces.speech.text_to_speech import speak
             speak(reply)
         except Exception:
             # TTS is optional; the reply is already printed.

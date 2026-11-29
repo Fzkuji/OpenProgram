@@ -52,7 +52,6 @@ def test_builtins_registered_with_aliases(clean_registry):
     assert spec is not None and spec.source == "builtin"
     # Aliases resolve to the canonical command.
     assert _reg.resolve("q").name == "quit"
-    assert _reg.resolve("fns").name == "functions"
     assert _reg.resolve("?").name == "help"
     # The old hardcoded table is gone.
     assert not hasattr(handlers, "SLASH_HELP")

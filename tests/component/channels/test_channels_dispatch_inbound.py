@@ -20,7 +20,7 @@ import pytest
 
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.runtime.agent_registry.manager import AgentModelRef
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.interfaces.channels.inbound import _conversation as C
 from openprogram.interfaces.channels.inbound._message import ChannelMessage
 from openprogram.interfaces.channels.delivery._transport import SendResult
@@ -76,7 +76,7 @@ def make_text_stream(text: str):
 @pytest.fixture
 def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     return db
 
 

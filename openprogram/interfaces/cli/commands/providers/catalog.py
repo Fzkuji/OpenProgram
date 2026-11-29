@@ -130,7 +130,7 @@ def _cmd_discover(as_json: bool) -> int:
         return 0
 
     if not found:
-        print("Nothing found: no Codex, Qwen or GitHub CLI sign-in on this machine.\n"
+        print("Nothing found: no Qwen or GitHub CLI sign-in on this machine.\n"
               "Keys in environment variables need no adopting; they are listed already.")
         return 0
 

@@ -110,7 +110,7 @@ def test_opening_a_chart_starts_one_backfill_and_a_failure_waits(tmp_path, monke
 def test_a_finished_pass_is_not_restarted_by_the_read_its_own_notice_causes(tmp_path, monkeypatch):
     """A pass that ends with a message it could not see must not start again on the
     chart read its change notice brings, or the two wake each other forever."""
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
 
     class _NoIndex:
         def read_index(self, session_id, read):
@@ -119,7 +119,7 @@ def test_a_finished_pass_is_not_restarted_by_the_read_its_own_notice_causes(tmp_
         def _session_dir(self, session_id):
             return tmp_path
 
-    monkeypatch.setattr(session_db, "default_db", lambda: _NoIndex())
+    monkeypatch.setattr(session_database, "default_db", lambda: _NoIndex())
     monkeypatch.setattr(topics, "_runs_changed", lambda session_id: None)
     with topics._lock:
         topics._running.add("unseen")

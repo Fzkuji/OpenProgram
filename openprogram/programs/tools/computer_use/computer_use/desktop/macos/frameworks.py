@@ -9,9 +9,9 @@ import threading
 from typing import Any
 import logging
 
-from ..common import ocr
-from ..common.base import ComputerUseError, PermissionMissing, NotDispatched
-from ..common.tree import Node, Snapshot
+from ..cross_platform import ocr
+from ..cross_platform.base import ComputerUseError, PermissionMissing, NotDispatched
+from ..cross_platform.tree import Node, Snapshot
 
 
 _log = logging.getLogger(__name__)

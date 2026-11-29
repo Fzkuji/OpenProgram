@@ -25,6 +25,7 @@ from openprogram.state.store.session.files.session_lock import (
     session_interprocess_lock,
     session_lock_available,
 )
+from openprogram.host._platform.filesystem import sync_directory
 
 _log = logging.getLogger(__name__)
 
@@ -201,17 +202,6 @@ def _fsync_tree(path: Path) -> None:
             os.fsync(fd)
         finally:
             os.close(fd)
-
-
-def _fsync_dir(path: Path) -> None:
-    """Durably publish one directory entry without scanning siblings."""
-    if os.name == "nt":
-        return
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def _live_jobs(session_id: str) -> bool:
@@ -440,7 +430,7 @@ def _migrate_locked(store, root, journal, row, source: Path, dest: Path) -> str:
         move_session_folder(staged / "session", dest)
     row["stage"] = "publish"
     update_journal_row(root, session_id, row)
-    _fsync_dir(dest.parent)
+    sync_directory(dest.parent)
     if recovery_inventory:
         recovery_dest.parent.mkdir(parents=True, exist_ok=True)
         if recovery_dest.exists():
@@ -449,7 +439,7 @@ def _migrate_locked(store, root, journal, row, source: Path, dest: Path) -> str:
             move_session_folder(staged_recovery, recovery_dest)
         else:
             raise RuntimeError("external recovery publication is missing")
-        _fsync_dir(recovery_dest.parent)
+        sync_directory(recovery_dest.parent)
     store._record_location(session_id, dest)
     store._sessions.pop(session_id, None)
     row["stage"] = "cleanup"

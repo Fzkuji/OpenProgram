@@ -94,7 +94,7 @@ def write_checked(path: str, content: str) -> None:
     files = current_files()
     expected = files.get(os.path.abspath(path))
     if expected is None:
-        Path(path).write_text(content, encoding='utf-8')
+        Path(path).write_text(content, encoding='utf-8', newline='')
         return
     validate({path: expected})
     if not expected.get('missing'):

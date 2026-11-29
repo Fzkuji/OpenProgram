@@ -702,28 +702,6 @@ def network_denial_text() -> str:
             f"(sandbox.network is off). {NETWORK_DENIAL_GUIDANCE}")
 
 
-def persist_allow_read(path: str | None) -> str | None:
-    """Append *path* to ``sandbox.allow_read``. None on success, else error."""
-    if not path or not isinstance(path, str) or not path.strip():
-        return "always_path requires a concrete blocked path"
-    if is_hard_floor_read(path):
-        return (
-            f"{path} is a non-configurable hard floor "
-            "(~/.openprogram/auth) "
-            "and cannot be added to sandbox.allow_read"
-        )
-    from openprogram.state.settings import set_setting
-    from openprogram.state.config import read_config
-    real = os.path.realpath(os.path.expanduser(path.strip()))
-    current = list((read_config().get("sandbox") or {}).get("allow_read") or [])
-    if real not in current:
-        current.append(real)
-    result = set_setting("sandbox.allow_read", current)
-    if result.get("error"):
-        return str(result["error"])
-    return None
-
-
 def validate_write_path(path, *, cwd: str | None = None) -> str | None:
     """Return a sandbox-policy violation for a direct file write, if any."""
     target = os.path.realpath(os.path.expanduser(os.fspath(path)))

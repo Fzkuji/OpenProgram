@@ -37,6 +37,7 @@ import time
 from typing import Any, Optional
 
 from openprogram.runtime.jobs.types import Job, JobStatus
+from openprogram.state.store.session.reading.text_clip import shorten
 
 #: The loop looks on its own only this often; otherwise it waits to be told.
 RESYNC_SECONDS = 300.0
@@ -65,7 +66,7 @@ def deliver_session_of(job: Job) -> str:
 
 
 def _path(session_id: str):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     sessions = default_db()
     if not sessions._session_dir(session_id).exists():  # noqa: SLF001 — same as inbox
         return None
@@ -247,11 +248,10 @@ def stalled_told(job: Job) -> bool:
 def watch(
     *, sender_session_id: str, target_session_id: str, target_head_id: str,
     label: str, agent_id: str, chain_messages: int, chain_generations: int,
-    authority: dict[str, Any], watch_id: Optional[str] = None,
+    authority: dict[str, Any],
 ) -> bool:
     """Tell the sender once when ``target_session_id:target_head_id`` goes
-    idle. False when the sender's session cannot hold the watch.
-    ``watch_id``: a fixed id (a migrated hand-off), so a repeat adds none."""
+    idle. False when the sender's session cannot hold the watch."""
     import uuid
     from openprogram.state.authority import normalize_authority
     path = _path(sender_session_id)
@@ -262,10 +262,8 @@ def watch(
         if any(e.get("kind") == "watch" and e.get("target_session_id") == target_session_id
                and e.get("target_head_id") == target_head_id for e in entries):
             return True
-        if watch_id and (watch_id in done or any(e.get("id") == watch_id for e in entries)):
-            return True
         entries.append({
-            "kind": "watch", "id": watch_id or f"watch_{uuid.uuid4().hex[:12]}",
+            "kind": "watch", "id": f"watch_{uuid.uuid4().hex[:12]}",
             "target_session_id": target_session_id, "target_head_id": target_head_id,
             "label": label, "agent_id": agent_id,
             "chain_messages": int(chain_messages), "chain_generations": int(chain_generations),
@@ -279,7 +277,7 @@ def watch(
 
 def tip_reply(session_id: str, tip_id: str) -> str:
     """The text of a branch's tip, for an idle notice."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     for msg in reversed(default_db().get_messages(session_id)):
         if msg.get("id") == tip_id:
             content = msg.get("content")
@@ -306,31 +304,6 @@ def _idle_watch_job(session_id: str, entry: dict[str, Any]) -> Optional[Job]:
         caller_chain_generations=int(entry.get("chain_generations") or 0),
         **normalize_authority(entry),
     )
-
-
-def hold_reply(*, sender_session_id: str, entry_id: str, from_session_id: str,
-               waits_on: list[str], label: str, agent_id: str = "main",
-               authority: Optional[dict[str, Any]] = None) -> bool:
-    """One notice for ``sender_session_id`` carrying ``from_session_id``'s
-    latest reply, once ``waits_on`` (``[passer, id, run_session]``, the
-    run session empty for a notice of its own) was answered there. A
-    stored hand-off that owed earlier conversations an answer becomes this
-    (handoff_migration). Idempotent by ``entry_id``."""
-    from openprogram.state.authority import normalize_authority
-    path = _path(sender_session_id)
-    if path is None:
-        return False
-    with _lock:
-        entries, done = _load(path) if path.exists() else ([], [])
-        if entry_id in done or any(e.get("id") == entry_id for e in entries):
-            return True
-        entries.append({"kind": "relay", "id": entry_id, "target_session_id": from_session_id,
-                        "label": label, "agent_id": agent_id, "waits_on": [list(waits_on)],
-                        "queued_at": time.time(), **normalize_authority(authority or {})})
-        _write(path, entries, done)
-        _due.add(sender_session_id)
-        announce_due()
-    return True
 
 
 def _relayed_job(session_id: str, entry: dict[str, Any]) -> tuple[bool, Optional[Job]]:
@@ -391,7 +364,7 @@ def _relayed_job(session_id: str, entry: dict[str, Any]) -> tuple[bool, Optional
 
 def _session_head(session_id: str) -> Optional[str]:
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         return (default_db().get_session(session_id) or {}).get("head_id")
     except Exception:  # noqa: BLE001
         return None
@@ -510,11 +483,6 @@ def deliver(session_id: str) -> bool:
     return True
 
 
-def _clip(text: str) -> str:
-    text = text.strip()
-    return text[:_REPLY_CHARS] + "…" if len(text) > _REPLY_CHARS else text
-
-
 def _stalled(job: Job) -> bool:
     return getattr(job, "notice_stalled_minutes", None) is not None
 
@@ -537,7 +505,7 @@ def _card_leaves_result_to_notice(job: Job) -> bool:
     A card that cannot be read counts as one: the result then travels in
     the notice rather than nowhere."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         node = default_db().read_index(
             deliver_session_of(job), lambda index: index.nodes_by_id.get(job.attach_pointer_id))
     except Exception:  # noqa: BLE001
@@ -617,7 +585,7 @@ def notice_text(jobs: list[Job]) -> str:
         lines.append(_first_line(job))
         if kind == "idle":
             lines.append("Its latest reply:")
-            lines.append(_clip(job.result_text or "") or "(no text)")
+            lines.append(shorten(job.result_text, _REPLY_CHARS + 1, fold_whitespace=False) or "(no text)")
             lines.append(f"To continue with it, use send_message(to=\"{address}\").")
             continue
         task = (job.prompt or job.description or "").strip()

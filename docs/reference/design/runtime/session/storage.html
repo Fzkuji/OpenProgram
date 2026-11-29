@@ -57,13 +57,6 @@
 <li>Only realtime push fragments are not kept.</li>
 </ul>
 <p>Streaming once rewrote the reply's whole trace on every delta: one log reached 731 MB, 675 MB of it rewrites, and a cold open took 8 s. Now a line holds what was added. pi-mono, Claude Code and Codex write one line per finished entry and opencode updates a part in place; none rewrites a message per delta.</p>
-<p>Logs written before that keep the rewrites. <code translate="no">log_compaction.compact_session</code> removes them from a session nothing is writing:</p>
-<ul>
-<li>In each file, every <code translate="no">node.patch</code> that sets a trace loses it, except a node's last one. A patch that sets the trace replaces what came before, so the fold is the same.</li>
-<li>The new file is written beside the old one. The whole session is folded from the old files and from the new ones, and a file is replaced only when both folds are equal.</li>
-<li>The checkpoint is removed; the next open writes one for the new files.</li>
-</ul>
-<p>Measured on a copy of one profile: 66 conversations, 2621 MB to 693 MB in 30 s, every fold equal. It is the one place a log file is rewritten, which is why it never runs under a Worker.</p>
 
 <h3 id="turn-weight">What a turn adds besides its reply</h3>
 <p>A line holds what cannot be worked out again, once.</p>

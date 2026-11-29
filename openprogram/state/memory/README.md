@@ -21,8 +21,7 @@ Memory is a workspace of Markdown files under `<state>/memory/`:
 `timeline/`, `recent_events.jsonl` and `relations.json` are derived and
 rebuilt after every write. Memory does not own scheduled work. Scheduler tasks
 may keep stable `workspace_id` + `memory_id` references to Topic blocks and
-resolve their current content at execution time. A legacy `commitments.jsonl`
-file is read only by the one-time Scheduler migration.
+resolve their current content at execution time.
 
 Writing happens in the background, not in the conversation: turns
 accumulate and are written once there is roughly 16k tokens' worth, and
@@ -47,7 +46,7 @@ beside the personal one (`layers.*`), and a self-check after each write
 | `session_watcher.py` | Writes a session's remainder once it goes idle |
 | `checkpoints.py` | Five-minute Git checkpoints for manual edits |
 | `references.py` | Stable references to Topic blocks, for the Scheduler |
-| `chat_refs.py` | Citing chat messages: refs, links, which messages may be cited, excerpts |
+| `chat_references.py` | Citing chat messages: refs, links, which messages may be cited, excerpts |
 | `workspace_layout.py` | Names the runtime owns inside a workspace |
 | `management/` | The write transaction (staging, validation, install) and write verification |
 | `retrieval/` | BM25, embedding and hybrid search; layered reads across workspaces |

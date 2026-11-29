@@ -137,7 +137,7 @@ def test_newest_conversation_model_reads_each_pin(monkeypatch):
     # Listing rows carry no model; the pin is read per conversation.
     rows = [{"id": "a", "title": "no pin"}, {"id": "b"}, {"id": "c"}]
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db",
+        "openprogram.runtime.context.session_database.default_db",
         lambda: SimpleNamespace(list_sessions=lambda **_kw: rows),
     )
     pins = {"b": ("openai", "openai:gpt-x"), "c": ("deepseek", "flash")}
@@ -235,12 +235,12 @@ def test_session_switch_persists_picker_and_last_used(transport, store, monkeypa
     from fastapi import FastAPI
     from openprogram.interfaces.server import server
     from openprogram.interfaces.server.routes.execution import runtime as rest
-    from openprogram.interfaces.server.ws_actions import runtime as ws
+    from openprogram.interfaces.server.websocket_actions import runtime as ws
 
     store.create_session("switch-session", "main")
     branch_id = store.get_session("switch-session")["active_branch_id"]
     conv = {"id": "switch-session", "provider_name": "openai", "runtime": _FakeRT("old")}
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr(server, "_sessions", {"switch-session": conv})
     monkeypatch.setattr(server, "_broadcast", lambda *_: None)
     monkeypatch.setattr(server, "_get_provider_info", lambda *_: {})
@@ -278,7 +278,7 @@ def test_restored_session_function_run_uses_its_agent_model(monkeypatch):
         def get_session(self, session_id):
             return {"agent_id": "agent-custom", "title": "restored"}
 
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: Stored())
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: Stored())
     monkeypatch.setattr(server, "_sessions", {})
     # A conversation is read from the store the first time it is asked for.
     conv = server._get_or_create_session("restored-s1")
@@ -303,7 +303,7 @@ def test_restored_session_function_run_uses_its_agent_model(monkeypatch):
     monkeypatch.setattr(server, "_default_agent_id", lambda: "main")
     monkeypatch.setattr(server, "_emit_running_task_event", lambda *a: None)
     monkeypatch.setattr(
-        "openprogram.interfaces.server.ws_actions.session.broadcast_sessions_list",
+        "openprogram.interfaces.server.websocket_actions.session.broadcast_sessions_list",
         lambda: None,
     )
 
@@ -330,7 +330,7 @@ def test_restored_session_function_run_uses_its_agent_model(monkeypatch):
         def update_session(self, *args, **kwargs):
             pass
 
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: DB())
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: DB())
 
     captured = {}
     from openprogram.runtime.conversation import production_driver

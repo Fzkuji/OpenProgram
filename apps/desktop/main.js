@@ -91,6 +91,7 @@ const {
   createMainWindowGate,
   registerSingleMainWindow,
 } = require("./main/windows/window-lifecycle");
+const trialSandbox = require("./main/self-update/trial-sandbox");
 const sessionWindows = require("./main/windows/session-windows");
 const themeChrome = require("./main/windows/theme-chrome");
 const {
@@ -389,7 +390,8 @@ function registerAttentionIpc() {
 // agent 接管内置浏览器的数据面通道：后端 browser 工具（engine=auto/app）经
 // CDP attach 这里的可见 web tab。Electron 默认只绑 127.0.0.1，不对外暴露；
 // 9222 留给后端 sidecar Chrome，互不冲突。必须在 app ready 之前设置。
-app.commandLine.appendSwitch("remote-debugging-port", String(INSTANCE.debugPort));
+// An update's trial leaves the port to the running App (main/self-update/trial-sandbox.js).
+if (!trialSandbox.inTrial()) app.commandLine.appendSwitch("remote-debugging-port", String(INSTANCE.debugPort));
 
 let currentChrome = themeChrome.chromeForTheme("beige-dark");
 
@@ -2411,6 +2413,7 @@ const registerMainWindow = () => registerSingleMainWindow({
   ensureMainWindow,
   afterFirstWindow: reopenSessionWindows,
   recoverErroredWindows,
+  singleInstance: !trialSandbox.inTrial(),
   async onReady() {
     resolveStartupChrome();
     registerFileDirectoryListing();
@@ -2542,6 +2545,12 @@ let started = null;
 function start(context = null) {
   if (started) return started;
   shellContext = context;
+  if (trialSandbox.inTrial() && !trialSandbox.chromiumCanStart()) {
+    // Before app ready, so Chromium never meets the sandbox that would stop it.
+    console.error("this trial's sandbox refuses Chromium's helper service, so this code loaded without a window");
+    started = Promise.resolve();
+    return started;
+  }
   started = new Promise((resolve) => { firstWindowLoaded = resolve; });
   registerMainWindow();
   return started;

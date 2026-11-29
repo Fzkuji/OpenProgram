@@ -47,6 +47,7 @@ from openprogram.host.security import safe_http
 from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 
 from .loader import remote_cache_dir
+from openprogram.host._platform.filesystem import text_digest
 
 
 # Module-level zip cache so a single Discovery session doesn't re-download
@@ -582,11 +583,6 @@ def _parse_description(skill_md: str) -> str:
     return ""
 
 
-def _sha256(text: str) -> str:
-    import hashlib
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 async def _browse_index(client: httpx.AsyncClient, url: str) -> list[CatalogEntry]:
     raw = await _get_json_text(client, url)
     index = _parse_index(raw, url)
@@ -598,7 +594,7 @@ async def _browse_index(client: httpx.AsyncClient, url: str) -> list[CatalogEntr
         try:
             md = await _get_text(client, skill_md_url)
             desc = _parse_description(md)
-            digest = _sha256(md)
+            digest = text_digest(md)
         except Exception:
             desc = ""
             digest = ""
@@ -619,7 +615,7 @@ async def _browse_github(client: httpx.AsyncClient, repo: GhRepo) -> list[Catalo
             try:
                 md = zf.read(f"{top}/{skill_dir}/SKILL.md").decode("utf-8", errors="replace")
                 desc = _parse_description(md)
-                digest = _sha256(md)
+                digest = text_digest(md)
             except Exception:
                 desc = ""
                 digest = ""
@@ -718,7 +714,7 @@ def diff(url: str, namespace: str | None = None) -> dict:
             continue
         installed.append(full)
         try:
-            local_hash = _sha256(local.read_text(encoding="utf-8"))
+            local_hash = text_digest(local.read_text(encoding="utf-8"))
         except OSError:
             outdated.append(full)
             continue

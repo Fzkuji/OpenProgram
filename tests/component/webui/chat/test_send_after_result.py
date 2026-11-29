@@ -25,7 +25,7 @@ from tests.component.agent.execution.test_agent_continuation_real import (  # no
 
 
 def _send(harness, text: str, frames: list, stamps: dict) -> None:
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     class _Socket(_WebSocket):
         async def send_text(self, value: str) -> None:

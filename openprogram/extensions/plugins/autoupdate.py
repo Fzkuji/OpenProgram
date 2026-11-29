@@ -158,8 +158,3 @@ def stop() -> None:
     if t is not None:
         t.join(timeout=2.0)
 
-
-def force_check_now() -> dict[str, dict[str, str]]:
-    """Synchronous scan — used by the API endpoint to refresh on demand."""
-    _scan()
-    return get_available_updates()

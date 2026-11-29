@@ -30,10 +30,6 @@ class PermissionRules:
     deny: list[str] = field(default_factory=list)
     ask: list[str] = field(default_factory=list)
 
-    def is_empty(self) -> bool:
-        return not (self.allow or self.deny or self.ask)
-
-
 def normalize_permission(value: Any) -> Optional[str]:
     """The canonical mode for ``value`` (any letter case), or None."""
     if value is None:

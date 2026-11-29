@@ -384,23 +384,6 @@ def resolve(text: str) -> Optional[CommandSpec]:
     return get(s)
 
 
-def conflicts() -> list[dict[str, Any]]:
-    """Names that appear in more than one bucket. Used by the UI to
-    show the disambiguation hint and by ``/commands diff`` for
-    debugging."""
-    _ensure_loaded()
-    by_name: dict[str, list[str]] = {}
-    with _lock:
-        for source in SOURCE_ORDER:
-            for name in _buckets.get(source, {}):
-                by_name.setdefault(name, []).append(source)
-    return [
-        {"name": n, "sources": srcs}
-        for n, srcs in by_name.items()
-        if len(srcs) > 1
-    ]
-
-
 def clear_all() -> None:
     """Test helper. Wipes every bucket so the next ``reload`` starts
     from a known state."""

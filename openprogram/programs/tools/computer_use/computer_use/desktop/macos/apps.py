@@ -7,7 +7,7 @@ import subprocess
 import time
 from typing import Any
 
-from ..common.base import (BadArgument, ComputerUseError, RefusedApps, NotDispatched,
+from ..cross_platform.base import (BadArgument, ComputerUseError, RefusedApps, NotDispatched,
     check_cancelled as _check_cancelled)
 from .frameworks import OWN_BUNDLES, _BROWSER_NAMES, _MATCH_ATTEMPTS
 from . import frameworks

@@ -41,7 +41,7 @@ from openprogram.models.providers.recording.replay import (
     read_recording_file,
 )
 from openprogram.models.providers.structured_output import StructuredOutputCapabilities
-from openprogram.models.providers.utils.failures.errors import LLMError
+from openprogram.models.providers.failures.errors import LLMError
 from openprogram.models.providers.types import (
     AssistantMessageEvent,
     Context,
@@ -406,7 +406,7 @@ def test_replay_rejects_structured_schema_mismatch_at_exact_path_before_events(
         "openprogram.models.providers.streaming.credential_failover.with_credential",
         lambda model, opts, attempt: pytest.fail("schema mismatch resolved credentials"),
     )
-    failover_module = importlib.import_module("openprogram.models.providers.utils.failures.failover")
+    failover_module = importlib.import_module("openprogram.models.providers.failures.failover")
     monkeypatch.setattr(
         failover_module,
         "failover_stream_fn",

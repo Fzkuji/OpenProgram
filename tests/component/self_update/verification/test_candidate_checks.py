@@ -37,7 +37,7 @@ def _test_plan():
 @pytest.fixture
 def live(http_live, tmp_path, monkeypatch, installed_cli, request):
     from openprogram.programs.tools.system import self_update as tool
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     original, flags, state = http_live
     worktree, base, _ = _candidate(tmp_path)
     worktree.parent_session = "p1"
@@ -55,7 +55,7 @@ def live(http_live, tmp_path, monkeypatch, installed_cli, request):
     sha = _git(candidate, "rev-parse", "HEAD")
     monkeypatch.setattr(tool, "get_manager", lambda: _Manager(worktree))
     monkeypatch.setattr("openprogram.state.worktree.manager.get_manager", lambda: _Manager(worktree))
-    monkeypatch.setattr(misc, "_HEAD_SHA", sha)
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", sha)
     installed_cli["identity"]["revision"] = sha
     flags["candidate"] = candidate
     yield replace(original, request=replace(original.request, repo=worktree.source_repo,

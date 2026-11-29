@@ -96,7 +96,7 @@ def _usage_limit_message(info: Any, message: str) -> str:
 
 
 def _raise_turn_error(error: Optional[dict], model: Optional[str]) -> None:
-    from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
     error = error or {}
     info = error.get("codexErrorInfo")
@@ -375,7 +375,7 @@ class CodexTurn:
     def _thread(self, server: AppServer, fresh: bool, model: Optional[str], cwd: str,
                 settings: dict) -> Optional[str]:
         """Open the branch's thread; returns the handoff for its first input, if any."""
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
         key = handoff.branch_key(self.req)
@@ -527,7 +527,7 @@ class CodexTurn:
             if self.cancel_event.is_set() and crashed:
                 finished = True  # stopped by ending the process; the reply so far is kept
             else:
-                from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+                from openprogram.models.providers.failures.errors import ErrorReason, LLMError
                 tail = server.stderr_tail().splitlines()[-1:] if crashed else []
                 message = str(exc) if not crashed else "Codex stopped unexpectedly" + (f": {tail[0]}" if tail else ".")
                 raise LLMError(message=message, reason=ErrorReason.PROVIDER_INTERNAL if crashed else ErrorReason.UNKNOWN,
@@ -555,7 +555,7 @@ class CodexTurn:
         if not self.thread_id or not (finished or self.turn_ids):
             return
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             db = default_db()
             key = handoff.branch_key(self.req)
             own = list((handoff.read_records(db, self.req.session_id, PROVIDER).get(key) or {}).get("own_turns") or [])
@@ -889,7 +889,7 @@ def _image_file(attachment: Any, session_id: str) -> Optional[str]:
     from pathlib import Path
     try:
         from openprogram.host._platform.filesystem import replace_file, restrict_to_user
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         raw = base64.b64decode(data)
         suffix = mimetypes.guess_extension(str(attachment.get("media_type") or "image/png").partition(";")[0]) or ".png"
         folder = Path(default_db()._session_dir(session_id)) / "codex-images"

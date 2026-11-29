@@ -84,7 +84,7 @@ def test_rewind_applies_the_confirmed_plan_and_moves_head(monkeypatch):
 def _repeat_a_rewind(monkeypatch, stored_head):
     """The same Rewind sent twice: the second finds the first's outcome."""
     from openprogram.interfaces.server import server
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.conversation.rewinds import rewind, rewind_marks as marks
 
     class _Store:
@@ -95,7 +95,7 @@ def _repeat_a_rewind(monkeypatch, stored_head):
     answers = iter([False, True])
     _reserve(monkeypatch, [])
     monkeypatch.setattr(marks, "list_rewind_marks", lambda sid: [])
-    monkeypatch.setattr(session_db, "default_db", lambda: _Store())
+    monkeypatch.setattr(session_database, "default_db", lambda: _Store())
     monkeypatch.setattr(server, "_set_active_head", lambda sid, head: moves.append(head))
     monkeypatch.setattr(server, "refresh_context_stats", lambda sid: moves.append("stats"))
     monkeypatch.setattr(rewind, "rewind_to", lambda sid, msg, **kw: {

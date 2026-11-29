@@ -14,7 +14,7 @@ from ._support import REPO_ROOT, _WS
 def test_bound_webtab_request_forwards_geometry_revision_to_exact_renderer(
     monkeypatch,
 ):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     binding_id = webtab.register_binding(
@@ -49,7 +49,7 @@ def test_bound_webtab_request_forwards_geometry_revision_to_exact_renderer(
 
 def test_open_page_standardizes_renderer_cleanup_failure(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     monkeypatch.setenv("OPENPROGRAM_IN_AGENTIC_SUBPROCESS", "1")
     monkeypatch.setattr(webtab, "_request", lambda *_args, **_kwargs: {
@@ -159,7 +159,7 @@ def test_renderer_command_payload_carries_runtime_session_for_private_page_acces
         set_current_session_id,
         reset_current_session_id,
     )
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     token = set_current_session_id("conversation-a")
     try:

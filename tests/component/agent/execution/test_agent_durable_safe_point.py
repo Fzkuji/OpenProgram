@@ -20,7 +20,7 @@ import pytest
 from tests.support.thread_scope import fake_threads_started_by
 
 # The module whose run thread these tests replace.
-TURN_LAUNCH_MODULE = "openprogram.interfaces.server.ws_actions.chat.turn_launch"
+TURN_LAUNCH_MODULE = "openprogram.interfaces.server.websocket_actions.chat.turn_launch"
 
 from openprogram.runtime.execution import AttemptStore, ExecutionStore, RuntimeControlService
 from openprogram.runtime.execution.driver import DriverAck, DriverBinding, DriverRegistry
@@ -103,11 +103,11 @@ def public_chat(tmp_path, monkeypatch):
 
     from openprogram.state.store.session.session_store import SessionStore
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
     import openprogram.runtime.conversation.session_settings.session_config as session_config
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.state.store.session.session_store as session_store_module
-    import openprogram.interfaces.server.ws_actions.session as session_actions
+    import openprogram.interfaces.server.websocket_actions.session as session_actions
 
     execution_store = ExecutionStore(tmp_path / "execution.sqlite3")
     control = RuntimeControlService(
@@ -188,7 +188,7 @@ def public_chat(tmp_path, monkeypatch):
 
 def _chat_ack(public_chat, *, text: str = "inspect this turn"):
     session_id, store, control, conversation = public_chat
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     ws = FakeWS()
     asyncio.run(handle_chat(ws, {"text": text, "session_id": session_id}))
@@ -212,7 +212,7 @@ def _command_payload(frame: dict) -> dict:
 def _run_action(action: str, ws: FakeWS, envelope: dict) -> None:
     """Submit a command only through the public runtime action registry."""
 
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
 
     envelope = {
         "type": "execution.command",

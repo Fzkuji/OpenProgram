@@ -10,6 +10,9 @@ from .types import Credential
 
 
 def mask_secret(secret: str, keep_prefix: int = 6, keep_suffix: int = 4) -> str:
+    """Return a shortened preview: ``sk-abc…z123``. Keeps enough of the
+    prefix that the user can identify which key this is, enough of the
+    suffix to copy-check, never enough to reconstruct."""
     if not secret:
         return ""
     if len(secret) <= keep_prefix + keep_suffix + 1:

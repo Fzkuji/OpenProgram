@@ -99,7 +99,7 @@ def conversation_execution_scope(store: Any, session_id: str, *, consulted: set[
             if sid not in graphs:
                 if consulted is not None:
                     consulted.add(sid)
-                from openprogram.runtime.context.session_db import default_db
+                from openprogram.runtime.context.session_database import default_db
                 from openprogram.state.store import SessionNodeWriter
 
                 try:
@@ -168,11 +168,6 @@ def conversation_execution_scope(store: Any, session_id: str, *, consulted: set[
 
 def conversation_executions(store: Any, session_id: str) -> tuple[ExecutionRecord, ...]:
     return conversation_execution_scope(store, session_id)[0]
-
-
-def conversation_parent_ids(store: Any, session_id: str) -> dict[str, str | None]:
-    """Conversation display links only; ambiguous callers remain roots."""
-    return conversation_execution_scope(store, session_id)[1]
 
 
 def authorize_conversation_execution(

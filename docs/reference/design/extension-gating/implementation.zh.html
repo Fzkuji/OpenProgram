@@ -7,7 +7,7 @@
 <table class="stack">
 <thead><tr><th scope="col">扩展</th><th scope="col">何时看到</th><th scope="col">门控</th><th scope="col">拒绝时</th></tr></thead>
 <tbody>
-<tr id="gate-site-1-skills-skill-command"><th scope="row">技能</th><td><code translate="no">/skill X</code> 注入 SKILL.md</td><td><code translate="no">interfaces/server/ws_actions/chat/turn_skill.py</code> 的 <code translate="no">_skill_gate_error</code>，调用 <code translate="no">gate()</code></td><td><code translate="no">skill_blocked</code>，“Skill blocked: 原因”；不展开正文</td></tr>
+<tr id="gate-site-1-skills-skill-command"><th scope="row">技能</th><td><code translate="no">/skill X</code> 注入 SKILL.md</td><td><code translate="no">interfaces/server/websocket_actions/chat/turn_skill.py</code> 的 <code translate="no">_skill_gate_error</code>，调用 <code translate="no">gate()</code></td><td><code translate="no">skill_blocked</code>，“Skill blocked: 原因”；不展开正文</td></tr>
 <tr id="gate-site-2-tools"><th scope="row">工具</th><td><code translate="no">resolve_tools()</code> 构建本轮工具</td><td><code translate="no">runtime/conversation/model_tools.py</code></td><td>被过滤</td></tr>
 <tr id="gate-site-3-mcp"><th scope="row">MCP</th><td>同一流程，名称为 <code translate="no">&lt;server&gt;__&lt;tool&gt;</code></td><td><code translate="no">resolve_tools</code> 内部的 <code translate="no">_apply_profile_gates</code>，作用于每条返回路径</td><td>按服务过滤。缺少 <code translate="no">required</code> 时抛 <code translate="no">RequiredMcpUnavailable</code></td></tr>
 </tbody>

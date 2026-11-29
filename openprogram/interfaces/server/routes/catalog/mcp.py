@@ -1148,12 +1148,6 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
                     # not replace the test result.
                     _log.debug("MCP test client stop failed", exc_info=True)
 
-    @app.get("/api/mcp/config-path")
-    async def config_path():
-        from openprogram.extensions.mcp.config import get_config_path as _p
-        return JSONResponse(content={"path": str(_p())})
-
-
 def _merge_secret_map(stored: dict, submitted: object) -> dict:
     """Apply a submitted ``env`` / ``headers`` patch to the stored map.
 

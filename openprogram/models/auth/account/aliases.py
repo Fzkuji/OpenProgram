@@ -25,12 +25,6 @@ _ALIASES: dict[str, str] = {
     "gemini": "google",
     "bedrock": "amazon-bedrock",
     "claude-max": "claude-code",
-    # Back-compat: this provider (Alibaba's token-plan.cn OpenAI-compatible
-    # endpoint) was called ``bailian`` before it was renamed to match
-    # models.dev's ``alibaba-token-plan-cn``. Old agent.json / session /
-    # enabled-model refs that still say ``bailian`` resolve to the same
-    # registry entries and credentials.
-    "bailian": "alibaba-token-plan-cn",
     # Keep identity mappings so round-tripping through resolve is safe.
     # (Canonical ids go through unchanged.)
 }

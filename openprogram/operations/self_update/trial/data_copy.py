@@ -25,6 +25,7 @@ from typing import Any
 import uuid
 
 from .fake_model import MODEL_ID, PROVIDER_ID
+from openprogram.host._platform.filesystem import read_json_or_none, write_json_atomic
 
 LAST_USED_KEY = "last_used_model"
 DATABASE_LIMIT_BYTES = 4 * 1024 ** 3
@@ -174,19 +175,6 @@ def _scrub(value: Any) -> Any:
     return value
 
 
-def _read_json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
-def _write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    path.chmod(0o600)
-
-
 def _loopback_provider(model_base_url: str) -> dict[str, Any]:
     return {
         "enabled": True, "source": "custom", "local": True, "label": "Trial", "base_url": model_base_url,
@@ -199,7 +187,7 @@ def _loopback_provider(model_base_url: str) -> dict[str, Any]:
 
 
 def _write_config(source: Path, target: Path, model_base_url: str) -> None:
-    config = _read_json(source / "config.json")
+    config = read_json_or_none(source / "config.json")
     config = _scrub(config) if isinstance(config, dict) else {}
     config.pop("hooks", None)
     providers = config.get("providers") if isinstance(config.get("providers"), dict) else {}
@@ -210,7 +198,7 @@ def _write_config(source: Path, target: Path, model_base_url: str) -> None:
     execution = config.get("execution") if isinstance(config.get("execution"), dict) else {}
     config["execution"] = {**execution, "auto_resume_window_seconds": 0}
     config.pop("ui", None)  # A saved port must not override the trial's.
-    _write_json(target / "config.json", config)
+    write_json_atomic(target / "config.json", config, ensure_ascii=False, trailing_newline=True, mode=0o600)
 
 
 def _copy_entry(source: Path, target: Path) -> None:
@@ -238,9 +226,9 @@ def _copy_scrubbed_tree(source: Path, target: Path) -> None:
     else:
         files = [target] if target.suffix == ".json" and target.is_file() else []
     for path in files:
-        value = _read_json(path)
+        value = read_json_or_none(path)
         if value is not None:
-            _write_json(path, _scrub(value))
+            write_json_atomic(path, _scrub(value), ensure_ascii=False, trailing_newline=True, mode=0o600)
 
 
 def _chat_directories(projects: Path) -> list[Path]:
@@ -297,14 +285,14 @@ def _set_agents_model(target: Path) -> None:
     if not agents.is_dir():
         return
     for path in agents.glob("*/agent.json"):
-        value = _read_json(path)
+        value = read_json_or_none(path)
         if isinstance(value, dict):
             value["model"] = {"provider": PROVIDER_ID, "id": MODEL_ID}
-            _write_json(path, value)
+            write_json_atomic(path, value, ensure_ascii=False, trailing_newline=True, mode=0o600)
 
 
 def _write_owner(target: Path) -> None:
-    _write_json(target / "owner.json", {"version": 1, "principal_id": f"owner/install/{uuid.uuid4().hex[:16]}"})
+    write_json_atomic(target / "owner.json", {"version": 1, "principal_id": f"owner/install/{uuid.uuid4().hex[:16]}"}, ensure_ascii=False, trailing_newline=True, mode=0o600)
 
 
 def _table_columns(connection: sqlite3.Connection, table: str) -> set[str]:

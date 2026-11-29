@@ -12,7 +12,6 @@ from openprogram.host.sandbox import (
     is_hard_floor_read,
     match_deny_read,
     named_denial_text,
-    persist_allow_read,
     read_is_denied,
 )
 
@@ -53,8 +52,6 @@ def test_hard_floor_ignores_allow_read():
     )
     assert is_hard_floor_read(auth)
     assert read_is_denied(os.path.realpath(auth), policy)
-    err = persist_allow_read(auth)
-    assert err and "hard floor" in err
 
 
 def test_seatbelt_allow_follows_deny(tmp_path):
@@ -138,22 +135,6 @@ def test_validate_read_path_honors_narrower_allow(tmp_path, monkeypatch):
     })
     assert validate_read_path(vault / "secret")
     assert validate_read_path(allowed) is None
-
-
-def test_persist_allow_read_appends(monkeypatch):
-    written = {}
-    monkeypatch.setattr(
-        "openprogram.state.config.read_config",
-        lambda: {"sandbox": {"allow_read": ["/already"]}},
-    )
-    monkeypatch.setattr(
-        "openprogram.state.settings.set_setting",
-        lambda key, value: written.update(key=key, value=value) or {"applied": "live"},
-    )
-    assert persist_allow_read("/tmp/ok.env") is None
-    assert written["key"] == "sandbox.allow_read"
-    assert "/already" in written["value"]
-    assert os.path.realpath("/tmp/ok.env") in written["value"]
 
 
 def test_system_prompt_forbids_relocating_secrets():

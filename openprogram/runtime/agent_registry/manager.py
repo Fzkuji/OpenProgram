@@ -24,10 +24,8 @@ import contextlib
 
 import json
 import math
-import os
 import re
 import shutil
-import tempfile
 import threading
 import unicodedata
 from contextlib import contextmanager
@@ -37,7 +35,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import write_json_atomic
 
 
 class AgentNotFound(KeyError):
@@ -112,15 +110,15 @@ def validate_memory_config(raw: object, *, partial: bool = False) -> dict[str, A
     if "read_spaces" in raw:
         spaces = raw["read_spaces"]
         if not isinstance(spaces, list) or any(
-            not isinstance(space, str) or space not in {"self", "legacy_global"}
+            not isinstance(space, str) or space not in {"self", "global"}
             for space in spaces
         ):
-            raise ValueError("memory.read_spaces must list self or legacy_global")
+            raise ValueError("memory.read_spaces must list self or global")
         out["read_spaces"] = list(dict.fromkeys(spaces))
     if "write_space" in raw:
         space = raw["write_space"]
-        if not isinstance(space, str) or space not in {"self", "legacy_global"}:
-            raise ValueError("memory.write_space must be self or legacy_global")
+        if not isinstance(space, str) or space not in {"self", "global"}:
+            raise ValueError("memory.write_space must be self or global")
         out["write_space"] = space
     if "required" in raw:
         if not isinstance(raw["required"], bool):
@@ -495,8 +493,8 @@ class AgentSpec:
         model = raw.get("model") or {}
         identity = raw.get("identity") or {}
         memory = validate_memory_config(raw["memory"] if "memory" in raw else {
-            "mode": "read_write", "read_spaces": ["legacy_global"],
-            "write_space": "legacy_global", "required": False,
+            "mode": "read_write", "read_spaces": ["global"],
+            "write_space": "global", "required": False,
         })
         memory_epoch = raw.get("memory_policy_epoch", 1)
         if isinstance(memory_epoch, bool) or not isinstance(memory_epoch, int) or memory_epoch < 1:
@@ -655,24 +653,8 @@ def record_builtins(agent_ids) -> None:
             _write_index(idx)
 
 
-def _write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=path.parent,
-            prefix=f".{path.name}.", suffix=".tmp", delete=False,
-        ) as stream:
-            tmp = Path(stream.name)
-            json.dump(data, stream, indent=2, sort_keys=True)
-        replace_file(tmp, path)
-    finally:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-
-
 def _write_index(data: dict[str, Any]) -> None:
-    _write_json(_index_file(), data)
+    write_json_atomic(_index_file(), data, sort_keys=True)
 
 
 def _read_agent(agent_id: str) -> Optional[AgentSpec]:
@@ -695,7 +677,7 @@ def _write_agent(spec: AgentSpec) -> None:
     spec.updated_at = max(now, math.nextafter(previous.updated_at, math.inf)) if previous else now
     if not spec.created_at:
         spec.created_at = spec.updated_at
-    _write_json(path, spec.to_dict())
+    write_json_atomic(path, spec.to_dict(), sort_keys=True)
     if previous is None or previous.always_on != spec.always_on:
         _always_on_changed(spec.id)
 

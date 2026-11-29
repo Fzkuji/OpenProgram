@@ -43,7 +43,7 @@
 <li>解析 head，然后 <code translate="no">render_context</code>，再 <code translate="no">render_dag_messages</code>。</li>
 <li>取调用方组装的系统提示（身份、<code translate="no">AGENTS.md</code> 链、技能、工具）。</li>
 <li>计算令牌预算：系统、历史、工具、输出预留。</li>
-<li>对账用量：上次模型服务实测，加上此后新增内容的本地估算。</li>
+<li>对账用量（<a href="#occupancy">占用</a>）。</li>
 <li>返回 <code translate="no">TurnPrep</code>。</li>
 </ol>
 </details>
@@ -87,7 +87,7 @@
 <tbody>
 <tr><th scope="row">选取</th><td><code translate="no">render_context</code> 从 head 沿 predecessor 链回溯，按帧和 <code translate="no">expose</code> 规则纳入每轮的调用子树，不写任何东西。<code translate="no">render_dag_messages</code> 把选中的节点变成发给模型服务的消息；直接函数调用变成文本对。</td></tr>
 <tr><th scope="row">已结束的轮次</th><td>按这一轮的请求当时发出的样子渲染：存下的轮次块（召回的记忆、运行说明）放在用户消息上，然后每次模型服务的响应是一条助手消息，用回复自己的 provider、api、model，后接这些调用的结果。这条消息含这次响应的推理、用模型服务给的消息 id 的文字，以及调用。</td></tr>
-<tr><th scope="row">推理</th><td>已结束轮次的推理项整个发回给写这条回复的模型（有摘要时才显示）。换了模型就一项都不发：它用不了这些推理项，还会把摘要当成助手说过的话。</td></tr>
+<tr><th scope="row">推理</th><td>已结束轮次的推理项整个发回给写这条回复的模型（有摘要时才显示）；Chat Completions 的推理放回它来时的字段（<a href="../providers/requests/responses-reasoning-replay.zh.html#chat-completions">推理记录回放</a>）。换了模型就一项都不发：它用不了这些推理项，还会把摘要当成助手说过的话。</td></tr>
 <tr><th scope="row">响应标记</th><td>回复的有序块标出每次响应从哪里开始（<code translate="no">round_start</code>）；从检查点恢复的轮次从日志里取这些标记，每个决策一个。没有这些标记的回复（更早记录的、文字被转存的）每个调用单独一条消息，文字放最后。</td></tr>
 <tr><th scope="row">旧工具结果</th><td>不管后面跟了多少轮，都按它那一轮发出的样子完整发送。没有老化；只有压缩会替换旧轮次。旧版本记下的 <code translate="no">render_manifest</code> 不再读取，那样的轮次也完整渲染。</td></tr>
 <tr><th scope="row">压缩</th><td>达到 <code translate="no">context.auto_compact_percent</code>（默认 80）、执行 <code translate="no">/compact</code> 或模型服务拒绝过长请求时，<code translate="no">engine.compact</code> 把最早的完整轮次总结成一个 <code translate="no">context/summary</code>，其 <code translate="no">covers_ids</code> 列出被替代的轮次。每个分支读完整位于自己链上、覆盖最远的那份摘要加保留尾部；没有的分支渲染原文。摘要必须非空且严格更小；被总结的内容里不带图片。<a href="compaction.html">压缩</a></td></tr>
@@ -102,7 +102,7 @@
 <tr><th scope="row">结果形式</th><td>本轮把结果作为一个文本块发出，拼法与节点存的一致，图片留在原位，所以之后每个请求在任何提供商上发出的字节都一样</td></tr>
 <tr><th scope="row">结果大小</th><td>按权重计（<code translate="no">state/store/session/weight.py</code>：中日韩字符和全角字符算 1，其余算 0.25，约等于一个 token）。上限是模型的 <code translate="no">tool_output_weight</code>，默认 10,000（Codex 的 <code translate="no">truncation_policy</code>），不超过窗口的 30%；工具自己声明的 <code translate="no">max_result_weight</code> 更小时取它（<code translate="no">spill.result_cap</code>）。放得下 10,000 个汉字或 40,000 个英文字符；8,000 token 的窗口上限是 2,400</td></tr>
 <tr><th scope="row">只截一次</th><td>工具从不自己截断：<code translate="no">@function(max_result_weight=…)</code> 把上限记在 <code translate="no">details["cap"]</code>，由循环来截。截断在换行处保留开头（60%）和结尾，再写出完整文字的路径和要读的行，形如 <code translate="no">read("…", offset, limit)</code>。先量好说明的长度再定结尾，所以结果从不超过上限，行号范围也准确</td></tr>
-<tr><th scope="row">完整文字</th><td>按内容只存一份，在 <code translate="no">&lt;对话&gt;/tool_results/&lt;sha256&gt;.txt</code>，随对话删除和备份。不在对话里时存到 profile 的 <code translate="no">tool_results/</code>，Worker 每天清理一次：超过 24 小时、没有任何对话记录提到的文件被删除；只要有一份记录读不了，就一个都不删（<code translate="no">tool_output_gc.py</code>）</td></tr>
+<tr><th scope="row">完整文字</th><td>按内容只存一份，在 <code translate="no">&lt;对话&gt;/tool_results/&lt;sha256&gt;.txt</code>，随对话删除和备份。不在对话里时存到 profile 的 <code translate="no">tool_results/</code>，Worker 每天清理一次：超过 24 小时、没有任何对话记录提到的文件被删除；只要有一份记录读不了，就一个都不删（<code translate="no">tool_output_collection.py</code>）</td></tr>
 <tr><th scope="row">空结果</th><td>既没有文字也没有媒体的结果写成 <code translate="no">(name completed with no output)</code> 或 <code translate="no">failed</code>；只有媒体时不带空文本块</td></tr>
 <tr><th scope="row">引导和 AGENTS.md</th><td>记在结果的 <code translate="no">details["attachment"]</code>（<code translate="no">{text, paths, guides}</code>）上，单独截断，每组结果之后作为一条消息发出：Anthropic 和 Bedrock 上是同一条用户消息里的文本块，其他提供商是一条用户消息。已经附过的 AGENTS.md 从请求自己的消息里读出，所以分支、压缩、重启后的 Worker 各看各的</td></tr>
 <tr><th scope="row">读取大小</th><td><code translate="no">read</code> 自己按上限分页：一次放不下的范围给出连续的一页，停在完整的一行（PDF 停在完整的一页），并给出接着读的 offset。附件不再占这一页的地方</td></tr>
@@ -187,7 +187,7 @@
 <thead class="sr"><tr><th scope="col">视图</th><th scope="col">显示</th></tr></thead>
 <tbody>
 <tr><th scope="row">历史</th><td>完整 DAG，每种角色一种节点形状：工具调用、重试分支、合并</td></tr>
-<tr><th scope="row">上下文时间线</th><td>已记录的上下文提交，同一分叉的兄弟分组；条目、状态徽标、令牌数。<code translate="no">apps/web/components/right-sidebar/context-commit-timeline/</code>、<code translate="no">ws_actions/context_commits.py</code></td></tr>
+<tr><th scope="row">上下文时间线</th><td>已记录的上下文提交，同一分叉的兄弟分组；条目、状态徽标、令牌数。<code translate="no">apps/web/components/right-sidebar/context-commit-timeline/</code>、<code translate="no">websocket_actions/context_commits.py</code></td></tr>
 <tr><th scope="row">圆环</th><td><code translate="no">apps/web/components/chat/badges/context-badge.tsx</code>：<code translate="no">total_used / window</code></td></tr>
 <tr><th scope="row"><code translate="no">/context</code> 面板</th><td><code translate="no">context-breakdown-panel.tsx</code>：相同字段，并算出 Free space</td></tr>
 </tbody>
@@ -211,9 +211,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">变化</th><th scope="col">位置，在 <code translate="no">openprogram/interfaces/server/</code> 下</th></tr></thead>
 <tbody>
-<tr><th scope="row">轮中压缩</th><td><code translate="no">ws_actions/chat/context_usage.py</code></td></tr>
-<tr><th scope="row">切换模型</th><td><code translate="no">routes/execution/runtime.py</code>、<code translate="no">ws_actions/runtime.py</code></td></tr>
-<tr><th scope="row">分支检出、删除</th><td><code translate="no">ws_actions/branch.py</code></td></tr>
+<tr><th scope="row">轮中压缩</th><td><code translate="no">websocket_actions/chat/context_usage.py</code></td></tr>
+<tr><th scope="row">切换模型</th><td><code translate="no">routes/execution/runtime.py</code>、<code translate="no">websocket_actions/runtime.py</code></td></tr>
+<tr><th scope="row">分支检出、删除</th><td><code translate="no">websocket_actions/branch.py</code></td></tr>
 <tr><th scope="row">兄弟检出</th><td><code translate="no">routes/chat_branches.py</code></td></tr>
 </tbody>
 </table>

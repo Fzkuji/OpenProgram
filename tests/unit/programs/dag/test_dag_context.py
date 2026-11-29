@@ -5,8 +5,6 @@ Tests cover:
     caller / seq / metadata)
   - Graph.add() assigns monotonic seq
   - Graph iteration is seq-ordered
-  - Helpers (last_user_message, linear_back_to, branch_terminals,
-    branch_internal, fold_history) work over the new model
   - Serialize-roundtrip drops legacy 'predecessor' fields cleanly
 """
 
@@ -23,13 +21,6 @@ from openprogram.state.store.session.nodes import (
     UserMessage,
     ModelCall,
     FunctionCall,
-)
-from openprogram.runtime.context.session_dag.nodes import (
-    last_user_message,
-    linear_back_to,
-    branch_terminals,
-    branch_internal,
-    fold_history,
 )
 
 
@@ -178,90 +169,6 @@ def chat_graph() -> Graph:
     g.add_model_call(model="x", reads=[n1.id, n2.id, n3.id],
                           output="a2")
     return g
-
-
-def test_last_user_message_returns_latest_by_seq(chat_graph):
-    n = last_user_message(chat_graph)
-    assert n is not None
-    assert n.output == "q2"
-
-
-def test_linear_back_to_returns_chain_inclusive(chat_graph):
-    nodes = list(chat_graph)
-    target = nodes[1]  # second node (the first llm)
-    ids = linear_back_to(chat_graph, target.id)
-    # All nodes with seq >= target.seq, in seq order, target first.
-    assert ids[0] == target.id
-    assert ids[-1] == nodes[-1].id
-
-
-def test_linear_back_to_target_not_found(chat_graph):
-    with pytest.raises(ValueError):
-        linear_back_to(chat_graph, "nonexistent")
-
-
-# caller lineage helpers
-
-
-def test_branch_terminals_and_internal_via_caller():
-    """Build a fan-out scenario manually using caller edges:
-
-        spawn (n2)
-         ├─ left_a → left_b
-         └─ right_a → right_b
-    """
-    g = Graph()
-    spawn = g.add_function_call(function_name="spawn", arguments={},
-                                 caller="")
-    left_a = g.add(Call(role=ROLE_LLM, name="left",
-                        output="L1", caller=spawn.id))
-    left_b = g.add(Call(role=ROLE_LLM, name="left",
-                        output="L2", caller=left_a.id))
-    right_a = g.add(Call(role=ROLE_LLM, name="right",
-                         output="R1", caller=spawn.id))
-    right_b = g.add(Call(role=ROLE_LLM, name="right",
-                         output="R2", caller=right_a.id))
-
-    terminals = branch_terminals(spawn.id, g)
-    assert set(terminals) == {left_b.id, right_b.id}
-
-    left_chain = branch_internal(spawn.id, left_b.id, g)
-    assert left_chain == [spawn.id, left_a.id, left_b.id]
-
-    right_chain = branch_internal(spawn.id, right_b.id, g)
-    assert right_chain == [spawn.id, right_a.id, right_b.id]
-
-
-def test_branch_internal_rejects_outside_lineage(chat_graph):
-    nodes = list(chat_graph)
-    with pytest.raises(ValueError):
-        branch_internal(nodes[0].id, nodes[-1].id, chat_graph)
-
-
-# fold_history
-
-
-def test_fold_history_includes_full_current_turn():
-    """fold_history should include every node in the current turn
-    plus collapsed (user, final-llm) pairs for prior turns."""
-    g = Graph()
-    n1 = g.add_user_message("q1")
-    n2 = g.add_model_call(model="x", reads=[n1.id], output="a1-mid")
-    n3 = g.add_model_call(model="x", reads=[n1.id, n2.id], output="a1-final")
-    n4 = g.add_user_message("q2")
-    n5 = g.add_model_call(model="x", reads=[n1.id, n3.id, n4.id],
-                          output="a2-mid")
-    n6 = g.add_model_call(model="x", reads=[n4.id, n5.id], output="a2-final")
-
-    folded = fold_history(n6.id, g)
-    # Prior turn (turn 1) collapses to (n1 user, n3 final-llm).
-    # Current turn (turn 2) includes n4, n5, n6 verbatim.
-    assert folded[0] == n1.id
-    assert folded[1] == n3.id   # final llm of prior turn (not n2-mid)
-    assert n2.id not in folded
-    assert n4.id in folded
-    assert n5.id in folded
-    assert n6.id in folded
 
 
 # Serialization roundtrip

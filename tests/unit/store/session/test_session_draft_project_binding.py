@@ -11,13 +11,13 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 
 
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     state = tmp_path / "state"
     state.mkdir()
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: str(state))

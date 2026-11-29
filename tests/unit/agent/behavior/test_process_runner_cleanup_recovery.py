@@ -19,7 +19,7 @@ def test_parent_retries_child_exact_close_before_terminal_is_persisted(
     monkeypatch, close_results, original_status, cleanup_persists,
 ):
     from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     closed_tabs = []

@@ -18,7 +18,7 @@ real_agent_chat = _test_agent_continuation_real.real_agent_chat
 
 
 def _steer(h, execution, command_id, message):
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
     ws = _WebSocket()
     asyncio.run(runtime.ACTIONS["execution.steer"](ws, {
         "type": "execution.command", "action": "execution.steer",

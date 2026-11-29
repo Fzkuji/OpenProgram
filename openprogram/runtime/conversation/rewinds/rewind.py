@@ -11,7 +11,7 @@ from openprogram.state.store.session.rewind_recovery import (
     head as _head,
     recover_session_rewinds,
 )
-from openprogram.state.store.snapshot.checkpoint.gc import (
+from openprogram.state.store.snapshot.checkpoint.garbage_collection import (
     MAX_TURNS,
     evicted_turns,
     turn_directories,

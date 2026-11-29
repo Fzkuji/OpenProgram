@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.programs._authoring import helpers
 from openprogram.programs.tools.planning.todo import shared
 from openprogram.programs.tools.planning.todo.task_list.task_list import _task_list_impl
 from openprogram.programs.tools.planning.todo.task_start.task_start import _task_start_impl
@@ -20,7 +21,7 @@ from openprogram.programs.tools.planning.todo.task_step.task_step import _task_s
 @pytest.fixture
 def board(monkeypatch, tmp_path):
     """Session context + todos.json redirected to a tmp file."""
-    monkeypatch.setattr(shared, "current_session_id", lambda: "sess1")
+    monkeypatch.setattr(helpers, "current_session_id", lambda: "sess1")
     monkeypatch.setattr(shared, "todos_path", lambda sid: tmp_path / "todos.json")
     # The selected branch, without a session database behind it.
     monkeypatch.setattr(shared, "_selected_branch", lambda sid: "main")
@@ -128,7 +129,7 @@ def test_more_than_seven_steps_change_nothing(board):
 
 
 def test_no_session_context(monkeypatch):
-    monkeypatch.setattr(shared, "current_session_id", lambda: None)
+    monkeypatch.setattr(helpers, "current_session_id", lambda: None)
     assert "no active session context" in _task_start_impl("a")
     assert "no active session context" in _task_step_impl(next=True)
     assert "no active session context" in _task_list_impl()
@@ -629,7 +630,7 @@ def test_segments_are_capped(board, monkeypatch):
 
 
 def test_session_load_sends_the_segments(board):
-    from openprogram.interfaces.server.ws_actions.session import load
+    from openprogram.interfaces.server.websocket_actions.session import load
     with turn("u1_reply"):
         _task_start_impl("Fold", steps=["a"])
     (segment,) = load._session_todo_plans("sess1")

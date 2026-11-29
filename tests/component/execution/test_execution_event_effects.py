@@ -46,7 +46,7 @@ def _advance(store, execution, *targets):
 def _sessions(tmp_path, monkeypatch, request):
     sessions = SessionStore(tmp_path / "sessions")
     request.addfinalizer(sessions.close)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     sessions.create_session("session-1", "main", status="running")
     return sessions
 

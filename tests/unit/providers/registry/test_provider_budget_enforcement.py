@@ -24,7 +24,6 @@ from openprogram.models.providers.catalog.api_registry import ApiProviderSnapsho
 from openprogram.models.providers.streaming.budget import (
     QuotaExceeded,
     provider_retry_attempts,
-    provider_sdk_retries,
 )
 from openprogram.models.providers.structured_output import (
     JsonSchemaOutput,
@@ -222,7 +221,7 @@ def _bind_agent_provider(monkeypatch, provider):
         lambda _model: snapshot,
     )
     monkeypatch.setattr(
-        "openprogram.models.providers.utils.failures.failover.resolve_fallback_models",
+        "openprogram.models.providers.failures.failover.resolve_fallback_models",
         lambda _model: [],
     )
 
@@ -353,10 +352,9 @@ def test_actual_usage_over_reservation_is_authoritatively_settled(wired):
         _drain(env["model"], SimpleStreamOptions(session_id="s1"))
 
 
-def test_budgeted_provider_disables_adapter_internal_retries(wired):
+def test_budgeted_provider_makes_one_attempt(wired):
     wired(limits=ResourceLimits(max_total_tokens=100_000))
 
-    assert provider_sdk_retries(3) == 0
     assert provider_retry_attempts(5) == 1
 
 

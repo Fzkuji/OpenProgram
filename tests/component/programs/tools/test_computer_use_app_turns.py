@@ -9,7 +9,7 @@ import pytest
 from openprogram.host import machines
 from openprogram.programs.tools.computer_use.computer_use.routing import locks
 from openprogram.programs.tools.computer_use.computer_use.contract import Call
-from openprogram.programs.tools.computer_use.computer_use.desktop.common import base
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import base
 from openprogram.programs.tools.computer_use.computer_use.routing.dispatch import run_steps
 from openprogram.programs.tools.computer_use.computer_use.providers.window import agents as window_agents
 from openprogram.programs.tools.computer_use.computer_use.providers.window import provider as desktop

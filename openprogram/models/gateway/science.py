@@ -96,7 +96,7 @@ def names(rows: list[dict[str, Any]]) -> list[str]:
 def science_object(row: dict[str, Any], name: str) -> dict[str, Any]:
     """``row`` as Claude Science is shown it: by its alias and a name its
     picker keeps, with the reply limit as ``max_tokens``, which it reads one by."""
-    from .models_info import model_object
+    from .model_information import model_object
     entry = model_object(row)
     entry["id"], entry["display_name"] = ALIAS + alias_number(row["id"]), science_name(name)
     output = int(row.get("max_tokens") or 0)

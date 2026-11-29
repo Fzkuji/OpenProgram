@@ -83,8 +83,6 @@
 </tbody>
 </table>
 <ul>
-<li><code translate="no">program_directory.migrate_user_directory</code> 用重命名把 <code translate="no">workflows/</code> 和 <code translate="no">applications/</code> 移进 <code translate="no">programs/</code>。旧安装器在 <code translate="no" data-claim="example">openprogram/programs/packages/</code> 或 <code translate="no">applications/</code> 下的克隆也会移动。可重复执行。</li>
-<li>首次读取目录时，<code translate="no">kind=application</code> 的行移出 <code translate="no">program-sources.json</code>，包括停用、隐藏、来源和卸载状态。先写目录再删旧行；冲突时保留原文件。迁移和目录更新串行执行。</li>
 <li>重新分类目录不给未注册目录任何执行权限。桌面版只读依赖限制不变：应用表单不能用包 API 修改宿主依赖。</li>
 </ul>
 </details>

@@ -32,7 +32,7 @@ def backend():
             from .windows.win32 import support
         state = support()
         if not state["available"]:
-            from .common.base import ComputerUseError
+            from .cross_platform.base import ComputerUseError
             raise ComputerUseError(state["reason"])
         return module.backend()
     from .macos import computer

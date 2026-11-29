@@ -23,7 +23,7 @@ import pytest
 
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.runtime.agent import turn_request as agent_turn_request
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.models.providers.types import (
     AssistantMessage,
     AssistantMessageEvent,
@@ -112,7 +112,7 @@ def make_text_stream_fn(chunks: list[str]):
 def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     db = SessionDB(tmp_path / "sessions-git")
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db",
+        "openprogram.runtime.context.session_database.default_db",
         lambda: db,
     )
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store",

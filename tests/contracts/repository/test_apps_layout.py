@@ -180,7 +180,7 @@ def test_server_transport_implementation_lives_in_the_core_package() -> None:
     implementation = ROOT / "openprogram/interfaces/server"
 
     assert (implementation / "routes/files/tree.py").is_file()
-    assert (implementation / "ws_actions/webtab.py").is_file()
+    assert (implementation / "websocket_actions/webtab.py").is_file()
     assert (implementation / "frontend.py").is_file()
     assert (implementation / "owner_auth.py").is_file()
 
@@ -188,7 +188,7 @@ def test_server_transport_implementation_lives_in_the_core_package() -> None:
 def test_server_transport_imports_load_the_core_package_sources() -> None:
     from openprogram.interfaces.server import frontend, owner_auth
     from openprogram.interfaces.server.routes.files import tree
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     implementation = ROOT / "openprogram/interfaces/server"
     for module in (frontend, owner_auth, tree, webtab):

@@ -212,7 +212,7 @@ export function useWS(): void {
           // Failure surface for the Branches panel's "Attach to" action.
           // On success (including duplicate re-attach) the attach card
           // reaches open chats as a transcript update and the branch list
-          // as `branches_changed` (ws_actions/branch.py::handle_attach_branch),
+          // as `branches_changed` (websocket_actions/branch.py::handle_attach_branch),
           // so only the failure branch needs handling here.
           if (d?.ok !== false) return true;
           // A frame owned by another conversation must not toast into this one.
@@ -232,7 +232,7 @@ export function useWS(): void {
           // Failure surface for the Branches panel's merge action. A
           // successful merge reaches a chat as `window_stale` (reason "branch"),
           // which re-fetches the conversation
-          // (ws_actions/merge.py::handle_merge_branches), so only the
+          // (websocket_actions/merge.py::handle_merge_branches), so only the
           // failure branch needs handling here.
           if (!d?.failed) return true;
           const sid = d?.session_id as string | undefined;
@@ -950,7 +950,7 @@ export function useWS(): void {
           handleSessionUpdated((d ?? null) as never);
           return true;
         case "session_deleted": {
-          // Broadcast by ws_actions/session/lifecycle.py::handle_delete_session so
+          // Broadcast by websocket_actions/session/lifecycle.py::handle_delete_session so
           // every OTHER tab drops the row too (the deleting tab already
           // removed it optimistically in sessions-list.tsx). session_id
           // sits at the frame top level, not inside `data`.

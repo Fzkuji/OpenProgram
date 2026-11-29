@@ -202,7 +202,7 @@ def _runs_changed(session_id: str) -> None:
 
 
 def _sort_session(session_id: str) -> None:
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     store = default_db()
     done = False

@@ -4,11 +4,15 @@ from collections.abc import Mapping
 
 import pytest
 
-from openprogram.programs._host.runtime import _close_objects, _python_type_to_json_schema, _widen_optionals_to_null
+from openprogram.programs._host.tool_schema import (
+    _close_objects,
+    _python_type_to_json_schema,
+    _widen_optionals_to_null,
+)
 from openprogram.models.providers.schema import SchemaNormalizationError, normalize, normalize_for
 from openprogram.models.providers.shared.openai_responses import convert_responses_tools
 from openprogram.models.providers.types import Context, Model, Tool, ToolCall
-from openprogram.models.providers.utils.validation import validate_tool_arguments
+from openprogram.models.providers.schema.validation import validate_tool_arguments
 
 
 @pytest.mark.parametrize("annotation", [dict, dict[str, int], Mapping[str, int], dict[str, int | None], Mapping[str, int | None]])

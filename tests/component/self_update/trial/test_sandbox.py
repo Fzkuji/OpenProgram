@@ -155,6 +155,7 @@ def test_the_desktop_check_runs_the_candidates_code_inside_the_sandbox(tmp_path,
     run.workspace = SimpleNamespace(temporary=tmp_path, profile=tmp_path / "desktop.sb")
     run.candidate = SimpleNamespace(policy="the policy", environment=lambda: {})
     run.result = SimpleNamespace(notes=[])
+    run.evidence = tmp_path
     recorded = []
     run._record = lambda *args, **_: recorded.append(args)
     wrapped = []
@@ -194,6 +195,7 @@ def _desktop_run(tmp_path, monkeypatch, fake_run):
     run.workspace = SimpleNamespace(temporary=tmp_path, profile=tmp_path / "desktop.sb")
     run.candidate = SimpleNamespace(policy="the policy", environment=lambda: {})
     run.result = SimpleNamespace(notes=[])
+    run.evidence = tmp_path
     run.recorded = []
     run._record = lambda *args, **_: run.recorded.append(args)
     monkeypatch.setattr(engine.sandbox, "wrap_command", lambda policy, argv, **_: argv)
@@ -243,6 +245,23 @@ def test_a_candidate_whose_code_throws_fails_the_check(tmp_path, monkeypatch):
         returncode=1, stdout="OPENPROGRAM_SHELL_STARTED\n", stderr="TypeError: not a function"))
     with pytest.raises(TrialError):
         run.desktop_check()
+    kept = (tmp_path / "desktop.log").read_text()
+    assert "exit code 1" in kept and "TypeError: not a function" in kept
+
+
+def test_the_app_may_register_its_helper_service_and_nothing_else(tmp_path):
+    policy, _live, trial = _policy(tmp_path)
+    code = """
+    import ctypes, os, sys
+    lib = ctypes.CDLL(None)
+    lib.bootstrap_check_in.argtypes = [ctypes.c_uint, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint)]
+    bootstrap = ctypes.c_uint.in_dll(lib, "bootstrap_port")
+    for name in ("ai.openprogram.desktop.MachPortRendezvousServer", "com.example.other"):
+        port = ctypes.c_uint(0)
+        print(lib.bootstrap_check_in(bootstrap, f"{name}.{os.getpid()}".encode(), ctypes.byref(port)))
+    """
+    done = _run(policy, trial, code)
+    assert done.stdout.split() == ["0", "1100"], done.stderr
 
 
 def test_a_trial_reaches_loopback_directly_whatever_proxy_the_system_has(tmp_path):

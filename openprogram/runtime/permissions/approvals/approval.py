@@ -69,7 +69,7 @@ def _persist_session_allow_rule(session_id: str, tool_name: str, args: dict) -> 
         if value is None:
             return False
         serialized = rule_to_string(value)
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         row = default_db().get_session(session_id)
         if row is None:
             return False
@@ -461,7 +461,7 @@ def wrap_with_approval(
     # _is_agent_method in particular is how runtime-block rendering is
     # triggered for LLM-invoked Agent method calls.
     for _attr in (
-        "_is_agent_method", "_python_callable", "_method_options", "_dag_expose", "_defer", "_tier", "_program_owner", "_workflow_owner", "_run_in_worker", "_mcp_server",
+        "_is_agent_method", "_python_callable", "_method_options", "_dag_expose", "_defer", "_tier", "_program_owner", "_package_owner", "_run_in_worker", "_mcp_server",
         "_runtime_implementation", "_requires_approval", "_accept_edits_safe",
     ):
         setattr(wrapped, _attr, getattr(agent_tool, _attr, None))

@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import text_digest
 
 _log = logging.getLogger(__name__)
 
@@ -209,7 +210,7 @@ def _prepare_session(session_id: str, agent_id: str, *, cwd: str | os.PathLike,
     is off (``--no-project-binding``: nothing is written in ``cwd``, the
     conversation is kept in the profile). The model ``--model`` names is the
     turn's (``model_override``), never pinned here."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.project.project_store import working_directory_project
 
     db = default_db()
@@ -717,7 +718,7 @@ def run_from_state(session_id: str | None = None) -> PrintRun:
 
     Raises :class:`PrintTurnError` when no single conversation or no
     execution can be found."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution import default_store
 
     if session_id is None:
@@ -827,12 +828,6 @@ def write_transcript_records(path: str | os.PathLike | None,
 EFFORTS = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
-def _sha256(text: str) -> str:
-    import hashlib
-
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 # What one request carried: the model, effort, ``include``, ``store``, tools
 # by name and digests (``models/providers/recording/wire_facts.py``).
 from openprogram.models.providers.recording.wire_facts import (  # noqa: E402
@@ -919,7 +914,7 @@ def run_header(run: PrintRun) -> dict[str, Any]:
         "tool_output_weight": _tool_output_weight(run.model),
         "effort_requested": run.effort,
         "permission_mode": run.permission_mode,
-        "run_note_sha256": _sha256(RUN_NOTE),
+        "run_note_sha256": text_digest(RUN_NOTE),
         "requests_seen": len(run.sent),
         "sent_model": first.get("model"),
         "sent_effort": first.get("effort"),

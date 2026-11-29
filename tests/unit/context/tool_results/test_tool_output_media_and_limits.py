@@ -21,13 +21,13 @@ import pytest
 from openprogram.models.providers.shared import media_budget
 from openprogram.models.providers.types import ImageContent, TextContent, ToolResultMessage, UserMessage
 from openprogram.runtime.context.session_dag import media_content
-from openprogram.state.store.session.files import media, tool_output_gc
+from openprogram.state.store.session.files import media, tool_output_collection
 
 
 # --- the shared tool_results/ -------------------------------------------
 
 
-def _old(path: Path, text: str = "x", age: float = tool_output_gc.GRACE_SECONDS + 60) -> Path:
+def _old(path: Path, text: str = "x", age: float = tool_output_collection.GRACE_SECONDS + 60) -> Path:
     path.write_text(text)
     then = time.time() - age
     os.utime(path, (then, then))
@@ -52,14 +52,14 @@ def test_a_named_file_is_kept_and_an_unnamed_old_one_removed(tmp_path):
     kept = _old(results / "aaa.txt")
     gone = _old(results / "bbb.txt")
     folder = _session(tmp_path, "s1", json.dumps({"output": f"saved to {kept}"}))
-    assert tool_output_gc.collect(results, [folder]) == [gone]
+    assert tool_output_collection.collect(results, [folder]) == [gone]
     assert kept.exists() and not gone.exists()
 
 
 def test_a_file_younger_than_a_day_is_kept_whatever_names_it(tmp_path):
     results = _results(tmp_path)
     young = _old(results / "young.txt", age=60)
-    assert tool_output_gc.collect(results, [_session(tmp_path, "s1", "{}")]) == []
+    assert tool_output_collection.collect(results, [_session(tmp_path, "s1", "{}")]) == []
     assert young.exists()
 
 
@@ -68,28 +68,28 @@ def test_when_any_conversation_cannot_be_read_nothing_is_removed(tmp_path, monke
     old = _old(results / "ccc.txt")
     folder = _session(tmp_path, "s1", "{}")
     (folder / "broken.jsonl").write_bytes(b"{}")
-    read = tool_output_gc._names_in
+    read = tool_output_collection._names_in
 
     def unreadable(path):
         if path.name == "broken.jsonl":
             raise PermissionError(path)
         return read(path)
 
-    monkeypatch.setattr(tool_output_gc, "_names_in", unreadable)
-    assert tool_output_gc.collect(results, [folder]) == []
-    assert tool_output_gc.collect(results, None) == []
+    monkeypatch.setattr(tool_output_collection, "_names_in", unreadable)
+    assert tool_output_collection.collect(results, [folder]) == []
+    assert tool_output_collection.collect(results, None) == []
     assert old.exists()
 
 
 def test_a_name_cut_by_a_piece_boundary_is_still_found(tmp_path, monkeypatch):
-    monkeypatch.setattr(tool_output_gc, "_CHUNK_BYTES", 64)
-    monkeypatch.setattr(tool_output_gc, "_OVERLAP_BYTES", 48)
+    monkeypatch.setattr(tool_output_collection, "_CHUNK_BYTES", 64)
+    monkeypatch.setattr(tool_output_collection, "_OVERLAP_BYTES", 48)
     results = _results(tmp_path)
     old = _old(results / "eee-long-name.txt")
     for padding in range(40, 80):
         record = "x" * padding + " tool_results/eee-long-name.txt " + "y" * 200 + "\xe4\xb8\xad"
         folder = _session(tmp_path, f"s{padding}", record)
-        assert "eee-long-name.txt" in tool_output_gc.referenced_names([folder])
+        assert "eee-long-name.txt" in tool_output_collection.referenced_names([folder])
     assert old.exists()
 
 
@@ -98,7 +98,7 @@ def test_a_windows_path_in_a_json_record_names_its_file(tmp_path):
     old = _old(results / "ddd.txt")
     record = json.dumps({"output": "C:\\Users\\me\\.openprogram\\tool_results\\ddd.txt"})
     assert "\\\\" in record
-    assert tool_output_gc.collect(results, [_session(tmp_path, "s1", record)]) == []
+    assert tool_output_collection.collect(results, [_session(tmp_path, "s1", record)]) == []
     assert old.exists()
 
 
@@ -239,7 +239,7 @@ def test_the_card_shows_the_tools_own_output_and_how_long_it_is():
 
 
 def test_view_full_output_reads_the_saved_file(tmp_path):
-    from openprogram.interfaces.server.ws_actions.session.tool_output import _whole_output
+    from openprogram.interfaces.server.websocket_actions.session.tool_output import _whole_output
 
     saved = tmp_path / "whole.txt"
     saved.write_text("the whole text")

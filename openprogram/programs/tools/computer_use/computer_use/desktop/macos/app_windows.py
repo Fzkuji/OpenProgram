@@ -7,8 +7,8 @@ import threading
 import time
 from typing import Any
 
-from ..common.base import ComputerUseError, Report, check_cancelled as _check_cancelled
-from ..common.tree import role_name
+from ..cross_platform.base import ComputerUseError, Report, check_cancelled as _check_cancelled
+from ..cross_platform.tree import role_name
 from .frameworks import (OPEN_TIMEOUT, WindowState, _CANCEL_TITLES, _DIALOG_SUBROLES, _FILE_PANELS,
     _LAUNCHING_SUFFIXES, _PANEL_SERVICE, _SHELL_BUNDLES, _unlocked)
 from .geometry import _same_frame, panel_hosts

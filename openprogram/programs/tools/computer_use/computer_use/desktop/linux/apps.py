@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 from typing import Any
 
-from ..common.base import NotDispatched, ComputerUseError, RefusedApps, check_cancelled
+from ..cross_platform.base import NotDispatched, ComputerUseError, RefusedApps, check_cancelled
 from .x11 import (App, LAUNCH_SECONDS, OWN_APPS, _WINDOW_ROLES, _application_directories, _atspi, _gio,
     _pid_for_class, _window_class)
 from . import x11

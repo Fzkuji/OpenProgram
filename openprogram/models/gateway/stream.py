@@ -42,7 +42,7 @@ def error_of_exception(exc: BaseException, provider: str = "") -> GatewayError:
     if isinstance(exc, GatewayError):
         return exc
     try:
-        from openprogram.models.providers.utils.failures.errors import classify_error
+        from openprogram.models.providers.failures.errors import classify_error
         reason, _ = classify_error(exc)
         value = reason.value
     except Exception:  # noqa: BLE001 - classification is best effort
@@ -160,4 +160,4 @@ class UpstreamCall:
             try:
                 await self._task
             except BaseException:  # noqa: BLE001 - cancelled on purpose
-                pass
+                _log.debug("gateway stream task ended on close", exc_info=True)

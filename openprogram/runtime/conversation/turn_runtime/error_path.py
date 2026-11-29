@@ -72,7 +72,7 @@ def handle_turn_error(
     # render a retryable rate-limit differently from a fatal auth/context
     # failure. See docs/design/providers/reliability/error-taxonomy-propagation.md.
     try:
-        from openprogram.models.providers.utils.failures.errors import error_kind, failure_cause, taxonomy_fields
+        from openprogram.models.providers.failures.errors import error_kind, failure_cause, taxonomy_fields
         # The reason is always an ``ErrorReason`` value; what failed beyond
         # it (``memory_unavailable``, ``stream_idle``) is the kind; which
         # limit or refusal it was (a spent quota and its reset) is the cause.

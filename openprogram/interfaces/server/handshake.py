@@ -31,6 +31,7 @@ asks for one with ``history_version`` on ``load_session``).
 from __future__ import annotations
 
 from typing import Any
+from openprogram.host._platform.environment import package_version
 
 #: The name a Worker gives itself.
 SERVER_NAME = "openprogram-worker"
@@ -47,16 +48,6 @@ REMOTE_CAPABILITY = "remote_machine"
 
 # The longest name or version a client may give; anything else is dropped.
 _FIELD_LIMIT = 64
-
-
-def package_version() -> str | None:
-    """The installed ``openprogram`` version, ``None`` from a bare checkout."""
-    from importlib.metadata import PackageNotFoundError, version
-
-    try:
-        return version("openprogram")
-    except PackageNotFoundError:
-        return None
 
 
 def server_identity() -> dict[str, Any]:
@@ -84,4 +75,4 @@ def client_identity(cmd: Any) -> dict[str, str] | None:
 
 
 __all__ = ["CHAT_CAPABILITIES", "HISTORY_PROTOCOL", "REMOTE_CAPABILITY", "SERVER_NAME", "client_identity",
-           "package_version", "server_identity"]
+           "server_identity"]

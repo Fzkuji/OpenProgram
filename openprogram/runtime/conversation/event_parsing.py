@@ -306,7 +306,7 @@ def _stored_media(req, content) -> list:
     if not content or not any(getattr(block, "data", None) for block in content):
         return []
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.files.media import records_for_blocks
 
         session_dir = default_db()._session_dir(req.session_id)  # noqa: SLF001

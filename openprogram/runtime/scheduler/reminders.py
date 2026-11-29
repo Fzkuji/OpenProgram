@@ -216,7 +216,7 @@ def _session(session_id: str) -> dict[str, Any] | None:
     if not session_id:
         return None
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         return default_db().get_session(session_id)
     except Exception:
         return None

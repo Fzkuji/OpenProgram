@@ -30,7 +30,8 @@ AUTHORING = {
 HOST = {
     "__init__.py", "runtime.py", "context.py", "services.py",
     "registry.py", "packages.py", "source_loader.py", "sources.py", "check.py",
-    "watcher.py", "meta_storage.py", "identity.py", "lower_layers.py", "tool_rank.py", "ui", "framework",
+    "watcher.py", "meta_storage.py", "identity.py", "lower_layers.py", "tool_rank.py",
+    "tool_schema.py", "tool_search.py", "ui", "framework",
 }
 HOST_UI = {
     "__init__.py", "audio.py", "bindings.py", "catalog.py", "catalog_store.py", "driver.py", "export.py",

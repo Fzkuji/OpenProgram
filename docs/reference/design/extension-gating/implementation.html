@@ -7,7 +7,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Extension</th><th scope="col">Seen when</th><th scope="col">Gate</th><th scope="col">On rejection</th></tr></thead>
 <tbody>
-<tr id="gate-site-1-skills-skill-command"><th scope="row">Skill</th><td><code translate="no">/skill X</code> injects SKILL.md</td><td><code translate="no">_skill_gate_error</code> in <code translate="no">interfaces/server/ws_actions/chat/turn_skill.py</code>, calling <code translate="no">gate()</code></td><td><code translate="no">skill_blocked</code>, "Skill blocked: reason"; body not expanded</td></tr>
+<tr id="gate-site-1-skills-skill-command"><th scope="row">Skill</th><td><code translate="no">/skill X</code> injects SKILL.md</td><td><code translate="no">_skill_gate_error</code> in <code translate="no">interfaces/server/websocket_actions/chat/turn_skill.py</code>, calling <code translate="no">gate()</code></td><td><code translate="no">skill_blocked</code>, "Skill blocked: reason"; body not expanded</td></tr>
 <tr id="gate-site-2-tools"><th scope="row">Tool</th><td><code translate="no">resolve_tools()</code> builds the turn's tools</td><td><code translate="no">runtime/conversation/model_tools.py</code></td><td>Filtered out</td></tr>
 <tr id="gate-site-3-mcp"><th scope="row">MCP</th><td>Same pipeline, names <code translate="no">&lt;server&gt;__&lt;tool&gt;</code></td><td><code translate="no">_apply_profile_gates</code>, inner to <code translate="no">resolve_tools</code>, on every return path</td><td>Filtered by server. A missing <code translate="no">required</code> raises <code translate="no">RequiredMcpUnavailable</code></td></tr>
 </tbody>

@@ -126,7 +126,7 @@ def dispatch_forced_tool_call(
         # the on-disk truth instead of the pre-subprocess snapshot
         # (which contains only the user msg + runtime placeholder).
         try:
-            from openprogram.runtime.context.session_db import default_db as _ddb
+            from openprogram.runtime.context.session_database import default_db as _ddb
             _ddb().invalidate_cache(session_id)
         except Exception:
             # A stale cache shows the pre-subprocess snapshot until the next
@@ -145,7 +145,7 @@ def dispatch_forced_tool_call(
         _rt_id = (out or {}).get("runtime_msg_id")
         if _rt_id:
             try:
-                from openprogram.runtime.context.session_db import default_db as _ddb
+                from openprogram.runtime.context.session_database import default_db as _ddb
                 _ddb().update_session(session_id, head_id=_rt_id)
             except Exception:
                 _log.warning("failed to advance head for session %s",

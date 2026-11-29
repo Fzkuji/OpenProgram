@@ -21,7 +21,7 @@ from ..markdown.syntax import (
     LINK,
     SINGLE_CITATION,
 )
-from .. import chat_refs
+from .. import chat_references
 
 # Footnote labels the writer supplies, e.g. [^e1]. Stable IDs the Runtime
 # assigns look like e-1f4c7a2b90, so the digit-only suffix separates them.
@@ -375,7 +375,7 @@ class TopicNormalizationMixin:
                     # A writer may cite the bare reference it was shown, or
                     # the link form; both become the canonical chat link.
                     for label, target in linked_sources:
-                        ref = chat_refs.from_target(target)
+                        ref = chat_references.from_target(target)
                         sources.append(
                             self._source_link(topic_path, ref, label)
                             if ref is not None
@@ -384,7 +384,7 @@ class TopicNormalizationMixin:
                     if not linked_sources:
                         for value in re.split(r"\s*(?:,|·)\s*", raw_sources):
                             value = value.strip()
-                            ref = chat_refs.from_target(value)
+                            ref = chat_references.from_target(value)
                             if ref is not None:
                                 sources.append(self._source_link(topic_path, ref))
                             elif value:

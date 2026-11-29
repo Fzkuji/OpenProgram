@@ -7,8 +7,7 @@ lock, and one row per firing in ``always_on_wake_log.jsonl``. The Agent keeps wh
 ``<agent dir>/always_on/``: ``state.json`` (when always-on was turned on,
 which decides the conversations that take part, and the check-in spending
 of the day) and ``preferences.json`` (what the user told it to report or
-leave out). Handoff chains, which span conversations, live in one file
-for the worker (``<state dir>/always_on/handoffs.json``). None touches ``agent.json``, so wakes never bump the
+leave out). None touches ``agent.json``, so wakes never bump the
 configuration revision or conflict with an open editor draft.
 """
 from __future__ import annotations
@@ -23,7 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import replace_file, write_json_atomic
 
 MAX_REPORTS = 200
 # Over a week of half-hourly firings, enough for the weekly health read.
@@ -55,7 +54,7 @@ def lock(key: str) -> threading.RLock:
 
 def directory(session_id: str) -> Path | None:
     """The conversation's directory; None when the conversation is gone."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     folder = default_db()._session_dir(session_id)  # noqa: SLF001 — beside todos.json
     return folder if folder.exists() else None
 
@@ -77,10 +76,6 @@ def _replace_file(path: Path, write) -> None:
             os.unlink(temporary)
 
 
-def _write_json(path: Path, data: Any) -> None:
-    _replace_file(path, lambda handle: json.dump(data, handle, ensure_ascii=False, indent=2))
-
-
 def _read_json(path: Path | None) -> dict[str, Any]:
     if path is None:
         return {}
@@ -92,7 +87,7 @@ def _read_json(path: Path | None) -> dict[str, Any]:
 
 
 def _session_document(session_id: str, name: str):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     return default_db().state_file(session_id, name) if directory(session_id) else None
 
 
@@ -128,21 +123,6 @@ def _wakes_changed(key: str) -> None:
     _changes.signal(ALWAYS_ON_WAKES_TOPIC, key)
 
 
-def _handoffs_path() -> Path:
-    from openprogram.state.paths import get_state_dir
-    return get_state_dir() / "always_on" / "handoffs.json"
-
-
-def load_handoffs() -> dict[str, Any]:
-    """The removed handoff tool's turns, by user message id, until ``handoff_migration`` moves them."""
-    return _read_json(_handoffs_path())
-
-
-def save_handoffs(chains: dict[str, Any]) -> None:
-    with lock("handoffs"):
-        _write_json(_handoffs_path(), chains)
-
-
 def load_agent_state(agent_id: str) -> dict[str, Any]:
     return _read_json(_agent_state_path(agent_id))
 
@@ -152,7 +132,7 @@ def update_agent_state(agent_id: str, **changes: Any) -> dict[str, Any]:
         state = load_agent_state(agent_id)
         before = dict(state)
         state.update(changes)
-        _write_json(_agent_state_path(agent_id), state)
+        write_json_atomic(_agent_state_path(agent_id), state, ensure_ascii=False)
     if state != before:
         _wakes_changed("agent:" + agent_id)
     return state
@@ -212,7 +192,7 @@ def add_preference(agent_id: str, text: str) -> dict[str, Any]:
                 return row
         row = {"id": uuid.uuid4().hex[:12], "text": text, "at": time.time()}
         rows = [*rows, row][-PREFERENCES_MAX:]
-        _write_json(_preferences_path(agent_id), {"preferences": rows})
+        write_json_atomic(_preferences_path(agent_id), {"preferences": rows}, ensure_ascii=False)
         return row
 
 
@@ -222,7 +202,7 @@ def remove_preference(agent_id: str, preference_id: str) -> bool:
         kept = [row for row in rows if row.get("id") != preference_id]
         if len(kept) == len(rows):
             return False
-        _write_json(_preferences_path(agent_id), {"preferences": kept})
+        write_json_atomic(_preferences_path(agent_id), {"preferences": kept}, ensure_ascii=False)
         return True
 
 

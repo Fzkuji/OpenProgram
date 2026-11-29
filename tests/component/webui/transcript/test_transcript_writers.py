@@ -25,7 +25,7 @@ from openprogram.state.store.session.session_store import SessionStore
 def store(tmp_path, monkeypatch, request):
     sessions = SessionStore(tmp_path / "sessions")
     request.addfinalizer(sessions.close)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     sessions.create_session("s", "main")
     writer = SessionNodeWriter(sessions, "s")
     writer.append(Call(id="u", role="user", output="hi"))
@@ -317,7 +317,7 @@ def test_queued_text_merges_only_when_contiguous():
 # ---- final blocks ----------------------------------------------------
 
 # The loop's ordered blocks win, on a Stop too: they hold the cut response
-# (``loop_runner._keep_stopped_response``). The tap's trace stands in only
+# (``turn_tally._keep_stopped_response``). The tap's trace stands in only
 # when they hold nothing.
 @pytest.mark.parametrize("cancelled,ordered,expected", [
     (True, [{"type": "text", "text": "done"}], "done"),
@@ -373,7 +373,7 @@ def _chat_request(cmd):
 
 
 def test_a_web_user_row_names_its_send_and_is_a_person(monkeypatch):
-    from openprogram.interfaces.server.ws_actions.chat import turn
+    from openprogram.interfaces.server.websocket_actions.chat import turn
 
     monkeypatch.setattr(turn, "_skill_model_text", lambda _req: None)
     row = turn._build_user_msg(_chat_request({"client_request_id": "req-1"}), "m", {"action": "chat"}, {})
@@ -381,7 +381,7 @@ def test_a_web_user_row_names_its_send_and_is_a_person(monkeypatch):
 
 
 def test_an_invalid_send_id_is_not_stored(monkeypatch):
-    from openprogram.interfaces.server.ws_actions.chat import turn
+    from openprogram.interfaces.server.websocket_actions.chat import turn
 
     monkeypatch.setattr(turn, "_skill_model_text", lambda _req: None)
     row = turn._build_user_msg(_chat_request({"client_request_id": 7}), "m", {"action": "chat"}, {})
@@ -409,8 +409,8 @@ def test_function_http_forwards_the_send_id(monkeypatch):
 
 def test_a_local_command_forwards_the_send_id(monkeypatch):
     import asyncio
-    from openprogram.interfaces.server.ws_actions.chat import turn_local_command as local
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import _client_request_id
+    from openprogram.interfaces.server.websocket_actions.chat import turn_local_command as local
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import _client_request_id
 
     seen = {}
 
@@ -443,14 +443,14 @@ def test_a_local_command_forwards_the_send_id(monkeypatch):
     ({"speaker_kind": "owner", "source": "job_followup"}, None),
 ])
 def test_a_runtime_written_user_row_records_who_wrote_it(store, monkeypatch, fields, expected):
-    from openprogram.runtime.conversation.turn_runtime import prep
+    from openprogram.runtime.conversation.turn_runtime import preparation
 
     written = []
     writer = SimpleNamespace(persist_user=lambda _id, msg, _caller: written.append(msg))
     req = TurnRequest(session_id="s", user_text="[task from x:y] hello", agent_id="main",
                       history_override=[], **fields)
 
-    prep.prepare_turn(db=store, req=req, writer=writer, user_msg_id="new", on_event=lambda _e: None)
+    preparation.prepare_turn(db=store, req=req, writer=writer, user_msg_id="new", on_event=lambda _e: None)
 
     assert written[0].get("origin") == expected
 

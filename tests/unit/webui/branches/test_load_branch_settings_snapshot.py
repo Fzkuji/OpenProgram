@@ -10,7 +10,7 @@ from tests.unit.dag.test_shared_workspace_rewind import _checkout_server
 @pytest.mark.parametrize("keep_switching", [False, True])
 def test_checkout_during_load_retries_the_entire_branch_snapshot(store, monkeypatch, flat, keep_switching):
     from openprogram.interfaces.server import server, runtime_management
-    from openprogram.interfaces.server.ws_actions.session import load
+    from openprogram.interfaces.server.websocket_actions.session import load
     from openprogram.interfaces.server.routes.chat_branches import post_chat_checkout
     from openprogram.interfaces.server.transcript import publisher
     from openprogram.interfaces.server.transcript.turn_index import forget_views

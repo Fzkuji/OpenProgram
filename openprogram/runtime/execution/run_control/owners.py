@@ -142,7 +142,7 @@ def register_execution_owner(
     cancel_pending = False
     with _execution_cancel_lock:
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             found = _find_execution(
                 default_db(), execution_id, session_id=session_id,
             )
@@ -288,7 +288,7 @@ def _default_terminate(owner: _OwnerEntry) -> bool:
 
 
 def _try_finalize(execution_id: str) -> bool:
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     store = default_db()
     with _execution_cancel_lock:
@@ -414,7 +414,7 @@ def _grace_then_terminate(execution_id: str, generation: int) -> None:
             # A false result can be a transient ownership/finalizer race.
             # Stop only when the durable record no longer needs cancellation;
             # otherwise keep the bounded retry loop alive.
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
 
             found = _find_execution(default_db(), execution_id)
             if found is None or _node_status(found[1]) != "cancelling":
@@ -487,7 +487,7 @@ def _grace_then_terminate(execution_id: str, generation: int) -> None:
 
 def resume_cancel(execution_id: str) -> None:
     """Re-drive cooperative cancel + grace for a persisted cancelling record."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     store = default_db()
     found = _find_execution(store, execution_id)

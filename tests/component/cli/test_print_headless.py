@@ -362,7 +362,7 @@ def test_a_denial_line_names_the_tool_and_what_it_touched():
 # ---------------------------------------------------------------------------
 
 def test_the_named_model_is_the_turn_s_and_the_folder_gets_no_marker(provider, tmp_path, capsys):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     provider(0)
     chat_module.run_cli_chat(oneshot="hi", tui=False, model=MODEL, output_format="json",
@@ -399,7 +399,7 @@ def test_a_new_conversation_id_in_use_is_refused(monkeypatch):
 def test_continue_takes_the_latest_conversation_of_this_folder(tmp_path):
     """Real store and registry: the session list's rows carry no project,
     so the folder's conversations are the ones its project lists."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     mine, other, empty = tmp_path / "mine", tmp_path / "other", tmp_path / "empty"
     for folder in (mine, other, empty):
@@ -523,8 +523,8 @@ def test_an_unknown_slash_name_goes_to_the_model_as_written(provider, monkeypatc
 # ---------------------------------------------------------------------------
 
 def test_the_worker_reads_turn_keys_as_this_turn_s_only(monkeypatch):
-    from openprogram.interfaces.server.ws_actions.chat import turn as turn_module
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import (
+    from openprogram.interfaces.server.websocket_actions.chat import turn as turn_module
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import (
         TURN_OVERRIDES,
         _ChatRequest,
         read_turn_overrides,
@@ -556,9 +556,9 @@ def test_a_turn_model_on_an_agent_trial_replaces_the_trial_s_saved_model(monkeyp
     """``--model`` with an Agent: the trial binding names the saved model and
     the frame names this turn's; the turn's wins instead of the two colliding
     as one keyword twice."""
-    from openprogram.interfaces.server.ws_actions import agent_invocation
-    from openprogram.interfaces.server.ws_actions.chat import turn as turn_module
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import _ChatRequest
+    from openprogram.interfaces.server.websocket_actions import agent_invocation
+    from openprogram.interfaces.server.websocket_actions.chat import turn as turn_module
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import _ChatRequest
     from openprogram.models.providers.catalog import enabled_models
     from openprogram.runtime.conversation import production_driver
     from openprogram.runtime.conversation.turn_admission import turn_input
@@ -638,7 +638,7 @@ def test_the_relay_reads_wire_facts_from_the_result_frame():
 
 
 def test_required_memory_that_failed_is_not_retried():
-    from openprogram.models.providers.utils.failures.errors import taxonomy_fields
+    from openprogram.models.providers.failures.errors import taxonomy_fields
     from openprogram.state.memory.policy import MemoryPolicyError
 
     assert taxonomy_fields(MemoryPolicyError("down")) == ("unknown", False, None)

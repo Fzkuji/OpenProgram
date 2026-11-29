@@ -49,7 +49,7 @@ def freeze_branch_request(values: dict, *, branch_authority: bool = False) -> di
     on its user message.
     """
     from openprogram.runtime.agent.turn_request import get_turn_request
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.branch_config import (
         branch_identity, config_for_branch, reserved_branch,
     )
@@ -189,7 +189,7 @@ def _previous_turn_model(session_id: str, head: str | None) -> str | None:
     """The model the last turn on this chain ran on (its ``turn_settings``)."""
     if not head or head == "ROOT":
         return None
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     try:
         chain = default_db().get_branch(session_id, head) or []
     except Exception:
@@ -232,7 +232,7 @@ def branch_holding(session_id: str, msg_id: str | None) -> str | None:
 
     Work that returns to a turn (a sub-agent's result) goes to that turn's
     branch, which the person may have switched away from meanwhile."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     if not session_id or not msg_id:
         return None
     db = default_db()

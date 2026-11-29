@@ -50,7 +50,7 @@ def load_or_init_session(
     owns both. We still mkdir the legacy folder so any sub-paths (e.g.
     ``trees/`` for webui context-tree dumps) keep working without churn.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     db = default_db()
 
     session_path(agent_id, session_key).mkdir(parents=True, exist_ok=True)

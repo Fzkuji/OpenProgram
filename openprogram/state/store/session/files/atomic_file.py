@@ -6,7 +6,7 @@ import os
 import uuid
 from pathlib import Path
 
-from openprogram.host._platform.filesystem import filesystem_path, retry_sharing_violation
+from openprogram.host._platform.filesystem import filesystem_path, retry_sharing_violation, sync_directory
 
 
 def read_text_with_retry(fpath: Path) -> str:
@@ -57,7 +57,7 @@ def atomic_write_text(fpath: Path, text: str) -> Path:
         retry_sharing_violation(
             lambda: os.replace(native_tmp, native_target)
         )
-        _fsync_directory(fpath.parent)
+        sync_directory(fpath.parent)
     finally:
         # No-op after a successful replace; cleans up when write_text
         # or replace raised so a failed write leaves no litter.
@@ -69,19 +69,3 @@ def atomic_write_text(fpath: Path, text: str) -> Path:
     return fpath
 
 
-def _fsync_directory(directory: Path) -> None:
-    """Flush a directory entry, where the platform has such a thing.
-
-    Windows has no directory descriptor to sync and raises trying; that
-    is not a failure of the write, which has already landed.
-    """
-    try:
-        descriptor = os.open(filesystem_path(directory), os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(descriptor)
-    except OSError:
-        pass
-    finally:
-        os.close(descriptor)

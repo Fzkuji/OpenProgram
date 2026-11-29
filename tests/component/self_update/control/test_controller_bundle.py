@@ -68,7 +68,7 @@ def _native_workspace_dir(tmp_path: Path):
 def _start_redirected_state_writers(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from openprogram.state import paths
     from openprogram.runtime.jobs.runner import get_runner, shutdown_runner
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session import session_store as ss_mod
 
     state = root / "owner" / ".openprogram"

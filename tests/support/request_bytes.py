@@ -160,13 +160,13 @@ class TurnBench:
 def install_bench(monkeypatch, tmp_path: Path, wire: str, tools: list[AgentTool]) -> TurnBench:
     """A conversation store under ``tmp_path``, the turn's model on ``wire``,
     and ``tools`` as the turn's tools."""
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.conversation import turn_runtime as D
     from openprogram.runtime.conversation.turn_runtime import loop_runner
     from openprogram.state.execution_facts import agent_registry
 
     db = SessionDB(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
     model = wire_model(wire)

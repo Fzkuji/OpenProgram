@@ -114,7 +114,7 @@ def test_public_agent_runs_real_loop_with_context_and_history(tmp_path, monkeypa
     store = SessionStore(tmp_path)
     monkeypatch.setattr(D, '_resolve_model', lambda *a, **kw: _stub_model())
     monkeypatch.setattr(D, '_load_agent_profile', lambda _: {'id': 'main', 'tools': {'mode':'none'}, 'system_prompt':'system'})
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: store)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: store)
     seen = []
     async def stream(model, context, options):
         seen.append(context)
@@ -200,7 +200,7 @@ def test_explicit_context_model_pin_isolated_from_default_store(tmp_path, monkey
     def resolve(profile, override=None):
         seen.append(override)
         return _stub_model()
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: default)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: default)
     monkeypatch.setattr(D, '_resolve_model', resolve)
     monkeypatch.setattr(D, '_load_agent_profile', lambda _: {'id':'main','tools':{'mode':'none'}})
     try:
@@ -244,7 +244,7 @@ def test_tool_timeout_marks_only_actual_tool_node(tmp_path):
 
 
 def test_context_store_is_used_by_shared_session_metadata(tmp_path):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     store = SessionStore(tmp_path)
     try:
         with Context.for_session(store, 'explicit').bind():

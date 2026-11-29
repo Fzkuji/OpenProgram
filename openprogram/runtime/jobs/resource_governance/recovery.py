@@ -126,8 +126,8 @@ class RecoveryOperations:
                                 "released_at": current_time,
                                 "resume_parent_msg_id": None,
                                 "reason_code": lambda item: (
-                                    job.reason_code
-                                    if job.reason_code is not None
+                                    job.reason_code  # noqa: B023 - update calls it within this iteration
+                                    if job.reason_code is not None  # noqa: B023 - update calls it within this iteration
                                     else item["reason_code"]
                                 ),
                             },

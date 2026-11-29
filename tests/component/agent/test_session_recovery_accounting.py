@@ -7,7 +7,7 @@ from openprogram.runtime.agent.loop.session import AgentSession
 from openprogram.runtime.agent.runtime import Runtime
 from openprogram.models.providers.structured_output import StructuredOutputValidationError
 from openprogram.models.providers.types import AssistantMessage, EventDone, EventStart, TextContent, ToolCall
-from openprogram.models.providers.utils.failures.recovery import current_recovery
+from openprogram.models.providers.failures.recovery import current_recovery
 
 SCHEMA = {"type": "object", "properties": {"answer": {"type": "integer"}},
           "required": ["answer"], "additionalProperties": False}
@@ -138,20 +138,17 @@ def test_standalone_agent_session_retains_retry_behavior_without_enclosing_state
         yield EventDone(reason="stop", message=msg)
 
     session = AgentSession(model=model, stream_fn=stream)
-    try:
-        assert current_recovery.get() is None
-        asyncio.run(session.run("Answer"))
-        assert session.last_assistant.content[0].text == "done"
-        assert len(calls) == 2
-        assert current_recovery.get() is None
-    finally:
-        session.close()
+    assert current_recovery.get() is None
+    asyncio.run(session.run("Answer"))
+    assert session.last_assistant.content[0].text == "done"
+    assert len(calls) == 2
+    assert current_recovery.get() is None
 
 
 @pytest.mark.parametrize("failures", [1, 3])
 def test_runtime_recovers_responses_reasoning_then_generation_error_without_tool_replay(failures):
     from openprogram.models.providers.shared.openai_responses import process_responses_stream
-    from openprogram.models.providers.utils.streams.event_stream import EventStream
+    from openprogram.models.providers.streams.event_stream import EventStream
 
     calls, effects, observed = [], [], []
 

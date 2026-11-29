@@ -58,7 +58,7 @@ def written(monkeypatch):
 
     prompts: list[str] = []
 
-    from openprogram.state.memory.chat_refs import from_target
+    from openprogram.state.memory.chat_references import from_target
 
     def _write(memory_dir, *, agent, task, stage=None, **_kw):
         # The writer is shown chat links and may cite exactly those turns.
@@ -98,12 +98,12 @@ def test_the_stores_own_timestamp_survives_the_trip(
     """The session store stamps Unix seconds; ``fromisoformat`` in
     ``runtime/online`` used to be handed that float as a string and
     raised ``Invalid isoformat string`` before any model was called."""
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import writing
 
     db = SessionDB(tmp_path / "sessions")
     request.addfinalizer(lambda: _close_store(db))
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     from openprogram.runtime.permissions.authority import local_owner_authority
 
     auth = local_owner_authority()
@@ -272,7 +272,7 @@ def test_writer_prompt_requests_short_semantic_source_labels():
 
 def test_source_text_stays_literal_through_the_writer():
     from openprogram.state.memory import writing
-    from openprogram.state.memory.chat_refs import link
+    from openprogram.state.memory.chat_references import link
     from openprogram.state.memory.management.api import render_writer_task
 
     string_content = "Markdown hard break  \r\nstring tail\r\n"
@@ -343,7 +343,7 @@ def test_organizer_removes_low_value_process_history_from_core():
 
 def test_a_written_date_is_left_alone():
     """A date that is already a date passes through unchanged."""
-    from openprogram.state.memory.chat_refs import observed_at
+    from openprogram.state.memory.chat_references import observed_at
 
     assert observed_at("2023-03-15") == "2023-03-15"
     assert observed_at(None) is None
@@ -362,7 +362,7 @@ def test_a_forced_write_finishes_every_pending_turn(
     the session processed and the rest was never offered again."""
     from openprogram.state.memory import writing
 
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
 
     db = SessionDB(tmp_path / "sessions")
     request.addfinalizer(lambda: _close_store(db))
@@ -375,7 +375,7 @@ def test_a_forced_write_finishes_every_pending_turn(
             message["predecessor"] = predecessor
         db.append_message("s2", message)
         predecessor = message["id"]
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
 
     assert writing.write("s2", token_threshold=8, force=True) is None
 
@@ -583,13 +583,13 @@ def watched(tmp_path, monkeypatch):
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
 
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import session_watcher
 
     db = SessionDB(tmp_path / "sessions")
     db.append_message("idle1", {"id": "u1", "role": "user", "content": "hi"})
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db", lambda: db
+        "openprogram.runtime.context.session_database.default_db", lambda: db
     )
     # Old enough that the scan treats it as idle.
     monkeypatch.setattr(
@@ -803,7 +803,7 @@ def test_the_watchers_state_survives_a_memory_write(
     from openprogram.state.memory.management.transaction import (
         workspace_revision,
     )
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
 
     session_watcher._save_processed({"s8": 1786288829.9})
 
@@ -816,7 +816,7 @@ def test_the_watchers_state_survives_a_memory_write(
             message["predecessor"] = predecessor
         db.append_message("s9", message)
         predecessor = message["id"]
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
 
     assert writing.write("s9", token_threshold=8, force=True) is None
     assert session_watcher._load_processed() == {"s8": 1786288829.9}, (
@@ -915,13 +915,13 @@ def test_a_crash_after_one_terminal_result_does_not_repeat_that_call(
     import openprogram.state.paths as paths
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import session_watcher
 
     db = SessionDB(tmp_path / "sessions")
     for name in ("s1", "s2"):
         db.append_message(name, {"id": "u1", "role": "user", "content": "hi"})
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(
         db, "list_sessions",
         lambda **_kw: [
@@ -1078,10 +1078,10 @@ def test_a_failure_in_the_conversation_is_tried_three_times_an_hour_apart(
 
     # A new message in the conversation starts over.
     db_sessions = [{"id": "idle1", "updated_at": 2.0}]
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
 
     monkeypatch.setattr(
-        session_db.default_db(), "list_sessions", lambda **_kw: db_sessions,
+        session_database.default_db(), "list_sessions", lambda **_kw: db_sessions,
     )
     run(failure)
     assert offered() == session_watcher.SESSION_MAX_ATTEMPTS + 1
@@ -1195,12 +1195,12 @@ def test_a_cause_in_the_memory_costs_one_attempt_for_every_conversation(
     the writer cannot start from: one attempt, not twenty, and none again
     until that memory is edited, the configuration changes, or the
     process restarts."""
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state.memory import session_watcher
     from openprogram.state.memory.backend import MemoryWriteFailureCode
 
     run, offered, clock, fail = clocked
-    db = session_db.default_db()
+    db = session_database.default_db()
     for i in range(20):
         db.append_message(f"idle{i}", {"id": "u1", "role": "user", "content": "hi"})
     monkeypatch.setattr(
@@ -1231,12 +1231,12 @@ def test_a_cause_in_the_memory_costs_one_attempt_for_every_conversation(
 def test_a_sign_in_failure_is_recorded_once_and_lifts_on_a_new_sign_in(
     clocked, monkeypatch, tmp_path,
 ):
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state.memory import session_watcher
     from openprogram.state.memory.backend import MemoryWriteFailureCode
 
     run, offered, clock, fail = clocked
-    db = session_db.default_db()
+    db = session_database.default_db()
     for i in range(5):
         db.append_message(f"idle{i}", {"id": "u1", "role": "user", "content": "hi"})
     monkeypatch.setattr(
@@ -1261,45 +1261,8 @@ def test_a_sign_in_failure_is_recorded_once_and_lifts_on_a_new_sign_in(
     assert session_watcher.load_state()["credentials"] == {}
 
 
-def test_the_files_the_state_replaced_are_read_once_then_removed(
-    tmp_path, monkeypatch,
-):
-    import openprogram.state.paths as paths
-
-    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
-    from openprogram.state.memory import session_watcher
-
-    directory = session_watcher._state_path().parent
-    (directory / "session-end.json").write_text('{"a": 1.0}', encoding="utf-8")
-    (directory / "session-end-retries.json").write_text(json.dumps({
-        "b": {"updated_at": 2.0, "attempts": 6, "next_at": 9.0,
-              "reason_code": "INVALID_TOPIC_FORMAT", "stopped": True},
-        "c": {"updated_at": 3.0, "attempts": 2, "next_at": 9.0,
-              "reason_code": "MODEL_TIMEOUT", "stopped": False},
-        "d": {"updated_at": 4.0, "attempts": 6, "next_at": 9.0,
-              "reason_code": "MODEL_AUTHENTICATION", "stopped": True},
-        "e": {"updated_at": 5.0, "attempts": 6, "next_at": 9.0,
-              "reason_code": "GIT_COMMIT_FAILED", "stopped": True},
-    }), encoding="utf-8")
-    state = session_watcher.load_state()
-    assert state["processed"] == {"a": 1.0}
-    # The old stop rule does not carry over: a conversation cause keeps one
-    # try, and a sign-in or memory cause is offered again to land in its
-    # own scope.
-    b = state["sessions"]["b"]
-    assert b["stopped"] is False
-    assert b["failures"] == session_watcher.SESSION_MAX_ATTEMPTS - 1
-    c = state["sessions"]["c"]
-    assert c["stopped"] is False and c["failures"] == 0 and c["backoff"] == 2
-    assert "d" not in state["sessions"] and "e" not in state["sessions"]
-    assert state["credentials"] == {} and state["workspaces"] == {}
-    assert not (directory / "session-end.json").exists()
-    assert not (directory / "session-end-retries.json").exists()
-    assert session_watcher.load_state() == state
-
-
 def test_a_deleted_conversation_leaves_no_retry_state(clocked, monkeypatch):
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state.memory import session_watcher
     from openprogram.state.memory.backend import MemoryWriteFailureCode
 
@@ -1307,7 +1270,7 @@ def test_a_deleted_conversation_leaves_no_retry_state(clocked, monkeypatch):
     run(fail(MemoryWriteFailureCode.INVALID_TOPIC_FORMAT))
     assert "idle1" in session_watcher.load_retries()
     monkeypatch.setattr(
-        session_db.default_db(), "list_sessions", lambda **_kw: [],
+        session_database.default_db(), "list_sessions", lambda **_kw: [],
     )
     run(None)
     assert session_watcher.load_retries() == {}

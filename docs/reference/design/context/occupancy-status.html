@@ -71,7 +71,8 @@
 <thead class="sr"><tr><th scope="col">Event</th><th scope="col">Text</th></tr></thead>
 <tbody>
 <tr><th scope="row">Started</th><td>No message: the run indicator shows "Compacting context…"</td></tr>
-<tr><th scope="row">Finished</th><td>No message. The transcript reloads with one line (Compacted N earlier messages, with its time) after the covered messages, on a branch that holds the whole covered segment; a branch forked inside it was never compacted. The covered messages stay in the conversation, drawn, paged and recycled like every other message; the summary is what the model reads, so it stays closed and opens from that line. Its size before and after stays on the summary node for logs, shown nowhere</td></tr>
+<tr><th scope="row">Finished</th><td>No message. The transcript reloads with one line (Compacted N earlier messages, with its time) after the covered messages, on a branch that holds the whole covered segment; a branch forked inside it was never compacted</td></tr>
+<tr><th scope="row">Covered messages</th><td>Stay in the conversation, drawn, paged and recycled like every other message. The summary is for the model: closed, opened from that line. Its size before and after stays on the summary node for logs, shown nowhere</td></tr>
 <tr><th scope="row">Failed</th><td>Context compaction failed[: error]</td></tr>
 <tr><th scope="row">Finished with <code translate="no">no_op</code></th><td>From <code translate="no">/compact</code>: Context unchanged; no smaller summary was applied. From a turn's own compaction: no message, the history simply stays as it was</td></tr>
 </tbody>
@@ -100,8 +101,8 @@
 <tr><th scope="row"><code translate="no">compaction/summarize.py</code></th><td><code translate="no">find_cut_index</code>; may short-circuit before the model call</td></tr>
 <tr><th scope="row"><code translate="no">persistence.py</code></th><td><code translate="no">rendered_history</code>; insert retains old turns</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/server_runtime/context_stats.py</code></th><td><code translate="no">_context_rev</code>, refresh, measured reuse, <code translate="no">_conv_model_ref</code>, <code translate="no">_branch_at_head</code></td></tr>
-<tr><th scope="row"><code translate="no">ws_actions/chat/commands.py</code></th><td>Refresh after manual compaction</td></tr>
-<tr><th scope="row"><code translate="no">ws_actions/chat/context_usage.py</code></th><td>Refresh after each measured request, automatic compaction included</td></tr>
+<tr><th scope="row"><code translate="no">websocket_actions/chat/commands.py</code></th><td>Refresh after manual compaction</td></tr>
+<tr><th scope="row"><code translate="no">websocket_actions/chat/context_usage.py</code></th><td>Refresh after each measured request, automatic compaction included</td></tr>
 <tr><th scope="row"><code translate="no">routes/files/tree.py</code></th><td><code translate="no">GET /api/sessions/{id}/context</code></td></tr>
 <tr><th scope="row"><code translate="no">apps/web/components/chat/badges/</code></th><td><code translate="no">context-badge.tsx</code>, <code translate="no">context-breakdown-panel.tsx</code></td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/runtime-bridge/session/chat-handlers.ts</code></th><td>Compaction events</td></tr>

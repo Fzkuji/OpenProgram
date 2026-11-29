@@ -523,8 +523,8 @@
 <table class="stack">
 <thead><tr><th scope="col">Module</th><th scope="col">Does</th><th scope="col">Does not</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram/interfaces/server/ws_actions/files/</code></th><td>Root authorization, listings, search, reads, mutations; validates ids and snapshots</td><td>Review computation, browser cache</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/interfaces/server/ws_actions/turn_files/</code></th><td>Review scopes, filtered pages, snapshot-bound diffs</td><td>Project search</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/files/</code></th><td>Root authorization, listings, search, reads, mutations; validates ids and snapshots</td><td>Review computation, browser cache</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/turn_files/</code></th><td>Review scopes, filtered pages, snapshot-bound diffs</td><td>Project search</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/conversation/rewinds/revert.py</code>, <code translate="no">rewind.py</code></th><td>Single-turn and multi-turn transactions</td><td>Git reset or revert; those keep separate entries</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/net/ws/ws-request.ts</code></th><td>Request ids, pending registry, timeouts, response checks</td><td>Match by type</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>Bounded read cache, drafts, invalidation</td><td>Review pages, socket listeners</td></tr>

@@ -23,7 +23,7 @@ import pytest
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.runtime.agent import turn_request as agent_turn_request
 from openprogram.runtime.permissions.approvals import approval as permissions_approval
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 
 
 # ---------------------------------------------------------------------------
@@ -35,7 +35,7 @@ def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     """Replace the dispatcher's default_db() with one rooted in tmp_path."""
     db = SessionDB(tmp_path / "sessions-git")
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db",
+        "openprogram.runtime.context.session_database.default_db",
         lambda: db,
     )
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store",
@@ -182,7 +182,7 @@ def test_history_is_passed_to_loop(tmp_db) -> None:
 
 def _overflow_loop(engine):
     """A loop whose first provider call overflows; records each attempt's prompt size."""
-    from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
     from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens
     sizes: list[int] = []
 
@@ -554,7 +554,7 @@ def test_cancel_keeps_incomplete_iteration_progress(tmp_db, monkeypatch):
             on_event({"type": "chat_response", "data": {"type": "stream_event", "event": event}})
         cancel_event.set()
         # The real loop keeps the response it cut as its last, unsigned
-        # blocks (``loop_runner._keep_stopped_response``).
+        # blocks (``turn_tally._keep_stopped_response``).
         ordered_blocks_out.append(dict(cut))
         return "Earlier iteration", {}, []
 
@@ -571,7 +571,7 @@ def test_cancel_keeps_incomplete_iteration_progress(tmp_db, monkeypatch):
 
 
 def test_failed_turn_preserves_partial_reply_and_error_after_reopen(tmp_db, tmp_path, collector, captured):
-    from openprogram.models.providers.utils.failures.errors import LLMError, ErrorReason
+    from openprogram.models.providers.failures.errors import LLMError, ErrorReason
     from openprogram.interfaces.server.persistence import aggregate_tool_messages
 
     def fail_after_progress(*, req, on_event, **kwargs):

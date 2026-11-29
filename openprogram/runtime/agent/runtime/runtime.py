@@ -19,7 +19,7 @@ from .shared import (
     _default_max_retries,
 )
 from .history import HistoryOperations
-from .questions import QuestionsOperations
+from .ask_operations import QuestionsOperations
 from .execution import ExecutionOperations
 from .providers import ProvidersOperations
 

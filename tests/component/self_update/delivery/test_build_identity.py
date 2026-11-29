@@ -35,28 +35,28 @@ def test_real_editable_wheel_still_builds(tmp_path):
 
 def test_packaged_revision_is_frozen_before_first_request(tmp_path, monkeypatch):
     import openprogram
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     package = tmp_path / "site-packages/openprogram"
     package.mkdir(parents=True)
     marker = package / "_build_revision.txt"
     marker.write_text("a" * 40 + "\n")
     monkeypatch.setattr(openprogram, "__file__", str(package / "__init__.py"))
-    monkeypatch.setattr(misc, "_HEAD_SHA", None)
-    misc.register(FastAPI())
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", None)
+    system_routes.register(FastAPI())
     marker.write_text("b" * 40 + "\n")
-    assert misc._head_sha() == "a" * 40
+    assert system_routes._head_sha() == "a" * 40
 
 
 def test_authenticated_diagnostics_identify_pid_and_owner(monkeypatch):
     import os
     from types import SimpleNamespace
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
     owner = "owner/install/0123456789abcdef"
     state = OwnerAuthState.from_raw_token(bytes(range(32)), owner_principal_id=owner, bind_host="127.0.0.1", port=18100, allowed_origins=())
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: SimpleNamespace(list_sessions=lambda **_: [], count_recent_nodes=lambda _: 0))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: SimpleNamespace(list_sessions=lambda **_: [], count_recent_nodes=lambda _: 0))
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     with TestClient(OwnerAuthMiddleware(app, auth_state=state), base_url="http://127.0.0.1:18100") as client:
         assert client.get("/api/diagnostics").status_code == 401
         assert client.get("/healthz").json()["status"] == "ok"

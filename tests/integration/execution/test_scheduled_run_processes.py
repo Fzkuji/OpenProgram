@@ -162,7 +162,7 @@ def finish(folder, process):
 
 
 def new_session(folder):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     default_db().create_session(SESSION, "main", work_dir=str(folder))
 
 
@@ -349,7 +349,7 @@ def hold_a_scheduled_turn(ready):
 def worker_continues_a_scheduled_run(folder):
     """The run's process dies with the Worker; the next Worker continues the turn to its end."""
     import fake_model  # noqa: F401
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution import default_control_service, default_store
     from openprogram.runtime.execution.recovery.restart import reconcile
     from openprogram.runtime.jobs import get_runner
@@ -518,7 +518,7 @@ def kill_the_process(folder):
 
 def report_in_its_own_conversation(folder):
     """A task set outside any chat reports into the conversation its runs make."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     lock = worker_lock()
     process, session_id = start_a_task(folder, "check")

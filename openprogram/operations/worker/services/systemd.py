@@ -379,11 +379,11 @@ def stop_if_installed() -> int | None:
 
 
 def restart_if_installed() -> int | None:
-    """Refresh and restart an installed unit using the current CLI runtime."""
+    """Refresh and restart an installed unit using the current CLI runtime.
 
-    if not _unit_path().is_file():
-        return None
-    return install()
+    Installing over a running unit restarts it, so this is a start.
+    """
+    return start_if_installed()
 
 
 def uninstall() -> int:

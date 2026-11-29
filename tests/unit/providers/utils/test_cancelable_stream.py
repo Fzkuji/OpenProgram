@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from openprogram.models.providers.utils.streams.cancelable_stream import iter_until_cancelled
+from openprogram.models.providers.streams.cancelable_stream import iter_until_cancelled
 
 
 class _BlockingStream:

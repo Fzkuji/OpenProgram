@@ -31,7 +31,7 @@ See ``docs/reference/design/cli/slash-commands.html`` for the full design.
 
 ## Files in this directory
 
-- **`commit_message.py`** — Read-only commit-message generation from the current Git diff
+- **`commit_message.py`** — Read-only commit-message generation (``/commit-message``)
 - **`dispatch.py`** — Resolve + render a slash-command invocation into the next action
 - **`frontmatter.py`** — Frontmatter parsing for command files
 - **`loader.py`** — Scan command source directories and yield parsed entries

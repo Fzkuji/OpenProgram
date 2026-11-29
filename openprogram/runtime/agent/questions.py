@@ -50,7 +50,7 @@ class DurableWaitSafePointRequired(RuntimeError):
         super().__init__(f"{self.code}: {message}")
 
 
-_live_workflow_owner = ContextVar("live_workflow_question_owner", default=None)
+_live_program_owner = ContextVar("live_program_question_owner", default=None)
 
 #: Set in a function subprocess: hands a live question to its parent.
 _send_live_question_to_parent = None
@@ -62,13 +62,13 @@ def send_live_questions_to_parent(send) -> None:
 
 
 @contextmanager
-def live_workflow_questions(*, execution_id, attempt_id, generation, producer_id):
+def live_program_questions(*, execution_id, attempt_id, generation, producer_id):
     """Process-runner binding; does not make a Python frame restartable."""
-    token = _live_workflow_owner.set((execution_id, attempt_id, generation, producer_id))
+    token = _live_program_owner.set((execution_id, attempt_id, generation, producer_id))
     try:
         yield
     finally:
-        _live_workflow_owner.reset(token)
+        _live_program_owner.reset(token)
 
 
 # The frontend's answer to ``ask_user``: a handler that takes the question
@@ -143,7 +143,7 @@ class QuestionRegistry:
         """Register only a local wake notification for an existing wait.
 
         Opening a wait belongs to execution control or an exactly owned live
-        Workflow. The registry never creates lifecycle state itself.
+        Program. The registry never creates lifecycle state itself.
         """
         from openprogram.runtime.execution import default_store
         from openprogram.runtime.execution.waits import DurableWaitStore
@@ -365,15 +365,15 @@ def open_question(
 
     wait_id = facts().preapproved_wait_id()
     if not wait_id:
-        owner = _live_workflow_owner.get()
+        owner = _live_program_owner.get()
         if owner is None:
             raise DurableWaitSafePointRequired(
-                "runtime.ask/form/confirm requires a declared pre-wait safe point or live Workflow owner"
+                "runtime.ask/form/confirm requires a declared pre-wait safe point or live Program owner"
             )
         execution_id, attempt_id, generation, producer_id = owner
         if _send_live_question_to_parent is not None:
             if kind not in {"ask", "ask_many", "confirm", "form"}:
-                raise DurableWaitSafePointRequired("live Workflow questions cannot grant tool permissions")
+                raise DurableWaitSafePointRequired("live Program questions cannot grant tool permissions")
             if type(timeout) not in {int, float} or timeout <= 0:
                 raise ValueError("question timeout must be positive")
             now = time.time()
@@ -397,9 +397,9 @@ def open_question(
         store = default_store()
         execution = store.get_execution(execution_id)
         if execution is None or execution.session_id != session_id:
-            raise DurableWaitSafePointRequired("live Workflow question belongs to another session")
+            raise DurableWaitSafePointRequired("live Program question belongs to another session")
         if kind not in {"ask", "ask_many", "confirm", "form"}:
-            raise DurableWaitSafePointRequired("live Workflow questions cannot grant tool permissions")
+            raise DurableWaitSafePointRequired("live Program questions cannot grant tool permissions")
         if type(timeout) not in {int, float} or timeout <= 0:
             raise ValueError("question timeout must be positive")
         wait = DurableWaitStore(store).open_wait(

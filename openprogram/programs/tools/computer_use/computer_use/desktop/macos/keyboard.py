@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import time
 
-from ..common import keys as keymap
-from ..common.base import ComputerUseError, refuse_password_field, check_cancelled as _check_cancelled
-from ..common.tree import Node
+from ..cross_platform import keys as keymap
+from ..cross_platform.base import ComputerUseError, refuse_password_field, check_cancelled as _check_cancelled
+from ..cross_platform.tree import Node
 from .frameworks import _SECURE
 from . import frameworks
 from . import skylight

@@ -9,7 +9,7 @@ runtime = _test_chat_goal.runtime
 
 
 def test_goal_read_sees_another_store_without_rebuilding_history(runtime, monkeypatch, tmp_path):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.store.session.memory_index import SessionMemoryIndex
     goals, _chat, _store = runtime
     db = goals._db()

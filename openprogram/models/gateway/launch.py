@@ -9,7 +9,6 @@ so it never shows in the process list. Model refs are
 from __future__ import annotations
 
 from .edit import toml_value
-from .agents.claude_code import CLOUD_SWITCHES, claude_code_env
 from .agents.codex import PROVIDER_ID, PROVIDER_TABLE
 from .agents.engine import strip_ref
 
@@ -50,17 +49,3 @@ def codex_launch(model_ref: str) -> tuple[list[str], dict[str, str]]:
         args += ["-c", f"{key}={toml_value(value)}"]
     return args, {KEY_ENV: gateway_key()}
 
-
-def claude_code_launch(model_ref: str, tiers: dict | None = None) -> dict[str, str]:
-    """Environment for a Claude Code process whose model calls go to ``model_ref``.
-
-    ``tiers`` maps ``opus`` / ``sonnet`` / ``haiku`` to model refs; a missing
-    tier uses ``model_ref``. Cloud switches are set off for this process.
-    """
-    from .address import anthropic_base_url
-    from .keys import gateway_key
-    if "/" not in strip_ref(model_ref):
-        raise ValueError(f"not an OpenProgram model ref: {model_ref!r}")
-    env = claude_code_env(model_ref, tiers, base_url=anthropic_base_url(), token=gateway_key())
-    env.update({name: "0" for name in CLOUD_SWITCHES})
-    return env

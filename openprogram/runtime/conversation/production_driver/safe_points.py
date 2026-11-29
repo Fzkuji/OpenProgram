@@ -22,7 +22,7 @@ def _digest(*parts: str) -> str:
 
 def _interrupt_cancelled() -> None:
     """Interrupt the Agent loop because the execution is cancelling."""
-    from openprogram.models.providers.utils.failures.errors import ExecInterrupt
+    from openprogram.models.providers.failures.errors import ExecInterrupt
     raise ExecInterrupt("cancelled")
 
 
@@ -259,7 +259,6 @@ class _AgentSafePointHook:
 
     def _open_wait(self, service, payload, pre_wait, wait_kind: str, wait_id: str) -> None:
         """Checkpoint at the wait, open it durably and announce it."""
-        from openprogram.runtime.execution.recovery.checkpoints import CheckpointFragment
 
         attempt = self.attempt
         current = service.executions.get_execution(attempt.execution_id)

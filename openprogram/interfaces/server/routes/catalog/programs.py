@@ -677,7 +677,7 @@ def _registered_agent_methods() -> dict[str, list[dict]]:
         fn = inspect.unwrap(getattr(registered, "_python_callable", None) or registered)
         module = str(getattr(fn, "__module__", ""))
         if not in_builtin_package(module) and not getattr(
-                registered, "_workflow_owner", "").isidentifier():
+                registered, "_package_owner", "").isidentifier():
             continue
         try:
             raw_source = inspect.getsourcefile(fn)

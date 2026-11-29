@@ -184,7 +184,7 @@ class UsageTracker:
     @staticmethod
     def _selected_branch(session_id: str) -> Optional[str]:
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             return (default_db().get_session(session_id) or {}).get("active_branch_id")
         except Exception:
             return None
@@ -219,7 +219,7 @@ class UsageTracker:
 
     def _load_from_db(self, session_id: str) -> UsageState:
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             db = default_db()
             sess = db.get_session(session_id) or {}
             # Written as a session field (``_persist``); an older row kept
@@ -262,7 +262,7 @@ class UsageTracker:
 
     def _persist(self, session_id: str, state: UsageState) -> None:
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             data = {
                 "context_usage_version": 2,
                 "last_prompt_tokens": state.last_prompt_tokens,

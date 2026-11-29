@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation import side_work, topics
 from openprogram.runtime.conversation.turn_runtime import titles
 

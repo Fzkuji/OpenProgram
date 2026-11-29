@@ -21,6 +21,7 @@ from ..types import mint_update_id
 from ..verification.verification_channel import _read
 from ..verification.verification_channel import _digest
 from ..verification.verifier_config import load_verifier_config
+from openprogram.host._platform import filesystem
 
 PREFIX = "iteration-config-sha256:"
 _log = logging.getLogger(__name__)
@@ -127,7 +128,7 @@ def _status(store, record, phase, reason, child_id=None):
 def _remove_pointer(store, update_id):
     if _pointer(store) == update_id:
         (store.root / "iteration-pending.json").unlink()
-        store._fsync_directory(store.root)
+        filesystem.sync_directory(store.root)
 
 
 def supersede(store):

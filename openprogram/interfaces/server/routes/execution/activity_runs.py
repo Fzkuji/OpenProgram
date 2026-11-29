@@ -86,7 +86,7 @@ def _conversation_jobs(store, session_id: str) -> list:
 
 def _chart_page(session_id: str, reads, head: str | None, offset: int, limit: int) -> dict | None:
     """A page of the branch with every run's steps and its topic."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import topics
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.projections.activity_runs import ChartReads, asks_on_branch, list_runs
@@ -121,7 +121,7 @@ def register(app) -> None:
         task_id: str | None = None,
         chart: bool = False,
     ):
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.execution import default_store
         from openprogram.runtime.execution.projections.activity_runs import list_runs, list_task_runs
 
@@ -174,7 +174,7 @@ def register(app) -> None:
         """What the overview's Agents rows add to the executions: each
         helper's status, subtree usage and tool calls, and the messages
         still unanswered in other conversations."""
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.execution import default_store, hooks
 
         if not _may_read(request, session_id):
@@ -190,7 +190,7 @@ def register(app) -> None:
 
     @app.get("/api/session/{session_id}/activity/runs/{run_id}/events")
     def activity_run_events(session_id: str, run_id: str, request: Request):
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.execution import default_store
         from openprogram.runtime.execution.projections.activity_runs import run_events
 

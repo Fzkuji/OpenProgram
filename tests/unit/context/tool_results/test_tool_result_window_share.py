@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.models.providers.types import AgentTool, AgentToolResult, AssistantMessage, TextContent, ToolCall
-from openprogram.models.providers.utils.streams.event_stream import EventStream
+from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.runtime.agent.loop import _execute_tool_calls
 from openprogram.state.store.session.weight import weight
 from openprogram.state.store.session.files import spill

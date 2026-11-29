@@ -16,7 +16,7 @@
 </tbody>
 </table>
 
-<p class="note">Of these, only discard asks for approval. Tools return one text line, or <code translate="no">[tool error] code: detail</code>. The WebSocket offers <code translate="no">session_worktrees</code>, <code translate="no">create_branch_worktree</code>, list, get, merge, discard and keep (<code translate="no">ws_actions/worktree.py</code>). No switch tool: one active worktree per branch, and more only through sub-agents and jobs.</p>
+<p class="note">Of these, only discard asks for approval. Tools return one text line, or <code translate="no">[tool error] code: detail</code>. The WebSocket offers <code translate="no">session_worktrees</code>, <code translate="no">create_branch_worktree</code>, list, get, merge, discard and keep (<code translate="no">websocket_actions/worktree.py</code>). No switch tool: one active worktree per branch, and more only through sub-agents and jobs.</p>
 
 <h2 id="states">States</h2>
 <table class="stack">
@@ -170,7 +170,7 @@
 <p class="note">A job cancel discards its worktree with <code translate="no">force=True</code> (<code translate="no">jobs/runner/projection.py</code>); any other end removes an ephemeral worktree that holds nothing. A completed job never auto-merges. Light jobs need no worktree. Worktree tools are synchronous git calls; git's own lock serialises concurrent adds.</p>
 
 <h2 id="pull-requests">From a pull request</h2>
-<p><code translate="no">pr</code> accepts <code translate="no">123</code>, <code translate="no">#123</code> or a GitHub PR URL (<code translate="no">state/worktree/pr_ref.py</code>) and ignores <code translate="no">branch_name</code> and <code translate="no">base_ref</code>.</p>
+<p><code translate="no">pr</code> accepts <code translate="no">123</code>, <code translate="no">#123</code> or a GitHub PR URL (<code translate="no">state/worktree/pull_request_reference.py</code>) and ignores <code translate="no">branch_name</code> and <code translate="no">base_ref</code>.</p>
 <ol>
 <li><code translate="no">gh pr view &lt;n&gt; --json headRefName,headRepositoryOwner,isCrossRepository</code>.</li>
 <li>Fetch: same repository <code translate="no">git fetch origin &lt;headRefName&gt;:&lt;ref&gt;</code>; fork <code translate="no">git fetch origin pull/&lt;n&gt;/head:&lt;ref&gt;</code>, so no remote is registered.</li>

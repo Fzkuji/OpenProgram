@@ -87,7 +87,7 @@ def _looks_like_tui_invocation(argv: list[str]) -> bool:
     """
     bypass_words = {
         "agents", "sessions", "channels", "machines", "config", "permissions", "programs", "skills", "plugins", "doctor",
-        "providers", "web", "resume", "init", "doctor",
+        "providers", "web", "resume", "init",
         "worker", "memory", "mcp", "trash", "backup",
         "recordings", "stop", "status", "restart", "upgrade", "help",
         "execution", "jobs", "scheduler-worker", "cron-worker", "self-update", "dev", "versions",
@@ -467,9 +467,7 @@ def _dispatch_maintenance_command(args) -> None:
         as_json = getattr(args, "json", False)
         if getattr(args, "topic", None) == "credentials":
             from openprogram.interfaces.cli.commands.maintenance.doctor import _cmd_doctor_credentials
-            sys.exit(_cmd_doctor_credentials(
-                repair=getattr(args, "repair", False), as_json=as_json
-            ))
+            sys.exit(_cmd_doctor_credentials(as_json=as_json))
         from openprogram.interfaces.cli.commands.maintenance.doctor import _cmd_doctor
         sys.exit(_cmd_doctor(as_json))
 
@@ -697,10 +695,7 @@ def _dispatch_catalog_command(args) -> None:
         elif verb == "doctor":
             sys.exit(_cmd_skills_doctor(args.dir))
         elif verb == "install":
-            if args.spec:
-                sys.exit(_cmd_skills_install(args.spec, source=args.source))
-            else:
-                _cmd_install_skills(args.target)
+            sys.exit(_cmd_skills_install(args.spec, source=args.source))
         elif verb == "search":
             sys.exit(_cmd_skills_search(args.query, source=args.source, limit=args.limit))
         elif verb == "update":
@@ -875,15 +870,15 @@ def _dispatch_settings_command(args) -> None:
     """Run the web, ports and config commands."""
     if args.command == "web":
         if getattr(args, "web_verb", None) == "auth-url":
-            from openprogram.interfaces.cli.commands.services.web import _cmd_web_auth_url
+            from openprogram.interfaces.cli.commands.background_processes.web import _cmd_web_auth_url
 
             sys.exit(_cmd_web_auth_url(args.base_url))
         if getattr(args, "web_verb", None) == "pair":
-            from openprogram.interfaces.cli.commands.services.web_devices import cmd_web_pair
+            from openprogram.interfaces.cli.commands.background_processes.web_devices import cmd_web_pair
 
             sys.exit(cmd_web_pair(args.base_url, args.label))
         if getattr(args, "web_verb", None) == "devices":
-            from openprogram.interfaces.cli.commands.services.web_devices import cmd_web_devices
+            from openprogram.interfaces.cli.commands.background_processes.web_devices import cmd_web_devices
 
             sys.exit(cmd_web_devices(getattr(args, "devices_verb", None),
                                      getattr(args, "device_id", None),
@@ -1126,7 +1121,7 @@ def _dispatch_integration_command(args) -> None:
                       f"{str(r['implemented']):6}")
             return
         if verb == "setup":
-            from openprogram.interfaces.cli.commands.services import channels_setup as _ch_setup
+            from openprogram.interfaces.cli.commands.background_processes import channels_setup as _ch_setup
             sys.exit(_ch_setup.run())
         if verb == "accounts":
             _dispatch_accounts_verb(args, args._cmd_parser)
@@ -1177,7 +1172,7 @@ def _dispatch_integration_command(args) -> None:
 def _dispatch_agent_command(args) -> None:
     """Run the acp, agents, subagent and scheduler-worker commands."""
     if args.command == "acp":
-        from openprogram.interfaces.cli.commands.services.acp import _cmd_acp
+        from openprogram.interfaces.cli.commands.background_processes.acp import _cmd_acp
         sys.exit(_cmd_acp(getattr(args, "agent", "main"),
                           getattr(args, "permission", "ask")))
 
@@ -1427,7 +1422,6 @@ from openprogram.interfaces.cli.commands.capabilities.programs import (  # noqa:
 from openprogram.interfaces.cli.commands.capabilities.skills import (  # noqa: E402,F401
     _cmd_skills_list,
     _cmd_skills_doctor,
-    _cmd_install_skills,
     _cmd_skills_search,
     _cmd_skills_install,
     _cmd_skills_update,
@@ -1451,17 +1445,17 @@ from openprogram.interfaces.cli.commands.conversations.sessions import (  # noqa
 from openprogram.interfaces.cli.commands.conversations.agents import (  # noqa: E402,F401
     _dispatch_agents_verb,
 )
-from openprogram.interfaces.cli.commands.services.channels import (  # noqa: E402,F401
+from openprogram.interfaces.cli.commands.background_processes.channels import (  # noqa: E402,F401
     _dispatch_access_verb,
     _dispatch_accounts_verb,
     _dispatch_bindings_verb,
     _login_account,
 )
-from openprogram.interfaces.cli.commands.services.web import _cmd_web  # noqa: E402,F401
+from openprogram.interfaces.cli.commands.background_processes.web import _cmd_web  # noqa: E402,F401
 from openprogram.interfaces.cli.commands.conversations.chat import (  # noqa: E402,F401
     _cmd_cli_chat,
 )
-from openprogram.interfaces.cli.commands.services.cron import _cmd_cron_worker  # noqa: E402,F401
+from openprogram.interfaces.cli.commands.background_processes.cron import _cmd_cron_worker  # noqa: E402,F401
 from openprogram.interfaces.cli.commands.capabilities.mcp import (  # noqa: E402,F401
     _cmd_mcp_serve,
     _cmd_mcp_token_create,

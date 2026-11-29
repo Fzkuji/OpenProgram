@@ -2,7 +2,7 @@
  *
  *  `_handle_ws_command` looks the action up in `WS_ACTIONS` — the union
  *  of the `ACTIONS` dicts in
- *  `openprogram/interfaces/server/ws_actions/` and its packages. An
+ *  `openprogram/interfaces/server/websocket_actions/` and its packages. An
  *  action with no entry there now gets an `operation_error` frame back, but
  *  for a long time it was dropped in total silence: no handler, no error,
  *  no log. `/branch` shipped that way, sending `create_branch` to a
@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 // percent-encoded otherwise and every readdir misses.
 const webRoot = fileURLToPath(new URL("../../", import.meta.url));
 const wsActionsDir = fileURLToPath(
-  new URL("../../../../openprogram/interfaces/server/ws_actions/", import.meta.url),
+  new URL("../../../../openprogram/interfaces/server/websocket_actions/", import.meta.url),
 );
 const SKIP_DIRS = new Set(["node_modules", ".next", "out", "dist"]);
 
@@ -38,7 +38,7 @@ function* sources(dir) {
 
 /* ---- backend side: keys of every `ACTIONS = { … }` dict ------------- */
 
-/** Every .py under ws_actions/, its packages (session/, chat/ …) included. */
+/** Every .py under websocket_actions/, its packages (session/, chat/ …) included. */
 function* pythonFiles(dir) {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
@@ -212,7 +212,7 @@ assert.deepEqual(
   hits,
   [],
   "these actions have no handler in "
-    + "openprogram/interfaces/server/ws_actions/**/*.py "
+    + "openprogram/interfaces/server/websocket_actions/**/*.py "
     + `ACTIONS — the backend will answer with operation_error:\n${hits.join("\n")}`,
 );
 

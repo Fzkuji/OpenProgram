@@ -40,7 +40,6 @@ set in ``config.local.json`` is the user's: nothing is written over it.
 from __future__ import annotations
 
 import glob
-import json
 import os
 import sys
 from dataclasses import dataclass

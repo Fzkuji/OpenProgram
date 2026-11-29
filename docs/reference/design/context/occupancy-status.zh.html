@@ -71,7 +71,8 @@
 <thead class="sr"><tr><th scope="col">事件</th><th scope="col">文案</th></tr></thead>
 <tbody>
 <tr><th scope="row">开始</th><td>不加消息：运行条显示“正在压缩上下文…”</td></tr>
-<tr><th scope="row">结束</th><td>不加消息。对话重新读取，被盖住的消息之后多一行（已压缩 N 条更早的消息，带时间），只出现在含有整段被盖住消息的分支上；从这段中间分出的分支没有被压缩过。被盖住的消息留在对话里，和其他消息一样显示、分页、回收；摘要是给模型读的，所以默认收起，从这一行展开。压缩前后的大小留在摘要节点上供日志使用，界面不显示</td></tr>
+<tr><th scope="row">结束</th><td>不加消息。对话重新读取，被盖住的消息之后多一行（已压缩 N 条更早的消息，带时间），只出现在含有整段被盖住消息的分支上；从这段中间分出的分支没有被压缩过</td></tr>
+<tr><th scope="row">被盖住的消息</th><td>留在对话里，和其他消息一样显示、分页、回收。摘要是给模型读的：默认收起，从这一行展开。压缩前后的大小留在摘要节点上供日志使用，界面不显示</td></tr>
 <tr><th scope="row">失败</th><td>上下文压缩失败[：错误]</td></tr>
 <tr><th scope="row">结束且 <code translate="no">no_op</code></th><td>来自 <code translate="no">/compact</code>：上下文保持不变，本次没有应用更小的摘要。来自轮次自己的压缩：不显示，历史照旧</td></tr>
 </tbody>
@@ -100,8 +101,8 @@
 <tr><th scope="row"><code translate="no">compaction/summarize.py</code></th><td><code translate="no">find_cut_index</code>；可在调用模型前短路</td></tr>
 <tr><th scope="row"><code translate="no">persistence.py</code></th><td><code translate="no">rendered_history</code>；插入时保留旧轮次</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/server_runtime/context_stats.py</code></th><td><code translate="no">_context_rev</code>、刷新、实测复用、<code translate="no">_conv_model_ref</code>、<code translate="no">_branch_at_head</code></td></tr>
-<tr><th scope="row"><code translate="no">ws_actions/chat/commands.py</code></th><td>手动压缩后刷新</td></tr>
-<tr><th scope="row"><code translate="no">ws_actions/chat/context_usage.py</code></th><td>每次实测请求后刷新，含自动压缩</td></tr>
+<tr><th scope="row"><code translate="no">websocket_actions/chat/commands.py</code></th><td>手动压缩后刷新</td></tr>
+<tr><th scope="row"><code translate="no">websocket_actions/chat/context_usage.py</code></th><td>每次实测请求后刷新，含自动压缩</td></tr>
 <tr><th scope="row"><code translate="no">routes/files/tree.py</code></th><td><code translate="no">GET /api/sessions/{id}/context</code></td></tr>
 <tr><th scope="row"><code translate="no">apps/web/components/chat/badges/</code></th><td><code translate="no">context-badge.tsx</code>、<code translate="no">context-breakdown-panel.tsx</code></td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/runtime-bridge/session/chat-handlers.ts</code></th><td>压缩事件</td></tr>

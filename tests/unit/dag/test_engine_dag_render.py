@@ -18,7 +18,7 @@ from openprogram.state.store import SessionStore
 def db(tmp_path: Path, monkeypatch) -> SessionStore:
     store = SessionStore(tmp_path / "sessions-git")
     # _build_messages_from_dag resolves the store via default_db()
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     return store
 
 

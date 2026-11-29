@@ -26,7 +26,7 @@ from openprogram.programs.tools.agents.send_message.send_message.send_message im
 def two_sessions(tmp_path, monkeypatch):
     """Sender session p1 (bound on the ContextVars) + target session t1."""
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
 
     s = SessionStore(tmp_path / "sessions-git")
     monkeypatch.setattr(sdb_mod, "default_store", lambda: s)

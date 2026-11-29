@@ -12,12 +12,15 @@ import contextlib
 import importlib
 import inspect
 import json
+import logging
 import os
 import signal
 import threading
 from pathlib import Path
 import sys
 import uuid
+
+_log = logging.getLogger(__name__)
 
 
 def _warm(value: str) -> tuple[str, str]:
@@ -30,7 +33,7 @@ def _warm(value: str) -> tuple[str, str]:
             importlib.import_module(warm["entry"].split(":")[0])
             import jsonschema  # noqa: F401
         except Exception:  # noqa: BLE001  the operation imports it again and reports the error
-            pass
+            _log.debug("backend %s not warmed", warm["entry"], exc_info=True)
     return warm["root"], warm["entry"]
 
 

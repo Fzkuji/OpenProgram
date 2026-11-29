@@ -25,8 +25,6 @@ from openprogram.programs._host import runtime as R
 from openprogram.runtime.agent import tool_execution
 from openprogram.programs._host.runtime import (
     ToolReturn,
-    _build_parameters_schema,
-    _parse_docstring,
     filter_for,
     get,
     reset_registry,
@@ -35,6 +33,7 @@ from openprogram.programs._host.runtime import (
     function,
     tool_requires_approval,
 )
+from openprogram.programs._host.tool_schema import _build_parameters_schema, _parse_docstring
 from openprogram.extensions.mcp.adapter import convert_call_result
 from openprogram.models.providers.types import ImageContent, TextContent
 
@@ -202,16 +201,6 @@ def test_exception_caught_and_wrapped() -> None:
     assert result.is_error is True
     assert result.details and "is_error" not in result.details
     assert "boom" in result.content[0].text
-
-
-def test_agent_tool_result_bridges_legacy_details_error_bit() -> None:
-    result = AgentToolResult(
-        content=[TextContent(text="legacy")],
-        details={"is_error": True, "reason_code": "LEGACY"},
-    )
-
-    assert result.is_error is True
-    assert result.details == {"is_error": True, "reason_code": "LEGACY"}
 
 
 # ---------------------------------------------------------------------------
@@ -639,7 +628,7 @@ def test_agentic_subprocess_failure_reaches_agent_loop_as_typed_error(
     from contextlib import nullcontext
 
     import openprogram.runtime.conversation.process_runner as process_runner
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.runtime.execution.projections.dag as exec_dag
     from openprogram.runtime.agent.loop.session import AgentSession
     from openprogram.runtime.conversation.turn_runtime.runtime_attach import (
@@ -757,7 +746,7 @@ def test_worker_resident_agentic_tool_does_not_spawn(monkeypatch) -> None:
     from contextlib import nullcontext
 
     import openprogram.runtime.conversation.process_runner as process_runner
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.runtime.execution.projections.dag as exec_dag
     from openprogram.runtime.conversation.turn_runtime.runtime_attach import (
         _wrap_agentic_runtime_block,
@@ -835,7 +824,7 @@ def test_gui_agent_parent_cleanup_failure_reaches_message_result(
     from contextlib import nullcontext
 
     import openprogram.runtime.conversation.process_runner as process_runner
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.runtime.execution.projections.dag as exec_dag
     from openprogram.runtime.conversation.turn_runtime.runtime_attach import (
         _wrap_agentic_runtime_block,
@@ -1073,7 +1062,7 @@ def test_defer_sidecar_set() -> None:
 
 
 def test_split_partitions_provider_vs_catalog() -> None:
-    from openprogram.programs._host.runtime import split_tools_for_dispatch
+    from openprogram.programs._host.tool_search import split_tools_for_dispatch
 
     @function(name="common")
     def common() -> str:
@@ -1092,8 +1081,10 @@ def test_split_partitions_provider_vs_catalog() -> None:
 
 def test_tool_search_promotes_deferred_into_provider_list() -> None:
     from openprogram.models.providers.types import ToolResultMessage
-    from openprogram.programs._host.runtime import (
-        loaded_tools, split_tools_for_dispatch, tool_search,
+    from openprogram.programs._host.tool_search import (
+        loaded_tools,
+        split_tools_for_dispatch,
+        tool_search,
     )
 
     @function(name="lazy_tool", defer=True)
@@ -1117,7 +1108,7 @@ def test_tool_search_promotes_deferred_into_provider_list() -> None:
 
 
 def test_tool_search_handles_unknown_names() -> None:
-    from openprogram.programs._host.runtime import tool_search
+    from openprogram.programs._host.tool_search import tool_search
     result = _run(tool_search.execute(
         "c1", {"select": "select:no_such_tool"}, None, None
     ))
@@ -1130,7 +1121,7 @@ def test_tool_search_handles_unknown_names() -> None:
 
 def test_tool_search_capitalized_names_use_only_current_scope() -> None:
     from openprogram.programs._host import runtime
-    from openprogram.programs._host.runtime import install_allowed_tool_names, tool_search
+    from openprogram.programs._host.tool_search import install_allowed_tool_names, tool_search
 
     @function(name="bash")
     def bash() -> str:
@@ -1154,10 +1145,7 @@ def test_tool_search_capitalized_names_use_only_current_scope() -> None:
 
 
 def test_tool_search_cannot_load_program_outside_resolved_scope() -> None:
-    from openprogram.programs._host.runtime import (
-        install_allowed_tool_names,
-        tool_search,
-    )
+    from openprogram.programs._host.tool_search import install_allowed_tool_names, tool_search
 
     @function(name="allowed_report", defer=True)
     def allowed_report() -> str:
@@ -1188,9 +1176,8 @@ def test_a_loaded_tool_whose_server_disconnects_stays_and_says_why() -> None:
     the server is disconnected, and a reconnect brings the real tool back."""
     from openprogram.models.providers.shared.tool_loads import loaded_records
     from openprogram.models.providers.types import ToolResultMessage
-    from openprogram.programs._host.runtime import (
-        _departed, mark_unavailable, split_tools_for_dispatch, tool_search, unregister,
-    )
+    from openprogram.programs._host.runtime import _departed, mark_unavailable, unregister
+    from openprogram.programs._host.tool_search import split_tools_for_dispatch, tool_search
 
     @function(name="linear__create_issue", defer=True)
     def create_issue(title: str) -> str:
@@ -1237,7 +1224,7 @@ def test_a_stopped_or_failed_search_loads_nothing() -> None:
 
 def test_deferred_catalog_text_format() -> None:
     """Turn-start context names the deferred tools, without descriptions."""
-    from openprogram.programs._host.runtime import deferred_catalog_text
+    from openprogram.programs._host.tool_search import deferred_catalog_text
     block = deferred_catalog_text([("CronCreate", "Create a cron job"),
                                     ("WebFetch",   "Fetch a URL")])
     assert "deferred tools" in block

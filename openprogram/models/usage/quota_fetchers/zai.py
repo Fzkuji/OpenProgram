@@ -12,6 +12,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from ..quota import SOURCE_ENDPOINT, QuotaLimit, window_label
+from . import number
 
 PROVIDERS = ("zai",)
 VERIFIED = False
@@ -34,15 +35,6 @@ def request(cred: Any) -> tuple[str, dict, Optional[str]]:
     return f"{origin}/api/monitor/usage/quota/limit", {"Authorization": cred.token}, origin
 
 
-def _number(value: Any) -> Optional[float]:
-    if isinstance(value, bool):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def parse(payload: Any, now: float) -> list[QuotaLimit]:
     data = payload.get("data") if isinstance(payload, dict) else None
     items = data.get("limits") if isinstance(data, dict) else None
@@ -50,13 +42,13 @@ def parse(payload: Any, now: float) -> list[QuotaLimit]:
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict) or not isinstance(item.get("type"), str):
             continue
-        percent = _number(item.get("percentage"))
+        percent = number(item.get("percentage"))
         if percent is None:
             continue
-        count = int(_number(item.get("number")) or 1)
-        unit = _number(item.get("unit"))
+        count = int(number(item.get("number")) or 1)
+        unit = number(item.get("unit"))
         minutes = _UNIT_MINUTES.get(int(unit)) * count if unit is not None and int(unit) in _UNIT_MINUTES else None
-        reset = _number(item.get("nextResetTime"))
+        reset = number(item.get("nextResetTime"))
         if reset is not None and reset > 1e12:
             reset /= 1000.0
         used = max(0.0, min(100.0, percent))

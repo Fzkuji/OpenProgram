@@ -22,10 +22,10 @@ class Socket:
 @pytest.fixture
 def invocation(tmp_path, monkeypatch):
     from openprogram.runtime.agent_registry import manager
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     from openprogram.runtime.execution import ExecutionStore, RuntimeControlService, AttemptStore, DriverRegistry
 
     executions = ExecutionStore(tmp_path / 'executions.sqlite3')
@@ -49,7 +49,7 @@ def invocation(tmp_path, monkeypatch):
     }, replace_tool_policy=True)
     db = SessionDB(tmp_path / 'sessions')
     databases = [db]
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: db)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     monkeypatch.setattr(server, '_sessions', {})
     monkeypatch.setattr(server, '_running_tasks', {})
     monkeypatch.setattr(server, '_msg_cache', {})
@@ -57,7 +57,7 @@ def invocation(tmp_path, monkeypatch):
     monkeypatch.setattr(server, '_user_pinned_provider', 'unrelated')
     monkeypatch.setattr(server, '_user_pinned_model', 'global-model')
     monkeypatch.setattr(server, '_emit_running_task_event', lambda *a, **k: None)
-    monkeypatch.setattr('openprogram.interfaces.server.ws_actions.session.broadcast_sessions_list', lambda: None)
+    monkeypatch.setattr('openprogram.interfaces.server.websocket_actions.session.broadcast_sessions_list', lambda: None)
     monkeypatch.setattr('openprogram.runtime.conversation.surface_context.capture', lambda *a, **k: None)
     class Thread:
         def __init__(self, **kwargs):
@@ -66,7 +66,7 @@ def invocation(tmp_path, monkeypatch):
             pass
         def is_alive(self):
             return True
-    fake_threads_started_by(monkeypatch, 'openprogram.interfaces.server.ws_actions.chat.turn_launch', Thread)
+    fake_threads_started_by(monkeypatch, 'openprogram.interfaces.server.websocket_actions.chat.turn_launch', Thread)
     requests = []
     admissions = []
     original = CanonicalAgentAdapter.admit

@@ -195,9 +195,6 @@ class LoopDriver:
     def transport(self) -> Transport:
         return self._transport
 
-    def set_transport(self, value: Transport) -> None:
-        self._transport = value
-
     @property
     def max_retry_delay_ms(self) -> int | None:
         return self._max_retry_delay_ms
@@ -232,12 +229,6 @@ class LoopDriver:
     def set_thinking_level(self, level: ThinkingLevel) -> None:
         self._state.thinking_level = level
 
-    def set_follow_up_mode(self, mode: str) -> None:
-        self._follow_up_mode = mode
-
-    def get_follow_up_mode(self) -> str:
-        return self._follow_up_mode
-
     def set_tools(self, tools: list[AgentTool]) -> None:
         self._state.tools = tools
 
@@ -247,21 +238,9 @@ class LoopDriver:
     def append_message(self, message: AgentMessage) -> None:
         self._state.messages = [*self._state.messages, message]
 
-    def clear_messages(self) -> None:
-        self._state.messages = []
-
     def follow_up(self, message: AgentMessage) -> None:
         """Queue a follow-up message to be processed after the agent finishes."""
         self._follow_up_queue.append(message)
-
-    def clear_follow_up_queue(self) -> None:
-        self._follow_up_queue = []
-
-    def clear_all_queues(self) -> None:
-        self._follow_up_queue = []
-
-    def has_queued_messages(self) -> bool:
-        return bool(self._follow_up_queue)
 
     async def _async_dequeue_follow_up(self) -> list[AgentMessage]:
         return self._dequeue_follow_up_messages()
@@ -489,7 +468,7 @@ class LoopDriver:
             err_reason = err_retryable = err_retry_after_s = err_cause = None
             if not is_aborted:
                 try:
-                    from openprogram.models.providers.utils.failures.errors import failure_cause, taxonomy_fields
+                    from openprogram.models.providers.failures.errors import failure_cause, taxonomy_fields
                     err_reason, err_retryable, err_retry_after_s = taxonomy_fields(err)
                     err_cause = failure_cause(err)
                 except Exception:

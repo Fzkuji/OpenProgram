@@ -77,16 +77,4 @@ def recover_session_rewinds(session_id: str, *, store=None) -> list[dict]:
         return recovered + journal.recover_history_intents()
 
 
-def recover_all_rewinds() -> int:
-    from openprogram.state.store.session.session_store import default_store
-
-    store = default_store()
-    recovered = 0
-    for session in store.list_sessions(limit=100_000, include_archived=True):
-        session_id = session.get("id")
-        if session_id:
-            recovered += len(recover_session_rewinds(session_id, store=store))
-    return recovered
-
-
-__all__ = ["cas_for_intent", "head", "recover_all_rewinds", "recover_session_rewinds"]
+__all__ = ["cas_for_intent", "head", "recover_session_rewinds"]

@@ -744,7 +744,7 @@ class ScriptPage:
 
     def _click(self, args: dict[str, Any]) -> dict[str, Any]:
         click = pa.click_options(args)
-        hold = _seconds(args.get("seconds"))
+        hold = pa.hold_seconds(args.get("seconds"))
         point = self._point(args)
         button = {"left": 0, "middle": 1, "right": 2}[click["button"]]
         presses: list[dict[str, Any]] = [{"type": "pointerMove", "x": point["x"], "y": point["y"]}]
@@ -763,7 +763,7 @@ class ScriptPage:
         return self._after("clicked")
 
     def _hover(self, args: dict[str, Any]) -> dict[str, Any]:
-        rest = _seconds(args.get("seconds"), 0.8)
+        rest = pa.hold_seconds(args.get("seconds"), 0.8)
         point = self._point(args)
         if point["hidden"] or not self._pointer([{"type": "pointerMove", "x": point["x"], "y": point["y"]}], []):
             self._checked(self._page({"action": "hover", **_named(args, ""), **self._css(args)}))
@@ -772,7 +772,7 @@ class ScriptPage:
         return self._after("hovered")
 
     def _drag(self, args: dict[str, Any]) -> dict[str, Any]:
-        hold = _seconds(args.get("seconds"))
+        hold = pa.hold_seconds(args.get("seconds"))
         start, end = self._point(args), self._point(args, "to_")
         moves = [{"type": "pointerMove", "x": start["x"], "y": start["y"]}, {"type": "pointerDown", "button": 0},
                  {"type": "pointerMove", "x": end["x"], "y": end["y"], "duration": 300}]
@@ -801,7 +801,7 @@ class ScriptPage:
         written = str(args.get("key") or "").strip()
         if not written:
             raise pa.ActionError("key_required", "press_key needs key, such as Return or ctrl+a")
-        hold = _seconds(args.get("seconds"))
+        hold = pa.hold_seconds(args.get("seconds"))
         modifiers, key = chord(written)
         said = self._key(modifiers, key, hold, _named(args, ""))
         return self._after(f"pressed {written}{said}")
@@ -869,16 +869,6 @@ def _named(args: Mapping[str, Any], prefix: str) -> dict[str, Any]:
         if value not in (None, ""):
             out[f"{prefix}{key}"] = str(value)
     return out
-
-
-def _seconds(value: Any, default: float = 0.0) -> float:
-    try:
-        seconds = float(default if value in (None, "") else value)
-    except (TypeError, ValueError):
-        raise pa.ActionError("invalid_seconds", "seconds must be a number") from None
-    if not 0 <= seconds <= 10:
-        raise pa.ActionError("invalid_seconds", "seconds must be between 0 and 10")
-    return seconds
 
 
 __all__ = ["LIBRARY", "ScriptError", "ScriptPage", "Unsupported", "chord", "key_code", "page_script", "serialized"]

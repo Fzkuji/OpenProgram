@@ -121,7 +121,7 @@ export async function loadSubAgentTranscript(
 
 /** A reply refusing the request itself: asking again gets the same. Any
  *  other error the reply names is the server failing to read the branch
- *  this time (ws_actions/sub_agent.py), which a later read can get past. */
+ *  this time (websocket_actions/sub_agent.py), which a later read can get past. */
 export function subAgentReadRefused(error: string): boolean {
   return /\brequired\b/.test(error);
 }

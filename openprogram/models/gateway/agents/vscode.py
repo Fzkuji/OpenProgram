@@ -42,6 +42,7 @@ from typing import Any, Optional
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
 from .base import ROOT, Agent, App, Field, Members, Pick, Wiring, Write, app_bundles, find_tool, taken
+from openprogram.host._platform.filesystem import read_json_or_none
 
 GROUP_NAME = "openprogram"
 #: chat.defaultModel, a key with a dot in it, escaped for dotted key paths.
@@ -112,13 +113,6 @@ def dirs(kind: Kind) -> tuple[Path, Path]:
     return cfg / kind.folder / "User", home / kind.ext_folder / "extensions"
 
 
-def _read_json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 def scoop_shim(bin_path: str) -> str:
     """The launcher a Scoop shim stands for (the ``path =`` line of the .shim beside it)."""
     try:
@@ -158,7 +152,7 @@ def portable_at(kind: Kind, root: Path, app_path: Path) -> tuple[Optional[Path],
     """The data folder of the build at ``root`` when it is portable, as VS
     Code's configurePortable decides it; ``ours`` False when its product.json
     names another editor (a fork's launcher called code)."""
-    product = _read_json(root / "product.json")
+    product = read_json_or_none(root / "product.json")
     read = isinstance(product, dict)
     name = (product or {}).get("applicationName") or "" if read else ""
     if read and name and name != kind.bin:
@@ -218,7 +212,7 @@ def code_binary(bin_path: str, app: str) -> bool:
     if folder.name.lower() != "bin":
         return True
     for path in (folder.parent / "product.json", folder.parent / "resources" / "app" / "product.json"):
-        product = _read_json(path)
+        product = read_json_or_none(path)
         if not isinstance(product, dict):
             continue
         name = str(product.get("applicationName") or "").strip()
@@ -235,7 +229,7 @@ def profiles(user: Path) -> tuple[list[Path], list[Path]]:
     the default: VS Code lists them in globalStorage/storage.json's
     userDataProfiles; a profile set to use the default's settings or models
     (useDefaultFlags) has none of that kind, one whose folder is gone none."""
-    data = _read_json(user / "globalStorage" / "storage.json")
+    data = read_json_or_none(user / "globalStorage" / "storage.json")
     settings: list[Path] = []
     models: list[Path] = []
     if not isinstance(data, dict):
@@ -303,7 +297,7 @@ def chat_installed(folder: Path) -> tuple[Optional[Path], str, bool]:
     """The folder of the Copilot Chat installed in an extensions folder: the
     one extensions.json lists, else the highest version not marked obsolete.
     ``found`` is False only when the folder was read and has none."""
-    listed = _read_json(folder / "extensions.json")
+    listed = read_json_or_none(folder / "extensions.json")
     if isinstance(listed, list):
         for entry in listed:
             if not isinstance(entry, dict):
@@ -322,7 +316,7 @@ def chat_installed(folder: Path) -> tuple[Optional[Path], str, bool]:
         return None, "", False
     except OSError:
         return None, "", True
-    obsolete = _read_json(folder / ".obsolete") or {}
+    obsolete = read_json_or_none(folder / ".obsolete") or {}
     at: Optional[Path] = None
     version = ""
     for entry in entries:
@@ -341,7 +335,7 @@ def chat_of(folder: Path) -> Chat:
     at, version, found = chat_installed(folder)
     if not found:
         return Chat(ENDPOINT, none=True)
-    package = _read_json(at / "package.json") if at is not None else None
+    package = read_json_or_none(at / "package.json") if at is not None else None
     if not isinstance(package, dict):
         return Chat(ENDPOINT, version)
     version = version or str(package.get("version") or "")
@@ -379,10 +373,6 @@ def models_url(at: Wiring) -> str:
     """The gateway's Chat Completions URL: a Custom Endpoint model's url that
     ends in /chat/completions is asked as it is."""
     return at.base("openai-chat") + "/chat/completions"
-
-
-def group_of(vendor: str) -> dict[str, str]:
-    return {"vendor": vendor, "name": GROUP_NAME}
 
 
 def group_json(at: Wiring, vendor: str) -> dict[str, Any]:
@@ -426,7 +416,6 @@ def ours(models: Path) -> tuple[Optional[dict[str, Any]], str]:
         return None, ""
     if not text.strip():
         return None, ""
-    import json
     from ..edit.jsonc import to_json
     try:
         groups = json.loads(to_json(text) or "")

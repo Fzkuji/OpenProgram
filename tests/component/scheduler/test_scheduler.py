@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-import hashlib
-import json
 import threading
 import time
 from types import SimpleNamespace
@@ -17,13 +15,11 @@ import pytest
 def scheduler_env(tmp_path, monkeypatch):
     import openprogram.state.paths as paths
     from openprogram.runtime.permissions import authority
-    from openprogram.runtime.scheduler import store as task_store
 
     schedule = tmp_path / "scheduler" / "tasks.json"
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     authority._reset_owner_cache_for_tests()
     monkeypatch.setenv("OPENPROGRAM_SCHEDULER_PATH", str(schedule))
-    monkeypatch.delenv(task_store.DEFAULT_CRON_ENV, raising=False)
     return tmp_path, schedule
 
 
@@ -91,63 +87,10 @@ def test_scheduler_default_path_is_profile_scoped(tmp_path, monkeypatch):
     from openprogram.runtime.scheduler import store as task_store
 
     monkeypatch.delenv(task_store.DEFAULT_SCHEDULER_ENV, raising=False)
-    monkeypatch.delenv(task_store.DEFAULT_CRON_ENV, raising=False)
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "profile")
     assert task_store._resolve_path() == str(
         tmp_path / "profile" / "scheduler" / "tasks.json"
     )
-
-
-def test_scheduler_moves_legacy_cron_store_with_signing_state(tmp_path, monkeypatch):
-    import openprogram.state.paths as paths
-    from openprogram.runtime.scheduler import store as task_store
-
-    monkeypatch.delenv(task_store.DEFAULT_SCHEDULER_ENV, raising=False)
-    monkeypatch.delenv(task_store.DEFAULT_CRON_ENV, raising=False)
-    state = tmp_path / "profile"
-    legacy = state / "cron"
-    legacy.mkdir(parents=True)
-    (legacy / "schedule.json").write_text('{"entries": []}\n')
-    (legacy / ".signing-key").write_bytes(b"k" * 32)
-    (legacy / "worker-state.json").write_text("{}\n")
-    monkeypatch.setattr(paths, "get_state_dir", lambda: state)
-
-    resolved = task_store._resolve_path()
-    target = state / "scheduler"
-    assert resolved == str(target / "tasks.json")
-    assert (target / ".signing-key").read_bytes() == b"k" * 32
-    assert (target / "worker-state.json").is_file()
-    assert not (legacy / "schedule.json").exists()
-
-
-def test_legacy_cron_store_migration_is_concurrency_safe(tmp_path, monkeypatch):
-    import openprogram.state.paths as paths
-    from openprogram.runtime.scheduler import store as task_store
-
-    monkeypatch.delenv(task_store.DEFAULT_SCHEDULER_ENV, raising=False)
-    monkeypatch.delenv(task_store.DEFAULT_CRON_ENV, raising=False)
-    state = tmp_path / "profile"
-    legacy = state / "cron"
-    (legacy / "logs").mkdir(parents=True)
-    (legacy / "schedule.json").write_text('{"entries": []}\n')
-    (legacy / ".signing-key").write_bytes(b"k" * 32)
-    (legacy / "worker-state.json").write_text("{}\n")
-    (legacy / "logs" / "old.log").write_text("old\n")
-    monkeypatch.setattr(paths, "get_state_dir", lambda: state)
-    original_move = task_store.shutil.move
-
-    def slow_move(source, target):
-        time.sleep(0.02)
-        return original_move(source, target)
-
-    monkeypatch.setattr(task_store.shutil, "move", slow_move)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        resolved = list(pool.map(lambda _index: task_store._resolve_path(), range(2)))
-    target = state / "scheduler"
-    assert resolved == [str(target / "tasks.json")] * 2
-    assert (target / ".signing-key").read_bytes() == b"k" * 32
-    assert (target / "worker-state.json").is_file()
-    assert (target / "logs" / "old.log").read_text() == "old\n"
 
 
 def test_scheduler_resolves_memory_refs_at_execution_time(scheduler_env):
@@ -546,82 +489,6 @@ def test_scheduler_rejects_unresolved_memory_refs_before_persisting(scheduler_en
     assert service.list_tasks() == []
 
 
-def test_legacy_open_commitments_migrate_once_and_archive_source(
-    scheduler_env,
-):
-    from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.state.memory import store
-    from openprogram.runtime.scheduler import migration, service
-
-    _tmp_path, _schedule = scheduler_env
-    memory_root = store.ensure()
-    legacy = memory_root / "commitments.jsonl"
-    legacy.write_text(
-        json.dumps({
-            "id": "com_0123456789abcdef",
-            "text": "Submit the rebuttal.",
-            "due": "2026-08-15",
-            "speaker_id": "owner",
-            "source": "src_1",
-            "source_quote": "I will submit the rebuttal.",
-            "status": "open",
-            "status_source": None,
-            "status_quote": None,
-            "status_changed_at": None,
-            "notification_steps": [],
-        }) + "\n",
-        encoding="utf-8",
-    )
-
-    assert migration.migrate_legacy_commitments(
-        memory_root=memory_root,
-        cwd=str(memory_root),
-        authority=local_owner_authority(),
-    ) == 1
-    assert migration.migrate_legacy_commitments(
-        memory_root=memory_root,
-        cwd=str(memory_root),
-        authority=local_owner_authority(),
-    ) == 0
-    tasks = service.list_tasks()
-    assert len(tasks) == 1
-    assert tasks[0]["type"] == "once"
-    assert tasks[0]["legacy_commitment_id"] == "com_0123456789abcdef"
-    assert tasks[0]["run_at"].startswith("2026-08-15T09:00:00")
-    assert not legacy.exists()
-    assert migration.legacy_archive_path().is_file()
-
-
-def test_legacy_commitment_migration_is_serialized(scheduler_env):
-    from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.state.memory import store
-    from openprogram.runtime.scheduler import migration, service
-
-    _tmp_path, _schedule = scheduler_env
-    memory_root = store.ensure()
-    (memory_root / "commitments.jsonl").write_text(
-        json.dumps({
-            "id": "com_1122334455667788",
-            "text": "Migrate once.",
-            "due": "2026-08-15",
-            "status": "open",
-        }) + "\n",
-        encoding="utf-8",
-    )
-
-    def migrate(_index):
-        return migration.migrate_legacy_commitments(
-            memory_root=memory_root,
-            cwd=str(memory_root),
-            authority=local_owner_authority(),
-        )
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = sorted(pool.map(migrate, range(2)))
-    assert results == [0, 1]
-    assert len(service.list_tasks()) == 1
-
-
 def test_scheduler_tool_names_and_authority_compatibility():
     from openprogram.runtime.permissions.tool_authority import capability_for_tool
     from openprogram.programs import agent_tools
@@ -635,72 +502,6 @@ def test_scheduler_tool_names_and_authority_compatibility():
         assert capability_for_tool(name, {"action": "update"}) == "schedule.manage"
         assert capability_for_tool(name, {"action": "delete"}) == "schedule.manage"
         assert capability_for_tool(name, {"action": "list"}) == "fs.read"
-
-
-def test_legacy_migration_preserves_a_new_source_when_archive_exists(
-    scheduler_env,
-):
-    from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.state.memory import store
-    from openprogram.runtime.scheduler import migration
-
-    _tmp_path, _schedule = scheduler_env
-    memory_root = store.ensure()
-    source = memory_root / "commitments.jsonl"
-    source.write_text(json.dumps({
-        "id": "com_fedcba9876543210",
-        "text": "Review the new source.",
-        "due": None,
-        "status": "open",
-    }) + "\n", encoding="utf-8")
-    archive = migration.legacy_archive_path()
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    archive.write_text("previous archive\n", encoding="utf-8")
-
-    assert migration.migrate_legacy_commitments(
-        memory_root=memory_root,
-        cwd=str(memory_root),
-        authority=local_owner_authority(),
-    ) == 1
-    assert archive.read_text(encoding="utf-8") == "previous archive\n"
-    preserved = list(archive.parent.glob("commitments.*.jsonl"))
-    assert len(preserved) == 1
-    assert "com_fedcba9876543210" in preserved[0].read_text(encoding="utf-8")
-    assert not source.exists()
-
-
-def test_legacy_migration_refuses_to_overwrite_a_conflicting_hash_archive(
-    scheduler_env,
-):
-    from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.state.memory import store
-    from openprogram.runtime.scheduler import migration
-
-    _tmp_path, _schedule = scheduler_env
-    memory_root = store.ensure()
-    source = memory_root / "commitments.jsonl"
-    source_bytes = (json.dumps({
-        "id": "com_0011223344556677",
-        "text": "Keep both archives.",
-        "due": None,
-        "status": "open",
-    }) + "\n").encode()
-    source.write_bytes(source_bytes)
-    archive = migration.legacy_archive_path()
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    archive.write_text("previous archive\n", encoding="utf-8")
-    digest = hashlib.sha256(source_bytes).hexdigest()
-    collision = archive.with_name(f"commitments.{digest}.jsonl")
-    collision.write_text("different content\n", encoding="utf-8")
-
-    with pytest.raises(RuntimeError, match="archive collision"):
-        migration.migrate_legacy_commitments(
-            memory_root=memory_root,
-            cwd=str(memory_root),
-            authority=local_owner_authority(),
-        )
-    assert source.read_bytes() == source_bytes
-    assert collision.read_text(encoding="utf-8") == "different content\n"
 
 
 def test_memory_status_contract_has_no_commitments(scheduler_env):

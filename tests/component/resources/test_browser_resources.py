@@ -46,7 +46,7 @@ def test_retained_browser_page_survives_invocation_and_is_listed(tmp_path, monke
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     db = _conversation(tmp_path)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     store = BrowserResourceStore(tmp_path / "session-resources.db")
     store.retain(
         page_key="page:1", window_id="win", tab_id="tab-a",
@@ -89,7 +89,7 @@ def test_listed_resource_keeps_origin_name_after_head_moves(tmp_path, monkeypatc
     db = _conversation(tmp_path)
     db.set_branch_name("parent", "a1", "五页计数器发布验收")
     db.set_branch_name("parent", "a2retry", "retry-fork")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     store = BrowserResourceStore(tmp_path / "session-resources.db")
     store.retain(
         page_key="page:1", window_id="win", tab_id="tab-a",
@@ -149,7 +149,7 @@ def test_resource_endpoint_reuses_branch_graph_within_each_request(tmp_path, mon
     db = _conversation(tmp_path)
     db.set_branch_name("parent", "a1", "original")
     db.set_branch_name("parent", "a2retry", "retry")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: None)
     _scope(monkeypatch, lambda *args: ())
     monkeypatch.setattr(processes, "_authorize", lambda *args: None)
@@ -300,7 +300,7 @@ def test_control_rejects_stale_generation_and_does_not_label_paused_from_request
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     db = _conversation(tmp_path)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     store = BrowserResourceStore(tmp_path / "session-resources.db")
     store.retain(
         page_key="page:1", window_id="win", tab_id="tab-a", title="Plans",
@@ -389,7 +389,7 @@ def test_operation_event_uses_operating_execution_branch_not_first_association(
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     db = _conversation(tmp_path)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     store = BrowserResourceStore()
     store.retain(
         page_key="page:shared", window_id="win", tab_id="tab-a", title="Shared",
@@ -453,7 +453,7 @@ def test_completed_owner_becomes_idle_when_page_is_released_and_effects_are_clea
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     db = _conversation(tmp_path)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     store = BrowserResourceStore()
     store.retain(
         page_key="page:term", window_id="win", tab_id="tab-a", title="Done",
@@ -495,7 +495,7 @@ def test_terminal_unknown_effects_stay_stop_unconfirmed(
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     db = _conversation(tmp_path)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     store = BrowserResourceStore()
     store.retain(
         page_key="page:fail", window_id="win", tab_id="tab-a", title="Failed",
@@ -548,7 +548,7 @@ def test_wait_open_projects_waiting_and_resume_does_not_continue(tmp_path, monke
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     db = _conversation(tmp_path)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     store = BrowserResourceStore(tmp_path / "session-resources.db")
     store.retain(
         page_key="page:wait", window_id="win", tab_id="tab-a", title="Plans",
@@ -616,7 +616,7 @@ def test_ordinary_paused_execution_still_projects_paused(tmp_path, monkeypatch):
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     db = _conversation(tmp_path)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     store = BrowserResourceStore()
     store.retain(
         page_key="page:paused", window_id="win", tab_id="tab-a", title="Plans",

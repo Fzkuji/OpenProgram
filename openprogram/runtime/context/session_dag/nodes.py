@@ -11,29 +11,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-from openprogram.state.store.session.nodes import Call, Graph
+from openprogram.state.store.session.nodes import Graph
 from openprogram.state.store.session.reading.summaries import active_summary_for_chain, summary_covers_ids
 
 
 # Helpers (operate purely on a Graph)
-
-
-def last_user_message(graph: Graph) -> Optional[Call]:
-    """Most recent user-role Call, or None."""
-    for n in reversed(list(graph)):
-        if n.is_user():
-            return n
-    return None
-
-
-def linear_back_to(graph: Graph, target_id: str) -> list[str]:
-    """All nodes with seq >= target.seq, in seq order (oldest first).
-    Inclusive at both ends. Raises if target not in graph.
-    """
-    if target_id not in graph:
-        raise ValueError(f"target {target_id!r} not in graph")
-    target_seq = graph[target_id].seq
-    return [n.id for n in graph if n.seq >= target_seq]
 
 
 def spawn_job(function_call_id: str, graph: Graph) -> list[str]:
@@ -50,114 +32,6 @@ def spawn_job(function_call_id: str, graph: Graph) -> list[str]:
     if isinstance(task, dict) and task.get("node_id") in graph:
         return [task["node_id"]]
     return []
-
-
-def branch_terminals(spawn_function_call_id: str, graph: Graph) -> list[str]:
-    """Walk the caller tree under ``spawn_function_call_id``,
-    returning the terminal (deepest, latest-seq) descendant for each
-    direct child branch.
-
-    A "child branch" starts with a node whose ``caller`` points
-    at the spawn call. The terminal is found by following caller
-    children further down (max seq at each level).
-    """
-    direct_children = [
-        n.id for n in graph if n.caller == spawn_function_call_id
-    ]
-    out: list[str] = []
-    for child in direct_children:
-        cur = child
-        while True:
-            descendants = [
-                n.id for n in graph if n.caller == cur
-            ]
-            if not descendants:
-                break
-            cur = max(descendants, key=lambda nid: graph[nid].seq)
-        out.append(cur)
-    return out
-
-
-def branch_internal(
-    spawn_function_call_id: str,
-    terminal_id: str,
-    graph: Graph,
-) -> list[str]:
-    """All nodes in the caller lineage from a spawn code Call
-    down to ``terminal_id``, in seq order (oldest first), inclusive
-    of both endpoints.
-    """
-    out: list[str] = []
-    cur: Optional[str] = terminal_id
-    seen: set[str] = set()
-    while cur is not None and cur in graph:
-        if cur in seen:
-            break
-        seen.add(cur)
-        out.append(cur)
-        if cur == spawn_function_call_id:
-            break
-        cur = graph[cur].caller or None
-    if not out or out[-1] != spawn_function_call_id:
-        raise ValueError(
-            f"{terminal_id!r} is not in a caller lineage rooted at "
-            f"{spawn_function_call_id!r}"
-        )
-    out.reverse()
-    return out
-
-
-def fold_history(current_node_id: str, graph: Graph) -> list[str]:
-    """Fold prior turns into (opening user-Call, closing llm-Call) pairs,
-    and include every node from the current turn through current_node_id.
-    """
-    if current_node_id not in graph:
-        raise ValueError(f"{current_node_id!r} not in graph")
-
-    # Find the user-Call that opened the current turn: the user-role
-    # node with the largest seq that's still <= current.seq.
-    current_seq = graph[current_node_id].seq
-    current_turn_id: Optional[str] = None
-    for n in graph:
-        if n.seq > current_seq:
-            break
-        if n.is_user():
-            current_turn_id = n.id
-    if current_turn_id is None:
-        # No user msg before current — treat current as the start.
-        current_turn_id = current_node_id
-
-    turns: list[list[str]] = []
-    current: list[str] = []
-    for n in graph:
-        if n.is_user():
-            if current:
-                turns.append(current)
-            current = [n.id]
-        else:
-            current.append(n.id)
-        if n.id == current_node_id:
-            cutoff = current.index(current_node_id) + 1
-            current = current[:cutoff]
-            break
-    if current:
-        turns.append(current)
-
-    out: list[str] = []
-    for bucket in turns:
-        if current_turn_id in bucket:
-            out.extend(bucket)
-            break
-        user_id = bucket[0]
-        final_llm = None
-        for nid in reversed(bucket):
-            if graph[nid].is_llm():
-                final_llm = nid
-                break
-        out.append(user_id)
-        if final_llm is not None:
-            out.append(final_llm)
-    return out
 
 
 def _is_root(graph: Graph, node_id: str) -> bool:
@@ -463,12 +337,7 @@ def render_context(
 
 
 __all__ = [
-    "last_user_message",
-    "linear_back_to",
     "spawn_job",
-    "branch_terminals",
-    "branch_internal",
-    "fold_history",
     "summary_covers_ids",
     "active_summary_for_chain",
     "render_spine",

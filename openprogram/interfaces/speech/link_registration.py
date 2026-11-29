@@ -2,11 +2,11 @@
 
 ``openprogram.runtime.speech_link`` is how core code turns audio into text
 without importing this interface. This module implements it with
-:mod:`openprogram.interfaces.speech.stt` and registers it when
+:mod:`openprogram.interfaces.speech.speech_to_text` and registers it when
 ``openprogram.interfaces.speech`` is imported.
 
-The operation looks ``stt.transcribe`` up when it runs, so the engines load
-on first use and a test that patches ``stt.transcribe`` is seen.
+The operation looks ``speech_to_text.transcribe`` up when it runs, so the engines load
+on first use and a test that patches ``speech_to_text.transcribe`` is seen.
 """
 from __future__ import annotations
 
@@ -17,16 +17,16 @@ class SpeechToText:
     """Speech to text with the engine chosen in Settings → Voice."""
 
     def transcribe(self, audio: bytes) -> dict[str, str]:
-        from openprogram.interfaces.speech import stt
-        return stt.transcribe(audio)
+        from openprogram.interfaces.speech import speech_to_text
+        return speech_to_text.transcribe(audio)
 
     def transcribe_segments(self, audio: bytes, language: str = "") -> dict:
-        from openprogram.interfaces.speech import stt
-        return stt.transcribe_segments(audio, language or "auto")
+        from openprogram.interfaces.speech import speech_to_text
+        return speech_to_text.transcribe_segments(audio, language or "auto")
 
     def transcribe_file(self, path: str, language: str = "") -> dict:
         from pathlib import Path
-        from openprogram.interfaces.speech import audio, stt
+        from openprogram.interfaces.speech import audio, speech_to_text
         try:
             wav = audio.to_wav(Path(path))
         except audio.AudioError as exc:
@@ -35,7 +35,7 @@ class SpeechToText:
         if peak < audio.SILENCE_PEAK:
             # Whisper invents text ("Thank you.") for silent audio.
             return {"duration_ms": duration, "silent": True, "segments": [], "engine": "", "model": ""}
-        result = stt.transcribe_segments(wav, language or "auto")
+        result = speech_to_text.transcribe_segments(wav, language or "auto")
         return {"duration_ms": duration, "silent": False, **result}
 
     def diarize(self, chunks: list[tuple[int, str]]) -> list[tuple[int, int, int]]:
@@ -54,9 +54,9 @@ class SpeechToText:
             raise speech_link.DiarizationUnavailable(exc.reason, str(exc)) from exc
 
     def readiness(self) -> dict:
-        from openprogram.interfaces.speech import audio, stt
+        from openprogram.interfaces.speech import audio, speech_to_text
         try:
-            speech = stt.resolve_engine() is not None
+            speech = speech_to_text.resolve_engine() is not None
         except Exception:
             speech = False
         return {"speech": speech, "ffmpeg": audio.ffmpeg() is not None, "ffmpeg_missing": audio.MISSING}

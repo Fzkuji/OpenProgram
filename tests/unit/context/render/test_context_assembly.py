@@ -22,11 +22,10 @@ import pytest
 
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.runtime.agent import turn_request as agent_turn_request
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.context.prompt_assembly import components as C
 from openprogram.runtime.context.prompt_assembly.system_prompt_node import (
     NODE_NAME,
-    is_context_node,
     latest_recorded_prompt,
     prompt_hash,
     record_system_prompt,
@@ -83,7 +82,7 @@ def _capturing_stream(sink: list):
 @pytest.fixture
 def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     return db
 
 
@@ -298,6 +297,11 @@ def test_toolset_change_keeps_the_recorded_prompt(
     assert len(after_change) == 1
 
 
+def _is_context_node(item) -> bool:
+    name = item.get("name") if isinstance(item, dict) else getattr(item, "name", item)
+    return isinstance(name, str) and name.startswith("context/")
+
+
 def test_context_nodes_are_hidden_from_the_chat_views(tmp_db: SessionDB):
     sink: list = []
     _run_turn("hi", sink, session_id="hid1")
@@ -306,8 +310,8 @@ def test_context_nodes_are_hidden_from_the_chat_views(tmp_db: SessionDB):
     # Raw view has it...
     assert any(n.name == NODE_NAME for n in tmp_db.get_nodes("hid1"))
     # ...but no conversation view does.
-    assert not any(is_context_node(m) for m in tmp_db.get_messages("hid1"))
-    assert not any(is_context_node(m) for m in tmp_db.get_branch("hid1"))
+    assert not any(_is_context_node(m) for m in tmp_db.get_messages("hid1"))
+    assert not any(_is_context_node(m) for m in tmp_db.get_branch("hid1"))
     # And it is never offered as a branch to check out.
     branch_ids = {b["head_msg_id"] for b in tmp_db.list_branches("hid1")}
     prompt_ids = {n.id for n in tmp_db.get_nodes("hid1")
@@ -336,8 +340,8 @@ def fake_prefetch(monkeypatch: pytest.MonkeyPatch):
     from openprogram.runtime.agent_registry import manager
     main = manager.AgentSpec(
         id="main", memory_policy_epoch=0,
-        memory={"mode": "read_write", "read_spaces": ["legacy_global"],
-                "write_space": "legacy_global"},
+        memory={"mode": "read_write", "read_spaces": ["global"],
+                "write_space": "global"},
     )
     original_get = manager.get
     monkeypatch.setattr(manager, "get", lambda agent_id: main if agent_id == "main" else original_get(agent_id))

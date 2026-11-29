@@ -20,8 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.runtime.context.session_db import SessionDB
-from openprogram.interfaces.server.ws_actions import project as ws_project
+from openprogram.runtime.context.session_database import SessionDB
+from openprogram.interfaces.server.websocket_actions import project as ws_project
 
 
 class FakeWS:
@@ -36,7 +36,7 @@ class FakeWS:
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """隔离 SessionDB 与项目注册表（state dir 指向 tmp）。"""
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     state = tmp_path / "state"
     state.mkdir()
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)

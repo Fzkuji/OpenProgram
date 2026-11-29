@@ -30,14 +30,14 @@ def _clear_slot(session_id: str) -> None:
 
 
 def test_an_ack_to_a_socket_already_holding_the_chat_adds_nothing():
-    from openprogram.interfaces.server.ws_actions.chat.turn import _join_and_read
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _join_and_read
 
     ws = types.SimpleNamespace(_history_protocol=3, _transcript_views={"held"})
     assert asyncio.run(_join_and_read(ws, "held"))[0] == {}
 
 
 def test_invalid_response_format_error_names_session_and_message():
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     ws = _FakeWS()
     asyncio.run(handle_chat(ws, {
@@ -53,7 +53,7 @@ def test_invalid_response_format_error_names_session_and_message():
 
 
 def test_local_error_frames_carry_a_message_id():
-    from openprogram.interfaces.server.ws_actions.chat.turn_local_command import (
+    from openprogram.interfaces.server.websocket_actions.chat.turn_local_command import (
         _send_local_error,
     )
 
@@ -87,7 +87,7 @@ def test_unusable_skill_is_a_local_reply_not_a_model_turn(
     monkeypatch, chat_env, found, code,
 ):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     import openprogram.extensions.skills.loader as loader
 
     def _resolve(name):
@@ -113,8 +113,8 @@ def test_unusable_skill_is_a_local_reply_not_a_model_turn(
 
 
 def test_skill_body_reaches_the_model_only():
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import _ChatRequest
-    from openprogram.interfaces.server.ws_actions.chat.turn_skill import _skill_model_text
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import _ChatRequest
+    from openprogram.interfaces.server.websocket_actions.chat.turn_skill import _skill_model_text
 
     req = _ChatRequest(
         cmd={}, text="/skill review check src/a.py", session_id="s1",
@@ -136,7 +136,7 @@ def test_skill_body_reaches_the_model_only():
 
 def test_committed_message_is_broadcast_to_other_tabs_only(monkeypatch):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat.turn import _broadcast_user_message
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _broadcast_user_message
 
     sent: list[tuple[dict, object]] = []
     monkeypatch.setattr(
@@ -162,7 +162,7 @@ def test_a_stopped_turn_ends_with_a_clear_that_names_it(monkeypatch):
     """A stop frees the slot while the execution is still ending, so the
     frame it sends still shows the turn; the turn's end sends the clear."""
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat.turn_launch import (
+    from openprogram.interfaces.server.websocket_actions.chat.turn_launch import (
         _AdmittedTurn, _canonical_runner,
     )
 
@@ -212,7 +212,7 @@ def test_a_stopped_turns_end_does_not_announce_the_slots_next_owner(monkeypatch)
     announces the next owner; the compaction announces itself and its
     release clears it by its own name."""
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat.turn_launch import (
+    from openprogram.interfaces.server.websocket_actions.chat.turn_launch import (
         _AdmittedTurn, _canonical_runner,
     )
 
@@ -261,9 +261,9 @@ def test_a_stopped_turns_end_does_not_announce_the_slots_next_owner(monkeypatch)
 @pytest.fixture
 def compact_env(monkeypatch):
     from openprogram.interfaces.server import server as _s
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.runtime.conversation.turn_runtime as turn_runtime
-    from openprogram.interfaces.server.ws_actions.chat import commands
+    from openprogram.interfaces.server.websocket_actions.chat import commands
 
     calls: list[str] = []
     monkeypatch.setattr(
@@ -281,7 +281,7 @@ def compact_env(monkeypatch):
 
 def test_compact_is_refused_while_a_turn_runs(compact_env):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat.commands import handle_compact
+    from openprogram.interfaces.server.websocket_actions.chat.commands import handle_compact
 
     session_id = "compact-busy"
     _clear_slot(session_id)
@@ -302,7 +302,7 @@ def test_compact_is_refused_while_a_turn_runs(compact_env):
 
 def test_compact_holds_the_slot_and_runs_in_the_background(compact_env):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat import commands
+    from openprogram.interfaces.server.websocket_actions.chat import commands
 
     session_id = "compact-idle"
     _clear_slot(session_id)
@@ -330,7 +330,7 @@ def test_compaction_ends_on_the_wire_only_after_its_slot_is_free(compact_env, mo
     must find the conversation idle, so the frame follows the release."""
     from openprogram.interfaces.server import server as _s
     import openprogram.runtime.conversation.turn_runtime as turn_runtime
-    from openprogram.interfaces.server.ws_actions.chat import commands
+    from openprogram.interfaces.server.websocket_actions.chat import commands
 
     session_id = "compact-ending-order"
     _clear_slot(session_id)
@@ -364,7 +364,7 @@ def test_a_compaction_is_the_branchs_operation_on_every_surface(monkeypatch):
     itself with its kind and op_id, a load shows it the same way (no reply
     row, a Stop by op_id), and its release sends the clear that closes it."""
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.session.load import _send_running_task_state
+    from openprogram.interfaces.server.websocket_actions.session.load import _send_running_task_state
 
     session_id = "compact-shown"
     _clear_slot(session_id)
@@ -398,7 +398,7 @@ def test_a_compaction_a_run_state_probe_showed_ends_with_a_clear(monkeypatch):
     """``get_run_state`` hands a client the operation as its running slot
     just as a load does, and its release sends the clear."""
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.session.run_state import handle_get_run_state
+    from openprogram.interfaces.server.websocket_actions.session.run_state import handle_get_run_state
 
     session_id = "compact-run-state"
     _clear_slot(session_id)
@@ -426,7 +426,7 @@ def test_stop_by_op_id_ends_a_compaction(compact_env, monkeypatch):
     the compaction ends and its slot is free."""
     from openprogram.interfaces.server import server as _s
     import openprogram.runtime.conversation.turn_runtime as turn_runtime
-    from openprogram.interfaces.server.ws_actions.chat import commands
+    from openprogram.interfaces.server.websocket_actions.chat import commands
 
     session_id = "compact-stopped"
     _clear_slot(session_id)
@@ -466,8 +466,8 @@ def test_stop_by_op_id_ends_a_compaction(compact_env, monkeypatch):
 
 def test_pre_ack_error_echoes_the_client_request_id(monkeypatch, chat_env):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import _client_request_id
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import _client_request_id
 
     monkeypatch.setattr(_s, "_try_reserve_run", lambda sid, mid, **_k: False)
     ws = _FakeWS()
@@ -488,7 +488,7 @@ def test_a_refused_admission_ends_the_turn_with_its_reason(monkeypatch, chat_env
     """A refusal at admission (too large, a bad image) reaches the sender as
     the turn's error with its code, not as a bare ``handler_error``."""
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat, turn
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat, turn
     from openprogram.runtime.conversation.production_driver import AgentDriverError
 
     def refuse(*_args, **_kwargs):
@@ -513,7 +513,7 @@ def test_a_refused_admission_ends_the_turn_with_its_reason(monkeypatch, chat_env
 
 
 def _local_request(text: str):
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import _ChatRequest
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import _ChatRequest
 
     return _ChatRequest(
         cmd={}, text=text, session_id="s-goal", agent_id=None, thinking_effort=None,
@@ -523,7 +523,7 @@ def _local_request(text: str):
 
 
 def _run_goal_command(monkeypatch, out: dict):
-    from openprogram.interfaces.server.ws_actions.chat import turn_local_command
+    from openprogram.interfaces.server.websocket_actions.chat import turn_local_command
 
     resolved = types.SimpleNamespace(command_name="goal", raw_args="ship it",
                                      local_handler=lambda _ctx, _args: out)
@@ -534,7 +534,7 @@ def _run_goal_command(monkeypatch, out: dict):
 
 
 def test_a_goal_is_set_by_its_labelled_message_with_no_reply_line(monkeypatch):
-    from openprogram.interfaces.server.ws_actions.chat.turn import _build_user_msg
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _build_user_msg
 
     ws, req, goes_on = _run_goal_command(monkeypatch, {
         "text": "Goal saved; working in this conversation.", "send_text": "ship it", "starts_goal": True})
@@ -545,7 +545,7 @@ def test_a_goal_is_set_by_its_labelled_message_with_no_reply_line(monkeypatch):
 
 
 def test_a_goal_that_was_not_set_still_answers_in_text(monkeypatch):
-    from openprogram.interfaces.server.ws_actions.chat.turn import _build_user_msg
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _build_user_msg
 
     ws, req, goes_on = _run_goal_command(monkeypatch, {
         "text": "An unfinished Goal exists; resume or cancel it first", "send_text": None})
@@ -558,7 +558,7 @@ def test_a_goal_that_was_not_set_still_answers_in_text(monkeypatch):
 def _draft_command(monkeypatch, out: dict, cmd: dict):
     """``handle_chat`` for a local command sent from a draft tab: the turn
     phases after run config are stubbed, and what reached them recorded."""
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat, turn, turn_local_command
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat, turn, turn_local_command
     from openprogram.runtime.conversation.production_driver import AgentDriverError
 
     resolved = types.SimpleNamespace(command_name="goal", raw_args="",
@@ -608,7 +608,7 @@ def test_a_reply_only_command_from_a_draft_answers_in_the_draft(monkeypatch, cha
 
 
 def test_the_ack_of_a_goal_message_says_it_set_the_goal(monkeypatch):
-    from openprogram.interfaces.server.ws_actions.chat import turn
+    from openprogram.interfaces.server.websocket_actions.chat import turn
 
     async def no_read(_ws, _sid):
         return {}, lambda: None

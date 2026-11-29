@@ -9,7 +9,6 @@ removed while an update holds the slot.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import json
 import logging
 import os
 from pathlib import Path
@@ -20,6 +19,7 @@ from . import pointer as pointers
 from . import store
 from openprogram.host._platform.runtime_layout import Layout, valid_id
 from .removal import remove_tree
+from openprogram.host._platform.filesystem import read_json_or_none
 
 _log = logging.getLogger(__name__)
 
@@ -51,11 +51,8 @@ class _Updates:
     work_aborted: dict[str, float]
 
 
-def _read_json(path: Path) -> dict | None:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+def _read_json_object(path: Path) -> dict | None:
+    value = read_json_or_none(path)
     return value if isinstance(value, dict) else None
 
 
@@ -66,7 +63,7 @@ def _named_by(request: dict) -> set[str]:
 
 def _queued(root: Path) -> set[str]:
     """Versions that requests waiting in line will need."""
-    entries = (_read_json(root / "queue.json") or {}).get("entries")
+    entries = (_read_json_object(root / "queue.json") or {}).get("entries")
     named: set[str] = set()
     for entry in entries if isinstance(entries, list) else ():
         request = entry.get("request") if isinstance(entry, dict) else None
@@ -84,8 +81,8 @@ def _read_updates(state_dir: Path) -> _Updates:
         return _Updates(False, frozenset(), frozenset(), {})
     pinned = _queued(root)
     for entry in root.iterdir():
-        request = _read_json(entry / "request.json") if entry.is_dir() else None
-        state = _read_json(entry / "state.json") if request is not None else None
+        request = _read_json_object(entry / "request.json") if entry.is_dir() else None
+        state = _read_json_object(entry / "state.json") if request is not None else None
         if request is None or state is None:
             continue
         phase = state.get("phase")
@@ -107,7 +104,7 @@ def _open_shell_version(layout: Layout) -> str | None:
     """The version whose main process an open App has loaded: it still reads files from there."""
     from openprogram.host._platform.processes import process_alive
 
-    shell = _read_json(layout.root / "shell.json") or {}
+    shell = _read_json_object(layout.root / "shell.json") or {}
     name = shell.get("versionId")
     return name if isinstance(name, str) and isinstance(shell.get("pid"), int) and process_alive(shell["pid"]) else None
 

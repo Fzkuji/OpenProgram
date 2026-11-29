@@ -13,7 +13,7 @@ from openprogram.programs.tools.computer_use.computer_use.routing import locks, 
 from openprogram.programs.tools.computer_use.computer_use import tool as entry
 from openprogram.programs.tools.computer_use.computer_use.contract import Call
 from openprogram.programs.tools.computer_use.computer_use.desktop import backends
-from openprogram.programs.tools.computer_use.computer_use.desktop.common import base, tree
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import base, tree
 from openprogram.programs.tools.computer_use.computer_use.providers.window import provider as desktop
 from openprogram.programs.tools.computer_use.computer_use.providers.window import agents as window_agents
 from openprogram.programs.tools.computer_use.computer_use.providers.window import platforms as window_platforms

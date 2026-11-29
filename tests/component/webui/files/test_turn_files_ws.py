@@ -12,8 +12,8 @@ import pytest
 
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore
-from openprogram.interfaces.server.ws_actions import turn_files as tf
-from openprogram.interfaces.server.ws_actions.turn_files import scope as turn_files_scope
+from openprogram.interfaces.server.websocket_actions import turn_files as tf
+from openprogram.interfaces.server.websocket_actions.turn_files import scope as turn_files_scope
 
 
 class FakeWS:
@@ -554,7 +554,7 @@ def test_workspace_review_snapshot_rejects_worktree_content_change(store, tmp_pa
 
 
 def test_workspace_review_page_stales_after_workspace_change(store, tmp_path, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.turn_files import diff as turn_files_diff
+    from openprogram.interfaces.server.websocket_actions.turn_files import diff as turn_files_diff
     original_git_output = turn_files_diff._git_output
     git_calls = []
 
@@ -648,7 +648,7 @@ def _stage_repo(tmp_path, monkeypatch, name="stage-repo"):
     edited[17] = "second change"
     target.write_text("\n".join(edited) + "\n", encoding="utf-8", newline="\n")
     monkeypatch.setattr(tf, "_project_root", lambda _session_id: root)
-    from openprogram.interfaces.server.ws_actions.turn_files import diff as turn_files_diff
+    from openprogram.interfaces.server.websocket_actions.turn_files import diff as turn_files_diff
     monkeypatch.setattr(turn_files_diff, "_staging_allowed", lambda _sid: True)
     return root, target
 
@@ -743,7 +743,7 @@ def test_review_stage_whole_files_and_refuses_where_staging_is_off(store, tmp_pa
     assert {row["rel"] for row in tf._workspace_scope("session", segment="unstaged")["files"]} == {"fresh.py"}
 
     # A conversation in an SSH environment, or another scope, stages nothing.
-    from openprogram.interfaces.server.ws_actions.turn_files import diff as turn_files_diff
+    from openprogram.interfaces.server.websocket_actions.turn_files import diff as turn_files_diff
     monkeypatch.setattr(turn_files_diff, "_staging_allowed", lambda _sid: False)
     remote = tf._workspace_scope("session", segment="unstaged")
     assert remote["staging"] is False
@@ -760,7 +760,7 @@ def test_review_stage_whole_files_and_refuses_where_staging_is_off(store, tmp_pa
 
 
 def test_review_agent_sends_the_scope_diff_and_returns_findings(store, tmp_path, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.turn_files import agent_review
+    from openprogram.interfaces.server.websocket_actions.turn_files import agent_review
 
     root, target = _stage_repo(tmp_path, monkeypatch, "agent-review-repo")
     scope = tf._workspace_scope("session", segment="unstaged")
@@ -794,7 +794,7 @@ def test_review_agent_sends_the_scope_diff_and_returns_findings(store, tmp_path,
 
 
 def test_review_agent_answer_waits_for_a_client_whose_socket_dropped(store, tmp_path, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.turn_files import agent_review
+    from openprogram.interfaces.server.websocket_actions.turn_files import agent_review
 
     _stage_repo(tmp_path, monkeypatch, "agent-review-wait-repo")
     scope = tf._workspace_scope("session", segment="unstaged")
@@ -840,7 +840,7 @@ def test_review_agent_answer_waits_for_a_client_whose_socket_dropped(store, tmp_
 
 
 def test_review_agent_cancel_stops_the_model_call_and_answers_nothing(store, tmp_path, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.turn_files import agent_review
+    from openprogram.interfaces.server.websocket_actions.turn_files import agent_review
 
     _stage_repo(tmp_path, monkeypatch, "agent-review-cancel-repo")
     scope = tf._workspace_scope("session", segment="unstaged")
@@ -1274,7 +1274,7 @@ def test_turn_diff_rejects_symlinked_session_recovery_root(store, tmp_path):
 # ------------------------------------------------------------ hunk revert
 
 def test_reverse_hunk_matches_nearest_block_and_keeps_line_endings():
-    from openprogram.interfaces.server.ws_actions.turn_files.hunk import reverse_hunk
+    from openprogram.interfaces.server.websocket_actions.turn_files.hunk import reverse_hunk
 
     text = "a\r\nX\r\nc\r\nd\r\nX\r\nc\r\n"
     # The diff names line 5; the identical block at line 2 is farther away.

@@ -28,7 +28,7 @@ import pytest
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.runtime.agent import turn_request as agent_turn_request
 from openprogram.runtime.conversation.turn_runtime import titles as title_module
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.agent.runtime import Runtime
 from openprogram.models.providers.types import (
     AssistantMessage,
@@ -96,7 +96,7 @@ def make_text_stream(text: str, *, input_tokens: int = 1):
 @pytest.fixture
 def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     return db
 
 
@@ -514,7 +514,7 @@ def test_trigger_compaction_inserts_summary_and_moves_head(
 
 def test_web_compact_rejects_an_unknown_session(monkeypatch):
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.chat import handle_compact
+    from openprogram.interfaces.server.websocket_actions.chat import handle_compact
 
     class EmptyDB:
         def get_session(self, session_id):
@@ -527,7 +527,7 @@ def test_web_compact_rejects_an_unknown_session(monkeypatch):
         async def send_text(self, payload):
             self.messages.append(json.loads(payload))
 
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: EmptyDB())
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: EmptyDB())
     monkeypatch.setattr(
         server,
         "_get_or_create_session",

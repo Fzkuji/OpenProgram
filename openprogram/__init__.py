@@ -23,7 +23,7 @@ _LAZY = {
     "agent": ("openprogram.runtime.agent.agent_function", "agent"),
     "agent_async": ("openprogram.runtime.agent.agent_function", "agent_async"),
     "Runtime": ("openprogram.runtime.agent.runtime", "Runtime"),
-    "Session": ("openprogram.runtime.agent.follow_up_session", "Session"),
+    "Session": ("openprogram.state.follow_up_session", "Session"),
     "decision": ("openprogram.runtime.agent.decision", None),
 }
 

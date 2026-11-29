@@ -32,7 +32,7 @@ from openprogram.state.store.session.session_store import SessionStore
 @pytest.fixture
 def store(tmp_path, monkeypatch) -> SessionStore:
     value = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: value)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: value)
     import openprogram.state.store.session.session_store as store_module
 
     monkeypatch.setattr(store_module.shared, "_default_store", value)
@@ -581,7 +581,7 @@ def test_known_owner_registration_does_not_scan_unrelated_sessions(monkeypatch):
 
     store = _Store()
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db",
+        "openprogram.runtime.context.session_database.default_db",
         lambda: store,
     )
     from openprogram.runtime.jobs import store as job_store
@@ -642,7 +642,7 @@ def test_a_finished_turn_retires_its_owner_without_scanning_other_sessions(monke
             return []
 
     store = _Store()
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     from openprogram.runtime.jobs import store as job_store
 
     job_lookups: list[tuple[str, str]] = []
@@ -693,7 +693,7 @@ def test_known_owner_registration_skips_job_runner_cache_miss_scan(monkeypatch):
     runner._jobs = {}
     store = _Store()
     monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._runner", runner)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: store)
     from openprogram.runtime.jobs import store as job_store
 
@@ -801,7 +801,7 @@ def test_forced_tool_passes_canonical_execution_id(monkeypatch):
                 for node_id, metadata in records.items()
             ]
 
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", _DB)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", _DB)
 
     forced_tool.dispatch_forced_tool_call(
         session_id="s1",
@@ -896,7 +896,7 @@ def test_forced_tool_exit_does_not_retire_successor_token(monkeypatch):
         "openprogram.runtime.conversation.process_runner.run_agent_method_in_subprocess",
         run_then_handover,
     )
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", _DB)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", _DB)
 
     result = forced_tool.dispatch_forced_tool_call(
         session_id="direct-session",

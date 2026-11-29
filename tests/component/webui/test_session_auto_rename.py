@@ -3,8 +3,8 @@ import asyncio
 import json
 
 import pytest
-from openprogram.runtime.context.session_db import SessionDB
-from openprogram.interfaces.server.ws_actions import session as actions
+from openprogram.runtime.context.session_database import SessionDB
+from openprogram.interfaces.server.websocket_actions import session as actions
 from openprogram.interfaces.server import server
 
 
@@ -20,7 +20,7 @@ class Socket:
 def state(tmp_path, monkeypatch):
     db = SessionDB(tmp_path / 'sessions.sqlite')
     db.create_session('rename-test', 'main', title='Old title')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: db)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     monkeypatch.setattr(server, '_sessions', {'rename-test': {'title': 'Old title'}})
     broadcasts = []
     monkeypatch.setattr(server, '_broadcast', lambda text: broadcasts.append(json.loads(text)))

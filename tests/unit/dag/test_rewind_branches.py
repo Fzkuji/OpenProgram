@@ -26,7 +26,7 @@ def store(tmp_path: Path, monkeypatch, request):
         "openprogram.state.store.session.session_store.shared._default_store", value,
         raising=False,
     )
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: value)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: value)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     return value
 
@@ -235,7 +235,7 @@ def test_a_turn_without_its_own_point_records_in_the_one_it_belongs_to(store, wo
       "spawned_from_session": "s"}, False),
 ])
 def test_a_turn_beside_the_selected_branch_gets_a_rewind_point(store, fields, captured):
-    from openprogram.runtime.conversation.turn_runtime import prep
+    from openprogram.runtime.conversation.turn_runtime import preparation
 
     talk = Conversation(store)
     talk.prompt("a1")
@@ -243,7 +243,7 @@ def test_a_turn_beside_the_selected_branch_gets_a_rewind_point(store, fields, ca
     writer = SimpleNamespace(persist_user=lambda _id, _msg, _caller: None)
     req = TurnRequest(session_id="s", user_text="hello", agent_id="main", history_override=[], **fields)
 
-    prep.prepare_turn(
+    preparation.prepare_turn(
         db=store, req=req, writer=writer, user_msg_id="new", on_event=lambda _e: None,
         assistant_msg_id="new_reply",
     )

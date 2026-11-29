@@ -181,6 +181,38 @@ function checkSecondaryInstanceQuits() {
   assert.equal(app.quitCalled, true);
 }
 
+function checkTrialInstanceTakesNoLock() {
+  const app = {
+    requestSingleInstanceLock() { throw new Error("a trial must not take the running App's lock"); },
+    on() {},
+    whenReady: () => new Promise(() => {}),
+  };
+  const result = registerSingleMainWindow({
+    app,
+    BrowserWindow: { getAllWindows: () => [] },
+    ensureMainWindow: () => {},
+    singleInstance: false,
+  });
+  assert.equal(result.primary, true);
+}
+
+// An update's trial starts Chromium only where its helper service may be registered.
+function checkTrialStartsChromiumOnlyWhereAllowed() {
+  const { chromiumCanStart, inTrial, REFUSED } = require("../../main/self-update/trial-sandbox");
+  assert.equal(inTrial({ OPENPROGRAM_TRIAL: "1" }), true);
+  assert.equal(inTrial({}), false);
+  let asked = 0;
+  const run = (status) => () => { asked += 1; return { status }; };
+  assert.equal(chromiumCanStart({ platform: "darwin", run: run(0) }), true);
+  assert.equal(chromiumCanStart({ platform: "darwin", run: run(REFUSED) }), false);
+  // A probe that could not run (no Python, a timeout) leaves the window to be tried.
+  assert.equal(chromiumCanStart({ platform: "darwin", run: run(null) }), true);
+  assert.equal(chromiumCanStart({ platform: "darwin", run: run(1) }), true);
+  asked = 0;
+  assert.equal(chromiumCanStart({ platform: "linux", run: run(REFUSED) }), true);
+  assert.equal(asked, 0);
+}
+
 function checkDestroyedIsNotLive() {
   assert.equal(windowIsLive(null), false);
   assert.equal(windowIsLive({}), false);
@@ -198,7 +230,7 @@ Promise.resolve()
   .then(checkSecondInstanceReusesGate)
   .then(checkMacEnablesAccessibilityBeforeWindowCreation)
   .then(checkOtherPlatformsLeaveAccessibilityUnchanged)
-  .then(() => { checkSecondaryInstanceQuits(); })
+  .then(() => { checkSecondaryInstanceQuits(); checkTrialInstanceTakesNoLock(); checkTrialStartsChromiumOnlyWhereAllowed(); })
   .then(() => { checkDestroyedIsNotLive(); })
   .then(() => {
     console.log("window lifecycle check passed");

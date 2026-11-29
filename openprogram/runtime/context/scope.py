@@ -3,7 +3,7 @@
 The call core (``openprogram.runtime.agent``) sets these values while a
 call runs; ``Context`` and the renderers read them. They live here, below
 the call core, so ``context`` never imports ``agent``: ``agent.call_state``
-and ``agent.workflow_site`` import the same objects from this module, and
+and ``agent.program_site`` import the same objects from this module, and
 there is exactly one copy of each ContextVar.
 """
 from __future__ import annotations
@@ -51,7 +51,7 @@ def default_expose() -> str:
 
 @dataclass(frozen=True)
 class SiteFrame:
-    """One workflow function on the stack."""
+    """One Program function on the stack."""
 
     name: str
     doc: str
@@ -60,8 +60,8 @@ class SiteFrame:
 
 
 @dataclass(frozen=True)
-class WorkflowEntry:
-    """The workflow entry currently running in this task."""
+class ProgramEntry:
+    """The Program entry currently running in this task."""
 
     function: Any
     writer: Any = None
@@ -70,10 +70,10 @@ class WorkflowEntry:
 
 @dataclass(frozen=True)
 class CallSite:
-    """The workflow frames of one role call, outermost first."""
+    """The Program frames of one role call, outermost first."""
 
     frames: tuple[SiteFrame, ...] = ()
-    entry: WorkflowEntry | None = None
+    entry: ProgramEntry | None = None
     frame_call_id: str | None = field(default=None, compare=False)
 
     @property
@@ -98,25 +98,19 @@ class CallSite:
         return frames
 
 
-_current_site: ContextVar[CallSite | None] = ContextVar("workflow_call_site", default=None)
-_current_entry: ContextVar[WorkflowEntry | None] = ContextVar("workflow_entry", default=None)
+_current_site: ContextVar[CallSite | None] = ContextVar("program_call_site", default=None)
+_current_entry: ContextVar[ProgramEntry | None] = ContextVar("program_entry", default=None)
 
 
 def current_site() -> CallSite | None:
-    """The workflow call site bound for the running role call, if any."""
+    """The Program call site bound for the running role call, if any."""
     return _current_site.get()
-
-
-def current_entry() -> WorkflowEntry | None:
-    """The workflow entry running in this task, if any."""
-    return _current_entry.get()
 
 
 __all__ = [
     "CallSite",
     "SiteFrame",
-    "WorkflowEntry",
-    "current_entry",
+    "ProgramEntry",
     "current_site",
     "default_expose",
 ]

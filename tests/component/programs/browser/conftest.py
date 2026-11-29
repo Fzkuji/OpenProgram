@@ -5,7 +5,7 @@ import pytest
 @pytest.fixture
 def owned_page_scope(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     token = surface_context.bind({"primary_surface_key": "fixture-page", "surfaces": [
         {"surface_key": "fixture-page", "binding_id": "fixture-binding", "capabilities": ["observe"]},

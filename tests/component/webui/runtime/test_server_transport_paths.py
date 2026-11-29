@@ -5,7 +5,7 @@ from pathlib import Path
 import openprogram
 
 from openprogram.interfaces.server.routes import chat, docs
-from openprogram.interfaces.server.routes.catalog import functions, programs
+from openprogram.interfaces.server.routes.catalog import programs
 
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -15,7 +15,6 @@ CORE_PROGRAMS = Path(openprogram.__file__).resolve().parent / "programs"
 def test_moved_server_routes_resolve_source_and_core_roots() -> None:
     assert docs._repo_root() == ROOT
     assert programs.PROGRAMS_ROOT == CORE_PROGRAMS
-    assert functions._programs_root() == CORE_PROGRAMS
 
 
 def test_function_run_falls_back_to_configured_default_workdir(

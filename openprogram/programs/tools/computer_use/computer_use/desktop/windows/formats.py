@@ -5,8 +5,8 @@ import json
 import struct
 import zlib
 
-from ..common import keys as keymap
-from ..common.base import BadArgument
+from ..cross_platform import keys as keymap
+from ..cross_platform.base import BadArgument
 from .win32 import VK_MODIFIERS, VK_NAMED
 
 

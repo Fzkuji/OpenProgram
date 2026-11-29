@@ -8,8 +8,8 @@ import platform
 import threading
 from typing import Any
 
-from ..common import ocr
-from ..common.tree import Node, Snapshot
+from ..cross_platform import ocr
+from ..cross_platform.tree import Node, Snapshot
 
 
 # A browser window's page: what a browser target claims (see base.claimed).

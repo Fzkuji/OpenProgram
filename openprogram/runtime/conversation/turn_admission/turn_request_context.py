@@ -51,7 +51,7 @@ def reset_original_owner_input(token) -> None:
 def _valid_original_input(value: OriginalOwnerInput, request: Any) -> bool:
     from openprogram.state.authority import normalize_authority
     from openprogram.runtime.execution.run_control import get_current_execution_id
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution import default_store
 
     authority = normalize_authority(request)
@@ -100,7 +100,7 @@ def capture_original_owner_input(request: Any) -> Optional[OriginalOwnerInput]:
     """Freeze trusted parent context before dispatching to another process."""
     from openprogram.state.authority import normalize_authority
     from openprogram.runtime.execution.run_control import get_current_execution_id
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution import default_store
     from openprogram.runtime import program_host
     original_owner = program_host.host().original_owner

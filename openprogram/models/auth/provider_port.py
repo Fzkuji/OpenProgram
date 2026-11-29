@@ -86,4 +86,4 @@ def is_billing_exhausted(text: str) -> bool:
     return bool(provider(text)) if provider else False
 
 
-__all__ = sorted(BEHAVIOURS | {"BEHAVIOURS", "register"})
+__all__ = sorted(BEHAVIOURS | {"BEHAVIOURS", "register"})  # noqa: PLE0605 - sorted() builds a list; every name is defined above

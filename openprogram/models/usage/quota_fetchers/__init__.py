@@ -41,6 +41,17 @@ from typing import Any, Callable, Iterable, Optional
 
 from ..quota import SOURCE_ENDPOINT, QuotaLimit, default_store
 
+
+def number(value: Any) -> Optional[float]:
+    """A payload field as a float; ``None`` for booleans and non-numbers."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 _log = logging.getLogger(__name__)
 
 #: An endpoint value older than this is read again when a page opens.
@@ -209,7 +220,7 @@ def _due(cred: FetchCredential, reason: str, now: float) -> bool:
 
 
 def _retry_after(headers: dict) -> Optional[float]:
-    from openprogram.models.providers.utils.failures.errors import parse_retry_after
+    from openprogram.models.providers.failures.errors import parse_retry_after
     lowered = {str(k).lower(): v for k, v in (headers or {}).items()}
     return parse_retry_after(lowered)
 
@@ -252,7 +263,7 @@ def fetch_one(module: Any, cred: FetchCredential, *, http_get: HttpGet = _http_g
 def _is_spent_balance(body: object) -> bool:
     """A 401 whose body says the balance ran out (OpenCode's CreditsError)."""
     try:
-        from openprogram.models.providers.utils.failures.errors import is_billing_exhausted
+        from openprogram.models.providers.failures.errors import is_billing_exhausted
         return bool(body) and is_billing_exhausted(str(body))
     except Exception:
         return False
@@ -334,7 +345,7 @@ def after_failure(provider: str, exc: BaseException) -> None:
     try:
         if fetcher_for(provider) is None:
             return
-        from openprogram.models.providers.utils.failures.errors import _PERMANENT_MARKERS_QUOTA
+        from openprogram.models.providers.failures.errors import _PERMANENT_MARKERS_QUOTA
         status = getattr(exc, "http_status", None) or getattr(exc, "status_code", None)
         text = f"{exc} {getattr(exc, 'error_text', '') or ''}".lower()
         if status in (402, 429) or any(marker in text for marker in _PERMANENT_MARKERS_QUOTA):

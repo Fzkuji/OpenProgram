@@ -95,7 +95,7 @@ def test_apply_default_workdir_does_not_fallback_when_bound_folder_missing(
     from openprogram.runtime.conversation.session_settings import workdir as _workdir
 
     store = _store(tmp_path, monkeypatch)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     folder = tmp_path / "paper"
     folder.mkdir()
     store.create_session("s1", "main", title="notes")
@@ -134,6 +134,6 @@ def test_default_discovery_does_not_scan_home(tmp_path, monkeypatch):
     old.mkdir()
     proj = projects.resolve_project(old)
     shutil.rmtree(old)
-    relocated = discovery_mod.discover_moved_projects(roots=[fake_home])
+    relocated = discovery_mod.reconcile_registered_projects(roots=[fake_home])
     assert relocated == []
     assert Path(projects.get_project(proj.id).path) == old

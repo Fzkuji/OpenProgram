@@ -11,7 +11,7 @@ from openprogram.programs.tools.agents.agent.list_jobs.list_jobs import _list_jo
 from openprogram.runtime.execution.run_control.binding import _current_session_id
 from openprogram.runtime.jobs.types import JobStatus
 from openprogram.runtime.execution import EventCursor, JobResourceDTO
-from openprogram.interfaces.server.ws_actions import job as ws_job
+from openprogram.interfaces.server.websocket_actions import job as ws_job
 
 
 class _WS:

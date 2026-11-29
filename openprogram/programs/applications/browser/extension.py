@@ -52,7 +52,6 @@ _TIMEOUT = 120.0
 _PLAYWRIGHT_MCP = ("npx", "--prefer-offline", "-y", "@playwright/mcp@0.0.79")
 
 # The longest a step may hold a button or rest the pointer.
-MAX_HOLD_SECONDS = 10.0
 _ROLE = re.compile(r"[a-z]+")
 
 _lock = threading.Lock()
@@ -636,7 +635,7 @@ class ExtensionBrowser:
         if action == "set_value":
             return self._set_value(args, ref)
         if action == "press_key":
-            if _seconds(args.get("seconds")):
+            if pa.hold_seconds(args.get("seconds")):
                 raise pa.ActionError("unsupported_option", f"holding a key is not available in {NAMES[self.browser]}; "
                                      "press_key without seconds")
             written = str(args.get("key") or "").strip()
@@ -650,7 +649,7 @@ class ExtensionBrowser:
         if action == "scroll":
             return self._scroll(args, ref)
         if action == "drag":
-            if _seconds(args.get("seconds")):
+            if pa.hold_seconds(args.get("seconds")):
                 raise pa.ActionError("unsupported_option", f"a drag that holds is not available in {NAMES[self.browser]}")
             if not (ref and to_ref) and any(args.get(key) is None for key in ("x", "y", "to_x", "to_y")):
                 raise pa.ActionError("unsupported_option", f"in {NAMES[self.browser]} a drag goes from element to "
@@ -666,7 +665,7 @@ class ExtensionBrowser:
 
     def _click(self, args: dict[str, Any], ref: str) -> dict[str, Any]:
         click = pa.click_options(args)
-        hold = _seconds(args.get("seconds"))
+        hold = pa.hold_seconds(args.get("seconds"))
         if hold:
             if ref or click["modifiers"] or click["count"] != 1:
                 raise pa.ActionError("unsupported_option", f"a long press in {NAMES[self.browser]} is a single click "
@@ -701,7 +700,7 @@ class ExtensionBrowser:
             **({"modifiers": click["modifiers"]} if click["modifiers"] else {})}))
 
     def _hover(self, args: dict[str, Any], ref: str) -> dict[str, Any]:
-        rest = _seconds(args.get("seconds"), 0.8)
+        rest = pa.hold_seconds(args.get("seconds"), 0.8)
         if not ref and self._hidden():
             # Moving the real pointer over a tab nobody is looking at waits for frames that never come.
             script = pa.bound_call(pa.HOVER_SCRIPT, {"x": args["x"], "y": args["y"]}, at_point=True)
@@ -825,16 +824,6 @@ class ExtensionBrowser:
 def _playwright_key(chord: str) -> str:
     from openprogram.programs.tools.computer_use.computer_use.actions.keynames import playwright
     return playwright(chord)
-
-
-def _seconds(value: Any, default: float = 0.0) -> float:
-    try:
-        seconds = float(default if value in (None, "") else value)
-    except (TypeError, ValueError):
-        raise pa.ActionError("invalid_seconds", "seconds must be a number") from None
-    if not 0 <= seconds <= MAX_HOLD_SECONDS:
-        raise pa.ActionError("invalid_seconds", f"seconds must be between 0 and {MAX_HOLD_SECONDS:g}")
-    return seconds
 
 
 def _evaluated(text: str) -> str:

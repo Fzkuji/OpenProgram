@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_USER
-from openprogram.interfaces.server.ws_actions import chat
+from openprogram.interfaces.server.websocket_actions import chat
 
 
 def _code(name, input, seq, *, caller="ROOT", predecessor="ROOT"):
@@ -46,7 +46,7 @@ class _FakeWS:
 
 def _patch_db(monkeypatch, nodes):
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db",
+        "openprogram.runtime.context.session_database.default_db",
         lambda: _FakeDB(nodes),
     )
 
@@ -113,7 +113,7 @@ def test_retry_ack_names_the_send_and_carries_a_first_read(monkeypatch):
     async def _read(_ws, _session_id):
         return {"first_read": {"turns": [], "window": {}}}, lambda: ended.append(True)
 
-    monkeypatch.setattr("openprogram.interfaces.server.ws_actions.chat.turn._join_and_read", _read)
+    monkeypatch.setattr("openprogram.interfaces.server.websocket_actions.chat.turn._join_and_read", _read)
     ws = _FakeWS()
     asyncio.run(chat.handle_retry_function(ws, {
         "session_id": "s1", "function": "word_count",
@@ -282,7 +282,7 @@ def test_retry_targets_exact_top_level_call_not_nested(monkeypatch):
 
 
 def test_retry_preserves_registered_origin_window(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     node = _code("gui_agent", {"task": "inspect"}, seq=1)
     _patch_db(monkeypatch, [node])
@@ -312,7 +312,7 @@ def test_retry_preserves_registered_origin_window(monkeypatch):
 
 
 def test_retry_legacy_node_uses_click_time_origin_page(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     node = _code("gui_agent", {"task": "inspect"}, seq=1)
     _patch_db(monkeypatch, [node])
@@ -366,7 +366,7 @@ def test_retry_legacy_node_uses_click_time_origin_page(monkeypatch):
 def test_retry_uses_versioned_persisted_origin_not_current_page(
     monkeypatch, stored_tab, expected_surface,
 ):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     node = _code("gui_agent", {"task": "inspect"}, seq=1)
     node.metadata["surface_origin"] = {
@@ -429,7 +429,7 @@ def test_retry_uses_versioned_persisted_origin_not_current_page(
 def test_retry_rejects_invalid_or_disconnected_persisted_origin(
     monkeypatch, stored_origin, registered_window, error_fragment,
 ):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     node = _code("gui_agent", {"task": "inspect"}, seq=1)
     node.metadata["surface_origin"] = stored_origin
@@ -465,7 +465,7 @@ def test_retry_rejects_invalid_or_disconnected_persisted_origin(
 
 
 def test_retry_rejects_surface_from_another_window(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     node = _code("gui_agent", {"task": "inspect"}, seq=1)
     _patch_db(monkeypatch, [node])
@@ -653,7 +653,7 @@ def _append_code(store, node_id, pred="ROOT", seq_ts=1):
 # ENTRY nodes so a retry shows exactly the alternative runs, nothing else.
 
 def test_is_top_function_run_keys_on_caller_not_predecessor():
-    from openprogram.interfaces.server.ws_actions.session import _is_top_function_run
+    from openprogram.interfaces.server.websocket_actions.session import _is_top_function_run
     nodes = [
         {"id": "ROOT", "role": "user", "display": "root"},
         # first run: empty caller, no predecessor (root-level)
@@ -728,7 +728,7 @@ def test_new_run_passes_empty_caller_so_decorator_stamps_head(monkeypatch):
         def update_session(self, *a, **k):
             pass
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db", lambda: _DB()
+        "openprogram.runtime.context.session_database.default_db", lambda: _DB()
     )
     monkeypatch.setattr(
         "openprogram.interfaces.server.server._default_agent_id", lambda: "main"
@@ -828,7 +828,7 @@ def test_retry_run_is_sibling_and_only_active_head_renders(tmp_path):
 
 
 def test_fn_run_siblings_sort_once_with_stable_source_positions():
-    from openprogram.interfaces.server.ws_actions import session as ws_session
+    from openprogram.interfaces.server.websocket_actions import session as ws_session
 
     messages = [
         {"id": "internal", "role": "code", "predecessor": "p", "created_at": 1},
@@ -859,7 +859,7 @@ def test_fn_run_siblings_sort_once_with_stable_source_positions():
 
 @pytest.mark.parametrize("message_id", ["unknown", None])
 def test_fn_run_siblings_handles_unknown_and_malformed_ids(message_id):
-    from openprogram.interfaces.server.ws_actions import session as ws_session
+    from openprogram.interfaces.server.websocket_actions import session as ws_session
 
     messages = [
         {"id": "duplicate", "role": "code", "predecessor": None},
@@ -887,7 +887,7 @@ def test_fn_run_siblings_handles_unknown_and_malformed_ids(message_id):
 
 
 def test_fn_run_siblings_does_not_call_list_index():
-    from openprogram.interfaces.server.ws_actions import session as ws_session
+    from openprogram.interfaces.server.websocket_actions import session as ws_session
 
     source = inspect.getsource(ws_session.handle_load_session)
     assert "all_msgs.index" not in source

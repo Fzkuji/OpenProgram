@@ -32,7 +32,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 
 _log = logging.getLogger(__name__)
 

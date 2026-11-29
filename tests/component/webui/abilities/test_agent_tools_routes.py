@@ -1,3 +1,4 @@
+import os
 import multiprocessing
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -389,7 +390,7 @@ def test_agent_revision_description_and_required_precondition(tmp_path, monkeypa
 def test_agent_model_and_tools_save_is_one_atomic_replace(tmp_path, monkeypatch) -> None:
     client = _client(tmp_path, monkeypatch, raise_server_exceptions=False)
     original = client.get("/api/agents/main").json()["agent"]
-    replace = manager.os.replace
+    replace = os.replace
     writes = []
 
     def fail_replacement(source, destination):
@@ -398,7 +399,7 @@ def test_agent_model_and_tools_save_is_one_atomic_replace(tmp_path, monkeypatch)
             raise OSError("simulated configuration write failure")
         return replace(source, destination)
 
-    monkeypatch.setattr(manager.os, "replace", fail_replacement)
+    monkeypatch.setattr(os, "replace", fail_replacement)
     failed = client.patch("/api/agents/main", json={
         "updated_at": original["updated_at"],
         "model": {"provider": "openai", "id": "model-a"},
@@ -415,7 +416,7 @@ def test_agent_model_and_tools_save_is_one_atomic_replace(tmp_path, monkeypatch)
         return replace(source, destination)
 
     writes.clear()
-    monkeypatch.setattr(manager.os, "replace", record_replacement)
+    monkeypatch.setattr(os, "replace", record_replacement)
     saved = client.patch("/api/agents/main", json={
         "updated_at": original["updated_at"],
         "model": {"provider": "openai", "id": "model-a"},
@@ -583,8 +584,8 @@ def test_agent_memory_new_defaults_and_legacy_read_is_non_mutating(tmp_path, mon
     before = path.read_bytes()
     legacy = client.get('/api/agents/main').json()['agent']
     assert legacy['memory'] == {
-        'mode': 'read_write', 'read_spaces': ['legacy_global'],
-        'write_space': 'legacy_global', 'required': False,
+        'mode': 'read_write', 'read_spaces': ['global'],
+        'write_space': 'global', 'required': False,
     }
     assert legacy['memory_policy_epoch'] == 1
     assert path.read_bytes() == before
@@ -598,8 +599,8 @@ def test_agent_memory_new_defaults_and_legacy_read_is_non_mutating(tmp_path, mon
 def test_agent_memory_roundtrip_epoch_and_partial_updates(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     current = client.get('/api/agents/main').json()['agent']
-    policy = {'mode': 'read_write', 'read_spaces': ['self', 'legacy_global'],
-              'write_space': 'legacy_global', 'required': True}
+    policy = {'mode': 'read_write', 'read_spaces': ['self', 'global'],
+              'write_space': 'global', 'required': True}
     def save(patch):
         nonlocal current
         response = client.patch('/api/agents/main', json={
@@ -614,7 +615,7 @@ def test_agent_memory_roundtrip_epoch_and_partial_updates(tmp_path, monkeypatch)
     assert save({'description': 'Only description'})['memory_policy_epoch'] == 2
     assert save({'memory': dict(policy)})['memory_policy_epoch'] == 2
     assert save({'memory': {'mode': 'off'}})['memory_policy_epoch'] == 3
-    assert current['memory']['write_space'] == 'legacy_global'
+    assert current['memory']['write_space'] == 'global'
     assert save({'memory': {'mode': 'read_write'}})['memory_policy_epoch'] == 4
     assert current['memory'] == policy
     direct = manager.update('main', {'memory': {'required': False}})
@@ -630,7 +631,7 @@ def test_agent_memory_roundtrip_epoch_and_partial_updates(tmp_path, monkeypatch)
     {'read_spaces': [[]]}, {'write_space': '../other'}, {'write_space': []},
     {'required': 'false'}, {'required': 1}, {'path': '/tmp/private'},
     {'mode': 'read_only', 'read_spaces': []},
-    {'mode': 'read_write', 'read_spaces': ['self'], 'write_space': 'legacy_global'},
+    {'mode': 'read_write', 'read_spaces': ['self'], 'write_space': 'global'},
 ])
 def test_agent_memory_invalid_policy_leaves_saved_record_unchanged(tmp_path, monkeypatch, invalid):
     client = _client(tmp_path, monkeypatch)
@@ -646,7 +647,7 @@ def test_agent_memory_invalid_policy_leaves_saved_record_unchanged(tmp_path, mon
     assert epoch.status_code == 400
 
 
-@pytest.mark.parametrize('space', ['self', 'legacy_global'])
+@pytest.mark.parametrize('space', ['self', 'global'])
 def test_agent_memory_duplicate_keeps_configuration_without_copying_space(tmp_path, monkeypatch, space):
     from openprogram.state.memory.policy import resolve, space_path
     from openprogram.state import paths

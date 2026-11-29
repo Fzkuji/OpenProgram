@@ -93,13 +93,13 @@ def two_branches(tmp_path, monkeypatch):
     from openprogram.state.store import SessionNodeWriter
     from openprogram.state.store.session.nodes import Call, ROLE_USER
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
-    from openprogram.interfaces.server.ws_actions import session as session_actions
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions import session as session_actions
     import openprogram.runtime.conversation.turn_runtime as dispatcher
     import openprogram.runtime.conversation.turn_runtime.loop_runner as loop_runner
     import openprogram.runtime.agent.questions as questions
     import openprogram.runtime.conversation.session_settings.session_config as session_config
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.models.providers.catalog.api_registry as api_registry
     import openprogram.state.store.session.session_store as session_store_module
     from openprogram.models.providers.catalog.api_registry import get_api_provider, register_api_provider
@@ -191,7 +191,7 @@ def two_branches(tmp_path, monkeypatch):
 
 
 def _send(harness, text: str, **extra) -> list[dict]:
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     ws = _WebSocket()
     asyncio.run(handle_chat(ws, {"text": text, "session_id": harness.session_id,
@@ -210,7 +210,7 @@ def _error_code(frames: list[dict]) -> str | None:
 
 
 def _cancel(execution) -> None:
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
 
     asyncio.run(runtime.ACTIONS["execution.cancel"](_WebSocket(), {
         "type": "execution.command", "action": "execution.cancel", "command_id": "stop-branch-b",
@@ -394,7 +394,7 @@ def test_a_rewind_that_restores_files_waits_for_every_branch(two_branches):
 def test_deleting_a_branch_waits_only_for_the_branch_it_holds(two_branches):
     """A branch delete holds the selected branch for a moment. A turn on
     another branch does not refuse it, unless the deleted tail holds it."""
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     h = two_branches
     server, sid = h.server, h.session_id
@@ -419,7 +419,7 @@ def test_deleting_a_branch_waits_only_for_the_branch_it_holds(two_branches):
 
 
 def _delete(harness, **cmd) -> dict:
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     ws = _WebSocket()
     asyncio.run(branch_actions.handle_delete_branch(ws, {"session_id": harness.session_id, **cmd}))
@@ -490,7 +490,7 @@ def test_the_only_branch_and_a_shared_message_are_not_deleted(two_branches):
 
 
 def _switch(harness, head_msg_id: str, **extra) -> dict:
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     ws = _WebSocket()
     asyncio.run(branch_actions.handle_checkout_branch(

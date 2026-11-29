@@ -179,7 +179,7 @@ def register(app):
         from openprogram.runtime.execution.control.submission import (
             submit_execution_control,
         )
-        from openprogram.interfaces.server.ws_actions.chat.attachments import prepare_steer_payload
+        from openprogram.interfaces.server.websocket_actions.chat.attachments import prepare_steer_payload
 
         actor, bound_session = _actor_and_session(request)
         command, execution = await submit_execution_control(

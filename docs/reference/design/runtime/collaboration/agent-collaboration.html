@@ -46,7 +46,7 @@
 <thead><tr><th scope="col">Hidden from the model</th><th scope="col">Replaced by</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">agent(to=...)</code></th><td><code translate="no">send_message(to=...)</code>; the parameter is refused with that pointer</td></tr>
-<tr><th scope="row"><code translate="no">handoff</code></th><td>Removed. <code translate="no">send_message</code> resolves conversations by title and Agents by name; stored hand-offs moved onto it (<a href="#stored-handoffs">Stored hand-offs</a>)</td></tr>
+<tr><th scope="row"><code translate="no">handoff</code></th><td>Removed. <code translate="no">send_message</code> resolves conversations by title and Agents by name</td></tr>
 <tr><th scope="row"><code translate="no">job_output</code>, <code translate="no">list_jobs</code></th><td><code translate="no">read_conversation(execution_id)</code>, <code translate="no">list_agents</code></td></tr>
 <tr><th scope="row"><code translate="no">archive_agent</code></th><td><code translate="no">close_agent</code></td></tr>
 <tr><th scope="row"><code translate="no">mixture_of_agents</code></th><td>Opt-in: left out of the <code translate="no">full</code> preset, so an automatic Agent does not carry it; an Agent gets it by naming it or with the <code translate="no">mixture_of_agents</code> preset. It asks several models for one answer, which is not collaboration, and every listed tool costs prefix tokens (Pi keeps its list small for the same reason).</td></tr>
@@ -202,20 +202,6 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row">Failure</th><td>Reported the same way; the notice says to retry narrower with <code translate="no">send_message</code> or tell the user. Nothing is resubmitted automatically.</td></tr>
 </tbody>
 </table>
-<h3 id="stored-handoffs">Stored hand-offs</h3>
-<p>The removed <code translate="no">handoff</code> tool kept its turns in <code translate="no">&lt;state&gt;/always_on/handoffs.json</code>. When the Worker starts, every entry moves (<code translate="no">always_on/handoff_migration.py</code>) and the file is left empty; the hand-off's own replay is gone:</p>
-<table class="stack fixed">
-<thead><tr><th scope="col">Entry</th><th scope="col">Becomes</th></tr></thead>
-<tbody>
-<tr><th scope="row">Waiting message</th><td>A delivery from its sender to its target, keeping its hop count and who waits above it; the reply comes back as a notice</td></tr>
-<tr><th scope="row">Waiting reply</th><td>A delivery from the conversation that answered (named in the reply) to the one that asked</td></tr>
-<tr><th scope="row">Running or paused turn</th><td>A watch: its sender gets the conversation's latest reply once it is idle (<code translate="no">notices.watch</code>)</td></tr>
-<tr><th scope="row">Earlier conversations it also owes (<code translate="no">owed_after</code>)</th><td>A relay each, nearest first: each gets the answer of the one below it once that one has answered (<code translate="no">notices.hold_reply</code>)</td></tr>
-<tr><th scope="row">Finished, or a reply naming no conversation</th><td>Kept in the record only</td></tr>
-</tbody>
-</table>
-<p class="note">The file is copied once to <code translate="no">handoffs.before-migration.json</code> first. Every entry is kept as it was in <code translate="no">handoffs.migrated.json</code> with its delivery state and <code translate="no">execution_id</code>. Each delivery's Job id and each watch's id are fixed by its entry, so a Worker that stops midway delivers each one once.</p>
-<p class="note">A delivery <code translate="no">send_message</code> refuses stays pending under a new Job id and is tried again at the next Worker start; one whose conversation is gone is marked failed. <code translate="no">migrate()</code> without <code translate="no">apply</code> only reports. The transcripts' 📨 and ↩️ rows are unchanged.</p>
 <p class="note">The chat reads a stored row's header and draws it as the one-line row other agent traffic gets, when the conversation it names exists.</p>
 
 <p class="note">The recipient answers in its final reply; a <code translate="no">send_message</code> back would deliver it twice, and the receipt says so. A message from another conversation is marked as another agent's input, not the recipient's user.</p>
@@ -312,7 +298,6 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row">Saved Agent settings, Markdown agents</th><td><code translate="no">openprogram/runtime/agent_registry/delegation.py</code>, <code translate="no">markdown_imports.py</code></td></tr>
 <tr><th scope="row">Merge hold</th><td><code translate="no">openprogram/state/worktree/manager.py</code>, <code translate="no">runtime/jobs/execution_hooks.py</code></td></tr>
 <tr><th scope="row">Permission intersection, question route</th><td><code translate="no">openprogram/runtime/permissions/delegation.py</code>, <code translate="no">lifecycle.py</code> (<code translate="no">spawn_question_route</code>), <code translate="no">runtime/jobs/input.py</code></td></tr>
-<tr><th scope="row">Stored hand-offs</th><td><code translate="no">openprogram/runtime/conversation/always_on/handoff_migration.py</code></td></tr>
 <tr><th scope="row">Result shape, relays, roster facts</th><td><code translate="no">openprogram/runtime/jobs/agent_result.py</code>, <code translate="no">notices.py</code>, <code translate="no">agent_status.py</code></td></tr>
 <tr><th scope="row">Spend, stall, hard stop</th><td><code translate="no">openprogram/runtime/jobs/delegation_watch.py</code>, <code translate="no">runner/progress.py</code></td></tr>
 <tr><th scope="row">Inbox</th><td><code translate="no">openprogram/runtime/conversation/peer_agents/inbox.py</code></td></tr>

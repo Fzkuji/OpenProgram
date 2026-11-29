@@ -160,7 +160,7 @@ def _with_daily(agent, key: str) -> str:
 
 def _session_deleted(session_key: str) -> bool:
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.files.placement import is_deleted
         return is_deleted(default_db().root_path, session_key)
     except Exception:  # noqa: BLE001
@@ -169,7 +169,7 @@ def _session_deleted(session_key: str) -> bool:
 
 def _last_activity(session_key: str) -> float:
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         row = default_db().get_session(session_key) or {}
         return float(row.get("updated_at") or 0)
     except Exception:  # noqa: BLE001

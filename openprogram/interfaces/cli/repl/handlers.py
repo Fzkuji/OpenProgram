@@ -30,7 +30,6 @@ _BUILTIN_SPECS: list[tuple[str, tuple[str, ...], str, str]] = [
     ("copy", (), "", "copy the last assistant reply to the clipboard"),
     ("tools", (), "", "list available tools"),
     ("skills", (), "", "list discovered skills"),
-    ("functions", ("fns",), "", "list agentic functions (built-in Programs)"),
     ("programs", (), "",
      "list Programs: tools, applications, your packages and harnesses"),
     ("mcp", (), "[verb]",
@@ -234,15 +233,6 @@ def _handle_skills_list(console) -> bool:
     return False
 
 
-def _handle_functions_list(console) -> bool:
-    from openprogram.interfaces.cli.repl.banner import _function_inventory
-    count, names = _function_inventory()
-    console.print(f"[bold]{count} functions[/]")
-    for n in names:
-        console.print(f"  [green]{n}[/]")
-    return False
-
-
 def _handle_programs_list(console) -> bool:
     from openprogram.interfaces.cli.commands.capabilities.programs import program_rows
     rows = [row for row in program_rows() if row["kind"] != "tool"]
@@ -312,7 +302,6 @@ _LOCAL_ACTIONS = {
     "copy": lambda args, console, rt, agent, sid: _handle_copy(console, agent, sid),
     "tools": lambda args, console, rt, agent, sid: _handle_tools_list(console),
     "skills": lambda args, console, rt, agent, sid: _handle_skills_list(console),
-    "functions": lambda args, console, rt, agent, sid: _handle_functions_list(console),
     "programs": lambda args, console, rt, agent, sid: _handle_programs_list(console),
     "mcp": lambda args, console, rt, agent, sid: _handle_mcp(args, console),
     "clear": lambda args, console, rt, agent, sid: _handle_clear(console),

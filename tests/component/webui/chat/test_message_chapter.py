@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from openprogram.interfaces.server.ws_actions import session as ws_session
+from openprogram.interfaces.server.websocket_actions import session as ws_session
 from openprogram.interfaces.server.ws_errors import OperationError
 from openprogram.state.store import SessionStore
 
@@ -30,7 +30,7 @@ def chat(tmp_path, monkeypatch):
     from openprogram.interfaces.server import server
 
     store = SessionStore(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     store.create_session("s1", "main")
     store.append_message("s1", {"id": "u1", "role": "user", "content": "first question"})
     store.append_message("s1", {"id": "a1", "role": "assistant", "content": "first answer",

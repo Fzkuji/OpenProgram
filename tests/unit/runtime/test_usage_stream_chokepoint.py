@@ -52,7 +52,7 @@ class _FakeProvider:
         self.deadline = None
 
     async def stream_simple(self, model, context, opts):
-        from openprogram.models.providers.utils.http_transport.deadline import get_deadline
+        from openprogram.models.providers.http_transport.deadline import get_deadline
         self.deadline = get_deadline()
         partial = AssistantMessage(role="assistant", content=[], api=model.api,
                                    provider=model.provider, model=model.id, timestamp=0)

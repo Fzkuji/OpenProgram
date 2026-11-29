@@ -318,22 +318,29 @@
 </table>
 <details>
 <summary>Continuation rules</summary>
-<ul>
-<li><code translate="no">execution.auto_resume_window_seconds</code>: <code translate="no">-1</code> no limit (default), <code translate="no">0</code> off, positive is seconds. A deadline persists, is not extended by restarts, and existing ones survive upgrades; after it the task pauses for manual continue.</li>
-<li>Tasks checkpoint at completed provider and tool boundaries. Continuation keeps task identity, permissions and resource admission and needs a compatible runtime contract. It restores durable checkpoints, not process memory. Confirmed tool results are reused; an unknown external result needs reconciliation.</li>
-<li>Self-update continuation, replanning after a changed contract and follow-ups use the same setting, measured from the update's last activity. A running update is not stopped by it.</li>
-<li>Conversations contain results of a requested update, but no update history, controls or recovery notices, and opening one starts no update polling.</li>
-<li>Restoring a page does not start an Agent; a new task observes and checks permission as usual.</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">execution.auto_resume_window_seconds</code></th><td><code translate="no">-1</code> no limit (default), <code translate="no">0</code> off, positive is seconds. A deadline persists, survives upgrades and is not extended by restarts; after it the task pauses for manual continue</td></tr>
+<tr><th scope="row">Checkpoints</th><td>At completed provider and tool boundaries. Continuation keeps task identity, permissions and resource admission, needs a compatible runtime contract and restores durable checkpoints, not process memory. Confirmed tool results are reused; an unknown external result needs reconciliation</td></tr>
+<tr><th scope="row">Self-update</th><td>Its continuation, replanning after a changed contract and follow-ups use the same setting, measured from the update's last activity; it never stops a running update</td></tr>
+<tr><th scope="row">Conversations</th><td>Hold the results of a requested update, but no update history, controls or recovery notices; opening one starts no update polling</td></tr>
+<tr><th scope="row">Restored page</th><td>Starts no Agent; a new task observes and checks permission as usual</td></tr>
+</tbody>
+</table>
 </details>
 <details>
 <summary>The browser tool after a restart</summary>
-<ul>
-<li>Listing pages waits up to 20 seconds for an App that is restarting, then reports <code translate="no">desktop_unavailable</code> and asks to retry. If the window is gone, other windows' pages are listed. With the App closed there is no wait: a page an Agent opens goes into a background browser with no window and none of the App's sign-ins.</li>
-<li>An earlier session or page token leads back to the same tab with a fresh observation. The action is not repeated and closed pages are not reopened.</li>
-<li>An unknown tab returns the current pages with fresh tokens.</li>
-<li>A screenshot right after an action observes first, so it does not fail as stale.</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">App restarting</th><td>Listing pages waits up to 20 seconds, then reports <code translate="no">desktop_unavailable</code> and asks to retry. If the window is gone, other windows' pages are listed</td></tr>
+<tr><th scope="row">App closed</th><td>No wait: a page an Agent opens goes into a background browser with no window and none of the App's sign-ins</td></tr>
+<tr><th scope="row">Earlier session or page token</th><td>The same tab with a fresh observation; the action is not repeated and closed pages are not reopened</td></tr>
+<tr><th scope="row">Unknown tab</th><td>The current pages with fresh tokens</td></tr>
+<tr><th scope="row">Screenshot right after an action</th><td>Observes first, so it does not fail as stale</td></tr>
+</tbody>
+</table>
 </details>
 <h2>Notifications and keep-awake</h2>
 <p>Set in <strong>Settings → General → Notifications</strong>, per computer. The browser interface does neither.</p>
@@ -346,7 +353,15 @@
 </tbody>
 </table>
 <h2>Programs</h2>
-<p>Abilities → Programs has two roots. <strong>Tools</strong>: <code translate="no">openprogram/programs/tools/</code> by category. <strong>Applications</strong>: built in from <code translate="no">openprogram/programs/applications/</code>, and installed in <code translate="no">~/.openprogram/programs/</code>. Each expands to entries and source files; details show disabled state and, for your packages, load failure or not callable. A catalogued application in another's directory is listed alone, naming that directory. Opens on the first application, else the first tool.</p>
+<p>Abilities → Programs opens on the first application, else the first tool.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Root</th><th scope="col">Holds</th></tr></thead>
+<tbody>
+<tr><th scope="row">Tools</th><td><code translate="no">openprogram/programs/tools/</code>, by category</td></tr>
+<tr><th scope="row">Applications</th><td>Built in from <code translate="no">openprogram/programs/applications/</code>, installed in <code translate="no">~/.openprogram/programs/</code>. A catalogued application in another's directory is listed alone, naming that directory</td></tr>
+<tr><th scope="row">Each entry</th><td>Expands to entries and source files; details show disabled state and, for your packages, load failure or not callable</td></tr>
+</tbody>
+</table>
 <p class="note">Tree, selection and graph are kept when you leave. They are read again when a Program or application changes, on focus and when the window shows; unchanged files reuse analysis. A failed check keeps the last content.</p>
 <details>
 <summary>Long conversations</summary>

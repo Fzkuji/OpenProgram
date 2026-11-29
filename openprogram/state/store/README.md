@@ -40,7 +40,7 @@ store/
 │                           computations stay in runtime/context/session_dag/nodes.py)
 │    session_node_writer.py   SessionNodeWriter: by-node DAG writes (append /
 │                           update / load) onto one session log
-│    _msg_adapter.py        message-dict ⇄ Call-node translation
+│    _message_adapter.py        message-dict ⇄ Call-node translation
 │    search.py              cross-session message search (ripgrep)
 │    external_import/       import Claude Code / Codex transcripts as
 │                           native sessions; a ledger makes re-imports
@@ -69,7 +69,7 @@ store/
        store.py               prepare/commit/inspect + legacy restore entry
        manifest.py            atomic prepared/committed receipt persistence
        paths.py               layout + backup-name hashing
-       gc.py                  evict_old: cap retained turn-dirs (called at
+       garbage_collection.py  evict_old: cap retained turn-dirs (called at
                               turn end by the dispatcher)
        helpers.py             before/after/abort hooks for trusted mutators
 ```
@@ -134,8 +134,6 @@ Key behaviors (full detail in `file-management.md` §3):
 - **Strategy A**: never fold the user's uncommitted work into an agent
   commit (refuse if the tree was dirty pre-turn).
 - **Yields to an active worktree** (rule B).
-- `ProjectGit.revert_agent_commit(sha)` picks the safe op:
-  clean `reset` (HEAD + clean + unpushed) else additive `revert`.
 
 Registry: `~/.openprogram/projects/projects.json` (id → name/path/sessions).
 

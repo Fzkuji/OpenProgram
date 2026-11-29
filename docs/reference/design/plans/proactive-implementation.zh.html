@@ -21,7 +21,7 @@
 <table class="stack">
 <thead><tr><th scope="col">事件</th><th scope="col">来源</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">user.prompt_submitted</code></th><td><code translate="no">runtime/conversation/turn_runtime/prep.py</code></td></tr>
+<tr><th scope="row"><code translate="no">user.prompt_submitted</code></th><td><code translate="no">runtime/conversation/turn_runtime/preparation.py</code></td></tr>
 <tr><th scope="row"><code translate="no">model.response_started</code>、<code translate="no">model.response_completed</code></th><td><code translate="no">runtime/agent/loop/provider_lifecycle.py</code></td></tr>
 <tr><th scope="row"><code translate="no">tool.before</code></th><td><code translate="no">tool_dispatch.py</code>，每次执行前。一个事件同时供通知发送和闸门问询</td></tr>
 <tr><th scope="row"><code translate="no">tool.after</code></th><td><code translate="no">tool_dispatch.py</code>，每次调用后</td></tr>
@@ -58,9 +58,9 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">总线、埋点、桥、Web UI 订阅</th><td>已实现</td></tr>
-<tr><th scope="row"><code translate="no">runtime/proactive/</code>、<code translate="no">engine.py::install_proactive</code>、<code translate="no">policies/</code></th><td>已实现，未安装：<code translate="no">operations/worker/runner.py</code> 只安装事件桥</td></tr>
+<tr><th scope="row">规则引擎和三条规则</th><td>尚未实现；<code translate="no">operations/worker/runner.py</code> 只安装事件桥</td></tr>
 <tr><th scope="row">同步问询点</th><td><code translate="no">runtime/events/tool_gate.py</code> 的 <code translate="no">register_tool_gate</code>、<code translate="no">decide_tool_gate</code>、<code translate="no">ToolGateDenied</code></td></tr>
-<tr><th scope="row">测试</th><td><code translate="no">tests/component/agent/turns/test_event_bus.py</code>、<code translate="no">tests/unit/agent/execution/test_tool_gate.py</code>、<code translate="no">tests/unit/agent/behavior/test_event_bridges.py</code>、<code translate="no">test_proactive_engine.py</code>、<code translate="no">test_proactive_policies.py</code></td></tr>
+<tr><th scope="row">测试</th><td><code translate="no">tests/component/agent/turns/test_event_bus.py</code>、<code translate="no">tests/unit/agent/execution/test_tool_gate.py</code>、<code translate="no">tests/unit/agent/behavior/test_event_bridges.py</code></td></tr>
 <tr><th scope="row">不声称</th><td>已安装 App 和实时 WebSocket 验收</td></tr>
 </tbody>
 </table>

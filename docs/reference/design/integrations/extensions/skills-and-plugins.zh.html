@@ -109,7 +109,7 @@ author: ...
 <thead><tr><th scope="col">方法</th><th scope="col">路径</th><th scope="col">说明</th></tr></thead>
 <tbody>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills</code></td><td>合并列表，含来源、启用、分类、optional</td></tr>
-<tr><th scope="row">GET</th><td><code translate="no">/api/skills/_complete</code>、<code translate="no">_search</code>、<code translate="no">_resolve</code></td><td>给输入框和 <code translate="no">skill</code> 工具的补全、搜索、解析</td></tr>
+<tr><th scope="row">GET</th><td><code translate="no">/api/skills/_search</code></td><td>给技能页的搜索</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}</code></td><td>全文、frontmatter、资源树</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}/file</code></td><td>单个资源文件</td></tr>
 <tr><th scope="row">POST、PUT</th><td><code translate="no">/api/skills</code>、<code translate="no">/api/skills/{name}</code></td><td>在项目或用户下创建；编辑</td></tr>
@@ -132,7 +132,6 @@ author: ...
 <tbody>
 <tr><th scope="row">GET</th><td><code translate="no">/api/plugins</code></td><td>已安装列表、状态、错误</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/plugins/inspect</code></td><td>面向作者的实时自描述</td></tr>
-<tr><th scope="row">GET</th><td><code translate="no">/api/plugins/updates</code></td><td>可用更新</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/plugins/commands</code>、<code translate="no">builtin</code></td><td>贡献的斜杠命令；内置条目</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/plugins/{name}</code></td><td>详情、清单、入口状态</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/plugins/install</code></td><td><code translate="no">{source: npm|git|path, spec, ref}</code>；拒绝代码</td></tr>

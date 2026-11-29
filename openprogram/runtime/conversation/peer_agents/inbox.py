@@ -26,10 +26,11 @@ from __future__ import annotations
 
 import logging
 import json
-import threading
 import time
 import uuid
 from typing import Any, Optional
+import threading
+from openprogram.host._platform.locking import KeyedLocks
 
 _log = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ MAX_PENDING = 50
 # refused; lengthen it if retry loops get through.
 DEDUP_WINDOW_SECS = 60.0
 
-_locks: dict[str, threading.Lock] = {}
+_session_lock = KeyedLocks()
 _locks_master = threading.Lock()
 # Sessions that may hold queued entries, for the worker sweep. Seeded
 # from disk on the first sweep, then kept by enqueue()/sweep().
@@ -65,19 +66,10 @@ _due: set[str] = set()
 _seeded = False
 
 
-def _session_lock(session_id: str) -> threading.Lock:
-    with _locks_master:
-        lk = _locks.get(session_id)
-        if lk is None:
-            lk = threading.Lock()
-            _locks[session_id] = lk
-        return lk
-
-
 def _inbox_path(session_id: str):
     """Path to the session's inbox.json, or None when the session repo
     doesn't exist."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     sessions = default_db()
     if not sessions._session_dir(session_id).exists():  # noqa: SLF001 — same as job store
         return None
@@ -227,7 +219,7 @@ def _notify_sender(entry: dict[str, Any], content: str) -> None:
     the notice is a runtime-display node and must not move the sender's
     head."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         store = default_db()
         sender = entry.get("sender_session_id")
         if not sender or store.get_session(sender) is None:
@@ -477,7 +469,7 @@ def _deliver(session_id: str, entry: dict[str, Any]) -> None:
     the direct existing-branch delivery in send_message. A tracked-job
     entry (``job_id`` set) delivers with the job header and reuses the
     pre-created job id so the dispatcher's handle stays valid."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.peer_agents.sub_agent_run import run_agent_turn_async
     from openprogram.runtime.conversation.peer_agents.delivery import (
         sender_header,

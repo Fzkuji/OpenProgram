@@ -10,9 +10,9 @@ import pytest
 
 from openprogram.state.store.session.graph.builder import build_session_graph
 from openprogram.runtime.conversation.session_settings.session_config import SessionRunConfig
-from openprogram.interfaces.server.ws_actions.chat import _persist_attachments_async
-from openprogram.interfaces.server.ws_actions.session import _session_io
-from openprogram.interfaces.server.ws_actions.session import handle_load_session
+from openprogram.interfaces.server.websocket_actions.chat import _persist_attachments_async
+from openprogram.interfaces.server.websocket_actions.session import _session_io
+from openprogram.interfaces.server.websocket_actions.session import handle_load_session
 
 
 def test_attachment_io_keeps_heartbeat_and_waits_before_cancel(monkeypatch):
@@ -27,7 +27,7 @@ def test_attachment_io_keeps_heartbeat_and_waits_before_cancel(monkeypatch):
         return "stored"
 
     monkeypatch.setattr(
-        "openprogram.interfaces.server.ws_actions.chat.attachments._persist_attachments", persist,
+        "openprogram.interfaces.server.websocket_actions.chat.attachments._persist_attachments", persist,
     )
 
     async def scenario():
@@ -68,7 +68,7 @@ def test_graph_builder_uses_captured_messages_without_second_history_read(
     store.append_message(
         "s", {"id": "a", "role": "assistant", "content": "r", "predecessor": "u"}
     )
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     captured = store.get_messages("s")
     calls = 0
     original = store.get_messages
@@ -131,14 +131,14 @@ def test_handle_load_session_offloads_slow_history_and_keeps_new_head(
         assert release.wait(2)
         return list(old_rows)
 
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     if phase == "read":
         monkeypatch.setattr(store, "get_messages", slow_messages)
     else:
         from importlib import import_module
         module_name, name = {
             "aggregate": ("openprogram.interfaces.server.persistence", "aggregate_tool_messages"),
-            "runtime": ("openprogram.interfaces.server.ws_actions.session.transcript", "_rebuild_runtime_cards"),
+            "runtime": ("openprogram.interfaces.server.websocket_actions.session.transcript", "_rebuild_runtime_cards"),
             "page": ("openprogram.interfaces.server.transcript.reader", "first_read"),
             "page_snapshot": ("openprogram.interfaces.server.transcript.reader", "first_read"),
         }[phase]
@@ -159,7 +159,7 @@ def test_handle_load_session_offloads_slow_history_and_keeps_new_head(
 
         monkeypatch.setattr(module, name, slow_phase)
     monkeypatch.setattr(
-        "openprogram.interfaces.server.ws_actions.session.load.reconcile_session_projection",
+        "openprogram.interfaces.server.websocket_actions.session.load.reconcile_session_projection",
         lambda _sid: None,
         raising=False,
     )
@@ -267,7 +267,7 @@ def test_negotiated_history_delivery_does_not_disconnect_on_large_snapshot(kind)
 
 
 def test_branch_graph_preparation_keeps_event_loop_responsive(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import branch
+    from openprogram.interfaces.server.websocket_actions import branch
 
     started = threading.Event()
     release = threading.Event()

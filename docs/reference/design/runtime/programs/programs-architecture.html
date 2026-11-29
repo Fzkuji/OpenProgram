@@ -7,7 +7,7 @@
 <h2 id="directory-layout">Directory layout</h2>
 <pre translate="no" tabindex="0">openprogram/
 ├── runtime/agent/
-│   ├── llm.py                  # llm(): one model call
+│   ├── model_request.py                  # llm(): one model call
 │   ├── agent_function.py       # agent(): model tool-call loop
 │   └── agent_class.py          # Agent: named roles with methods
 └── programs/
@@ -50,7 +50,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Entry</th><th scope="col">Meaning</th><th scope="col">Location</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">llm()</code></th><td>One model call, structured output, no tool loop</td><td><code translate="no">runtime/agent/llm.py</code></td></tr>
+<tr><th scope="row"><code translate="no">llm()</code></th><td>One model call, structured output, no tool loop</td><td><code translate="no">runtime/agent/model_request.py</code></td></tr>
 <tr><th scope="row"><code translate="no">agent()</code></th><td>Multi-round model tool-call loop</td><td><code translate="no">runtime/agent/agent_function.py</code></td></tr>
 <tr><th scope="row"><code translate="no">Agent</code></th><td>Named role whose methods run model calls and can be offered as tools</td><td><code translate="no">runtime/agent/agent_class.py</code></td></tr>
 <tr><th scope="row"><code translate="no">goal()</code></th><td>Starts a chat Goal. Session state, not a primitive</td><td><code translate="no">programs/tools/planning/goal/</code></td></tr>

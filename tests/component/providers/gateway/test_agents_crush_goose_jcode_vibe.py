@@ -426,11 +426,11 @@ def test_muse_code_new_file_goes_again(home) -> None:
 
 
 def test_muse_models_list() -> None:
-    from openprogram.models.gateway import conversion, models_info
+    from openprogram.models.gateway import conversion, model_information
     original = conversion.enabled_model_refs
     conversion.enabled_model_refs = lambda: [dict(m) for m in MODELS]
     try:
-        k2, gpt = models_info.muse_models()["data"]
+        k2, gpt = model_information.muse_models()["data"]
     finally:
         conversion.enabled_model_refs = original
     meta = k2["metadata"]["muse-code"]
@@ -446,7 +446,7 @@ def test_muse_model_list_is_let_in_at_the_root(home, monkeypatch) -> None:
     from starlette.testclient import TestClient
 
     from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
-    from openprogram.models.gateway import agents, attribution, models_info
+    from openprogram.models.gateway import agents, attribution, model_information
     from openprogram.models.gateway.agents import engine, muse
 
     monkeypatch.setattr(agents, "all_agents", lambda: [muse.agent()])
@@ -455,7 +455,7 @@ def test_muse_model_list_is_let_in_at_the_root(home, monkeypatch) -> None:
 
     @app.get("/gateway/muse-code/models")
     def listed():
-        return models_info.muse_models()
+        return model_information.muse_models()
 
     owner = OwnerAuthState.from_raw_token(bytes(range(32)), owner_principal_id="owner/install/0123456789abcdef",
                                           bind_host="127.0.0.1", port=18100, allowed_origins=())

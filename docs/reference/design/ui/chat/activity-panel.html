@@ -46,9 +46,9 @@
 </tbody>
 </table>
 <p>What a message says in each state, and the one button it may carry: <a href="activity-chart-messages.html">Messages on the work chart</a>.</p>
-<p>Why topics first. The chart used to start from tasks, and an agent declares a task for most things it does: Tasks had about as many blocks as Messages and said the same twice.</p>
+<p>Why topics first: an agent declares a task for most things it does, so a chart starting from tasks has about as many task blocks as messages and says the same twice.</p>
 <p class="note">A topic gathers what the reader and the agent did about one thing; the task names each message in it.</p>
-<p>Why the agents are only here. The overview used to open with an Agents group, a row per main agent with its sub-agents under it, and the chart had an Agents column before Messages. The same agents were on screen three times. What was tried instead:</p>
+<p>Why the agents are only here: an Agents group in the overview plus an Agents column in the chart puts the same agents on screen three times.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Way to say who did it</th><th scope="col">Outcome</th></tr></thead>
 <tbody>
@@ -160,11 +160,14 @@
 </tbody>
 </table>
 <p>Why one row: a task that runs every hour has hundreds of runs, and a row per run, or per line its runs left, buries the agents the reader works with. Peers, as the <a href="../../runtime/always-on-agents.html">always-on design</a> compares them, list a task once and keep its history on its own page:</p>
-<ul>
-<li>Claude Code lists routines.</li>
-<li>Codex lists its automations.</li>
-<li>DeepSeek Harness has a tasks page with each task's delivery records.</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Peer</th><th scope="col">Scheduled work</th></tr></thead>
+<tbody>
+<tr><th scope="row">Claude Code</th><td>Lists routines</td></tr>
+<tr><th scope="row">Codex</th><td>Lists its automations</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td>A tasks page with each task's delivery records</td></tr>
+</tbody>
+</table>
 <p>The row here adds how the last day went, as one strip; the history stays on the task's page, paged and filtered to what did not finish.</p>
 <p class="note">It is listed in Scheduled tasks with the reminders and commands: all three are what the Scheduler does for this conversation, and a task is in one place only. Its row differs because its runs are an agent's.</p>
 </details>
@@ -262,27 +265,33 @@
 <tr><th scope="row">Keyboard focus on a block out of view</th><td>Its column comes into view</td></tr>
 </tbody>
 </table>
-<p>A move is one slide of the columns' track by its transform, and nothing else:</p>
-<ul>
-<li>240 ms for a whole column, less for the rest of one (never under 120 ms), on <code translate="no">--ease-standard</code>; a cut with reduced motion.</li>
-<li>The blocks are laid out for where the move ends before it starts, once. A column coming in is already at its final size; the clicked block, or the block at the top, holds its place on screen.</li>
-<li>A block on screen whose place or height changed glides there with the slide, in its time and on its curve: the block by its transform, its bar scaled from its top, and words stuck at the top of the view on their own path. These run off the main thread, so nothing is laid out again while they play.</li>
-<li>A block too far off to be drawn before the move comes in from where the old layout had it, and one that leaves reach rides away before it goes: no block appears or disappears in place while the blocks next to it still move.</li>
-<li>A column deeper than the one the move ends on is not drawn, even while it slides out.</li>
-<li>Nothing grows, fades in or settles after the slide.</li>
-<li>Measured on a conversation of 3 topics and about 40 messages: every frame of a move between columns took about 9 ms, before the glide and with it. Slowed four times, the first move after opening has one frame of about 45 ms either way; the moves after it keep 9 ms.</li>
-<li>The box never scrolls sideways, only up and down. Blocks more than a screen above or two below the view are not in the layout.</li>
-<li>The blocks of a column out of view are not in the layout either: only the columns showing, and one on each side while a move is under way, have theirs. A column a move brings in gets its blocks before it shows.</li>
-<li>The column of the row that has the focus stays in the layout, so the focus and the keys are never dropped; the arrows move among the rows that are in the layout.</li>
-<li>Measured on a conversation of 8 tasks and about 440 rows, processor slowed four times, moving between columns at three columns wide: the slowest task of a frame went from 252 ms to 45 ms, and a style pass from 2,545 elements (52 ms) to 313 (7 ms).</li>
-<li>A block's place is written when it changed, and a block is drawn again only when what it says changed, so a chart rebuilt every few seconds while something runs redraws a handful of blocks.</li>
-</ul>
-<p>Why: the chart used to scroll sideways, with each block's height interpolated from the scroll position. Three things made a move feel wrong:</p>
-<ul>
-<li>Two motions: the heights finished within the first 64 pixels of a 256-pixel column, while an overdamped spring kept sliding on its long tail and the arriving column faded in on its own curve.</li>
-<li>Stutter: each frame wrote the top and height of every block, reset the vertical scroll and changed what was drawn, a full layout per frame.</li>
-<li>Part columns: columns were 256 pixels at any width, and a sideways scroll that was not a swipe settled on a column edge 160 ms after it stopped.</li>
-</ul>
+<p>A move is one slide of the columns' track by its transform, and nothing else.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Duration</th><td>240 ms for a whole column, less for the rest of one (never under 120 ms), on <code translate="no">--ease-standard</code>; a cut with reduced motion</td></tr>
+<tr><th scope="row">Layout</th><td>Once, for where the move ends, before it starts. A column coming in is already at its final size; the clicked block, or the block at the top, holds its place on screen</td></tr>
+<tr><th scope="row">Blocks that change</th><td>A block on screen whose place or height changed glides there with the slide, in its time and on its curve: the block by its transform, its bar scaled from its top, and words stuck at the top of the view on their own path. These run off the main thread, so nothing is laid out again while they play</td></tr>
+<tr><th scope="row">Blocks off screen</th><td>One too far off to be drawn before the move comes in from where the old layout had it, and one that leaves reach rides away before it goes: no block appears or disappears in place while the blocks next to it still move</td></tr>
+<tr><th scope="row">Deeper columns</th><td>A column deeper than the one the move ends on is not drawn, even while it slides out</td></tr>
+<tr><th scope="row">After the slide</th><td>Nothing grows, fades in or settles</td></tr>
+<tr><th scope="row">Scrolling</th><td>The box never scrolls sideways, only up and down. Blocks more than a screen above or two below the view are not in the layout</td></tr>
+<tr><th scope="row">Columns out of view</th><td>Their blocks are not in the layout: only the columns showing, and one on each side while a move is under way, have theirs. A column a move brings in gets its blocks before it shows</td></tr>
+<tr><th scope="row">Focus</th><td>The column of the row that has the focus stays in the layout, so the focus and the keys are never dropped; the arrows move among the rows that are in the layout</td></tr>
+<tr><th scope="row">Redraws</th><td>A block's place is written when it changed, and a block is drawn again only when what it says changed, so a chart rebuilt every few seconds while something runs redraws a handful of blocks</td></tr>
+<tr><th scope="row">Measured: 40 messages</th><td>3 topics: every frame of a move between columns takes about 9 ms, before the glide and with it. Slowed four times, the first move after opening has one frame of about 45 ms either way; the moves after it keep 9 ms</td></tr>
+<tr><th scope="row">Measured: 440 rows</th><td>8 tasks, processor slowed four times, three columns wide: the slowest task of a frame is 45 ms (252 ms with every column laid out), a style pass 313 elements in 7 ms (2,545 in 52 ms)</td></tr>
+</tbody>
+</table>
+<p>Rejected: a chart that scrolls sideways, each block's height interpolated from the scroll position.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Problem</th><th scope="col">Cause</th></tr></thead>
+<tbody>
+<tr><th scope="row">Two motions</th><td>The heights finished within the first 64 pixels of a 256-pixel column, while an overdamped spring kept sliding on its long tail and the arriving column faded in on its own curve</td></tr>
+<tr><th scope="row">Stutter</th><td>Each frame wrote the top and height of every block, reset the vertical scroll and changed what was drawn: a full layout per frame</td></tr>
+<tr><th scope="row">Part columns</th><td>Columns were 256 pixels at any width, and a sideways scroll that was not a swipe settled on a column edge 160 ms after it stopped</td></tr>
+</tbody>
+</table>
 <table class="stack fixed">
 <thead><tr><th scope="col">Rule</th><th scope="col">What it does</th></tr></thead>
 <tbody>
@@ -297,12 +306,15 @@
 
 <h3 id="topics">Topics</h3>
 <p>Each message the user sent has one topic, kept in <code translate="no">topics.json</code> beside the session's messages: topics in the order they first appeared, and which topic each message has. Nothing is written to the messages.</p>
-<ul>
-<li>After each turn a background pass sorts what has no topic, on the same background model as chat titles. It sees the user's words only.</li>
-<li>A short reply such as "continue" stays with the message before it and costs no call.</li>
-<li>The first time an older chat's chart is opened, the same pass sorts its messages, 40 to a call. Until then their topic block is room with nothing drawn.</li>
-<li>When a call fails or no model is available, messages stay unsorted and draw with the message before them. The next message tries again; opening the chart tries again no sooner than 10 minutes after the last pass, so a pass's own change notice never starts another.</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Sorting</th></tr></thead>
+<tbody>
+<tr><th scope="row">After each turn</th><td>A background pass sorts what has no topic, on the same background model as chat titles. It sees the user's words only</td></tr>
+<tr><th scope="row">Short replies</th><td>One such as "continue" stays with the message before it and costs no call</td></tr>
+<tr><th scope="row">Older chats</th><td>The first time the chart is opened, the same pass sorts their messages, 40 to a call. Until then their topic block is room with nothing drawn</td></tr>
+<tr><th scope="row">Failure</th><td>When a call fails or no model is available, messages stay unsorted and draw with the message before them. The next message tries again; opening the chart tries again no sooner than 10 minutes after the last pass, so a pass's own change notice never starts another</td></tr>
+</tbody>
+</table>
 
 <h3 id="run-rows">Inside a run</h3>
 <table class="stack fixed">

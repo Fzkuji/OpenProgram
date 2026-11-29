@@ -29,7 +29,7 @@ starts_sub_agent = SubAgentProgram().starts_sub_agent
 
 async def main():
     from openprogram.runtime.conversation.process_runner import run_agent_method_in_subprocess
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.jobs.runner import shared
     from openprogram.runtime.jobs.types import JobStatus
     from openprogram.runtime.permissions.authority import local_owner_authority

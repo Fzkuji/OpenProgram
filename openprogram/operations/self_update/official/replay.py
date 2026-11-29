@@ -23,7 +23,7 @@ controller that dies part way simply starts this again.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 import functools
 from pathlib import Path

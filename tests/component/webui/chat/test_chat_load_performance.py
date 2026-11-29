@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 from openprogram.state.store import SessionStore
-from openprogram.interfaces.server.ws_actions import session as ws_session
+from openprogram.interfaces.server.websocket_actions import session as ws_session
 
 
 def test_cold_bounded_load_profile(tmp_path, monkeypatch):
@@ -20,7 +20,7 @@ def test_cold_bounded_load_profile(tmp_path, monkeypatch):
             'content':f'Message {i}: '+'ordinary text '*20, 'predecessor':f'm{i-1}' if i else None})
     store.update_session('perf-chat', head_id=f'm{count-1}')
     store = SessionStore(root)
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda:store)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda:store)
     monkeypatch.setattr(server, '_get_provider_info', lambda _sid=None:{})
     monkeypatch.setattr(server, '_is_run_active', lambda _sid:False)
     monkeypatch.setattr(server, 'refresh_context_stats', lambda _sid:None)

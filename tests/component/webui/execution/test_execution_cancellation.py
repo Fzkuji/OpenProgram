@@ -83,7 +83,7 @@ def test_ws_execution_cancel_returns_canonical_status_and_releases_occupancy(
     store, record = _canonical_execution(tmp_path)
     _patch_canonical_store(monkeypatch, store)
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
 
     released: list[str] = []
     emitted: list[dict] = []
@@ -171,7 +171,7 @@ def test_ws_rejected_control_does_not_publish_an_unauthorized_snapshot(
     store, record = _canonical_execution(tmp_path, execution_id="exec-private")
     _patch_canonical_store(monkeypatch, store)
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
 
     broadcasts: list[dict] = []
     monkeypatch.setattr(
@@ -299,14 +299,14 @@ def test_reload_checks_foreground_thread_liveness_and_preserves_cancel_identity(
 ):
     import time
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.session import handle_load_session
+    from openprogram.interfaces.server.websocket_actions.session import handle_load_session
     from openprogram.runtime.conversation.run_control import (
         register_active_runtime,
         unregister_active_runtime,
     )
 
     sessions = SessionStore(tmp_path / "reload-sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.shared._default_store", sessions
     )
@@ -364,14 +364,14 @@ def test_reload_checks_foreground_thread_liveness_and_preserves_cancel_identity(
 
 def test_reload_prunes_completed_orphan_foreground_thread(tmp_path, monkeypatch):
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.session import handle_load_session
+    from openprogram.interfaces.server.websocket_actions.session import handle_load_session
     from openprogram.runtime.conversation.run_control import (
         register_active_runtime,
         unregister_active_runtime,
     )
 
     sessions = SessionStore(tmp_path / "orphan-sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.shared._default_store", sessions
     )
@@ -461,7 +461,7 @@ def test_canonical_continuation_restores_hydration_and_live_controls(
     foreground,
 ):
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.session import handle_load_session
+    from openprogram.interfaces.server.websocket_actions.session import handle_load_session
     from openprogram.runtime.execution.event_effects import ExecutionEventEffects
 
     executions, record = _canonical_execution(
@@ -469,7 +469,7 @@ def test_canonical_continuation_restores_hydration_and_live_controls(
     )
     _patch_canonical_store(monkeypatch, executions)
     sessions = SessionStore(tmp_path / "foreground-sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.shared._default_store", sessions
     )
@@ -537,7 +537,7 @@ def test_canonical_continuation_restores_hydration_and_live_controls(
             if active:
                 assert projected["execution_id"] == record.execution_id
                 assert projected["status_version"] == record.status_version
-                from openprogram.interfaces.server.ws_actions.runtime import handle_execution_replay
+                from openprogram.interfaces.server.websocket_actions.runtime import handle_execution_replay
 
                 replay_ws = FakeWS()
                 asyncio.run(
@@ -569,7 +569,7 @@ def test_session_reload_replays_system_access_with_native_wait_frame(
 ):
     from openprogram.runtime.execution.waits import DurableWaitStore
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.session import handle_load_session
+    from openprogram.interfaces.server.websocket_actions.session import handle_load_session
 
     session_id = "reload-system-access-frame"
     executions = ExecutionStore(tmp_path / "system-access-replay.sqlite3")
@@ -619,7 +619,7 @@ def test_session_reload_replays_system_access_with_native_wait_frame(
 
     sessions = SessionStore(tmp_path / "system-access-replay-sessions")
     sessions.create_session(session_id, "main")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.shared._default_store", sessions
     )
@@ -692,7 +692,7 @@ def test_real_web_stop_envelope_is_applied_by_runtime_handler(tmp_path, monkeypa
     import os
     import subprocess
     from pathlib import Path
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
     from openprogram.interfaces.server import server
 
     executions, record = _canonical_execution(tmp_path, execution_id="frontend-cancel")

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.permissions.identity import CHECK_IN_SPEAKER
 
 

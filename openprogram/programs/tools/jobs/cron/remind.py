@@ -76,7 +76,7 @@ def resolve_at(value: str, now: dt.datetime) -> dt.datetime:
 
 def next_cron(expr: str, now: dt.datetime, days: int = 8) -> dt.datetime | None:
     """The next minute ``expr`` fires within ``days``, in local time."""
-    from openprogram.runtime.scheduler.worker import match
+    from openprogram.runtime.scheduler.cron_expression import match
 
     minute = now.replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
     for _ in range(days * 24 * 60):

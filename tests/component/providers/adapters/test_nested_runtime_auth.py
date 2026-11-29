@@ -7,8 +7,8 @@ import pytest
 
 from openprogram.runtime.agent.runtime import Runtime
 from openprogram.models.providers.types import Model
-from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
-from openprogram.models.providers.utils.streams.stream_retry import ProviderStreamError
+from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+from openprogram.models.providers.streams.stream_retry import ProviderStreamError
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -16,7 +16,7 @@ from openprogram.models.providers.utils.streams.stream_retry import ProviderStre
                                          (ErrorReason.AUTHORIZATION, 403),
                                          (ErrorReason.UNKNOWN, None)])
 def test_runtime_preserves_nonretryable_provider_verdict(monkeypatch, asynchronous, reason, status):
-    from openprogram.models.providers.utils.streams.event_stream import EventStream
+    from openprogram.models.providers.streams.event_stream import EventStream
     from openprogram.runtime.agent.runtime import execution
 
     monkeypatch.setattr(execution, "_retry_sleep_seconds", lambda *_: 0)
@@ -128,22 +128,22 @@ def test_agent_error_provenance_survives_message_and_event_serialization(declare
     model = Model(id="test-model", name="Test", provider="openai",
                   api="openai-completions", base_url="https://example.invalid")
     events = []
-    with AgentSession(model=model, stream_fn=stream) as session:
-        unsubscribe = session.agent.subscribe(events.append)
-        try:
-            final = asyncio.run(session.run("test"))
-        finally:
-            unsubscribe()
-        assert final.error_reason == "unknown"
-        assert final.error_retryable is False
-        assert final.error_retryable_inferred is (not declared)
-        converted = convert_to_llm([final])[0]
-        restored = AssistantMessage.model_validate_json(final.model_dump_json())
-        assert restored.error_retryable_inferred is (not declared)
-        assert converted["error_retryable_inferred"] is (not declared)
-        event = next(event for event in events if event.type == "agent_end")
-        restored_event = AgentEventAgentEnd.model_validate_json(event.model_dump_json())
-        assert restored_event.messages[-1].error_retryable_inferred is (not declared)
-        legacy = final.model_dump()
-        legacy.pop("error_retryable_inferred")
-        assert AssistantMessage.model_validate(legacy).error_retryable_inferred is False
+    session = AgentSession(model=model, stream_fn=stream)
+    unsubscribe = session.agent.subscribe(events.append)
+    try:
+        final = asyncio.run(session.run("test"))
+    finally:
+        unsubscribe()
+    assert final.error_reason == "unknown"
+    assert final.error_retryable is False
+    assert final.error_retryable_inferred is (not declared)
+    converted = convert_to_llm([final])[0]
+    restored = AssistantMessage.model_validate_json(final.model_dump_json())
+    assert restored.error_retryable_inferred is (not declared)
+    assert converted["error_retryable_inferred"] is (not declared)
+    event = next(event for event in events if event.type == "agent_end")
+    restored_event = AgentEventAgentEnd.model_validate_json(event.model_dump_json())
+    assert restored_event.messages[-1].error_retryable_inferred is (not declared)
+    legacy = final.model_dump()
+    legacy.pop("error_retryable_inferred")
+    assert AssistantMessage.model_validate(legacy).error_retryable_inferred is False

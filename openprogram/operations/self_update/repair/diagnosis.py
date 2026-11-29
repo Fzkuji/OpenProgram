@@ -16,6 +16,7 @@ from ..types import _validate_update_id
 from ..verification.verification_channel import _read
 from ..verification.verification_channel import _digest
 from ..verification.verification_channel import job_digest
+from openprogram.host._platform import filesystem
 
 PREFIX = "diagnosis-config-sha256:"
 TOOLS = ["read", "glob", "grep", "list"]
@@ -164,7 +165,7 @@ def _finish(store, record, status, reason, *, diagnosis=None, job=None):
             _log.warning("Could not prepare source repair", exc_info=True)
     if _pointer(store) == record.request.update_id:
         (store.root / "diagnosis-pending.json").unlink()
-        store._fsync_directory(store.root)
+        filesystem.sync_directory(store.root)
 
 
 def cancel_pending(store, *, reason="superseded by a new update"):

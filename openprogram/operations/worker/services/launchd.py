@@ -255,11 +255,11 @@ def stop_if_installed() -> int | None:
 
 
 def restart_if_installed() -> int | None:
-    """Refresh and restart an installed service using the current runtime."""
+    """Refresh and restart an installed service using the current runtime.
 
-    if not _plist_path().is_file():
-        return None
-    return install()
+    Installing over a running service restarts it, so this is a start.
+    """
+    return start_if_installed()
 
 
 def uninstall() -> int:

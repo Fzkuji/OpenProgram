@@ -296,13 +296,10 @@ class OpenProgramAgent:
             max_iterations=max_turns,
             stream_fn=self._stream_fn,
         )
-        try:
-            # Every memory write, organize and verify pass comes through here.
-            with usage_scope(call_kind=CALL_KIND_MEMORY):
-                final = asyncio.run(session.run(prompt))
-            messages = session.messages
-        finally:
-            session.close()
+        # Every memory write, organize and verify pass comes through here.
+        with usage_scope(call_kind=CALL_KIND_MEMORY):
+            final = asyncio.run(session.run(prompt))
+        messages = session.messages
 
         turns = _turn_records(messages)
         if final is None:

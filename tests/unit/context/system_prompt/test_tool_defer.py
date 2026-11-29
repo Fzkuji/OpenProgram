@@ -21,7 +21,8 @@ from openprogram.models.providers.types import ToolResultMessage
 @pytest.fixture(autouse=True)
 def _no_loaded_tools():
     """Every test starts with no request sent, so nothing is loaded."""
-    from openprogram.programs._host.runtime import _allowed_tool_names, _request_loaded
+    from openprogram.programs._host.runtime import _allowed_tool_names
+    from openprogram.programs._host.tool_search import _request_loaded
 
     allowed_token = _allowed_tool_names.set(None)
     loaded_token = _request_loaded.set(frozenset())
@@ -89,6 +90,17 @@ def test_deferred_defaults_absent_from_resident_schema():
     assert not (DEFERRED_DEFAULT_TOOLS & RESIDENT_TOOLS)
 
 
+def test_measured_cold_tools_are_deferred():
+    """Never or almost never called in the measured local conversations
+    (tool-toggle-management.html#measured): a catalog line each."""
+    cold = {"list_mcp_resources", "read_mcp_resource", "list_mcp_prompts",
+            "get_mcp_prompt", "create_goal", "get_goal", "update_goal"}
+    assert cold <= DEFERRED_DEFAULT_TOOLS
+    assert not (cold & RESIDENT_TOOLS)
+    assert {"bash", "read", "write", "edit", "apply_patch", "grep", "glob",
+            "list", "tool_search"} <= RESIDENT_TOOLS
+
+
 def test_deferred_defaults_appear_in_catalog_line():
     apply_default_deferral()
     _, catalog = split_tools_for_dispatch(agent_tools(toolset="full"))
@@ -97,7 +109,7 @@ def test_deferred_defaults_appear_in_catalog_line():
     assert not missing, f"deferred tools missing from catalog: {sorted(missing)}"
     # The prompt names the deferred tools, at most DEFERRED_NAMES_SHOWN of
     # them; schemas are returned by tool_search on demand.
-    from openprogram.programs._host.runtime import DEFERRED_NAMES_SHOWN
+    from openprogram.programs._host.tool_search import DEFERRED_NAMES_SHOWN
     text = deferred_catalog_text(catalog)
     assert text.startswith(f"{len(catalog)} deferred tools are available")
     assert "Only these tools need loading" in text
@@ -221,7 +233,7 @@ def test_tool_search_returns_the_schema_for_same_turn_use():
     """Availability must not wait for the array: the result text carries the
     full schema so the model can construct the call this turn."""
     apply_default_deferral()
-    from openprogram.programs._host.runtime import _tool_search_impl
+    from openprogram.programs._host.tool_search import _tool_search_impl
 
     text = _tool_search_impl("select:scheduler")
     assert "scheduler" in text
@@ -238,7 +250,7 @@ def test_tool_search_already_loaded_keyword_loads_it_again():
     others: its definition comes back (Claude Code returns the reference),
     never a 'no match'."""
     apply_default_deferral()
-    from openprogram.programs._host.runtime import _tool_search_impl
+    from openprogram.programs._host.tool_search import _tool_search_impl
 
     first = _tool_search_impl("select:scheduler")
     assert "Loaded 1 deferred tool" in first
@@ -251,7 +263,7 @@ def test_tool_search_already_loaded_keyword_loads_it_again():
 
 def test_tool_search_true_miss_still_says_no_match():
     apply_default_deferral()
-    from openprogram.programs._host.runtime import _tool_search_impl
+    from openprogram.programs._host.tool_search import _tool_search_impl
 
     # No query word appears in any tool (BM25 ranks "tool" or "deferred").
     text = _tool_search_impl("zzzzqqq xyzzyplugh")
@@ -293,7 +305,7 @@ def test_a_tool_name_loads_exactly_that_tool():
     ``remind``) are what a keyword query is for. The argument is itself
     called ``select``, so a model asking for one tool writes either form."""
     apply_default_deferral()
-    from openprogram.programs._host.runtime import _tool_search_run
+    from openprogram.programs._host.tool_search import _tool_search_run
 
     for query in ("select:scheduler", "select: scheduler", "scheduler"):
         text, loaded = _tool_search_run(query)
@@ -307,7 +319,7 @@ def test_a_tool_name_loads_exactly_that_tool():
 
 def test_a_keyword_query_still_matches_several_tools():
     apply_default_deferral()
-    from openprogram.programs._host.runtime import _tool_search_run
+    from openprogram.programs._host.tool_search import _tool_search_run
 
     text, loaded = _tool_search_run("scheduler recurring")
     assert len(loaded) > 1

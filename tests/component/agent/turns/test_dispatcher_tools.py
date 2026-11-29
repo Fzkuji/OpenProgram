@@ -34,7 +34,7 @@ import pytest
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.runtime.agent import turn_request as agent_turn_request
 from openprogram.runtime.permissions.approvals import approval as permissions_approval
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.models.providers.types import (
     AssistantMessage,
     AssistantMessageEvent,
@@ -51,6 +51,7 @@ from openprogram.models.providers.types import (
 from openprogram.programs._host import runtime as R
 from openprogram.runtime.agent import tool_execution
 from openprogram.programs._host.runtime import function
+from openprogram.programs._host.tool_search import tool_search
 from openprogram.runtime.conversation import model_tools
 
 
@@ -142,7 +143,7 @@ def make_two_phase_stream(call_id: str, tool_name: str, tool_args: dict,
 @pytest.fixture
 def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     return db
 
 
@@ -385,7 +386,7 @@ def test_inherit_override_uses_agent_policy(fresh_registry) -> None:
 
 
 def test_selected_deferred_program_keeps_scoped_search_loader(fresh_registry) -> None:
-    fresh_registry.register(fresh_registry.tool_search)
+    fresh_registry.register(tool_search)
 
     @function(name="deferred_report", description="Report", defer=True)
     def deferred_report() -> str:
@@ -1056,7 +1057,7 @@ def test_agent_spawn_bypass_hard_constraint_is_installed_in_dispatcher(
 def test_discovered_schema_survives_next_chat_turn_but_not_other_session(
     tmp_db, collector, fresh_registry, monkeypatch,
 ):
-    fresh_registry.register(fresh_registry.tool_search)
+    fresh_registry.register(tool_search)
 
     @function(name="weekly_probe", description="A report", defer=True)
     def weekly_probe() -> str:
@@ -1066,8 +1067,8 @@ def test_discovered_schema_survives_next_chat_turn_but_not_other_session(
     phase = {"discover": True}
     seen = []
     refused = []
-    from openprogram.programs._host import runtime as tool_runtime
-    original_loaded = tool_runtime._request_loaded.get()
+    from openprogram.programs._host import tool_search as _tool_search
+    original_loaded = _tool_search._request_loaded.get()
 
     async def stream(model, context, options):
         seen.append({t.name for t in context.tools or []})
@@ -1111,7 +1112,7 @@ def test_discovered_schema_survives_next_chat_turn_but_not_other_session(
     # array does not shrink, and its calls are refused (``unavailable_tool``).
     assert "weekly_probe" in seen[5]
     assert refused[5] == {"weekly_probe"}
-    assert tool_runtime._request_loaded.get() is original_loaded
+    assert _tool_search._request_loaded.get() is original_loaded
 
 
 def test_consumed_steer_keeps_ordered_boundary(tmp_db, monkeypatch, fresh_registry):

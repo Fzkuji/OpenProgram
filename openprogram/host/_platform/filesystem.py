@@ -86,6 +86,86 @@ def replace_file(source, target) -> None:
     retry_sharing_violation(lambda: os.replace(native_source, native_target))
 
 
+def write_json_atomic(
+    path,
+    value,
+    *,
+    indent: int | None = 2,
+    sort_keys: bool = False,
+    ensure_ascii: bool = True,
+    trailing_newline: bool = False,
+    durable: bool = False,
+    mode: int | None = None,
+) -> None:
+    """Write ``value`` as JSON to ``path`` through a temporary file and :func:`replace_file`.
+
+    The temporary file sits beside ``path`` so the rename stays on one
+    filesystem; it is removed when the write fails. ``durable`` flushes the
+    bytes to disk before the rename, and ``mode`` sets the file's permission
+    bits (the temporary file starts private to the user).
+    """
+    import json
+    import tempfile
+
+    target = os.fspath(path)
+    directory = os.path.dirname(target) or "."
+    os.makedirs(directory, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{os.path.basename(target)}.", suffix=".tmp", dir=directory,
+    )
+    os.close(descriptor)
+    try:
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, indent=indent, sort_keys=sort_keys, ensure_ascii=ensure_ascii)
+            if trailing_newline:
+                handle.write("\n")
+            if durable:
+                handle.flush()
+                os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(temporary, mode)
+        replace_file(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def read_json_or_none(path):
+    """The JSON value stored at ``path``; ``None`` when it is missing or unreadable."""
+    import json
+
+    try:
+        with open(filesystem_path(path), encoding="utf-8") as handle:
+            return json.loads(handle.read())
+    except (OSError, ValueError):
+        return None
+
+
+def sync_directory(path) -> None:
+    """Flush a directory entry to disk, where the platform has such a thing.
+
+    Windows has no directory descriptor to sync and raises trying; that is
+    not a failure of the write, which has already landed.
+    """
+    try:
+        descriptor = os.open(filesystem_path(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def text_digest(text: str) -> str:
+    """The SHA-256 hex digest of ``text`` encoded as UTF-8."""
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def restrict_descriptor_to_user(descriptor: int) -> None:
     """Apply POSIX descriptor mode without rewriting inherited Windows ACLs."""
     if _sys.platform != "win32":
@@ -271,3 +351,12 @@ def directory_read_file(handle, name):
         os.close(fd)
         raise OSError(errno.ESTALE, "file changed while opening")
     return fd
+
+
+def format_byte_size(n: int) -> str:
+    """A byte count as ``512B``, ``1.5KB`` … ``2.0TB``."""
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.1f}{unit}" if isinstance(n, float) else f"{n}{unit}"
+        n = n / 1024  # type: ignore[assignment]
+    return f"{n:.1f}TB"

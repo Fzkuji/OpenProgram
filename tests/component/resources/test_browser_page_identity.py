@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.interfaces.server.ws_actions import webtab
+from openprogram.interfaces.server.websocket_actions import webtab
 
 
 NATIVE_TAB_ID = "fcb18270-5f88-4f5f-ae23-efb5ed0f4b61"

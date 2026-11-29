@@ -69,16 +69,16 @@ from ...types import (
     Usage,
     UserMessage,
 )
-from ...utils.streams.cancelable_stream import iter_until_cancelled
-from ...utils.streams.stream_idle import (
+from ...streams.cancelable_stream import iter_until_cancelled
+from ...streams.stream_idle import (
     StreamIdleTimeout,
     event_idle_timeout_s,
     idle_bounded,
     idle_bounded_open,
 )
-from ...utils.failures.errors import classify_error
-from ...utils.streams.json_parse import parse_partial_json
-from ...utils.streams.stream_retry import PROVIDER_STREAM_MAX_ATTEMPTS, stream_backoff_seconds
+from ...failures.errors import classify_error
+from ...streams.json_parse import parse_partial_json
+from ...streams.stream_retry import PROVIDER_STREAM_MAX_ATTEMPTS, stream_backoff_seconds
 from ...shared.transform_messages import transform_messages as _transform_messages
 from ...shared.validate_modalities import validate_input_modalities
 
@@ -153,6 +153,48 @@ def _completions_tool_call_id(id_: str) -> str:
     return "tc_" + hashlib.sha256(cid.encode()).hexdigest()[:60]
 
 
+# Chat Completions endpoints stream a model's reasoning in one of these
+# fields (DeepSeek, Kimi, GLM and vLLM: reasoning_content; OpenRouter and
+# others: reasoning; some llama.cpp builds: reasoning_text).
+_REASONING_FIELDS = ("reasoning_content", "reasoning", "reasoning_text")
+
+
+def _reasoning_delta(delta: Any) -> tuple[str | None, str]:
+    """The field a streamed delta carries reasoning in, and that text."""
+    for field in _REASONING_FIELDS:
+        value = getattr(delta, field, None)
+        if isinstance(value, str) and value:
+            return field, value
+    return None, ""
+
+
+def _requires_reasoning_content(model: Model) -> bool:
+    """DeepSeek's thinking mode wants ``reasoning_content`` on every replayed
+    assistant message, empty when that message had none."""
+    base_url = (getattr(model, "base_url", "") or "").lower()
+    return bool(getattr(model, "reasoning", False)) and (
+        model.provider == "deepseek" or "deepseek.com" in base_url)
+
+
+def _replay_reasoning(entry: dict[str, Any], msg: AssistantMessage, model: Model) -> None:
+    """Send a same-model assistant message's reasoning back with it.
+
+    Thinking models plan across tool calls; dropping their earlier reasoning
+    makes every round start the plan over. ``transform_messages`` has
+    already turned another model's reasoning into text, so the thinking
+    blocks left here are this model's own. They go back in the field they
+    arrived in (as Pi, KimiCode and Maka do)."""
+    blocks = [b for b in msg.content if isinstance(b, ThinkingContent)
+              and not b.redacted and b.thinking.strip()]
+    if blocks:
+        field = blocks[0].reasoning_field
+        if field not in _REASONING_FIELDS:
+            field = "reasoning_content"
+        entry[field] = "\n".join(b.thinking for b in blocks)
+    if _requires_reasoning_content(model):
+        entry.setdefault("reasoning_content", "")
+
+
 def _build_messages(context: Context, model: Model) -> list[dict[str, Any]]:
     """Convert Context messages to OpenAI Chat Completions format."""
     result: list[dict[str, Any]] = []
@@ -215,9 +257,10 @@ def _build_messages(context: Context, model: Model) -> list[dict[str, Any]]:
                 entry: dict[str, Any] = {"role": "assistant", "tool_calls": tc_list}
                 if text:
                     entry["content"] = text
-                result.append(entry)
             else:
-                result.append({"role": "assistant", "content": text or ""})
+                entry = {"role": "assistant", "content": text or ""}
+            _replay_reasoning(entry, msg, model)
+            result.append(entry)
 
         elif isinstance(msg, ToolResultMessage):
             content_text = " ".join(
@@ -323,7 +366,7 @@ async def stream_simple(
         # NEVER hand api_key=None to the SDK, which would silently
         # fall back to the OPENAI_API_KEY env var (wrong key, wrong
         # provider, misleading 401s).
-        from ...utils.failures.errors import ErrorReason, LLMError
+        from ...failures.errors import ErrorReason, LLMError
         raise LLMError(
             message=(
                 f"No API key configured for provider '{model.provider}'. "
@@ -341,7 +384,7 @@ async def stream_simple(
     # instead of a fresh SDK-built client per call. The SDK never closes
     # externally-supplied clients.
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
-    from ...utils.http_transport.http_client import get_shared_async_client
+    from ...http_transport.http_client import get_shared_async_client
 
     configured_url = base_url or "https://api.openai.com/v1"
     configured_origin = normalize_origin(configured_url)
@@ -516,18 +559,22 @@ async def stream_simple(
                         if chunk_finish_reason is not None:
                             finish_reason = chunk_finish_reason
 
-                        # Reasoning / thinking content (for o1/o3 models)
-                        reasoning_content = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                        # Reasoning arrives in one of several fields; the
+                        # block records which, so the history sends it back
+                        # in the same field (_build_messages).
+                        reasoning_field, reasoning_content = _reasoning_delta(delta)
                         if reasoning_content:
                             if thinking_index == -1:
                                 thinking_index = len(content_blocks)
-                                content_blocks.append(ThinkingContent(type="thinking", thinking=""))
+                                content_blocks.append(ThinkingContent(
+                                    type="thinking", thinking="", reasoning_field=reasoning_field))
                                 partial = partial.model_copy(update={"content": list(content_blocks)})
                                 yield EventThinkingStart(type="thinking_start", content_index=thinking_index, partial=partial)
 
                             content_blocks[thinking_index] = ThinkingContent(
                                 type="thinking",
                                 thinking=content_blocks[thinking_index].thinking + reasoning_content,
+                                reasoning_field=content_blocks[thinking_index].reasoning_field,
                             )
                             partial = partial.model_copy(update={"content": list(content_blocks)})
                             yield EventThinkingDelta(
@@ -642,7 +689,7 @@ async def stream_simple(
                             finished_at = time.monotonic()
 
                 if transport_reserved:
-                    from ...utils.failures.recovery import current_recovery
+                    from ...failures.recovery import current_recovery
                     recovery = current_recovery.get()
                     if recovery is not None:
                         recovery.refund("transport", transport_reserved)
@@ -669,8 +716,8 @@ async def stream_simple(
                 answered = getattr(e, "status_code", None) is not None
                 if committed or not retryable or answered or _user_cancelled():
                     raise
-                from ...utils.failures.recovery import reserve_recovery, current_recovery
-                from ...utils.streams.stream_retry import (
+                from ...failures.recovery import reserve_recovery, current_recovery
+                from ...streams.stream_retry import (
                     _sleep_unless_aborted,
                     is_network_unreachable,
                     network_wait_allowed,
@@ -788,7 +835,7 @@ async def stream_simple(
         else:
             yield EventDone(type="done", reason=stop_reason, message=final)
 
-    except _sdk().APIError as e:
+    except _sdk().APIError:
         # Re-raise so the classification layer (_build_llm_error /
         # should_failover / retry) sees the real exception — yielding
         # EventError here made agent_loop treat the failure as a normal

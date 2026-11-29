@@ -18,7 +18,7 @@ import pytest
 
 from openprogram.models.providers.adapters.openai_completions import openai_completions
 from openprogram.models.providers.types import Context, Model, SimpleStreamOptions
-from openprogram.models.providers.utils.streams.stream_idle import StreamIdleTimeout
+from openprogram.models.providers.streams.stream_idle import StreamIdleTimeout
 
 IDLE_S = 0.3
 

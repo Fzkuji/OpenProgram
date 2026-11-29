@@ -83,8 +83,6 @@
 </tbody>
 </table>
 <ul>
-<li><code translate="no">program_directory.migrate_user_directory</code> moves <code translate="no">workflows/</code> and <code translate="no">applications/</code> into <code translate="no">programs/</code>, by rename. Clones older installers made under <code translate="no" data-claim="example">openprogram/programs/packages/</code> or <code translate="no">applications/</code> move too. Repeatable.</li>
-<li>On first catalog read, <code translate="no">kind=application</code> rows move out of <code translate="no">program-sources.json</code>, including disabled, hidden, source and uninstall state. The catalog is written before old rows go; a conflict keeps the originals. Migration and catalog updates are serialized.</li>
 <li>Reclassifying directories grants no execution authority to unregistered ones. Desktop read-only dependency limits stay: application forms cannot use package APIs to change host dependencies.</li>
 </ul>
 </details>

@@ -22,10 +22,6 @@ Three APIs live here:
   one sees (``None`` keeps it), in registration order; the emitter uses
   what the last one returned.
 
-* **Legacy channel pub/sub** (``emit("channel", data)`` / ``on()``): the
-  original API, kept verbatim because ``AgentSession`` still targets it.
-  New code uses typed events.
-
 The process-wide bus (``get_event_bus``) appends every completed typed
 dispatch as one JSON line via ``event_log.log_event`` — per-session
 ``events.jsonl`` files with 5 MB rotation.  A gate event observed through
@@ -42,6 +38,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from openprogram.host._platform.asyncio import run_in_background
 from openprogram.runtime.events.event_log import log_event as _log_event
 from openprogram.runtime.events.registry import EVENTS
 
@@ -173,10 +170,9 @@ class GateOutcome:
 class EventBus:
     """Process-wide fan-out. Typed subscribers get :class:`Event` objects,
     optionally filtered by type; gate subscribers run synchronously via
-    ``emit_gate``; legacy channel handlers keep working."""
+    ``emit_gate``."""
 
     def __init__(self) -> None:
-        self._handlers: dict[str, list[Callable]] = {}          # legacy channels
         # [(handler, frozenset(types) | None)]
         self._subscribers: list[tuple[Callable, frozenset[str] | None]] = []
         self._gates: dict[str, list[Callable]] = {}             # type -> gates
@@ -189,30 +185,25 @@ class EventBus:
 
     # typed API（事件层）
 
-    def emit(self, target: Event | str, data: Any = None) -> None:
-        """Emit a typed :class:`Event`, or (legacy) ``emit(channel, data)``.
+    def emit(self, target: Event) -> None:
+        """Emit a typed :class:`Event`.
 
         Fire-and-forget; a raising handler never breaks the emitter — sources
         must not pay for a bad consumer.
         """
-        if isinstance(target, Event):
-            _warn_unregistered(target.type)
-            spec = EVENTS.get(target.type)
-            # A gate event may pass through typed observers before its
-            # synchronous verdict.  Defer its only log row until emit_gate
-            # can include that verdict instead of writing the same ID twice.
-            if self.log_events and (spec is None or spec.kind != "gate"):
-                _log_event(target)
-            with self._lock:
-                subs = list(self._subscribers)
-            for handler, types in subs:
-                if types is not None and target.type not in types:
-                    continue
-                self._call(handler, target, label=target.type)
-            return
-        # legacy channel path
-        for handler in list(self._handlers.get(target, [])):
-            self._call(handler, data, label=target)
+        _warn_unregistered(target.type)
+        spec = EVENTS.get(target.type)
+        # A gate event may pass through typed observers before its
+        # synchronous verdict.  Defer its only log row until emit_gate
+        # can include that verdict instead of writing the same ID twice.
+        if self.log_events and (spec is None or spec.kind != "gate"):
+            _log_event(target)
+        with self._lock:
+            subs = list(self._subscribers)
+        for handler, types in subs:
+            if types is not None and target.type not in types:
+                continue
+            self._call(handler, target, label=target.type)
 
     def subscribe(
         self,
@@ -353,7 +344,7 @@ class EventBus:
     def _call(self, handler: Callable, arg: Any, label: str) -> None:
         if asyncio.iscoroutinefunction(handler):
             try:
-                asyncio.ensure_future(self._safe_call(label, handler, arg))
+                run_in_background(self._safe_call(label, handler, arg), what=f"event handler {label}")
             except RuntimeError:
                 # No running loop on this thread (worker daemon threads).
                 # Async subscribers need a loop; skip rather than crash the
@@ -371,26 +362,8 @@ class EventBus:
         except Exception as exc:
             _log.warning("Event handler error (%s): %s", label, exc, exc_info=True)
 
-    # legacy channel API
-
-    def on(self, channel: str, handler: Callable) -> Callable[[], None]:
-        """Subscribe to a legacy channel. Returns an unsubscribe function."""
-        if channel not in self._handlers:
-            self._handlers[channel] = []
-        self._handlers[channel].append(handler)
-
-        def unsubscribe() -> None:
-            if channel in self._handlers:
-                try:
-                    self._handlers[channel].remove(handler)
-                except ValueError:
-                    pass
-
-        return unsubscribe
-
     def clear(self) -> None:
-        """Remove all handlers (legacy channels, typed subscribers, gates)."""
-        self._handlers.clear()
+        """Remove all handlers (typed subscribers, gates, transforms)."""
         with self._lock:
             self._subscribers.clear()
             self._gates.clear()

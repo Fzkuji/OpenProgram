@@ -21,6 +21,7 @@ PASTE_FORMATS = ("text", "md", "html")
 EVALUATE_ACTION = "evaluate"
 MAX_SCRIPT_CHARS = 8000
 MAX_RESULT_CHARS = 20_000
+MAX_HOLD_SECONDS = 10.0
 
 _MODIFIERS = {
     "cmd": "Meta", "command": "Meta", "meta": "Meta", "super": "Meta",
@@ -40,6 +41,17 @@ class ActionError(ValueError):
 
     def result(self) -> dict[str, Any]:
         return {"ok": False, "reason_code": self.reason_code, "message": str(self)}
+
+
+def hold_seconds(value: Any, default: float = 0.0) -> float:
+    """How long a step holds a button or a key, or rests the pointer."""
+    try:
+        seconds = float(default if value in (None, "") else value)
+    except (TypeError, ValueError):
+        raise ActionError("invalid_seconds", "seconds must be a number") from None
+    if not 0 <= seconds <= MAX_HOLD_SECONDS:
+        raise ActionError("invalid_seconds", f"seconds must be between 0 and {MAX_HOLD_SECONDS:g}")
+    return seconds
 
 
 def modifiers(spec: Any) -> list[str]:

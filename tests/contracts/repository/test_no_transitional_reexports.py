@@ -44,7 +44,7 @@ MOVED: dict[str, tuple[str, ...]] = {
         "VALID_PERMISSION", "_PERMISSION_BY_LOWER",
     ),
     "openprogram.runtime.agent.call_state": ("default_expose", "_VALID_EXPOSE"),
-    "openprogram.runtime.agent.workflow_site": ("current_entry", "current_site"),
+    "openprogram.runtime.agent.program_site": ("current_entry", "current_site"),
     "openprogram.runtime.conversation.production_driver": (
         "AttemptRecord", "ExecutionStatus",
         "ExecutionStore", "RuntimeControlService", "validate_runtime_contract",

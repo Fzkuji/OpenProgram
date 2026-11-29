@@ -19,7 +19,7 @@ Public API:
 from __future__ import annotations
 
 from openprogram.runtime.context.model import Context, DELETE
-from openprogram.runtime.context.prompt_assembly.workflow_blocks import call_path, workflow_source
+from openprogram.runtime.context.prompt_assembly.program_blocks import call_path, program_source
 
 from openprogram.runtime.context.engine import (
     CONTEXT_ENGINE_REGISTRY,
@@ -51,7 +51,7 @@ __all__ = [
     "Context",
     "DELETE",
     "call_path",
-    "workflow_source",
+    "program_source",
     "ContextEngine",
     "DefaultContextEngine",
     "TurnPrep",

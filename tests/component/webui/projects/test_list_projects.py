@@ -10,7 +10,7 @@ import pytest
 
 from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.state.store.project import project_store
-from openprogram.interfaces.server.ws_actions import project as ws_project
+from openprogram.interfaces.server.websocket_actions import project as ws_project
 
 
 class _FakeWS:

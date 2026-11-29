@@ -1131,7 +1131,7 @@ CLIENT_NAME = "openprogram-cli"
 
 def _client_identity() -> dict[str, str]:
     """Who sends the command (``handshake.client_identity`` reads it)."""
-    from openprogram.interfaces.server.handshake import package_version
+    from openprogram.host._platform.environment import package_version
 
     version = package_version()
     return {"name": CLIENT_NAME, **({"version": version} if version else {})}

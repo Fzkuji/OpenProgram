@@ -18,7 +18,7 @@
 <tr><th scope="row">Accept</th><td>Independent read-only turn confirms every condition; otherwise back to work</td></tr>
 </tbody>
 </table>
-<p class="note">No default round cap: round count is diagnostic. <code translate="no">create_goal</code>, <code translate="no">get_goal</code> and <code translate="no">update_goal</code> only read and write objectives.</p>
+<p class="note">No default round cap: round count is diagnostic. <code translate="no">create_goal</code>, <code translate="no">get_goal</code> and <code translate="no">update_goal</code> only read and write objectives. They are deferred tools; the Goal note ends with the line that loads <code translate="no">update_goal</code> through <code translate="no">tool_search</code>.</p>
 <p>In the chat, <code translate="no">/goal &lt;objective&gt;</code> leaves one message: the objective, with a Goal label (target icon, “Goal” in the accent ink, medium weight) opening its first line.</p>
 <ul>
 <li>The label comes from <code translate="no">starts_goal</code> on that user row, never from the text; only the message that creates the Goal has it.</li>

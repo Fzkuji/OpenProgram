@@ -30,10 +30,8 @@ from openprogram.host._platform.filesystem import replace_file
 
 _log = logging.getLogger(__name__)
 
-DEFAULT_CRON_ENV = "OPENPROGRAM_CRON_PATH"
 DEFAULT_SCHEDULER_ENV = "OPENPROGRAM_SCHEDULER_PATH"
 DEFAULT_REL_PATH = "scheduler/tasks.json"
-LEGACY_REL_PATH = "cron/schedule.json"
 #: The task file was saved: the scheduler worker (``worker.py``) reads it
 #: again and sleeps until its next due entry.
 TOPIC = "schedule.entries"
@@ -45,34 +43,18 @@ EXECUTION_KINDS = ("prompt", "command", "reminder")
 
 
 def _valid_cron(expr: str) -> bool:
-    from openprogram.runtime.scheduler.worker import valid_cron
+    from openprogram.runtime.scheduler.cron_expression import valid_cron
 
     return valid_cron(expr)
 
 
 def _resolve_path() -> str:
-    override = os.environ.get(DEFAULT_SCHEDULER_ENV) or os.environ.get(DEFAULT_CRON_ENV)
+    override = os.environ.get(DEFAULT_SCHEDULER_ENV)
     if override:
         return os.path.abspath(override)
     from openprogram.state.paths import get_state_dir
 
-    state = get_state_dir()
-    path = state / DEFAULT_REL_PATH
-    legacy = state / LEGACY_REL_PATH
-    if not path.exists() and legacy.is_file():
-        migration_lock = str(state / ".scheduler-store-migration")
-        with _store_lock(migration_lock):
-            if not path.exists() and legacy.is_file():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                for name in (".signing-key", "worker-state.json", "logs"):
-                    old = legacy.parent / name
-                    new = path.parent / name
-                    if old.exists() and not new.exists():
-                        shutil.move(str(old), str(new))
-                shutil.move(str(legacy), str(path))
-                marker = legacy.parent / "migrated-to-scheduler"
-                marker.write_text(f"{path}\n", encoding="utf-8")
-    return str(path)
+    return str(get_state_dir() / DEFAULT_REL_PATH)
 
 
 def _load(path: str) -> list[dict[str, Any]]:
@@ -227,7 +209,7 @@ def _origin_session() -> tuple[str, str]:
     agent_id = "main"
     if session_id:
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             session = default_db().get_session(session_id) or {}
             agent_id = session.get("agent_id") or agent_id
         except Exception:

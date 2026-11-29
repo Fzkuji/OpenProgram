@@ -45,7 +45,7 @@ def test_empty_keys_are_not_announced():
 
 
 def test_turn_reverts_and_reapplies_announce_their_key_however_they_end():
-    from openprogram.interfaces.server.ws_actions.turn_files import history
+    from openprogram.interfaces.server.websocket_actions.turn_files import history
 
     for handler in (history.handle_revert_turn, history.handle_reapply_turn):
         source = inspect.getsource(handler)

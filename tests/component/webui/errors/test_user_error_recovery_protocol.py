@@ -14,7 +14,7 @@ from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.interfaces.server import server
 from openprogram.interfaces.server import ws_errors
 from openprogram.interfaces.server.user_errors import UserErrorRecord, UserErrorStore
-from openprogram.interfaces.server.ws_actions import user_error as user_error_actions
+from openprogram.interfaces.server.websocket_actions import user_error as user_error_actions
 
 
 OWNER_ID = "owner/install/0123456789abcdef"

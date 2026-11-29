@@ -61,7 +61,7 @@ class ConversationSessionFacts(SessionFacts):
         from openprogram.runtime.conversation.session_settings import session_config
         branch = self._turn_branch(session_id)
         if branch:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             from openprogram.state.store.session.branch_config import config_for_branch
             row = default_db().get_session(session_id) or {}
             return session_config._config_from_row(config_for_branch(row, branch["branch_id"])).permission_rules

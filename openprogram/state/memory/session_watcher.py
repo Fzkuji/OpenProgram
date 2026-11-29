@@ -58,9 +58,6 @@ DEFAULT_POLL_INTERVAL = 300  # seconds — 5 min, the longest wait between passe
 
 STATE_FILE = "ingest-state.json"
 STATE_VERSION = 1
-# What this file replaced; read once, then removed.
-LEGACY_PROCESSED_FILE = "session-end.json"
-LEGACY_RETRIES_FILE = "session-end-retries.json"
 
 # A cause that ends by itself: the wait doubles up to RETRY_MAX_DELAY.
 RETRY_BASE_DELAY = DEFAULT_POLL_INTERVAL
@@ -170,71 +167,16 @@ def _valid_session(value: Any) -> bool:
     )
 
 
-def _legacy_state(directory: Path) -> dict[str, Any] | None:
-    """The two files this one replaced, or None when neither is there."""
-    processed_path = directory / LEGACY_PROCESSED_FILE
-    retries_path = directory / LEGACY_RETRIES_FILE
-    if not processed_path.exists() and not retries_path.exists():
-        return None
-    state = _empty_state()
-    if processed_path.exists():
-        try:
-            payload = json.loads(processed_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise WatcherStateError(
-                f"watcher state is unreadable: {processed_path}"
-            ) from exc
-        if not isinstance(payload, dict):
-            raise WatcherStateError(
-                f"watcher state is not an object: {processed_path}"
-            )
-        state["processed"] = {
-            str(key): float(value) for key, value in payload.items()
-            if isinstance(value, (int, float))
-        }
-    try:
-        retries = json.loads(retries_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        retries = {}
-    for session_id, entry in (retries if isinstance(retries, dict) else {}).items():
-        if not _valid_session(entry):
-            continue
-        # The old files stopped by another rule, and on causes that now
-        # belong to the sign-in or the memory: nothing comes over stopped.
-        # A sign-in or memory cause is dropped, so the session is offered
-        # once more and a still-present cause lands in its own scope; any
-        # other keeps its wait with one try left.
-        code = entry.get("reason_code")
-        if code in CREDENTIAL_REASON_CODES or code in WORKSPACE_REASON_CODES:
-            continue
-        transient = code in TRANSIENT_REASON_CODES
-        attempts = int(entry["attempts"])
-        state["sessions"][str(session_id)] = {
-            **entry,
-            "failures": 0 if transient else min(attempts, SESSION_MAX_ATTEMPTS - 1),
-            "backoff": attempts if transient else 0,
-            "stopped": False,
-        }
-    return state
-
-
 def load_state() -> dict[str, Any]:
     """Everything the watcher has recorded.
 
     A corrupt file is reported rather than treated as empty: read as
     empty, every session it names would be handed to the model again,
-    which is the expensive way to lose this file. The files it replaced
-    are read once, on the first load, and removed once it is written.
+    which is the expensive way to lose this file.
     """
     path = _state_path()
     if not path.exists():
-        legacy = _legacy_state(path.parent)
-        if legacy is None:
-            return _empty_state()
-        _save_state(legacy)
-        for name in (LEGACY_PROCESSED_FILE, LEGACY_RETRIES_FILE):
-            (path.parent / name).unlink(missing_ok=True)
-        return legacy
+        return _empty_state()
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -288,9 +230,9 @@ def _save_state(state: dict[str, Any]) -> None:
         # like the rest of the profile.
         os.chmod(temporary, 0o600)
         replace_file(temporary, path)
-        from openprogram.state.store.session.files.atomic_file import _fsync_directory
+        from openprogram.host._platform.filesystem import sync_directory
 
-        _fsync_directory(path.parent)
+        sync_directory(path.parent)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise

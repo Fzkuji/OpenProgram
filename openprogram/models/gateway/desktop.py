@@ -77,11 +77,6 @@ def accepts(model_id: str) -> bool:
     return any(word in lowered for word in _WORDS)
 
 
-def is_claude_desktop(user_agent: str) -> bool:
-    """A request from Desktop's own window (magpie ``isClaudeDesktop``)."""
-    return user_agent.startswith("Mozilla/") and " Claude/" in user_agent
-
-
 def knows_mythos(user_agent: str) -> bool:
     """A Desktop build below 2 drops the mythos word: it is shown plain aliases."""
     found = _UA_VERSION.search(user_agent or "")
@@ -341,7 +336,7 @@ def shared_tiers(picks: Mapping[str, str]) -> dict[str, list[str]]:
 
 def models(rows: list[dict[str, Any]], picks: Mapping[str, str], mythos: bool = True) -> list[dict[str, Any]]:
     """``/v1/models`` as Desktop is shown it (magpie ``desktopModels``)."""
-    from .models_info import model_object
+    from .model_information import model_object
     served = [row["id"] for row in rows]
     shown = names(rows)
     tiers = tier_of(picks)

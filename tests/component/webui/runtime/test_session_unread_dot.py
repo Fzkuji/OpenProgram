@@ -137,11 +137,11 @@ def test_turn_end_on_screen_is_not_unread(connections):
 
 
 def _read(ws, session_id, db_updates, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.session import handle_mark_session_read
+    from openprogram.interfaces.server.websocket_actions.session import handle_mark_session_read
     from openprogram.runtime.conversation.always_on import pending
-    import openprogram.runtime.context.session_db as session_db
+    from openprogram.runtime.context import session_database
 
-    monkeypatch.setattr(session_db, "default_db", lambda: types.SimpleNamespace(
+    monkeypatch.setattr(session_database, "default_db", lambda: types.SimpleNamespace(
         update_session=lambda sid, **fields: db_updates.append((sid, fields))))
     seen: list[str] = []
     monkeypatch.setattr(pending, "mark_seen", lambda sid: seen.append(sid) or False)
@@ -150,7 +150,7 @@ def _read(ws, session_id, db_updates, monkeypatch):
 
 
 def test_turn_end_in_a_hidden_window_is_unread(connections):
-    from openprogram.interfaces.server.ws_actions.session import handle_set_window_hidden
+    from openprogram.interfaces.server.websocket_actions.session import handle_set_window_hidden
     from openprogram.runtime.conversation.turn_runtime.turn_writer import mark_session_finished
 
     sockets, _ = connections
@@ -187,14 +187,14 @@ def test_a_second_visible_window_keeps_it_on_screen(connections):
 def test_mark_all_read_clears_each_listed_conversation_without_moving_focus(connections, monkeypatch):
     """The sidebar Activity's "Mark all as read" clears dot and news of every
     listed conversation, once each, and leaves the socket's focus alone."""
-    from openprogram.interfaces.server.ws_actions.session import ACTIONS
+    from openprogram.interfaces.server.websocket_actions.session import ACTIONS
     from openprogram.runtime.conversation.always_on import pending
-    import openprogram.runtime.context.session_db as session_db
+    from openprogram.runtime.context import session_database
 
     _, frames = connections
     updates: list = []
     seen: list[str] = []
-    monkeypatch.setattr(session_db, "default_db", lambda: types.SimpleNamespace(
+    monkeypatch.setattr(session_database, "default_db", lambda: types.SimpleNamespace(
         update_session=lambda sid, **fields: updates.append((sid, fields))))
     monkeypatch.setattr(pending, "mark_seen", lambda sid: seen.append(sid) or False)
     ws = _WS(focused="open")
@@ -247,11 +247,11 @@ def test_failed_turn_records_failure_with_unread(connections):
 
 
 def test_loading_a_session_does_not_mark_it_viewed(monkeypatch):
-    from openprogram.interfaces.server.ws_actions.session import handle_load_session
-    import openprogram.runtime.context.session_db as session_db
+    from openprogram.interfaces.server.websocket_actions.session import handle_load_session
+    from openprogram.runtime.context import session_database
 
     monkeypatch.setattr(
-        session_db, "default_db",
+        session_database, "default_db",
         lambda: types.SimpleNamespace(get_session=lambda sid: None),
     )
     ws = _WS(focused="visible")
@@ -276,7 +276,7 @@ def test_two_turns_ending_together_leave_the_conversation_done(connections, monk
     so each leaves ``running``; once both executions have ended, the event
     effect of the last one settles the conversation as done."""
     from openprogram.runtime import execution as execution_package
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.conversation.turn_runtime import turn_writer
     from openprogram.runtime.execution.event_effects import ExecutionEventEffects
     from openprogram.runtime.execution.model import ExecutionStatus
@@ -286,7 +286,7 @@ def test_two_turns_ending_together_leave_the_conversation_done(connections, monk
     db = _DB()
     store = _Turns(("a", ExecutionStatus.RUNNING), ("b", ExecutionStatus.RUNNING))
     monkeypatch.setattr(execution_package, "default_store", lambda: store)
-    monkeypatch.setattr(session_db, "default_db", lambda: db)
+    monkeypatch.setattr(session_database, "default_db", lambda: db)
     effects = ExecutionEventEffects.__new__(ExecutionEventEffects)
     effects.store = store
 
@@ -309,7 +309,7 @@ def test_a_queued_turn_stopped_before_it_ran_does_not_leave_the_conversation_run
     the conversation stays running; the queued turn is then stopped before
     it ever starts and writes no ending of its own."""
     from openprogram.runtime import execution as execution_package
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.conversation.turn_runtime import turn_writer
     from openprogram.runtime.execution.event_effects import ExecutionEventEffects
     from openprogram.runtime.execution.model import ExecutionStatus
@@ -318,7 +318,7 @@ def test_a_queued_turn_stopped_before_it_ran_does_not_leave_the_conversation_run
     db = _DB()
     store = _Turns(("notice", ExecutionStatus.RUNNING), ("goal", ExecutionStatus.QUEUED))
     monkeypatch.setattr(execution_package, "default_store", lambda: store)
-    monkeypatch.setattr(session_db, "default_db", lambda: db)
+    monkeypatch.setattr(session_database, "default_db", lambda: db)
     effects = ExecutionEventEffects.__new__(ExecutionEventEffects)
     effects.store = store
 

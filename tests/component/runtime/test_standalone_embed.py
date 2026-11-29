@@ -295,33 +295,6 @@ def test_missing_subsystem_fails_fast(no_implicit_state_dir):
     assert time.monotonic() - started < 5.0
 
 
-def test_spec_is_openai_tool_shaped(no_implicit_state_dir):
-    """``fn.spec`` converts to the tools format a host's own loop expects."""
-    from openprogram import Agent
-    from openprogram.runtime.agent.tool_format import to_openai_tool
-
-    class LookupAgent(Agent):
-        method_options = {
-            "lookup": {"name": "lookup", "tool": True},
-        }
-
-        def lookup(self, city: str, runtime=None):
-            """Look up the weather for a city."""
-            return runtime.exec(city)
-
-    lookup = LookupAgent().lookup
-
-    tool = to_openai_tool(lookup)
-    assert tool["type"] == "function"
-    assert tool["function"]["name"] == "lookup"
-    assert tool["function"]["description"]
-    params = tool["function"]["parameters"]
-    assert params["type"] == "object"
-    assert "city" in params["properties"]
-    # Runtime-injected params are not LLM-controllable and must not leak.
-    assert "runtime" not in params["properties"]
-
-
 def _request_seen_by(runtime=None):
     """Run one Agent method and return the turn request its body ran under."""
     from openprogram import Agent

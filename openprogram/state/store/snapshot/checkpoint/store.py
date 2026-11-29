@@ -21,7 +21,7 @@ from .paths import (
     turn_manifest_path,
 )
 from .prompt_checkpoints import current_mutation_sequence, record_writer
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import replace_file, sync_directory
 
 _log = logging.getLogger(__name__)
 
@@ -951,7 +951,7 @@ class CheckpointStore:
             elif state.get("kind") != "absent":
                 raise OSError(f"unsupported target state for {target}")
 
-            self._fsync_directory(parent)
+            sync_directory(parent)
             guard_exists = self._inspect_state_path(guard_path).get("kind") != "absent"
             return str(guard_path) if guard_exists else None
         finally:
@@ -1011,7 +1011,7 @@ class CheckpointStore:
         if self._inspect_state_path(target).get("kind") != "absent":
             raise OSError(f"external writer recreated {target}")
         os.rename(guard_path, target)
-        self._fsync_directory(parent)
+        sync_directory(parent)
 
     @staticmethod
     def _sibling(action: dict, transaction_id: str, suffix: str) -> Path:
@@ -1086,7 +1086,7 @@ class CheckpointStore:
                 parent = self._verify_parent_path(action["path"], chain)
                 os.link(parent / guard.name, target)
                 os.unlink(parent / guard.name)
-                self._fsync_directory(parent)
+                sync_directory(parent)
         except OSError:
             _log.warning("could not put back %s", guard, exc_info=True)
             return False
@@ -1114,17 +1114,6 @@ class CheckpointStore:
             ):
                 return "target"
         return "external"
-
-    @staticmethod
-    def _fsync_directory(path: Path) -> None:
-        try:
-            descriptor = os.open(path, os.O_RDONLY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
-        except OSError:
-            pass
 
     @staticmethod
     def _intent_result(intent: dict) -> dict:

@@ -24,7 +24,7 @@ def _say(text: str = "", stream=sys.stdout) -> None:
 
 
 def check(session_id: str) -> int:
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     db = default_db()
     db.invalidate_cache(session_id)          # read on-disk truth, not stale worker cache

@@ -112,9 +112,6 @@ class CallStreamState:
 
     # ------------------------------------------------------------------ emit
 
-    def set_emit(self, emit: Optional[EmitFn]) -> None:
-        self._emit_fn = emit
-
     def _base_fields(self) -> dict[str, Any]:
         ident = self.identity
         return {
@@ -244,14 +241,6 @@ class CallStreamState:
                 }
             )
             return aid
-
-    def ensure_attempt(self, *, reason: str = "initial") -> str:
-        with self._lock:
-            if self.current_attempt_id and self.current_attempt_id in self.attempts:
-                cur = self.attempts[self.current_attempt_id]
-                if cur.status == "running":
-                    return self.current_attempt_id
-        return self.start_attempt(reason=reason)
 
     # ------------------------------------------------------------------ blocks
 
@@ -736,18 +725,6 @@ class CallStreamState:
                 }
             )
             return snap
-
-    def request_sync(self, reason: str = "gap") -> None:
-        with self._lock:
-            self._emit(
-                {
-                    **self._base_fields(),
-                    "op": "sync_required",
-                    "reason": reason,
-                    "generation": self.identity.generation,
-                    "revision": self.revision,
-                }
-            )
 
     # -------------------------------------------------------------- checkpoint
 

@@ -82,10 +82,10 @@ def _move_way_keys(store) -> None:
             for row in d.get("credentials") or []:
                 if not row.get("id"):
                     row["id"] = Credential.from_dict(row).id
-                if _eligible(row) and row.get("id") in moved:
-                    row["id"] = moved[row["id"]]
+                if _eligible(row) and row.get("id") in moved:  # noqa: B023 - _strip runs within this iteration
+                    row["id"] = moved[row["id"]]  # noqa: B023 - _strip runs within this iteration
                     row["payload"]["auth_value"] = ""
-                    row["metadata"] = {**(row.get("metadata") or {}), COMPANY_MARK: company}
+                    row["metadata"] = {**(row.get("metadata") or {}), COMPANY_MARK: company}  # noqa: B023 - _strip runs within this iteration
                 if row.get("id") in seen:
                     continue
                 seen.add(row.get("id"))

@@ -42,11 +42,11 @@ openprogram logs tail runtime    # worker, runtime or ink</code></pre>
 <h2 id="providers">Providers</h2>
 <details id="no-provider">
 <summary>Provider not detected, or "No provider available"</summary>
-<pre translate="no"><code>openprogram providers            # stored credentials
-openprogram providers discover   # GitHub CLI, Qwen CLI and env keys
+<pre translate="no"><code>openprogram providers            # credentials, environment keys included
+openprogram providers discover   # GitHub CLI and Qwen CLI sign-ins
 openprogram providers doctor     # expiry, refresh, cooldown, conflicts
 openprogram setup                # re-run the wizard</code></pre>
-<p>A key in the environment must be imported: <a href="GETTING_STARTED.html#env-key">Key already in your environment</a>. Restarting the service does not import it.</p>
+<p>A key in the environment counts only when it is set where the service starts: <a href="GETTING_STARTED.html#env-key">Key already in your environment</a>.</p>
 </details>
 <details>
 <summary>Several accounts or keys for one provider</summary>
@@ -56,7 +56,16 @@ openprogram setup                # re-run the wizard</code></pre>
 <h2 id="data-and-updates">Data and updates</h2>
 <details>
 <summary>Where my data is</summary>
-<p><code translate="no">~/.openprogram/</code>, or <code translate="no">~/.openprogram-&lt;name&gt;/</code> with <code translate="no">--profile</code>: <code translate="no">config.json</code>, <code translate="no">projects/</code> (conversations and memory), <code translate="no">logs/</code>, <code translate="no">usage.db</code> (token usage). <a href="../server/configuration.html#state-directory">Full list</a>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Path</th><th scope="col">Holds</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">config.json</code></th><td>Settings</td></tr>
+<tr><th scope="row"><code translate="no">projects/</code></th><td>Conversations and memory</td></tr>
+<tr><th scope="row"><code translate="no">logs/</code></th><td>Logs</td></tr>
+<tr><th scope="row"><code translate="no">usage.db</code></th><td>Token usage</td></tr>
+</tbody>
+</table>
+<p class="note">Under <code translate="no">~/.openprogram/</code>, or <code translate="no">~/.openprogram-&lt;name&gt;/</code> with <code translate="no">--profile</code>. <a href="../server/configuration.html#state-directory">Full list</a>.</p>
 </details>
 <details>
 <summary>Getting an earlier conversation back</summary>
@@ -85,7 +94,7 @@ openprogram setup                # re-run the wizard</code></pre>
 </details>
 <details id="browser-extensions">
 <summary>Chrome or Edge browser extensions</summary>
-<p>Not supported. Store pages open as ordinary webpages: no install button, CRX download, browser import or extension manager. Electron/Chromium supports only part of the Chrome Extensions API, and OpenProgram maintains no fork or second browser runtime for it. The shipped Playwright Chromium is an automation backend: it hosts neither the Desktop Browser Pane nor extensions.</p>
+<p>Not supported: store pages open as ordinary webpages, with no install button, CRX download, browser import or extension manager. Electron/Chromium supports only part of the Chrome Extensions API, and OpenProgram keeps no fork for it. The shipped Playwright Chromium is only an automation backend, not the Browser Pane.</p>
 <p>To extend OpenProgram itself: <a href="../capabilities/plugins.html">Plugins</a>, Skills, MCP servers, Programs or agent tools.</p>
 </details>
 

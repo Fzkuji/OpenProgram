@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import time
 
-from ..common import keys as keymap
-from ..common.base import MAX_COPY_CHARS, BadArgument, ComputerUseError, Report
+from ..cross_platform import keys as keymap
+from ..cross_platform.base import MAX_COPY_CHARS, BadArgument, ComputerUseError, Report
 from . import frameworks
 
 

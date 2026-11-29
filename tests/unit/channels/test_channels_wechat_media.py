@@ -50,7 +50,7 @@ def test_encrypt_round_trips_with_pkcs7_padding() -> None:
     for size in (0, 15, 16, 17, 1000):
         data = bytes(size)
         cipher = media.encrypt(data, KEY)
-        assert len(cipher) == media.padded_size(size)
+        assert len(cipher) == (size // 16 + 1) * 16
         assert _decrypt(cipher, KEY) == data
 
 

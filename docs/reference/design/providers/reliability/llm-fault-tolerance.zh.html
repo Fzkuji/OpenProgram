@@ -33,9 +33,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部件</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">utils/http_transport/timeouts.py</code></th><td>唯一的超时来源，带上下文缩放</td></tr>
-<tr><th scope="row"><code translate="no">utils/http_transport/http_client.py</code></th><td>按系统设置 keepalive。httpx 没有 Happy Eyeballs，强制 IPv4 绑定 IPv4 源地址。<code translate="no">get_shared_async_client</code> 按循环区分，Codex 跨轮复用 TLS。代理走 httpx <code translate="no">proxy=</code>。</td></tr>
-<tr><th scope="row"><code translate="no">utils/http_transport/rate_limit.py</code></th><td>解析 <code translate="no">x-ratelimit-*</code>、<code translate="no">anthropic-ratelimit-*</code>；额度低时 Codex 警告</td></tr>
+<tr><th scope="row"><code translate="no">http_transport/timeouts.py</code></th><td>唯一的超时来源，带上下文缩放</td></tr>
+<tr><th scope="row"><code translate="no">http_transport/http_client.py</code></th><td>按系统设置 keepalive。httpx 没有 Happy Eyeballs，强制 IPv4 绑定 IPv4 源地址。<code translate="no">get_shared_async_client</code> 按循环区分，Codex 跨轮复用 TLS。代理走 httpx <code translate="no">proxy=</code>。</td></tr>
+<tr><th scope="row"><code translate="no">http_transport/rate_limit.py</code></th><td>解析 <code translate="no">x-ratelimit-*</code>、<code translate="no">anthropic-ratelimit-*</code>；额度低时 Codex 警告</td></tr>
 <tr><th scope="row"><code translate="no">retry_after_beyond_cap</code></th><td>流重试和 <code translate="no">Runtime.exec</code> 共用的规则</td></tr>
 <tr><th scope="row">openai-completions 重试</th><td><code translate="no">EventStart</code> 后、内容前：可重试的 <code translate="no">APIError</code>（含 xAI 无状态码的 <code translate="no">Internal error during token generation</code>）在同模型重开。其余由外层处理器记录冷却并重新抛出。</td></tr>
 <tr><th scope="row">gemini_cli</th><td>同一客户端和超时</td></tr>
@@ -43,7 +43,7 @@
 </table>
 
 <h2 id="failover">故障转移</h2>
-<p><code translate="no">utils/failures/failover.py</code> 和 <code translate="no">stream_with_failover</code> 在内容前遇到值得转移的失败时逐个尝试回退模型，转发事件并去掉重复的 <code translate="no">start</code>。</p>
+<p><code translate="no">failures/failover.py</code> 和 <code translate="no">stream_with_failover</code> 在内容前遇到值得转移的失败时逐个尝试回退模型，转发事件并去掉重复的 <code translate="no">start</code>。</p>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">model_fallback.mode</code></th><th scope="col">尝试</th><th scope="col">跨提供商</th></tr></thead>
 <tbody>

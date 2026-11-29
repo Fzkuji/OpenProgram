@@ -16,7 +16,7 @@ class _FakeWS:
 
 
 def test_goal_form_starts_a_chat_goal_from_its_prompt(tmp_path, monkeypatch):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.interfaces.server import server
     from openprogram.interfaces.server.routes.chat import run_agent_method_call
     import openprogram.programs.tools.planning.goal as goals
@@ -25,7 +25,7 @@ def test_goal_form_starts_a_chat_goal_from_its_prompt(tmp_path, monkeypatch):
     db = SessionDB(tmp_path / "sessions")
     db.create_session("form-goal", "main")
     monkeypatch.setattr(goals, "_db", lambda: db)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(server, "_get_or_create_session", lambda sid: {"id": sid})
     monkeypatch.setattr(
         server.runtime_management, "_enabled_model_keys", lambda: ["test:model"]
@@ -53,16 +53,16 @@ def test_web_goal_set_saves_chat_state_without_forced_workflow(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     import openprogram.programs.tools.planning.goal as goal_pkg
     from openprogram.interfaces.server import server as server
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions import webtab
     import openprogram.interfaces.server.routes.chat as chat_routes
 
     db = SessionDB(tmp_path / "sessions-git")
     db.create_session("web-goal", "main")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.default_store",
         lambda: db,
@@ -146,13 +146,13 @@ def test_worker_restart_projection_preserves_chat_goal_intent(
     monkeypatch,
     mode,
 ) -> None:
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     import openprogram.programs.tools.planning.goal as goal_pkg
     from openprogram.runtime.execution.projections.dag import reconcile_interrupted_runs
 
     db = SessionDB(tmp_path / "sessions-git")
     db.create_session("restart-goal", "main")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(goal_pkg, "_db", lambda: db)
     monkeypatch.setattr(goal_pkg, "_emit_goal_update", lambda *_a, **_k: None)
     goal_pkg.save_goal(
@@ -188,7 +188,7 @@ def test_goal_cas_rejects_stale_state_from_another_store_instance(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     import openprogram.programs.tools.planning.goal as goal_pkg
 
     root = tmp_path / "sessions-git"

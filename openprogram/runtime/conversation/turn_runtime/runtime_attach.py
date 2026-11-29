@@ -79,7 +79,7 @@ def _wrap_agentic_runtime_block(
             # Unavailable source data cannot prevent an unrelated program
             # from executing, and cannot become report evidence.
             original_owner_input = None
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.context.scope import (
             _call_id as _call_id_var,
             _forced_predecessor as _forced_pred_var,
@@ -222,7 +222,7 @@ def _wrap_agentic_runtime_block(
                 from openprogram.runtime.conversation import turn_runtime as dispatcher
                 profile = (req.profile_snapshot if req.profile_snapshot is not None
                            else dispatcher._load_agent_profile(req.agent_id))
-                from openprogram.models.providers.utils.failures.errors import LLMError
+                from openprogram.models.providers.failures.errors import LLMError
                 selected_model = None
                 model_setup_error = None
                 try:
@@ -548,7 +548,7 @@ def _wrap_agentic_runtime_block(
         execute=_runtime_block_execute,
     )
     for _attr in (
-        "_is_agent_method", "_python_callable", "_method_options", "_dag_expose", "_defer", "_tier", "_program_owner", "_workflow_owner", "_run_in_worker", "_mcp_server",
+        "_is_agent_method", "_python_callable", "_method_options", "_dag_expose", "_defer", "_tier", "_program_owner", "_package_owner", "_run_in_worker", "_mcp_server",
         "_runtime_implementation", "_requires_approval", "_accept_edits_safe",
         "_permission_preflight", "_permission_managed", "_permission_visible",
         "_permission_epoch_visible",

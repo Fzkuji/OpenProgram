@@ -16,7 +16,7 @@ from openprogram.host import machines
 from openprogram.programs.tools.computer_use.computer_use.desktop import backends
 from openprogram.programs.tools.computer_use.computer_use.desktop.windows import (computer as windows,
     audio as windows_audio)
-from openprogram.programs.tools.computer_use.computer_use.desktop.common.base import ComputerUseError
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import ComputerUseError
 from openprogram.programs.tools.computer_use.computer_use.providers.window import provider
 from openprogram.programs.tools.computer_use.computer_use.desktop.windows import formats as win_formats
 from openprogram.programs.tools.computer_use.computer_use.desktop.windows import send_input as win_send_input

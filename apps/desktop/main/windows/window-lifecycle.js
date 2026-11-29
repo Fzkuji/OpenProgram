@@ -64,12 +64,14 @@ function registerSingleMainWindow({
   recoverErroredWindows,
   onReady,
   afterFirstWindow,
+  singleInstance = true,
   platform = process.platform,
 }) {
   if (!app || typeof app.on !== "function") {
     throw new TypeError("app is required");
   }
-  const canLock = typeof app.requestSingleInstanceLock === "function";
+  // An update's trial is a separate instance; the lock is the running App's.
+  const canLock = singleInstance && typeof app.requestSingleInstanceLock === "function";
   const primary = !canLock || app.requestSingleInstanceLock();
   if (!primary) {
     app.quit();

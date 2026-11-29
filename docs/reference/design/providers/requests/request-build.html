@@ -28,7 +28,7 @@
 </tbody>
 </table>
 
-<p>Each provider declares this under the <code translate="no">cache</code> key of <code translate="no">provider.json</code>; a standalone <code translate="no">cache.json</code> still loads with a deprecation warning. <code translate="no">settings/cache_spec.py</code>: <code translate="no">get_cache_spec</code>, <code translate="no">cache_mode</code>, <code translate="no">ttl_for_retention</code>, <code translate="no">cache_key_param</code>, <code translate="no">with_lifetime_setting</code>.</p>
+<p>Each provider declares this under the <code translate="no">cache</code> key of <code translate="no">provider.json</code>. <code translate="no">settings/cache_spec.py</code>: <code translate="no">get_cache_spec</code>, <code translate="no">cache_mode</code>, <code translate="no">ttl_for_retention</code>, <code translate="no">cache_key_param</code>, <code translate="no">with_lifetime_setting</code>.</p>
 <pre translate="no"><code>{ "mode": "explicit", "breakpoint_format": "cache_control",
   "retention_ttl_map": {"short": null, "long": "1h"},
   "long_ttl_endpoints": ["api.anthropic.com"], "max_breakpoints": 4 }

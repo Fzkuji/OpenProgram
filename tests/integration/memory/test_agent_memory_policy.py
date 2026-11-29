@@ -10,7 +10,7 @@ from openprogram.runtime.agent import turn_request as agent_turn_request
 def runtime(tmp_path, monkeypatch):
     from openprogram.runtime.conversation import turn_runtime as D
     from openprogram.runtime.agent_registry import manager
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import set_backend
     from openprogram.models.providers.types import Model
 
@@ -18,7 +18,7 @@ def runtime(tmp_path, monkeypatch):
     monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: state)
     monkeypatch.setattr('openprogram.state.config.read_config', lambda: {})
     db = SessionDB(tmp_path / 'sessions')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: db)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     profile = {'id': 'private', 'memory': {'mode': 'off', 'read_spaces': ['self'], 'write_space': 'self', 'required': False}, 'memory_policy_epoch': 1}
     # A registry spec carries the model, tools and effort a branch inherits.
     monkeypatch.setattr(manager, 'get', lambda _id: SimpleNamespace(**{
@@ -132,17 +132,18 @@ def test_direct_tools_and_core_obey_mode_and_space(runtime):
     policy = resolve('private', profile)
     root = space_path(policy, 'self')
     root.mkdir(parents=True)
-    (root / 'core.md').write_text('# Core\nSELF_ONLY')
+    from openprogram.state.memory.runtime.memory_guide import write_core
+    write_core(root, 'SELF_ONLY')
     (state / 'memory').mkdir()
-    (state / 'memory' / 'core.md').write_text('# Core\nGLOBAL_SECRET')
+    write_core(state / 'memory', 'GLOBAL_SECRET')
     with scope(policy):
         assert 'SELF_ONLY' in get_backend().system_prompt()
         assert 'GLOBAL_SECRET' not in get_backend().system_prompt()
         assert json.loads(memory_update(base_revision='unused'))['error']['code'] == 'MEMORY_ACCESS_DENIED'
-        denied = json.loads(memory_get(path='core.md', space='legacy_global'))['error']
+        denied = json.loads(memory_get(path='core.md', space='global'))['error']
         assert denied['code'] == 'MEMORY_ACCESS_DENIED'
         # The denial names the authorized space so the model can retry.
-        assert "'legacy_global' is not authorized" in denied['message']
+        assert "'global' is not authorized" in denied['message']
         assert 'authorized: self' in denied['message'] and 'Omit `space`' in denied['message']
     profile['memory']['mode'] = 'off'
     with scope(resolve('private', profile)):
@@ -199,8 +200,8 @@ def test_concurrent_policy_scopes_restore_after_cancellation(runtime):
             if space == 'self':
                 raise asyncio.CancelledError
     async def run():
-        return await asyncio.gather(task('self'), task('legacy_global'), return_exceptions=True)
-    profile['memory']['read_spaces'].append('legacy_global')
+        return await asyncio.gather(task('self'), task('global'), return_exceptions=True)
+    profile['memory']['read_spaces'].append('global')
     result = asyncio.run(run())
     assert isinstance(result[0], asyncio.CancelledError)
     assert result[1] is None
@@ -527,7 +528,7 @@ def test_per_turn_pass_skips_a_checked_out_scheduled_branch(runtime, monkeypatch
 def test_report_is_not_a_source_for_an_agent_writing_to_the_shared_space(runtime, monkeypatch):
     from openprogram.state.memory import session_watcher
     _, db, profile, _ = runtime
-    profile['memory'] = {'mode': 'read_write', 'read_spaces': ['legacy_global'], 'write_space': 'legacy_global', 'required': False}
+    profile['memory'] = {'mode': 'read_write', 'read_spaces': ['global'], 'write_space': 'global', 'required': False}
     profile['memory_policy_epoch'] = 0
     writing = _writable(monkeypatch)
     _turn(runtime)

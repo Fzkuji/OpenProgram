@@ -61,7 +61,7 @@ def dsh_effort(effort: Optional[str], supported: Optional[list[str]]) -> Optiona
 
 
 def _error_reason(message: str):
-    from openprogram.models.providers.utils.failures.errors import ErrorReason
+    from openprogram.models.providers.failures.errors import ErrorReason
     text = message.lower()
     if "balance" in text or "quota" in text or "rate limit" in text or "429" in text:
         return ErrorReason.RATE_LIMIT
@@ -250,7 +250,7 @@ class DshTurn:
 
     def _session(self, server: AppServer, fresh: bool) -> tuple[Optional[str], list]:
         """Open the branch's session; returns the handoff for its prompt and its config options."""
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
         key = handoff.branch_key(self.req)
@@ -435,7 +435,7 @@ class DshTurn:
                 if error.exited:
                     raise error
                 if not self.cancel_event.is_set():
-                    from openprogram.models.providers.utils.failures.errors import LLMError
+                    from openprogram.models.providers.failures.errors import LLMError
                     message = str(error).removeprefix("Internal error: ").removeprefix("turn failed: ")
                     raise LLMError(message=f"{self.label}: {message}", reason=self._reason(message),
                                    provider=self.provider, model=self.model_id)
@@ -445,7 +445,7 @@ class DshTurn:
             if self.cancel_event.is_set() and crashed:
                 finished = True
             else:
-                from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+                from openprogram.models.providers.failures.errors import ErrorReason, LLMError
                 tail = server.stderr_tail().splitlines()[-1:] if crashed else []
                 said = str(exc) if str(exc).startswith(self.label) else f"{self.label}: {exc}"
                 message = said if not crashed else f"{self.label} stopped unexpectedly" + (f": {tail[0]}" if tail else ".")
@@ -483,7 +483,7 @@ class DshTurn:
         if not self.session_id:
             return
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             db = default_db()
             key = handoff.branch_key(self.req)
             own = list((handoff.read_records(db, self.req.session_id, self.provider).get(key) or {}).get("own_turns") or [])

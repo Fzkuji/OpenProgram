@@ -80,7 +80,7 @@ def conversation_candidates(week):
     Generated assistant text and runtime-delegated instructions are excluded.
     """
     from zoneinfo import ZoneInfo
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.reading.transcript import session_read_violation
     from openprogram.state.memory.policy import allowed, consume_sources
 

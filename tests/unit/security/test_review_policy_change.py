@@ -16,7 +16,7 @@ from openprogram.state.store.session.session_store import SessionStore
 def live(tmp_path, monkeypatch):
     db = SessionStore(tmp_path / "sessions")
     db.create_session("review", "main", permission_mode="ask")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     rules = PermissionRules(allow=["open_work"])
     monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules", lambda _: rules)
     actor = local_owner_authority()

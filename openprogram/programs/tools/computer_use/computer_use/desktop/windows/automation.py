@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..common.base import BadArgument, NotDispatched, StaleElement, refuse_password_field, check_cancelled
-from ..common.tree import Node, leave_out, rebind
+from ..cross_platform.base import BadArgument, NotDispatched, StaleElement, refuse_password_field, check_cancelled
+from ..cross_platform.tree import Node, leave_out, rebind
 from .win32 import (CONTROL_TYPES, EXPAND_COLLAPSE, INVOKE, LEGACY, MAX_DEPTH, MAX_NODES, RANGE_VALUE, SCROLL,
     SELECTION_ITEM, TEXT, TOGGLE, VALUE, WINDOW_PATTERN, WindowState, _THREAD, _TRANSPARENT)
 from . import win32

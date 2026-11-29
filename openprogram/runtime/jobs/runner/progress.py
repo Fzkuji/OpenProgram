@@ -228,15 +228,6 @@ class ProgressOperations:
             ev.set()
 
 
-    def _lookup_or_load(self, job_id: str) -> shared.Optional[shared.Job]:
-        """Find the session for this job (via in-memory map) and load
-        the entity from disk."""
-        sid = self._find_session_for_job(job_id)
-        if not sid:
-            return None
-        return shared._store_load(sid, job_id)
-
-
     def _find_session_for_job(self, job_id: str) -> shared.Optional[str]:
         with self._lock:
             info = self._jobs.get(job_id)
@@ -307,7 +298,7 @@ class ProgressOperations:
         if not job.attach_pointer_id:
             return
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             db = default_db()
             target_session = job.parent_session_id
             card_session = job.caller_session_id or target_session
@@ -444,7 +435,7 @@ class ProgressOperations:
         if not job.archive_when_done or not job.head_id:
             return
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             db = default_db()
             # A branch archived first by hand keeps its own archived_at.
             if db.get_branch_meta(job.parent_session_id, job.head_id).get("archived"):

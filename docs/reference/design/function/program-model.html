@@ -139,19 +139,6 @@
 </ul>
 <p>One scan (<code translate="no">program_directory.program_dirs</code>) serves both loaders. The watcher fingerprints the top level, the files and Git state of every package and the catalog with each enabled application's source; a change re-runs discovery.</p>
 </details>
-<details><summary>Migration from the older layout</summary>
-<p><code translate="no">program_directory.migrate_user_directory</code> runs at worker start, before anything loads, for that profile:</p>
-<table class="stack fixed">
-<thead><tr><th scope="col">From</th><th scope="col">To</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">workflows/&lt;entry&gt;</code></th><td><code translate="no">programs/&lt;entry&gt;</code></td></tr>
-<tr><th scope="row"><code translate="no">applications/catalog.json</code> and lock</th><td><code translate="no">programs/</code></td></tr>
-<tr><th scope="row">Rest of <code translate="no">applications/</code></th><td><code translate="no">programs/.runtime/</code></td></tr>
-<tr><th scope="row">Clones under <code translate="no" data-claim="example">openprogram/programs/packages/</code> or <code translate="no">applications/</code> (running package, or checkout recorded as <code translate="no">catalog_root</code>)</th><td><code translate="no">programs/&lt;name&gt;</code>, rewriting its <code translate="no">program-sources.json</code> and <code translate="no">catalog.json</code> rows</td></tr>
-</tbody>
-</table>
-<p>Renamed, never copied. An item whose destination exists stays and is logged. Emptied directories are removed; catalog rows pointing into them are rewritten. Each move logs one line; a second start does nothing. No settings key names either directory.</p>
-</details>
 
 <h2 id="7-cli">CLI</h2>
 <table class="stack fixed">

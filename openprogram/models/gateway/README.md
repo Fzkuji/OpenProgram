@@ -19,7 +19,7 @@ the client's protocol. The design follows yetone/magpie (MIT License).
   chat_completions.py   OpenAI Chat Completions in and out
   gemini.py             Google's Gemini API in and out (Gemini CLI)
   ollama.py             the Ollama API (VS Code's Copilot and others)
-  models_info.py        the model list with what clients read of each model
+  model_information.py        the model list with what clients read of each model
   conversion.py         shared pieces: model lookup, signatures, tool choice
   stream.py             one upstream call; errors in the client's shape
   attribution.py        which agent a request came from: path, key, User-Agent
@@ -55,7 +55,7 @@ See docs/reference/design/integrations/model-gateway.html.
 - **`keys.py`** — The gateway key: what a harness config authenticates to ``/gateway/`` with
 - **`launch.py`** — Launch overrides for a harness OpenProgram starts for a chat
 - **`messages.py`** — Anthropic Messages (``POST /v1/messages``) in and out, for Claude Code
-- **`models_info.py`** — The gateway's model list, with what clients read about each model
+- **`model_information.py`** — The gateway's model list, with what clients read about each model
 - **`ollama.py`** — The Ollama API, for clients that take a custom endpoint only as an Ollama server
 - **`responses.py`** — OpenAI Responses (``POST /v1/responses``) in and out, for Codex
 - **`responses_ws.py`** — OpenAI Responses over a WebSocket (``GET /v1/responses`` upgraded)

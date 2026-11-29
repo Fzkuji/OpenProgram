@@ -193,7 +193,7 @@ def test_public_cloud_stream_still_requires_provider_credentials(local_server, m
     import asyncio
     from openprogram.models.providers.streaming.stream import stream_simple
     from openprogram.models.providers.types import Context, Model
-    from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     model = Model(id="cloud-test", name="Cloud", provider="openai", api="openai-completions", base_url=local_server[0]+"/v1")

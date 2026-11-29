@@ -7,7 +7,7 @@ import shutil
 
 from openprogram.state.store.project import project_store as projects
 from openprogram.state.store.session.session_store import SessionStore
-from openprogram.interfaces.server.ws_actions import project as ws_project
+from openprogram.interfaces.server.websocket_actions import project as ws_project
 
 
 class FakeWS:
@@ -24,7 +24,7 @@ def _store(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
     store = SessionStore(state / "sessions")
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: store)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     return store
 
 

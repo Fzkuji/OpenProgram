@@ -129,8 +129,6 @@ dev() {
   OPENPROGRAM_PROFILE=dev "$py" -I -B -m openprogram "$@"
 }
 dev ports --port "$port" >/dev/null
-OPENPROGRAM_PROFILE=dev "$py" -I -B -c \
-  'from openprogram.state.program_directory import migrate_user_directory; migrate_user_directory()'
 
 # A login service, so the development instance comes back after a reboot or
 # a crash; `worker install` also restarts it on the new code.

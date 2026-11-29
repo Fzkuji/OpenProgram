@@ -1,6 +1,8 @@
-<title>Responses reasoning 重放</title>
-<meta name="description" content="同模型历史再次发送前如何清理已存的 reasoning 签名。">
-<h1>Responses reasoning 重放</h1>
+<title>推理记录回放</title>
+<meta name="description" content="模型之前的推理怎样发回给它：Responses 的 reasoning 项和 Chat Completions 的推理字段。">
+<h1>推理记录回放</h1>
+
+<h2 id="responses">Responses</h2>
 
 <p>SDK 输出对象可能把缺失的可选字段序列化为 null，兼容端点在重用时对 <code translate="no">content: null</code> 返回 HTTP 422。所有 Responses 适配器共用的 <code translate="no">convert_responses_messages</code> 在发出边界处理。</p>
 
@@ -19,3 +21,19 @@
 </table>
 
 <p class="note">不新增队列、provider 回退或重试策略。已安装 OpenAI SDK 的 <code translate="no">ResponseReasoningItem</code> 把这些字段声明为可选；其输出序列化与输入要求不同。</p>
+
+<h2 id="chat-completions">Chat Completions</h2>
+
+<p>Chat Completions 上的思考模型流式返回没有签名的推理；下一个请求把它发回去，模型在多次工具调用之间保留自己的计划。</p>
+
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">项目</th><th scope="col">处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">流式接收</th><td>来自 <code translate="no">reasoning_content</code>、<code translate="no">reasoning</code> 或 <code translate="no">reasoning_text</code>；思考块把字段名记在 <code translate="no">reasoning_field</code>，不当作签名</td></tr>
+<tr><th scope="row">发回</th><td>放在助手消息的同一个字段里，本轮之内和之后每一轮都发给同一个模型，所以每个请求以上一个请求的字节开头</td></tr>
+<tr><th scope="row">DeepSeek</th><td>每条重放的助手消息都带 <code translate="no">reasoning_content</code>，没有推理时为空</td></tr>
+<tr><th scope="row">换了模型</th><td>推理作为普通文字给它，绝不放进推理字段</td></tr>
+<tr><th scope="row">参照</th><td>Pi 的 <code translate="no">openai-completions</code> provider；KimiCode 和 Maka 也保留推理。Exo 丢掉推理，通过率是评测里最低的（<a href="../../framework-comparison/overview.zh.html">框架对比</a>）</td></tr>
+</tbody>
+</table>
+

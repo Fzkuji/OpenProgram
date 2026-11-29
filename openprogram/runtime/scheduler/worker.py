@@ -68,20 +68,11 @@ from openprogram.host import sandbox as _sandbox
 
 from .store import TOPIC, _load, _resolve_path, _save, _store_lock, _verify_execution_spec, report_refusal
 from openprogram.host._platform import changes
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import replace_file, text_digest, write_json_atomic
+from openprogram.runtime.scheduler.cron_expression import _latest_match, _next_match, _parsed, match
 
 
 _LOG = logging.getLogger(__name__)
-
-_MACRO_EXPANSIONS = {
-    "@yearly":   "0 0 1 1 *",
-    "@annually": "0 0 1 1 *",
-    "@monthly":  "0 0 1 * *",
-    "@weekly":   "0 0 * * 0",
-    "@daily":    "0 0 * * *",
-    "@midnight": "0 0 * * *",
-    "@hourly":   "0 * * * *",
-}
 
 #: A look even when nothing is due or changed, in case a change was lost.
 RESYNC_SECONDS = 300.0
@@ -89,160 +80,10 @@ RESYNC_SECONDS = 300.0
 #: computer sleeps; waking this often by the wall clock bounds how late a
 #: firing passed in sleep is seen. A wake that finds nothing due does nothing.
 _SLICE_SECONDS = 60.0
-#: How far ahead a recurring expression is searched for its next firing:
-#: four years, so a 29 February still has one.
-_SEARCH_DAYS = 4 * 366
 
 # A recurring task whose time passed while the worker was not running fires
 # once if that time is under this old; an older one only leaves a missed row.
 CATCH_UP_WINDOW = dt.timedelta(hours=12)
-
-
-def _expand(expr: str) -> str | None:
-    """Expand a macro to 5 fields. Returns None for ``@reboot``."""
-    e = expr.strip().lower()
-    if e == "@reboot":
-        return None
-    return _MACRO_EXPANSIONS.get(e, expr)
-
-
-def valid_cron(expr: str) -> bool:
-    """Return whether the worker can parse and execute an expression."""
-    expanded = _expand(expr)
-    if expanded is None:
-        return expr.strip().lower() == "@reboot"
-    parts = expanded.split()
-    if len(parts) != 5:
-        return False
-    try:
-        values = (
-            _parse_field(parts[0], 0, 59),
-            _parse_field(parts[1], 0, 23),
-            _parse_field(parts[2], 1, 31),
-            _parse_field(parts[3], 1, 12),
-            _parse_field(parts[4], 0, 7),
-        )
-    except (ValueError, IndexError):
-        return False
-    return all(values)
-
-
-def _parse_field(field: str, low: int, high: int) -> set[int]:
-    """Parse one cron field into the set of ints it matches.
-
-    Supports ``*``, ``N``, ``N-M``, ``*/S``, ``N-M/S``, and comma lists
-    of these. ``low`` and ``high`` are inclusive bounds for the field.
-    """
-    out: set[int] = set()
-    for part in field.split(","):
-        part = part.strip()
-        step = 1
-        base = part
-        if "/" in part:
-            base, step_s = part.split("/", 1)
-            step = int(step_s)
-            if step <= 0:
-                raise ValueError(f"step must be positive: {part!r}")
-        if base in ("*", ""):
-            start, end = low, high
-        elif "-" in base:
-            a, b = base.split("-", 1)
-            start, end = int(a), int(b)
-        else:
-            v = int(base)
-            start = end = v
-        for n in range(start, end + 1, step):
-            if low <= n <= high:
-                out.add(n)
-    return out
-
-
-def _parsed(expr: str) -> SimpleNamespace | None:
-    """The sets of values an expression allows; ``None`` for ``@reboot`` or a bad one."""
-    expanded = _expand(expr)
-    if expanded is None:
-        return None
-    parts = expanded.split()
-    if len(parts) != 5:
-        return None
-    m_f, h_f, dom_f, mo_f, dow_f = parts
-    try:
-        minutes = _parse_field(m_f,   0, 59)
-        hours   = _parse_field(h_f,   0, 23)
-        doms    = _parse_field(dom_f, 1, 31)
-        months  = _parse_field(mo_f,  1, 12)
-        dows    = _parse_field(dow_f, 0, 7)  # allow 7 as Sunday
-    except (ValueError, IndexError):
-        return None
-    if 7 in dows:
-        dows = (dows - {7}) | {0}
-    return SimpleNamespace(
-        minutes=minutes, hours=hours, doms=doms, months=months, dows=dows,
-        dom_wild=dom_f.strip() == "*", dow_wild=dow_f.strip() == "*",
-    )
-
-
-def _day_matches(fields: SimpleNamespace, day: dt.date) -> bool:
-    # Python: Mon=0..Sun=6. Cron: Sun=0..Sat=6. Convert.
-    cron_dow = (day.weekday() + 1) % 7
-    dom_ok = day.day in fields.doms
-    dow_ok = cron_dow in fields.dows
-    if not fields.dom_wild and not fields.dow_wild:
-        day_ok = dom_ok or dow_ok  # Vixie cron OR semantics
-    else:
-        day_ok = (fields.dom_wild or dom_ok) and (fields.dow_wild or dow_ok)
-    return day.month in fields.months and day_ok
-
-
-def match(expr: str, now: dt.datetime) -> bool:
-    """Return True if ``now`` (minute precision) matches ``expr``.
-
-    Returns False for ``@reboot`` — that's handled separately by the
-    worker's first tick, not by clock-matching.
-    """
-    fields = _parsed(expr)
-    if fields is None:
-        return False
-    return now.minute in fields.minutes and now.hour in fields.hours and _day_matches(fields, now.date())
-
-
-def _next_match(expr: str, after: dt.datetime) -> dt.datetime | None:
-    """The earliest clock reading after ``after`` that ``expr`` names, to the minute."""
-    fields = _parsed(expr)
-    if fields is None:
-        return None
-    day = after.date()
-    for _ in range(_SEARCH_DAYS):
-        if _day_matches(fields, day):
-            for hour in sorted(fields.hours):
-                for minute in sorted(fields.minutes):
-                    candidate = dt.datetime.combine(day, dt.time(hour, minute))
-                    if candidate > after:
-                        return candidate
-        day += dt.timedelta(days=1)
-    return None
-
-
-def _latest_match(expr: str, after: dt.datetime, before: dt.datetime) -> dt.datetime | None:
-    """The latest clock reading strictly between two others that ``expr`` names.
-
-    Plain wall-clock readings, so a time the clocks jumped over at
-    spring-forward still counts as having been scheduled.
-    """
-    fields = _parsed(expr)
-    if fields is None:
-        return None
-    day = before.date()
-    while day >= after.date():
-        if _day_matches(fields, day):
-            for hour in sorted(fields.hours, reverse=True):
-                for minute in sorted(fields.minutes, reverse=True):
-                    candidate = dt.datetime.combine(day, dt.time(hour, minute))
-                    if candidate >= before:
-                        continue
-                    return candidate if candidate > after else None
-        day -= dt.timedelta(days=1)
-    return None
 
 
 # The run each task has going, so a slow run is not doubled.
@@ -280,24 +121,7 @@ def _load_state() -> dict[str, Any]:
 
 
 def _save_state(state: dict[str, Any]) -> None:
-    _write_json(_state_path(), state)
-
-
-def _write_json(path: str, value: Any) -> None:
-    directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix="worker-state-", dir=directory)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(value, handle, indent=2, ensure_ascii=False)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temporary, 0o600)
-        replace_file(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    write_json_atomic(_state_path(), state, ensure_ascii=False, trailing_newline=True, durable=True, mode=0o600)
 
 
 def _commands_path() -> str:
@@ -319,7 +143,7 @@ def _remember_command(entry: dict[str, Any], proc: Any, log_path: str) -> None:
            "task_id": str(entry.get("id") or ""), "log": log_path}
     with _COMMANDS_LOCK:
         _COMMANDS[proc.pid] = proc
-        _write_json(_commands_path(), [*_read_commands(), row])
+        write_json_atomic(_commands_path(), [*_read_commands(), row], ensure_ascii=False, trailing_newline=True, durable=True, mode=0o600)
 
 
 def _command_is_running(row: dict[str, Any]) -> bool:
@@ -355,7 +179,7 @@ def _stop_overdue_commands(now: float) -> None:
         kept = [row for row in running if row not in overdue]
         _COMMANDS_STOPPED.update(row["pid"] for row in overdue if row["pid"] in _COMMANDS)
         if len(kept) != len(rows):
-            _write_json(_commands_path(), kept)
+            write_json_atomic(_commands_path(), kept, ensure_ascii=False, trailing_newline=True, durable=True, mode=0o600)
         for pid, proc in list(_COMMANDS.items()):
             if proc.poll() is not None:  # Reaps one killed at an earlier tick.
                 del _COMMANDS[pid]
@@ -466,8 +290,9 @@ def _relay_delivery_notices(
     Jobs it asks about, its browser requests, and its "reply not delivered"
     frames, shown in the App. Pages the job opened close when it ends."""
     import queue as _queue
-    from openprogram.runtime.conversation.process_runner import (
-        _bridge_webtab_to_parent, _cleanup_bridged_webtabs,
+    from openprogram.runtime.conversation.process_webtab_bridge import (
+        _bridge_webtab_to_parent,
+        _cleanup_bridged_webtabs,
     )
     from openprogram.runtime.events import emit_ws_frame
     from openprogram.runtime.scheduler import run_finish
@@ -617,7 +442,7 @@ def _install_browser_bridge(requests: Any) -> Callable[[Any], None]:
     Returns what takes the answers.
     """
     from openprogram.host.resources import desktop_link
-    from openprogram.runtime.conversation.process_runner import _new_child_webtab_bridge
+    from openprogram.runtime.conversation.process_webtab_bridge import _new_child_webtab_bridge
 
     os.environ["OPENPROGRAM_IN_AGENTIC_SUBPROCESS"] = "1"
     request, handle_answer = _new_child_webtab_bridge(requests)
@@ -698,7 +523,7 @@ def _branch_held(session_id: str, task: dict[str, Any]) -> dict[str, Any] | None
     server, so the server's in-memory slots are not visible here). A task
     with no branch yet holds nothing anyone could be compacting."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.operations import branch_operation_held
         row = default_db().get_session(session_id) or {}
         branch_id = next((key for key, ref in (row.get("branch_refs") or {}).items()
@@ -1065,12 +890,6 @@ def _run_watch(spec: dict[str, Any]) -> tuple[bool, str]:
     return True, output
 
 
-def _sha256(text: str) -> str:
-    import hashlib
-
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def _read_watch_states(path: str) -> dict[str, Any]:
     try:
         with open(path, encoding="utf-8") as handle:
@@ -1086,7 +905,7 @@ def _remember_watch(entry_id: str, command: str, output: str) -> None:
     with _store_lock(path):
         states = _read_watch_states(path)
         states[entry_id] = {
-            "command": _sha256(command), "hash": _sha256(output),
+            "command": text_digest(command), "hash": text_digest(output),
             "output": output[:WATCH_OUTPUT_MAX], "checked_at": time.time(),
         }
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1112,8 +931,8 @@ def watch_change(entry_id: str, command: str, output: str) -> dict[str, Any] | N
     path = _watch_state_path()
     with _store_lock(path):
         previous = _read_watch_states(path).get(entry_id)
-    if not isinstance(previous, dict) or previous.get("command") != _sha256(command) \
-            or previous.get("hash") == _sha256(output):
+    if not isinstance(previous, dict) or previous.get("command") != text_digest(command) \
+            or previous.get("hash") == text_digest(output):
         _remember_watch(entry_id, command, output)
         return None
     diff = "".join(difflib.unified_diff(
@@ -1629,21 +1448,6 @@ def run_once() -> int:
 
 def start_in_worker() -> tuple[threading.Event, threading.Thread]:
     """Start Scheduler in the persistent OpenProgram worker process."""
-    try:
-        from openprogram.state import memory
-
-        if memory.is_enabled():
-            from openprogram.runtime.permissions.authority import local_owner_authority
-            from openprogram.state.memory import store
-            from openprogram.runtime.scheduler.migration import migrate_legacy_commitments
-
-            migrate_legacy_commitments(
-                memory_root=store.ensure(),
-                cwd=os.getcwd(),
-                authority=local_owner_authority(),
-            )
-    except Exception as exc:  # noqa: BLE001 — migration must not stop worker startup
-        _LOG.warning("legacy migration skipped: %s: %s", type(exc).__name__, exc)
     from openprogram.runtime.scheduler import reminders
 
     reminders.install()
@@ -1676,6 +1480,6 @@ def list_next() -> None:
 
 
 __all__ = [
-    "valid_cron", "match", "run_forever", "run_once", "list_next",
+    "run_forever", "run_once", "list_next",
     "start_in_worker",
 ]

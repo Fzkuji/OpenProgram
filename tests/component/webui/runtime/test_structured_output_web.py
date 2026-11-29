@@ -6,7 +6,7 @@ import json
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from openprogram.interfaces.server.ws_actions.chat import handle_chat
+from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 from tests.support.thread_scope import fake_threads_started_by
 
 
@@ -70,7 +70,7 @@ def test_web_chat_threads_normalized_response_format_to_existing_dispatch(
 
     # The fake thread never consumes its reservation; keep it local to this test.
     monkeypatch.setattr("openprogram.interfaces.server.server._running_tasks", {})
-    fake_threads_started_by(monkeypatch, 'openprogram.interfaces.server.ws_actions.chat.turn_launch', Thread)
+    fake_threads_started_by(monkeypatch, 'openprogram.interfaces.server.websocket_actions.chat.turn_launch', Thread)
     # The inert thread never runs dispatch cleanup; isolate its real registration.
     monkeypatch.setattr(run_control.active_runtimes, "_active_exec_runtimes", {})
     monkeypatch.setattr(web_server, "_running_tasks", {})
@@ -84,7 +84,7 @@ def test_web_chat_threads_normalized_response_format_to_existing_dispatch(
         lambda *args, **kwargs: {"id": "s1"},
     )
     monkeypatch.setattr(
-        "openprogram.interfaces.server.ws_actions.chat.turn._db_agent_id", lambda _sid: "main"
+        "openprogram.interfaces.server.websocket_actions.chat.turn._db_agent_id", lambda _sid: "main"
     )
     monkeypatch.setattr(
         "openprogram.runtime.conversation.session_settings.session_config.save_session_run_config",
@@ -102,7 +102,7 @@ def test_web_chat_threads_normalized_response_format_to_existing_dispatch(
         )(),
     )
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db",
+        "openprogram.runtime.context.session_database.default_db",
         lambda: type(
             "DB",
             (),

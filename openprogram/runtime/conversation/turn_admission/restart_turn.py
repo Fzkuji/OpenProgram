@@ -110,7 +110,7 @@ def start_recovery_turn(store, execution, event):
         if latest.status is not ExecutionStatus.QUEUED or latest.current_attempt_id:
             return  # Startup's checkpoint consumer owns already recovered admissions.
         try:
-            ran = asyncio.run(adapter.activate(admission))
+            asyncio.run(adapter.activate(admission))
         except Exception:
             # A concurrent activation/CAS must never fail the winning owner.
             latest = store.get_execution(admission.execution_id)

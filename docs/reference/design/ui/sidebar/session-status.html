@@ -27,12 +27,15 @@
 <tr><th scope="row">A helper agent, a Job, an always-on check-in</th><td>Not the row's state: they show in the Activity panel</td></tr>
 </tbody>
 </table>
-<ul>
-<li><strong>Why any branch</strong>: the row stands for the conversation, not for the branch a pane shows. A Goal keeps working on its branch after the person selects another one, and an idle row would say nothing is running.</li>
-<li><strong>A client that connects mid-turn</strong> asks <code translate="no">get_running_sessions</code> once per connection and applies the answer (<code translate="no">lib/chat/run/running-sessions.ts</code>); a row it still showed running that the answer does not list is asked about with <code translate="no">get_run_state</code> and cleared.</li>
-<li><strong>The stored <code translate="no">status</code></strong> of a conversation stays <code translate="no">running</code> when one turn ends while another still runs (<code translate="no">mark_session_finished</code>); the row's marker does not read it for running.</li>
-<li><strong>Tests</strong>: <code translate="no">apps/web/tests/chat/run/running-sessions.test.mjs</code>, <code translate="no">tests/component/runtime/test_owner_turn_run_slot.py</code>.</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Point</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Why any branch</th><td>The row stands for the conversation, not for the branch a pane shows. A Goal keeps working on its branch after the person selects another one, and an idle row would say nothing is running</td></tr>
+<tr><th scope="row">A client that connects mid-turn</th><td>Asks <code translate="no">get_running_sessions</code> once per connection and applies the answer (<code translate="no">lib/chat/run/running-sessions.ts</code>); a row it still showed running that the answer does not list is asked about with <code translate="no">get_run_state</code> and cleared</td></tr>
+<tr><th scope="row">The stored <code translate="no">status</code></th><td>Stays <code translate="no">running</code> when one turn ends while another still runs (<code translate="no">mark_session_finished</code>); the marker does not read it for running</td></tr>
+<tr><th scope="row">Tests</th><td><code translate="no">apps/web/tests/chat/run/running-sessions.test.mjs</code>, <code translate="no">tests/component/runtime/test_owner_turn_run_slot.py</code></td></tr>
+</tbody>
+</table>
 
 <details>
 <summary>Installation and acceptance</summary>

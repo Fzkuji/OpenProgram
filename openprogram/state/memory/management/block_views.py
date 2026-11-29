@@ -10,7 +10,6 @@ from urllib.parse import quote
 from openprogram.host._platform.filesystem import replace_file
 
 from ..runtime.derived_views import (
-    promote_legacy_core,
     rebuild_derived_views,
     render_core_block,
 )
@@ -22,7 +21,7 @@ from ..markdown import (
     read_topic_tree,
     render_definition,
 )
-from .. import chat_refs
+from .. import chat_references
 from ..workspace_layout import runtime_dir
 from .transaction import TransactionError, snapshot_outside_edits
 
@@ -38,10 +37,6 @@ class BlockViewsMixin:
             return self._synchronize_authorized()
 
     def _synchronize_authorized(self) -> str:
-        # A workspace that still keeps its always-on content at the root
-        # hands it to topics/ here, once, so the rest of this runs over
-        # one kind of file.
-        promote_legacy_core(self.stage_dir)
         return self._synchronize_block_topics(self._parse_stage())
 
     def _committed_units(self) -> list[Any]:
@@ -50,19 +45,6 @@ class BlockViewsMixin:
             self.memory_dir / "topics",
             outside=getattr(self, "outside", frozenset()),
         ).units
-
-    def _committed_refs_by_block(self) -> dict[str, set[str]]:
-        """Source references each committed block already carries.
-
-        Keyed by block ID rather than pooled workspace-wide: a new paragraph
-        must not be able to borrow a reference merely because some other
-        Topic already cites it. A paragraph in a file written outside
-        vouches for nothing: what it cites is checked as new.
-        """
-        return {
-            unit.memory_id: set(unit.source_refs)
-            for unit in self._committed_units() if not unit.outside
-        }
 
     def _automatic(self) -> bool:
         """Whether this write is an automatic writer's or the organizer's,
@@ -85,13 +67,13 @@ class BlockViewsMixin:
         chat that was deleted since; re-checking it would make an unrelated
         edit fail on a neighbouring paragraph's history.
         """
-        if chat_refs.split(ref) is None:
+        if chat_references.split(ref) is None:
             raise ValueError(f"invalid source reference: {ref}")
         if not is_new:
             return
         lookup = getattr(self, "_chat_lookup", None)
         if lookup is None:
-            lookup = self._chat_lookup = chat_refs.ChatLookup()
+            lookup = self._chat_lookup = chat_references.ChatLookup()
         if lookup.message(ref) is None:
             raise ValueError(f"missing source reference: {ref}")
         reason = lookup.refusal(ref)
@@ -99,23 +81,11 @@ class BlockViewsMixin:
             raise TransactionError(
                 "SOURCE_NOT_ALLOWED",
                 "source reference is not a message memory may cite: "
-                f"{chat_refs.link(ref)} "
+                f"{chat_references.link(ref)} "
                 f"({reason}); cite a message a person or the assistant wrote "
                 "in a conversation memory learns from",
                 path=None,
             )
-
-    def _uses_block_topic_format(self, units: list[Any]) -> bool:
-        if any(unit.evidence for unit in units):
-            return True
-        suffix = re.compile(r"(?m)\s\^[A-Za-z0-9-]+\s*$")
-        for root in (self.stage_dir / "topics", self.memory_dir / "topics"):
-            if root.exists() and any(
-                suffix.search(path.read_text(encoding="utf-8"))
-                for path in root.rglob("*.md")
-            ):
-                return True
-        return False
 
     def _rewrite_block_links(self, units: list[Any]) -> None:
         """Refresh relative block targets after Topic files move.
@@ -170,7 +140,7 @@ class BlockViewsMixin:
                     if target is None:
                         return match.group(0)
                     relative_target = os.path.relpath(
-                        Path("topics") / target, topic_path.parent
+                        Path("topics") / target, topic_path.parent  # noqa: B023 - re.sub calls it within this iteration
                     ).replace(os.sep, "/")
                     return (
                         match.group("prefix")
@@ -188,7 +158,7 @@ class BlockViewsMixin:
     @staticmethod
     def _source_link(_topic_path: Path, ref: str, label: str | None = None) -> str:
         # A citation given without a label still needs readable link text.
-        return f"[{label or 'chat'}]({chat_refs.link(ref)})"
+        return f"[{label or 'chat'}]({chat_references.link(ref)})"
 
     def _check_block_references(self, units: list[Any]) -> list[Any]:
         """Rewrite block links after moves, then check every link and the
@@ -379,7 +349,6 @@ class BlockViewsMixin:
             Path("topics"),
             Path("timeline"),
             Path("recent_events.jsonl"),
-            Path("commitments.jsonl"),
             Path("relations.json"),
             # The old root core.md: listed so installing removes it.
             Path("core.md"),

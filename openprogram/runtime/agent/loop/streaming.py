@@ -14,8 +14,8 @@ from openprogram.models.providers.types import (
     Context,
     Tool,
 )
-from openprogram.models.providers.utils.failures.errors import ExecInterrupt
-from openprogram.models.providers.utils.streams.event_stream import EventStream, leave_unwinding
+from openprogram.models.providers.failures.errors import ExecInterrupt
+from openprogram.models.providers.streams.event_stream import EventStream, leave_unwinding
 
 from openprogram.runtime.events import emit_safe
 from openprogram.runtime.agent.loop.types import (
@@ -111,7 +111,7 @@ def _cut_to_sent(block: Any, length: int) -> Any:
 
 async def _cancel_response_stream(response_stream: Any, iterator: Any, *, cleanup_timeout: float | None = None) -> None:
     """Stop a discarded provider response before starting its recovery."""
-    from openprogram.models.providers.utils.streams.event_stream import close_stream
+    from openprogram.models.providers.streams.event_stream import close_stream
     await close_stream(response_stream, iterator, timeout=cleanup_timeout)
 
 
@@ -281,7 +281,7 @@ async def _stream_in_conversation(
     _provider_tools = _loop_hooks.annotate_tools(_provider_tools, context.tools)
     _note_tool_loaded(config, llm_messages)
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.context.prompt_assembly.tool_snapshot_node import record_tool_snapshot
 
         record_tool_snapshot(default_db(), config.session_id, list(context.tools or []),
@@ -341,7 +341,7 @@ async def _stream_in_conversation(
         fn = snapshot_stream
         try:
             from openprogram.models.providers.catalog.api_registry import resolve_api_provider_snapshot
-            from openprogram.models.providers.utils.failures.failover import (
+            from openprogram.models.providers.failures.failover import (
                 resolve_fallback_models,
                 failover_stream_fn,
             )
@@ -421,7 +421,7 @@ async def _stream_in_conversation(
 
     # Request redaction — OFF by default. Outermost, so one vault covers
     # every failover candidate and the reply is restored once.
-    from openprogram.models.providers.utils.redaction import redacting_stream_fn, redaction_enabled
+    from openprogram.models.providers.request_hygiene.redaction import redacting_stream_fn, redaction_enabled
 
     if redaction_enabled():
         fn = redacting_stream_fn(fn)
@@ -563,7 +563,7 @@ async def _stream_in_conversation(
     _record_job_activity("operation_start")
     from openprogram.runtime.agent.loop.provider_lifecycle import provider_response
 
-    from openprogram.models.providers.utils.failures.recovery import current_recovery
+    from openprogram.models.providers.failures.recovery import current_recovery
     recovery = current_recovery.get()
     receipt = recovery.started(
         provider=config.model.provider, model=config.model.id,

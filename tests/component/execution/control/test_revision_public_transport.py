@@ -251,7 +251,7 @@ def test_rest_and_websocket_actions_expose_only_the_revision_envelope(
     app = FastAPI()
     app.state.owner_auth = SimpleNamespace(authority=_actor("author"))
     from openprogram.interfaces.server.routes.execution.lifecycle import register
-    from openprogram.interfaces.server.ws_actions.runtime import ACTIONS
+    from openprogram.interfaces.server.websocket_actions.runtime import ACTIONS
 
     register(app)
     assert set(ACTIONS) >= {

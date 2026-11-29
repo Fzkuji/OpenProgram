@@ -12,8 +12,8 @@ from openprogram.host import machines
 
 from openprogram.programs.tools.computer_use.computer_use.desktop import backends
 from openprogram.programs.tools.computer_use.computer_use.desktop.linux import computer as linux
-from openprogram.programs.tools.computer_use.computer_use.desktop.common import ocr
-from openprogram.programs.tools.computer_use.computer_use.desktop.common.base import ComputerUseError
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import ComputerUseError
 from openprogram.programs.tools.computer_use.computer_use.providers.window import provider
 from openprogram.programs.tools.computer_use.computer_use.desktop.linux import x11 as lin_x11
 from openprogram.programs.tools.computer_use.computer_use.desktop.linux import recording as lin_recording

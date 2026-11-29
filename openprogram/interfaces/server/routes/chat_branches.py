@@ -88,7 +88,7 @@ def _fork_user_turn_and_run(
         # conv["messages"] only holds the current head's linear chain.
         # Retry/edit commonly target a sibling that is by definition
         # off-chain, so look up against the full SessionDB DAG.
-        from openprogram.runtime.context.session_db import default_db as _db_for_retry
+        from openprogram.runtime.context.session_database import default_db as _db_for_retry
         msgs = _db_for_retry().get_messages(session_id)
         # Which message the new turn sends is decided in the runtime, so
         # every surface (``--print`` too) forks the same way.
@@ -125,7 +125,7 @@ def _fork_user_turn_and_run(
 
         dispatch_attachments = None
         if attachments:
-            from openprogram.interfaces.server.ws_actions.chat import _persist_attachments, _attachments_for_dispatch
+            from openprogram.interfaces.server.websocket_actions.chat import _persist_attachments, _attachments_for_dispatch
             new_user["content"] = _persist_attachments(
                 session_id, attachments, str(new_user.get("content") or ""),
             )
@@ -381,7 +381,7 @@ def _apply_rewind(
         result["marks"] = list_rewind_marks(session_id)
         return result
 
-    from openprogram.interfaces.server.ws_actions.chat.rewind import (
+    from openprogram.interfaces.server.websocket_actions.chat.rewind import (
         mirror_rewound_head, rewind_scope, rewind_slot_key,
     )
     return _with_reserved_run(session_id, apply, scope=rewind_scope(mode),
@@ -577,7 +577,7 @@ async def post_chat_checkout(body: dict = None):
 
 def _checkout(_srv, session_id: str, target_id: str, body: dict):
     """Select the branch ending at ``target_id``."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     db = default_db()
     # Validate target_id against the FULL DAG, not the current linear
     # chain — that's the whole point of checkout. Looking it up in
@@ -642,7 +642,7 @@ async def post_chat_branch_session(body: dict = None):
     — 200 on success, 404 for an unknown session or message, 400 for a
     message that is not a conversation turn or is still being written.
     """
-    from openprogram.interfaces.server.ws_actions.branch import run_branch_session
+    from openprogram.interfaces.server.websocket_actions.branch import run_branch_session
 
     body = body or {}
     data = await run_in_threadpool(

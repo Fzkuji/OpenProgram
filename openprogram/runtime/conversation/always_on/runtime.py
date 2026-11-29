@@ -105,7 +105,7 @@ def _agent(agent_id: str):
 
 
 def _db():
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     return default_db()
 
 
@@ -722,7 +722,7 @@ def _cut_short_by(execution_id: str | None, error: str | None) -> str | None:
 def _failure_taxonomy(exc: Exception) -> tuple[str | None, bool | None]:
     """The provider failure class of an exception that left the turn."""
     try:
-        from openprogram.models.providers.utils.failures.errors import taxonomy_fields
+        from openprogram.models.providers.failures.errors import taxonomy_fields
         reason, retryable, _retry_after = taxonomy_fields(exc)
     except Exception:  # noqa: BLE001 - an unclassified failure still counts
         _log.debug("check-in failure not classified", exc_info=True)

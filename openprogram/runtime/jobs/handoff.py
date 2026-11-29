@@ -90,7 +90,7 @@ def waiter_gone(job: Any) -> bool:
 
 def ensure_attach_placeholder(job: Any) -> bool:
     """Write the running attach card a held spawn was admitted for, once."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime import conversation_link
 
     card_session = job.caller_session_id or job.parent_session_id

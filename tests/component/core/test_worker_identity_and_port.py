@@ -18,7 +18,7 @@ import pytest
 
 from openprogram.operations.worker import lifecycle, runner
 from openprogram.host.worker import ports
-from openprogram.interfaces.cli.commands.services import web as web_command
+from openprogram.interfaces.cli.commands.background_processes import web as web_command
 
 
 # ---- recognising the worker ------------------------------------------------

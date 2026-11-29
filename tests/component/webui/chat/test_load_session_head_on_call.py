@@ -3,7 +3,7 @@ import asyncio
 import json
 
 from openprogram.state.store import SessionStore
-from openprogram.interfaces.server.ws_actions import session as ws_session
+from openprogram.interfaces.server.websocket_actions import session as ws_session
 
 
 def test_head_on_a_call_row_loads_the_turn_it_belongs_to(tmp_path, monkeypatch):
@@ -18,7 +18,7 @@ def test_head_on_a_call_row_loads_the_turn_it_belongs_to(tmp_path, monkeypatch):
     store.append_message(sid, {'id': 'a1_t_call_1', 'role': 'tool', 'function': 'list',
                                'content': 'ok', 'caller': 'a1', 'predecessor': ''})
     store.update_session(sid, head_id='a1_t_call_1')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: store)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: store)
     monkeypatch.setattr(server, '_get_provider_info', lambda _sid=None: {})
     monkeypatch.setattr(server, '_is_run_active', lambda _sid: False)
     monkeypatch.setattr(server, '_canonical_foreground_task', lambda _sid: None)

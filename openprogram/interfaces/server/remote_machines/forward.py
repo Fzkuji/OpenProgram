@@ -154,14 +154,15 @@ class Upstream:
             try:
                 await socket.close()
             except Exception:
-                pass
+                # Closing a link the other side already dropped.
+                _log.debug("remote machine socket did not close cleanly", exc_info=True)
         if reader is not None and reader is not asyncio.current_task():
             reader.cancel()
 
 
 def _is_local(session_id: str) -> bool:
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         return default_db().get_session(session_id) is not None
     except Exception:
         return False

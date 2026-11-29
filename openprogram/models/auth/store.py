@@ -292,9 +292,6 @@ class AuthStore:
     def find(self, provider_id: str, credential_id: str) -> Optional[Credential]:
         return self.get(provider_id).find(credential_id)
 
-    def has_credentials(self, provider_id: str) -> bool:
-        return bool(self.get(provider_id).credentials)
-
     def providers(self) -> list[str]:
         """Every provider with a stored list or a set environment key."""
         out: set[str] = set()

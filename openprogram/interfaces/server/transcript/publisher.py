@@ -350,7 +350,7 @@ class TranscriptPublisher:
     # What a tick sends
 
     def _publish_session(self, session_id: str, dirty: _Dirty) -> None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
         if dirty.foreign:

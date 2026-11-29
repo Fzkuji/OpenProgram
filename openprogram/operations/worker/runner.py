@@ -555,35 +555,6 @@ def run_foreground() -> int:
     from .lifecycle import clear_stop_request
     clear_stop_request()
 
-    # The user's Programs live in one directory; an older profile kept them
-    # in workflows/ and applications/. Move them before anything loads.
-    try:
-        from openprogram.state.program_directory import migrate_user_directory
-        migrate_user_directory(log=lambda message, *args: worker_print("" + message % args))
-    except Exception as exc:  # noqa: BLE001
-        worker_print(f"programs migration failed: {type(exc).__name__}: {exc}")
-
-    try:
-        from openprogram.operations.migrations.open_permissions import run as migrate_open_permissions
-        if migrate_open_permissions():
-            worker_print("open permissions: stored data updated")
-    except Exception as exc:  # noqa: BLE001
-        worker_print(f"open permissions migration failed: {type(exc).__name__}: {exc}")
-
-    try:
-        from openprogram.operations.migrations.computer_use_rename import run as migrate_computer_use_names
-        if migrate_computer_use_names():
-            worker_print("computer_use: stored tool names and rules updated")
-    except Exception as exc:  # noqa: BLE001
-        worker_print(f"computer_use rename failed: {type(exc).__name__}: {exc}")
-
-    try:
-        from openprogram.operations.migrations.machines_one_connection import run as migrate_machines
-        if migrate_machines():
-            worker_print("machines: stored machines now have one connection each")
-    except Exception as exc:  # noqa: BLE001
-        worker_print(f"machines migration failed: {type(exc).__name__}: {exc}")
-
     # This process now owns the profile: read the sessions that were still
     # running before anything can ask about them.
     try:
@@ -692,7 +663,7 @@ def run_foreground() -> int:
         # Full tool outputs in the profile's shared folder that no
         # conversation names any more go once a day.
         try:
-            from openprogram.state.store.session.files.tool_output_gc import start_daily
+            from openprogram.state.store.session.files.tool_output_collection import start_daily
             start_daily()
         except Exception as exc:  # noqa: BLE001
             worker_print(f"tool output collection failed to start: {type(exc).__name__}")

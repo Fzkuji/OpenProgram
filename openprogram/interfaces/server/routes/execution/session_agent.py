@@ -28,7 +28,7 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
     leaves the selected branch's live runtime and always-on membership alone."""
     from openprogram.runtime.conversation import always_on
     from openprogram.runtime.agent_registry import manager
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.interfaces.server import server as _s
 
     from openprogram.interfaces.server.branch_settings import check_branch, write_branch_settings
@@ -117,7 +117,7 @@ def register(app) -> None:
         A value sets that setting on the branch. ``reset_fields`` lists the
         settings put back to inherit, as the Agent API's does; a JSON
         ``null`` value is refused, so clearing has one spelling."""
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.conversation.session_settings.session_config import VALID_SERVICE_TIER, VALID_THINKING
         from openprogram.interfaces.server.branch_settings import write_branch_settings
         from openprogram.state.store.session.branch_config import BranchConfigConflict, snapshot
@@ -169,7 +169,7 @@ def register(app) -> None:
         turn would use), ``sources`` (``branch``, ``agent``, ``project`` or
         ``global``) and ``inherited`` (what each setting is when the branch
         does not set it: the "Agent default" a menu shows)."""
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.branch_config import BranchConfigConflict
 
         def read():

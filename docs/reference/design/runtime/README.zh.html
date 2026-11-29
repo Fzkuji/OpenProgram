@@ -13,7 +13,7 @@
 <tr><th scope="row"><code translate="no">jobs/</code></th><td>后台运行：作业存储、运行池、<code translate="no">resource_governance/</code>（准入和限额）。</td></tr>
 <tr><th scope="row"><code translate="no">agent_registry/</code></th><td>保存的 Agent 配置：有哪些，各自的模型、工具和工作区。</td></tr>
 <tr><th scope="row"><code translate="no">permissions/</code></th><td>工具调用能做什么：<code translate="no">policy</code>（唯一决策）、<code translate="no">identity</code>（非所有者的限制）、<code translate="no">refusal</code>（拒绝文本的唯一来源）、审批、审计、<code translate="no">authority</code>（谁在请求）、<code translate="no">attended</code> 模式（无人值守时不提问）。</td></tr>
-<tr><th scope="row"><code translate="no">context/</code></th><td><code translate="no">Context</code> 类（<code translate="no">model.py</code>）和决定模型看到什么的一切：渲染、压缩、系统提示、<code translate="no">session_db.py</code>。</td></tr>
+<tr><th scope="row"><code translate="no">context/</code></th><td><code translate="no">Context</code> 类（<code translate="no">model.py</code>）和决定模型看到什么的一切：渲染、压缩、系统提示、<code translate="no">session_database.py</code>。</td></tr>
 <tr><th scope="row"><code translate="no">execution/</code></th><td>暂停、取消和恢复的控制面：执行存储、修订、等待、检查点。</td></tr>
 <tr><th scope="row"><code translate="no">events/</code></th><td>事件总线。</td></tr>
 <tr><th scope="row"><code translate="no">scheduler/</code>、<code translate="no">proactive/</code>、<code translate="no">commands/</code></th><td>定时运行、主动策略、斜杠命令。</td></tr>

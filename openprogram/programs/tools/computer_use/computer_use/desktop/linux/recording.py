@@ -7,9 +7,10 @@ import subprocess
 import threading
 import time
 
-from ..common import audio
-from ..common.base import AudioClip, ComputerUseError, Report, save_recording
+from ..cross_platform import audio
+from ..cross_platform.base import AudioClip, ComputerUseError, Report, save_recording
 from .x11 import _Recording, _descendants
+from openprogram.programs._authoring.helpers import read_duration_limit
 
 
 class Recording:
@@ -32,7 +33,7 @@ class Recording:
 
     def start_audio(self, session: str, query: str, max_duration=None) -> Report:
         try:
-            limit = audio.seconds(max_duration)
+            limit = read_duration_limit(max_duration, default=audio.DEFAULT_SECONDS, maximum=audio.MAX_SECONDS)
         except ValueError as exc:
             raise ComputerUseError(str(exc)) from exc
         if shutil.which("parec") is None or shutil.which("pactl") is None:

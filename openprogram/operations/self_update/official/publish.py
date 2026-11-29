@@ -44,7 +44,7 @@ import tomllib
 from openprogram.host._platform import runtime_layout as paths
 
 from . import channel as channels
-from . import objects, signing
+from . import objects
 from .channel import Channel, LayerRef, Transport
 from .objects import Entry, Layer, Location
 from .repository import ReleaseError

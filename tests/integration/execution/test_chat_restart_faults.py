@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from openprogram.runtime.agent.turn_request import TurnRequest
 from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-from openprogram.runtime.context.session_db import default_db
+from openprogram.runtime.context.session_database import default_db
 from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.execution.run_control import get_current_execution_id
 from openprogram.runtime.execution import default_store, default_control_service

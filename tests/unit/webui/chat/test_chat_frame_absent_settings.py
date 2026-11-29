@@ -11,7 +11,7 @@ from tests.unit.dag.test_shared_workspace_rewind import _checkout_server
 
 
 def _parse(cmd):
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import _parse_chat_command
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import _parse_chat_command
     return asyncio.run(_parse_chat_command(None, cmd))
 
 
@@ -33,7 +33,7 @@ def test_an_explicit_web_search_choice_is_kept():
 def test_a_resumed_turn_keeps_the_conversations_web_search(store, monkeypatch):  # noqa: F811
     _checkout_server(monkeypatch, store)
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.chat.turn import _save_run_config
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _save_run_config
     from openprogram.runtime.conversation.session_settings.session_config import tools_override_from_config
     Session(store, "s").turn_edits()
     store.update_session("s", web_search=True, thinking_effort="high")
@@ -47,7 +47,7 @@ def test_a_resumed_turn_keeps_the_conversations_web_search(store, monkeypatch): 
 def test_a_conversation_without_a_web_search_choice_follows_its_agent(store, monkeypatch):  # noqa: F811
     _checkout_server(monkeypatch, store)
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.chat.turn import _save_run_config
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _save_run_config
     from openprogram.runtime.conversation.session_settings.session_config import tools_override_from_config
     Session(store, "s").turn_edits()
     req = _parse({"action": "chat", "text": "again", "session_id": "s"})
@@ -57,7 +57,7 @@ def test_a_conversation_without_a_web_search_choice_follows_its_agent(store, mon
 
 
 def _overrides():
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import TURN_OVERRIDES
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import TURN_OVERRIDES
     return TURN_OVERRIDES
 
 

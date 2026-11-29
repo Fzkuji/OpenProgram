@@ -68,15 +68,18 @@
 <tr><th scope="row">权限</th><td>不变</td><td>只读（untrusted，只读沙箱）、需要批准（on-request，workspace-write）、自动（on-request 加自动审查）、完全访问（never，完全访问）；Plan 隐藏，按只读运行</td></tr>
 </tbody>
 </table>
-<dl class="pairs">
-<dt>Claude Code</dt><dd>模型列出它自己的别名；同步来的记录里的完整 id 显示成对应别名。Through OpenProgram 用 <code translate="no">--settings</code> 加一份指向网关的专用文件启动它。Agent 列出默认和它的具名 agent。权限有跳过授权、自动、自动接受编辑、询问和 Plan；批准它的计划后，菜单回到 Plan 之前的模式，和 OpenProgram 自己的计划模式一样。</dd>
-<dt>DeepSeek Harness</dt><dd>模型列出会话提供的模型，不带 provider 前缀。没有 Through OpenProgram。权限有完全访问和询问。</dd>
-<dt>Gemini CLI</dt><dd>某一轮看到模型后列出会话提供的模型，之前只有 Default。没有 Through OpenProgram，也没有思考强度。权限有完全访问和询问。</dd>
-<dt>力度</dt><dd>没有思考力度档位的 Harness 模型不显示力度控件，也不发送力度。Harness 第一次读取之前控件先等着；读完后刷新每个会话的设置。Codex 和 DeepSeek Harness 的力度跟着线程走，所以选 Auto 时发送模型的默认档位；Codex 的 Default 智能体同样发送 <code translate="no">config.toml</code> 里设的人格。</dd>
-<dt>选项</dt><dd>不提供网页搜索和沙箱，选项的提示也只说添加文件：智能体用自己的方式搜索和运行命令。开了无人值守时，智能体的提问会被告知没人可问。</dd>
-<dt>芯片</dt><dd>Agent 芯片用 Agent 图标，Harness 的标只在 Harness 芯片上。它只显示模型接受的选项，默认和 Codex 的性格按界面语言显示。手机上，对话的设置菜单有 Harness 一行。</dd>
-<dt>卡片</dt><dd>Claude Code 的工具按 OpenProgram 自己接受同样参数的工具名显示：<code translate="no">Bash</code> 是命令，<code translate="no">Edit</code> 是修改，<code translate="no">TodoWrite</code> 是清单。批准它的计划时，按原文显示计划。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">Claude Code</th><td>模型列出它自己的别名；同步来的记录里的完整 id 显示成对应别名。Through OpenProgram 用 <code translate="no">--settings</code> 加一份指向网关的专用文件启动它。Agent 列出默认和它的具名 agent。权限有跳过授权、自动、自动接受编辑、询问和 Plan；批准它的计划后，菜单回到 Plan 之前的模式，和 OpenProgram 自己的计划模式一样。</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td>模型列出会话提供的模型，不带 provider 前缀。没有 Through OpenProgram。权限有完全访问和询问。</td></tr>
+<tr><th scope="row">Gemini CLI</th><td>某一轮看到模型后列出会话提供的模型，之前只有 Default。没有 Through OpenProgram，也没有思考强度。权限有完全访问和询问。</td></tr>
+<tr><th scope="row">力度</th><td>没有思考力度档位的 Harness 模型不显示力度控件，也不发送力度。Harness 第一次读取之前控件先等着；读完后刷新每个会话的设置。Codex 和 DeepSeek Harness 的力度跟着线程走，所以选 Auto 时发送模型的默认档位；Codex 的 Default 智能体同样发送 <code translate="no">config.toml</code> 里设的人格。</td></tr>
+<tr><th scope="row">选项</th><td>不提供网页搜索和沙箱，选项的提示也只说添加文件：智能体用自己的方式搜索和运行命令。开了无人值守时，智能体的提问会被告知没人可问。</td></tr>
+<tr><th scope="row">芯片</th><td>Agent 芯片用 Agent 图标，Harness 的标只在 Harness 芯片上。它只显示模型接受的选项，默认和 Codex 的性格按界面语言显示。手机上，对话的设置菜单有 Harness 一行。</td></tr>
+<tr><th scope="row">卡片</th><td>Claude Code 的工具按 OpenProgram 自己接受同样参数的工具名显示：<code translate="no">Bash</code> 是命令，<code translate="no">Edit</code> 是修改，<code translate="no">TodoWrite</code> 是清单。批准它的计划时，按原文显示计划。</td></tr>
+</tbody>
+</table>
 <p>Harness 是分支的运行设置，与模型、思考档位、权限并列。切到 Codex 时换成它的默认模型和 Agent，并记住原来的 OpenProgram 模型和思考档位；切回时恢复。</p>
 
 <h2 id="turn">Codex 的一轮</h2>
@@ -97,14 +100,17 @@
 <p>授权卡片在请求内容上方显示代理给出的理由；Codex 的补丁还写明本对话内允许后会一并开放写入的文件夹。代理退出，或者自己了结了请求（在 Codex App 里打断、Claude Code 撤回请求），卡片随即撤回。</p>
 
 <h2 id="threads">线程、机器与切换</h2>
-<dl class="pairs">
-<dt>机器</dt><dd>引擎在对话所在的机器上运行，用那台机器的 Codex 和登录；配对机器的列表由那台机器给出。Environment 和 Channel 芯片不变。</dd>
-<dt>用哪个 Codex</dt><dd>用户自己安装的那个：设置了 <code translate="no">harnesses.codex.binary</code> 就用它，否则用 PATH 上的 <code translate="no">codex</code>，再否则用登录 shell 找到的。Codex 只列出它这个版本能运行的模型，更新 Codex 就能看到最新的模型。</dd>
-<dt>文件夹</dt><dd>每次 <code translate="no">turn/start</code> 都带上对话当前的文件夹。</dd>
-<dt>分支</dt><dd>每个分支有自己的 Codex 线程，以及它看到的最后一条消息的 id。</dd>
-<dt>交接</dt><dd>线程在已有历史的对话上开始，或在它没运行的轮次之后恢复时，先收到这些轮次的限长记录，保留最新的。切回 OpenProgram 不需要交接：Codex 的轮次已按普通消息和工具调用保存。</dd>
-<dt>崩溃</dt><dd>进程退出会让正在进行的一轮失败；下一轮启动新进程并恢复线程。一轮还在跑时来的第二轮用它自己的进程，结束时关掉；保留的那个进程在下一轮前重新载入线程。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">机器</th><td>引擎在对话所在的机器上运行，用那台机器的 Codex 和登录；配对机器的列表由那台机器给出。Environment 和 Channel 芯片不变。</td></tr>
+<tr><th scope="row">用哪个 Codex</th><td>用户自己安装的那个：设置了 <code translate="no">harnesses.codex.binary</code> 就用它，否则用 PATH 上的 <code translate="no">codex</code>，再否则用登录 shell 找到的。Codex 只列出它这个版本能运行的模型，更新 Codex 就能看到最新的模型。</td></tr>
+<tr><th scope="row">文件夹</th><td>每次 <code translate="no">turn/start</code> 都带上对话当前的文件夹。</td></tr>
+<tr><th scope="row">分支</th><td>每个分支有自己的 Codex 线程，以及它看到的最后一条消息的 id。</td></tr>
+<tr><th scope="row">交接</th><td>线程在已有历史的对话上开始，或在它没运行的轮次之后恢复时，先收到这些轮次的限长记录，保留最新的。切回 OpenProgram 不需要交接：Codex 的轮次已按普通消息和工具调用保存。</td></tr>
+<tr><th scope="row">崩溃</th><td>进程退出会让正在进行的一轮失败；下一轮启动新进程并恢复线程。一轮还在跑时来的第二轮用它自己的进程，结束时关掉；保留的那个进程在下一轮前重新载入线程。</td></tr>
+</tbody>
+</table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">保持最新</th><th scope="col">做法</th></tr></thead>
 <tbody>
@@ -132,12 +138,15 @@
 <tr><th scope="row">错误</th><td>失败的一轮带着 DeepSeek 的原话报错（余额不足按限额处理）</td></tr>
 </tbody>
 </table>
-<dl class="pairs">
-<dt>分支</dt><dd>记下会话 id、文件夹、会话看到的最后一条消息，以及它在这里写的消息 id。</dd>
-<dt>新分支</dt><dd>ACP 没有分叉，所以开一个新会话并带上交接记录，恢复不了的会话也一样。会话只能在创建它的文件夹里恢复。</dd>
-<dt>App 里</dt><dd>在这里新开的会话 DeepSeek Harness 会保存，但它的 App 不列出，App 只列自己工作区建的会话。</dd>
-<dt>图片</dt><dd>DeepSeek Harness 在 <code translate="no">initialize</code> 里说能读图片时，作为图片块发送；否则在消息里注明有几张图片没能送达，让代理告诉用户。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">分支</th><td>记下会话 id、文件夹、会话看到的最后一条消息，以及它在这里写的消息 id。</td></tr>
+<tr><th scope="row">新分支</th><td>ACP 没有分叉，所以开一个新会话并带上交接记录，恢复不了的会话也一样。会话只能在创建它的文件夹里恢复。</td></tr>
+<tr><th scope="row">App 里</th><td>在这里新开的会话 DeepSeek Harness 会保存，但它的 App 不列出，App 只列自己工作区建的会话。</td></tr>
+<tr><th scope="row">图片</th><td>DeepSeek Harness 在 <code translate="no">initialize</code> 里说能读图片时，作为图片块发送；否则在消息里注明有几张图片没能送达，让代理告诉用户。</td></tr>
+</tbody>
+</table>
 
 <h2 id="gemini-cli">通过 ACP 接 Gemini CLI</h2>
 <p>由 Google 的 Gemini CLI 在它自己的 ACP 模式里跑这一轮（<code translate="no">runtime/harnesses/gemini_cli/</code>）：<code translate="no">gemini --acp</code>，Google 给编辑器写明的接口，沿用 DeepSeek Harness 的 ACP 客户端和一轮的处理。Gemini CLI 自己登录、自己调用 Gemini；OpenProgram 不读它的凭据，不替它调用 Google 的接口，也不抓它的终端输出。</p>
@@ -155,12 +164,15 @@
 <tr><th scope="row">错误</th><td>没登录就按没登录报，并说明怎么登录（在终端运行 <code translate="no">gemini</code>，或添加 Google API 密钥）；限额按限额报</td></tr>
 </tbody>
 </table>
-<dl class="pairs">
-<dt>为什么用默认设置文件</dt><dd>它的 ACP 服务只有选了登录方式才能打开保存的会话。ACP 的 <code translate="no">authenticate</code> 会把选择写进用户的 <code translate="no">~/.gemini/settings.json</code>（换方式时还会清掉缓存的 Google 登录），所以不用；改由最低一层设置来选，用户自己的文件不动。</dd>
-<dt>重放</dt><dd>0.71 起重放在打开会话的回答之前，更早的版本在回答之后。提示要等更新停一会儿再发，只有重放才会发的用户消息和已完成的工具调用直接丢掉。</dd>
-<dt>终端接到网关时</dt><dd>终端里的 Gemini CLI 接到 OpenProgram 网关时（<a href="model-gateway.zh.html#registry">模型网关</a>），这里的对话仍用用户原来的设置：进程拿回原来的地址和密钥，再加 OpenProgram 自己的系统设置文件（<code translate="no">GEMINI_CLI_SYSTEM_SETTINGS_PATH</code>）放回原来的登录方式和模型。</dd>
-<dt>它自己的对话</dt><dd>Gemini CLI 写明了会话存在哪里，但没有写明格式，所以不同步到这里。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">为什么用默认设置文件</th><td>它的 ACP 服务只有选了登录方式才能打开保存的会话。ACP 的 <code translate="no">authenticate</code> 会把选择写进用户的 <code translate="no">~/.gemini/settings.json</code>（换方式时还会清掉缓存的 Google 登录），所以不用；改由最低一层设置来选，用户自己的文件不动。</td></tr>
+<tr><th scope="row">重放</th><td>0.71 起重放在打开会话的回答之前，更早的版本在回答之后。提示要等更新停一会儿再发，只有重放才会发的用户消息和已完成的工具调用直接丢掉。</td></tr>
+<tr><th scope="row">终端接到网关时</th><td>终端里的 Gemini CLI 接到 OpenProgram 网关时（<a href="model-gateway.zh.html#registry">模型网关</a>），这里的对话仍用用户原来的设置：进程拿回原来的地址和密钥，再加 OpenProgram 自己的系统设置文件（<code translate="no">GEMINI_CLI_SYSTEM_SETTINGS_PATH</code>）放回原来的登录方式和模型。</td></tr>
+<tr><th scope="row">它自己的对话</th><td>Gemini CLI 写明了会话存在哪里，但没有写明格式，所以不同步到这里。</td></tr>
+</tbody>
+</table>
 
 <h2 id="claude-code">Claude Code</h2>
 <p>由用户自己的 Claude Code 跑这一轮（<code translate="no">runtime/harnesses/claude_code/</code>）：stream-JSON 模式的 <code translate="no">claude -p</code>，也就是 Anthropic 的 Agent SDK 和它说话用的协议。Claude Code 自己登录、自己调用模型；OpenProgram 不读它的凭据，也不替它调用 Anthropic。</p>
@@ -183,18 +195,21 @@
 </tbody>
 </table>
 
-<dl class="pairs">
-<dt>App 的线程</dt><dd>引擎在某个分支上接着用了 App 的线程之后，其他分支既不接着用也不分叉 App 那份记录，而是带着交接内容开新会话。</dd>
-<dt>同时两轮</dt><dd>一个分支的进程一次只跑一轮。同一分支上的第二轮用它自己的进程，结束时关掉；保留的进程随后重新恢复会话。</dd>
-<dt>图片</dt><dd>附带的图片作为图片块随消息发送。</dd>
-<dt>会话丢失</dt><dd>Claude Code 说找不到这个会话时，这一轮带着交接内容开一个新会话，新会话开始后之后的轮次都在里面继续。其他失败保留原会话的记录。</dd>
-<dt>插话</dt><dd>运行中发来的消息可能被当作单独一轮回答，这一轮会等到那一轮的结果。收过插话的进程不再复用，里面排着的内容不会混进之后的回合。</dd>
-<dt>Effort</dt><dd>没有请求能取消已设的 effort，所以改回 Claude Code 自己的默认会换一个新进程。换模型后会重新设置 effort。</dd>
-<dt>写下的轮次</dt><dd>用户的消息带着自己的 uuid 发进去。它和这一轮写下的记录 uuid 在运行中和失败时都会保存，即使中途停止，应用同步也不会再写回来。Claude Code 的中断提示不算消息。</dd>
-<dt>没有回答的消息</dt><dd>DeepSeek Harness 在回答前被停止的消息没有 id。如果这里的对话已经显示了这条消息，同步会跳过它。App 里最后一条还没回答的消息等一分钟回答，之后写成已停止。</dd>
-<dt>早先的读取</dt><dd>早先的读取多算了这次不算的轮次时，同步找到它写过、App 里仍有的最新一轮，新轮次接着往后编号。</dd>
-<dt>已退出的进程</dt><dd>两轮之间退出的保留进程会被替换，这一轮发给新进程。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">App 的线程</th><td>引擎在某个分支上接着用了 App 的线程之后，其他分支既不接着用也不分叉 App 那份记录，而是带着交接内容开新会话。</td></tr>
+<tr><th scope="row">同时两轮</th><td>一个分支的进程一次只跑一轮。同一分支上的第二轮用它自己的进程，结束时关掉；保留的进程随后重新恢复会话。</td></tr>
+<tr><th scope="row">图片</th><td>附带的图片作为图片块随消息发送。</td></tr>
+<tr><th scope="row">会话丢失</th><td>Claude Code 说找不到这个会话时，这一轮带着交接内容开一个新会话，新会话开始后之后的轮次都在里面继续。其他失败保留原会话的记录。</td></tr>
+<tr><th scope="row">插话</th><td>运行中发来的消息可能被当作单独一轮回答，这一轮会等到那一轮的结果。收过插话的进程不再复用，里面排着的内容不会混进之后的回合。</td></tr>
+<tr><th scope="row">Effort</th><td>没有请求能取消已设的 effort，所以改回 Claude Code 自己的默认会换一个新进程。换模型后会重新设置 effort。</td></tr>
+<tr><th scope="row">写下的轮次</th><td>用户的消息带着自己的 uuid 发进去。它和这一轮写下的记录 uuid 在运行中和失败时都会保存，即使中途停止，应用同步也不会再写回来。Claude Code 的中断提示不算消息。</td></tr>
+<tr><th scope="row">没有回答的消息</th><td>DeepSeek Harness 在回答前被停止的消息没有 id。如果这里的对话已经显示了这条消息，同步会跳过它。App 里最后一条还没回答的消息等一分钟回答，之后写成已停止。</td></tr>
+<tr><th scope="row">早先的读取</th><td>早先的读取多算了这次不算的轮次时，同步找到它写过、App 里仍有的最新一轮，新轮次接着往后编号。</td></tr>
+<tr><th scope="row">已退出的进程</th><td>两轮之间退出的保留进程会被替换，这一轮发给新进程。</td></tr>
+</tbody>
+</table>
 
 <h2 id="synced">Codex App 里的对话</h2>
 <p>用户在 Codex App 或 Codex CLI 里的每个对话，在 OpenProgram 里也是一个对话，和 OpenProgram 自己的对话混在一起，并且双向连着同一个 Codex 线程（<code translate="no">state/store/session/external_import/codex_sync.py</code>）。</p>

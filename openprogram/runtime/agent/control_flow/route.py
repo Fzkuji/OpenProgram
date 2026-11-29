@@ -1,7 +1,7 @@
 """Route control flow primitive."""
 
 from typing import List
-from openprogram.runtime.agent.llm import llm
+from openprogram.runtime.agent.model_request import llm
 
 
 def route(

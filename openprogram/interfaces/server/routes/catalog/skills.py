@@ -143,11 +143,6 @@ def register(app):
             out.append(d)
         return JSONResponse(content=out)
 
-    @app.get("/api/skills/_complete")
-    async def skills_complete(q: str = "", limit: int = 20):
-        from openprogram.extensions.skills.loader import complete
-        return JSONResponse(content=complete(q, limit=limit))
-
     @app.get("/api/skills/_search")
     async def skills_search(q: str = "", body: bool = False, limit: int = 50):
         """Full-text search across all skills. By default only matches
@@ -170,20 +165,6 @@ def register(app):
             if len(out) >= limit:
                 break
         return JSONResponse(content=out)
-
-    @app.get("/api/skills/_resolve")
-    async def skills_resolve(q: str):
-        from openprogram.extensions.skills.loader import resolve, AmbiguousSkillError
-        try:
-            s = resolve(q)
-        except AmbiguousSkillError as e:
-            return JSONResponse(
-                content={"resolved": None, "ambiguous": True, "candidates": e.candidates},
-                status_code=409,
-            )
-        if s is None:
-            return JSONResponse(content={"resolved": None, "ambiguous": False, "candidates": []}, status_code=404)
-        return JSONResponse(content={"resolved": s.name, "ambiguous": False, "candidates": [s.name]})
 
     # NOTE: discovery routes MUST be declared before the {name:path} catchall
     # below, otherwise FastAPI matches them as if the literal string "discovery"
@@ -369,7 +350,7 @@ def register(app):
                 content={"error": "'content' (string) required"}, status_code=400,
             )
         try:
-            Path(s.path).write_text(new_text, encoding="utf-8")
+            Path(s.path).write_text(new_text, encoding="utf-8")  # noqa: ASYNC240 - writes one small skill file
         except OSError as e:
             return JSONResponse(
                 content={"error": f"write failed: {e}"}, status_code=500,

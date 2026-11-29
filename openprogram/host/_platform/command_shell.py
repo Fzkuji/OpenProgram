@@ -367,10 +367,6 @@ def host_shell(platform: str | None = None) -> ShellProfile:
     return profile
 
 
-def _reset_host_probe() -> None:
-    _HOST_CACHE.clear()
-
-
 def _sandbox_in_force(policy: Any = None) -> bool:
     from openprogram.host._platform import host_facts
     return host_facts.sandbox_in_force(policy)

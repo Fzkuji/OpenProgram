@@ -11,10 +11,10 @@ Free-form failure text stays out: it belongs to the evidence the update stores.
 """
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any, Mapping
+from openprogram.host._platform.filesystem import read_json_or_none
 
 WINDOWS_TRIAL_NOTE = (
     "On Windows this test has no system-level isolation. It runs on a copy of your data, "
@@ -110,16 +110,9 @@ def describe(
     return {"progress": sentence, **({"notes": notes} if notes else {})}
 
 
-def _read_json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 def queued_count(store_root: Path) -> int:
     """How many requests wait in ``queue.json``."""
-    value = _read_json(store_root / "queue.json")
+    value = read_json_or_none(store_root / "queue.json")
     if isinstance(value, Mapping):
         value = next((value[key] for key in ("entries", "queue", "items") if isinstance(value.get(key), list)), None)
     return len(value) if isinstance(value, list) else 0
@@ -143,7 +136,7 @@ def held_messages(store_root: Path) -> list[str]:
     directory = store_root / "held"
     if not directory.is_dir():
         return []
-    return [_held_text(_read_json(path)) for path in sorted(directory.glob("*.json"))]
+    return [_held_text(read_json_or_none(path)) for path in sorted(directory.glob("*.json"))]
 
 
 def _reached_trial(store: Any, update_id: str) -> bool:

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from typing import Any, Optional
+from openprogram.state.store.session.reading.text_clip import clip_with_count
 
 # Per-field caps. A transcript is prompt material: one runaway tool
 # result (a 2 MB file read) must not evict the reasoning around it.
@@ -24,15 +25,7 @@ MAX_RESULT_CHARS = 600
 MAX_TOTAL_CHARS = 60_000
 
 
-def _clip(text: Any, limit: int) -> str:
-    s = "" if text is None else str(text)
-    s = s.strip()
-    if len(s) <= limit:
-        return s
-    return s[:limit] + f"\n… [+{len(s) - limit} chars truncated]"
-
-
-def _tool_use(msg: dict[str, Any]) -> dict[str, Any]:
+def tool_use(msg: dict[str, Any]) -> dict[str, Any]:
     """The ``tool_use`` blob a code node stores in ``extra``.
 
     ``_node_to_msg`` writes ``extra`` as a JSON string, but callers that
@@ -51,7 +44,7 @@ def _tool_use(msg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _format_args(msg: dict[str, Any]) -> str:
-    args = _tool_use(msg).get("arguments")
+    args = tool_use(msg).get("arguments")
     if args in (None, "", {}):
         return ""
     if not isinstance(args, str):
@@ -59,17 +52,17 @@ def _format_args(msg: dict[str, Any]) -> str:
             args = json.dumps(args, ensure_ascii=False, default=str)
         except (TypeError, ValueError):
             args = str(args)
-    return _clip(args, MAX_ARGS_CHARS)
+    return clip_with_count(args, MAX_ARGS_CHARS)
 
 
 def _call_line(msg: dict[str, Any]) -> list[str]:
-    name = msg.get("function") or _tool_use(msg).get("name") or "(unnamed call)"
+    name = msg.get("function") or tool_use(msg).get("name") or "(unnamed call)"
     status = "FAILED" if msg.get("is_error") else "ok"
     lines = [f"  [call] {name} -> {status}"]
     args = _format_args(msg)
     if args:
         lines.append(f"    args: {args}")
-    result = _clip(msg.get("content"), MAX_RESULT_CHARS)
+    result = clip_with_count(msg.get("content"), MAX_RESULT_CHARS)
     if result:
         indented = "\n".join(f"      {ln}" for ln in result.splitlines())
         lines.append("    result:")
@@ -191,7 +184,7 @@ def render_session_transcript(
                 turn.append("timestamp: " + datetime.fromtimestamp(stamp, timezone.utc).isoformat())
         except (TypeError, ValueError, OverflowError, OSError):
             pass
-        text = _clip(msg.get("content"), MAX_TEXT_CHARS)
+        text = clip_with_count(msg.get("content"), MAX_TEXT_CHARS)
         if text:
             turn.append(text)
         for call in calls_by_caller.get(msg.get("id") or "", []):

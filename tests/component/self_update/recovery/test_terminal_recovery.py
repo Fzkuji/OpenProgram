@@ -115,7 +115,7 @@ def test_manual_recovery_is_not_automatically_cleared(accepted, monkeypatch):
 def test_aborted_prepared_transaction_recovers_without_activation(live, installation, monkeypatch, reason):
     import hashlib
     import os
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     from openprogram.operations.self_update import SelfUpdateStore
     from tests.component.self_update.delivery.test_install_transaction import INSTALLER, prepare
     record, _, _ = live
@@ -159,7 +159,7 @@ def test_aborted_prepared_transaction_recovers_without_activation(live, installa
                              "TMPDIR": str(tmp / "tmp"), "PATH": os.environ["PATH"]}
         return native_run(args, **kwargs)
     monkeypatch.setattr(supervisor.subprocess, "run", fixture_run)
-    monkeypatch.setattr(misc, "_HEAD_SHA", "3" * 40 + "-dirty")
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", "3" * 40 + "-dirty")
     expire(monkeypatch)
     journal = (transaction / "transaction.json").read_bytes()
     assert supervisor.run_supervisor(request.update_id, state_root=store.root, installer_sha256=digest) == 0

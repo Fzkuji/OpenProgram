@@ -340,7 +340,7 @@ class CommandsOperations:
         self, connection: TableHandle, execution: ExecutionRecord, command_id: str,
     ) -> tuple[str, bool]:
         """The steer's user message id and whether the turn's branch holds it."""
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         message_id = hashlib.sha256(
             f"{execution.session_id}:{command_id}".encode()

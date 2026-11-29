@@ -102,7 +102,8 @@ async def exec_command(
                     _log.debug("SIGKILL escalation skipped for pid %s",
                                process.pid, exc_info=True)
 
-            asyncio.create_task(_escalate())
+            from openprogram.host._platform.asyncio import run_in_background
+            run_in_background(_escalate(), what=f"SIGKILL escalation for pid {process.pid}")
 
     if opts.signal and opts.signal.is_set():
         kill_proc()

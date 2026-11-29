@@ -14,6 +14,7 @@ from typing import Callable
 
 from openprogram.host._platform.runtime_layout import immutable_runtime
 from openprogram.state import paths as state_paths
+from openprogram.host._platform.filesystem import format_byte_size
 
 
 def _check_python_version() -> tuple[bool, str, str]:
@@ -136,8 +137,8 @@ def _check_disk_cache() -> tuple[bool, str, str]:
     if not sizes:
         return True, "disk cache", "no cache yet"
     total = sum(sizes.values())
-    by_kind = ", ".join(f"{k}={_human(v)}" for k, v in sizes.items() if v > 0)
-    return True, "disk cache", f"total {_human(total)} ({by_kind})"
+    by_kind = ", ".join(f"{k}={format_byte_size(v)}" for k, v in sizes.items() if v > 0)
+    return True, "disk cache", f"total {format_byte_size(total)} ({by_kind})"
 
 
 def _check_backend_port() -> tuple[bool, str, str]:
@@ -188,14 +189,6 @@ def _check_command_shell() -> tuple[bool, str, str]:
         got = (result.stdout or result.stderr or "").strip()[:120]
         parts.append(f"round trip failed: exit {result.exit_code}, output {got!r}")
     return ok, "command shell", "; ".join(parts)
-
-
-def _human(n: int) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024:
-            return f"{n:.1f}{unit}" if isinstance(n, float) else f"{n}{unit}"
-        n = n / 1024  # type: ignore[assignment]
-    return f"{n:.1f}TB"
 
 
 def runtime_http_checks(
@@ -301,10 +294,6 @@ def runtime_http_checks(
             ", ".join(unmanaged) if unmanaged else "none active",
         ),
     ]
-
-
-def _runtime_http_check(index: int) -> tuple[bool, str, str]:
-    return runtime_http_checks()[index]
 
 
 CHECKS: tuple[Callable[[], tuple[bool, str, str]], ...] = (

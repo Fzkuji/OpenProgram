@@ -1,5 +1,5 @@
 """Pasted-span display records (Codex text_elements) stored on user turns."""
-from openprogram.interfaces.server.ws_actions.chat import _pasted_text_elements
+from openprogram.interfaces.server.websocket_actions.chat import _pasted_text_elements
 
 
 def test_valid_records_are_kept_and_trimmed():

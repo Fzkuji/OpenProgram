@@ -35,7 +35,7 @@
 <tr><th scope="row">函数执行</th><td><code translate="no">agent()</code> 和 <code translate="no">llm()</code> 直接接收模型、强度、工具和指令</td><td>选择保存的 Agent 或内联 <code translate="no">AgentConfig</code></td></tr>
 <tr><th scope="row">委派</th><td><code translate="no">agent</code> 工具接受 <code translate="no">agent_id</code>、clean/inherit、background、<code translate="no">to</code></td><td>直接调用和持久派发共用一个解析器</td></tr>
 <tr><th scope="row">管理写入</th><td>在写锁下按 <code translate="no">expected_revision</code> 或旧 <code translate="no">updated_at</code> 对整配置做原子条件写</td><td>多文件生命周期作为一个事务</td></tr>
-<tr><th scope="row">记忆</th><td><code translate="no">self</code> 或 <code translate="no">legacy_global</code>，作用于执行、后台抽取、派生结果和恢复，带策略 epoch 复验</td><td>任意共享空间目录</td></tr>
+<tr><th scope="row">记忆</th><td><code translate="no">self</code> 或 <code translate="no">global</code>，作用于执行、后台抽取、派生结果和恢复，带策略 epoch 复验</td><td>任意共享空间目录</td></tr>
 <tr><th scope="row">工作区</th><td><code translate="no">workspace.py</code> 生成指令文件</td><td>Agent 目录不等于隔离</td></tr>
 </tbody>
 </table>
@@ -163,7 +163,7 @@ classify = _example_agent.classify</pre>
 </tbody>
 </table>
 <dl class="pairs">
-<dt>空间</dt><dd>保存 Agent 的 <code translate="no">self</code> 是它自己的命名空间，匿名配置不可用。已实现：<code translate="no">self</code>、<code translate="no">legacy_global</code>。目标：选定的项目或共享空间，可供匿名使用。<code translate="no">write_space</code> 必须可读。新 Agent 开启记忆时默认 <code translate="no">self</code>，不复制旧全局存储。</dd>
+<dt>空间</dt><dd>保存 Agent 的 <code translate="no">self</code> 是它自己的命名空间，匿名配置不可用。已实现：<code translate="no">self</code>、<code translate="no">global</code>。目标：选定的项目或共享空间，可供匿名使用。<code translate="no">write_space</code> 必须可读。新 Agent 开启记忆时默认 <code translate="no">self</code>，不复制旧全局存储。</dd>
 <dt>关闭不会</dt><dd>删除记忆、禁用会话历史或移除用户提供的指令文件。已在消息中的文本无法“看不见”，需开始干净上下文。待处理的召回在进入请求前作废。它不是文件系统沙箱：shell 或文件工具能读记忆文件时，UI 会说明。</dd>
 <dt>失败</dt><dd>可选后端失败时显示记忆降级并继续；<code translate="no">required=true</code> 在模型执行前失败。写入失败保留任务结果，单独报告。</dd>
 <dt>不提供</dt><dd><code translate="no">write_only</code>。无法强制命名空间的后端不能启用作用域记忆；绝不靠提示模拟隔离。</dd>
@@ -340,7 +340,7 @@ classify = _example_agent.classify</pre>
 
 <h2 id="status">实现状态</h2>
 <dl class="pairs">
-<dt>已实现</dt><dd>八分区页面，含共享草稿、目录模型选择、保存冲突比较、动画图标；内置保存 Agent 和 <code translate="no">Agent.from_spec</code>；描述、修订、原子条件保存；空间为 <code translate="no">self</code> 和 <code translate="no">legacy_global</code> 的记忆策略，新配置默认关闭，旧配置保持共享读写。Web 对话使用保存的 Agent；独立试用持久化只读或关闭的会话快照。缺失必需 MCP 服务时在模型请求前失败。</dd>
+<dt>已实现</dt><dd>八分区页面，含共享草稿、目录模型选择、保存冲突比较、动画图标；内置保存 Agent 和 <code translate="no">Agent.from_spec</code>；描述、修订、原子条件保存；空间为 <code translate="no">self</code> 和 <code translate="no">global</code> 的记忆策略，新配置默认关闭，旧配置保持共享读写。Web 对话使用保存的 Agent；独立试用持久化只读或关闭的会话快照。缺失必需 MCP 服务时在模型请求前失败。</dd>
 <dt>目标</dt><dd>Schema 2 迁移、事务化多文件生命周期、Python <code translate="no">AgentConfig</code>、各入口解析一致、共享空间目录、生效预览、内嵌试用、可移植导入导出、自动 Agent/模型选择。</dd>
 </dl>
 <p class="next"><a href="../../../../capabilities/agents.zh.html">配置 Agent</a></p>

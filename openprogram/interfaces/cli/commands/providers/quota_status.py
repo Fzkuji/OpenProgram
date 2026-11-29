@@ -18,7 +18,7 @@ import json
 import shutil
 import sys
 import time
-from typing import Any, Optional
+from typing import Optional
 
 BAR_CELLS = 20
 MIN_BAR_CELLS = 5

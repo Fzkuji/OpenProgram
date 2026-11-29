@@ -3,7 +3,7 @@ import asyncio
 import json
 
 from openprogram.state.store.project import project_store as store
-from openprogram.interfaces.server.ws_actions import project as actions
+from openprogram.interfaces.server.websocket_actions import project as actions
 
 
 class WS:
@@ -48,7 +48,7 @@ def test_edit_project_round_trip_and_validation(tmp_path, monkeypatch):
 
 
 def test_source_folders_are_defaults_not_overrides(tmp_path, monkeypatch):
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.conversation.session_settings import session_config
     monkeypatch.setattr(store, "_registry_path", lambda: tmp_path / "registry.json")
     project = store.resolve_project(tmp_path)
@@ -60,7 +60,7 @@ def test_source_folders_are_defaults_not_overrides(tmp_path, monkeypatch):
             return dict(row)
         def update_session(self, _, **fields):
             row.update(fields)
-    monkeypatch.setattr(session_db, "default_db", lambda: DB())
+    monkeypatch.setattr(session_database, "default_db", lambda: DB())
     config = session_config.save_session_run_config("chat", agent_id="agent")
     assert config.additional_working_dirs == [str(tmp_path.parent)]
     config = session_config.save_session_run_config("chat", agent_id="agent", additional_working_dirs=[])

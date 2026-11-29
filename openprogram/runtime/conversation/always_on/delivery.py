@@ -39,7 +39,7 @@ def channel_targets(agent_id: str) -> list[dict[str, str]]:
     and the channel conversations it already has, newest first."""
     from openprogram.runtime.agent_registry.manager import ALWAYS_ON_CHANNELS
     from openprogram.runtime import channel_link
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     found: dict[tuple[str, str, str], dict[str, str]] = {}
 
@@ -179,7 +179,7 @@ def channel_conversation(target: dict[str, Any], agent_id: str) -> str | None:
     when there is none yet. An alias decides it, as in inbound routing, even
     when its conversation is archived: the reply goes there, not elsewhere."""
     from openprogram.runtime.agent_registry import session_aliases
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.always_on.runtime import owner_conversation
 
     channel, account_id, peer_id = _key(target)

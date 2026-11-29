@@ -275,7 +275,7 @@ def test_a_version_without_its_own_copy_installs_the_newest_releases_verified_by
     data = _office_archive(tmp_path)
     cache = tmp_path / 'cache' / 'office'
     monkeypatch.setattr(installer, 'prepared_office_cache', lambda: cache)
-    monkeypatch.setattr(installer, 'installed_version', lambda: '1.4.0')
+    monkeypatch.setattr(installer, 'package_version', lambda: '1.4.0')
     monkeypatch.setattr(installer, 'OFFICE_DOWNLOAD_BYTES', len(data))
     monkeypatch.setattr(installer, 'OFFICE_ARCHIVE_SHA256', hashlib.sha256(data).hexdigest())
     asked = []
@@ -303,14 +303,14 @@ def test_a_version_no_release_serves_says_which_update_brings_office(tmp_path, m
     monkeypatch.setattr(installer, 'prepared_office_cache', lambda: cache)
     monkeypatch.setattr(installer.safe_http, 'safe_client', lambda *a, **k: httpx.Client(
         transport=httpx.MockTransport(lambda request: httpx.Response(404))))
-    monkeypatch.setattr(installer, 'installed_version', lambda: '1.2.0')
+    monkeypatch.setattr(installer, 'package_version', lambda: '1.2.0')
     with pytest.raises(installer.OfficeArchiveUnpublished) as raised:
         installer.download_office_pack()
     assert raised.value.update_to == '1.3.0' and raised.value.version == '1.2.0'
     assert str(raised.value) == ('OpenProgram 1.2.0 cannot download Office support: releases before 1.3.0 '
                                  'do not include it. Update OpenProgram to 1.3.0 or newer, then install again.')
     assert not cache.exists() and not list(cache.parent.glob('.office-install-*'))
-    monkeypatch.setattr(installer, 'installed_version', lambda: '1.3.4')
+    monkeypatch.setattr(installer, 'package_version', lambda: '1.3.4')
     with pytest.raises(installer.OfficeArchiveUnpublished) as raised:
         installer.download_office_pack()
     assert raised.value.update_to is None

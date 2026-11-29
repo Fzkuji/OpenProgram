@@ -562,17 +562,6 @@ def register(app):
         payload["ok"] = display == "valid"
         return JSONResponse(content=payload)
 
-    @app.get("/api/providers/auth-status")
-    async def api_provider_auth_status(refresh: bool = False, names: str | None = None):
-        # Batch credential status (mirrors OpenClaw models.authStatus). Pass
-        # ?names=a,b,c to scope it; ?refresh=true bypasses the 60s cache. The
-        # async variant probes every provider concurrently in worker threads so
-        # the event loop isn't blocked on a sequential chain of network calls.
-        from openprogram.models import listing as _mc
-        ids = [n for n in (names or "").split(",") if n] or None
-        providers = await _mc.provider_auth_status_async(provider_ids=ids, refresh=refresh)
-        return JSONResponse(content={"providers": providers})
-
     @app.delete("/api/providers/{name}/models/{model_id:path}")
     async def api_delete_custom_model(name: str, model_id: str):
         from openprogram.models.providers.settings import storage as provider_storage

@@ -48,7 +48,7 @@ def owned_memory(tmp_path, monkeypatch):
     import openprogram.state.paths as paths
     from openprogram.runtime.permissions import authority
     from openprogram.runtime.execution.run_control import binding as run_control_binding
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state import store as chat_store
     from openprogram.state.memory import store
     from openprogram.programs.tools.knowledge.memory import memory as tools
@@ -58,13 +58,13 @@ def owned_memory(tmp_path, monkeypatch):
     root = store.ensure()
     (root / "topics/note.md").write_text(NOTE)
     store._ensure_git_history(root)
-    db = session_db.SessionDB(tmp_path / "owned-sessions")
+    db = session_database.SessionDB(tmp_path / "owned-sessions")
     db.create_session("owned", "main")
     db.append_message("owned", {
         "id": "owned-user", "role": "user", "content": "Edit owned memory",
         "timestamp": 0, **authority.local_owner_authority(),
     })
-    monkeypatch.setattr(session_db, "default_db", lambda: db)
+    monkeypatch.setattr(session_database, "default_db", lambda: db)
     monkeypatch.setattr(tools, "_root", lambda: root)
     session_token = run_control_binding._current_session_id.set("owned")
     turn_token = chat_store._current_turn_id.set("owned-user")
@@ -210,12 +210,12 @@ def test_a_tool_call_under_the_reply_cites_the_message_the_reply_answers(owned_m
     the runtime's authority and no text yet, so it is not what the record
     cites, nor whose authority decides what the edit may do."""
     from openprogram.runtime.permissions import authority
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state import store as chat_store
     from openprogram.state.authority import runtime_authority
 
     root = owned_memory
-    session_db.default_db().append_message("owned", {
+    session_database.default_db().append_message("owned", {
         "id": "owned-user_reply", "role": "assistant", "content": "",
         "timestamp": 1, "predecessor": "owned-user",
         **runtime_authority(authority.local_owner_authority(), "agent/main"),

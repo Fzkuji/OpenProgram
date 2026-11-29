@@ -32,6 +32,7 @@ finds its occurrence id on the task and is not applied twice.
 from __future__ import annotations
 
 from typing import Any, Optional
+from openprogram.programs._authoring import helpers
 
 #: The argument's name in every annotated tool's schema.
 KEY = "task_progress"
@@ -117,7 +118,7 @@ def _effect(result: Any) -> Optional[dict]:
 def _open() -> tuple[Optional[str], Optional[dict], list]:
     """The session, the running agent's open task and its steps."""
     from . import shared
-    sid = shared.current_session_id()
+    sid = helpers.current_session_id()
     if not sid:
         return None, None, []
     task = shared.open_task(shared.load_tasks(sid), shared.current_scope())
@@ -135,7 +136,7 @@ def _applied(call_id: str) -> Optional[dict]:
     """Where the task of a call applied before stands now (a call dispatched
     again after a pause). None when the call was never applied."""
     from . import shared
-    sid = shared.current_session_id()
+    sid = helpers.current_session_id()
     if not sid or not call_id:
         return None
     for task in shared.load_tasks(sid):
@@ -220,7 +221,7 @@ def apply(value: Any, call_id: str) -> tuple[Optional[dict], str]:
 
 def _keep_result(step_id: str, result: str) -> None:
     from . import shared
-    sid = shared.current_session_id()
+    sid = helpers.current_session_id()
     if not sid:
         return
     with shared.lock():

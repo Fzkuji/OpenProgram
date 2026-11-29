@@ -56,7 +56,7 @@ def test_a_codex_conversation_turn_asks_and_stores_its_reply(real_agent_chat, tm
     def resolve(_profile, override):
         if override and str(override).startswith("codex-harness"):
             # As the real resolver does: no OpenProgram model has this id.
-            from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
             raise LLMError("not an OpenProgram model", reason=ErrorReason.INVALID_REQUEST)
         return model
 

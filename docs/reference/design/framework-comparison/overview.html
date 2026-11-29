@@ -1,198 +1,288 @@
 <title>Framework comparison</title>
-<meta name="description" content="OpenProgram against twelve reference frameworks: product forms, strengths, gaps and candidates.">
+<meta name="description" content="OpenProgram against the harnesses on the FrontierHarness Eval v1.1 leaderboard: whole-framework standing, eval results, and the mechanisms behind cost and pass rate.">
 <h1>Framework comparison</h1>
-<p class="note">Whole frameworks only. Subsystem detail stays in the <a href="#status">linked comparisons</a>.</p>
+<p>OpenProgram against the 22 configurations on the FrontierHarness Eval v1.1 leaderboard, run of 2026-11-16. The eval is the workload this comparison prepares for, not an endorsement of its ranking. Feature inventory: <a href="feature-matrix.html">Feature matrix</a>. Gaps and challenges: <a href="capability-differences.html">Capability differences</a>.</p>
 
-<h2 id="three">Conclusions</h2>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Finding</th><th scope="col">Result</th></tr></thead>
+<h2 id="standing">Where OpenProgram stands</h2>
+<table class="stack">
+<thead><tr><th scope="col">Dimension</th><th scope="col">OpenProgram</th><th scope="col">The reference set</th><th scope="col">Standing</th></tr></thead>
 <tbody>
-<tr><th scope="row">Strongest</th><td>Sessions are graphs, and code execution is recorded as nodes.</td></tr>
-<tr><th scope="row">Weakest</th><td>Standard local entry points exist; a stable remote-control contract does not.</td></tr>
-<tr><th scope="row">Unexpected</th><td>Codex code mode: model-written code invokes tools.</td></tr>
+<tr><th scope="row">Product form</th><td>Python harness for one local user: persistent worker, TUI, Web, Electron desktop, iPhone app, four chat channels</td><td>14 coding CLIs; four assistant platforms with a host process, desktop and channels: Hermes Agent, Maka, Alma, Exo</td><td>Closest to the platforms</td></tr>
+<tr><th scope="row">Execution model</th><td>One worker serves every surface; <code translate="no">openprogram -p</code> runs one prompt</td><td>One process per run: Pi, mini-SWE-agent, Codex CLI <code translate="no">exec</code>. Local host that clients attach to: OpenCode, Maka, Alma, Cline CLI hub, DeepSeek Harness web</td><td>Comparable</td></tr>
+<tr><th scope="row">Agent loop</th><td>One loop; ends on text without tool calls; continues after a length or empty stop; <code translate="no">turn.stop</code> hooks</td><td>All single-loop. Additions: a required completion tool (Cline CLI), up to 10 automatic continuations (Alma), a last-paragraph check in the prompt (ZCode)</td><td>Comparable</td></tr>
+<tr><th scope="row">Tool surface</th><td>35 default tools: 20 sent as schemas (with <code translate="no">read_conversation</code>), about 7.7k tokens; 16 behind <code translate="no">tool_search</code></td><td>Tools sent in the eval: Pi 4, Cline CLI 4, Codex CLI about 8, DeepSeek Harness Minimal 10, Oh My Pi 11, Hermes Agent about 14, Alma about 18, DeepSeek Harness Standard 23, KimiCode 31</td><td>Heavy half</td></tr>
+<tr><th scope="row">Edit format</th><td>Exact <code translate="no">str_replace</code>, Codex <code translate="no">apply_patch</code>, whole-file write; read before edit, stale files refused</td><td><code translate="no">str_replace</code> almost everywhere; <code translate="no">apply_patch</code> for GPT-family models; fuzzy match cascades in Hermes Agent, Maka, Alma, ZCode; hashline by default in Oh My Pi</td><td>Strict: no fuzzy match</td></tr>
+<tr><th scope="row">Shell</th><td>Codex-style: fresh process per command, returns after 30 s while the command keeps running, <code translate="no">write_stdin</code> polls</td><td>Long commands survive in Codex CLI, KimiCode, DeepSeek Harness, Claude Code, Grok Build, MiniMax Code, Alma. Killed at 30 s: Cline CLI, mini-SWE-agent. No timeout: Exo</td><td>With the best</td></tr>
+<tr><th scope="row">Context assembly</th><td>L0/L1/L2 component registry, most stable first; date rides the user message; AGENTS.md from home and the Git root down</td><td>Stable-to-volatile ordering is common: OpenCode v2, Hermes Agent, KimiCode, Grok Build, Oh My Pi, GitHub Copilot CLI</td><td>Comparable</td></tr>
+<tr><th scope="row">Prompt caching</th><td>Anthropic breakpoints on tools and the latest user message; OpenAI <code translate="no">prompt_cache_key</code>; each request is diffed against the last and a cache break is named</td><td>On the eval's Chat Completions path nearly all rely on the provider's prefix cache; KimiCode sends a cache key, Alma sends <code translate="no">cache_control</code></td><td>Ahead on diagnosis</td></tr>
+<tr><th scope="row">Compaction</th><td>LLM summary at 80% of the window including a 16K reserve; mid-turn; an unknown model is assumed to have 128K</td><td>Trigger in the eval: Pi 112K, Cline CLI about 115K, ZCode about 166K, Grok Build about 170K, KimiCode about 212K, Codex CLI 245K. Practically never: DeepSeek Harness, Hermes Agent, Oh My Pi, OpenCode. None: mini-SWE-agent, Exo</td><td>Earliest trigger</td></tr>
+<tr><th scope="row">Tool-output truncation</th><td>About 40k characters per result, bash about 30k; 60% head, 40% tail, full text spilled to a file; no pruning while the request fits</td><td>Tight: Alma bash 3.8k, Maka 7.5 KB, Cline CLI 8k characters in requests, Codex CLI 10k tokens. Generous: Hermes Agent and KimiCode 50k characters, DeepSeek Harness 12.5k tokens</td><td>Generous</td></tr>
+<tr><th scope="row">Subagents</th><td><code translate="no">agent</code> tool, depth 1, six running per conversation; the base prompt says not to delegate unless asked</td><td>Most have one. None: Pi, mini-SWE-agent, Exo, Cline CLI in its eval preset. Swarms: KimiCode 128, Oh My Pi 32</td><td>Comparable</td></tr>
+<tr><th scope="row">Permissions</th><td>Five modes, default <code translate="no">bypass</code>; rules; <code translate="no">tool.before</code> gate; LLM classifier in auto mode; Seatbelt and bubblewrap off by default; Docker and SSH backends</td><td>OS sandbox off by default in Codex CLI, Grok Build, GitHub Copilot CLI, MiniMax Code. LLM approval judges: Codex CLI, GitHub Copilot CLI, Antigravity CLI, Hermes Agent, Alma</td><td>Comparable</td></tr>
+<tr><th scope="row">Sessions</th><td>Append-only log per session: a DAG of user, llm and code nodes with branch heads; import from Claude Code and Codex</td><td>Trees: Pi, Oh My Pi. Event logs: Maka, DeepSeek Harness, Exo. Import: Maka from four tools, Cline CLI from three, Hermes Agent and Oh My Pi from two</td><td>Ahead on code nodes</td></tr>
+<tr><th scope="row">Extensions</th><td>MCP client and server, ACP, skills, plugins, 37 events, <code translate="no">/v1/chat/completions</code></td><td>MCP, skills, plugins and hooks are standard; DeepSeek Harness builds everything from plugins</td><td>Comparable</td></tr>
+<tr><th scope="row">Interfaces</th><td>TUI, Web, Electron desktop, iPhone app, Discord, Slack, Telegram, WeChat; <code translate="no">-p</code> with text, json, stream-json; Python SDK</td><td>Channels: Hermes Agent about 25, Maka 8, Cline CLI 6, Alma 4. IDE extensions: Claude Code, KimiCode, Cline CLI, OpenCode</td><td>Behind on channels and IDEs</td></tr>
+<tr><th scope="row">Providers</th><td>About 28 adapters, six wire APIs, cross-provider history normalization. Chat Completions sends past reasoning back in the field it came in</td><td>Pi, KimiCode and Maka send reasoning back on Chat Completions; Exo drops it</td><td>Aligned</td></tr>
+<tr><th scope="row">Cost reporting</th><td><code translate="no">usage.db</code> with cache reads, cache writes and USD per part</td><td>Pi, Hermes Agent and Maka price locally; Grok Build shows cost only from xAI and leaves side calls out; KimiCode shows no amounts</td><td>Ahead</td></tr>
 </tbody>
 </table>
-<details><summary>Strongest: evidence</summary>
-<ul>
-<li>No second implementation among the twelve was confirmed to record the function call tree in conversation history.</li>
-<li>Model tool results and successfully persisted Agent method calls (session DAG recording on, <code translate="no">expose</code> not <code translate="no">hidden</code>) are code nodes. They share caller and predecessor edges with user and llm nodes, in the session's append-only log. Multiple heads reference different history branches.</li>
-<li>OpenClaw Control UI has fork, rewind and branch; pi-mono JSONL carries parentId and <code translate="no">/tree</code> switches branches. OpenProgram adds one DAG across user, llm and code nodes, where code nodes hold both tool results and nested calls.</li>
-<li>Transcript branches and worktrees are independent. Agent branches share the working directory; only jobs bound to <code translate="no">worktree_id</code> isolate file changes.</li>
-</ul>
-<p><code translate="no">runtime/context/git/dag.py</code> · <code translate="no">state/store/session/session_store/</code> · <code translate="no">runtime/agent/call_state.py</code></p>
+<details><summary>Code paths for the OpenProgram column</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Dimension</th><th scope="col">Path under <code translate="no">openprogram/</code></th></tr></thead>
+<tbody>
+<tr><th scope="row">Agent loop</th><td><code translate="no">runtime/agent/loop/loop.py</code> · <code translate="no">runtime/agent/loop/tool_loop_guard.py</code> · <code translate="no">runtime/conversation/turn_runtime/stop_hook.py</code></td></tr>
+<tr><th scope="row">Tool surface</th><td><code translate="no">programs/__init__.py</code> (<code translate="no">DEFAULT_TOOLS</code>, deferred list, <code translate="no">TOOLSETS</code>)</td></tr>
+<tr><th scope="row">Edit</th><td><code translate="no">programs/tools/files/edit.py</code> · <code translate="no">programs/tools/files/apply_patch.py</code> · <code translate="no">state/store/snapshot/read_tracking.py</code></td></tr>
+<tr><th scope="row">Shell</th><td><code translate="no">programs/tools/files/bash/session.py</code> · <code translate="no">programs/tools/files/bash/bash.py</code></td></tr>
+<tr><th scope="row">Truncation</th><td><code translate="no">state/store/session/files/spill.py</code> · <code translate="no">runtime/context/compaction/request.py</code></td></tr>
+<tr><th scope="row">Context</th><td><code translate="no">runtime/context/prompt_assembly/components.py</code> · <code translate="no">runtime/context/prompt_assembly/guides/base.md</code></td></tr>
+<tr><th scope="row">Caching</th><td><code translate="no">models/providers/settings/cache_policy.py</code> · <code translate="no">models/usage/prefix_fingerprint.py</code></td></tr>
+<tr><th scope="row">Compaction</th><td><code translate="no">runtime/context/engine.py</code> · <code translate="no">runtime/context/compaction/summarize.py</code> · <code translate="no">runtime/context/token_accounting/tokens.py</code></td></tr>
+<tr><th scope="row">Subagents</th><td><code translate="no">programs/tools/agents/agent/agent/agent.py</code> · <code translate="no">runtime/jobs/chain_budgets.py</code></td></tr>
+<tr><th scope="row">Permissions</th><td><code translate="no">runtime/permissions/modes.py</code> · <code translate="no">runtime/permissions/auto_mode/classifier.py</code> · <code translate="no">state/sandbox_settings.py</code></td></tr>
+<tr><th scope="row">Sessions</th><td><code translate="no">state/store/session/nodes.py</code> · <code translate="no">state/store/session/external_import/</code></td></tr>
+<tr><th scope="row">Providers</th><td><code translate="no">models/providers/catalog/register.py</code> · <code translate="no">models/providers/shared/transform_messages.py</code> · <code translate="no">models/providers/adapters/openai_completions/openai_completions.py</code></td></tr>
+<tr><th scope="row">Cost</th><td><code translate="no">models/usage/ledger.py</code></td></tr>
+</tbody>
+</table>
 </details>
-<details><summary>Weakest: evidence</summary>
-<ul>
-<li>Present: bundled, dynamic community and custom providers, MCP client, skills, plugins, an authenticated stdio MCP server for tools, an ACP server for sessions and an OpenAI-compatible <code translate="no">/v1/chat/completions</code> on the Worker.</li>
-<li>Unconfirmed: stable versioned remote-control SDK, complete public headless event protocol, maintained IDE extension. Owner-authenticated WebSocket and Python library entry points are internal or embedded and promise no external compatibility.</li>
-<li>OpenProgram and OpenClaw both keep agent guidance in agent workspaces. OpenClaw ships <code translate="no">migrate-claude</code> and <code translate="no">migrate-hermes</code>; Codex desktop and CLI import Claude Code and Cursor setup and recent work. OpenProgram has no importer for external sessions, configuration or skills.</li>
-</ul>
-<p><code translate="no">interfaces/mcp_server/server.py</code> · <code translate="no">interfaces/acp/server.py</code> · <code translate="no">interfaces/cli/commands/capabilities/mcp.py</code> · <code translate="no">runtime/agent_registry/workspace.py</code></p>
-</details>
-<details><summary>Unexpected: evidence</summary>
-<ul>
-<li>The model writes JavaScript that invokes tools in the current turn. In <code translate="no">CodeModeOnly</code> the visible tools are only <code translate="no">exec</code> and <code translate="no">wait</code>. Four crates and a V8 runtime implement it; the feature registry disables it by default, so checking default behaviour misses it.</li>
-<li>OpenProgram generates a workflow package and runs a versioned Python workflow after static validation and atomic publication. It has neither per-turn code mode nor a surface reduced to <code translate="no">exec</code> and <code translate="no">wait</code>.</li>
-</ul>
-<p><code translate="no">codex-rs/features/src/lib.rs</code> · <code translate="no">code-mode</code>, <code translate="no">code-mode-host</code>, <code translate="no">code-mode-protocol</code>, <code translate="no">code-mode-runtime</code>, <code translate="no">v8-poc</code></p>
-</details>
-<p class="note">By use case. Coding: three core Python and TypeScript LSP tools (diagnostics, references, definition); no maintained IDE extension, formatter collection, tree-sitter index or GitHub Action. General harness: OpenClaw and Hermes have far more integrations than OpenProgram's four channels.</p>
 
-<h2 id="now">OpenProgram</h2>
-<p>A general-purpose Python agent harness for one local user: the <code translate="no">openprogram</code> command and a persistent worker on port <code translate="no">18100</code>.</p>
-<dl class="pairs">
-<dt>Surfaces</dt><dd>TUI (Ink and React), Web (Next.js), Electron desktop, four channels: Telegram, Discord, Slack, WeChat</dd>
-<dt>Turn processing</dt><dd>Surfaces share <code translate="no">ChatAgent().run_turn</code>; the Python library enters through <code translate="no">Agent</code> or Runtime straight into <code translate="no">agent_loop</code>. Context assembly L0, L1, L2; compact when over budget; <code translate="no">tool.before</code> gate can deny; finalize writes ContextCommit output and Git commits</dd>
-<dt>Threads</dt><dd>Web and TUI: daemon thread per turn. JobRunner: bounded pool. Dispatcher: asyncio loop per turn. Scheduler: threads and processes</dd>
-<dt>Session storage</dt><dd>One append-only log per session is the source of truth, three roles (user, llm, code), caller and predecessor edges, branch heads. <code translate="no">context/commits/</code> holds per-turn context records</dd>
-<dt>Other storage</dt><dd><code translate="no">usage.db</code>: SQLite usage ledger. Memory: Markdown with rebuildable in-memory BM25 and embedding indexes, background writes, three <code translate="no">memory_*</code> tools</dd>
-<dt>Tools</dt><dd>Dynamic registry in four domains (todo, task, agent, message); deferred catalog plus <code translate="no">tool_search</code></dd>
-<dt>Extensions</dt><dd>MCP client and server, ACP, skills, plugins, 37 events, <code translate="no">agent.json</code>; bundled, dynamic and custom providers</dd>
-<dt>Authentication</dt><dd>Web and WebSocket: <code translate="no">owner_auth</code> with a per-start token and profile-specific cookie. Channels: pairing and allowlists (<code translate="no">interfaces/channels/inbound/_access.py</code>), a separate source-identity boundary. Not multitenant</dd>
-</dl>
-
-<h3 id="scale">Codebase size</h3>
+<h3 id="groups">By group</h3>
+<p class="note">Vendor CLIs come from model or platform makers; open coding agents are independent projects. Cells describe what the eval ran.</p>
+<details><summary>Vendor CLIs, open source: Codex CLI, ZCode, KimiCode, DeepSeek Harness</summary>
+<table class="stack even">
+<thead><tr><th scope="col">Dimension</th><th scope="col">Codex CLI</th><th scope="col">ZCode</th><th scope="col">KimiCode</th><th scope="col">DeepSeek Harness</th></tr></thead>
+<tbody>
+<tr><th scope="row">Form</th><td>Rust TUI, <code translate="no">exec</code>, app server, SDKs</td><td>TUI, desktop, web, Android, two bots</td><td>TUI, web, desktop, VS Code, ACP, SDK</td><td>Web, desktop, headless, ACP, SDK; no TUI</td></tr>
+<tr><th scope="row">Tools and edit</th><td>About 8; patches sent through the shell</td><td>About 17, Claude Code shape; <code translate="no">str_replace</code> with normalization</td><td>31, about 14k tokens; <code translate="no">str_replace</code></td><td>Minimal 10, Standard 23, Code one <code translate="no">run_code</code></td></tr>
+<tr><th scope="row">Shell</th><td>PTY sessions, poll with <code translate="no">write_stdin</code></td><td>120 s, then background</td><td>60 s, then background</td><td>60 s, then background</td></tr>
+<tr><th scope="row">Output cap</th><td>10k tokens head and tail</td><td>30 KB, then file</td><td>50k characters, then file</td><td>12.5k tokens, then file</td></tr>
+<tr><th scope="row">Compaction</th><td>245K, local summary</td><td>About 166K; clears old results at 90% first</td><td>About 212K, handoff summary</td><td>About 839K: never</td></tr>
+<tr><th scope="row">Pass-rate levers</th><td>"Keep going until resolved", validation section</td><td>Last-paragraph rule; continuation after length</td><td>"Delivering work" verification; repeat breaker</td><td>Repeat reminders; cache-stable catalog</td></tr>
+<tr><th scope="row">Sessions</th><td>JSONL rollouts, fork, SQLite state</td><td>SQLite, fork, rewind with files</td><td>Event journal, fork, search</td><td>Append-only log, fork</td></tr>
+</tbody>
+</table>
+</details>
+<details><summary>Vendor CLIs, closed source: Claude Code, GitHub Copilot CLI, Grok Build, Antigravity CLI, MiniMax Code</summary>
+<table class="stack even">
+<thead><tr><th scope="col">Dimension</th><th scope="col">Claude Code</th><th scope="col">GitHub Copilot CLI</th><th scope="col">Grok Build</th><th scope="col">Antigravity CLI</th><th scope="col">MiniMax Code</th></tr></thead>
+<tbody>
+<tr><th scope="row">Form</th><td>TUI, IDEs, desktop, web, Agent SDK</td><td>Rust runtime under an Ink TUI, ACP, SDK</td><td>Rust TUI, ACP</td><td>Go TUI, ACP, remote control</td><td>TUI on a Pi runtime, ACP</td></tr>
+<tr><th scope="row">Tools and edit</th><td>About 50 documented, many gated for unknown models; <code translate="no">str_replace</code></td><td>About 20; <code translate="no">str_replace</code> or <code translate="no">apply_patch</code></td><td>About 30 implemented, many always on; <code translate="no">str_replace</code></td><td>About 30; exact chunks plus an LLM repair call</td><td>About 13 base; Claude Code shape</td></tr>
+<tr><th scope="row">Shell</th><td>2 min, then background</td><td>Persistent shells by id</td><td>15–30 s, then background</td><td>Wait, then background</td><td>60 s, then background</td></tr>
+<tr><th scope="row">Output cap</th><td>30k characters, then file</td><td>20 KiB, then file</td><td>20k characters, middle cut</td><td>Middle cut</td><td>24 KiB head and tail</td></tr>
+<tr><th scope="row">Compaction</th><td>Near the assumed 200K</td><td>80% of an assumed 128K, in the background</td><td>85% of 200K</td><td>Server default</td><td>About 174K, archive first</td></tr>
+<tr><th scope="row">Side calls</th><td>Subagents, compaction</td><td>Subagents on the session model</td><td>Summary model is the eval model</td><td>Checkpoint and edit-repair calls</td><td>Possible session title</td></tr>
+<tr><th scope="row">Cache hit</th><td>94.3%</td><td>88.6%</td><td>92.4%</td><td>95.6%</td><td>92.3%</td></tr>
+</tbody>
+</table>
+</details>
+<details><summary>Open coding agents: Pi, Oh My Pi, OpenCode, Cline CLI, mini-SWE-agent</summary>
+<table class="stack even">
+<thead><tr><th scope="col">Dimension</th><th scope="col">Pi</th><th scope="col">Oh My Pi</th><th scope="col">OpenCode</th><th scope="col">Cline CLI</th><th scope="col">mini-SWE-agent</th></tr></thead>
+<tbody>
+<tr><th scope="row">Form</th><td>TUI, JSON, RPC, SDK</td><td>Pi fork: TUI, ACP, RPC, SDK</td><td>TUI over a local server, desktop, web, ACP</td><td>TUI, VS Code, JetBrains, hub daemon</td><td>Research CLI and library</td></tr>
+<tr><th scope="row">Tools and edit</th><td>4; <code translate="no">str_replace</code></td><td>11 schemas, the rest as <code translate="no">xd://</code> names; hashline or <code translate="no">str_replace</code> by model</td><td>v1 about 12, v2 fewer and shorter; <code translate="no">str_replace</code></td><td>4 in the eval preset; <code translate="no">str_replace</code></td><td>1: bash; edits by <code translate="no">sed</code></td></tr>
+<tr><th scope="row">Prompt</th><td>About 1.5k tokens</td><td>About 7–10k tokens with schemas</td><td>v1 8.5 KB per model, v2 756 bytes</td><td>4.6 KB benchmark prompt</td><td>One line plus 4.5 KB task template</td></tr>
+<tr><th scope="row">Shell</th><td>No default timeout</td><td>Persistent embedded bash, 300 s</td><td>2 min</td><td>30 s, then killed</td><td>30 s, then killed</td></tr>
+<tr><th scope="row">Output cap</th><td>50 KB tail</td><td>50 KB, read summaries, stale reads pruned</td><td>50 KiB, then file</td><td>8k characters in requests</td><td>10k characters head and tail</td></tr>
+<tr><th scope="row">Compaction</th><td>112K</td><td>85% of 1M: never</td><td>None for an unknown window</td><td>About 115K</td><td>None</td></tr>
+<tr><th scope="row">Sessions</th><td>JSONL tree</td><td>JSONL tree, import</td><td>SQLite, fork, share</td><td>SQLite, fork, import</td><td>Trajectory file</td></tr>
+</tbody>
+</table>
+</details>
+<details><summary>Assistant platforms: Hermes Agent, Maka, Alma, Exo</summary>
+<table class="stack even">
+<thead><tr><th scope="col">Dimension</th><th scope="col">Hermes Agent</th><th scope="col">Maka</th><th scope="col">Alma</th><th scope="col">Exo</th></tr></thead>
+<tbody>
+<tr><th scope="row">Form</th><td>Python CLI, TUI, web, desktop, about 25 channels</td><td>Runtime host with desktop, TUI, 8 channels</td><td>Closed desktop and server, iOS, 4 channels</td><td>Hosting runtime for other harnesses; its example harness ran</td></tr>
+<tr><th scope="row">Tools and edit</th><td>About 14; <code translate="no">patch</code> with 9 fuzzy strategies</td><td>Full interactive set; fuzzy <code translate="no">str_replace</code></td><td>About 18; <code translate="no">str_replace</code> with fallbacks</td><td>23, one of them <code translate="no">shell</code>; no edit tool</td></tr>
+<tr><th scope="row">Shell</th><td>180 s, cwd and env kept</td><td>120 s, opt-in background</td><td>60 s, then background</td><td>No timeout</td></tr>
+<tr><th scope="row">Output cap</th><td>50k characters, then file</td><td>7.5 KB placeholder, page the rest</td><td>Bash 3.8k characters, archive</td><td>4k-character head, exit code lost</td></tr>
+<tr><th scope="row">Compaction</th><td>50% of about 1M: rare</td><td>Only after overflow</td><td>80%, mid-turn</td><td>None</td></tr>
+<tr><th scope="row">Pass-rate levers</th><td>Keep-working blocks for GLM, DeepSeek, Muse and Kimi</td><td>Progress-update contract</td><td>Grader rules; 10 automatic continuations</td><td>None; reasoning dropped</td></tr>
+<tr><th scope="row">Side calls</th><td>None in one-shot runs</td><td>Title, memory extraction</td><td>Bash risk analysis, skill selection</td><td>None</td></tr>
+</tbody>
+</table>
+</details>
+<details><summary>Codebase size</summary>
 <table class="stack fixed">
 <thead><tr><th scope="col">Project</th><th scope="col">First-party lines</th></tr></thead>
 <tbody>
-<tr><th scope="row">openclaw</th><td>1,987,813</td></tr>
-<tr><th scope="row">codex-cli</th><td>1,070,595</td></tr>
-<tr><th scope="row">hermes-agent</th><td>544,917</td></tr>
-<tr><th scope="row">opencode</th><td>366,499</td></tr>
-<tr><th scope="row">OpenProgram</th><td>254,320: Web 73 thousand, TUI 35 thousand, <code translate="no">openprogram/</code> 134 thousand</td></tr>
-<tr><th scope="row">pi-mono</th><td>116,599</td></tr>
-<tr><th scope="row">weclaw</th><td>5,723: WeChat forwarding and ACP calls</td></tr>
-<tr><th scope="row">pi-ai</th><td>4,021: read-only slice of pi-mono <code translate="no">packages/ai</code>, protocol reference for the Python Codex provider, no capability comparison</td></tr>
+<tr><th scope="row">Hermes Agent</th><td>About 1,607,000</td></tr>
+<tr><th scope="row">Grok Build</th><td>About 1,438,000 Rust, 1.0.45 mirror</td></tr>
+<tr><th scope="row">Oh My Pi</th><td>About 1,410,000: 1.07M TypeScript, 342K Rust</td></tr>
+<tr><th scope="row">Codex CLI</th><td>1,199,720</td></tr>
+<tr><th scope="row">ZCode</th><td>About 1,136,000; Agent CLI about 365,000</td></tr>
+<tr><th scope="row">OpenCode</th><td>v2 842,906; v1 496,564</td></tr>
+<tr><th scope="row">Maka</th><td>About 812,000</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td>About 535,000</td></tr>
+<tr><th scope="row">OpenProgram</th><td>433,183 Python in <code translate="no">openprogram/</code>, plus the Web and TUI clients</td></tr>
+<tr><th scope="row">KimiCode</th><td>About 407,000</td></tr>
+<tr><th scope="row">Cline CLI</th><td>About 216,800 in the pieces the CLI runs</td></tr>
+<tr><th scope="row">Pi</th><td>208,798</td></tr>
+<tr><th scope="row">Exo</th><td>146,011</td></tr>
+<tr><th scope="row">mini-SWE-agent</th><td>5,080</td></tr>
+<tr><th scope="row">Claude Code, GitHub Copilot CLI, Antigravity CLI, Alma, MiniMax Code</th><td>Closed source; not counted</td></tr>
 </tbody>
 </table>
-<p class="note">Only .py, .ts, .tsx, .js, .rs, .go; no tests, node_modules, dist, target or vendor. Static counts at fixed revisions. Size indicates complexity, not quality. OpenClaw and Codex's lead is mainly channels, TUI and IDE integration.</p>
-
-<h2 id="others">Twelve references</h2>
-<p class="note">Claude Code, Codex, OpenClaw and OpenCode capabilities come from the official stable releases in <a href="#method">evidence</a>. Code counts, internals and other references come from fixed versions. These are not one audit.</p>
-
-<h3 id="exec">Four execution models</h3>
-<table class="stack">
-<thead><tr><th scope="col">Model</th><th scope="col">Shape</th><th scope="col">Examples and state</th></tr></thead>
-<tbody>
-<tr><th scope="row">Single process</th><td>Terminal, agent loop, model. Exits when done</td><td>pi-mono: JSONL session tree, parentId links, leaf is current. weclaw: forwards to an external ACP agent</td></tr>
-<tr><th scope="row">Local client and server</th><td>TUI client over RPC to an HTTP server in a worker</td><td>opencode only: SQLite and Drizzle, messages in a seq log, system-context snapshots in an epoch table</td></tr>
-<tr><th scope="row">Persistent daemon</th><td>Channels, Web and TUI share one process with session routing and a registry</td><td>OpenProgram: append-only log per session. hermes-agent, codex: SQLite. openclaw. claude-code: JSONL per project</td></tr>
-<tr><th scope="row">Remote execution</th><td>Local session, remote or cloud commands</td><td>codex: remote and cloud tasks. claude-code: cloud teleport. openclaw: optional cloud workers, managed worktrees. hermes: seven backends. OpenProgram: <code translate="no">docker.py</code>, <code translate="no">ssh.py</code> backends, no sandbox integration or hosted service</td></tr>
-</tbody>
-</table>
-
-<h3 id="matrix">By dimension</h3>
-<table class="stack"><thead><tr><th scope="col">Dimension</th><th scope="col">OpenProgram</th><th scope="col">Standing</th></tr></thead><tbody>
-<tr><th scope="row">Product form</th><td>General-purpose harness</td><td>—</td></tr>
-<tr><th scope="row">Target user</th><td>Single local user</td><td>—</td></tr>
-<tr><th scope="row">Execution model</th><td>Persistent worker</td><td>Comparable</td></tr>
-<tr><th scope="row">State storage</th><td>Append-only log per session</td><td>Ahead</td></tr>
-<tr><th scope="row">Context assembly</th><td>L0/L1/L2 component registry</td><td>Ahead</td></tr>
-<tr><th scope="row">Project instructions</th><td>AGENTS.md in agent workspace</td><td>Comparable</td></tr>
-<tr><th scope="row">Tool surface</th><td>Dynamic registry; persistent presets + deferred tool_search catalog</td><td>Comparable</td></tr>
-<tr><th scope="row">Permission approval</th><td>Five modes + rules + tool.before gate</td><td>Comparable</td></tr>
-<tr><th scope="row">Extensions</th><td>Plugins + skills + MCP client + 37 events</td><td>Comparable</td></tr>
-<tr><th scope="row">Channels</th><td>Four</td><td>Behind</td></tr>
-<tr><th scope="row">Interfaces</th><td>TUI + Web + Electron</td><td>Comparable</td></tr>
-<tr><th scope="row">External interfaces</th><td>Authenticated stdio MCP server + ACP; no stable remote SDK</td><td>Comparable</td></tr>
-<tr><th scope="row">Observability and billing</th><td>Append-only ledger with cache reads/writes and itemized costs</td><td>Comparable</td></tr>
-</tbody></table>
-<details><summary>The other seven, by dimension</summary>
-<table class="stack"><thead><tr><th scope="col">Dimension</th><th scope="col">claude-code</th><th scope="col">codex</th><th scope="col">opencode</th><th scope="col">pi-mono</th></tr></thead><tbody>
-<tr><th scope="row">Product form</th><td>Coding CLI + cloud</td><td>Coding CLI + cloud</td><td>Coding CLI + SaaS services</td><td>Coding TUI + library</td></tr>
-<tr><th scope="row">Target user</th><td>Individual, subscription or enterprise</td><td>Individual; seven configuration layers</td><td>Individual developer</td><td>Single local user</td></tr>
-<tr><th scope="row">Execution model</th><td>In-process + background supervisor + cloud VMs</td><td>In-process + App Server + cloud</td><td>Local client/server separation</td><td>Single process</td></tr>
-<tr><th scope="row">State storage</th><td>JSONL files per project</td><td>Rollout JSONL + five SQLite databases</td><td>SQLite + Drizzle</td><td>JSONL session tree</td></tr>
-<tr><th scope="row">Context assembly</th><td>Stable content first for prompt caching</td><td>Per-model prompts compiled into the binary</td><td>13 model-specific prompt sets</td><td>Prompt restricted to enabled tools</td></tr>
-<tr><th scope="row">Project instructions</th><td>Four CLAUDE.md levels, including system-wide</td><td>AGENTS.md accumulated below Git root</td><td>Global + project; first match</td><td>All ancestor directories</td></tr>
-<tr><th scope="row">Tool surface</th><td>About 45 in the official reference, many conditional; ToolSearch</td><td>About 28; code mode can reduce to two</td><td>16; model-dependent apply_patch</td><td>Seven; three disabled by default</td></tr>
-<tr><th scope="row">Permission approval</th><td>Six modes: default/acceptEdits/plan/auto/dontAsk/bypassPermissions</td><td>Four, including Granular; execpolicy DSL</td><td>Ask by default; Bash command tokenization</td><td>None; tool allowlist only</td></tr>
-<tr><th scope="row">Extensions</th><td>Plugin marketplace + 33 hook events; command count undocumented</td><td>Plugin marketplace + 11 hooks; model can self-install</td><td>Plugins with 19 hooks; can render inside TUI</td><td>About 40 events + package manager; no MCP</td></tr>
-<tr><th scope="row">Channels</th><td>Remote Control, Slack; Telegram, Discord and iMessage channels in research preview</td><td>Slack integration; depends on cloud account and workspace configuration</td><td>GitHub + Slack + ACP + two IDEs</td><td>None</td></tr>
-<tr><th scope="row">Interfaces</th><td>Terminal UI + Vim + voice dictation</td><td>ratatui; IDE context over sockets</td><td>OpenTUI + Web + Electron</td><td>Custom TUI framework that can run DOOM</td></tr>
-<tr><th scope="row">External interfaces</th><td>Agent SDK + Remote Control</td><td>App Server + Python/TypeScript SDK; <code translate="no">codex mcp-server</code> deprecated</td><td>HTTP service + JS SDK + ACP</td><td>RPC mode + JSON mode + SDK</td></tr>
-<tr><th scope="row">Observability and billing</th><td>OTel; print-mode budget cap and spend limits</td><td>OTel + analytics; tokens but no currency amounts</td><td>OTel + data lake; stats command</td><td>Optional installation counts; scripted cost aggregation</td></tr>
-</tbody></table>
-<table class="stack"><thead><tr><th scope="col">Dimension</th><th scope="col">openclaw</th><th scope="col">hermes-agent</th><th scope="col">weclaw</th></tr></thead><tbody>
-<tr><th scope="row">Product form</th><td>Multichannel gateway platform</td><td>Personal assistant + research harness</td><td>WeChat relay</td></tr>
-<tr><th scope="row">Target user</th><td>Single operator; multiple channel users</td><td>Individual; pairing codes for strangers</td><td>Individual; no authentication</td></tr>
-<tr><th scope="row">Execution model</th><td>Gateway + paired devices, opt-in cloud workers and managed worktrees</td><td>In-process + gateway daemon</td><td>Forwarding daemon</td></tr>
-<tr><th scope="row">State storage</th><td>Per-agent SQLite for runtime state and transcripts; JSONL only for archives or legacy migration</td><td>SQLite + FTS5</td><td>In memory; lost on restart</td></tr>
-<tr><th scope="row">Context assembly</th><td>Workspace files + bootstrap budget</td><td>Three layers: stable/context/volatile</td><td>None</td></tr>
-<tr><th scope="row">Project instructions</th><td>Workspace AGENTS/SOUL/TOOLS</td><td>Four formats + subdirectory guidance</td><td>None</td></tr>
-<tr><th scope="row">Tool surface</th><td>About 35 in 11 groups; tool_search</td><td>About 82; 32 toolsets</td><td>Zero</td></tr>
-<tr><th scope="row">Permission approval</th><td>Layered restrictions; approval cards in chat</td><td>55 dangerous patterns; auxiliary-LLM auto-approval</td><td>Automatically approve all</td></tr>
-<tr><th scope="row">Extensions</th><td>126 plugins + 59 skills + ClawHub</td><td>20 hooks + shell-script hooks + 178 skills</td><td>Configuration file only</td></tr>
-<tr><th scope="row">Channels</th><td>Ten native channels; over 20 plugin channels</td><td>About 26, plus webhooks and cron</td><td>One</td></tr>
-<tr><th scope="row">Interfaces</th><td>TUI + control panel + macOS/iOS/watchOS/Android nodes</td><td>Ink TUI + React Web</td><td>Terminal only</td></tr>
-<tr><th scope="row">External interfaces</th><td>Three MCP server forms + OpenAI compatibility + 74 RPCs</td><td>MCP server + OpenAI compatibility + ACP</td><td>Local HTTP push</td></tr>
-<tr><th scope="row">Observability and billing</th><td>Trace export + OTel + Prometheus</td><td>Log redaction + Langfuse; provider quota retrieval</td><td>One log file</td></tr>
-</tbody></table>
+<p class="note">.py, .ts, .tsx, .js, .rs, .go; tests, vendor, dist and generated code excluded. Size indicates scope, not quality.</p>
 </details>
-<p class="note">OpenProgram, OpenClaw and Hermes all serve multiple entry points from persistent services. Remaining gaps: channel breadth, stable remote SDK, cross-worker session placement, complete versioned headless event contract. Unpinned star, fork and skill counts are not evidence.</p>
 
-<h2 id="more">Separate pages</h2>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Page</th><th scope="col">Contents</th></tr></thead>
-<tbody>
-<tr id="blind"><th scope="row"><a href="capability-differences.html#blind">Missing capabilities</a></th><td>What the twelve have that subsystem comparisons missed</td></tr>
-<tr id="ours"><th scope="row"><a href="capability-differences.html#ours">Distinctive mechanisms</a></th><td>What OpenProgram has, and its closest counterparts</td></tr>
-<tr id="cn"><th scope="row"><a href="capability-differences.html#cn">Four Chinese CLIs</a></th><td>What each Tencent CLI changes from upstream</td></tr>
-</tbody>
-</table>
-
-<h2 id="plan">Candidates</h2>
+<h2 id="eval">Eval results</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 370" role="img" aria-label="Scatter of the 22 configurations by average cost per task and pass rate, with lines of equal cost per pass at 1.00, 1.20 and 1.50 dollars. Codex CLI is the only point under 1.00 per pass. Pi, OpenCode v2 and Oh My Pi are as cheap per task but pass less. ZCode and KimiCode pass most at mid cost. Claude Code and Antigravity CLI cost most per task. Exo passes least.">
+  <line class="ln" x1="70" y1="320" x2="640" y2="320"/>
+  <line class="ln" x1="70" y1="24" x2="70" y2="320"/>
+  <text class="t-soft mid" x="155" y="338">0.6</text>
+  <text class="t-soft mid" x="298" y="338">0.7</text>
+  <text class="t-soft mid" x="441" y="338">0.8</text>
+  <text class="t-soft mid" x="583" y="338">0.9</text>
+  <text class="t-soft" x="32" y="324">50%</text>
+  <text class="t-soft" x="32" y="210">55%</text>
+  <text class="t-soft" x="32" y="96">60%</text>
+  <text class="t-soft mid" x="355" y="362">Average cost per task (USD)</text>
+  <text class="t-soft" x="32" y="16">Pass rate</text>
+  <line class="ln-faint" x1="70" y1="229" x2="198" y2="24"/>
+  <text class="t-soft" x="202" y="28">$1.00</text>
+  <line class="ln-faint" x1="155" y1="320" x2="378" y2="24"/>
+  <text class="t-soft" x="382" y="28">$1.20</text>
+  <line class="ln-faint" x1="369" y1="320" x2="640" y2="32"/>
+  <text class="t-soft" x="644" y="36">$1.50</text>
+  <circle class="head" cx="117" cy="67" r="4"/>
+  <text class="t-note" x="129" y="71">Codex CLI</text>
+  <circle class="head" cx="103" cy="145" r="4"/>
+  <circle class="head" cx="100" cy="154" r="4"/>
+  <circle class="head" cx="104" cy="154" r="4"/>
+  <circle class="head" cx="240" cy="49" r="4"/>
+  <text class="t-note" x="248" y="53">ZCode</text>
+  <circle class="head" cx="231" cy="88" r="4"/>
+  <text class="t-note" text-anchor="end" x="223" y="92">KimiCode</text>
+  <circle class="head" cx="221" cy="152" r="4"/>
+  <circle class="head" cx="232" cy="145" r="4"/>
+  <circle class="head" cx="222" cy="165" r="4"/>
+  <circle class="head" cx="242" cy="152" r="4"/>
+  <circle class="head" cx="287" cy="95" r="4"/>
+  <text class="t-note" text-anchor="end" x="279" y="111">Hermes Agent</text>
+  <circle class="head" cx="282" cy="145" r="4"/>
+  <text class="t-note" x="290" y="139">Cline CLI</text>
+  <circle class="head" cx="331" cy="92" r="4"/>
+  <text class="t-note" x="339" y="86">Grok Build</text>
+  <circle class="head" cx="342" cy="99" r="4"/>
+  <text class="t-note" x="350" y="111">Alma</text>
+  <circle class="head" cx="294" cy="206" r="4"/>
+  <text class="t-note" text-anchor="end" x="286" y="210">DSH Standard</text>
+  <circle class="head" cx="317" cy="181" r="4"/>
+  <text class="t-note" x="325" y="177">DSH Creator</text>
+  <circle class="head" cx="379" cy="124" r="4"/>
+  <text class="t-note" x="387" y="128">mini-SWE-agent</text>
+  <circle class="head" cx="344" cy="202" r="4"/>
+  <text class="t-note" x="352" y="214">DSH Code</text>
+  <circle class="head" cx="285" cy="306" r="4"/>
+  <text class="t-note" x="293" y="310">Exo</text>
+  <circle class="head" cx="422" cy="163" r="4"/>
+  <text class="t-note" x="430" y="167">Copilot CLI</text>
+  <circle class="head" cx="604" cy="117" r="4"/>
+  <text class="t-note" text-anchor="end" x="604" y="105">Claude Code</text>
+  <circle class="head" cx="579" cy="206" r="4"/>
+  <text class="t-note" text-anchor="end" x="579" y="226">Antigravity CLI</text>
+  <text class="t-note" x="93" y="180">Pi · OpenCode v2 · Oh My Pi</text>
+  <line class="ln-faint" x1="101" y1="160" x2="101" y2="168"/>
+  <text class="t-note" x="155" y="243">OpenCode v1 · Maka · MiniMax Code · DSH Minimal</text>
+  <line class="ln-faint" x1="231" y1="171" x2="231" y2="230"/>
+  <text class="t-soft" x="638" y="16" text-anchor="end">per pass</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>Cheapest per pass</strong><small>Codex CLI: $0.94, near-lowest cost per task and 61.1% passed</small></li>
+  <li><strong>As cheap, fewer passes</strong><small>Pi, OpenCode v2, Oh My Pi: about $0.56 per task, 57–58% passed</small></li>
+  <li><strong>Most passes, mid cost</strong><small>ZCode 61.9%, KimiCode 60.2%, Grok Build 60.0%, Hermes Agent 59.9%, Alma 59.7%</small></li>
+  <li class="flow-end"><strong>Most expensive</strong><small>Claude Code and Antigravity CLI by tokens per task; Exo by its 50.6% pass rate</small></li>
+</ol>
+</figure>
 <table class="stack">
-<thead><tr><th scope="col">Item</th><th scope="col">State</th><th scope="col">Where</th></tr></thead>
+<thead><tr><th scope="col">Rank</th><th scope="col">Harness</th><th scope="col">Version</th><th scope="col">Cost per pass</th><th scope="col">Cost per task</th><th scope="col">Pass rate</th><th scope="col">Cache hit</th></tr></thead>
 <tbody>
-<tr><th scope="row">Scripted provider</th><td>Partial: test-only</td><td><code translate="no">tests/component/providers/scripted_provider.py</code></td></tr>
-<tr><th scope="row">MCP server</th><td>Done: authenticated stdio, allowed tools only, existing registration, permission modes and allow patterns. No remote SDK, OpenAI-compatible endpoint or inbound webhooks</td><td><code translate="no">interfaces/mcp_server/server.py</code>, <code translate="no">interfaces/cli/commands/capabilities/mcp.py</code></td></tr>
-<tr><th scope="row">Trajectory export</th><td>Partial: Markdown or HTML, redacted</td><td><code translate="no">state/store/session/reading/export.py</code></td></tr>
-<tr><th scope="row">Recoverable deletion</th><td>Partial: <code translate="no">trash list</code>, <code translate="no">trash restore</code>, manifest</td><td><code translate="no">host/sandbox/recoverable_delete.py</code>, <code translate="no">interfaces/cli/commands/maintenance/trash.py</code></td></tr>
-<tr><th scope="row">Feature registry and default stages</th><td>Not implemented</td><td>None</td></tr>
-<tr><th scope="row">External session and configuration import</th><td>Not implemented. External-CLI credential discovery migrates none of this</td><td>None</td></tr>
+<tr><th scope="row">1</th><td>Codex CLI</td><td>0.164.0</td><td>$0.937</td><td>$0.573</td><td>61.1%</td><td>93.9%</td></tr>
+<tr><th scope="row">2</th><td>Pi</td><td>1.4.0</td><td>$0.976</td><td>$0.563</td><td>57.7%</td><td>94.5%</td></tr>
+<tr><th scope="row">3</th><td>OpenCode v2</td><td>2.2.7</td><td>$0.978</td><td>$0.561</td><td>57.3%</td><td>94.3%</td></tr>
+<tr><th scope="row">4</th><td>Oh My Pi</td><td>18.12.6</td><td>$0.983</td><td>$0.564</td><td>57.3%</td><td>93.1%</td></tr>
+<tr><th scope="row">5</th><td>ZCode</td><td>0.17.0</td><td>$1.06</td><td>$0.659</td><td>61.9%</td><td>92.0%</td></tr>
+<tr><th scope="row">6</th><td>KimiCode</td><td>2.3.1</td><td>$1.09</td><td>$0.653</td><td>60.2%</td><td>93.3%</td></tr>
+<tr><th scope="row">7</th><td>OpenCode v1</td><td>1.19.4</td><td>$1.12</td><td>$0.646</td><td>57.4%</td><td>94.6%</td></tr>
+<tr><th scope="row">8</th><td>Maka</td><td>0.2.2-dev.92.20261019</td><td>$1.13</td><td>$0.654</td><td>57.7%</td><td>91.5%</td></tr>
+<tr><th scope="row">9</th><td>MiniMax Code</td><td>0.6.13</td><td>$1.14</td><td>$0.647</td><td>56.8%</td><td>92.3%</td></tr>
+<tr><th scope="row">10</th><td>DeepSeek Harness: Minimal</td><td>0.2.1-rc.3</td><td>$1.15</td><td>$0.661</td><td>57.4%</td><td>95.1%</td></tr>
+<tr><th scope="row">11</th><td>Hermes Agent</td><td>0.22.5</td><td>$1.16</td><td>$0.692</td><td>59.9%</td><td>93.0%</td></tr>
+<tr><th scope="row">12</th><td>Cline CLI</td><td>3.0.73</td><td>$1.19</td><td>$0.689</td><td>57.7%</td><td>86.4%</td></tr>
+<tr><th scope="row">13</th><td>Grok Build</td><td>1.0.67</td><td>$1.20</td><td>$0.723</td><td>60.0%</td><td>92.4%</td></tr>
+<tr><th scope="row">14</th><td>Alma</td><td>0.4.212</td><td>$1.22</td><td>$0.731</td><td>59.7%</td><td>91.0%</td></tr>
+<tr><th scope="row">15</th><td>DeepSeek Harness: Standard</td><td>0.2.1-rc.3</td><td>$1.27</td><td>$0.697</td><td>55.0%</td><td>94.6%</td></tr>
+<tr><th scope="row">16</th><td>DeepSeek Harness: Creator</td><td>0.2.1-rc.3</td><td>$1.27</td><td>$0.713</td><td>56.1%</td><td>95.5%</td></tr>
+<tr><th scope="row">17</th><td>mini-SWE-agent</td><td>2.4.6</td><td>$1.29</td><td>$0.757</td><td>58.6%</td><td>94.7%</td></tr>
+<tr><th scope="row">18</th><td>DeepSeek Harness: Code</td><td>0.2.1-rc.3</td><td>$1.32</td><td>$0.732</td><td>55.2%</td><td>94.5%</td></tr>
+<tr><th scope="row">19</th><td>Exo</td><td><code translate="no">825318306c0e</code></td><td>$1.36</td><td>$0.691</td><td>50.6%</td><td>91.1%</td></tr>
+<tr><th scope="row">20</th><td>GitHub Copilot CLI</td><td>1.0.103</td><td>$1.38</td><td>$0.787</td><td>56.9%</td><td>88.6%</td></tr>
+<tr><th scope="row">21</th><td>Claude Code</td><td>2.1.308</td><td>$1.55</td><td>$0.915</td><td>58.9%</td><td>94.3%</td></tr>
+<tr><th scope="row">22</th><td>Antigravity CLI</td><td>1.4.6</td><td>$1.63</td><td>$0.897</td><td>55.0%</td><td>95.6%</td></tr>
 </tbody>
 </table>
-<p class="note">Remaining work needs separate design, estimation and approval. Excluded: training-data pipelines, a native mobile app, a complete formatter collection, a new execpolicy-style argument DSL. ToolName prefix, glob and exact rules and the Python and TypeScript LSP tools stay; more languages follow concrete demand.</p>
+<p class="note">62 tasks, 4 attempts each, five open models (GLM-5.3, GLM-5.3-Flash, DeepSeek-V4.1-Flash-1017, Muse Spark Open, Kimi-K3) at maximum effort through a LiteLLM proxy to Baseten; cost is list price times reported tokens. OpenProgram was not run. In the figure DSH stands for DeepSeek Harness.</p>
 
-<h2 id="ideal">Target</h2>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Goal</th><th scope="col">Target</th></tr></thead>
+<h2 id="drivers">What drives cost and pass rate</h2>
+<p class="note">Causes are the research notes' inference from source; the eval publishes only totals.</p>
+<table class="stack">
+<thead><tr><th scope="col">Mechanism</th><th scope="col">What the eval shows</th><th scope="col">OpenProgram</th></tr></thead>
 <tbody>
-<tr><th scope="row">A session is portable, shareable and reproducible</th><td>The session log already holds the whole graph. Transfer it to another machine, publish it redacted, branch from any node: one representation, not three export formats.</td></tr>
-<tr><th scope="row">Other programs operate OpenProgram through stable contracts</th><td>MCP server and ACP exist. Still needed and unapproved: a stable versioned remote-control contract and external session and configuration import.</td></tr>
-<tr><th scope="row">One capability registry, one reproducible record</th><td>Each capability has a stage and default switch; every run can export a redacted complete trajectory.</td></tr>
+<tr><th scope="row">Small fixed prefix</th><td>The four cheapest per task send little: Pi 4 tools and about 1.5k tokens of prompt; Codex CLI about 8 one-line tools; OpenCode v2 cut its prompt from 8.5 KB to 756 bytes and got 13% cheaper at the same pass rate; Oh My Pi sends 11 schemas and names the rest. The heaviest prefixes cost most: Antigravity CLI 10–30k tokens, KimiCode 18–20k, Alma 11–13k</td><td><b>Lighter.</b> 20 resident schemas, about 7.7k tokens, before a system prompt of about 1.7k; a snapshot test pins both. <code translate="no">programs/__init__.py</code></td></tr>
+<tr><th scope="row">Few tools beat many</th><td>DeepSeek Harness Minimal (10 tools, no subagents, todo or goal) was both cheaper and more often right than Standard (23): $1.15 and 57.4% against $1.27 and 55.0%</td><td><b>Partly.</b> The base prompt forbids unrequested delegation, and the goal and four MCP meta tools are deferred; <code translate="no">agent</code> and <code translate="no">computer_use</code> stay resident</td></tr>
+<tr><th scope="row">Stable prefix</th><td>Hit rates span 86.4–95.6%. Lowest where history is rewritten: Cline CLI's stale-read rewrites (86.4%), GitHub Copilot CLI's compaction of an assumed 128K window (88.6%). A high rate alone does not make a harness cheap: Antigravity CLI has the best rate and the highest cost per pass</td><td><b>Aligned.</b> Stable components first, date in the user message, no pruning while the request fits, cache breaks named. <code translate="no">runtime/context/compaction/request.py</code> · <code translate="no">models/usage/prefix_fingerprint.py</code></td></tr>
+<tr><th scope="row">Bounded context</th><td>Pi compacts at 112K and Codex CLI at 245K; both are among the cheapest. mini-SWE-agent never compacts and pays 32% more per task than Codex CLI with the smallest prompt. DeepSeek Harness and Hermes Agent are given about 1M and in practice never compact</td><td><b>Aligned.</b> 80% including the reserve, mid-turn, 128K assumed for an unknown model: earlier than Pi. <code translate="no">runtime/context/engine.py</code></td></tr>
+<tr><th scope="row">Tool-output caps</th><td>Codex CLI keeps 10k tokens of head and tail; Maka pages anything over 7.5 KB. Generous caps (Hermes Agent and KimiCode 50k characters) sit with mid-table cost</td><td><b>Comparable to Codex CLI.</b> About 40k characters per result; Codex CLI's 10k tokens are about 40 KB. <code translate="no">state/store/session/files/spill.py</code></td></tr>
+<tr><th scope="row">No side calls</th><td>The cheapest make none. Alma runs a risk analysis on the eval model for many Bash commands; Grok Build and GitHub Copilot CLI send summaries and subagents to the session model; Antigravity CLI adds checkpoint and edit-repair calls</td><td><b>Few.</b> An LLM title on turns 1, 6, 16 and 40. <code translate="no">runtime/conversation/turn_runtime/titles.py</code></td></tr>
+<tr><th scope="row">Anti-early-stop prompting</th><td>ZCode, the highest pass rate, requires the last paragraph not to be a plan or a promise. Codex CLI: "keep going until resolved". Hermes Agent adds keep-working blocks for the eval's model families. Alma continues unfinished turns up to 10 times. Exo has none and ends on any text reply</td><td><b>Present.</b> "Finishing work" forbids stopping while work is owed, and the last paragraph is checked before ending, as in ZCode; continuation after a length or empty stop. <code translate="no">runtime/context/prompt_assembly/guides/base.md</code> · <code translate="no">runtime/agent/loop/loop.py</code></td></tr>
+<tr><th scope="row">Verification</th><td>KimiCode (60.2%) requires checking work in the form the user receives it; Cline CLI will not end without <code translate="no">submit_and_exit</code> and a verified flag; Alma's rules target what a grader checks. GitHub Copilot CLI's heavy verification prompting did not lift its 56.9%</td><td><b>Present.</b> Verify the result the way the user gets it: run the tests, the command or the program changed; a separate verification turn in goal mode. <code translate="no">programs/tools/planning/goal/verification.py</code></td></tr>
+<tr><th scope="row">Long commands survive</th><td>Codex CLI, KimiCode, Grok Build and Claude Code move slow commands to the background. Cline CLI and mini-SWE-agent kill at 30 s; Exo can hang forever</td><td><b>Aligned.</b> Codex unified-exec model. <code translate="no">programs/tools/files/bash/session.py</code></td></tr>
+<tr><th scope="row">Reasoning kept between tool rounds</th><td>All five eval models think. Pi, KimiCode and Maka send reasoning back; Exo drops it and has the lowest pass rate, among other defects</td><td><b>Aligned.</b> Reasoning goes back in the field it came in, in this turn and later ones; DeepSeek gets <code translate="no">reasoning_content</code> on every assistant message. <code translate="no">models/providers/adapters/openai_completions/openai_completions.py</code> (<code translate="no">_replay_reasoning</code>)</td></tr>
+<tr><th scope="row">Loop breakers</th><td>KimiCode nudges at 3, 5 and 8 identical calls and stops at 12; Cline CLI stops at 5; DeepSeek Harness nudges at 3, 5 and 8</td><td><b>Aligned.</b> A failing call is skipped from its third repeat; 8 identical rounds end the turn. <code translate="no">runtime/agent/loop/tool_loop_guard.py</code></td></tr>
 </tbody>
 </table>
+<p class="note">Cheap harnesses share a small prefix, a stable history and no side calls. High-pass harnesses add persistence and verification rules and keep long commands alive. OpenProgram matches the cache, shell, loop-breaker, reasoning-replay and output-cap mechanisms and runs a heavier prefix.</p>
 
-<h2 id="method">Evidence</h2>
+<h2 id="method">Evidence and versions</h2>
+<table class="stack">
+<thead><tr><th scope="col">Harness</th><th scope="col">Evidence read</th><th scope="col">Differs from what the eval ran</th></tr></thead>
+<tbody>
+<tr><th scope="row">OpenProgram</th><td>Current code under <code translate="no">openprogram/</code></td><td>Not in the eval</td></tr>
+<tr><th scope="row">Codex CLI</th><td>Tag <code translate="no">rust-v0.164.0</code></td><td>Same. Unknown model names fall back to a 272K window and no <code translate="no">apply_patch</code> tool, so behaviour differs from OpenAI models</td></tr>
+<tr><th scope="row">Pi</th><td>Tag <code translate="no">v1.4.0</code> and npm package</td><td>Same. The eval gave no window, so Pi assumed 128K</td></tr>
+<tr><th scope="row">OpenCode</th><td>Tags <code translate="no">v1.19.4</code> and <code translate="no">v2.2.7</code></td><td>Same</td></tr>
+<tr><th scope="row">Oh My Pi</th><td>Tag <code translate="no">v18.12.6</code> and npm package</td><td>Same; edit format per model inferred from the alias rules</td></tr>
+<tr><th scope="row">ZCode</th><td>Commit <code translate="no">3c5b2276</code>, the one the eval built</td><td>Same; the exact tool list depends on bootstrap ports</td></tr>
+<tr><th scope="row">KimiCode</th><td>Tag 2.3.1 and npm package</td><td>Same</td></tr>
+<tr><th scope="row">Maka</th><td>Tag <code translate="no">v0.2.2-dev.92.20261019</code> and npm package</td><td>Same version; the eval ran the interactive composition, not Maka's own benchmark profile</td></tr>
+<tr><th scope="row">MiniMax Code</th><td>npm 0.6.13 bundle and templates</td><td>No public source; tool count and side calls unconfirmed</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td>Tag <code translate="no">dsh-v0.2.1-rc.3</code>, recorded prompt and schema snapshots</td><td>Same; the four profiles are the eval's patches</td></tr>
+<tr><th scope="row">Hermes Agent</th><td>Commit <code translate="no">bf0203a7</code></td><td>Same</td></tr>
+<tr><th scope="row">Cline CLI</th><td>Tag <code translate="no">cli-v3.0.73</code> and npm packages</td><td>Same</td></tr>
+<tr><th scope="row">Grok Build</th><td>Public mirror at 1.0.45; strings of the 1.0.67 binary</td><td>Prompt text and mechanisms come from 1.0.45, 22 releases older; 1.0.67 encrypts its prompts</td></tr>
+<tr><th scope="row">Alma</th><td>0.4.212 desktop release bundle</td><td>Closed source. The eval built a headless server from a private tarball; packaging differences unconfirmed</td></tr>
+<tr><th scope="row">mini-SWE-agent</th><td>Tag <code translate="no">v2.4.6</code></td><td>Same</td></tr>
+<tr><th scope="row">Exo</th><td>Public commit <code translate="no">825318306c0e</code></td><td>The eval used a private tarball of the same commit with a patch to tool-call replay</td></tr>
+<tr><th scope="row">GitHub Copilot CLI</th><td>1.0.103 package files, strings of its runtime, current docs</td><td>Closed source; docs describe a newer release</td></tr>
+<tr><th scope="row">Claude Code</th><td>Official docs, public repository changelog, public npm files</td><td>Docs describe the current release; 2.1.308 behaviour is pinned through the changelog only</td></tr>
+<tr><th scope="row">Antigravity CLI</th><td>Strings of the 1.5.19 binary, changelog, current docs</td><td>1.4.6 is not downloadable; the eval's installer cannot pin it either</td></tr>
+</tbody>
+</table>
+<p class="note">Sources sit in <code translate="no">references/&lt;slug&gt;/</code>, which is not tracked; <code translate="no">references/README.md</code> indexes them.</p>
 
-<table class="stack"><thead><tr><th scope="col">Reference</th><th scope="col">Evidence</th><th scope="col">Notes</th></tr></thead><tbody>
-<tr><th scope="row">OpenProgram</th><td>Current code, CLI, Web and TUI entry points and their tests</td><td>MCP server, ACP, LSP, mid-turn steering, Scheduler, cross-session agent provenance, session export, cross-provider history compatibility and recoverable deletion were checked against current implementation boundaries. Design-only candidates are not marked complete.</td></tr>
-<tr><th scope="row">claude-code</th><td><a href="https://github.com/anthropics/claude-code/releases/tag/v2.1.252">Official stable release <code translate="no">v2.1.252</code></a> and <a href="https://code.claude.com/docs/en/overview">official documentation</a></td><td>Only public documentation and releases are used; anything they do not describe is treated as undocumented.</td></tr>
-<tr><th scope="row">codex</th><td><a href="https://github.com/openai/codex/releases/tag/rust-v0.152.0">Official stable release <code translate="no">rust-v0.152.0</code></a> and <a href="https://learn.chatgpt.com/docs">official documentation</a></td><td>Worktrees, cloud, Web, GitHub, Slack, Automations, import and App Server/SDK count as official public capabilities. Older local source only supplements internal structure.</td></tr>
-<tr><th scope="row">openclaw</th><td><a href="https://github.com/openclaw/openclaw/releases/tag/v2026.8.1">Official stable release <code translate="no">v2026.8.1</code></a> and <a href="https://docs.openclaw.ai/">official documentation</a></td><td>session SQLite/search/archive, paired devices, <a href="https://docs.openclaw.ai/gateway/cloud-workers">cloud workers requiring explicit profile configuration</a>, managed worktrees, Control UI and Workboard were checked against documentation for the corresponding release.</td></tr>
-<tr><th scope="row">opencode</th><td><a href="https://github.com/anomalyco/opencode/releases/tag/v1.18.25">Official stable release <code translate="no">v1.18.25</code></a>, tag-pinned source and <a href="https://opencode.ai/docs/">official documentation</a></td><td>Scout has a documentation/source discrepancy and remains unconfirmed in stable source. Worktree core exists, but routing remains experimental.</td></tr>
-<tr><th scope="row">Four other references</th><td><code translate="no">references/</code> fixed source: Hermes, pi-mono, weclaw and the pi-ai protocol reference</td><td>Not claimed to be the latest releases; capability conclusions are limited to the specified evidence.</td></tr>
-<tr><th scope="row">Four Chinese projects</th><td>Local<code translate="no">~/.npm-global/lib/node_modules/</code> npm packages; inspect <code translate="no">dist/</code>bundled artifacts</td><td>The first three are wrappers whose changes focus on environment and configuration; the Gemini variant is a source fork.</td></tr>
-<tr><th scope="row">Trae</th><td>Implementation unavailable</td><td>Not installed locally; absent from <code translate="no">/Applications</code>, application-support directories, and VS Code/Cursor extension directories. No speculation.</td></tr>
-</tbody></table>
-<p class="note">Official pages behind changed assessments: <a href="feature-matrix.html#current-evidence">feature matrix evidence</a>.</p>
-<h3 id="disagree">Source discrepancies</h3>
-<table class="stack"><thead><tr><th scope="col">Item</th><th scope="col">Source</th><th scope="col">Assessment</th></tr></thead><tbody>
-<tr><th scope="row">Codex long-term memory</th><td>A complete subsystem in source (two-stage read/write pipeline and its own database), marked Stable in the feature registry but <code translate="no">default_enabled: false</code>. Looking only at default behavior would incorrectly suggest it is absent; an earlier assessment made this error.</td><td>Counts as present. A default-off subsystem still exists; an earlier assessment missed it.</td></tr>
-</tbody></table>
-
-<h3 id="status">Status and related pages</h3>
-<p class="note">Candidates are not approvals, and the target is not fully implemented. Code size and internal structure describe fixed local versions.</p>
+<h3 id="status">Related pages</h3>
 <dl class="pairs">
 <dt><a href="../framework-overview.html">Framework overview</a></dt><dd>How one conversation runs inside OpenProgram</dd>
-<dt><a href="feature-matrix.html">Feature matrix</a></dt><dd>Same twelve references by feature inventory: 160 canonical entries, 56 candidate differences. Counts do not combine with this page</dd>
-<dt><a href="../runtime/security/sandbox-architecture.html">Sandboxing</a></dt><dd><a href="../runtime/security/sandbox-architecture.html">Architecture diagram</a></dd>
-<dt><a href="../runtime/collaboration/agent-collab-comparison.html">Agent collaboration</a></dt><dd>Only OpenProgram limits subagent tools by remaining message budget</dd>
-<dt><a href="../memory/comparison.html">Long-term memory</a></dt><dd><a href="../memory/adoption.html">Adoption</a></dd>
-<dt><a href="../memory/speaker-identity.html">Speaker identity</a></dt><dd>Multi-user conversations</dd>
-<dt><a href="../ui/chat/chat-attachments.html">Chat attachments</a></dt><dd></dd>
+<dt><a href="feature-matrix.html">Feature matrix</a></dt><dd>The same reference set by feature inventory</dd>
+<dt><a href="capability-differences.html">Capability differences</a></dt><dd>What the set has that OpenProgram lacks</dd>
 <dt><a href="../context/comparison.html">Context composition</a></dt><dd></dd>
+<dt><a href="../runtime/collaboration/agent-collab-comparison.html">Agent collaboration</a></dt><dd></dd>
+<dt><a href="../runtime/security/sandbox-architecture.html">Sandboxing</a></dt><dd></dd>
+<dt><a href="../memory/comparison.html">Long-term memory</a></dt><dd></dd>
 <dt><a href="../extension-gating/reference-comparison.html">Extension admission</a></dt><dd></dd>
 </dl>

@@ -27,7 +27,7 @@ import pytest
 from tests.support.thread_scope import fake_threads_started_by
 
 # The module whose run thread these tests replace.
-TURN_LAUNCH_MODULE = "openprogram.interfaces.server.ws_actions.chat.turn_launch"
+TURN_LAUNCH_MODULE = "openprogram.interfaces.server.websocket_actions.chat.turn_launch"
 
 
 class _FakeWS:
@@ -124,7 +124,7 @@ def test_merge_branches_syncs_mirror_before_views_are_told(
 ):
     from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.transcript import publisher
-    import openprogram.interfaces.server.ws_actions.merge as ws_merge
+    import openprogram.interfaces.server.websocket_actions.merge as ws_merge
 
     monkeypatch.setattr(_s, "_is_run_active", lambda sid: False)
     monkeypatch.setattr(publisher, "notice_merged", lambda sid: server_events.append(("merged", sid)))
@@ -170,7 +170,7 @@ def _rewind_payload(**overrides):
 def test_rewind_file_failure_does_not_sync_mirror(monkeypatch, server_events):
     from openprogram.interfaces.server import server as _s
     import openprogram.runtime.conversation.rewinds.rewind as rewind_mod
-    from openprogram.interfaces.server.ws_actions.chat import handle_rewind
+    from openprogram.interfaces.server.websocket_actions.chat import handle_rewind
 
     monkeypatch.setattr(_s, "_is_run_active", lambda sid: False)
     monkeypatch.setattr(
@@ -196,7 +196,7 @@ def test_rewind_file_failure_does_not_sync_mirror(monkeypatch, server_events):
 def test_rewind_full_failure_leaves_mirror_alone(monkeypatch, server_events):
     from openprogram.interfaces.server import server as _s
     import openprogram.runtime.conversation.rewinds.rewind as rewind_mod
-    from openprogram.interfaces.server.ws_actions.chat import handle_rewind
+    from openprogram.interfaces.server.websocket_actions.chat import handle_rewind
 
     monkeypatch.setattr(_s, "_is_run_active", lambda sid: False)
     # The _err path: nothing was rewound, head never moved.
@@ -222,7 +222,7 @@ def test_rewind_full_failure_leaves_mirror_alone(monkeypatch, server_events):
 
 def test_handle_chat_rejects_while_run_active(monkeypatch, server_events):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     monkeypatch.setattr(_s, "_get_or_create_session",
                         lambda sid, **kw: {"id": sid})
@@ -314,7 +314,7 @@ def test_registered_runtime_blocks_when_task_entry_is_temporarily_absent():
 
 def test_get_run_state_does_not_change_socket_focus(monkeypatch):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.session import handle_get_run_state
+    from openprogram.interfaces.server.websocket_actions.session import handle_get_run_state
 
     ws = _FakeWS()
     ws._focused_session_id = "visible"
@@ -339,7 +339,7 @@ def test_a_client_that_connects_mid_turn_is_told_which_conversations_run(monkeyp
     """One answer lists every conversation with a turn running, on the
     selected branch or another one, and leaves out the idle ones."""
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.session import ACTIONS, run_state
+    from openprogram.interfaces.server.websocket_actions.session import ACTIONS, run_state
 
     ws = _FakeWS()
     monkeypatch.setattr(run_state, "running_session_ids", lambda _server: ["ended", "goal", "typed"])
@@ -364,7 +364,7 @@ def test_handle_chat_rejects_when_atomic_reservation_is_lost(
     monkeypatch, server_events,
 ):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     monkeypatch.setattr(_s, "_get_or_create_session",
                         lambda sid, **kw: {"id": sid})
@@ -385,7 +385,7 @@ def test_handle_chat_rejects_when_atomic_reservation_is_lost(
 
 def test_handle_chat_releases_reservation_when_setup_fails(monkeypatch):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     import openprogram.runtime.conversation.session_settings.session_config as session_config
 
     session_id = "setup-fails"
@@ -414,12 +414,12 @@ def test_chat_startup_failure_fails_exact_admission_and_clears_task(
 ):
     """A post-ACK thread failure must not leave a queued execution or task."""
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     import openprogram.runtime.conversation.session_settings.session_config as session_config
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.runtime.conversation.surface_context as surface_context
-    import openprogram.interfaces.server.ws_actions.session as session_actions
+    import openprogram.interfaces.server.websocket_actions.session as session_actions
 
     session_id = f"startup-failure-{failure_phase}"
     conv = {"id": session_id, "messages": []}
@@ -500,12 +500,12 @@ def test_chat_startup_failure_fails_exact_admission_and_clears_task(
 
 def test_handle_chat_starts_turn_when_ack_socket_is_gone(monkeypatch, tmp_path):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     import openprogram.runtime.conversation.session_settings.session_config as session_config
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.runtime.conversation.turn_admission.turn_lifecycle as turn_lifecycle
-    import openprogram.interfaces.server.ws_actions.session as session_actions
+    import openprogram.interfaces.server.websocket_actions.session as session_actions
 
     session_id = "ack-disconnected"
     conv = {"id": session_id, "messages": []}
@@ -580,12 +580,12 @@ def test_chat_ack_exposes_only_a_durable_cancellable_execution(
     from openprogram.runtime.execution import default_store
     from openprogram.state.store.session.session_store import SessionStore
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     import openprogram.runtime.conversation.session_settings.session_config as session_config
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.state.store.session.session_store as store_module
-    import openprogram.interfaces.server.ws_actions.session as session_actions
+    import openprogram.interfaces.server.websocket_actions.session as session_actions
 
     session_id = "durable-chat-ack"
     store = SessionStore(tmp_path / "sessions-git")
@@ -668,7 +668,7 @@ def test_chat_ack_exposes_only_a_durable_cancellable_execution(
             self.sent.append(json.loads(text))
 
     control_ws = _ControlWS()
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
     asyncio.run(runtime.ACTIONS["execution.cancel"](control_ws, {
         "type": "execution.command",
         "action": "execution.cancel",
@@ -686,11 +686,11 @@ def test_chat_ack_echoes_the_default_when_missing_or_invalid(
 ):
     from openprogram.state.store.session.session_store import SessionStore
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
-    import openprogram.runtime.context.session_db as session_db
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.state.store.session.session_store as store_module
-    import openprogram.interfaces.server.ws_actions.session as session_actions
+    import openprogram.interfaces.server.websocket_actions.session as session_actions
 
     session_id = "perm-ack"
     store = SessionStore(tmp_path / "sessions-git")

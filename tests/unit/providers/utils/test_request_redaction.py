@@ -18,8 +18,8 @@ from openprogram.models.providers.types import (
     Usage,
     UserMessage,
 )
-from openprogram.models.providers.utils.streams.event_stream import AssistantMessageEventStream
-from openprogram.models.providers.utils.redaction import Vault, redact_context, redacting_stream_fn
+from openprogram.models.providers.streams.event_stream import AssistantMessageEventStream
+from openprogram.models.providers.request_hygiene.redaction import Vault, redact_context, redacting_stream_fn
 
 KEY = "sk-ant-api03-" + "a" * 40
 TOKEN = "ghp_" + "b" * 36
@@ -151,7 +151,7 @@ def test_a_bracket_at_the_end_of_the_reply_is_not_lost() -> None:
 
 
 def test_a_stop_reaches_the_provider_request_under_the_redaction_wrapper() -> None:
-    from openprogram.models.providers.utils.streams.event_stream import close_stream
+    from openprogram.models.providers.streams.event_stream import close_stream
 
     async def run() -> None:
         ended: list[bool] = []

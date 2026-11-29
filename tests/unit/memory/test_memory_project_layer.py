@@ -164,8 +164,9 @@ def test_layers_join_general_to_specific(setup):
     from openprogram.state.memory.local_backend import LocalMemoryBackend
 
     _seed_project(setup)
-    (setup.personal / "core.md").write_text("# Core\n\nPersonal core.\n", encoding="utf-8")
-    (setup.project / "core.md").write_text("# Core\n\nProject core.\n", encoding="utf-8")
+    from openprogram.state.memory.runtime.memory_guide import write_core
+    write_core(setup.personal, "Personal core.")
+    write_core(setup.project, "Project core.")
     assert "Project core." not in LocalMemoryBackend().system_prompt()
     _turn_on(setup)
     prompt = LocalMemoryBackend().system_prompt()
@@ -241,8 +242,8 @@ def test_a_moved_conversation_leaves_its_written_turns_in_the_old_project(setup,
     with project_layer.use(old_root, write=True):
         store.ensure()
         old_id = store.workspace_id()
-    from openprogram.runtime.context import session_db
-    monkeypatch.setattr(session_db, "default_db", lambda: SimpleNamespace(
+    from openprogram.runtime.context import session_database
+    monkeypatch.setattr(session_database, "default_db", lambda: SimpleNamespace(
         get_session=lambda sid: {"id": sid, "project_history": ["p0", "default"]}))
     _turn_on(setup, writes=True)
     with project_layer.write_target("s-project") as target:

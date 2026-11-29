@@ -1,4 +1,4 @@
-"""Project files panel backend — ws_actions.files + GET /files/raw.
+"""Project files panel backend — websocket_actions.files + GET /files/raw.
 
 Covers the wire contract:
 
@@ -30,9 +30,9 @@ from fastapi.testclient import TestClient
 
 from openprogram.state.store.project import project_store
 from openprogram.state.store.project.identity import capture_directory_identity
-from openprogram.interfaces.server.ws_actions import files as ws_files
-from openprogram.interfaces.server.ws_actions.files import mutations as files_mutations
-from openprogram.interfaces.server.ws_actions.files import query as files_query
+from openprogram.interfaces.server.websocket_actions import files as ws_files
+from openprogram.interfaces.server.websocket_actions.files import mutations as files_mutations
+from openprogram.interfaces.server.websocket_actions.files import query as files_query
 
 
 class _FakeWS:
@@ -351,7 +351,7 @@ def test_project_search_does_not_follow_directory_replaced_by_symlink(project_ro
     external = project_root.parent / "raced-external"
     external.mkdir()
     (external / "needle.txt").write_text("secret", encoding="utf-8")
-    from openprogram.interfaces.server.ws_actions.files import query as files_query
+    from openprogram.interfaces.server.websocket_actions.files import query as files_query
     original_open = files_query.directory_child
 
     def racing_open(parent, path):
@@ -512,7 +512,7 @@ def test_global_snapshot_quota_bounds_items_bytes_and_cursors(project_root, monk
 
 
 def test_query_page_barrier_does_not_return_cursor_for_evicted_snapshot(project_root, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import query as files_query
+    from openprogram.interfaces.server.websocket_actions.files import query as files_query
 
     first = _run(ws_files.handle_project_file_tree, {
         "project_id": "p1", "path": "", "page_size": 1,

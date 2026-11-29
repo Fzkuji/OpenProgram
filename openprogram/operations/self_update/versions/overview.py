@@ -16,9 +16,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
-import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import time
@@ -40,22 +38,6 @@ _RELEASE = re.compile(r"\d+\.\d+\.\d+(?:\.\d+)?")
 _GUARD_LINE = re.compile(r"^(\S+) launcher: moved from (\S+) to (\S+): (.*)$")
 # A move during probation belongs to an update, which reports it in its own conversation.
 _UPDATE_OWNED = "probation"
-
-
-def _read_json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
-def _write_json(path: Path, value: Any) -> None:
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
-        filesystem.replace_file(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _timestamp(text: Any, pattern: str) -> float | None:
@@ -84,7 +66,7 @@ def _release(manifest: dict) -> str | None:
 def names(layout: Layout, *, manifests: list[dict] | None = None) -> dict[str, str]:
     """Each sealed version's name, handing out new ones oldest first."""
     found = sealed.list_versions(layout) if manifests is None else manifests
-    recorded = _read_json(layout.root / NUMBERS_FILE)
+    recorded = filesystem.read_json_or_none(layout.root / NUMBERS_FILE)
     recorded = recorded if isinstance(recorded, dict) else {}
     known = {key: value for key, value in dict(recorded.get("names") or {}).items() if isinstance(value, str)}
     counts = {key: value for key, value in dict(recorded.get("local_counts") or {}).items() if type(value) is int}
@@ -106,7 +88,7 @@ def names(layout: Layout, *, manifests: list[dict] | None = None) -> dict[str, s
         changed = True
     if changed:
         try:
-            _write_json(layout.root / NUMBERS_FILE, {**recorded, "names": known, "local_counts": counts})
+            filesystem.write_json_atomic(layout.root / NUMBERS_FILE, {**recorded, "names": known, "local_counts": counts}, trailing_newline=True)
         except OSError:
             pass  # The names still hold for this read; the next read writes them.
     return known
@@ -115,7 +97,7 @@ def names(layout: Layout, *, manifests: list[dict] | None = None) -> dict[str, s
 def numbers(layout: Layout, *, manifests: list[dict] | None = None) -> dict[str, int]:
     """Each sealed version's number, handing out new ones oldest first."""
     found = sealed.list_versions(layout) if manifests is None else manifests
-    recorded = _read_json(layout.root / NUMBERS_FILE)
+    recorded = filesystem.read_json_or_none(layout.root / NUMBERS_FILE)
     known = dict(recorded.get("numbers") or {}) if isinstance(recorded, dict) else {}
     known = {key: value for key, value in known.items() if type(value) is int and value > 0}
     following = recorded.get("next") if isinstance(recorded, dict) else None
@@ -133,7 +115,7 @@ def numbers(layout: Layout, *, manifests: list[dict] | None = None) -> dict[str,
     if changed:
         try:
             kept = recorded if isinstance(recorded, dict) else {}
-            _write_json(layout.root / NUMBERS_FILE, {**kept, "next": following, "numbers": known})
+            filesystem.write_json_atomic(layout.root / NUMBERS_FILE, {**kept, "next": following, "numbers": known}, trailing_newline=True)
         except OSError:
             pass  # The numbers still hold for this read; the next read writes them.
     return known
@@ -181,7 +163,7 @@ def unapplied(layout: Layout) -> list[dict[str, Any]]:
         return []
     found = []
     for entry in directory.iterdir():
-        manifest = _read_json(entry / "manifest.json")
+        manifest = filesystem.read_json_or_none(entry / "manifest.json")
         if not isinstance(manifest, dict) or not paths.valid_id(entry.name):
             continue
         files = sum(len(manifest.get(key) or ()) for key in ("changed", "added", "removed"))
@@ -278,14 +260,14 @@ def find_unapplied(layout: Layout, stamp: str) -> dict[str, Any] | None:
 
 
 def _seen(layout: Layout) -> list[str]:
-    recorded = _read_json(layout.root / SEEN_FILE)
+    recorded = filesystem.read_json_or_none(layout.root / SEEN_FILE)
     return [value for value in recorded if isinstance(value, str)] if isinstance(recorded, list) else []
 
 
 def acknowledge(layout: Layout, identifiers: list[str]) -> None:
     """Remember notices as shown."""
     merged = [*_seen(layout), *(value for value in identifiers if isinstance(value, str))]
-    _write_json(layout.root / SEEN_FILE, list(dict.fromkeys(merged))[-_SEEN_LIMIT:])
+    filesystem.write_json_atomic(layout.root / SEEN_FILE, list(dict.fromkeys(merged))[-_SEEN_LIMIT:], trailing_newline=True)
 
 
 def _digest(text: str) -> str:

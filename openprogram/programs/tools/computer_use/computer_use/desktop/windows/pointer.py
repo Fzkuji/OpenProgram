@@ -4,7 +4,7 @@ from __future__ import annotations
 import ctypes
 import time
 
-from ..common.base import HOVER_SECONDS, BadArgument, click_args, click_words, scroll_args, seconds_arg
+from ..cross_platform.base import HOVER_SECONDS, BadArgument, click_args, click_words, scroll_args, seconds_arg
 from .send_input import _Forward, _send_key, _send_mouse
 from .win32 import (EXPAND_COLLAPSE, FOREGROUND_CLASSES, INVOKE, LEGACY, MK_CONTROL, MK_LBUTTON, MK_SHIFT,
     NOTCHES_PER_PAGE, PIXELS_PER_NOTCH, SELECTION_ITEM, TOGGLE, VK_MODIFIERS, WHEEL_DELTA, WM_LBUTTONDBLCLK,
@@ -107,9 +107,9 @@ class Pointer:
                     if pattern is None:
                         continue
                     if call is None:
-                        state_now = self._safe(lambda: int(pattern.CurrentExpandCollapseState), 0)
+                        state_now = self._safe(lambda: int(pattern.CurrentExpandCollapseState), 0)  # noqa: B023 - _safe calls it at once
                         call = "Collapse" if state_now == 1 else "Expand"
-                    if self._safe(lambda: getattr(pattern, call)() or True, False):
+                    if self._safe(lambda: getattr(pattern, call)() or True, False):  # noqa: B023 - _safe calls it at once
                         return f"pressed {node.body()}"
                 if node.role == "edit" and self._safe(lambda: el.SetFocus() or True, False):
                     return f"focused {node.body()}"
@@ -190,7 +190,7 @@ class Pointer:
                 for _ in range(max(1, int(round(pages)))):
                     horizontal = step if direction in ("left", "right") else no_amount
                     vertical = step if direction in ("up", "down") else no_amount
-                    if not self._safe(lambda: pattern.Scroll(horizontal, vertical) or True, False):
+                    if not self._safe(lambda: pattern.Scroll(horizontal, vertical) or True, False):  # noqa: B023 - _safe calls it at once
                         break
                 else:
                     return f"scrolled {direction} {pages:g} page(s) in {node.body()}"

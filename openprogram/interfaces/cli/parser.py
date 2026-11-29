@@ -443,13 +443,10 @@ def _add_skills_and_plugins_commands(sub):
     p_sk_doc.add_argument("--dir", "-d", action="append", default=None, help="Skill directory to scan (repeatable; default: standard dirs)")
     p_sk_inst = skills_sub.add_parser("install",
         help="Install a skill from ClawHub or a discovery source")
-    p_sk_inst.add_argument("spec", nargs="?", default=None,
+    p_sk_inst.add_argument("spec",
         help="Skill slug (default source: ClawHub). Or 'clawhub:<slug>' / 'github:owner/repo' prefix form.")
     p_sk_inst.add_argument("--source", "-s", default=None,
         help="Discovery source URL (clawhub://, https://github.com/..., or JSON index)")
-    p_sk_inst.add_argument("--target", "-t", default=None,
-        choices=["claude", "gemini"],
-        help="(Legacy) install local skills/ dir into Claude Code / Gemini CLI")
 
     p_sk_search = skills_sub.add_parser("search",
         help="Search for skills in a discovery source (default: ClawHub)")
@@ -523,9 +520,6 @@ def _add_diagnostic_commands(sub):
     p_doctor.add_argument(
         "topic", nargs="?", choices=["credentials"],
         help="credentials: report disabled credential filesystem checks")
-    p_doctor.add_argument(
-        "--repair", action="store_true",
-        help="Accepted for compatibility; credential filesystem checks stay disabled")
 
     # ---- diagnostics ------------------------------------------------------
     p_diagnostics = sub.add_parser(

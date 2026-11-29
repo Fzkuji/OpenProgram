@@ -2,7 +2,7 @@
 
 The chat shows "Switched to Work: Personal hit its rate limit" over a reply
 while it streams (``chat-stream.ts``); the turn keeps it
-(``loop_runner._record_agent_event``), the reply row stores it
+(``turn_tally._record_agent_event``), the reply row stores it
 (``persistence.persist_assistant_message``) and the transcript sends it again
 after a reload (``transcript/rows.py``).
 """
@@ -11,8 +11,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from openprogram.interfaces.server.transcript.rows import project_rows
-from openprogram.runtime.context.session_db import SessionDB
-from openprogram.runtime.conversation.turn_runtime import loop_runner
+from openprogram.runtime.context.session_database import SessionDB
+from openprogram.runtime.conversation.turn_runtime import turn_tally
 from openprogram.runtime.conversation.turn_runtime.persistence import persist_assistant_message
 
 
@@ -29,12 +29,12 @@ def _req():
 
 
 def test_the_turn_keeps_each_switch_and_nothing_for_other_retries() -> None:
-    tally = loop_runner._TurnTally()
+    tally = turn_tally._TurnTally()
     for ev in (_retry("credential", {"to": "Work", "from": "Personal", "cause": "rate_limit"}),
                _retry("transport", None),
                _retry("credential_wait", {"to": "Work"}),
                _retry("credential", {"to": "Spare", "from": "Work"})):
-        loop_runner._record_agent_event(ev, tally, req=None, on_event=None, ordered_blocks_out=None)
+        turn_tally._record_agent_event(ev, tally, req=None, on_event=None, ordered_blocks_out=None)
     assert tally.usage_total["credential_notices"] == [
         {"to": "Work", "from": "Personal", "cause": "rate_limit"},
         {"to": "Spare", "from": "Work"},

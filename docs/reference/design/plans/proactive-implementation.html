@@ -21,7 +21,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Event</th><th scope="col">Source</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">user.prompt_submitted</code></th><td><code translate="no">runtime/conversation/turn_runtime/prep.py</code></td></tr>
+<tr><th scope="row"><code translate="no">user.prompt_submitted</code></th><td><code translate="no">runtime/conversation/turn_runtime/preparation.py</code></td></tr>
 <tr><th scope="row"><code translate="no">model.response_started</code>, <code translate="no">model.response_completed</code></th><td><code translate="no">runtime/agent/loop/provider_lifecycle.py</code></td></tr>
 <tr><th scope="row"><code translate="no">tool.before</code></th><td><code translate="no">tool_dispatch.py</code>, before every execute. One event feeds the notify emit and the gate query</td></tr>
 <tr><th scope="row"><code translate="no">tool.after</code></th><td><code translate="no">tool_dispatch.py</code>, after every call</td></tr>
@@ -58,9 +58,9 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">State</th></tr></thead>
 <tbody>
 <tr><th scope="row">Bus, taps, bridges, Web UI as subscriber</th><td>Implemented</td></tr>
-<tr><th scope="row"><code translate="no">runtime/proactive/</code>, <code translate="no">engine.py::install_proactive</code>, <code translate="no">policies/</code></th><td>Implemented, not installed: <code translate="no">operations/worker/runner.py</code> installs only the event bridges</td></tr>
+<tr><th scope="row">Rule engine and the three rules</th><td>Not built; <code translate="no">operations/worker/runner.py</code> installs only the event bridges</td></tr>
 <tr><th scope="row">Sync query point</th><td><code translate="no">register_tool_gate</code>, <code translate="no">decide_tool_gate</code>, <code translate="no">ToolGateDenied</code> in <code translate="no">runtime/events/tool_gate.py</code></td></tr>
-<tr><th scope="row">Tests</th><td><code translate="no">tests/component/agent/turns/test_event_bus.py</code>, <code translate="no">tests/unit/agent/execution/test_tool_gate.py</code>, <code translate="no">tests/unit/agent/behavior/test_event_bridges.py</code>, <code translate="no">test_proactive_engine.py</code>, <code translate="no">test_proactive_policies.py</code></td></tr>
+<tr><th scope="row">Tests</th><td><code translate="no">tests/component/agent/turns/test_event_bus.py</code>, <code translate="no">tests/unit/agent/execution/test_tool_gate.py</code>, <code translate="no">tests/unit/agent/behavior/test_event_bridges.py</code></td></tr>
 <tr><th scope="row">Not claimed</th><td>Installed-App and live WebSocket acceptance</td></tr>
 </tbody>
 </table>

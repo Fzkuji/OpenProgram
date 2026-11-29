@@ -8,7 +8,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.interfaces.server import server
-from openprogram.interfaces.server.ws_actions import webtab
+from openprogram.interfaces.server.websocket_actions import webtab
 
 
 class _QueueWS:

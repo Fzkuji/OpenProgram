@@ -70,7 +70,7 @@ def sender_name(sender_session_id: str, receiver_session_id: str) -> str:
         _log.debug("sender job label unavailable session=%s", sender_session_id, exc_info=True)
     if sender_session_id != receiver_session_id:
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             title = (default_db().get_session(sender_session_id) or {}).get("title")
             if title:
                 return str(title)
@@ -86,7 +86,7 @@ def branch_name(session_id: str, head_id: str, sender_session_id: str) -> str:
     else its branch name, else the title of another conversation. Empty
     when it has none of them."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.jobs.store import list_jobs
         from .addressing import agent_tips
         for label, tip in agent_tips(session_id):
@@ -119,68 +119,3 @@ def target_label(session_id: str, head_id: str, sender_session_id: str) -> str:
         return MAIN_CONVERSATION
     return name
 
-
-def enqueue_for_busy_target(
-    run_session: str,
-    branch_from: str | None,
-    delivery_body: str,
-    *,
-    sender_session_id: str,
-    sender_msg_id: str,
-    sender_agent_id: str | None,
-    agent_id: str,
-    chain_messages: int,
-    chain_generations: int = 0,
-    authority: dict | None = None,
-) -> str | None:
-    """Busy target → inbox (design §5.4: don't interrupt, don't drop —
-    queue). Returns the status string to hand back to the sender, or
-    None when the target is free (caller delivers directly).
-
-    A cross-session target is busy while its session runs a turn. In the
-    sender's own session only the addressed branch counts (a sub-agent
-    still working on it) — the sender's own turn is always running there.
-    """
-    from openprogram.runtime.conversation.peer_agents import inbox
-    if not inbox.target_busy(run_session, branch_from, sender_session_id):
-        return None
-    scope = "session" if run_session != sender_session_id else "branch"
-    try:
-        status = inbox.enqueue(
-            run_session,
-            message=delivery_body,
-            sender_session_id=sender_session_id,
-            sender_msg_id=sender_msg_id,
-            sender_agent_id=sender_agent_id,
-            agent_id=agent_id,
-            chain_messages=chain_messages,
-            chain_generations=chain_generations,
-            target_head_id=branch_from,
-            authority=authority,
-            scope=scope,
-            sender_name=sender_name(sender_session_id, run_session),
-            label=target_label(run_session, branch_from, sender_session_id),
-        )
-    except Exception as e:  # noqa: BLE001
-        return f"[send_message error] {type(e).__name__}: {e}"
-    if status == "duplicate":
-        return (
-            "[send_message] duplicate message ignored — an "
-            "identical message from you is already queued for "
-            "this target (sent within the last 60s)."
-        )
-    # Race window: the target may have finished between the busy
-    # check and the enqueue — drain now so the message doesn't
-    # sit a whole extra turn. drain() delivers only what is ready.
-    try:
-        inbox.drain(run_session)
-    except Exception:
-        # A race-window nudge; the target drains its inbox when its turn ends.
-        _log.debug("inbox drain failed for session %s", run_session, exc_info=True)
-    return (
-        f"[queued] target branch {run_session}:{branch_from} is "
-        "busy running a turn. Your message is queued; it will be "
-        "processed when the target's current turn ends and its "
-        "reply will come back to you automatically. You are not "
-        "blocked — continue."
-    )

@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from openprogram.models.providers.types import AssistantMessage, EventDone, EventStart, Usage
-from openprogram.models.providers.utils.streams.event_stream import AssistantMessageEventStream
-from openprogram.models.providers.utils.failures.failover import stream_with_failover
-from openprogram.models.providers.utils.streams.stream_retry import ProviderStreamError
+from openprogram.models.providers.streams.event_stream import AssistantMessageEventStream
+from openprogram.models.providers.failures.failover import stream_with_failover
+from openprogram.models.providers.streams.stream_retry import ProviderStreamError
 from openprogram.models.usage.context import usage_scope
 from openprogram.models.usage.event import UsageEvent
 from openprogram.models.usage.ledger import UsageLedger
@@ -57,7 +57,7 @@ def opener(monkeypatch: pytest.MonkeyPatch) -> _Opener:
 @pytest.fixture
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionStore:
     st = SessionStore(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: st)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: st)
     routing._lane_cache.clear()
     return st
 

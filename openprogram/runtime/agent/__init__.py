@@ -9,11 +9,10 @@ from openprogram.runtime.agent.call_state import (
     traced, auto_trace_module, auto_trace_package,
 )
 from openprogram.runtime.agent.runtime import Runtime
-from openprogram.runtime.agent.llm import llm
+from openprogram.runtime.agent.model_request import llm
 from openprogram.runtime.agent.agent_function import agent, agent_async
 from openprogram.runtime.agent.agent_class import Agent
 from openprogram.runtime.agent import decision
-from openprogram.runtime.agent.follow_up_session import Session
 from openprogram.runtime.agent.control_flow import (
     validate_and_retry, route, conditional
 )
@@ -28,7 +27,6 @@ __all__ = [
     "agent_async",
     "Agent",
     "decision",
-    "Session",
     "validate_and_retry",
     "route",
     "conditional",

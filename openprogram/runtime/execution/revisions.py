@@ -526,10 +526,6 @@ class RevisionControlService:
             }, draft_id=draft_id)
             return result
 
-    def get_manifest(self, manifest_id: str) -> RevisionManifest | None:
-        with self.executions._connect() as connection:
-            return self._get_manifest(connection, manifest_id)
-
     def get_draft(self, draft_id: str) -> RevisionDraft | None:
         """Read a draft without treating its terminal status as an error."""
         with self.executions._connect() as connection:
@@ -541,16 +537,6 @@ class RevisionControlService:
         with self.executions._connect() as connection:
             rows = connection.rows("revision_drafts", source_execution_id=execution_id, order=("created_at", "draft_id"))
             return [self._draft(row) for row in rows]
-
-    def get_validation(self, validation_id: str) -> RevisionValidation | None:
-        with self.executions._connect() as connection:
-            row = connection.get("revision_validations", validation_id)
-            return self._validation(row) if row is not None else None
-
-    def get_approval(self, approval_id: str) -> RevisionApproval | None:
-        with self.executions._connect() as connection:
-            row = connection.get("revision_approvals", approval_id)
-            return self._approval(row) if row is not None else None
 
     def draft_state(
         self, draft_id: str

@@ -28,7 +28,7 @@ def test_goal_tree_restores_llm_prompt_and_output(tmp_path, monkeypatch, reply):
             metadata={"prompt_text": "Verify the article", "status": "completed"},
         )
     )
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     tree = build_exec_dag_by_id("goal-test", root.id)
     node = tree["children"][0]
     expected = (
@@ -48,7 +48,7 @@ def test_legacy_llm_input_remains_visible(tmp_path, monkeypatch):
     writer = SessionNodeWriter(store, "legacy")
     node = Call(role=ROLE_LLM, input="Legacy prompt", output="Legacy reply")
     writer.append(node)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     tree = build_exec_dag_by_id("legacy", node.id)
     assert tree["params"]["_content"] == "Legacy prompt"
     assert tree["output"] == "Legacy reply"
@@ -131,7 +131,7 @@ def test_tree_projection_restores_ordered_stream_snapshot_and_tool_child(
         },
     )
     writer.append(tool)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     tree = build_exec_dag_by_id("stream-recovery", root.id)
     nested = tree["children"][0]
     blocks = nested["stream_attempts"][0]["blocks"]
@@ -387,7 +387,7 @@ def test_exposure_policy_filters_code_descendants_in_tree_projection(
         output="should not be nested",
     )
     writer.append(code_child)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
 
     tree = build_exec_dag_by_id("exposure", root.id)
     io_projected, llm_projected = tree["children"]

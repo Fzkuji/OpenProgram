@@ -86,11 +86,11 @@ def test_importing_a_utils_module_first_with_a_stale_catalogue(tmp_path):
 
         def fake_client(*_, **__):
             # What the real client does on its way to the socket.
-            import openprogram.models.providers.utils.http_transport.http_client  # noqa: F401
+            import openprogram.models.providers.http_transport.http_client  # noqa: F401
             return _NoNetwork()
 
         safe_http.safe_client = fake_client
-        import openprogram.models.providers.utils.failures.failover  # noqa: F401
+        import openprogram.models.providers.failures.failover  # noqa: F401
         from openprogram.models.providers.catalog.sources import models_dev
         thread = models_dev._refresh_thread
         assert thread is not None, "the stale catalogue did not ask for a refresh"

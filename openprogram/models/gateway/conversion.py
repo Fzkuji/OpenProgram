@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import secrets
 import time
 from dataclasses import dataclass
@@ -27,6 +28,8 @@ from openprogram.models.providers.types import (
     ToolCall,
     Usage,
 )
+
+_log = logging.getLogger(__name__)
 
 #: The prefix an OpenProgram model ref may carry in a harness's model list.
 REF_PREFIX = "openprogram:"
@@ -135,7 +138,7 @@ def lookup_model(ref: Any) -> Model:
         from openprogram.models.providers.catalog.register import register_builtins
         register_builtins()
     except Exception:  # noqa: BLE001 - a partial registry still answers lookups
-        pass
+        _log.debug("built-in providers not all registered", exc_info=True)
     model = get_model(provider, model_id)
     if model is None:
         try:

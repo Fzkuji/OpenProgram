@@ -260,7 +260,7 @@ writer=controller</pre>
 <tr><th scope="row">4 浏览器探测</th><td>用 Playwright</td></tr>
 <tr><th scope="row">5 完整一轮</th><td>对 <code translate="no">trial/fake_model.py</code>：一次工具调用，然后最终回答</td></tr>
 <tr><th scope="row">6 计划点名的测试</th><td>用版本的 venv 在 <code translate="no">work/&lt;task&gt;</code> 运行。不用 <code translate="no">pytest-timeout</code>、<code translate="no">pytest-xdist</code>；控制器执行时限</td></tr>
-<tr><th scope="row">7 桌面主进程冒烟</th><td>shell 的 Electron 无头运行候选 <code translate="no">desktop/main.js</code> 到 main-ready 握手。代码抛错算失败。App 在沙盒下打不开窗口时不作判断，交给切换后的重启握手</td></tr>
+<tr><th scope="row">7 桌面主进程冒烟</th><td>shell 的 Electron 无头运行候选 <code translate="no">desktop/main.js</code> 到 main-ready 握手，作为第二个实例，不取单实例锁、不开调试端口。沙盒允许 Electron 的子进程端口服务（<code translate="no">ai.openprogram.desktop.*</code>）；旧版更新器的沙盒不允许时，候选只加载、启动。代码抛错算失败。沙盒下打不开窗口不作判断。输出：<code translate="no">desktop.log</code></td></tr>
 <tr><th scope="row">8 结构守卫</th><td><code translate="no">sqlite_master</code>、<code translate="no">user_version</code>、<code translate="no">min_reader_schema</code> 和行摘要。删表删列、改类型、抬高下限或改写行，没有 <code translate="no">Destructive-Migration: &lt;name&gt;</code> trailer 就失败。会话日志、函数日志、<code translate="no">revisions.jsonl</code>、<code translate="no">run_index.jsonl</code> 只能增长</td></tr>
 <tr><th scope="row">9 更新器自测</th><td>候选的控制器在假版本间切换并回退，签名 launcher 读它写的指针，它的巡检处理合成更新，旧代码再读它写的内容</td></tr>
 <tr><th scope="row">10 回退演练</th><td>旧版本在迁移后的数据上启动，读取迁移过的执行和对话。只在有 trailer 时跳过，此时结果必须说明回退需要备份</td></tr>

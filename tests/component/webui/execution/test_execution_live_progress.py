@@ -14,7 +14,7 @@ def test_live_progress_addresses_top_level_function_card(monkeypatch, caller):
             "children": [{"path": "step", "name": "planning", "status": "running"}]}
     monkeypatch.setattr(_exec_dag, "build_exec_dag", lambda *_args: tree)
     monkeypatch.setattr(branch, "build_branches_payload", lambda *_args: {})
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: SimpleNamespace(invalidate_cache=lambda *_: None))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: SimpleNamespace(invalidate_cache=lambda *_: None))
     received = threading.Event()
     frames = []
 

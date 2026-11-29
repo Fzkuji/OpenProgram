@@ -89,9 +89,3 @@ def test_reload_preserves_config_claude_code_rows(monkeypatch):
     mg.reload()
     assert "claude-code/claude-opus-4-8" not in mg.ENABLED_MODELS
 
-
-def test_seed_default_when_credentials_exist(monkeypatch):
-    _mem_config(monkeypatch, {})
-    monkeypatch.setattr(le, "_has_credentials", lambda pid: pid == "claude-code")
-    assert le.seed_default_models_if_logged_in("claude-code") == []
-    assert le.seed_default_models_if_logged_in("openai-codex") == []

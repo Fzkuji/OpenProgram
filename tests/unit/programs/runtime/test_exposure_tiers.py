@@ -5,8 +5,17 @@ import copy
 
 import openprogram.programs as programs
 from openprogram.programs._host.runtime import (
-    Tier, _open_applications, all_tools, as_resident, install_open_applications, owner_kind,
-    split_tools_for_dispatch, tool_owner, tool_tier,
+    Tier,
+    all_tools,
+    as_resident,
+    owner_kind,
+    tool_owner,
+    tool_tier,
+)
+from openprogram.programs._host.tool_search import (
+    _open_applications,
+    install_open_applications,
+    split_tools_for_dispatch,
 )
 
 

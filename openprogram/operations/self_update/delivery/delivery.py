@@ -105,7 +105,7 @@ def _persist(db, snapshot, kind, node_id):
 
 def _deliver(store, record, budget) -> tuple[int, bool]:
     """Deliver what this update still owes; say whether nothing is left."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     path = store.root / record.request.update_id / "delivery.json"
     receipt = _optional(path)

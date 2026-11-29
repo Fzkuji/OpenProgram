@@ -302,15 +302,12 @@ def test_default_chat_completes_after_more_than_two_hundred_tool_rounds():
 def test_completed_tool_round_returns_receipt_without_followup_generation():
     stream, state = _make_stream_fn([_tool_call_msg()])
     session = _session(stream, max_iterations=1, stop_after_tool_round=True)
-    try:
-        final = asyncio.run(session.run('Perform one step'))
-        assert final.stop_reason == 'toolUse'
-        assert not session.agent.state.error
-        assert state['calls'] == 1
-        receipts = [m for m in session.messages if isinstance(m, ToolResultMessage)]
-        assert len(receipts) == 1 and not receipts[0].is_error
-    finally:
-        session.close()
+    final = asyncio.run(session.run('Perform one step'))
+    assert final.stop_reason == 'toolUse'
+    assert not session.agent.state.error
+    assert state['calls'] == 1
+    receipts = [m for m in session.messages if isinstance(m, ToolResultMessage)]
+    assert len(receipts) == 1 and not receipts[0].is_error
 
 
 def test_iteration_exhaustion_does_not_retry_completed_tool_effects():

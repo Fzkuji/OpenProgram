@@ -4,17 +4,18 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ..common import audio
-from ..common import ocr
-from ..common.base import (INCLUDE, OCR_SPARSE_NODES, AudioClip, BadArgument, ComputerUseError, NotDispatched,
+from ..cross_platform import audio
+from ..cross_platform import ocr
+from ..cross_platform.base import (INCLUDE, OCR_SPARSE_NODES, AudioClip, BadArgument, ComputerUseError, NotDispatched,
     Observation, Report, claim_line, claimed, check_cancelled as _check_cancelled, save_recording as _save_recording,
     window_node_count as _window_node_count)
-from ..common.tree import _BIDI_MARKS, diff, leave_out, number, role_name, snapshot
+from ..cross_platform.tree import _BIDI_MARKS, diff, leave_out, number, role_name, snapshot
 from .frameworks import (BUSY_MAX, FILE_PANEL_NOTE, FILE_PANEL_OPEN_NOTE, MAX_IMAGE_SIDE, MAX_NODES, QUICK_NODES,
     SETTLE_MAX, SETTLE_MIN, WindowState, _BUSY_ROLES, _CLAIMED_ROLES, _log, _unlocked)
 from .geometry import live_frame
 from .accessibility import _await
 from . import frameworks
+from openprogram.programs._authoring.helpers import read_duration_limit
 
 
 def _report_control(info: dict[str, Any], payload: dict[str, Any]) -> None:
@@ -322,7 +323,7 @@ class WindowReading:
     def start_audio(self, session: str, query: str, max_duration=None) -> Report:
         """Record what ``query`` plays until stop_audio or the limit."""
         try:
-            limit = audio.seconds(max_duration)
+            limit = read_duration_limit(max_duration, default=audio.DEFAULT_SECONDS, maximum=audio.MAX_SECONDS)
         except ValueError as exc:
             raise ComputerUseError(str(exc)) from exc
         with self._lock:

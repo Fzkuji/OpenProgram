@@ -318,22 +318,29 @@
 </table>
 <details>
 <summary>续跑规则</summary>
-<ul>
-<li><code translate="no">execution.auto_resume_window_seconds</code>：<code translate="no">-1</code> 无限制（默认），<code translate="no">0</code> 关闭，正数为秒。截止时间会持久化，重启不延长，升级时保留；到期后任务暂停，可手动继续。</li>
-<li>任务在完成的 Provider 和工具边界保存检查点。续跑保留任务身份、权限和资源准入，需要兼容的运行时约定。恢复的是持久检查点，不是进程内存。已确认的工具结果复用；外部结果未知时需要对账。</li>
-<li>自更新续跑、约定变化后的重新规划和后续跟进使用同一设置，从更新最后的活动算起。运行中的更新不受其限制。</li>
-<li>对话里有所请求更新的结果，但没有更新历史、控件或恢复提示，打开对话也不启动更新轮询。</li>
-<li>恢复页面不启动 Agent；新任务照常观察并检查权限。</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">说明</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">execution.auto_resume_window_seconds</code></th><td><code translate="no">-1</code> 无限制（默认），<code translate="no">0</code> 关闭，正数为秒。截止时间会持久化，升级时保留，重启不延长；到期后任务暂停，可手动继续</td></tr>
+<tr><th scope="row">检查点</th><td>在完成的 Provider 和工具边界保存。续跑保留任务身份、权限和资源准入，需要兼容的运行时约定，恢复的是持久检查点，不是进程内存。已确认的工具结果复用；外部结果未知时需要对账</td></tr>
+<tr><th scope="row">自更新</th><td>它的续跑、约定变化后的重新规划和后续跟进使用同一设置，从更新最后的活动算起；运行中的更新不受其限制</td></tr>
+<tr><th scope="row">对话</th><td>有所请求更新的结果，但没有更新历史、控件或恢复提示；打开对话也不启动更新轮询</td></tr>
+<tr><th scope="row">恢复的页面</th><td>不启动 Agent；新任务照常观察并检查权限</td></tr>
+</tbody>
+</table>
 </details>
 <details>
 <summary>重启后的浏览器工具</summary>
-<ul>
-<li>App 正在重启时，列出页面最多等 20 秒，然后报告 <code translate="no">desktop_unavailable</code> 并要求重试。窗口已不在时列出其他窗口的页面。App 关闭时不等待：Agent 打开的页面开在没有窗口的后台浏览器里，没有 App 的登录状态。</li>
-<li>之前的会话或页面 token 回到同一标签页并给出新观察。不重复操作，不重新打开已关闭的页面。</li>
-<li>未知标签页返回当前页面及新 token。</li>
-<li>操作后立即截图会先观察，不会因过期失败。</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">App 正在重启</th><td>列出页面最多等 20 秒，然后报告 <code translate="no">desktop_unavailable</code> 并要求重试。窗口已不在时列出其他窗口的页面</td></tr>
+<tr><th scope="row">App 已关闭</th><td>不等待：Agent 打开的页面开在没有窗口的后台浏览器里，没有 App 的登录状态</td></tr>
+<tr><th scope="row">之前的会话或页面 token</th><td>回到同一标签页并给出新观察；不重复操作，不重新打开已关闭的页面</td></tr>
+<tr><th scope="row">未知标签页</th><td>返回当前页面及新 token</td></tr>
+<tr><th scope="row">操作后立即截图</th><td>先观察，不会因过期失败</td></tr>
+</tbody>
+</table>
 </details>
 <h2>通知与防休眠</h2>
 <p>在 <strong>设置 → 通用 → 通知</strong> 按电脑设置。浏览器界面两者都没有。</p>
@@ -346,7 +353,15 @@
 </tbody>
 </table>
 <h2>Programs</h2>
-<p>Abilities → Programs 有两个根。<strong>Tools</strong>：<code translate="no">openprogram/programs/tools/</code>，按类别。<strong>Applications</strong>：内置的来自 <code translate="no">openprogram/programs/applications/</code>，已安装的在 <code translate="no">~/.openprogram/programs/</code>。每项展开为入口和源文件；详情显示是否禁用，你的包还显示加载失败或暂不可调用。放在其他应用目录里的目录应用单独列出并注明目录。打开时选中第一个应用，没有则第一个工具。</p>
+<p>Abilities → Programs 打开时选中第一个应用，没有则第一个工具。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">根</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row">Tools</th><td><code translate="no">openprogram/programs/tools/</code>，按类别</td></tr>
+<tr><th scope="row">Applications</th><td>内置的来自 <code translate="no">openprogram/programs/applications/</code>，已安装的在 <code translate="no">~/.openprogram/programs/</code>。放在其他应用目录里的目录应用单独列出并注明目录</td></tr>
+<tr><th scope="row">每一项</th><td>展开为入口和源文件；详情显示是否禁用，你的包还显示加载失败或暂不可调用</td></tr>
+</tbody>
+</table>
 <p class="note">离开时保留目录树、选中项和调用图。Program 或应用变化、重新聚焦和窗口重新显示时重读；未变文件复用分析。检查失败保留上次内容。</p>
 <details>
 <summary>长对话</summary>

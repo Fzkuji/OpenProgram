@@ -89,7 +89,7 @@ def register(app) -> None:
         desktop,
         gemini,
         messages,
-        models_info,
+        model_information,
         ollama,
         responses,
         responses_ws,
@@ -164,7 +164,7 @@ def register(app) -> None:
             return JSONResponse({"data": [_anthropic_model(m) for m in data], "has_more": False,
                                  "first_id": data[0]["id"] if data else None,
                                  "last_id": data[-1]["id"] if data else None})
-        listed = models_info.models_list()
+        listed = model_information.models_list()
         return JSONResponse({"data": [_anthropic_model(m) for m in listed["data"]], "has_more": False,
                              "first_id": listed.get("first_id"), "last_id": listed.get("last_id")})
 
@@ -174,9 +174,9 @@ def register(app) -> None:
         if agent == science.SCIENCE_ID:
             found = science.find_model(model_id)
         elif agent == desktop.AGENT:
-            found = models_info.find_model(desktop.catalog_id(model_id).removesuffix("[1m]"))
+            found = model_information.find_model(desktop.catalog_id(model_id).removesuffix("[1m]"))
         else:
-            found = models_info.find_model(model_id)
+            found = model_information.find_model(model_id)
         if found is None:
             return _error("anthropic", GatewayError(404, "not_found", f"model {model_id!r} is not set up in OpenProgram"))
         return JSONResponse(_anthropic_model(found))
@@ -185,7 +185,7 @@ def register(app) -> None:
 
     @app.get("/gateway/openai/v1")
     def gateway_openai_info():
-        return JSONResponse(models_info.info())
+        return JSONResponse(model_information.info())
 
     @app.post("/gateway/openai/v1/responses")
     async def gateway_responses(request: Request):
@@ -229,13 +229,13 @@ def register(app) -> None:
             from openprogram.models.gateway.conversion import enabled_model_refs
             return JSONResponse({"models": served_models(enabled_model_refs(), format == "opencode2")},
                                 headers={"Cache-Control": "no-store"})
-        if format == models_info.ANTIGRAVITY_FORMAT:
-            return JSONResponse(models_info.antigravity_list())
-        return JSONResponse(models_info.models_list(_agent(request, "openai-chat")))
+        if format == model_information.ANTIGRAVITY_FORMAT:
+            return JSONResponse(model_information.antigravity_list())
+        return JSONResponse(model_information.models_list(_agent(request, "openai-chat")))
 
     @app.get("/gateway/openai/v1/models/{model_id:path}")
     def gateway_openai_model(model_id: str):
-        found = models_info.find_model(model_id)
+        found = model_information.find_model(model_id)
         if found is None:
             return _error("openai", GatewayError(404, "not_found", f"model {model_id!r} is not set up in OpenProgram"))
         return JSONResponse(found)
@@ -244,7 +244,7 @@ def register(app) -> None:
     def gateway_muse_models():
         # Muse Code asks for it at its endpoint host's root, /muse-code/models,
         # served here as its own path (owner_auth, attribution.root_path)
-        return JSONResponse(models_info.muse_models())
+        return JSONResponse(model_information.muse_models())
 
     # Gemini
 
@@ -322,4 +322,4 @@ def register(app) -> None:
 
     @app.get("/gateway/ollama/v1/models")
     def gateway_ollama_openai_models():
-        return JSONResponse(models_info.models_list())
+        return JSONResponse(model_information.models_list())

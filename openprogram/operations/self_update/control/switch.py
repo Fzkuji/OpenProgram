@@ -830,7 +830,7 @@ def launch(update_id: str, *, store: SelfUpdateStore | None = None) -> None:
 
 
 def _durable(request) -> bool:
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     try:
         return default_db().message_exists(request.session_id, request.origin_assistant_id)

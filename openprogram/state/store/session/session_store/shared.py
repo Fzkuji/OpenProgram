@@ -2,7 +2,7 @@
 
 Public surface matches the 22 methods callers expect (dispatcher /
 webui / channels / memory subsystems all import via
-``openprogram.runtime.context.session_db.default_db()`` which now returns a
+``openprogram.runtime.context.session_database.default_db()`` which now returns a
 ``SessionStore`` instance).
 
 Storage layout per session: see ``store/__init__.py`` module docstring.
@@ -56,7 +56,7 @@ _READING_CACHED_INDEX: ContextVar[bool] = ContextVar("openprogram_reading_cached
 
 from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_USER, ROLE_LLM  # noqa: F401
 from openprogram.host._platform.filesystem import remove_tree  # noqa: F401
-from .._msg_adapter import _msg_to_node, _node_to_msg, _row_to_session  # noqa: F401
+from .._message_adapter import _msg_to_node, _node_to_msg, _row_to_session  # noqa: F401
 from ..files.atomic_file import atomic_write_text, read_text_with_retry  # noqa: F401
 from ..files.session_log import RUN_ROWS_RECORD, SessionLog, report_foreign_change  # noqa: F401
 from ..files.session_state_file import SessionStateFile  # noqa: F401

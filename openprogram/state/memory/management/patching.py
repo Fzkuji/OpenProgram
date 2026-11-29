@@ -27,7 +27,7 @@ from ..markdown.syntax import (
     render_definition,
     source_reference,
 )
-from .. import chat_refs
+from .. import chat_references
 from .transaction import TransactionError, validate_writable_path
 from .topic_normalization import prune_empty_topic_file
 
@@ -386,7 +386,7 @@ def _parse_memory_changes(
                         "INVALID_ARGUMENT", f"{source_prefix}.label is required"
                     )
                 ref = ref.strip()
-                if ref == chat_refs.CURRENT or ref == "current":
+                if ref == chat_references.CURRENT or ref == "current":
                     current = getattr(workspace, "current_ref", None)
                     if current is None:
                         raise TransactionError(
@@ -395,7 +395,7 @@ def _parse_memory_changes(
                             "to cite here",
                         )
                     ref = current
-                resolved = chat_refs.from_target(ref)
+                resolved = chat_references.from_target(ref)
                 if resolved is None:
                     raise TransactionError(
                         "INVALID_ARGUMENT",
@@ -420,7 +420,7 @@ def _parse_memory_changes(
                     "INVALID_ARGUMENT",
                     f"{prefix}.source_refs must be a non-empty string list",
                 )
-            resolved_refs = [chat_refs.from_target(ref) for ref in source_refs]
+            resolved_refs = [chat_references.from_target(ref) for ref in source_refs]
             if None in resolved_refs:
                 raise TransactionError(
                     "INVALID_ARGUMENT",

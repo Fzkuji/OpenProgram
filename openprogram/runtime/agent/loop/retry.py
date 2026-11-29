@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from openprogram.models.providers.utils.failures.overflow import is_context_overflow
+from openprogram.models.providers.failures.overflow import is_context_overflow
 
 _RETRY_PATTERN = re.compile(
     r"overloaded|rate.?limit|too many requests|429|500|502|503|504|"

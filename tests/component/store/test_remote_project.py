@@ -106,7 +106,7 @@ def test_browsing_a_hosts_folders(host):
 
 
 def test_the_files_panel_reads_and_changes_the_folder_on_the_host(host):
-    from openprogram.interfaces.server.ws_actions.files import remote
+    from openprogram.interfaces.server.websocket_actions.files import remote
     project = projects.resolve_project("app", machine_id="devbox")
     target = remote.target(project.id)
     assert target is not None
@@ -138,7 +138,7 @@ def test_the_files_panel_reads_and_changes_the_folder_on_the_host(host):
 
 
 def test_a_local_project_never_goes_through_a_shell(host, tmp_path):
-    from openprogram.interfaces.server.ws_actions.files import remote
+    from openprogram.interfaces.server.websocket_actions.files import remote
     folder = tmp_path / "here"
     folder.mkdir()
     project = projects.resolve_project(folder)

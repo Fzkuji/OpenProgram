@@ -129,7 +129,7 @@ def _execute_agent_turn(
     message id and final text. Caller decides what to do with it
     (write an attach indicator, surface in chat, kick off a merge).
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.agent.turn_request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter, STOPPED_BEFORE_START
 
@@ -309,7 +309,7 @@ def run_agent_turn(
     ``worktree_id``: the run's own worktree (``agent(isolation=
     "worktree")``); its tools work there. ``job_id`` lets the caller mint
     the id first so the worktree record can name its job."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     if default_db().get_session(session_id) is None:
         return AgentTurnResult(
             failed=True,
@@ -501,7 +501,7 @@ def write_attach_pointer_for_spawn(
     if not result:
         return None
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store import SessionNodeWriter
         store = default_db()
         placeholder = _attach_node(store, session_id, node_id)
@@ -619,7 +619,7 @@ def write_attach_placeholder_for_spawn(
     import uuid as _uuid
 
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         store = default_db()
         target_session = target_session_id or session_id
         attach_node_id = node_id or _uuid.uuid4().hex[:12]

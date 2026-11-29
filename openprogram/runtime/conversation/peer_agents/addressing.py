@@ -46,7 +46,7 @@ def _normalize_existing_target(
       ("none", None)                      — node is on no branch of the
                                             session (or doesn't exist)
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     db = default_db()
     tips = db.list_branches(session_id) or []
     # Fast path: the node already IS a branch tip.
@@ -93,7 +93,7 @@ def agent_tips(session_id: str) -> list[tuple[str, str]]:
     renamed by the auto-namer, yet the name it was spawned with stays
     its address — as in Claude Code, a finished agent can be messaged
     again by name. Newest first; archived agents are left out."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.jobs.store import list_jobs
     db = default_db()
     try:
@@ -155,7 +155,7 @@ def resolve_existing_target(
     where ``body`` is the message without a tool prefix (each caller
     prepends its own ``[send_message error]`` / ``[agent error]`` tag).
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     db = default_db()
     _, tgt_sid, head = _parse_to(to)
     run_session = tgt_sid or current_session_id
@@ -230,7 +230,7 @@ def _resolve_branch_by_name(name: str) -> tuple[str, object]:
       ("ambiguous", [(name, session_id, head_id), ...])
       ("none", None)
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     db = default_db()
     needle = (name or "").strip()
     if not needle:
@@ -322,7 +322,7 @@ def _takes_messages(session: dict | None) -> dict:
 
 def _at_head(session: dict, head: str, to: str) -> dict:
     """``SID:HEAD``: the conversation, when ``head`` is on its current line."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     target = _takes_messages(session)
     if not any(row.get("id") == head for row in default_db().get_branch(target["id"]) or []):
         raise AddressRefused(f"{to!r} is not on the current line of “{_title(target)}”. Pass "
@@ -346,7 +346,7 @@ def _your_conversations(sender_id: str, rows: list[dict]) -> str:
 
 def _conversation_of_agents(sender_id: str, agents: list, everyone: list[dict]) -> dict:
     """The one conversation, other than the sender, of the Agent ``to`` names."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.always_on.runtime import owner_conversation
     db = default_db()
     # A list row can be older than the conversation's Try flag.
@@ -367,7 +367,7 @@ def resolve_conversation(sender_id: str, to: str) -> dict:
     """The conversation ``to`` names, in this order: its id, ``SID:HEAD``,
     its exact title (any case), then a saved Agent's id or name (any case).
     Raises :class:`AddressRefused` naming the choices."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.always_on.runtime import owner_conversation
     to = (to or "").strip()
     if not to:

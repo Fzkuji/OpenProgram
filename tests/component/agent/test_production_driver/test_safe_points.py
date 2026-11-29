@@ -1252,7 +1252,7 @@ def test_app_control_granted_before_the_boundary_still_records_the_tool_intent(
     assert payload["pre_wait"] is None
     assert DurableWaitStore(store).list_open(execution_id=execution.execution_id) == []
     assert hook("tool.started", {"tool_call_id": "gui-call"}) is False
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     assert [
         record["data"]["tool_call_id"]
         for record in default_db().read_turn_records(execution.session_id, execution.execution_id)

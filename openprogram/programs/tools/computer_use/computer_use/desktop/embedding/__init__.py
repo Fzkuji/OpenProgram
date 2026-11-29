@@ -24,9 +24,12 @@ where it is, at its size, in its own parent.
 """
 from __future__ import annotations
 
+import logging
 import platform
 import threading
 from typing import Any, Protocol
+
+_log = logging.getLogger(__name__)
 
 
 class EmbedError(Exception):
@@ -104,7 +107,8 @@ def release_all() -> None:
         try:
             instance.detach(window_id)
         except Exception:
-            pass
+            # The worker is stopping: one window that stays embedded must not keep the others.
+            _log.warning("embedded window %s not given back", window_id, exc_info=True)
 
 
 def embedded_children(tops, *, is_own, pid_of, children_of) -> list[tuple[int, int]]:

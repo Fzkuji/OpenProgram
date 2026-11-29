@@ -19,27 +19,29 @@
 </table>
 
 <h2 id="list">Provider list</h2>
-<ul>
-<li>The list holds connected providers only: a stored key or sign-in, or an enabled local server. The catalogue (about 236 providers) lives in Add provider.</li>
-<li>Cards and compact rows are two views of the same list. A segmented control in the page header switches them; the choice is remembered per user and cards are the default.</li>
-<li>A card is a header (logo, name, default model, one +) over one row per credential: every key and every signed-in account of each of the company's ways. A way with no credential yet, or a local server, is one row of its own.</li>
-<li>A row is three fixed parts, the same on every card. Who: the account's email, the key's name, its last four or its variable, over its way and plan ("Go", "Plus", "API key"); a green dot marks the one in use when there are several.</li>
-<li>Its limits: up to three rings (5h, Week, Month, Req/m, Tok/m, Limit), each over when it resets or its cap, shortest window first; with more, the tightest three. A failed read is a dashed Unread ring with the reason on hover.</li>
-<li>The last column holds an amount while the credential works: Credits, Balance, or 30 days of spend for a key; nothing for an included plan.</li>
-<li>Otherwise it says why not: Limited or Cooling in amber with when it comes back; Invalid, Signed out, Not running in red with when it was found; a spent balance in red; Off in grey for a key set aside.</li>
-<li>No action words: a red cell fixes what it names on a click (sign in, replace the key, open billing, how to start the server); the rest of the row opens the provider's page.</li>
-<li>A row whose numbers are older than 15 minutes is dimmed, with when they were read on hover. A card shows four rows at most; past that, the one in use and the ones in trouble stay and the rest fold into "N more" with what is wrong among them ("1 invalid").</li>
-<li>A card is the raised surface the chat's buttons use: a hairline frame with a soft shadow that deepens under the pointer. Each row inside is a rounded tile of the file-change card's material, 8 px from the next and 12 px from the card's sides and bottom, with no divider; under the pointer its shadow deepens and its fill stays.</li>
-<li>A company connected in more than one way is one card; the cards form a masonry (table below).</li>
-<li>A compact row puts the same facts on one line: the bar of the limit that runs out first, then "62% 5h · 14:30 · 15% Week", "$18.42 balance · ≈ 26 wk" or "46/50 rpm · no balance data"; 30-day cost or Included, the trend, tokens, cache share and the default model.</li>
-<li>Rows have fixed columns: every cell ends in an ellipsis inside its column with the whole text on hover, so a long status, quota line or model id never makes the table scroll sideways in a pane 640 px or wider; below 1040 px Tokens and Cache give way.</li>
-<li>A balance in dollars shows its pace ("≈ 26 weeks at this pace") once three days have spend.</li>
-<li>The billing tag says API key, Local or Subscription. A subscription whose plan is known says the plan ("Plus", "Pro") in that tag; a compact row shows the same tag where it would say Included, with "Included in the Plus plan" and the API price on hover. An unknown plan changes nothing.</li>
-<li>A signed-out or stopped provider's numbers are dimmed; a snapshot older than 15 minutes is dimmed in both views and says "Updated 3 h ago" on hover, with no line of its own.</li>
-<li>A limit reported without a number reads "Unlimited". A quota endpoint that failed says "Couldn't read the quota" with the reason on hover.</li>
-<li>The header holds Providers | Routing, the time of the last update, Refresh, the Cards | Rows switch and Add provider. No paragraph of help.</li>
-<li>Refresh reads each provider again in order: its sign-in where it lives, then its quota endpoint; health follows from both. The icon spins on the button until the answer replaces the cards, and the update time counts that read.</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">What is listed</th><td>Connected providers only: a stored key or sign-in, or an enabled local server. The catalogue (about 236 providers) lives in Add provider</td></tr>
+<tr><th scope="row">Two views</th><td>Cards and compact rows of the same list, switched by a segmented control in the page header; the choice is remembered per user, cards by default</td></tr>
+<tr><th scope="row">Header</th><td>Providers | Routing, the time of the last update, Refresh, the Cards | Rows switch and Add provider. No paragraph of help</td></tr>
+<tr><th scope="row">Refresh</th><td>Reads each provider again in order: its sign-in where it lives, then its quota endpoint; health follows from both. The icon spins on the button until the answer replaces the cards, and the update time counts that read</td></tr>
+<tr><th scope="row">Card</th><td>A header (logo, name, default model, one +) over one row per credential: every key and every signed-in account of each of the company's ways. A way with no credential yet, or a local server, is one row of its own. A company connected in more than one way is one card; the cards form a masonry (table below)</td></tr>
+<tr><th scope="row">Card surface</th><td>The raised surface the chat's buttons use: a hairline frame with a soft shadow that deepens under the pointer</td></tr>
+<tr><th scope="row">Row tile</th><td>A rounded tile of the file-change card's material, 8 px from the next and 12 px from the card's sides and bottom, no divider; under the pointer its shadow deepens and its fill stays</td></tr>
+<tr><th scope="row">Rows per card</th><td>Four at most; past that, the one in use and the ones in trouble stay and the rest fold into "N more" with what is wrong among them ("1 invalid")</td></tr>
+<tr><th scope="row">Row: who</th><td>The account's email, the key's name, its last four or its variable, over its way and plan ("Go", "Plus", "API key"); a green dot marks the one in use when there are several</td></tr>
+<tr><th scope="row">Row: limits</th><td>Up to three rings (5h, Week, Month, Req/m, Tok/m, Limit), each over when it resets or its cap, shortest window first; with more, the tightest three. A failed read is a dashed Unread ring with the reason on hover. A limit reported without a number reads "Unlimited"</td></tr>
+<tr><th scope="row">Row: last column</th><td>While the credential works, an amount: Credits, Balance, or 30 days of spend for a key; nothing for an included plan. Otherwise why not: Limited or Cooling in amber with when it comes back; Invalid, Signed out, Not running in red with when it was found; a spent balance in red; Off in grey for a key set aside</td></tr>
+<tr><th scope="row">Clicks</th><td>No action words: a red cell fixes what it names (sign in, replace the key, open billing, how to start the server); the rest of the row opens the provider's page</td></tr>
+<tr><th scope="row">Compact row</th><td>The same facts on one line: the bar of the limit that runs out first, then "62% 5h · 14:30 · 15% Week", "$18.42 balance · ≈ 26 wk" or "46/50 rpm · no balance data"; 30-day cost or Included, the trend, tokens, cache share and the default model</td></tr>
+<tr><th scope="row">Compact columns</th><td>Fixed: every cell ends in an ellipsis inside its column with the whole text on hover, so nothing scrolls sideways in a pane 640 px or wider; below 1040 px Tokens and Cache give way</td></tr>
+<tr><th scope="row">Pace</th><td>A balance in dollars shows "≈ 26 weeks at this pace" once three days have spend</td></tr>
+<tr><th scope="row">Billing tag</th><td>API key, Local or Subscription; a subscription whose plan is known names it ("Plus", "Pro"). A compact row shows the same tag where it would say Included, with "Included in the Plus plan" and the API price on hover. An unknown plan changes nothing</td></tr>
+<tr><th scope="row">Dimmed</th><td>A signed-out or stopped provider's numbers, and in both views a snapshot older than 15 minutes, which says "Updated 3 h ago" on hover, with no line of its own</td></tr>
+<tr><th scope="row">Quota not read</th><td>"Couldn't read the quota", the reason on hover</td></tr>
+</tbody>
+</table>
 <table class="stack fixed">
 <thead><tr><th scope="col">Company</th><th scope="col">Shows</th></tr></thead>
 <tbody>

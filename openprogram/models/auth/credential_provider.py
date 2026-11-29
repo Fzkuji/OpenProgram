@@ -221,11 +221,6 @@ class CredentialProvider:
 
         return self.prepare(choose(provider_id, record=False))
 
-    def needs_preparing(self, cred: Credential) -> bool:
-        cfg = get_provider_config(cred.provider_id)
-        return cfg.view is not None or (
-            cred.kind in ("oauth", "device_code") and _oauth_stale(cred, cfg.refresh_skew_seconds))
-
     def prepare(self, cred: Credential) -> Credential:
         """``cred`` ready to send: refreshed when its token is near expiry,
         then the provider's ``view`` of it."""
@@ -243,13 +238,6 @@ class CredentialProvider:
         if cred.read_only:
             return cred
         return self._maybe_refresh(cred, get_provider_config(cred.provider_id), force=True)
-
-    def refresh_if_stale_sync(self, cred: Credential) -> Credential:
-        """Refresh ``cred`` when its access token is past or near expiry: a
-        refusal of its refresh token marks it ``needs_login``."""
-        if cred.read_only or cred.kind not in ("oauth", "device_code"):
-            return cred
-        return self._maybe_refresh(cred, get_provider_config(cred.provider_id))
 
     # -- refresh ---------------------------------------------------------------
 

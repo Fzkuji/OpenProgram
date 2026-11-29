@@ -47,6 +47,7 @@ from typing import Any, Optional
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable, get_path
 from .base import Wiring, Write, find_tool
+from .json_kept import merge_theirs
 
 PROVIDER_ID = "openprogram"
 LEGACY_KEY = f"provider.{PROVIDER_ID}"
@@ -298,20 +299,6 @@ def native(block: dict[str, Any]) -> dict[str, Any]:
 
 
 # What the user added stays (sync.go theirsKept, openCodeKept, openCodeNativeKept)
-
-def merge_theirs(have: Any, want: Any, whole: tuple[str, ...] = ()) -> Any:
-    """``want`` with each key of ``have`` it lacks, objects in both merged
-    alike; a key in ``whole`` is ``want``'s as it is (magpie ``mergeTheirs``)."""
-    if not isinstance(have, dict) or not isinstance(want, dict):
-        return want
-    out = dict(want)
-    for key, value in have.items():
-        if key not in want:
-            out[key] = value
-        elif key not in whole and isinstance(value, dict) and isinstance(want[key], dict):
-            out[key] = merge_theirs(value, want[key])
-    return out
-
 
 def kept(doc: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
     """``block`` as written over the one ``doc`` has under ``provider.openprogram``:

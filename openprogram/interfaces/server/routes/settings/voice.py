@@ -5,7 +5,7 @@ Endpoints:
                               which engines are usable on this computer
   POST /api/voice/transcribe  body = one recorded phrase as WAV → {text}
 
-The engines live in :mod:`openprogram.interfaces.speech.stt`.
+The engines live in :mod:`openprogram.interfaces.speech.speech_to_text`.
 """
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ from fastapi.responses import JSONResponse
 def register(app):
     @app.get("/api/voice/status")
     async def api_voice_status():
-        from openprogram.interfaces.speech import stt as voice
+        from openprogram.interfaces.speech import speech_to_text as voice
         return JSONResponse(await asyncio.to_thread(voice.status))
 
     @app.post("/api/voice/transcribe")
     async def api_voice_transcribe(request: Request):
-        from openprogram.interfaces.speech import stt as voice
+        from openprogram.interfaces.speech import speech_to_text as voice
         audio = await request.body()
         if len(audio) > voice.MAX_AUDIO_BYTES:
             return JSONResponse({"error": "The recording is too long to transcribe in one piece."},

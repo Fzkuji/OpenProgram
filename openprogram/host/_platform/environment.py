@@ -414,3 +414,13 @@ def worker_service_backend() -> str | None:
     if _sys.platform == "win32":
         return "windows"
     return None
+
+
+def package_version() -> str | None:
+    """The installed ``openprogram`` version, ``None`` from a bare checkout."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("openprogram")
+    except PackageNotFoundError:
+        return None

@@ -27,9 +27,9 @@ irm https://fzkuji.github.io/OpenProgram/install.ps1 | iex          # Windows x6
 <details id="env-key">
 <summary>密钥已在环境变量里</summary>
 <pre translate="no"><code>export OPENAI_API_KEY=sk-...
-openprogram providers discover
-openprogram providers adopt env:OPENAI_API_KEY</code></pre>
-<p>其他 provider 用对应的 <code translate="no">env:&lt;VARIABLE&gt;</code>，或把密钥通过管道传给 <code translate="no">openprogram providers login &lt;provider&gt; --api-key-stdin</code>。<code translate="no">openprogram providers</code> 列出已存内容。</p>
+openprogram restart
+openprogram providers</code></pre>
+<p>Provider 自己的环境变量直接使用：在 <code translate="no">openprogram providers</code> 里是只读的一行，每次使用时读取，从不复制。只有服务启动的环境里设置了它，服务才看得到。要改为存下这把密钥，把它通过管道传给 <code translate="no">openprogram providers login &lt;provider&gt; --api-key-stdin</code>。</p>
 </details>
 
 <h2 id="open-the-web-ui">3. 打开 Web UI</h2>

@@ -237,13 +237,13 @@ def real_agent_chat(tmp_path, monkeypatch):
     """Use registered provider/tool callbacks, never a synthetic safe point."""
     from openprogram.state.store.session.session_store import SessionStore
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
-    from openprogram.interfaces.server.ws_actions import session as session_actions
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions import session as session_actions
     import openprogram.runtime.conversation.turn_runtime as dispatcher
     import openprogram.runtime.conversation.turn_runtime.loop_runner as loop_runner
     import openprogram.runtime.agent.questions as questions
     import openprogram.runtime.conversation.session_settings.session_config as session_config
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.models.providers.catalog.api_registry as api_registry
     import openprogram.state.store.session.session_store as session_store_module
     from openprogram.models.providers.catalog.api_registry import (
@@ -390,7 +390,7 @@ def real_agent_chat(tmp_path, monkeypatch):
 
 
 def _chat(harness):
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     ws = _WebSocket()
     asyncio.run(
@@ -417,7 +417,7 @@ def _chat(harness):
 
 
 def _command(harness, action: str, execution, command_id: str):
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
 
     ws = _WebSocket()
     asyncio.run(
@@ -459,7 +459,7 @@ def _pending_question(harness, *, kind: str):
 
 
 def _question_action(harness, action: str, question_id: str, **payload):
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
 
     ws = _WebSocket()
     question = next(
@@ -1288,7 +1288,7 @@ def test_cancel_wakes_real_question_wait_with_exact_reason(real_agent_chat):
     execution = _chat(real_agent_chat)
     question = _pending_question(real_agent_chat, kind="ask")
 
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
 
     current = real_agent_chat.store.get_execution(execution.execution_id)
     assert current is not None
@@ -1582,7 +1582,7 @@ def test_bypass_update_during_generation_or_batch_needs_no_new_approval(
     )
     from openprogram.runtime.permissions.authority import local_owner_authority
     from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
-    from openprogram.interfaces.server.ws_actions.permissions import handle_set_permission
+    from openprogram.interfaces.server.websocket_actions.permissions import handle_set_permission
     import openprogram.runtime.conversation.turn_runtime.loop_runner as loop_runner
 
     h = real_agent_chat
@@ -1882,7 +1882,7 @@ def test_chat_function_continues_original_tool_call_with_selected_code(
         _version_a,
         _version_b,
     )
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
 
     import importlib
 

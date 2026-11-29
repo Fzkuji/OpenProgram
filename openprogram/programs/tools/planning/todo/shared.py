@@ -54,6 +54,7 @@ import threading
 import time
 from typing import Any, Optional
 import logging
+from openprogram.state.store.snapshot.read_tracking import current_anchor
 
 _log = logging.getLogger(__name__)
 
@@ -79,16 +80,6 @@ MAX_PLANS = 500
 _lock = threading.Lock()
 
 
-def current_session_id() -> Optional[str]:
-    try:
-        from openprogram.runtime.execution.run_control.binding import (
-            _current_session_id,
-        )
-        return _current_session_id.get(None)
-    except Exception:
-        return None
-
-
 def current_branch_id(session_id: str) -> Optional[str]:
     """The branch a board read or write belongs to: the running turn's own
     branch when the turn is in this conversation, else the selected one."""
@@ -104,7 +95,7 @@ def current_branch_id(session_id: str) -> Optional[str]:
 
 def _selected_branch(session_id: str) -> Optional[str]:
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         return (default_db().get_session(session_id) or {}).get("active_branch_id")
     except Exception:
         return None
@@ -113,7 +104,7 @@ def _selected_branch(session_id: str) -> Optional[str]:
 def _parent_branch(session_id: str, branch_id: str) -> Optional[str]:
     """The branch a branch was made from (its record's ``parent_branch_id``)."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         ref = ((default_db().get_session(session_id) or {}).get("branch_refs") or {}).get(branch_id)
     except Exception:
         return None
@@ -124,7 +115,7 @@ def _parent_branch(session_id: str, branch_id: str) -> Optional[str]:
 def todos_path(session_id: str):
     """Path to the session's todos.json, or None when the session repo
     doesn't exist."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     sessions = default_db()
     if not sessions._session_dir(session_id).exists():  # noqa: SLF001 — same as inbox.py
         return None
@@ -263,21 +254,6 @@ def next_id(todos: list[dict[str, Any]]) -> str:
         except (TypeError, ValueError):
             continue
     return str(highest + 1)
-
-
-def current_anchor() -> Optional[str]:
-    """The assistant reply of the turn in flight: the reply a task the turn
-    changes is drawn in. None outside a turn."""
-    try:
-        from openprogram.state.store import _current_turn_id
-        raw = _current_turn_id.get() or ""
-    except Exception:
-        return None
-    # A tool run in a function subprocess carries ``<reply>|node:<id>``.
-    raw = raw.split("|node:", 1)[0]
-    if raw.startswith("pred:"):
-        raw = raw[len("pred:"):]
-    return raw if raw and raw != "ROOT" else None
 
 
 def scope_of(req: Any, anchor: Optional[str] = None) -> str:

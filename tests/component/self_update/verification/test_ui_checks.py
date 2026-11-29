@@ -42,14 +42,14 @@ def ui_install(package_factory, installed_cli, monkeypatch):
     from openprogram.operations.self_update.delivery import package_protocol
     from openprogram.operations.self_update.verification import ui_checks
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     from openprogram.interfaces.server.routes import self_updates
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
     app = package_factory(ui=True, interaction=True, view=True)
     actual_package = package_protocol.validate_ui_package
     monkeypatch.setattr(package_protocol, "validate_ui_package", lambda _: actual_package(app))
     monkeypatch.setattr(ui_checks, "_process_identity", lambda identity: {"app_pid": identity["app_pid"], "renderer_pid": identity["renderer_pid"]})
-    register = misc.register
+    register = system_routes.register
     def routes(app):
         register(app)
         self_updates.register(app)
@@ -66,7 +66,7 @@ def ui_install(package_factory, installed_cli, monkeypatch):
             result = control.get("fixture_reply", {"ok": False})
             control.setdefault("fixture_trace", []).append(dict(result))
             return result
-    monkeypatch.setattr(misc, "register", routes)
+    monkeypatch.setattr(system_routes, "register", routes)
     control = {"validate_package": actual_package}
     def capture():
         state = control["state"]

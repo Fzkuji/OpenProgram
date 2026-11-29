@@ -563,8 +563,8 @@ def test_antigravity_effort_starts_the_model_at_it(home, monkeypatch) -> None:
 
 
 def test_antigravity_catalog(home, monkeypatch) -> None:
-    from openprogram.models.gateway import models_info
-    listed = models_info.antigravity_list()["list"]
+    from openprogram.models.gateway import model_information
+    listed = model_information.antigravity_list()["list"]
     # a model with two or more levels is listed once a level, as the app's picker gathers them
     assert listed[0] == {"modelId": REF + ":low", "displayName": "DeepSeek Chat (Low)", "maxTokens": 128000,
                          "maxOutputTokens": 8192, "supportsThinking": True}
@@ -573,12 +573,12 @@ def test_antigravity_catalog(home, monkeypatch) -> None:
     from openprogram.models.gateway import conversion
     many = [{"id": f"p/m{i}", "name": f"M{i}"} for i in range(40)]
     monkeypatch.setattr(conversion, "enabled_model_refs", lambda: many)
-    fitted = models_info.antigravity_list(start="p/m39")["list"]
+    fitted = model_information.antigravity_list(start="p/m39")["list"]
     assert len(fitted) == 32 and fitted[-1]["modelId"] == "p/m39"
 
 
 def test_antigravity_levels() -> None:
-    from openprogram.models.gateway.models_info import antigravity_levels
+    from openprogram.models.gateway.model_information import antigravity_levels
     assert antigravity_levels(["high", "low"]) == ["low", "high"]
     assert antigravity_levels(["none", "minimal", "low", "medium", "high", "xhigh", "max"]) == [
         "low", "medium", "high", "xhigh", "max"]
@@ -586,43 +586,43 @@ def test_antigravity_levels() -> None:
 
 
 def test_antigravity_model_starts_on_a_level(home, monkeypatch) -> None:
-    from openprogram.models.gateway import conversion, models_info
+    from openprogram.models.gateway import conversion, model_information
     rows = [{"id": "ds/three", "thinking_levels": ["low", "medium", "high"]},
             {"id": "ds/two", "thinking_levels": ["low", "high"]}, {"id": "ds/plain"}]
     monkeypatch.setattr(conversion, "enabled_model_refs", lambda: rows)
-    assert models_info.antigravity_model("ds/three") == "ds/three:medium"
-    assert models_info.antigravity_model("ds/two") == "ds/two:low"
-    assert models_info.antigravity_model("ds/plain") == "ds/plain"
-    assert models_info.antigravity_model("ds/gone") == "ds/gone"
+    assert model_information.antigravity_model("ds/three") == "ds/three:medium"
+    assert model_information.antigravity_model("ds/two") == "ds/two:low"
+    assert model_information.antigravity_model("ds/plain") == "ds/plain"
+    assert model_information.antigravity_model("ds/gone") == "ds/gone"
 
 
 @pytest.mark.parametrize("n", [25, 40])
 def test_antigravity_catalog_fits_the_app(home, monkeypatch, n) -> None:
-    from openprogram.models.gateway import conversion, models_info
+    from openprogram.models.gateway import conversion, model_information
     rows = [{"id": f"ds/m{i:02d}", "thinking_levels": ["low", "medium", "high"]} for i in range(n)]
     monkeypatch.setattr(conversion, "enabled_model_refs", lambda: rows)
-    listed = [e["modelId"] for e in models_info.antigravity_list(start="none/x")["list"]]
-    assert len(listed) <= models_info.ANTIGRAVITY_MENU_MAX
+    listed = [e["modelId"] for e in model_information.antigravity_list(start="none/x")["list"]]
+    assert len(listed) <= model_information.ANTIGRAVITY_MENU_MAX
     bases: list[str] = []
     for model_id in listed:
         base = model_id.split(":")[0]
         if not bases or bases[-1] != base:
             bases.append(base)
-    assert bases == [r["id"] for r in rows[:models_info.ANTIGRAVITY_MENU_MAX]]
-    if n < models_info.ANTIGRAVITY_MENU_MAX:
-        assert len(listed) >= models_info.ANTIGRAVITY_MENU_MAX - 1
+    assert bases == [r["id"] for r in rows[:model_information.ANTIGRAVITY_MENU_MAX]]
+    if n < model_information.ANTIGRAVITY_MENU_MAX:
+        assert len(listed) >= model_information.ANTIGRAVITY_MENU_MAX - 1
     for base in bases:
-        start = models_info.antigravity_model(base)
-        assert start in [e["modelId"] for e in models_info.antigravity_list(start=base)["list"]]
+        start = model_information.antigravity_model(base)
+        assert start in [e["modelId"] for e in model_information.antigravity_list(start=base)["list"]]
 
 
 @pytest.mark.parametrize("n,at", [(20, 15), (40, 36)])
 def test_antigravity_start_model_keeps_its_levels(home, monkeypatch, n, at) -> None:
-    from openprogram.models.gateway import conversion, models_info
+    from openprogram.models.gateway import conversion, model_information
     neon = ["low", "medium", "high", "xhigh"]
     rows = [{"id": "cpa/gemini-4-neon" if i == at else f"cpa/m{i:02d}",
              "thinking_levels": neon if i == at else ["low", "medium", "high"]} for i in range(n)]
     monkeypatch.setattr(conversion, "enabled_model_refs", lambda: rows)
-    got = [e["modelId"] for e in models_info.antigravity_list(start="cpa/gemini-4-neon")["list"]]
-    assert len(got) <= models_info.ANTIGRAVITY_MENU_MAX
+    got = [e["modelId"] for e in model_information.antigravity_list(start="cpa/gemini-4-neon")["list"]]
+    assert len(got) <= model_information.ANTIGRAVITY_MENU_MAX
     assert all(f"cpa/gemini-4-neon:{level}" in got for level in neon)

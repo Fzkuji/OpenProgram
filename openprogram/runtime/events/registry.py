@@ -99,8 +99,7 @@ EVENTS: dict[str, EventSpec] = {
     ),
     "user.prompt_submitted": EventSpec(
         kind="notify",
-        payload_doc="{msg_id, chars} — the user's message row is persisted; "
-                    "resets the proactive engine's per-turn signals",
+        payload_doc="{msg_id, chars} — the user's message row is persisted",
     ),
     "model.response_started": EventSpec(
         kind="notify",

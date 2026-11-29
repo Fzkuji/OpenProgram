@@ -119,7 +119,7 @@ class SelfUpdateStore:
         if not finished:
             return True
         marker.unlink()
-        self._fsync_directory(self.root)
+        filesystem.sync_directory(self.root)
         return False
 
     def _create_unlocked(self, request, *, verifier_config=None, diagnosis_config=None,
@@ -174,7 +174,7 @@ class SelfUpdateStore:
             self._write_json(staged / "state.json", state.to_dict())
             self._write_events(staged / "events.jsonl", created_event)
             filesystem.replace_file(staged, target)
-            self._fsync_directory(self.root)
+            filesystem.sync_directory(self.root)
         finally:
             if staged.exists():
                 shutil.rmtree(staged)
@@ -633,7 +633,7 @@ class SelfUpdateStore:
                 owner = None
             if owner == update_id:
                 marker.unlink()
-                self._fsync_directory(self.root)
+                filesystem.sync_directory(self.root)
         return UpdateRecord(record.request, state)
 
     def _load_active_unlocked(self, *, read_only: bool = False) -> UpdateRecord | None:
@@ -870,7 +870,7 @@ class SelfUpdateStore:
         if data.get("update_id") != update_id:
             return
         path.unlink()
-        self._fsync_directory(self.root)
+        filesystem.sync_directory(self.root)
 
     @staticmethod
     def _private_directory(path: Path) -> None:
@@ -960,20 +960,6 @@ class SelfUpdateStore:
                 os.close(descriptor)
         finally:
             _process_lock.release()
-
-    @staticmethod
-    def _fsync_directory(directory: Path) -> None:
-        try:
-            descriptor = os.open(directory, os.O_RDONLY)
-        except OSError:
-            return
-        try:
-            os.fsync(descriptor)
-        except OSError:
-            pass
-        finally:
-            os.close(descriptor)
-
 
 def is_candidate_worker(record: UpdateRecord) -> bool:
     """Whether this process is the worker of the version this update switches to.

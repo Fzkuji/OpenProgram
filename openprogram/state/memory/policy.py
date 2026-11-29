@@ -21,8 +21,8 @@ class MemoryPolicyError(RuntimeError):
 class MemoryPolicy:
     agent_id: str
     mode: str = 'read_write'
-    read_spaces: tuple[str, ...] = ('legacy_global',)
-    write_space: str = 'legacy_global'
+    read_spaces: tuple[str, ...] = ('global',)
+    write_space: str = 'global'
     required: bool = False
     epoch: int = 0
     created_at: float = 0.0
@@ -57,13 +57,13 @@ def resolve(agent_id: str, spec=None, override=None) -> MemoryPolicy:
         spec = manager.get(agent_id)
     raw = _value(spec, 'memory')
     if raw is None:
-        raw = {'mode': 'read_write', 'read_spaces': ['legacy_global'], 'write_space': 'legacy_global'}
+        raw = {'mode': 'read_write', 'read_spaces': ['global'], 'write_space': 'global'}
     if not isinstance(raw, dict):
         raise MemoryPolicyError('Invalid Agent memory configuration')
     mode = raw.get('mode', 'off')
     reads = raw.get('read_spaces', ['self'])
     write = raw.get('write_space', 'self')
-    if mode not in {'off', 'read_only', 'read_write'} or not isinstance(reads, list) or any(s not in {'self', 'legacy_global'} for s in reads) or write not in {'self', 'legacy_global'}:
+    if mode not in {'off', 'read_only', 'read_write'} or not isinstance(reads, list) or any(s not in {'self', 'global'} for s in reads) or write not in {'self', 'global'}:
         raise MemoryPolicyError('Unsupported memory mode or space')
     if mode != 'off' and (not reads or (mode == 'read_write' and write not in reads)):
         raise MemoryPolicyError('Memory requires readable spaces and a readable write target')
@@ -95,7 +95,7 @@ def space_path(policy: MemoryPolicy, space: str) -> Path:
     from openprogram.state.paths import get_state_dir
     from openprogram.state.store.project.layout import personal_memory_dir
     state = get_state_dir()
-    if space == 'legacy_global':
+    if space == 'global':
         return personal_memory_dir()
     if space == 'self' and re.fullmatch(r'[a-z][a-z0-9_-]{0,39}', policy.agent_id):
         return state / 'memory-spaces' / 'agents' / policy.agent_id
@@ -106,9 +106,9 @@ def _live(policy: MemoryPolicy) -> MemoryPolicy:
     from openprogram.state.execution_facts import agent_registry
     manager = agent_registry()
     spec = manager.get(policy.agent_id)
-    # Legacy unregistered caller configurations keep their historical behavior.
+    # A caller with no saved Agent runs on the default policy: global memory.
     if spec is None:
-        if policy.epoch == 0 and policy.created_at == 0 and policy.read_spaces == ('legacy_global',):
+        if policy.epoch == 0 and policy.created_at == 0 and policy.read_spaces == ('global',):
             return policy
         raise MemoryPolicyError('Memory Agent is no longer available')
     live = resolve(policy.agent_id, spec)
@@ -238,8 +238,8 @@ def eligible(message: dict) -> bool:
         spec = manager.get(agent_id)
         if spec is None or _value(spec, 'memory') is None:
             return True
-        legacy = resolve(agent_id, spec)
-        return legacy.mode == 'read_write' and legacy.write_space == 'legacy_global' and legacy.epoch <= 1
+        configured = resolve(agent_id, spec)
+        return configured.mode == 'read_write' and configured.write_space == 'global' and configured.epoch <= 1
     try:
         policy = from_snapshot(raw)
         check(write=True, policy=policy)
@@ -384,7 +384,7 @@ def owner_edit():
     """A person editing the shared memory store by hand, outside any execution.
 
     Settings and ``openprogram memory edit`` write the store a scope-less
-    call writes (``legacy_global``, or the project layer over it). A
+    call writes (``global``, or the project layer over it). A
     background pass without a scope is not this: it never cites a stamped
     turn, which its own execution's pass writes.
     """
@@ -400,24 +400,18 @@ def owner_editing() -> bool:
     return _owner_edit.get()
 
 
-def automatic_writer() -> bool:
-    """Whether the write under way is an automatic one: a writer or the
-    organizer running for an execution, not a person's own edit."""
-    return current() is not None and not _owner_edit.get()
-
-
 def source_matches_execution(message):
     if not eligible(message):
         return False
     raw = node_policy(message)
     policy = current()
     if raw is None:
-        return policy is None or (policy.write_space == 'legacy_global' and policy.epoch == 0)
+        return policy is None or (policy.write_space == 'global' and policy.epoch == 0)
     source = from_snapshot(raw)
     if policy is None and _owner_edit.get():
         # The person's own edit cites any conversation that wrote to the
         # store being edited; one an Agent kept for its own space stays there.
-        return source.write_space == 'legacy_global'
+        return source.write_space == 'global'
     return policy is not None and (source.agent_id, source.epoch, source.created_at, source.write_space) == (policy.agent_id, policy.epoch, policy.created_at, policy.write_space)
 
 
@@ -427,7 +421,7 @@ def source_refusal(message) -> str:
         return ('its conversation ran with memory off or read-only, or under an '
                 'Agent memory setting that has changed since, so memory does not learn from it')
     raw = node_policy(message)
-    if raw is not None and current() is None and from_snapshot(raw).write_space != 'legacy_global':
+    if raw is not None and current() is None and from_snapshot(raw).write_space != 'global':
         return "it belongs to an Agent's own memory space, not this one"
     return 'it is outside the conversation this write may cite'
 

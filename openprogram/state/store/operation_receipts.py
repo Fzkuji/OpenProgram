@@ -5,7 +5,7 @@ went missing) keeps the write's idempotency key and asks for its receipt
 (``project_file_operation_status``, ``turn_operation_status``). It asks
 once, then again only when told: here, when a project-file operation's
 journal row becomes final (:mod:`.file_operations`) or a turn's revert or
-reapply finishes (``interfaces/server/ws_actions/turn_files/history.py``),
+reapply finishes (``interfaces/server/websocket_actions/turn_files/history.py``),
 :data:`TOPIC` is signalled with that key and reaches the windows as a
 ``changed`` frame. A window that was disconnected asks once after it
 reconnects, since frames sent meanwhile are lost.

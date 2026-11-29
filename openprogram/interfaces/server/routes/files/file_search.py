@@ -110,7 +110,7 @@ def register(app) -> None:
         symlinks resolving outside), or an absolute path checked against
         the attachment roots (the chat's attachment viewer).
         """
-        if os.path.isabs(os.path.expanduser(path)):
+        if os.path.isabs(os.path.expanduser(path)):  # noqa: ASYNC240 - path arithmetic, no I/O
             target = _attach.resolve_session_attachment(
                 path, session_id or None,
                 _attach.readable_roots(session_id or None),
@@ -241,7 +241,7 @@ def register(app) -> None:
             raise HTTPException(status_code=403, detail="path not allowed")
         if not target.exists():
             raise HTTPException(status_code=404, detail="not found")
-        from openprogram.interfaces.server.ws_actions.files.mutations import reveal_in_file_manager
+        from openprogram.interfaces.server.websocket_actions.files.mutations import reveal_in_file_manager
         result = reveal_in_file_manager(str(target))
         if result.get("error"):
             raise HTTPException(status_code=500, detail=result["error"])
@@ -339,7 +339,7 @@ def _existing_files(paths: list[str], session_id: str) -> dict[str, str | None]:
 def _remote_project(session_id: str, project_id: str):
     """The chat's project when its folder is on a machine that keeps its own files, else None."""
     try:
-        from openprogram.interfaces.server.ws_actions.files import remote as _remote
+        from openprogram.interfaces.server.websocket_actions.files import remote as _remote
         from openprogram.state.store.project.project_store import project_for_session
         if not project_id and session_id:
             project = project_for_session(session_id)
@@ -369,8 +369,8 @@ def _remote_matches(remote, needle: str, limit: int, max_scan: int) -> list[dict
 
 
 def remote_search(remote, path: str, limit: int):
-    from openprogram.interfaces.server.ws_actions.files import remote as _remote
-    from openprogram.interfaces.server.ws_actions.files.query import _QueryLimitError
+    from openprogram.interfaces.server.websocket_actions.files import remote as _remote
+    from openprogram.interfaces.server.websocket_actions.files.query import _QueryLimitError
     try:
         return _remote.search(remote, path, limit)
     except _QueryLimitError:

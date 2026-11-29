@@ -137,30 +137,6 @@ def get_api_provider_snapshot(api: Api) -> ApiProviderSnapshot | None:
         return _entry(value) if value is not None else None
 
 
-def register_api_providers(
-    providers: dict[Api, ApiProviderSnapshot | ApiProvider],
-) -> None:
-    """Atomically publish a batch of API providers."""
-    with _registry_lock:
-        originals = dict(providers)
-        transformed = {}
-        for api, value in originals.items():
-            original = _entry(value)
-            provider = original.provider
-            if provider is not None and _provider_transform is not None:
-                provider = _provider_transform(api, provider)
-            transformed[api] = (
-                replace(original, provider=provider)
-                if isinstance(value, ApiProviderSnapshot)
-                else provider
-            )
-        for api in originals:
-            _audited_originals.pop(api, None)
-        _original_registry.update(originals)
-        _registry.update(transformed)
-        _rebuild_audited_accounting()
-
-
 def _register_builtin_api_providers(
     providers: dict[Api, ApiProviderSnapshot | ApiProvider],
 ) -> None:

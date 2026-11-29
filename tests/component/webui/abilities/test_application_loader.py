@@ -92,7 +92,7 @@ def test_disable_disposes_ui_provider_and_entries(client, tmp_path):
     opened = client.post("/api/applications/test.notes/open", json={}).json()
 
     entry = get("test_notes__save")
-    assert entry is not None and entry._defer and entry._workflow_owner == "application:test.notes"
+    assert entry is not None and entry._defer and entry._package_owner == "application:test.notes"
     assert entry.parameters["properties"]["input"] == {"type": "object"}
     assert "test_notes__save" not in DEFAULT_TOOLS
     assert get("test_notes__chunk") is None
@@ -149,7 +149,7 @@ def test_a_builtin_application_package_mounts_through_the_same_path(tmp_path, mo
     try:
         assert ctx.owner == "application:demo_notes"
         assert catalog.get("demo_notes")["builtin"] is True
-        assert get("demo_notes__save")._workflow_owner == "application:demo_notes"
+        assert get("demo_notes__save")._package_owner == "application:demo_notes"
         assert registry.describe("application.demo_notes")
         assert _registry.load_builtin_application("demo_notes") is ctx
     finally:
@@ -160,8 +160,11 @@ def test_a_builtin_application_package_mounts_through_the_same_path(tmp_path, mo
 
 
 def test_an_open_window_is_tracked_per_session_and_its_entries_stay_deferred(client, tmp_path):
-    from openprogram.programs._host.runtime import (
-        Tier, get, install_open_applications, split_tools_for_dispatch, tool_tier, _open_applications,
+    from openprogram.programs._host.runtime import Tier, get, tool_tier
+    from openprogram.programs._host.tool_search import (
+        install_open_applications,
+        split_tools_for_dispatch,
+        _open_applications,
     )
     from openprogram.programs._host.ui.bindings import open_application_ids
     source = tmp_path / "notes"

@@ -13,7 +13,7 @@ Dependencies point one way: the tool, through routing, to the providers, to the 
 - ``providers/`` — the targets: ``window/``, ``screen/`` (this computer's, a virtual machine's),
   ``browser/`` (OpenProgram's own, the user's), ``paired.py`` (another computer's OpenProgram)
 - ``desktop/`` — the platform backends: ``macos/``, ``windows/``, ``linux/``, what they share in
-  ``common/``, and ``embedding/`` (another application's window shown in an App tab)
+  ``cross_platform/``, and ``embedding/`` (another application's window shown in an App tab)
 - ``guides/`` — the guide text of each type and of code
 - ``runtime_hooks.py`` — the answers to what a conversation turn asks of the tool (its targets, devices,
   Pages call) and the release of what a run kept

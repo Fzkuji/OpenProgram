@@ -90,7 +90,7 @@ def test_corrupt_manifest_blocks_public_write_without_erasing_history(history, r
         sent = []
         async def send_text(self, text):
             self.sent.append(json.loads(text))
-    from openprogram.interfaces.server.ws_actions.turn_files import handle_review_scope
+    from openprogram.interfaces.server.websocket_actions.turn_files import handle_review_scope
     ws = WS()
     asyncio.run(handle_review_scope(ws, {'session_id': sid, 'assistant_msg_id': tid, 'scope': 'turn'}))
     assert ws.sent[0]['data']['status'] == 'error'
@@ -111,7 +111,7 @@ def test_interrupted_write_is_visible_after_reopen(history, monkeypatch):
         sent = []
         async def send_text(self, text):
             self.sent.append(json.loads(text))
-    from openprogram.interfaces.server.ws_actions.turn_files import handle_review_scope
+    from openprogram.interfaces.server.websocket_actions.turn_files import handle_review_scope
     ws = WS()
     try:
         asyncio.run(handle_review_scope(ws, {'session_id': sid, 'assistant_msg_id': tid, 'scope': 'turn'}))

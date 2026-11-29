@@ -9,25 +9,13 @@ import openprogram.state.paths as paths
 from openprogram.programs._host import sources as program_sources
 
 
-def test_workflow_records_are_dropped(tmp_path, monkeypatch):
-    state = tmp_path / 'state'
-    state.mkdir()
-    monkeypatch.setattr(paths, 'get_state_dir', lambda: state)
-    (state / 'program-sources.json').write_text(json.dumps({
-        'version': 2, 'workflow_projects_migrated': True,
-        'programs': [{'scope': 'programs', 'path': 'workflow/demo', 'kind': 'workflow-publish'}],
-    }))
-    assert program_sources._read_program_sources() == []
-
-
 @pytest.mark.parametrize('relative', ['applications/some_harness', 'packages/demo', '../outside', 'relative/path'])
 def test_catalog_relative_records_name_nothing(tmp_path, monkeypatch, relative):
     state = tmp_path / 'state'
     (state / 'programs').mkdir(parents=True)
     monkeypatch.setattr(paths, 'get_state_dir', lambda: state)
     (state / 'program-sources.json').write_text(json.dumps({
-        'version': 2, 'programs': [{'scope': 'programs', 'path': relative},
-                                   {'path': relative}],
+        'version': 2, 'programs': [{'path': relative}],
     }))
     assert program_sources.owner_controlled_program_sources() == []
 

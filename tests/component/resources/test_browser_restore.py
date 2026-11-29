@@ -273,7 +273,7 @@ def test_a_failed_restore_pass_is_retried_then_settled(tmp_path, monkeypatch):
     import asyncio
 
     import openprogram.programs.applications.browser.pages as br
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     store = br.BrowserResourceStore()

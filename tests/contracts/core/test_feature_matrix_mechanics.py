@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import Callable
 
 import pytest
 
@@ -22,75 +23,129 @@ def matrix_path(request) -> Path:
     return MATRIX.with_name(f"feature-matrix{request.param}.html")
 
 
+def _english(text: str) -> bool:
+    return "<title>Feature matrix</title>" in text
+
+
 def _label(text: str, chinese: str, english: str) -> str:
-    return english if "<title>Feature matrix</title>" in text else chinese
+    return english if _english(text) else chinese
 
 
 def _replace_number(text: str, chinese: str, english: str, number: str) -> str:
     label = _label(text, chinese, english)
+    assert label in text, label
     return text.replace(label, label.replace(number, "999"), 1)
 
 
-def _demote_json_schema_row(text: str) -> str:
-    name = _label(text, "按 JSON schema 约束输出", "JSON-schema-constrained output")
-    start = text.index(f'<tr><th scope="row">{name}')
-    old = "<td>●</td>"
-    cell = text.index(old, start)
-    return text[:cell] + "<td>◐</td>" + text[cell + len(old) :]
-
-
-def _rename_section_item(text: str, section: str, old: str) -> str:
-    start = text.index(f'<h2 id="{section}"')
-    end = text.index("<h2", start + 4)
-    section_text = text[start:end]
-    changed = section_text.replace(old, "伪造的明细项", 1)
-    assert changed != section_text
+def _replace_in_section(text: str, start_marker: str, end_marker: str, old: str, new: str) -> str:
+    start = text.index(start_marker)
+    end = text.index(end_marker, start + 1)
+    section = text[start:end]
+    changed = section.replace(old, new, 1)
+    assert changed != section, old
     return text[:start] + changed + text[end:]
+
+
+def _replace_in_row(text: str, chinese: str, english: str, *pairs: tuple[str, str]) -> str:
+    start = text.index(f'<tr><th scope="row">{_label(text, chinese, english)} <details>')
+    end = text.index("</tr>", start)
+    row = text[start:end]
+    for old, new in pairs:
+        assert old in row, old
+        row = row.replace(old, new, 1)
+    return text[:start] + row + text[end:]
+
+
+def _demote_json_schema_row(text: str) -> str:
+    return _replace_in_row(
+        text,
+        "按 JSON schema 约束输出",
+        "JSON-schema-constrained output",
+        ("<b>OpenProgram</b> ●", "<b>OpenProgram</b> ◐"),
+        ("</details></th><td>●</td>", "</details></th><td>◐</td>"),
+    )
+
+
+# The last matrix row, "Submit feedback and logs": its marks cell closes the
+# evidence, so the first match is the canonical table, not the gap list.
+FEEDBACK_MARKS = "</details></th><td>·</td><td>● CX PI OMP ZC KC MM DS HA GB GH CC AG<br>◐ AL</td></tr>"
+
+
+def _feedback_marks(new: str) -> Callable[[str], str]:
+    return lambda text: text.replace(
+        FEEDBACK_MARKS, f"</details></th><td>·</td><td>{new}</td></tr>", 1
+    )
+
+
+def _promote_alma_feedback(text: str) -> str:
+    """Change one harness mark consistently in its cell and evidence."""
+    text = _feedback_marks("● CX PI OMP ZC KC MM DS HA GB AL GH CC AG")(text)
+    return _replace_in_row(
+        text,
+        "提交反馈与日志",
+        "Submit feedback and logs",
+        ("<b>AL</b> ◐", "<b>AL</b> ●"),
+    )
 
 
 def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path) -> None:
     result = check_matrix(matrix_path)
 
     assert result.feature_count == 160
-    assert result.openprogram_score == 92.0
-    assert result.openprogram_gaps == 59
-    assert result.openprogram_only == 6
+    assert result.harness_count == 18
+    assert result.openprogram_score == 106.0
+    assert result.openprogram_gaps == 41
+    assert result.openprogram_only == 0
+    assert result.openprogram_only_full == 7
     assert result.json_schema_status == "●"
-    assert result.snapshot == "2fb471b3"
+    assert result.ssrf_status == "◐"
 
 
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
-        (lambda text: text.replace("2fb471b3", "deadbeef"), "snapshot"),
-        (
-            lambda text: re.sub(
-                r"(?:main|integrated candidate)@[0-9a-f]{8}",
-                "integrated candidate@cafebabe",
-                text,
-            ),
-            "integration snapshot",
-        ),
         (
             lambda text: _replace_number(
                 text,
-                '<th scope="row">我们</th><td>92.0</td>',
-                '<th scope="row">Ours</th><td>92.0</td>',
-                "92.0",
+                '<th scope="row"><b>OpenProgram</b></th><td>106.0</td>',
+                '<th scope="row"><b>OpenProgram</b></th><td>106.0</td>',
+                "106",
             ),
             "score",
         ),
         (
-            lambda text: _replace_number(text, "功能矩阵、92.0 分", "Feature matrix, 92.0 score", "92.0"),
-            "score summary",
+            lambda text: _replace_number(
+                text,
+                '<th scope="row">Pi</th><td>47.5</td>',
+                '<th scope="row">Pi</th><td>47.5</td>',
+                "47",
+            ),
+            "score",
+        ),
+        (_promote_alma_feedback, "published score for Alma"),
+        (
+            lambda text: _replace_number(
+                text, "OpenProgram 未确认的 41 项", "41 features unconfirmed in OpenProgram", "41"
+            ),
+            "published gaps",
         ),
         (
-            lambda text: _replace_number(text, "参考列已确认的 59 项", "59 features unconfirmed in OpenProgram", "59"),
-            "gaps",
+            lambda text: _replace_number(
+                text,
+                "只在 OpenProgram 确认的 0 项",
+                "0 features confirmed only in OpenProgram",
+                "0",
+            ),
+            "OpenProgram-only count",
         ),
         (
-            lambda text: _replace_number(text, "仅 OpenProgram 确认的 6 项", "6 features confirmed only in OpenProgram", "6"),
-            "OpenProgram-only",
+            lambda text: _replace_number(
+                text,
+                "只有 OpenProgram 完整确认（●）的有 7 项",
+                "7 are fully confirmed (●) only in OpenProgram",
+                "7",
+            ),
+            "OpenProgram-only (●) count",
         ),
         (
             lambda text: _replace_number(
@@ -102,54 +157,107 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
             "category point",
         ),
         (
-            lambda text: _replace_number(
-                text,
-                "<td>6%–78%, 中位数 44%</td>",
-                "<td>6%–78%, median 44%</td>",
-                "44",
-            ),
+            lambda text: text.replace("<td>0%–61%, 31%</td>", "<td>0%–61%, 999%</td>", 1),
+            "category point",
+        ),
+        (
+            lambda text: text.replace("<td>CC 61%</td>", "<td>CX 61%</td>", 1),
             "category point",
         ),
         (
             lambda text: _replace_number(text, "01 编辑器集成 9 项", "01 Editor integration 9 features", "9"),
             "category heading count",
         ),
-        (
-            lambda text: text.replace("</td><td>● buddy</td></tr>", "</td><td>● nobody</td></tr>", 1),
-            "invalid status",
-        ),
-        (
-            lambda text: text.replace("</td><td>● buddy</td></tr>", "</td><td>● buddy, buddy</td></tr>", 1),
-            "twice",
-        ),
-        (
-            lambda text: text.replace("</td><td>● buddy</td></tr>", "</td><td>● claude</td></tr>", 1),
-            "score",
-        ),
+        (_feedback_marks("● CX PI OMP ZC KC MM DS HA GB GH CC AG<br>◐ nobody"), "invalid status"),
+        (_feedback_marks("● CX CX PI OMP ZC KC MM DS HA GB GH CC AG<br>◐ AL"), "twice"),
+        (_feedback_marks("● PI CX OMP ZC KC MM DS HA GB GH CC AG<br>◐ AL"), "out of order"),
+        (_feedback_marks("◐ AL<br>● CX PI OMP ZC KC MM DS HA GB GH CC AG"), "out of order"),
+        (_feedback_marks("● CX PI OMP ZC KC MM DS HA GB GH CC AG"), "disagrees with its marks"),
         (
             lambda text: text.replace("<details>\n<summary>01 ", "<details hidden>\n<summary>01 ", 1),
             "visible",
         ),
         (
-            lambda text: _rename_section_item(text, "gaps", _label(text, "终端快捷键自动配置", "Automatic terminal-shortcut configuration")),
+            lambda text: _replace_in_section(
+                text,
+                '<h2 id="gaps"',
+                '<h2 id="ours"',
+                _label(text, "终端快捷键自动配置", "Automatic terminal-shortcut configuration"),
+                "伪造的明细项",
+            ),
+            "gap detail",
+        ),
+        (
+            lambda text: _replace_in_section(
+                text, '<h2 id="gaps"', '<h2 id="ours"', "<td>● GH CC<br>◐ PI GB</td>", "<td>● GH CC</td>"
+            ),
             "gap detail",
         ),
         (
             lambda text: _replace_number(
-                text,
-                '进入后续评估</b> <span>32 项',
-                'For further assessment</b> <span>32 features',
-                "32",
+                text, "待进一步评估，21", "For further assessment, 21", "21"
             ),
             "gap detail group count",
         ),
         (
-            lambda text: _rename_section_item(
-                text, "ours", _label(text, "函数调用树写进<br>同一张会话图", "Function-call trees in<br>the same session graph")
+            lambda text: _replace_in_section(
+                text,
+                '<h2 id="ours"',
+                '<h2 id="plan"',
+                _label(text, "语义或向量代码检索", "Semantic or vector code search"),
+                "伪造的明细项",
             ),
             "OpenProgram-only detail",
         ),
-        (_demote_json_schema_row, "JSON Schema"),
+        (_demote_json_schema_row, "JSON Schema status"),
+        (
+            lambda text: _replace_in_row(
+                text,
+                "按 JSON schema 约束输出",
+                "JSON-schema-constrained output",
+                ("models/providers/structured_output.py", "models/providers/structured.py"),
+            ),
+            "JSON Schema evidence",
+        ),
+        (
+            lambda text: text.replace(
+                "runtime/conversation/peer_agents/inbox.py",
+                "runtime/conversation/peer_agents/mailbox.py",
+                1,
+            ),
+            "cites a missing path",
+        ),
+        (lambda text: text.replace("Version 1.6.2", "Version 1.0.0", 1), "recheck baseline"),
+        (
+            lambda text: re.sub(
+                r"integrated candidate@[0-9a-f]{8}", "integrated candidate@cafebabe", text
+            ),
+            "integration snapshot",
+        ),
+        (
+            lambda text: _replace_number(text, "160 个用户可调用", "160 user-callable", "160"),
+            "feature count",
+        ),
+        (
+            lambda text: _replace_number(text, "18 个框架", "18 harnesses", "18"),
+            "harness count",
+        ),
+        (
+            lambda text: text.replace(
+                '<tr><th scope="row">CX</th><td>Codex CLI ', '<tr><th scope="row">CX</th><td>Codex ', 1
+            ),
+            "harness table",
+        ),
+        (
+            lambda text: _replace_in_section(
+                text,
+                '<h3 id="current-evidence"',
+                '<h3 id="implementation-status"',
+                '<tr><th scope="row">AG</th>',
+                '<tr><th scope="row">XX</th>',
+            ),
+            "versions examined",
+        ),
     ],
 )
 def test_feature_matrix_checker_rejects_published_drift(
@@ -164,7 +272,7 @@ def test_feature_matrix_checker_rejects_published_drift(
     candidate = tmp_path / "feature-matrix.html"
     candidate.write_text(changed, encoding="utf-8")
 
-    with pytest.raises(MatrixError, match=message):
+    with pytest.raises(MatrixError, match=re.escape(message)):
         check_matrix(candidate)
 
     completed = subprocess.run(
@@ -178,27 +286,31 @@ def test_feature_matrix_checker_rejects_published_drift(
     assert message in completed.stderr
 
 
-def test_framework_documents_pin_the_same_current_release_versions() -> None:
-    expected = {
-        "anomalyco/opencode": "v1.18.25",
-        "anthropics/claude-code": "v2.1.252",
-        "openai/codex": "rust-v0.152.0",
-        "openclaw/openclaw": "v2026.8.1",
-    }
+def _eval_table_versions(path: Path) -> dict[str, tuple[set[str], set[int]]]:
+    """Versions and ranks per harness from the Framework comparison eval table."""
+    text = path.read_text(encoding="utf-8")
+    start = text.index('<th scope="col">Cost per pass</th>' if path.suffixes == [".html"] else '<th scope="col">每次通过成本</th>')
+    body = text[start : text.index("</table>", start)]
+    found: dict[str, tuple[set[str], set[int]]] = {}
+    for rank, harness, version in re.findall(
+        r'<tr><th scope="row">(\d+)</th><td>([^<]+)</td><td>(.*?)</td>', body
+    ):
+        name = re.sub(r"(?: v\d+|: \w+)$", "", harness)
+        versions, ranks = found.setdefault(name, (set(), set()))
+        versions.add(re.sub(r"<[^>]+>", "", version))
+        ranks.add(int(rank))
+    return found
 
-    def versions(path: Path) -> dict[str, str]:
-        found: dict[str, set[str]] = {}
-        for repo, tag in re.findall(
-            r"https://github\.com/([^/]+/[^/]+)/releases/tag/([^\"<]+)",
-            path.read_text(encoding="utf-8"),
-        ):
-            found.setdefault(repo, set()).add(tag)
-        assert all(len(tags) == 1 for tags in found.values())
-        return {repo: next(iter(tags)) for repo, tags in found.items()}
 
-    for path in (MATRIX, FRAMEWORK_COMPARISON):
-        assert versions(path) == expected
-        assert versions(path.with_name(path.stem + ".zh.html")) == expected
+def test_framework_documents_pin_the_same_eval_versions() -> None:
+    """The matrix harness table and the Framework comparison eval table name the same runs."""
+    for suffix in ("", ".zh"):
+        matrix = check_matrix(MATRIX.with_name(f"feature-matrix{suffix}.html"))
+        published = {
+            harness.name: (set(harness.versions), set(harness.ranks)) for harness in matrix.harnesses
+        }
+        assert published == _eval_table_versions(FRAMEWORK_COMPARISON.with_name(f"overview{suffix}.html"))
+    assert check_matrix(MATRIX).harnesses == check_matrix(MATRIX.with_name("feature-matrix.zh.html")).harnesses
 
 
 def test_framework_documents_publish_the_current_event_count() -> None:
@@ -216,13 +328,13 @@ def test_framework_documents_publish_the_current_event_count() -> None:
     count = len(event_dict.keys)
 
     matrix = MATRIX.read_text(encoding="utf-8")
-    comparison = FRAMEWORK_COMPARISON.read_text(encoding="utf-8")
-    assert f"ours {count}" in matrix.casefold()
-    assert comparison.count(f"{count} events") == 2
     chinese_matrix = MATRIX.with_name("feature-matrix.zh.html").read_text(encoding="utf-8")
+    assert re.findall(r"<b>OpenProgram</b> [●◐○·] (\d+) hook events", matrix) == [str(count)]
+    assert re.findall(r"<b>OpenProgram</b> [●◐○·] (\d+) 个 hook 事件", chinese_matrix) == [str(count)]
+    comparison = FRAMEWORK_COMPARISON.read_text(encoding="utf-8")
     chinese_comparison = FRAMEWORK_COMPARISON.with_name("overview.zh.html").read_text(encoding="utf-8")
-    assert f"我们 {count} 个" in chinese_matrix
-    assert chinese_comparison.count(f"{count}事件") + chinese_comparison.count(f"{count} 个事件") == 2
+    assert set(re.findall(r"(\d+) events", comparison)) == {str(count)}
+    assert set(re.findall(r"(\d+) ?个?事件", chinese_comparison)) == {str(count)}
 
 
 def test_runtime_docs_publish_structured_return_and_error_contracts() -> None:

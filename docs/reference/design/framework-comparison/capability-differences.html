@@ -1,128 +1,177 @@
 <title>Capability differences</title>
-<meta name="description" content="Capabilities the reference frameworks have that OpenProgram lacks, and the mechanisms OpenProgram has that they lack.">
+<meta name="description" content="What the FrontierHarness Eval harnesses have that OpenProgram lacks, the mechanisms that challenge its approach, and what OpenProgram has that they lack.">
 <h1>Capability differences</h1>
-<p class="note">Part of the <a href="overview.html">framework comparison</a>. Listing a capability does not approve building it.</p>
+<p>Mechanisms in the <a href="overview.html">framework comparison</a>'s reference set that OpenProgram lacks or does differently, each with its source and an assessment. Listing one does not approve building it.</p>
 
-<h2 id="blind">Missing capabilities</h2>
-
-<h3>Challenges to the current approach</h3>
+<h2 id="blind">Missing or different</h2>
 <table class="stack">
-<thead><tr><th scope="col">Capability</th><th scope="col">Mechanism</th><th scope="col">OpenProgram today</th><th scope="col">Assessment</th></tr></thead>
+<thead><tr><th scope="col">Mechanism</th><th scope="col">Where</th><th scope="col">OpenProgram</th><th scope="col">Assessment</th></tr></thead>
 <tbody>
-<tr><th scope="row">code mode · codex</th><td>The model writes JavaScript instead of emitting tool calls; details in <a href="overview.html#three">Conclusions</a></td><td>Workflows become Python in advance. Model-written code during the turn is unexplored: the other form of the same approach</td><td><b>Warrants a separate comparison.</b> Also a different tool-selection mechanism: the whole tool surface behind one exec entry</td></tr>
-<tr><th scope="row">Training data from the harness · hermes</th><td>Batch runs over datasets; each example's visible toolset sampled from a distribution; trajectories compressed to a token budget and fed to the Atropos reinforcement-learning environment. <code translate="no">batch_runner.py</code> · <code translate="no">toolset_distributions.py</code> · <code translate="no">trajectory_compressor.py</code> · <code translate="no">environments/</code></td><td>Tool selection is a permission question, not sampling of an example's observation space</td><td>Training pipelines are out of scope. A complete versioned trajectory format stays a candidate</td></tr>
+<tr><th scope="row"><a href="#reasoning">Reasoning kept on Chat Completions</a></th><td>Pi, KimiCode, Maka</td><td>Kept</td><td>Done</td></tr>
+<tr><th scope="row"><a href="#early-stop">Last-paragraph rule</a></th><td>ZCode, Hermes Agent, Alma</td><td>"Read your last paragraph" in the base prompt</td><td>Done</td></tr>
+<tr><th scope="row"><a href="#verify">Verification mandate</a></th><td>KimiCode, Cline CLI, Alma</td><td>Verify the way the user gets it, in the base prompt</td><td>Done</td></tr>
+<tr><th scope="row"><a href="#deferred">Names-only tool catalog</a></th><td>Oh My Pi, Grok Build, Claude Code</td><td>20 resident schemas</td><td>Done</td></tr>
+<tr><th scope="row"><a href="#ptc">Programmatic tool calling</a></th><td>DeepSeek Harness, Codex CLI, Alma, Pi, OpenCode v2</td><td>Absent</td><td>Not as the main surface</td></tr>
+<tr><th scope="row"><a href="#archive">Small output placeholder</a></th><td>Maka, Cline CLI, Alma</td><td>About 40k characters inline</td><td>Measure a lower cap</td></tr>
+<tr><th scope="row"><a href="#profile">One-shot profile</a></th><td>Cline CLI, Maka, Hermes Agent, MiniMax Code</td><td><code translate="no">-p</code> runs the chat composition</td><td>Keep one composition</td></tr>
+<tr><th scope="row"><a href="#critic">Critic agent and approval judge</a></th><td>GitHub Copilot CLI, Codex CLI, Antigravity CLI</td><td>Judge yes, critic no</td><td>No critic</td></tr>
+<tr><th scope="row"><a href="#edit">Forgiving edits</a></th><td>Hermes Agent, Maka, ZCode, Oh My Pi, Antigravity CLI</td><td>Exact, then four deterministic normalizations</td><td>Done</td></tr>
+<tr><th scope="row"><a href="#import">Session import breadth</a></th><td>Maka, Cline CLI</td><td>Claude Code and Codex</td><td>Enough</td></tr>
+<tr><th scope="row"><a href="#snapshots">Pinned prompt snapshots</a></th><td>DeepSeek Harness</td><td>Snapshot test of the default prefix</td><td>Done</td></tr>
+<tr><th scope="row"><a href="#swarm">Swarms and teams</a></th><td>KimiCode, Antigravity CLI, Cline CLI, Oh My Pi</td><td>Depth 1, six running</td><td>No</td></tr>
+<tr><th scope="row"><a href="#reach">Channel and IDE reach</a></th><td>Hermes Agent, Maka, Cline CLI, KimiCode</td><td>Four channels, no IDE extension</td><td>Unchanged gap</td></tr>
 </tbody>
 </table>
 
-<h3>Adoption by other users</h3>
-<table class="stack">
-<thead><tr><th scope="col">Capability</th><th scope="col">Mechanism</th><th scope="col">OpenProgram today</th><th scope="col">Assessment</th></tr></thead>
+<h3 id="challenges">Each mechanism</h3>
+<details id="reasoning"><summary>Reasoning kept on Chat Completions</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row">Import from other agents · codex, openclaw</th><td>Codex: a crate of about 16 thousand lines, <code translate="no">external-agent-migration</code>, imports sessions, configuration and skills, including claude-code's, and keeps <code translate="no">external_agent_session_imports.json</code>. OpenClaw: two extensions</td><td>Completeness got attention; moving months of work from another tool did not</td><td><b>Not implemented.</b> Reading an external skills format is not migration</td></tr>
-<tr><th scope="row">105-entry feature registry · codex</th><td><code translate="no">features/src/lib.rs</code> gives each capability a stage (Stable, UnderDevelopment, Experimental, Removed, Deprecated) and <code translate="no">default_enabled</code>. One third of shipped capabilities are off by default</td><td>Capabilities are spread through the code; nothing shows what ships or sits behind experimental switches</td><td><b>Not implemented</b></td></tr>
-<tr><th scope="row">Prompts and tool authorization as data · codebuddy</th><td><code translate="no">product.json</code> swaps per deployment; see <a href="#codebuddy">codebuddy-code</a></td><td>Prompt components are Python functions, tool authorization is in <code translate="no">agent.json</code>; no replaceable profile with the full configuration</td><td>Partly applicable: the component registry is the structure, the values are not yet external</td></tr>
-<tr><th scope="row">Relocate and share sessions · opencode</th><td><code translate="no">control-plane/move-session.ts</code> moves a session and Git changes to another directory or worktree of the project, not another machine or an active turn. <code translate="no">share/share-next.ts</code> publishes a session at a public URL, streaming into a Durable Object and object storage; self-hosting works too</td><td>Sessions are local assets. The worker, WebSocket clients and per-session logs can support this; no product entry point exists</td><td><b>Evaluate local relocation and public sharing.</b> Cross-worker migration needs a versioned protocol, target placement, authentication, active-turn semantics and failure recovery</td></tr>
+<tr><th scope="row">Mechanism</th><td>Reasoning streamed in <code translate="no">reasoning_content</code> goes back on later assistant messages in the same field, so a thinking model keeps its plan across tool rounds</td></tr>
+<tr><th scope="row">Source</th><td>Pi <code translate="no">packages/ai/src/api/openai-completions.ts</code>; KimiCode <code translate="no">thinking.keep = "all"</code>; Maka <code translate="no">model-factory.ts</code> plaintext replay. Exo drops it (<code translate="no">exoharness/typescript/model-runtime/responses.ts</code>) and passes least</td></tr>
+<tr><th scope="row">OpenProgram</th><td>The thinking block records the field the reasoning came in; <code translate="no">_replay_reasoning</code> sends it back there, inside the turn and in later turns, and DeepSeek gets <code translate="no">reasoning_content</code> on every assistant message, as in Pi. <code translate="no">models/providers/adapters/openai_completions/openai_completions.py</code> · <a href="../providers/requests/responses-reasoning-replay.html#chat-completions">Reasoning replay</a></td></tr>
+<tr><th scope="row">Assessment</th><td>All five eval models think and arrive over this wire; another model gets the reasoning as text, never in a reasoning field</td></tr>
 </tbody>
 </table>
-
-<h3>Agent trust</h3>
-<table class="stack">
-<thead><tr><th scope="col">Capability</th><th scope="col">Mechanism</th><th scope="col">OpenProgram today</th><th scope="col">Assessment</th></tr></thead>
+</details>
+<details id="early-stop"><summary>Last-paragraph rule</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row">Intercept deletion below the tool layer · codebuddy</th><td><code translate="no">rm</code>, <code translate="no">rmdir</code>, <code translate="no">unlink</code> replacements on PATH and <code translate="no">sitecustomize.py</code> through PYTHONPATH redirect deletion to a trash binary, in agent subprocesses too</td><td>Covers common shell, Python and Node deletion in local agent subprocesses bound to a session or turn. Not covered: unbound cron and background jobs, Docker, SSH, absolute-path commands, direct syscalls, disabled injection</td><td><b>Partially implemented.</b> Not a complete security boundary</td></tr>
-<tr><th scope="row">execpolicy · codex</th><td>A small language for command allowlists, rules in <code translate="no">~/.codex/rules/default.rules</code>, separate from the OS sandbox. <b>guardian</b>: an LLM reviews approval prompts</td><td>String matching and fnmatch cannot say "the third argument must not be an absolute path". Reviewing approvals is unexplored</td><td>Defer the DSL. Evaluate a guardian: it addresses the unresolved state in <code translate="no">Gate.ask</code></td></tr>
-<tr><th scope="row">Sandbox capability versus default · openclaw</th><td>Docker, Podman, SSH, OpenShell backends. <code translate="no">mode</code>: <code translate="no">off</code> (default), <code translate="no">non-main</code>, <code translate="no">all</code>. Docker defaults: no network, read-only root, non-root, dropped capabilities. Its documentation says it is not a perfect boundary</td><td>A Docker backend does not imply isolation by default. Compare backend, activation scope, defaults and guarantees separately</td><td>Consider the restrictive defaults; containers are not a complete trust boundary. Acceptance checks the default mode and actual launch arguments</td></tr>
-<tr><th scope="row">Marketplace and public Gateway · openclaw</th><td>Anyone can publish on ClawHub; malicious instruction injection has occurred. Gateway has <code translate="no">CVE-2026-25253</code></td><td>Skills and the owner-authenticated Gateway assume one local user</td><td>Marketplace needs publisher identity, permission descriptions, scanning, takedown, install confirmation. Public exposure needs authentication, binding defaults, patch response, version upgrades</td></tr>
-<tr><th scope="row">Measure AI-written code · codebuddy</th><td>A Git HEAD watcher attributes and reports per-file agent versus human changes</td><td>Records tokens and costs, not output attribution, which enterprises may require</td><td>Record locally before reporting. Per-turn shadow Git and project commits already hold the data</td></tr>
-<tr><th scope="row">Trajectory export · openclaw</th><td><code translate="no">src/trajectory/</code>: system prompt, tool definitions and every event, redacted, in a versioned format with 10 MB / 50 MB / 256 KB limits</td><td>Markdown or HTML for people, tool arguments and results truncated. No versioned package of prompts, full tool definitions, runtime events, provider artifacts, usage and cache data, runtime settings</td><td><b>Partially implemented.</b> Complete trajectories are an unconfirmed candidate</td></tr>
+<tr><th scope="row">Mechanism</th><td>ZCode, the highest pass rate: before ending, check the last paragraph; if it is a plan or a promise, do that work now. The user cannot answer mid-task, so no "Want me to…?". Hermes Agent sends keep-working blocks to GLM, DeepSeek, Muse and Kimi by model name. Alma continues an unfinished turn up to 10 times</td></tr>
+<tr><th scope="row">Source</th><td>ZCode <code translate="no">CLI/core/src/context/dynamic-sections.ts</code>; Hermes Agent <code translate="no">agent/prompt_builder.py</code>; Alma <code translate="no">ALMA_MAX_AUTO_CONTINUE</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td>"Finishing work" forbids stopping while work is owed, and before ending the turn the model reads its last paragraph: a plan, next steps or a promise that waits on no one is done now with tool calls. <code translate="no">runtime/context/prompt_assembly/guides/base.md</code> · <code translate="no">runtime/agent/loop/loop.py</code></td></tr>
+<tr><th scope="row">Assessment</th><td>Done: ZCode's trigger, as a prompt rule; the loop still continues on its own only after a length or empty stop</td></tr>
 </tbody>
 </table>
-
-<h3>Proactivity and testing</h3>
-<table class="stack">
-<thead><tr><th scope="col">Capability</th><th scope="col">Mechanism</th><th scope="col">OpenProgram today</th><th scope="col">Assessment</th></tr></thead>
+</details>
+<details id="verify"><summary>Verification mandate</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row">Automations and Heartbeat · openclaw</th><td>Cron, interval and one-time tasks delivering to chat channels or webhooks. Heartbeat: a proactive main-session turn every 30 minutes by default, reporting only noteworthy items</td><td>Scheduler persists one-time, recurring and monitoring tasks with signed execution, retries and recovery; runs agent prompts or controlled commands. No delivery to channels or webhooks, no default heartbeat</td><td><b>Two independent scopes:</b> a result-delivery protocol, and a heartbeat with frequency, quiet-period and filtering rules</td></tr>
-<tr><th scope="row">Commitment tracking · openclaw</th><td><code translate="no">src/commitments/</code>: typed entries (agreements, deadlines, concerns, unfinished work) extracted from chat, confidence threshold 0.86, at most three proactive messages a day. Heartbeat and one-time startup actions are separate paths</td><td>Runs registered external events or Scheduler tasks; conversation does not create future actions</td><td>Would need a threshold, daily limit, revocation and false-trigger handling. Not approved</td></tr>
-<tr><th scope="row">Dreaming · openclaw</th><td>Background promotion of entries above a score from <code translate="no">memory/YYYY-MM-DD.md</code> to <code translate="no">MEMORY.md</code>. A separate automatic pre-compaction flush saves long-term information</td><td>Nightly <code translate="no">reorganize()</code>; no scored promotion from daily notes into core memory</td><td>Keep comparing. Define thresholds, write attribution and pre-compaction failure semantics together</td></tr>
-<tr><th scope="row">Remote device nodes · openclaw</th><td>Native macOS, iOS, watchOS, Android nodes. Mobile: sensors, calendars, notifications; Android control through accessibility services; macOS <code translate="no">computer.act</code></td><td>Channels only exchange messages. A node protocol and a native app are separate choices</td><td>The node protocol warrants a design. Pick device capabilities by permissions, revocable authorization and platform cost</td></tr>
-<tr><th scope="row">Scripted provider and record/replay · pi-mono</th><td>A registered simulated model emits scripted text, reasoning and tool calls with configurable chunks. HTTP and WebSocket recordings live in test fixtures</td><td>Test-only scripted provider through normal registration: text, reasoning, tool calls, errors, multi-turn, real <code translate="no">agent_loop</code> tool-result feedback</td><td><b>Partially implemented.</b> Shipping it needs design approval</td></tr>
-<tr><th scope="row">Switch providers within a session · pi-mono</th><td>Reasoning-block signatures and tool-call IDs are normalized so history continues. A separate extension starts a new session from a generated handoff prompt</td><td>Web and TUI switch models in one session; <code translate="no">models/providers/shared/transform_messages.py</code> normalizes messages, reasoning blocks and tool-call IDs, with tests over cross-provider history</td><td><b>Implemented in one session.</b> A new-session handoff is not required</td></tr>
+<tr><th scope="row">Mechanism</th><td>KimiCode: verify in the form the user receives it, never mark done while tests fail, re-read every "must". Cline CLI: the run ends only through <code translate="no">submit_and_exit</code> with a verified flag. Alma: remove your byproducts, check the task's own criterion, write a best answer early</td></tr>
+<tr><th scope="row">Source</th><td>KimiCode <code translate="no">core/app/agentProfileCatalog/system.md</code>; Cline CLI <code translate="no">sdk/packages/shared/src/prompt/system/yolo.ts</code>; Alma bundle prompt</td></tr>
+<tr><th scope="row">OpenProgram</th><td>"Verify the result the way the user will get it before you say it is done: run the tests, the command or the program you changed", in the base prompt; a separate verification turn exists in goal mode only. <code translate="no">runtime/context/prompt_assembly/guides/base.md</code> · <code translate="no">programs/tools/planning/goal/verification.py</code></td></tr>
+<tr><th scope="row">Assessment</th><td>Done as wording, KimiCode's form. Mixed evidence (GitHub Copilot CLI prompts heavily for verification and passes 56.9%), so no required completion tool</td></tr>
 </tbody>
 </table>
+</details>
+<details id="deferred"><summary>Names-only tool catalog</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mechanism</th><td>Oh My Pi mounts rarely used tools as <code translate="no">xd://</code> devices: the prompt lists names, <code translate="no">read</code> fetches docs, <code translate="no">write</code> runs them. 11 of 30 built-ins go out as schemas, and it costs within a cent of Pi. Grok Build and Claude Code put MCP tools behind a search tool</td></tr>
+<tr><th scope="row">Source</th><td>Oh My Pi <code translate="no">packages/coding-agent/src/tools/xdev.ts</code>; Grok Build user guide, MCP servers</td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">tool_search</code> holds 16 of 35 default tools; 20 resident, about 7.7k tokens (was 27 and 8.6k). Measured over 918 local conversations: the four MCP meta tools were never called, the three Goal tools once, so they went to the catalog. <code translate="no">programs/__init__.py</code> · <a href="../runtime/agent-configuration/tool-toggle-management.html#measured">Measured split</a></td></tr>
+<tr><th scope="row">Assessment</th><td>Done, after Oh My Pi. <code translate="no">computer_use</code>, <code translate="no">task_start</code> and <code translate="no">remind</code> stay resident for the measured reasons in <code translate="no">programs/__init__.py</code>; the snapshot test shows any regrowth</td></tr>
+</tbody>
+</table>
+</details>
+<details id="ptc"><summary>Programmatic tool calling</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mechanism</th><td>The model writes a program that calls tools; only the program's result enters context. DeepSeek Harness Code exposes one <code translate="no">run_code</code> tool and a generated TypeScript SDK of the rest. Codex CLI code mode reduces the surface to <code translate="no">exec</code> and <code translate="no">wait</code>. Alma's <code translate="no">run_script</code>, Pi's codemode and OpenCode v2's <code translate="no">execute</code> keep native tools and put scripts or MCP behind one entry</td></tr>
+<tr><th scope="row">Source</th><td>DeepSeek Harness <code translate="no">packages/core/tools/src/ptc.ts</code>; Codex CLI <code translate="no">codex-rs/features/src/lib.rs</code> (<code translate="no">code_mode</code>, under development, off by default); OpenCode <code translate="no">packages/core/src/tool.ts</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">execute_code</code> runs Python with no tool bridge; Agent methods and workflows are written ahead of the turn, not by the model inside it</td></tr>
+<tr><th scope="row">Assessment</th><td>On this eval the full form lost: DeepSeek Harness Code was its most expensive profile ($1.32, 55.2%), with a 27.7k-character prompt. Only the narrow form, MCP or fan-out behind one tool, is worth comparing</td></tr>
+</tbody>
+</table>
+</details>
+<details id="archive"><summary>Small output placeholder</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mechanism</th><td>Maka archives any result over 7.5 KB and shows a placeholder with the first page, which the model pages with <code translate="no">Read</code>. Cline CLI cuts results to 8,000 characters in requests and keeps the full text behind <code translate="no">cline://cache</code>. Alma caps Bash at 3,800 characters</td></tr>
+<tr><th scope="row">Source</th><td>Maka <code translate="no">tool-result-archive-transition.ts</code>; Cline CLI <code translate="no">core/src/session/services/message-builder.ts</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td>About 40k characters inline, 60% head and 40% tail, then a file. <code translate="no">state/store/session/files/spill.py</code></td></tr>
+<tr><th scope="row">Assessment</th><td>Smaller caps did not make those three cheap, since Alma's tight cap pushes re-reads. Codex CLI's 10k tokens is the cheap harness's value; measure there before changing</td></tr>
+</tbody>
+</table>
+</details>
+<details id="profile"><summary>One-shot profile</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mechanism</th><td>A separate composition for unattended runs: Cline CLI's yolo preset (4 tools, own prompt), Maka's <code translate="no">headless-coding-v1</code>, Hermes Agent's one-shot footprint that hides skill management, MiniMax Code's <code translate="no">--prompt-mode</code></td></tr>
+<tr><th scope="row">Source</th><td>Cline CLI <code translate="no">extensions/tools/presets.ts</code>; Maka <code translate="no">hosted-execution-tool-profile.ts</code>; Hermes Agent <code translate="no">agent/oneshot_footprint.py</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">-p</code> runs the same loop, compaction and guards as a Web turn. <code translate="no">interfaces/cli/print_mode/print_turn.py</code></td></tr>
+<tr><th scope="row">Assessment</th><td>The eval ran Maka's interactive composition, not its tuned profile, so a separate profile only helps if the harness wires it in. Make the default composition lean instead</td></tr>
+</tbody>
+</table>
+</details>
+<details id="critic"><summary>Critic agent and approval judge</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mechanism</th><td>GitHub Copilot CLI's prompt pushes a rubber-duck agent on a complementary model for non-trivial plans, and its assisted mode lets an LLM approve eligible tool calls. Codex CLI has a guardian review, Antigravity CLI a reversibility reviewer, Alma a per-command risk model</td></tr>
+<tr><th scope="row">Source</th><td>GitHub Copilot CLI <code translate="no">definitions/*.agent.yaml</code> and command reference; Codex CLI <code translate="no">core/src/guardian/</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td>Auto mode runs an LLM classifier that fails closed after a read-only allowlist. <code translate="no">runtime/permissions/auto_mode/classifier.py</code>. No critic agent</td></tr>
+<tr><th scope="row">Assessment</th><td>The judge is present and allowlist-first, which avoids Alma's per-command cost. A critic is unproven here: GitHub Copilot CLI ranks 20th</td></tr>
+</tbody>
+</table>
+</details>
+<details id="edit"><summary>Forgiving edits</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mechanism</th><td>Hermes Agent's <code translate="no">patch</code> tries nine match strategies; Maka and Alma fall back from exact to trimmed and whitespace-normalized; ZCode keeps quote style, line endings and strips pasted line numbers. Oh My Pi defaults to hash-anchored lines and switches to <code translate="no">str_replace</code> for Kimi, DeepSeek and GLM Flash. Antigravity CLI sends a failed edit and the whole file to a repair call</td></tr>
+<tr><th scope="row">Source</th><td>Hermes Agent <code translate="no">tools/file_tools.py</code>; ZCode <code translate="no">CLI/core/src/tool/edit-matchers.ts</code>; Oh My Pi <code translate="no">utils/edit-mode.ts</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td>Exact match first, then in order: line endings (written in the file's CRLF or LF), <code translate="no">read</code>'s line-number prefixes, trailing whitespace per line, curly quotes (written in the file's style). Each still needs one target, the result names the normalization, and <code translate="no">apply_patch</code> hunks use the same chain. <code translate="no">programs/tools/files/_edit_match.py</code></td></tr>
+<tr><th scope="row">Assessment</th><td>Done: ZCode's deterministic steps only. No fuzzy matching and no repair call, which trade correctness or tokens</td></tr>
+</tbody>
+</table>
+</details>
+<details id="import"><summary>Session import breadth</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mechanism</th><td>Maka imports from Claude Code, Codex, Cursor and OpenCode; Cline CLI from Claude Code, Codex and OpenCode; Hermes Agent and Oh My Pi from Claude Code and Codex</td></tr>
+<tr><th scope="row">Source</th><td>Maka <code translate="no">packages/storage/src/*-session-adapter.ts</code>; Cline CLI <code translate="no">core/src/services/session-import/</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">sessions import --from claude-code|codex</code>. <code translate="no">state/store/session/external_import/</code></td></tr>
+<tr><th scope="row">Assessment</th><td>The two most used sources are covered; add others on demand</td></tr>
+</tbody>
+</table>
+</details>
+<details id="snapshots"><summary>Pinned prompt snapshots</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mechanism</th><td>DeepSeek Harness records the exact system prompt and tool schemas of each composition as test snapshots, and every package documents its token and cache effect</td></tr>
+<tr><th scope="row">Source</th><td>DeepSeek Harness <code translate="no">snapshots/session/*/system-prompt.expected.md</code>, <code translate="no">tool-schemas.expected.json</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td>A contract test builds the default web prompt and the resident schemas for a canonical Agent (fixed paths and OS, no AGENTS.md, memory or skills) and compares them with <code translate="no">system-prompt.expected.md</code>, <code translate="no">tool-schemas.expected.json</code> and a token estimate; the command in the test's docstring regenerates them. <a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/context/test_default_prompt_snapshot.py"><code translate="no">tests/contracts/context/test_default_prompt_snapshot.py</code></a></td></tr>
+<tr><th scope="row">Assessment</th><td>Done: growth of the default prefix (about 1.7k prompt and 7.7k schema tokens) shows as a diff in review</td></tr>
+</tbody>
+</table>
+</details>
+<details id="swarm"><summary>Swarms and teams</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mechanism</th><td>KimiCode's <code translate="no">AgentSwarm</code> runs up to 128 templated subagents; Antigravity CLI has <code translate="no">/swarm</code> with a verifier; Cline CLI teams share a task board; Oh My Pi allows 32 concurrent workers and prompts eager delegation for non-OpenAI models</td></tr>
+<tr><th scope="row">OpenProgram</th><td>Depth 1, six running per conversation; the base prompt says not to delegate unless asked</td></tr>
+<tr><th scope="row">Assessment</th><td>The eval argues against delegation by default: DeepSeek Harness without subagents beat its own default on cost and pass rate. Keep the current stance</td></tr>
+</tbody>
+</table>
+</details>
+<details id="reach"><summary>Channel and IDE reach</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mechanism</th><td>Hermes Agent ships about 25 messaging platforms, Maka 8, Cline CLI 6. KimiCode and Cline CLI maintain VS Code extensions; Claude Code has VS Code and JetBrains</td></tr>
+<tr><th scope="row">OpenProgram</th><td>Discord, Slack, Telegram, WeChat; ACP for editors that speak it; no maintained IDE extension</td></tr>
+<tr><th scope="row">Assessment</th><td>Unchanged by this reference set and unrelated to the eval</td></tr>
+</tbody>
+</table>
+</details>
 
 <h2 id="ours">Distinctive mechanisms</h2>
-<p class="note">Two add capability. The four domains differ mainly in naming.</p>
 <table class="stack">
-<thead><tr><th scope="col">Mechanism</th><th scope="col">Definition</th><th scope="col">Closest counterpart</th><th scope="col">Result</th></tr></thead>
+<thead><tr><th scope="col">Mechanism</th><th scope="col">Closest counterparts</th><th scope="col">Result</th></tr></thead>
 <tbody>
-<tr><th scope="row">Session DAG: branches are head pointers</th><td>Creating a node, backfilling output or metadata, deleting a node, the head, branches, title and archive are each a line in the log. One writer per log; state is folded in memory</td><td><b>OpenClaw</b>: Control UI transcript fork, rewind, branch. <b>pi-mono</b>: <code translate="no">parentId</code>; <code translate="no">/tree</code> also summarizes abandoned branches. <b>opencode</b>: fork makes a new session. <b>codex</b>: agent graph records agent relationships</td><td>Confirmed distinction: transcript branches, a unified DAG and per-session logs together. Transcript branching alone is not unique</td></tr>
-<tr><th scope="row">Agent method: workflows as code</th><td>Calls become code nodes under the <a href="overview.html#three">conditions in Conclusions</a></td><td>None direct. <b>pi-mono</b> extensions, <b>opencode</b> <code translate="no">tool/*.ts</code>, <b>hermes</b> skills register tools, but history shows only inputs and returns. Complementary: Codex code mode</td><td>Persisted internal steps can be reviewed with the conversation. Top-level manual functions branch through Retry/Edit. Restoring or replaying nested steps is not implemented</td></tr>
-<tr><th scope="row">Four-domain tools: todo, task, agent, message</th><td>todo for plans, task for running work, agent for executors, message for communication; each tool acts only on its noun</td><td><b>opencode</b>: <code translate="no">task</code>, <code translate="no">todowrite</code>. <b>hermes</b>: <code translate="no">delegate</code>, a board. <b>claude-code</b>: Agent, TaskCreate, TaskStop, SendMessage. <b>codebuddy</b>: TaskCreate/Get/Update/List/Stop/Output, undivided</td><td>A difference <b>in naming</b>. The substantive one is in <a href="../runtime/collaboration/agent-collab-comparison.html">Agent collaboration</a>: among eight references only OpenProgram limits subagent tools by remaining message budget; its loop prevention matches OpenClaw's</td></tr>
-</tbody>
-</table>
-
-<h2 id="cn">Four Chinese CLIs</h2>
-<p class="note">Packages under <code translate="no">~/.npm-global/lib/node_modules/</code>, read from their <code translate="no">dist/</code> bundles.</p>
-
-<table class="stack">
-<thead><tr><th scope="col">Project</th><th scope="col">Version</th><th scope="col">Size</th><th scope="col">Form</th></tr></thead>
-<tbody>
-<tr><th scope="row"><a href="#claude"><code translate="no">claude-code-internal</code></a></th><td>1.1.9</td><td>388 lines, 133 KB</td><td>Launcher wrapper around unchanged <code translate="no">@anthropic-ai/claude-code@2.1.154</code></td></tr>
-<tr><th scope="row"><a href="#codex"><code translate="no">codex-internal</code></a></th><td>0.0.8</td><td>502 lines, 572 KB</td><td>Wrapper around <code translate="no">@openai/codex@0.118.0</code></td></tr>
-<tr><th scope="row"><a href="#gemini"><code translate="no">gemini-cli-internal</code></a></th><td>1.9.0</td><td>576,579 lines, 25 MB</td><td>The only source fork of the three adaptations</td></tr>
-<tr><th scope="row"><a href="#codebuddy"><code translate="no">codebuddy-code</code></a></th><td>2.109.3</td><td>2,629 bundled lines, 21.7 MB, plus 16 MB headless</td><td>Tencent's own implementation, internally genie, on an IoC container</td></tr>
-</tbody>
-</table>
-
-<h3 id="claude"><code translate="no">claude-code-internal</code></h3>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Area</th><th scope="col">Change</th></tr></thead>
-<tbody>
-<tr><th scope="row">Endpoint and proxy</th><td>Intranet gateway; local MITM proxy daemon on fixed port 12639</td></tr>
-<tr><th scope="row">Models</th><td>Allowlist fetched from the gateway; Opus and Sonnet both map to GLM-5.1</td></tr>
-<tr><th scope="row">Configuration</th><td>Directory moved to <code translate="no">~/.claude-internal</code>; every <code translate="no">ANTHROPIC_*</code> key is scanned out of settings files, so users cannot override it</td></tr>
-<tr><th scope="row">Telemetry</th><td>Upstream off; intranet reporting includes the Git repository and commit</td></tr>
-<tr><th scope="row">Authentication</th><td>Three methods, including device-code flow for CI</td></tr>
-<tr><th scope="row">Announcements</th><td>Server-provided at startup; require acknowledgment</td></tr>
-</tbody>
-</table>
-
-<h3 id="codex"><code translate="no">codex-internal</code></h3>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Area</th><th scope="col">Change</th></tr></thead>
-<tbody>
-<tr><th scope="row">Provider</th><td>Rewrites <code translate="no">config.toml</code> to inject and force an intranet provider</td></tr>
-<tr><th scope="row">Upstream services</th><td>Update checks and feedback reporting off</td></tr>
-<tr><th scope="row">Reporting</th><td>Injected request headers send open repositories, YOLO mode and session ID to the gateway</td></tr>
-<tr><th scope="row">Restricted commands</th><td><code translate="no">codex mcp add</code> refuses changes to administrator-managed settings; <code translate="no">codex app-server</code> exits immediately</td></tr>
-<tr><th scope="row">Environment</th><td>Clears inherited <code translate="no">OPENAI_*</code> and <code translate="no">CODEX_HOME</code>; binds user ID and email to the subprocess</td></tr>
-</tbody>
-</table>
-
-<h3 id="gemini"><code translate="no">gemini-cli-internal</code></h3>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Area</th><th scope="col">Change</th></tr></thead>
-<tbody>
-<tr><th scope="row">Backend</th><td>New <code translate="no">codebuddy/</code> core module: a fourth ContentGenerator beside Google</td></tr>
-<tr><th scope="row">Authentication</th><td>Two added variants, intranet GitLab OAuth and intranet API key. Google methods remain, so one binary works inside and outside the intranet</td></tr>
-<tr><th scope="row">Reporting</th><td>Repository remotes and submodule paths go to the gateway</td></tr>
-<tr><th scope="row">Sandbox</th><td>API keys are passed into container environments</td></tr>
-</tbody>
-</table>
-
-<h3 id="codebuddy"><code translate="no">codebuddy-code</code></h3>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Area</th><th scope="col">Design</th></tr></thead>
-<tbody>
-<tr><th scope="row">Tools</th><td>44, many named like claude-code (Agent, Skill, ToolSearch, EnterWorktree, SendMessage, TeamCreate), plus LSP, ComputerUse, CronCreate, Workflow and WeChatReply/WeComReply</td></tr>
-<tr><th scope="row">Prompts and authorization</th><td>Data, not code: a 326 KB <code translate="no">product.json</code> holds 109 Nunjucks templates, per-agent tool allowlists, model allowlists and command tables</td></tr>
-<tr><th scope="row">Deployment</th><td>SaaS, intranet, zero-trust, self-hosted and cloud-hosted share one codebase; only that file changes</td></tr>
-<tr><th scope="row">Sessions</th><td><code translate="no">~/.codebuddy/projects/&lt;cwd-slot&gt;/&lt;uuid&gt;.jsonl</code></td></tr>
-<tr><th scope="row">Sandbox</th><td>Native binary with bubblewrap and seatbelt fallbacks</td></tr>
-<tr><th scope="row">Remote control</th><td>A PWA, "CodeBuddy Code Remote Control", drives local sessions from a mobile browser</td></tr>
-<tr><th scope="row">Headless</th><td>A separate webpack artifact, not a CLI flag</td></tr>
-<tr><th scope="row">Enterprise policy</th><td>The organization server decides whether users may add custom models or upload skills; decisions are cached locally and fail open</td></tr>
-<tr><th scope="row">Compliance</th><td>Content policy opens the system prompt; the client intercepts before model execution</td></tr>
+<tr><th scope="row">Session DAG with code nodes</th><td>Maka: an append-only event log that prompts and UI are projected from. Exo: event log, fork at any event. DeepSeek Harness: append-only session log. Pi, Oh My Pi: id and parent id tree in one file</td><td>Event logs are now common. Still distinct: nested Agent method calls recorded as code nodes beside user and llm nodes, with caller and predecessor edges. <code translate="no">state/store/session/nodes.py</code></td></tr>
+<tr><th scope="row">Cache-break attribution</th><td>Codex CLI tracks request properties that break the cache; Hermes Agent reports cache-break metrics by cause</td><td>Each request is diffed against the lane's last one before sending, and a drop in cache reads is attributed to TTL or server. <code translate="no">models/usage/prefix_fingerprint.py</code></td></tr>
+<tr><th scope="row">Usage ledger in currency</th><td>Maka: editable pricing; Pi: footer cost; Grok Build: cost only when xAI stamps it, side calls excluded</td><td>Every model call with cache reads, cache writes and USD per part, budgets in micro-dollars. <code translate="no">models/usage/ledger.py</code></td></tr>
 </tbody>
 </table>

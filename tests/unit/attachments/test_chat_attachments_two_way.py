@@ -4,7 +4,7 @@ Covers the four seams the two-way flow rests on:
 
 * ``openprogram.state.attachments`` — the marker every producer writes and the
   root check every reader/sender goes through (symlinks resolved first).
-* ``ws_actions.chat`` — a browser IMAGE now lands on disk and gets a
+* ``websocket_actions.chat`` — a browser IMAGE now lands on disk and gets a
   marker, on top of still reaching the model as an image block.
 * ``functions.tools.send_file`` — what the agent may hand back, and the
   spelled-out refusal when it names something out of bounds.
@@ -27,7 +27,7 @@ from openprogram.state import attachment_markers as lexicon
 
 
 def test_attachment_index_write_does_not_require_fchmod(tmp_path, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.chat import _write_private_json
+    from openprogram.interfaces.server.websocket_actions.chat import _write_private_json
 
     monkeypatch.delattr(os, "fchmod", raising=False)
     index = tmp_path / ".opdedup.json"
@@ -106,7 +106,7 @@ def test_marker_round_trips_path_delimiters_quotes_and_trailing_space():
         (marker, "report _final_.pdf", path),
     ]
     assert lexicon.strip_markers(f"{marker}\n\nexplain").strip() == "explain"
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     assert chat._title_from_text(f"{marker}\n\nexplain") == "explain"
 
 
@@ -217,7 +217,7 @@ _PNG = base64.b64decode(
 
 
 def test_image_attachment_is_written_and_gets_a_marker(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     out = chat._persist_attachments("sess1", [{
         "type": "image",
         "data": base64.b64encode(_PNG).decode(),
@@ -235,7 +235,7 @@ def test_steer_attachments_are_saved_and_the_command_keeps_only_paths(state):
     """Adding to a running turn stores files like a send does; the durable
     command names the model copy of each image instead of carrying bytes."""
     import asyncio
-    from openprogram.interfaces.server.ws_actions.chat.attachments import prepare_steer_payload
+    from openprogram.interfaces.server.websocket_actions.chat.attachments import prepare_steer_payload
     data = base64.b64encode(_PNG).decode()
     payload = asyncio.run(prepare_steer_payload("sess-steer", {"message": "see this", "attachments": [
         {"type": "image", "data": data, "media_type": "image/png", "source_path": "/elsewhere/a.png"},
@@ -253,7 +253,7 @@ def test_unnamed_image_keeps_an_extension(state):
     """A pasted screenshot has bytes and a media type but no filename.
     Calling it "file" would cost it the extension the chip and the raw
     endpoint both dispatch on."""
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     assert chat._attachment_name({"media_type": "image/jpeg"}, 1) == "image-1.jpg"
     assert chat._attachment_name({"media_type": "image/png"}, 2) == "image-2.png"
     assert chat._attachment_name({"filename": "given.png"}, 3) == "given.png"
@@ -262,7 +262,7 @@ def test_unnamed_image_keeps_an_extension(state):
 def test_document_mention_is_still_rewritten_in_place(state):
     """Docs arrive with a path-less mention the composer wrote; it gets
     the path spliced in, not a second marker appended."""
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     text = "[attachment: notes.txt (txt, 1 KB)]\n\nread this"
     out = chat._persist_attachments("sess2", [{
         "type": "document",
@@ -276,7 +276,7 @@ def test_document_mention_is_still_rewritten_in_place(state):
 
 def test_original_local_path_marker_is_not_duplicated(state):
     """Desktop uploads keep their source path and an immutable preview copy."""
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     original = "/Users/test/Research Files/notes.txt"
     text = lexicon.format_marker("notes.txt", original, 1024, mime="text/plain")
     text = f"{text}\n\nread this"
@@ -301,7 +301,7 @@ def test_original_local_path_marker_is_not_duplicated(state):
 
 
 def test_same_source_path_versions_keep_distinct_preview_copies(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
 
     original = "/Users/test/notes.txt"
     previews = []
@@ -322,7 +322,7 @@ def test_same_source_path_versions_keep_distinct_preview_copies(state):
 
 
 def test_duplicate_source_path_in_one_turn_updates_each_marker_once(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
 
     original = "/Users/test/notes.txt"
     marker = lexicon.format_marker("notes.txt", original, 1024)
@@ -342,7 +342,7 @@ def test_duplicate_source_path_in_one_turn_updates_each_marker_once(state):
 
 
 def test_preview_token_text_inside_source_path_is_not_a_preview_field(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
 
     original = "/Users/test/@previewjson/notes.txt"
     body = b"content\n"
@@ -363,7 +363,7 @@ def test_preview_token_text_inside_source_path_is_not_a_preview_field(state):
 def test_reserved_attachment_names_do_not_overwrite_internal_indexes(
     state, reserved,
 ):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
 
     body = b"user payload\n"
     out = chat._persist_attachments("sess-reserved", [{
@@ -382,7 +382,7 @@ def test_reserved_attachment_names_do_not_overwrite_internal_indexes(
 
 
 def test_same_name_browser_documents_each_get_a_saved_path(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     text = ("[attachment: notes.txt (txt, 1 KB)]\n"
             "[attachment: notes.txt (txt, 1 KB)]")
     incoming = [{
@@ -398,7 +398,7 @@ def test_same_name_browser_documents_each_get_a_saved_path(state):
 
 
 def test_same_name_browser_images_each_get_a_saved_path(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     incoming = [{
         "type": "image",
         "data": base64.b64encode(_PNG + suffix).decode(),
@@ -412,7 +412,7 @@ def test_same_name_browser_images_each_get_a_saved_path(state):
 
 
 def test_local_and_browser_same_name_keep_both_paths(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     original = "/Users/test/notes.txt"
     text = (f"[attachment: notes.txt (txt, 1 KB) @ {original}]\n"
             "[attachment: notes.txt (txt, 1 KB)]")
@@ -438,7 +438,7 @@ def test_local_and_browser_same_name_keep_both_paths(state):
 def test_source_path_metadata_is_removed_before_provider_dispatch():
     """The message marker still sends the path; only duplicate attachment
     object metadata is removed before the provider call."""
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     image = {
         "type": "image",
         "data": "png-data",
@@ -638,11 +638,11 @@ def test_dispatcher_appends_the_marker_to_the_reply(state, tmp_path,
     from unittest.mock import patch
     from openprogram.runtime.conversation import turn_runtime as D
     from openprogram.runtime.agent import turn_request as agent_turn_request
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.programs.tools.interaction import send_file as sf
 
     db = SessionDB(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store",
                         lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
@@ -680,11 +680,11 @@ def test_a_marker_the_model_typed_is_not_a_file_card(in_session, monkeypatch):
     from unittest.mock import patch
     from openprogram.runtime.conversation import turn_runtime as D
     from openprogram.runtime.agent import turn_request as agent_turn_request
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.programs.tools.interaction import send_file as sf
 
     db = SessionDB(in_session.parent / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store",
                         lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
@@ -852,7 +852,7 @@ def test_a_real_bound_project_is_a_root(state, tmp_path, monkeypatch):
 
 
 def test_dragged_image_uses_saved_version_even_when_original_changes(state, tmp_path):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     original = tmp_path / "original.png"
     original.write_bytes(_PNG)
     message = lexicon.format_marker(original.name, original, len(_PNG), mime="image/png")
@@ -867,7 +867,7 @@ def test_dragged_image_uses_saved_version_even_when_original_changes(state, tmp_
 
 
 def test_uploaded_document_is_referenced_without_inlining_body(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     body = b"PRIVATE_DOCUMENT_BODY_2948\n"
     out = chat._persist_attachments("doc-no-inline", [{
         "type": "document", "filename": "notes.txt", "media_type": "text/plain",
@@ -879,7 +879,7 @@ def test_uploaded_document_is_referenced_without_inlining_body(state):
 
 
 def test_invalid_upload_fails_instead_of_sending_without_file(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     with pytest.raises(ValueError, match="attachment"):
         chat._persist_attachments("invalid-upload", [{
             "type": "document", "filename": "notes.txt", "data": "!!!invalid!!!",
@@ -887,7 +887,7 @@ def test_invalid_upload_fails_instead_of_sending_without_file(state):
 
 
 def test_empty_document_is_saved_and_referenced(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     out = chat._persist_attachments("empty-upload", [{
         "type": "document", "filename": "empty.txt", "data": "",
     }], "Read the attached document")
@@ -895,7 +895,7 @@ def test_empty_document_is_saved_and_referenced(state):
 
 
 def test_resized_image_saves_original_but_dispatches_send_version(state):
-    from openprogram.interfaces.server.ws_actions import chat
+    from openprogram.interfaces.server.websocket_actions import chat
     original = _PNG + b"original"
     incoming = [{"type": "image", "filename": "photo.png",
                  "data": base64.b64encode(_PNG).decode(), "media_type": "image/png",

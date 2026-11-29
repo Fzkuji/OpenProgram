@@ -49,7 +49,7 @@ export function MemoryPanel({ draft, update, text }: Props) {
   function patch(value: Partial<Agent["memory"]>) { update({ memory: { ...memory, ...value } }); }
   const spaces: Array<[MemorySpace, string, string]> = [
     ["self", text("This Agent", "此 Agent"), text("Memory kept separately for this Agent.", "为此 Agent 单独保存的记忆。")],
-    ["legacy_global", text("Shared legacy memory", "旧版共享记忆"), text("Existing profile-wide memory shared with other Agents.", "旧版在整个 profile 内共享的记忆。")],
+    ["global", text("Shared memory", "共享记忆"), text("Profile-wide memory shared with other Agents.", "在整个 profile 内共享的记忆。")],
   ];
   return <><Intro title={text("Long-term memory", "长期记忆")}>{text("Choose whether this Agent can read or write memory between conversations.", "选择此 Agent 是否在不同对话间读取或写入记忆。")}</Intro>
     <RadioGroup className={styles.modeGrid} value={memory.mode} onValueChange={(mode) => patch({ mode: mode as typeof memory.mode })}>{([

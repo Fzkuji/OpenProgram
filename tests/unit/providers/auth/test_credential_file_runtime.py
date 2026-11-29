@@ -86,7 +86,7 @@ def test_atomic_write_fsync_reopens_temp_writable(
 def test_doctor_credentials_reports_disabled(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert _cmd_doctor_credentials(repair=True, as_json=True) == 0
+    assert _cmd_doctor_credentials(as_json=True) == 0
     assert json.loads(capsys.readouterr().out) == {
         "enabled": False,
         "findings": [],

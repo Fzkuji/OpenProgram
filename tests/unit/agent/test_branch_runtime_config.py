@@ -36,7 +36,7 @@ def test_canonical_admission_freezes_page_config_before_switch(monkeypatch):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     row = {'active_branch_id': 'a', 'provider_override': 'p', 'model_override': 'a',
            'thinking_effort': 'high', 'web_search': False}
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db',
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db',
                         lambda: SimpleNamespace(get_session=lambda _: row))
     adapter = object.__new__(CanonicalAgentAdapter)
     adapter.admit_payload = lambda **kwargs: kwargs['payload']
@@ -54,7 +54,7 @@ def test_durable_child_inherits_parent_not_selected_branch(monkeypatch):
     from openprogram.runtime.jobs.types import Job
     row = {'active_branch_id': 'b', 'provider_override': 'p', 'model_override': 'b',
            'branch_refs': {'a': {'config': {'provider_override': 'p', 'model_override': 'changed-a'}}}}
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db',
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db',
                         lambda: SimpleNamespace(get_session=lambda _: row))
     parent = TurnRequest('s', '', 'main', 'web', branch_id='a', model_override='p/frozen-a',
                          thinking_effort='high', tools_override=['read'],
@@ -79,7 +79,7 @@ def test_copy_inactive_branch_uses_its_agent_config(tmp_path, monkeypatch):
     from openprogram.runtime.context.session_dag.branch_session import branch_session
     from tests.unit.runtime.test_branch_session import _seed
     store = SessionStore(tmp_path / 'sessions')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: store)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: store)
     try:
         _seed(store)
         row = store.get_session('src')
@@ -100,7 +100,7 @@ def test_delivery_to_existing_sibling_uses_destination_settings(monkeypatch):
     from openprogram.runtime.conversation.session_settings.branch_config import freeze_branch_request
     row = {'active_branch_id': 'a', 'model_override': 'a', 'provider_override': 'p',
            'branch_refs': {'b': {'head_id': 'tip-b', 'config': {'provider_override': 'p', 'model_override': 'b'}}}}
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db',
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db',
                         lambda: SimpleNamespace(get_session=lambda _: row))
     parent = TurnRequest('s', '', 'main', 'web', branch_id='a', model_override='p/a')
     token = set_turn_request(parent)
@@ -117,7 +117,7 @@ def test_admission_inherit_cannot_claim_pending_fork_identity(monkeypatch):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.state.store.session.branch_config import BranchConfigConflict, branch_identity
     row = {'active_branch_id': 'a', 'head_id': 'tip-a', 'model_override': 'a', 'provider_override': 'p'}
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db',
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db',
                         lambda: SimpleNamespace(get_session=lambda _: row, message_exists=lambda *args: False))
     adapter = object.__new__(CanonicalAgentAdapter)
     adapter.admit_payload = lambda **kwargs: kwargs['payload']
@@ -267,7 +267,7 @@ def test_conversation_with_no_branch_recorded_runs_on_its_own_settings(monkeypat
     from openprogram.runtime.conversation.session_settings.branch_config import freeze_branch_request
     from openprogram.state.store.session.branch_config import BranchConfigConflict, config_for_branch
     row = {'id': 'cron-1', 'head_id': None, 'sandbox_enabled': False, 'thinking_effort': 'low'}
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db',
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db',
                         lambda: SimpleNamespace(get_session=lambda _: row, message_exists=lambda *_: False))
     frozen = freeze_branch_request({'session_id': 'cron-1', 'user_msg_id': 'm1', 'branch_from': None})
     assert config_for_branch(row, frozen['branch_id'])['thinking_effort'] == 'low'

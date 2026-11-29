@@ -3,7 +3,7 @@ import asyncio
 import json
 
 from openprogram.state.store import SessionStore
-from openprogram.interfaces.server.ws_actions import session as ws_session
+from openprogram.interfaces.server.websocket_actions import session as ws_session
 
 
 def test_turn_ending_during_load_is_cleared_by_name(tmp_path, monkeypatch):
@@ -13,7 +13,7 @@ def test_turn_ending_during_load_is_cleared_by_name(tmp_path, monkeypatch):
     store.create_session(sid, 'main')
     store.append_message(sid, {'id': 'm1', 'role': 'user', 'content': 'hi', 'predecessor': None})
     store.update_session(sid, head_id='m1')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: store)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: store)
     monkeypatch.setattr(server, '_get_provider_info', lambda _sid=None: {})
     monkeypatch.setattr(server, '_is_run_active', lambda _sid: True)
     monkeypatch.setattr(server, '_is_selected_run_active', lambda _sid: True)
@@ -125,7 +125,7 @@ def test_the_running_turn_and_open_questions_are_sent_before_context_is_counted(
     """Counting a long conversation's context once held the Stop button's
     running-turn frame behind it."""
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.session import load
+    from openprogram.interfaces.server.websocket_actions.session import load
     order = []
 
     async def running(ws, _s, session_id, run_task):

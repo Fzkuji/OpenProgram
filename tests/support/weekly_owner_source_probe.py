@@ -19,7 +19,7 @@ HOME = Path(os.environ["HOME"])
 DB = SessionStore(HOME / "sessions")
 STORE = ExecutionStore(HOME / "fixture" / "execution.sqlite3")
 # Spawn reloads this module. Both processes resolve the same owned stores.
-import openprogram.runtime.context.session_db as session_db
+import openprogram.runtime.context.session_database as session_db
 import openprogram.runtime.execution as execution
 import openprogram.runtime.agent.runtime.factory as runtime_factory
 import openprogram.state.store.session.session_store as session_store
@@ -104,7 +104,7 @@ def main() -> None:
     )
     from openprogram.runtime.conversation.turn_runtime import loop_runner
     from openprogram.programs._host.runtime import get
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     fault = os.environ.get("OWNER_PROBE_FAULT", "")
     patch = pytest.MonkeyPatch()

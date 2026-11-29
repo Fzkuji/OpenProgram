@@ -219,7 +219,7 @@ class LiveChat:
 
     def send(self, text: str, *, peer: bool = False) -> None:
         """A send from this browser, or from another tab when ``peer`` is set."""
-        from openprogram.interfaces.server.ws_actions.chat import handle_chat
+        from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
         request_id = f"request-{len(self.timeline)}"
         if peer:
@@ -306,7 +306,7 @@ class LiveChat:
         self._command("execution.steer", command_id, {"message": message})
 
     def _command(self, action: str, command_id: str, payload: dict) -> None:
-        from openprogram.interfaces.server.ws_actions import runtime
+        from openprogram.interfaces.server.websocket_actions import runtime
 
         execution = self.store.get_execution(self.execution_id)
         asyncio.run(runtime.ACTIONS[action](self.socket, {
@@ -341,7 +341,7 @@ class LiveChat:
 
     def read(self, **request: Any) -> list[dict]:
         """A real ``load_session`` on the browser's history state; its reply frames."""
-        from openprogram.interfaces.server.ws_actions.session import handle_load_session
+        from openprogram.interfaces.server.websocket_actions.session import handle_load_session
 
         # A socket's commands run one at a time; a new snapshot closes the last.
         with self._read_lock:
@@ -411,7 +411,7 @@ class LiveChat:
 
     def _cold(self, read: Callable[[Any], list[dict]]) -> list[dict]:
         """Run ``read`` against a store that never saw this run."""
-        from openprogram.runtime.context import session_db
+        from openprogram.runtime.context import session_database
         from openprogram.state.store.session import session_store as session_store_module
         from openprogram.state.store.session.session_store import SessionStore
 
@@ -419,15 +419,15 @@ class LiveChat:
             fresh = SessionStore(self.sessions.root_path)
             # A cold read must not disturb the view the browser holds.
             views = dict(turn_index._views)
-            restore = (session_db.default_db, session_store_module.shared._default_store)
+            restore = (session_database.default_db, session_store_module.shared._default_store)
             with self.server._sessions_lock:
                 held = self.server._sessions.pop(self.session_id, None)
-            session_db.default_db = lambda: fresh
+            session_database.default_db = lambda: fresh
             session_store_module.shared._default_store = fresh
             try:
                 return read(fresh)
             finally:
-                session_db.default_db, session_store_module.shared._default_store = restore
+                session_database.default_db, session_store_module.shared._default_store = restore
                 turn_index._views.clear()
                 turn_index._views.update(views)
                 # A cold store's repairs read as another process's writes here. The
@@ -446,7 +446,7 @@ class LiveChat:
         """The unpaged transcript, read from a store that never saw this run."""
         from openprogram.interfaces.server.transcript import reader
         from openprogram.interfaces.server.transcript.turn_index import get_view
-        from openprogram.interfaces.server.ws_actions.session import handle_load_session
+        from openprogram.interfaces.server.websocket_actions.session import handle_load_session
 
         def read(fresh) -> list[dict]:
             frames: list[dict] = []
@@ -471,14 +471,14 @@ class LiveChat:
 def live_chat(root: Path) -> Iterator[LiveChat]:
     """Yield a :class:`LiveChat` whose every store lives under ``root``."""
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import chat as chat_actions
-    from openprogram.interfaces.server.ws_actions import session as session_actions
+    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
+    from openprogram.interfaces.server.websocket_actions import session as session_actions
     from openprogram.models.providers.catalog import api_registry
     from openprogram.models.providers.streaming.budget import BudgetedRequest
     from openprogram.models.providers.types import Model
     from openprogram.host.worker import lock as worker_lock_module
     from openprogram.runtime.agent import questions
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.conversation.session_settings import session_config
     from openprogram.runtime.conversation import turn_runtime as dispatcher
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
@@ -528,7 +528,7 @@ def live_chat(root: Path) -> Iterator[LiveChat]:
     patch.setattr(BudgetedRequest, "begin", classmethod(lambda *_a, **_k: None))
     patch.setattr("openprogram.runtime.execution.default_store", lambda: store)
     patch.setattr("openprogram.runtime.execution.default_control_service", lambda: control)
-    patch.setattr(session_db, "default_db", lambda: sessions)
+    patch.setattr(session_database, "default_db", lambda: sessions)
     patch.setattr(session_store_module.shared, "_default_store", sessions)
     # Earlier fixtures may materialize the public package's lazy default_store
     # export while its source module is patched. Undo restores that old alias,

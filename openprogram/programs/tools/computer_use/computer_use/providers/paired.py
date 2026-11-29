@@ -169,7 +169,7 @@ def _forward(target: PairedTarget, call_args: dict, call: Call) -> ToolReturn:
     reasons: list[str] = []
     for route in routes:
         try:
-            response = _bounded(lambda: httpx.post(
+            response = _bounded(lambda route=route: httpx.post(
                 f"{route}{PATH}", json=body, headers={"Authorization": f"Bearer {token}"},
                 timeout=httpx.Timeout(read_seconds, connect=CONNECT_SECONDS), trust_env=False), call)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:

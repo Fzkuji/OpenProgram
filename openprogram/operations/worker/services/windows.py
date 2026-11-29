@@ -207,10 +207,11 @@ def stop_if_installed() -> int | None:
 
 
 def restart_if_installed() -> int | None:
-    """Refresh and restart an installed task using the current runtime."""
-    if not _script_path().is_file():
-        return None
-    return install()
+    """Refresh and restart an installed task using the current runtime.
+
+    Installing over a running task restarts it, so this is a start.
+    """
+    return start_if_installed()
 
 
 def install() -> int:

@@ -84,7 +84,7 @@ def register(app):
         from openprogram.runtime.jobs.resource_governance import (
             global_resource_limits, resolve_resource_limits, session_resource_limits,
         )
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         if default_db().get_session(session_id) is None:
             raise KeyError(session_id)
         view = resolve_resource_limits(

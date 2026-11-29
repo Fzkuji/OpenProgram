@@ -80,7 +80,7 @@ def _sender_exists(db: Any, address: str) -> bool:
     """Whether the session a receipt names exists, so a typed look-alike stays the person's own message."""
     session_id = address.split(":", 1)[0]
     if db is None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
     try:

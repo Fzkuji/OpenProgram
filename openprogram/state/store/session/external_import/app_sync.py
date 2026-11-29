@@ -94,7 +94,7 @@ def _claude_items(app_dir: Path, transcripts: dict[str, Path], archived: set[str
         title = str(meta.get("title") or "")
         model = str(meta.get("model") or "")
 
-        def read(path=transcript, title=title, model=model, cwd=meta.get("cwd")) -> ExternalSession:
+        def read(path=transcript, title=title, model=model, cwd=meta.get("cwd")) -> ExternalSession:  # noqa: B008 - binds this row's cwd on purpose
             session = claude_code.parse(path)
             session.title = title or session.title
             session.cwd = session.cwd or cwd

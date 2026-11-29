@@ -12,7 +12,7 @@ from openprogram.programs._authoring.reports.evidence_gate import EvidenceGate, 
 @pytest.fixture
 def records(tmp_path, monkeypatch):
     from openprogram.state.store import SessionStore
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.permissions.authority import owner_authority
     db=SessionStore(tmp_path/'sessions')
     db.create_session('research',agent_id='main')
@@ -31,7 +31,7 @@ def records(tmp_path, monkeypatch):
     add('assistant','assistant','所有实验均已完成，844 个测试通过。')
     add('run','tool','2 passed',caller='assistant',function='bash',status='done',is_error=False,
         extra={'tool_use':{'arguments':{'command':'pytest'}}})
-    monkeypatch.setattr(session_db,'default_db',lambda:db)
+    monkeypatch.setattr(session_database,'default_db',lambda:db)
     yield db,add,owner
     db._save_index()
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from ..quota import SOURCE_ENDPOINT, STATUS_OK, QuotaLimit
+from . import number
 
 PROVIDERS = ("openrouter",)
 VERIFIED = True
@@ -27,22 +28,13 @@ def request(cred: Any) -> tuple[str, dict, Optional[str]]:
     return f"{base}/key", {"Authorization": f"Bearer {cred.token}"}, base
 
 
-def _number(value: Any) -> Optional[float]:
-    if isinstance(value, bool):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def parse(payload: Any, now: float) -> list[QuotaLimit]:
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
         return []
-    limit = _number(data.get("limit"))
-    remaining = _number(data.get("limit_remaining"))
-    used = _number(data.get("usage"))
+    limit = number(data.get("limit"))
+    remaining = number(data.get("limit_remaining"))
+    used = number(data.get("usage"))
     if limit is None and remaining is None and used is None:
         return []
     reset = data.get("limit_reset")

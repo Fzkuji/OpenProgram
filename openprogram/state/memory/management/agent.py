@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..writer_agent import MemoryWriterAgent
-from .. import chat_refs
+from .. import chat_references
 from .config import MemoryConfig
 from .guidance import repair_guidance
 from ..prompts import FEW_SHOT_INSTRUCTIONS, SYSTEM_PROMPT
@@ -21,7 +21,7 @@ from ..workspace_layout import runtime_dir
 def _cite(ref: str) -> str:
     """What the writer pastes into a footnote: the chat link of a message."""
     try:
-        return chat_refs.link(ref)
+        return chat_references.link(ref)
     except ValueError:
         return ref
 

@@ -99,7 +99,7 @@ def _branch_of_last_reply(session_id: str, branch_id: str | None, source) -> str
     if not branch_id or not reply:
         return branch_id
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         return default_db().branch_holding(session_id, reply, prefer=branch_id) or branch_id
     except Exception:
         _log.debug("branch of the last reply not read for %s", session_id, exc_info=True)

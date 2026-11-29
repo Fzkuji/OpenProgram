@@ -96,7 +96,7 @@ def _work_client(tmp_path, monkeypatch):
 
     db = Db()
     monkeypatch.setattr(runtime, "_db", lambda: db)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(runtime, "_turn_running", lambda sid: False)
     monkeypatch.setattr(standing, "_goal", lambda sid: None)
     monkeypatch.setattr(runtime, "_broadcast", lambda frame: None)

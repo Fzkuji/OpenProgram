@@ -73,7 +73,7 @@ PROGRAM_ENTRIES = [weekly_report]</code></pre>
 <thead><tr><th scope="col">可选块</th><th scope="col">告诉模型</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">call_path</code></th><td>栈上的 workflow 函数，例如 <code translate="no">weekly_report → check</code>。<code translate="no">call_path(docs=True)</code> 附带 docstring。</td></tr>
-<tr><th scope="row"><code translate="no">workflow_source</code></th><td>入口函数的源码</td></tr>
+<tr><th scope="row"><code translate="no">program_source</code></th><td>入口函数的源码</td></tr>
 <tr><th scope="row">普通块</th><td>手写，例如 <code translate="no">{"flow": "先起草再审阅，你是第二步。"}</code></td></tr>
 </tbody>
 </table>
@@ -376,4 +376,4 @@ def test_empty_selection_broadens_once(offline):
 </details>
 
 <h2 id="implementation-status">实现状态</h2>
-<p>已实现：角色调用及全部请求部分和四种历史设置、<code translate="no">call_path</code>、<code translate="no">workflow_source</code>；记录；包加载、从版本缓存加载通过检查的提交、watcher 重载、加载状态；<code translate="no">script_roles</code>、<code translate="no">programs check</code>、<code translate="no">list</code>、<code translate="no">run -p/-m</code>；只用文件工具编写，没有 workflow 专用工具或界面；内置 workflow 采用此形式；示例；<code translate="no">resumable</code> 入口的恢复。</p>
+<p>已实现：角色调用及全部请求部分和四种历史设置、<code translate="no">call_path</code>、<code translate="no">program_source</code>；记录；包加载、从版本缓存加载通过检查的提交、watcher 重载、加载状态；<code translate="no">script_roles</code>、<code translate="no">programs check</code>、<code translate="no">list</code>、<code translate="no">run -p/-m</code>；只用文件工具编写，没有 workflow 专用工具或界面；内置 workflow 采用此形式；示例；<code translate="no">resumable</code> 入口的恢复。</p>

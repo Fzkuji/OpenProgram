@@ -21,7 +21,7 @@ def session_dirs(tmp_path, monkeypatch):
 
     for sid in ("s1", "s2"):
         (tmp_path / sid).mkdir()
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: Db())
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: Db())
     monkeypatch.setattr(store, "_publish", lambda *a: None)
     return tmp_path
 

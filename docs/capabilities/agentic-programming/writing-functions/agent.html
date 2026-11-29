@@ -57,7 +57,7 @@ answer = agent("Summarize this text", tools=[])
 <p>The managed loader captures source-defined functions in authorized Program packages, not arbitrary host files or dependencies. List public entries in <code translate="no">PROGRAM_ENTRIES</code>; private helpers keep runtime access without DAG nodes or tool status. Compose deterministically in Python, or supply registered tools for <a href="../choosing-the-next-step/tool-calling.html">model-selected calls</a>.</p>
 <h2>Persistent conversations</h2>
 <pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, TurnRequest
-from openprogram.runtime.context.session_db import default_db
+from openprogram.runtime.context.session_database import default_db
 
 context = Context.for_session(default_db(), "example-conversation",
                               blocks={"reference": "User-supplied reference material"})

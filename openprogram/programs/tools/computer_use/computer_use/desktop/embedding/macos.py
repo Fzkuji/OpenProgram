@@ -22,6 +22,7 @@ Every window id is a window server id (``CGWindowID``).
 """
 from __future__ import annotations
 
+import logging
 import os
 import queue
 import threading
@@ -30,6 +31,8 @@ from typing import Any
 
 from . import EmbedError
 from .keycodes import mac_keycode, modifier_flags, typed_text
+
+_log = logging.getLogger(__name__)
 
 _MIN_SIZE = (120, 80)
 _OWN_PREFIX = "ai.openprogram."
@@ -241,7 +244,8 @@ class MacEmbedder:
             computer._set(record["element"], "AXSize", _ax_value("size", width, height))
             computer._set(record["element"], "AXPosition", _ax_value("point", x, y))
         except Exception:
-            pass
+            # The window may have closed while embedded.
+            _log.debug("window %s not restored to its original frame", window_id, exc_info=True)
 
     # ------------------------------------------------------------------ input
     def input(self, window_id: int, events: list[dict[str, Any]]) -> None:
@@ -276,7 +280,7 @@ class MacEmbedder:
                 self._post(window_id, record, event)
             except Exception:
                 # One event that cannot be posted must not stop the rest.
-                pass
+                _log.debug("input event for window %s not posted", window_id, exc_info=True)
 
     def _post(self, window_id: int, record: dict[str, Any], event: dict[str, Any]) -> None:
         from ..macos.skylight import SUBTYPE_DEFAULT, SUBTYPE_TOUCH, skylight

@@ -10,7 +10,7 @@ from openprogram.programs._authoring.reports.evidence_gate import EvidenceGate
 
 @pytest.fixture
 def originals(tmp_path, monkeypatch):
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.permissions.authority import owner_authority
     from openprogram.runtime.agent.runtime import Runtime
     from openprogram.runtime.agent.call_state import _current_runtime
@@ -40,7 +40,7 @@ def originals(tmp_path, monkeypatch):
             previous = mid
 
     add()
-    monkeypatch.setattr(session_db, "default_db", lambda: db)
+    monkeypatch.setattr(session_database, "default_db", lambda: db)
     runtime = Runtime()
     token = _current_runtime.set(runtime)
     from openprogram.runtime.agent.turn_request import TurnRequest
@@ -219,8 +219,8 @@ def test_prime_live_memory_revocation_after_listing_prevents_native_reads(
         lambda _agent: {
             "memory": {
                 "mode": state["mode"],
-                "read_spaces": ["legacy_global"],
-                "write_space": "legacy_global",
+                "read_spaces": ["global"],
+                "write_space": "global",
             }
         },
     )

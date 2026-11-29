@@ -48,7 +48,7 @@ def test_strict_optional_enum_accepts_null() -> None:
         "type": "object",
         "properties": {
             "query": {"type": "string"},
-            "space": {"type": "string", "enum": ["self", "legacy_global"]},
+            "space": {"type": "string", "enum": ["self", "global"]},
             "mode": {"enum": ["a", "b"]},
             "kind": {"type": "string", "enum": ["x", "y"]},
         },
@@ -63,7 +63,7 @@ def test_strict_optional_enum_accepts_null() -> None:
     )[0]["parameters"]["properties"]
 
     assert converted["space"]["type"] == ["string", "null"]
-    assert converted["space"]["enum"] == ["self", "legacy_global", None]
+    assert converted["space"]["enum"] == ["self", "global", None]
     assert converted["mode"]["enum"] == ["a", "b", None]
     # A required enum stays exact.
     assert converted["kind"]["enum"] == ["x", "y"]

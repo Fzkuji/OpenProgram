@@ -54,7 +54,7 @@ def picked(store, monkeypatch):
         if transport == "rest":
             result = asyncio.run(rest(body))
             return result.status_code, json.loads(result.body)
-        from openprogram.interfaces.server.ws_actions.runtime import handle_switch_model
+        from openprogram.interfaces.server.websocket_actions.runtime import handle_switch_model
         ws = FrameSocket()
         asyncio.run(handle_switch_model(ws, body))
         frame = ws.frames[-1]

@@ -4,12 +4,12 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ..common import keys as keymap
-from ..common.base import (CUE_LEAD_SECONDS, HOVER_SECONDS, MAX_TEXT_CHARS, BadArgument, ComputerUseError,
+from ..cross_platform import keys as keymap
+from ..cross_platform.base import (CUE_LEAD_SECONDS, HOVER_SECONDS, MAX_TEXT_CHARS, BadArgument, ComputerUseError,
     NotDispatched, Report, check_cancelled as _check_cancelled, click_args, click_words as _click_words, find_text,
     scroll_args, seconds_arg as _seconds)
 from .skylight import SUBTYPE_TOUCH
-from ..common.tree import role_name
+from ..cross_platform.tree import role_name
 from .frameworks import _NOT_TEXT_ROLES, _ROW_DEPTH, _TEXT_ROLES, _unlocked
 from .clipboard import utf16_len
 from . import frameworks

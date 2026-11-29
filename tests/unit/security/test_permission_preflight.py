@@ -10,7 +10,7 @@ from openprogram.runtime.permissions.approvals.approval import wrap_with_approva
 from openprogram.runtime.permissions.modes import PermissionRules
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import AssistantMessage, ToolCall
-from openprogram.models.providers.utils.streams.event_stream import EventStream
+from openprogram.models.providers.streams.event_stream import EventStream
 
 
 @pytest.mark.parametrize("blocked", [False, True])

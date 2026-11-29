@@ -1,5 +1,5 @@
 /** Shape of the per-commit metadata + per-item record + detail payload
- *  the backend (ws_actions/context_commits.py) sends. Kept in one file
+ *  the backend (websocket_actions/context_commits.py) sends. Kept in one file
  *  so every subcomponent imports the same source of truth. */
 
 export type StateName = "full" | "aged" | "cleared" | "summarized" | "summary";

@@ -178,7 +178,7 @@ def test_collect_discovers_dated_owner_conversation_without_memory(tmp_path, mon
     from datetime import datetime
     from zoneinfo import ZoneInfo
     from openprogram.state.store import SessionStore
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.permissions.authority import owner_authority
     db = SessionStore(tmp_path / 'sessions')
     db.create_session('weekly', agent_id='main')
@@ -193,7 +193,7 @@ def test_collect_discovers_dated_owner_conversation_without_memory(tmp_path, mon
             'timestamp':datetime.fromisoformat(day).replace(tzinfo=ZoneInfo('Asia/Shanghai')).timestamp(),
             'content':content, **authority})
         predecessor = mid
-    monkeypatch.setattr(session_db, 'default_db', lambda: db)
+    monkeypatch.setattr(session_database, 'default_db', lambda: db)
     monkeypatch.setattr(sources, 'memory_candidates', lambda *a: [])
     found = sources.collect('2026-W37', [str(tmp_path / 'empty')])
     assert [r['text'] for r in found['candidates']] == ['本周腾讯评估仍在运行，尚无最终结论']
@@ -203,11 +203,11 @@ def test_collect_discovers_dated_owner_conversation_without_memory(tmp_path, mon
 
 
 def test_conversation_discovery_honors_read_denial(tmp_path, monkeypatch):
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state.store import SessionStore
     db = SessionStore(tmp_path / 'sessions')
     db.create_session('private', agent_id='main')
-    monkeypatch.setattr(session_db, 'default_db', lambda: db)
+    monkeypatch.setattr(session_database, 'default_db', lambda: db)
     monkeypatch.setattr('openprogram.host.sandbox.validate_read_path', lambda p: 'denied')
     monkeypatch.setattr(db, 'get_messages', lambda *a, **k: (_ for _ in ()).throw(AssertionError('denied conversation read')))
     assert sources.conversation_candidates('2026-W37') == []
@@ -226,7 +226,7 @@ def test_real_sandbox_blocks_cached_conversation_and_public_tool(tmp_path, monke
     from datetime import datetime
     from zoneinfo import ZoneInfo
     from openprogram.state.store import SessionStore
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.permissions.authority import owner_authority
     from openprogram.host.sandbox import SandboxPolicy
     from openprogram.programs.tools.knowledge.read_conversation import read_conversation
@@ -235,7 +235,7 @@ def test_real_sandbox_blocks_cached_conversation_and_public_tool(tmp_path, monke
     db.append_message('private', {'id':'original', 'role':'user', 'content':'PRIVATE_OWNER_REPORT_FACT',
         'timestamp':datetime(2026,9,30,tzinfo=ZoneInfo('Asia/Shanghai')).timestamp(),
         **owner_authority('owner/install/' + 'a' * 16)})
-    monkeypatch.setattr(session_db, 'default_db', lambda: db)
+    monkeypatch.setattr(session_database, 'default_db', lambda: db)
     monkeypatch.setattr(sources, 'memory_candidates', lambda *a: [])
     session_dir = db._session_dir('private')
     file_path = session_dir/'main.jsonl'

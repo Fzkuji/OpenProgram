@@ -7,9 +7,7 @@ from openprogram.runtime.conversation.production_driver.execution import Executi
 from openprogram.runtime.conversation.production_driver.safe_points import SafePointsOperations
 from openprogram.runtime.conversation.production_driver.finalization import FinalizationOperations
 from openprogram.runtime.execution.control.service import RuntimeControlService
-from openprogram.runtime.execution.attempts import AttemptRecord
 from openprogram.runtime.execution.store.store import ExecutionStore
-from openprogram.runtime.execution.model import ExecutionStatus
 from openprogram.runtime.execution.driver import ActivationInput
 
 
@@ -59,14 +57,6 @@ class AgentProductionDriver(ActivationOperations, ExecutionOperations, SafePoint
         from openprogram.runtime.execution.driver import DriverRegistry
 
         return DriverRegistry()
-
-
-    def _execution_session(self, execution_id: str) -> str:
-        assert self.executions is not None
-        execution = self.executions.get_execution(execution_id)
-        if execution is None:
-            raise shared.AgentDriverError("execution_not_found", f"execution not found: {execution_id}")
-        return execution.session_id
 
 
     def _require_live(self, handle: shared.AgentDriverHandle) -> None:

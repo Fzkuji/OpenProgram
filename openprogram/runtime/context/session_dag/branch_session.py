@@ -262,7 +262,7 @@ def copy_tip(session_id: str, *, running: bool, store: Any = None) -> str:
     :class:`BranchSessionError` when nothing finished is left to copy.
     """
     if store is None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         store = default_db()
     session_id = (session_id or "").strip()
     source = store.get_session(session_id) if session_id else None
@@ -296,7 +296,7 @@ def fork_point(session_id: str, msg_id: str, *, store: Any = None) -> Optional[d
     or that prompt is gone (deleted, or withdrawn by a rewind).
     """
     if store is None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         store = default_db()
     source = store.get_session(session_id) if session_id else None
     if source is None or not msg_id:
@@ -358,7 +358,7 @@ def branch_session(
     from openprogram.state.store import SessionNodeWriter
 
     if store is None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         store = default_db()
     session_id = (session_id or "").strip()
     msg_id = (msg_id or "").strip()

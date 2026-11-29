@@ -30,7 +30,7 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 def register(app):
     @app.get("/api/sessions/{session_id}/export")
     async def export_session_file(session_id: str, format: str = "md"):
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.reading.export import FORMATS, export_session
 
         if not _SAFE_ID.match(session_id):

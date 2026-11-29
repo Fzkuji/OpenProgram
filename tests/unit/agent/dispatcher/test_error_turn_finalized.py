@@ -24,7 +24,7 @@ from openprogram.state.store import SessionStore
 @pytest.fixture
 def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionStore:
     store = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: store)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: store)
     return store

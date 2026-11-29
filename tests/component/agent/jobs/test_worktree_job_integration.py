@@ -43,7 +43,7 @@ def _init_repo(path: Path) -> None:
 def store_fixture(tmp_path, monkeypatch):
     """Isolated SessionStore for job persistence."""
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
     s = SessionStore(tmp_path / "sessions-git")
     monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
     monkeypatch.setattr(

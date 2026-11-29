@@ -7,7 +7,7 @@
 <pre translate="no"><code>agent_loop ─ redacting_stream_fn ─ failover_stream_fn ─ snapshot_stream ─ provider
               redact Context  ──────────────────────────────────────▶
               restore events  ◀──────────────────────────────────────</code></pre>
-<p class="note">最外层，在<a href="../reliability/llm-fault-tolerance.zh.html">故障转移</a>之外：一个 vault 覆盖所有候选模型，回复只恢复一次。代码：<code translate="no">openprogram/models/providers/utils/redaction.py</code>。</p>
+<p class="note">最外层，在<a href="../reliability/llm-fault-tolerance.zh.html">故障转移</a>之外：一个 vault 覆盖所有候选模型，回复只恢复一次。代码：<code translate="no">openprogram/models/providers/request_hygiene/redaction.py</code>。</p>
 
 <h2 id="redacting">脱敏</h2>
 <table class="stack">

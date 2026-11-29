@@ -129,7 +129,7 @@ class _WebSocket:
 
 
 def _revert(session_id, turn_id, key):
-    from openprogram.interfaces.server.ws_actions.turn_files.history import handle_revert_turn
+    from openprogram.interfaces.server.websocket_actions.turn_files.history import handle_revert_turn
 
     ws = _WebSocket()
     asyncio.run(handle_revert_turn(ws, {
@@ -172,8 +172,8 @@ def test_the_same_revert_twice_returns_one_result(world, tmp_path, monkeypatch):
 
 def test_a_repeated_send_is_answered_as_that_send(world, monkeypatch):
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.chat import turn
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import _client_request_id
+    from openprogram.interfaces.server.websocket_actions.chat import turn
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import _client_request_id
 
     session_id = "s-repeat-send"
     world.create_session(session_id, "main", title="send")

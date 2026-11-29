@@ -1,20 +1,12 @@
-"""Acceptance tests for the bailian → alibaba-token-plan-cn provider rename.
+"""The alibaba-token-plan-cn provider: its id, registry keys, endpoint and icon.
 
-The provider directory moved from ``providers/bailian/`` into the existing
-``providers/adapters/alibaba_token_plan_cn/`` and its ``provider.json`` id became
-``alibaba-token-plan-cn`` (matching models.dev). An alias
-``bailian → alibaba-token-plan-cn`` keeps old config key/enabled refs live.
-
-Post-Task-3 the registry loads enabled models from config, so these tests
-enable a couple of alibaba-token-plan-cn rows and assert the rename + alias
-invariants over the rebuilt registry (the rename is about the provider id /
-directory, independent of the catalogue-vs-config source).
+The registry loads enabled models from config, so these tests enable a couple
+of alibaba-token-plan-cn rows and check them over the rebuilt registry.
 """
 from __future__ import annotations
 
 import pytest
 
-from openprogram.models.auth.account.aliases import resolve
 from openprogram.models.providers.catalog.models import get_model
 
 from .._registry_fixture import install_registry
@@ -38,13 +30,6 @@ def test_registry_keyed_by_new_provider_id(_enable_alibaba):
 
 def test_get_model_hits_new_id():
     m = get_model("alibaba-token-plan-cn", _SAMPLE_IDS[0])
-    assert m is not None
-    assert m.provider == "alibaba-token-plan-cn"
-
-
-def test_get_model_hits_old_id_via_alias():
-    assert resolve("bailian") == "alibaba-token-plan-cn"
-    m = get_model("bailian", _SAMPLE_IDS[0])
     assert m is not None
     assert m.provider == "alibaba-token-plan-cn"
 

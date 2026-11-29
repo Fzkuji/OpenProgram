@@ -102,7 +102,7 @@ def _owner(execution):
 
 
 def test_parent_opens_the_wait_and_forwards_the_answer(_durable_execution, monkeypatch) -> None:
-    from openprogram.runtime.conversation.process_runner import _bridge_question_to_parent
+    from openprogram.runtime.conversation.process_question_bridge import _bridge_question_to_parent
 
     store, attempts, execution = _durable_execution
     frames = []
@@ -126,7 +126,7 @@ def test_parent_opens_the_wait_and_forwards_the_answer(_durable_execution, monke
 
 
 def test_parent_refuses_a_question_for_another_session(_durable_execution, monkeypatch) -> None:
-    from openprogram.runtime.conversation.process_runner import _bridge_question_to_parent
+    from openprogram.runtime.conversation.process_question_bridge import _bridge_question_to_parent
 
     store, _attempts, execution = _durable_execution
     frames = []
@@ -155,7 +155,7 @@ def test_a_subprocess_question_gets_its_outcome_from_the_parent(monkeypatch) -> 
         registry.deliver(sent[0]["id"], "answered", "luxon")
 
     threading.Thread(target=answer_when_asked, daemon=True).start()
-    with Q.live_workflow_questions(execution_id="e", attempt_id="a", generation=1, producer_id="p"):
+    with Q.live_program_questions(execution_id="e", attempt_id="a", generation=1, producer_id="p"):
         outcome = Q.ask_blocking(session_id="s", kind="ask", prompt="Which?", timeout=30,
                                  on_asked=lambda q: None)
     assert outcome == ("answered", "luxon")

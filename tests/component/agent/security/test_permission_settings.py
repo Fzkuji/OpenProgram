@@ -16,7 +16,7 @@ def permissions(tmp_path, monkeypatch):
     db = SessionStore(tmp_path / "sessions")
     db.create_session("one", "main", permission_mode="ask")
     db.create_session("two", "main", permission_mode="ask")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     return db, local_owner_authority()
 
 def test_version_persistence_and_conflict(permissions):
@@ -65,7 +65,7 @@ def test_no_cross_source_session_or_principal_override(permissions, source, sess
     assert current_permission_request(req).permission_mode == "ask"
 
 def test_authenticated_ws_update_and_scope(permissions, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.permissions import handle_set_permission
+    from openprogram.interfaces.server.websocket_actions.permissions import handle_set_permission
     monkeypatch.setattr("openprogram.interfaces.server.server._broadcast", lambda frame: None)
     async def reconcile(sid): pass
     monkeypatch.setattr("openprogram.runtime.permissions.reconcile_permission_waits", reconcile)

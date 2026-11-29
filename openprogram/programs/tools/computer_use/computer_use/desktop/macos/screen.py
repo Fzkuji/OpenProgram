@@ -27,8 +27,8 @@ import threading
 import time
 from typing import Any, Callable, Iterable
 
-from ..common import keys as keymap
-from ..common.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled
+from ..cross_platform import keys as keymap
+from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled
 from .window_watch import OVERLAY_TITLE
 
 # Both OpenProgram Apps (stable and Dev) and the worker's runtime share this bundle id prefix.

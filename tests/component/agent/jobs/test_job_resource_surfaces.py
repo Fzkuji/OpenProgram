@@ -87,7 +87,7 @@ def _job(*, status: JobStatus = JobStatus.QUEUED) -> Job:
 def test_job_ws_list_and_get_return_the_canonical_resource_dto(
     monkeypatch,
 ) -> None:
-    from openprogram.interfaces.server.ws_actions import job as job_actions
+    from openprogram.interfaces.server.websocket_actions import job as job_actions
 
     queued = _job()
     class Runner:
@@ -145,7 +145,7 @@ def test_job_status_broadcast_uses_canonical_resource_and_omits_failed_read(
 
 
 def test_runtime_snapshot_uses_the_nested_resource_projection(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
 
     resource = {"resource_state": "active"}
     execution = SimpleNamespace(
@@ -181,7 +181,7 @@ def test_tui_settings_keep_configured_value_and_add_session_effective_source(
     monkeypatch,
 ) -> None:
     from openprogram.runtime.jobs.resource_governance import ResourceLimits
-    from openprogram.interfaces.server.ws_actions import settings as settings_actions
+    from openprogram.interfaces.server.websocket_actions import settings as settings_actions
 
     monkeypatch.setattr(
         "openprogram.state.config.read_config",
@@ -213,12 +213,12 @@ def test_resource_limit_rest_returns_resolved_fields_and_owner_puts_override(
     from fastapi.testclient import TestClient
 
     from openprogram.runtime.jobs.resource_governance import ResourceLimits
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.interfaces.server.routes.settings.config import register
 
     db = SessionDB(tmp_path / "sessions")
     db.create_session("session-1", "main")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(
         "openprogram.runtime.jobs.resource_governance.global_resource_limits",
         lambda: ResourceLimits(
@@ -284,7 +284,7 @@ def test_spawn_rejection_transport_preserves_usage_without_inventing_job(
         AdmissionDecision,
         AdmissionRejected,
     )
-    from openprogram.interfaces.server.ws_actions import job as job_actions
+    from openprogram.interfaces.server.websocket_actions import job as job_actions
 
     class Runner:
         def spawn_job(self, **_kwargs):

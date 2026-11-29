@@ -173,7 +173,7 @@ def _provider_tool_decision(hook, snapshot, index, *, result_text=None):
 
 
 def _committed_tool_ids(store, execution_id):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution.agent_journal import TOOL_RESULT
 
     session_id = store.get_execution(execution_id).session_id

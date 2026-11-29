@@ -221,7 +221,7 @@ def process_merge_turn(
     the reply continues that branch even if another one is selected by the
     time it is written. ``None`` takes the branch selected now.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.context_commit.store import save_commit, load_commit_for_head
     from openprogram.state.store.session.context_commit.types import (
         ContextCommit, CURRENT_RULES_VERSION,
@@ -528,7 +528,7 @@ def still_selected(session_id: str, branch_id: str | None) -> bool:
     left only moves that branch (the store already did)."""
     if not branch_id:
         return True
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     return (default_db().get_session(session_id) or {}).get("active_branch_id") == branch_id
 
 

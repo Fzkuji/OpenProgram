@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.runtime.context.session_db import SessionDB
-from openprogram.interfaces.server.ws_actions import project as ws_project
+from openprogram.runtime.context.session_database import SessionDB
+from openprogram.interfaces.server.websocket_actions import project as ws_project
 
 
 class FakeWS:
@@ -32,7 +32,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state.mkdir()
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
     db = SessionDB(state / "projects")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: db)
     return db
 

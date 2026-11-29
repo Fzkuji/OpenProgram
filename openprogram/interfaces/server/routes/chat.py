@@ -7,7 +7,7 @@ Two handlers:
       tool call; see dispatcher.dispatch_forced_tool_call).
 
 Sending a chat message goes through the WS ``chat`` action
-(ws_actions/chat/turn.py) — that path owns the two-stage session naming via
+(websocket_actions/chat/turn.py) — that path owns the two-stage session naming via
 finalize_turn → _maybe_auto_title.
 """
 from __future__ import annotations
@@ -73,7 +73,7 @@ def register(app):
 
         def move_head() -> bool:
             # Under the conversation's lock: runs in its lane, off the loop.
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             db = default_db()
             if not db.message_exists(session_id, pivot_id):
                 return False
@@ -113,7 +113,7 @@ def register(app):
         """
         import json as _json
         from openprogram.interfaces.server import server as _s
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         session_id = (body or {}).get("session_id")
         if not session_id:
@@ -174,7 +174,7 @@ def register(app):
         is registered when it has none yet.
         """
         from openprogram.state.store.session import external_import as _ext
-        from openprogram.interfaces.server.ws_actions.session import broadcast_sessions_list
+        from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_list
         body = body or {}
         agents = [a for a in (body.get("agents") or _ext.AGENTS) if a in _ext.AGENTS]
         paths = body.get("paths")
@@ -240,8 +240,8 @@ def register(app):
         anchor = None
         fork_of = body.get("fork_of_node")
         if fork_of and session_id:
-            from openprogram.runtime.context.session_db import default_db
-            from openprogram.interfaces.server.ws_actions.chat import _call_predecessor
+            from openprogram.runtime.context.session_database import default_db
+            from openprogram.interfaces.server.websocket_actions.chat import _call_predecessor
             try:
                 # Read under the conversation's lock: off the event loop.
                 from openprogram.state.store.session.conversation_work import (
@@ -289,7 +289,7 @@ def register(app):
             dispatch_options["origin_window_id"] = effective_window_id
         if surface_ref:
             dispatch_options["surface_ref"] = surface_ref
-        from openprogram.interfaces.server.ws_actions.chat.turn_request import client_request_id_of
+        from openprogram.interfaces.server.websocket_actions.chat.turn_request import client_request_id_of
         request_id = client_request_id_of(body)
         if request_id:
             dispatch_options["client_request_id"] = request_id
@@ -404,7 +404,7 @@ def run_agent_method_call(
     conv = _s._get_or_create_session(session_id)
     session_id = conv["id"]
     if project_id:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.project import project_store as _projects
 
         if _projects.get_project(project_id) is None:
@@ -477,7 +477,7 @@ def run_agent_method_call(
         anchor_msg_id = ""
     try:
         work_dir = _resolve_work_dir(session_id)
-        from openprogram.runtime.context.session_db import default_db as _rc_db2
+        from openprogram.runtime.context.session_database import default_db as _rc_db2
         agent_id = (
             (_rc_db2().get_session(session_id) or {}).get("agent_id")
             or _s._default_agent_id()
@@ -512,7 +512,7 @@ def run_agent_method_call(
     # (empty session, or a legacy retry) resolves to a real node. No
     # anchor row is written for the run itself.
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.nodes import Call as _C, ROLE_USER as _RU
         from openprogram.state.store import SessionNodeWriter as _GS
         _db = default_db()
@@ -803,7 +803,7 @@ def run_agent_method_call(
             # Without this the session shows "running" forever (the
             # chat path clears it when its run thread finishes; the
             # fn-form path never did — only set it on start). Mirrors
-            # ws_actions/chat/turn_launch.py (_canonical_runner).
+            # websocket_actions/chat/turn_launch.py (_canonical_runner).
             try:
                 if _s._finish_owned_run(session_id, msg_id):
                     _s._emit_running_task_event(
@@ -887,7 +887,7 @@ def run_agent_method_call(
     # Broadcast the current list once so every connected client's
     # sidebar shows the new conversation immediately.
     try:
-        from openprogram.interfaces.server.ws_actions.session import broadcast_sessions_list
+        from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_list
         broadcast_sessions_list()
     except Exception:
         # The session exists; sidebars pick it up on their next list fetch.

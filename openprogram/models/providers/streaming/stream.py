@@ -12,10 +12,10 @@ from typing import AsyncGenerator, Awaitable, Callable
 
 from ..catalog.api_registry import get_api_provider
 from .budget import BudgetedRequest
-from ..utils.failures import request_repair
+from ..failures import request_repair
 from .first_token import FirstToken
 from .resend import Resend, reached_provider
-from ..utils.streams.stream_idle import bounds_own_stream_idle, event_idle_timeout_s, idle_bounded
+from ..streams.stream_idle import bounds_own_stream_idle, event_idle_timeout_s, idle_bounded
 from ..usage_port import begin_request, check_request, settle_check
 from ..recording.capture import RequestSlot, bind_slot
 from ..types import (
@@ -41,7 +41,7 @@ def _job_operation_deadline():
         current_job_operation_timeout,
         record_current_job_activity,
     )
-    from openprogram.models.providers.utils.http_transport.deadline import (
+    from openprogram.models.providers.http_transport.deadline import (
         get_deadline,
         reset_deadline,
         set_deadline,
@@ -406,7 +406,7 @@ async def _metered(stream_fn, model: Model, context, opts, budget, receipt=None,
             yield event
     except BaseException:
         import asyncio
-        from ..utils.streams.event_stream import close_stream
+        from ..streams.event_stream import close_stream
         task = asyncio.current_task()
         stopping = bool(task and task.cancelling()) or bool(opts.signal and opts.signal.is_set())
         await close_stream(events, timeout=0.5 if stopping else None)

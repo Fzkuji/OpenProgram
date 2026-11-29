@@ -95,7 +95,7 @@ def path_key(path: str, env: str = LOCAL_ENV) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
-def _current_anchor() -> Optional[str]:
+def current_anchor() -> Optional[str]:
     """The node of the turn in flight that a read is recorded against: its
     reply (a tool run in a subprocess carries ``<reply>|node:<id>``)."""
     try:
@@ -144,7 +144,7 @@ def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float]]:
 def record_baseline(session_id: str, env: str, path: str, digest: str, size: int) -> Optional[dict]:
     """Record what the turn in flight saw of ``path``; the record, or
     ``None`` outside a turn (then only this process remembers it)."""
-    anchor = _current_anchor()
+    anchor = current_anchor()
     ledger = _ledger(session_id) if anchor else None
     if ledger is None:
         return None
@@ -173,7 +173,7 @@ def branch_baseline(session_id: str, env: str, path: str) -> tuple[bool, Optiona
     """``(tracked, record)``: whether the branch's history decides (a turn
     is in flight on a recorded line) and, if so, the newest record of
     ``path`` on that line since its latest compaction."""
-    anchor = _current_anchor()
+    anchor = current_anchor()
     ledger = _ledger(session_id) if anchor else None
     if ledger is None:
         return False, None

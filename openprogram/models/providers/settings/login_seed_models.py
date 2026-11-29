@@ -67,15 +67,3 @@ def enable_default_models_on_login(provider_id: str) -> list[str]:
         _update_providers_cfg(seed)
     return written
 
-
-def seed_default_models_if_logged_in(provider_id: str) -> list[str]:
-    """First-run convenience: if credentials for ``provider_id`` already exist
-    (e.g. adopted from a vendor CLI) and the provider has no spec rows yet,
-    enable the default set. No-op otherwise. Best-effort — never raises."""
-    try:
-        if _has_credentials(provider_id):
-            return enable_default_models_on_login(provider_id)
-    except Exception:
-        # First-run convenience only: the user can still enable models by hand.
-        _log.debug("default model seeding skipped for %s", provider_id, exc_info=True)
-    return []

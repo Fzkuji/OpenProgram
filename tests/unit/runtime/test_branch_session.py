@@ -27,7 +27,7 @@ from openprogram.state.store.session.session_store import SessionStore
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     s = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: s)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: s)
     yield s
     s.close()
 
@@ -283,7 +283,7 @@ def broadcasts(monkeypatch):
 
 
 def test_ws_action_result_frame(store, broadcasts):
-    from openprogram.interfaces.server.ws_actions import branch as branch_actions
+    from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     _seed(store)
     assert branch_actions.ACTIONS["branch_session"] is branch_actions.handle_branch_session
@@ -341,7 +341,7 @@ def test_rest_route_without_a_message_copies_up_to_head(store, broadcasts):
 def test_session_load_reports_lineage(store):
     """A whole copy reports no message; a fork names the prompt it
     branched at and the start of its text."""
-    from openprogram.interfaces.server.ws_actions.session.load import _branched_from
+    from openprogram.interfaces.server.websocket_actions.session.load import _branched_from
 
     _seed(store)
     copy = branch_session("src", "u3_reply", store=store)
@@ -379,7 +379,7 @@ def test_fork_point_preview_and_missing_prompt(store):
 
 def test_route_marks_a_fork_but_not_a_copy_to_the_tip(store, monkeypatch):
     from openprogram.interfaces.server import server as _srv
-    from openprogram.interfaces.server.ws_actions.branch import run_branch_session
+    from openprogram.interfaces.server.websocket_actions.branch import run_branch_session
 
     monkeypatch.setattr(_srv, "_broadcast", lambda *a, **k: None)
     monkeypatch.setattr(_srv, "_is_run_active", lambda _sid: False)

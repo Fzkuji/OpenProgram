@@ -9,7 +9,7 @@ import pytest
 
 
 def test_child_webtab_bridge_round_trips_one_request():
-    from openprogram.runtime.conversation.process_runner import _new_child_webtab_bridge
+    from openprogram.runtime.conversation.process_webtab_bridge import _new_child_webtab_bridge
 
     events = Queue()
     request, handle_answer = _new_child_webtab_bridge(events)
@@ -34,8 +34,8 @@ def test_child_webtab_bridge_round_trips_one_request():
 
 
 def test_parent_webtab_bridge_rejects_unknown_operations(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     replies = Queue()
     called = []
@@ -45,7 +45,7 @@ def test_parent_webtab_bridge_rejects_unknown_operations(monkeypatch):
         lambda command, timeout: called.append((command, timeout)) or {"ok": True},
     )
 
-    process_runner._bridge_webtab_to_parent(
+    process_webtab_bridge._bridge_webtab_to_parent(
         {"req_id": "bad", "command": {"op": "close"}, "timeout": 99},
         replies,
     )
@@ -58,14 +58,14 @@ def test_parent_webtab_bridge_rejects_unknown_operations(monkeypatch):
 
 
 def test_parent_webtab_bridge_result_crosses_process_queue(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     expected = {"ok": True, "tab_id": "tab-1", "target_id": "target-1"}
     monkeypatch.setattr(webtab, "_request", lambda command, timeout: expected)
     replies = multiprocessing.get_context("spawn").Queue()
     try:
-        process_runner._bridge_webtab_to_parent(
+        process_webtab_bridge._bridge_webtab_to_parent(
             {"req_id": "active", "command": {"op": "active"}, "timeout": 1},
             replies,
         )
@@ -79,8 +79,8 @@ def test_parent_webtab_bridge_result_crosses_process_queue(monkeypatch):
 
 
 def test_parent_webtab_bridge_forwards_exact_screenshot(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     seen = []
     monkeypatch.setattr(
@@ -92,7 +92,7 @@ def test_parent_webtab_bridge_forwards_exact_screenshot(monkeypatch):
         },
     )
     replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "screenshot",
         "command": {
             "op": "screenshot",
@@ -114,8 +114,8 @@ def test_parent_webtab_bridge_forwards_exact_screenshot(monkeypatch):
 
 
 def test_parent_webtab_bridge_forwards_open_to_request_open_tab(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     seen = []
     monkeypatch.setattr(
@@ -126,7 +126,7 @@ def test_parent_webtab_bridge_forwards_open_to_request_open_tab(monkeypatch):
         },
     )
     replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "open",
         "command": {"op": "open", "url": "https://example.com/"},
         "timeout": 2,
@@ -147,8 +147,8 @@ def test_parent_webtab_bridge_forwards_open_to_request_open_tab(monkeypatch):
 def test_parent_webtab_bridge_borrows_visible_page_without_created_proof(
     monkeypatch, ownership,
 ):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     activated = []
     closed = []
@@ -179,7 +179,7 @@ def test_parent_webtab_bridge_borrows_visible_page_without_created_proof(
     tracked = {}
     allowed = set()
     open_replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "visible-open",
         "command": {"op": "open", "url": "https://example.com/"},
         "timeout": 2,
@@ -188,7 +188,7 @@ def test_parent_webtab_bridge_borrows_visible_page_without_created_proof(
     assert open_replies.get(timeout=1)["result"]["ok"] is True
 
     activate_replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "visible-activate",
         "command": {"op": "activate", "binding_id": "surface-visible"},
         "timeout": 2,
@@ -208,7 +208,7 @@ def test_parent_webtab_bridge_borrows_visible_page_without_created_proof(
     assert activated[0][0] == "surface-visible"
 
     close_replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "visible-close",
         "command": {"op": "close", "binding_id": "surface-visible"},
         "timeout": 2,
@@ -225,15 +225,15 @@ def test_parent_webtab_bridge_borrows_visible_page_without_created_proof(
     monkeypatch.setattr(
         webtab, "release_binding", lambda binding_id: released.append(binding_id),
     )
-    assert process_runner._cleanup_bridged_webtabs(tracked) == []
+    assert process_webtab_bridge._cleanup_bridged_webtabs(tracked) == []
     assert closed == []
     assert released == ["surface-visible"]
     assert tracked == {}
 
 
 def test_parent_webtab_bridge_targets_background_open(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     other = object()
     owner = object()
@@ -278,7 +278,7 @@ def test_parent_webtab_bridge_targets_background_open(monkeypatch):
         "window_id": "window-2",
         "background": True,
     }
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "background-open",
         "command": command,
         "timeout": 2,
@@ -304,8 +304,8 @@ def test_parent_webtab_bridge_targets_background_open(monkeypatch):
 def test_scheduled_run_background_open_passes_the_worker(monkeypatch):
     """Both halves together: the command a scheduled run's child makes for a
     background open is one the Worker serving that run accepts."""
-    from openprogram.runtime.conversation import process_runner, surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge, surface_context
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     monkeypatch.setattr(webtab, "registered_desktop_windows", lambda: [(owner, "window-2", 7)])
@@ -320,7 +320,7 @@ def test_scheduled_run_background_open_passes_the_worker(monkeypatch):
         replies = Queue()
         monkeypatch.delenv("OPENPROGRAM_IN_AGENTIC_SUBPROCESS")
         try:
-            process_runner._bridge_webtab_to_parent(
+            process_webtab_bridge._bridge_webtab_to_parent(
                 {"req_id": "open", "command": command, "timeout": timeout}, replies, {},
                 allowed_window_id="window-2",
             )
@@ -343,8 +343,8 @@ def test_scheduled_run_background_open_passes_the_worker(monkeypatch):
 def test_parent_background_open_response_timeout_requires_manual_cleanup(
     monkeypatch,
 ):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     command = {
@@ -371,7 +371,7 @@ def test_parent_background_open_response_timeout_requires_manual_cleanup(
 
     replies = Queue()
     tracked = {}
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "background-open-timeout",
         "command": command,
         "timeout": 2,
@@ -416,8 +416,8 @@ def test_parent_background_open_response_timeout_requires_manual_cleanup(
 def test_parent_webtab_bridge_rolls_back_unusable_open_result(
     monkeypatch, open_result,
 ):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     seen = []
@@ -450,7 +450,7 @@ def test_parent_webtab_bridge_rolls_back_unusable_open_result(
         "window_id": "window-1",
         "background": True,
     }
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "background-open-unusable",
         "command": command,
         "timeout": 2,
@@ -483,8 +483,8 @@ def test_parent_webtab_bridge_rolls_back_unusable_open_result(
 def test_parent_webtab_bridge_does_not_close_unowned_invalid_page(
     monkeypatch, ownership,
 ):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     seen = []
@@ -513,7 +513,7 @@ def test_parent_webtab_bridge_does_not_close_unowned_invalid_page(
         "url": "https://example.com/",
         "window_id": "window-1",
     }
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "reused-visible-invalid",
         "command": command,
         "timeout": 2,
@@ -529,8 +529,8 @@ def test_parent_webtab_bridge_does_not_close_unowned_invalid_page(
 def test_parent_webtab_bridge_retries_rejected_identity_rollback(
     monkeypatch, close_results,
 ):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     close_calls = []
@@ -559,7 +559,7 @@ def test_parent_webtab_bridge_retries_rejected_identity_rollback(
     monkeypatch.setattr(webtab, "release_binding", lambda _binding_id: None)
     replies = Queue()
     tracked = {}
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "background-open-cleanup-rejected",
         "command": {
             "op": "open",
@@ -579,7 +579,7 @@ def test_parent_webtab_bridge_retries_rejected_identity_rollback(
         assert result["success"] is False
         assert result["infeasible_declared"] is True
         assert next(iter(tracked.values()))["cleanup_exhausted"] is True
-        failures = process_runner._cleanup_bridged_webtabs(tracked)
+        failures = process_webtab_bridge._cleanup_bridged_webtabs(tracked)
         assert failures == [{
             "binding_id": next(iter(tracked)),
             "window_id": "window-1",
@@ -592,8 +592,8 @@ def test_parent_webtab_bridge_retries_rejected_identity_rollback(
 
 
 def test_parent_webtab_bridge_rejects_background_open_outside_origin(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     calls = []
     monkeypatch.setattr(
@@ -602,7 +602,7 @@ def test_parent_webtab_bridge_rejects_background_open_outside_origin(monkeypatch
         lambda: calls.append("registered") or [],
     )
     replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "background-open-other-window",
         "command": {
             "op": "open",
@@ -620,8 +620,8 @@ def test_parent_webtab_bridge_rejects_background_open_outside_origin(monkeypatch
 
 
 def test_parent_webtab_bridge_targets_background_close(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     seen = []
@@ -661,7 +661,7 @@ def test_parent_webtab_bridge_targets_background_close(monkeypatch):
         "window_id": "window-1",
         "tab_id": "tab-background",
     }
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "background-close",
         "command": command,
         "timeout": 2,
@@ -674,8 +674,8 @@ def test_parent_webtab_bridge_targets_background_close(monkeypatch):
 
 
 def test_parent_webtab_bridge_rejects_exact_close_for_unowned_page(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     calls = []
     monkeypatch.setattr(
@@ -694,7 +694,7 @@ def test_parent_webtab_bridge_rejects_exact_close_for_unowned_page(monkeypatch):
         lambda *_args, **_kwargs: calls.append("close") or {"ok": True},
     )
     replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "unowned-close",
         "command": {
             "op": "close",
@@ -711,8 +711,8 @@ def test_parent_webtab_bridge_rejects_exact_close_for_unowned_page(monkeypatch):
 
 
 def test_parent_webtab_bridge_rejects_binding_close_for_borrowed_page(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     calls = []
     monkeypatch.setattr(
@@ -729,7 +729,7 @@ def test_parent_webtab_bridge_rejects_binding_close_for_borrowed_page(monkeypatc
         },
     }
     replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "borrowed-close",
         "command": {"op": "close", "binding_id": "surface-user"},
         "timeout": 2,
@@ -746,7 +746,7 @@ def test_parent_webtab_bridge_rejects_binding_close_for_borrowed_page(monkeypatc
 def test_parent_webtab_bridge_captures_origin_pages_as_borrowed_bindings(
     monkeypatch,
 ):
-    from openprogram.runtime.conversation import process_runner
+    from openprogram.runtime.conversation import process_webtab_bridge
     from openprogram.runtime.conversation import surface_context
 
     captured = {
@@ -767,7 +767,7 @@ def test_parent_webtab_bridge_captures_origin_pages_as_borrowed_bindings(
     replies = Queue()
     tracked = {}
     allowed_bindings = set()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "capture-origin",
         "command": {
             "op": "capture_pages",
@@ -798,7 +798,7 @@ def test_parent_webtab_bridge_captures_origin_pages_as_borrowed_bindings(
     {"op": "capture_pages", "binding_id": "binding-outside-run"},
 ])
 def test_parent_webtab_bridge_rejects_page_capture_outside_origin(monkeypatch, command):
-    from openprogram.runtime.conversation import process_runner
+    from openprogram.runtime.conversation import process_webtab_bridge
     from openprogram.runtime.conversation import surface_context
 
     calls = []
@@ -808,7 +808,7 @@ def test_parent_webtab_bridge_rejects_page_capture_outside_origin(monkeypatch, c
         lambda context: calls.append(context) or {},
     )
     replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "capture-other",
         "command": command,
         "timeout": 2,
@@ -823,9 +823,9 @@ def test_parent_webtab_bridge_rejects_page_capture_outside_origin(monkeypatch, c
 def test_parent_webtab_bridge_keeps_prior_borrowed_binding_for_live_session(
     monkeypatch,
 ):
-    from openprogram.runtime.conversation import process_runner
+    from openprogram.runtime.conversation import process_webtab_bridge
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     captures = iter([
         {
@@ -856,7 +856,7 @@ def test_parent_webtab_bridge_keeps_prior_borrowed_binding_for_live_session(
     allowed = set()
     for req_id in ("capture-1", "capture-2"):
         replies = Queue()
-        process_runner._bridge_webtab_to_parent({
+        process_webtab_bridge._bridge_webtab_to_parent({
             "req_id": req_id,
             "command": {"op": "capture_pages", "window_id": "window-1"},
             "timeout": 2,
@@ -875,7 +875,7 @@ def test_parent_webtab_bridge_keeps_prior_borrowed_binding_for_live_session(
         lambda binding_id, **_kwargs: activated.append(binding_id) or {"ok": True},
     )
     replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "activate-prior-session-binding",
         "command": {"op": "activate", "binding_id": "surface-1"},
         "timeout": 2,
@@ -888,8 +888,8 @@ def test_parent_webtab_bridge_keeps_prior_borrowed_binding_for_live_session(
 def test_parent_webtab_bridge_closes_page_when_binding_registration_fails(
     monkeypatch,
 ):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     commands = []
@@ -922,7 +922,7 @@ def test_parent_webtab_bridge_closes_page_when_binding_registration_fails(
     )
     replies = Queue()
     owned = {}
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "binding-race",
         "command": {
             "op": "open",
@@ -953,8 +953,8 @@ def test_parent_webtab_bridge_closes_page_when_binding_registration_fails(
 
 
 def test_parent_cleans_background_page_after_child_termination(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     closed = []
@@ -983,7 +983,7 @@ def test_parent_cleans_background_page_after_child_termination(monkeypatch):
         },
     }
 
-    process_runner._cleanup_bridged_webtabs(owned)
+    process_webtab_bridge._cleanup_bridged_webtabs(owned)
 
     assert closed == [(owner, {
         "op": "close",
@@ -997,8 +997,8 @@ def test_parent_cleans_background_page_after_child_termination(monkeypatch):
 def test_parent_cleanup_uses_recorded_owner_after_binding_is_invalidated(
     monkeypatch,
 ):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     closed = []
@@ -1024,7 +1024,7 @@ def test_parent_cleanup_uses_recorded_owner_after_binding_is_invalidated(
         },
     }
 
-    process_runner._cleanup_bridged_webtabs(tracked)
+    process_webtab_bridge._cleanup_bridged_webtabs(tracked)
 
     assert closed == [(owner, {
         "op": "close",
@@ -1036,8 +1036,8 @@ def test_parent_cleanup_uses_recorded_owner_after_binding_is_invalidated(
 
 
 def test_parent_cleanup_preserves_identity_when_close_is_rejected(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     released = []
@@ -1060,7 +1060,7 @@ def test_parent_cleanup_preserves_identity_when_close_is_rejected(monkeypatch):
         },
     }
 
-    failures = process_runner._cleanup_bridged_webtabs(tracked)
+    failures = process_webtab_bridge._cleanup_bridged_webtabs(tracked)
 
     assert failures == [{
         "binding_id": "surface-background",
@@ -1077,7 +1077,7 @@ def test_timeout_waits_for_late_open_cleanup_failure(
     monkeypatch, open_timeout,
 ):
     from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     open_started = threading.Event()
@@ -1211,8 +1211,8 @@ def test_timeout_waits_for_late_open_cleanup_failure(
 
 
 def test_parent_cleanup_only_releases_borrowed_page_binding(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     closed = []
     released = []
@@ -1233,7 +1233,7 @@ def test_parent_cleanup_only_releases_borrowed_page_binding(monkeypatch):
         },
     }
 
-    process_runner._cleanup_bridged_webtabs(borrowed)
+    process_webtab_bridge._cleanup_bridged_webtabs(borrowed)
 
     assert closed == []
     assert released == ["surface-existing"]
@@ -1241,8 +1241,8 @@ def test_parent_cleanup_only_releases_borrowed_page_binding(monkeypatch):
 
 
 def test_parent_webtab_bridge_forwards_close_binding(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     seen = []
     monkeypatch.setattr(
@@ -1253,7 +1253,7 @@ def test_parent_webtab_bridge_forwards_close_binding(monkeypatch):
         },
     )
     replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "close",
         "command": {"op": "close", "binding_id": "surface-1"},
         "timeout": 1,
@@ -1264,8 +1264,8 @@ def test_parent_webtab_bridge_forwards_close_binding(monkeypatch):
 
 
 def test_parent_webtab_bridge_forwards_expected_binding_revisions(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     seen = []
     monkeypatch.setattr(
@@ -1277,7 +1277,7 @@ def test_parent_webtab_bridge_forwards_expected_binding_revisions(monkeypatch):
     )
     replies = Queue()
 
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "bound",
         "command": {
             "op": "activate",
@@ -1300,7 +1300,7 @@ def test_parent_webtab_bridge_forwards_expected_binding_revisions(monkeypatch):
 
 
 def test_multiwindow_bindings_remain_isolated_under_concurrency(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owners = [object(), object()]
     bindings = []
@@ -1356,13 +1356,13 @@ def test_multiwindow_bindings_remain_isolated_under_concurrency(monkeypatch):
 
 
 def test_parent_owns_page_session_attribution(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.runtime.conversation import process_webtab_bridge
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     seen = []
     monkeypatch.setattr(webtab, "request_open_tab", lambda url, timeout, **kwargs:
                         seen.append(kwargs) or {"ok": False})
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "attribution",
         "command": {"op": "open", "url": "https://example.com/", "session_id": "forged"},
     }, Queue(), session_id="actual-session")
@@ -1370,7 +1370,7 @@ def test_parent_owns_page_session_attribution(monkeypatch):
 
 
 def test_parent_page_inventory_uses_trusted_session_context_and_restores_it(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
+    from openprogram.runtime.conversation import process_webtab_bridge
     from openprogram.runtime.conversation import surface_context
     from openprogram.runtime.execution.run_control import (
         get_current_session_id,
@@ -1385,7 +1385,7 @@ def test_parent_page_inventory_uses_trusted_session_context_and_restores_it(monk
     monkeypatch.setattr(surface_context, "capture_pages", capture)
     token = set_current_session_id("unrelated-parent-context")
     try:
-        process_runner._bridge_webtab_to_parent(
+        process_webtab_bridge._bridge_webtab_to_parent(
             {"req_id": "request", "command": {"op": "capture_pages", "window_id": "main", "session_id": "forged"}},
             Queue(), allowed_window_id="main", session_id="trusted-conversation",
         )
@@ -1397,13 +1397,13 @@ def test_parent_page_inventory_uses_trusted_session_context_and_restores_it(monk
 
 def test_private_page_cleanup_retains_trusted_session_after_executor_context_ends(monkeypatch):
     import json
-    from openprogram.runtime.conversation import process_runner
+    from openprogram.runtime.conversation import process_webtab_bridge
     from openprogram.runtime.execution.run_control import get_current_session_id
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = object()
     sent = []
-    monkeypatch.setattr(process_runner, "_open_bridged_webtab", lambda *args, **kwargs: {
+    monkeypatch.setattr(process_webtab_bridge, "_open_bridged_webtab", lambda *args, **kwargs: {
         "ok": True, "created": True, "reused": False,
         "binding_id": "cleanup-binding", "window_id": "main", "tab_id": "private-page",
     })
@@ -1416,12 +1416,12 @@ def test_private_page_cleanup_retains_trusted_session_after_executor_context_end
     def execute_and_cleanup():
         assert not get_current_session_id()
         tracked = {}
-        process_runner._bridge_webtab_to_parent({"command": {
+        process_webtab_bridge._bridge_webtab_to_parent({"command": {
             "op": "open", "background": True, "window_id": "main",
             "url": "https://private.test", "session_id": "forged-owner",
         }}, Queue(), session_id="trusted-owner", tracked_pages=tracked)
         assert not get_current_session_id()
-        return process_runner._cleanup_bridged_webtabs(tracked), tracked
+        return process_webtab_bridge._cleanup_bridged_webtabs(tracked), tracked
     with ThreadPoolExecutor(max_workers=1) as executor:
         failures, remaining = executor.submit(execute_and_cleanup).result(timeout=30)
     assert sent and all(item.get("session_id") == "trusted-owner" for item in sent)
@@ -1430,7 +1430,7 @@ def test_private_page_cleanup_retains_trusted_session_after_executor_context_end
 
 
 def test_parent_webtab_bridge_marks_disconnected_desktop_for_child_wait(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
+    from openprogram.runtime.conversation import process_webtab_bridge
     from openprogram.runtime.conversation import surface_context
 
     def unavailable(_context):
@@ -1440,7 +1440,7 @@ def test_parent_webtab_bridge_marks_disconnected_desktop_for_child_wait(monkeypa
 
     monkeypatch.setattr(surface_context, "capture_pages", unavailable)
     replies = Queue()
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "capture-restarting",
         "command": {"op": "capture_pages", "window_id": "window-1"},
         "timeout": 2,
@@ -1452,7 +1452,7 @@ def test_parent_webtab_bridge_marks_disconnected_desktop_for_child_wait(monkeypa
 
 
 def test_parent_webtab_bridge_relists_origin_window_after_binding_revoked(monkeypatch):
-    from openprogram.runtime.conversation import process_runner
+    from openprogram.runtime.conversation import process_webtab_bridge
     from openprogram.runtime.conversation import surface_context
 
     seen = []
@@ -1476,7 +1476,7 @@ def test_parent_webtab_bridge_relists_origin_window_after_binding_revoked(monkey
     replies = Queue()
     tracked = {}
     allowed = {"binding-old"}
-    process_runner._bridge_webtab_to_parent({
+    process_webtab_bridge._bridge_webtab_to_parent({
         "req_id": "capture-after-restart",
         "command": {"op": "capture_pages", "binding_id": "binding-old"},
         "timeout": 2,

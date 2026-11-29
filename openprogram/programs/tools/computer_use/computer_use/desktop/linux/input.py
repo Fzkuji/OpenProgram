@@ -4,8 +4,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 import time
 
-from ..common import keys as keymap
-from ..common.base import HOVER_SECONDS, BadArgument, NotDispatched, click_args, click_words, scroll_args, seconds_arg
+from ..cross_platform import keys as keymap
+from ..cross_platform.base import HOVER_SECONDS, BadArgument, NotDispatched, click_args, click_words, scroll_args, seconds_arg
 from .x11 import NOTCHES_PER_PAGE, PIXELS_PER_NOTCH, WindowState, _BUTTONS, _MODIFIERS, _PRIMARY, _atspi, _stacking
 from . import x11
 

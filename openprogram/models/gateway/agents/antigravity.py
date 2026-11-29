@@ -77,7 +77,7 @@ def gateway_url(at: Wiring) -> str:
 
 
 def catalog_url(at: Wiring) -> str:
-    from ..models_info import ANTIGRAVITY_FORMAT
+    from ..model_information import ANTIGRAVITY_FORMAT
     return at.base("openai-chat") + "/models?format=" + ANTIGRAVITY_FORMAT
 
 
@@ -86,12 +86,12 @@ def start_on(model: str, current: str, effort: str = "") -> str:
     level the file starts it on stays when the catalog lists it, else the
     one its picker starts it on (``models_info.antigravity_model``)."""
     from ..conversion import asked_at
-    from ..models_info import antigravity_model
+    from ..model_information import antigravity_model
     to = antigravity_model(model, effort)
     base, level = asked_at(current)
     if level and base == model and to != model:
         from ..conversion import enabled_model_refs
-        from ..models_info import antigravity_fit
+        from ..model_information import antigravity_fit
         rows = enabled_model_refs()
         for index, levels in antigravity_fit(rows, model):
             if rows[index]["id"] == model and level in levels:
@@ -113,7 +113,7 @@ def _wire(at: Wiring) -> list[Write]:
     if was.get("model") == at.model and current:
         # a new effort starts the model picked in the app at it (magpie startOn)
         from ..conversion import asked_at
-        from ..models_info import antigravity_model
+        from ..model_information import antigravity_model
         model = current if was.get("effort", "") == effort else antigravity_model(asked_at(current)[0], effort)
     else:
         model = start_on(at.model, current, effort)

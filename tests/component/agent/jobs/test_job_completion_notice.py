@@ -29,7 +29,7 @@ def runner_lifecycle(monkeypatch):
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
     from openprogram.runtime.jobs import notices
 
     s = SessionStore(tmp_path / "sessions-git")

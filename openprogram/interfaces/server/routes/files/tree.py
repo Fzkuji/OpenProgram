@@ -195,33 +195,19 @@ def register(app):
             if not getattr(t, "_is_agent_method", False)
         )
 
-    # These two profiles always exist, cannot be modified or deleted.
-    IMMUTABLE_PROFILES = ("FULL", "BUILT-IN")
-
+    # These two profiles always exist with this content.
     def _ensure_defaults(data: dict) -> dict:
         """Ensure the two immutable profiles exist with correct content."""
         profiles = data.setdefault("profiles", {})
         profiles["FULL"] = _all_tool_names()
         profiles["BUILT-IN"] = _builtin_tool_names()
-        # Clean up legacy profiles that are now redundant
-        for legacy in ("full", "default"):
-            if legacy in profiles:
-                del profiles[legacy]
         data.setdefault("active", "FULL")
-        if data["active"] in ("full", "default"):
-            data["active"] = "FULL"
         return data
 
     def _load_profiles() -> dict:
         from openprogram.programs._host.meta_storage import load_functions_meta
 
-        data = load_functions_meta(
-            {"profiles": {"full": _all_tool_names()}, "active": "full"},
-        )
-        # migrate old {folders:} shape if present
-        if "folders" in data and "profiles" not in data:
-            data["profiles"] = data.pop("folders")
-        return data
+        return load_functions_meta({"profiles": {}, "active": "FULL"})
 
     def _save_profiles(data: dict):
         from openprogram.programs._host.meta_storage import save_functions_meta
@@ -241,87 +227,6 @@ def register(app):
         _save_profiles(body or {})
         return JSONResponse(content={"ok": True})
 
-    @app.post("/api/tool-profiles/create")
-    async def create_tool_profile(body: dict = None):
-        """Create a new profile = copy of all tools.
-        body: {"name": "profile name"}"""
-        name = (body or {}).get("name", "new")
-        data = _load_profiles()
-        if name in IMMUTABLE_PROFILES:
-            return JSONResponse(content={"ok": False, "error": "cannot overwrite immutable profile"}, status_code=400)
-        data["profiles"][name] = list(_all_tool_names())
-        _save_profiles(data)
-        return JSONResponse(content={"ok": True, "profile": name,
-                                     "tools": data["profiles"][name]})
-
-    @app.post("/api/tool-profiles/delete")
-    async def delete_tool_profile(body: dict = None):
-        name = (body or {}).get("name", "")
-        if name in IMMUTABLE_PROFILES:
-            return JSONResponse(content={"ok": False, "error": "cannot delete immutable profile"}, status_code=400)
-        data = _load_profiles()
-        data["profiles"].pop(name, None)
-        if data.get("active") == name:
-            data["active"] = "FULL"
-        _save_profiles(data)
-        return JSONResponse(content={"ok": True})
-
-    @app.post("/api/tool-profiles/add-tool")
-    async def profile_add_tool(body: dict = None):
-        """Add a tool to a profile. body: {"profile":"X","tool":"bash"}"""
-        b = body or {}
-        name, tool = b.get("profile", ""), b.get("tool", "")
-        data = _load_profiles()
-        tools = data["profiles"].get(name)
-        if tools is None:
-            return JSONResponse(content={"ok": False, "error": "profile not found"}, status_code=404)
-        if tool not in tools:
-            tools.append(tool)
-            tools.sort()
-        _save_profiles(data)
-        return JSONResponse(content={"ok": True})
-
-    @app.post("/api/tool-profiles/remove-tool")
-    async def profile_remove_tool(body: dict = None):
-        """Remove a tool from a profile. body: {"profile":"X","tool":"bash"}"""
-        b = body or {}
-        name, tool = b.get("profile", ""), b.get("tool", "")
-        if name in IMMUTABLE_PROFILES:
-            return JSONResponse(content={"ok": False, "error": "cannot modify immutable profile"}, status_code=400)
-        data = _load_profiles()
-        tools = data["profiles"].get(name)
-        if tools is None:
-            return JSONResponse(content={"ok": False, "error": "profile not found"}, status_code=404)
-        if tool in tools:
-            tools.remove(tool)
-        _save_profiles(data)
-        return JSONResponse(content={"ok": True})
-
-    @app.post("/api/tool-profiles/activate")
-    async def activate_tool_profile(body: dict = None):
-        """Set the active profile. body: {"name":"FULL"}"""
-        name = (body or {}).get("name", "FULL")
-        data = _load_profiles()
-        if name not in data["profiles"]:
-            return JSONResponse(content={"ok": False, "error": "profile not found"}, status_code=404)
-        data["active"] = name
-        _save_profiles(data)
-        return JSONResponse(content={"ok": True, "active": name})
-
-    # Keep the old /api/functions/meta endpoints for compatibility.
-    @app.get("/api/functions/meta")
-    async def get_functions_meta():
-        data = _load_profiles()
-        return JSONResponse(content={
-            "profiles": data.get("profiles", {}),
-            "active": data.get("active", "full"),
-        })
-
-    @app.post("/api/functions/meta")
-    async def save_functions_meta(body: dict = None):
-        _save_profiles(body or {})
-        return JSONResponse(content={"ok": True})
-
     # The session reads below take the conversation's lock, which a turn or a
     # cold load can hold for a while: they run in a worker thread so a held
     # conversation delays its own request, never the event loop.
@@ -331,7 +236,7 @@ def register(app):
         before the store writes it) or one the store has. A deleted id and
         one nobody created are not conversations."""
         from openprogram.interfaces.server import server as _s
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         with _s._sessions_lock:
             if session_id in _s._sessions:
@@ -358,7 +263,7 @@ def register(app):
         return await _conversation_read(session_id, _branches_tokens, session_id)
 
     def _branches_tokens(session_id: str) -> dict:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.models.providers.catalog.enabled_models import ENABLED_MODELS
 
         db = default_db()
@@ -401,7 +306,7 @@ def register(app):
 
     def _session_tokens(session_id: str, head_id: str | None, model: str | None,
                         provider: str | None) -> dict:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.models.providers.catalog.enabled_models import ENABLED_MODELS
 
         model_obj = None
@@ -463,7 +368,7 @@ def register(app):
         return await _conversation_read(session_id, _context_range, session_id, head_id)
 
     def _context_range(session_id: str, head_id: str | None) -> dict:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.context.compaction.persistence import rendered_history
 
         db = default_db()

@@ -539,25 +539,6 @@ class CliRunner:
             return False
         return True
 
-    def bump_auth_epoch(self) -> None:
-        """Invalidate current live process + persisted session id.
-
-        Auth changed — the CLI's existing session keyed off the old
-        credentials is useless, so we drop it rather than resume into it.
-        The live process (if any) is marked stale by clearing the
-        reference; the next ``run()`` respawns. Actual teardown is fire-
-        and-forget so this stays sync.
-        """
-        self._auth_epoch += 1
-        self._session_id = None
-        self._save_session_id(None)
-        proc = self._live_proc
-        if proc is not None and proc.returncode is None:
-            self._kill_tree(proc)
-        self._live_proc = None
-        self._live_prepared = None
-        self._live_turn_count = 0
-
     # --- session persistence -----------------------------------------
 
     def _session_key(self) -> str:

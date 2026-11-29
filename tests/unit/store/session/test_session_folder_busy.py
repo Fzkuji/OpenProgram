@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.host._platform import filesystem
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.state.store.session.files.placement import SessionFolderBusy, move_session_folder
 
 
@@ -69,7 +69,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state.mkdir()
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
     db = SessionDB(state / "projects")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: db)
     return db
 
@@ -216,7 +216,7 @@ def test_the_ws_move_reports_the_refusal(env, tmp_path, windows, held, monkeypat
     import asyncio
     import json
 
-    from openprogram.interfaces.server.ws_actions import project as ws_project
+    from openprogram.interfaces.server.websocket_actions import project as ws_project
 
     a, b, folder, recovery = _conversation(env, tmp_path)
     held.hold(folder, 10_000)

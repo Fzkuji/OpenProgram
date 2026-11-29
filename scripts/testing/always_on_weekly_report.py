@@ -247,13 +247,6 @@ def build_report(state_dir: Path, now: float, peers_path: Path | None = None) ->
     if looks and reported * 2 > looks:
         attention.append(f"reports were {reported} of {looks} looks, which suggests noise")
 
-    handoffs = _json_file(state_dir / "always_on" / "handoffs.json")
-    old = [message_id for message_id, entry in handoffs.items() if isinstance(entry, dict)
-           and entry.get("phase") != "done" and (entry.get("at") or now) < now - DAY_SECONDS]
-    lines += ["", "## Handoffs", f"- Unfinished for over 24 hours: {len(old)}"]
-    if old:
-        attention.append(f"{len(old)} handoffs unfinished for over 24 hours")
-
     heavy = [c.session_id for c in conversations if c.report_bytes > REPORT_STATE_LIMIT_BYTES]
     memory_bytes = sum(path.stat().st_size for path in memory_dir(DEFAULT_PROJECT_ID, state_dir).rglob("*") if path.is_file())
     lines += ["", "## Watch list",

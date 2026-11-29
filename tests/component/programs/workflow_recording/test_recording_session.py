@@ -225,7 +225,7 @@ def test_a_missing_grant_names_the_capability(root, monkeypatch):
 
 
 def test_chat_appends_the_recording_and_its_images(root):
-    from openprogram.interfaces.server.ws_actions.chat import _title_from_text, _with_recording
+    from openprogram.interfaces.server.websocket_actions.chat import _title_from_text, _with_recording
     rec = session.start("workflow", capture_factory=FakeCapture, root=root)
     rec.add({"type": "click", "app": {"name": "Finder"}}, screenshot=lambda: b"jpeg")
     placeholder = f'<recorded-demonstration id="{rec.id}" steps="1"></recorded-demonstration>'
@@ -263,7 +263,7 @@ def test_without_the_application_the_routes_are_absent(disabled, monkeypatch):
 
 
 def test_without_the_application_a_message_with_a_recording_is_refused(disabled):
-    from openprogram.interfaces.server.ws_actions.chat import _title_from_text, _with_recording
+    from openprogram.interfaces.server.websocket_actions.chat import _title_from_text, _with_recording
     with pytest.raises(ValueError, match="not enabled"):
         _with_recording("hi", "abc123")
     assert _title_from_text("hello") == "hello"

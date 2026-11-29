@@ -133,7 +133,7 @@ def test_a_channel_branch_takes_its_agents_effort_before_the_projects(monkeypatc
 
 def test_load_session_run_config_goes_through_the_resolver(monkeypatch):
     row = _row()
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db",
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db",
                         lambda: type("DB", (), {"get_session": staticmethod(lambda _sid: row)})())
     assert session_config.load_session_run_config("s").thinking_effort == "high"
     assert session_config.load_session_run_config("s", "branch_t").thinking_effort == "low"

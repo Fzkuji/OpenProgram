@@ -36,7 +36,6 @@ def test_canonical_execution_recovery_runs_before_legacy_dag_recovery(
     monkeypatch.setattr("openprogram.extensions.mcp.shutdown_mcp_servers", _async_noop)
     monkeypatch.setattr("openprogram.extensions.skills.watcher.start_watcher", lambda **_: None)
     monkeypatch.setattr("openprogram.extensions.plugins.autoupdate.start", lambda: None)
-    monkeypatch.setattr("openprogram.state.store.session.rewind_recovery.recover_all_rewinds", lambda: 0)
 
     app = server.create_app(owner_auth=object())
 
@@ -68,7 +67,6 @@ def test_canonical_execution_recovery_failure_blocks_startup(monkeypatch):
     monkeypatch.setattr("openprogram.extensions.mcp.shutdown_mcp_servers", _async_noop)
     monkeypatch.setattr("openprogram.extensions.skills.watcher.start_watcher", lambda **_: None)
     monkeypatch.setattr("openprogram.extensions.plugins.autoupdate.start", lambda: None)
-    monkeypatch.setattr("openprogram.state.store.session.rewind_recovery.recover_all_rewinds", lambda: 0)
 
     app = server.create_app(owner_auth=object())
 
@@ -104,7 +102,6 @@ def test_legacy_dag_recovery_does_not_block_public_lifespan(
     monkeypatch.setattr("openprogram.extensions.mcp.shutdown_mcp_servers", _async_noop)
     monkeypatch.setattr("openprogram.extensions.skills.watcher.start_watcher", lambda **_: None)
     monkeypatch.setattr("openprogram.extensions.plugins.autoupdate.start", lambda: None)
-    monkeypatch.setattr("openprogram.state.store.session.rewind_recovery.recover_all_rewinds", lambda: 0)
 
     app = server.create_app()
     started_at = time.monotonic()
@@ -119,33 +116,6 @@ def test_legacy_dag_recovery_does_not_block_public_lifespan(
         released.set()
 
     assert finished.wait(timeout=30)
-
-
-def test_rewind_recovery_is_lazy_and_not_a_lifespan_gate(monkeypatch):
-    """Global rewind enumeration must not run before the public app is ready."""
-    from openprogram.interfaces.server import server
-
-    called = threading.Event()
-
-    def recover_all_rewinds():
-        called.set()
-        return 0
-
-    monkeypatch.setattr(
-        "openprogram.state.store.session.rewind_recovery.recover_all_rewinds", recover_all_rewinds
-    )
-    monkeypatch.setattr(server, "_recover_execution_control", _async_noop)
-    monkeypatch.setattr(server, "reconcile_interrupted_runs", lambda: 0)
-    monkeypatch.setattr("openprogram.extensions.mcp.load_mcp_servers", _async_noop)
-    monkeypatch.setattr("openprogram.extensions.mcp.shutdown_mcp_servers", _async_noop)
-    monkeypatch.setattr("openprogram.extensions.skills.watcher.start_watcher", lambda **_: None)
-    monkeypatch.setattr("openprogram.extensions.plugins.autoupdate.start", lambda: None)
-
-    app = server.create_app()
-    with TestClient(app, base_url="http://127.0.0.1:18100") as client:
-        response = client.get("/healthz")
-        assert response.status_code == 200
-    assert not called.is_set()
 
 
 def test_legacy_dag_recovery_waits_on_real_session_lock_after_health(
@@ -174,14 +144,13 @@ def test_legacy_dag_recovery_waits_on_real_session_lock_after_health(
     monkeypatch.setattr(
         server, "reconcile_interrupted_runs", reconcile_interrupted_runs
     )
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: executions)
     monkeypatch.setattr(server, "_recover_execution_control", _async_noop)
     monkeypatch.setattr("openprogram.extensions.mcp.load_mcp_servers", _async_noop)
     monkeypatch.setattr("openprogram.extensions.mcp.shutdown_mcp_servers", _async_noop)
     monkeypatch.setattr("openprogram.extensions.skills.watcher.start_watcher", lambda **_: None)
     monkeypatch.setattr("openprogram.extensions.plugins.autoupdate.start", lambda: None)
-    monkeypatch.setattr("openprogram.state.store.session.rewind_recovery.recover_all_rewinds", lambda: 0)
 
     session_lock = sessions._session_lock(session_id)  # noqa: SLF001
     session_lock.acquire()
@@ -283,7 +252,7 @@ def test_dag_recovery_preserves_canonical_paused_execution_after_wait_resolution
         generation=leased.generation,
         expected_execution_version=reserved.status_version,
     )
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: executions)
 
     _exec_dag.reconcile_interrupted_runs()
@@ -442,7 +411,7 @@ def test_hydration_projects_cancelled_wait_without_erasing_output(
         target=ExecutionStatus.CANCELLED,
         reason_code="cancel.user",
     )
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: executions)
     _exec_dag.reconcile_session_projection("cancel-wait")
     node = sessions.get_nodes("cancel-wait")[0]
@@ -502,7 +471,7 @@ def test_shutdown_rejects_new_websocket_work(monkeypatch):
 
 def test_worker_shutdown_blocks_new_invocations_without_user_cancel(monkeypatch):
     from openprogram.runtime.conversation import run_control
-    from openprogram.models.providers.utils.failures.errors import ExecInterrupt
+    from openprogram.models.providers.failures.errors import ExecInterrupt
 
     signal = threading.Event()
     monkeypatch.setattr(run_control, "_worker_stopping", signal)

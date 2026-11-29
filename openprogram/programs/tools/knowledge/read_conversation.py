@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from openprogram.programs._host.runtime import function
+from openprogram.programs._authoring.helpers import current_session_id
 
 _DESC = (
     "Read an agent's conversation (a session branch) as a plain-text transcript: every turn's "
@@ -54,7 +55,7 @@ def read_conversation(
     """
     sid = (session_id or "").strip()
     if not sid:
-        sid = _current_session() or ""
+        sid = current_session_id() or ""
     if not sid:
         return (
             "[read_conversation error] no session_id given and no current "
@@ -74,7 +75,7 @@ def read_conversation(
 
     from openprogram.state.memory.policy import consume_sources
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         store = default_db()
         violation = session_read_violation(store, sid)
         if violation:
@@ -97,7 +98,7 @@ def _execution_result(ident: str) -> str | None:
     """An execution id's result, as job_output gave it (which this replaced
     for the model); None when ``ident`` is not an execution."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         if default_db().get_session(ident) is not None:
             return None
         from openprogram.runtime.jobs import get_runner
@@ -112,11 +113,3 @@ def _execution_result(ident: str) -> str | None:
     return "\n".join(getattr(part, "text", "") for part in out.content)
 
 
-def _current_session() -> str | None:
-    try:
-        from openprogram.runtime.execution.run_control.binding import (
-            _current_session_id,
-        )
-        return _current_session_id.get(None)
-    except Exception:
-        return None

@@ -560,7 +560,7 @@ def load_merged_rules(session_id: str, *, branch_id: str | None = None):
     # 会话层（最高优先，一次性覆盖）
     try:
         if branch_id:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             from openprogram.state.store.session.branch_config import config_for_branch
             from openprogram.runtime.permissions.modes import as_permission_rules
             row = default_db().get_session(session_id) or {}

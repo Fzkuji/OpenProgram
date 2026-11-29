@@ -120,7 +120,7 @@ def test_a_failed_summary_writes_nothing_and_counts_toward_the_hold(tmp_path, mo
     from openprogram.state.store.session.session_store import SessionStore
 
     store = SessionStore(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     store.create_session("c", "main")
     prev = None
     for i in range(6):

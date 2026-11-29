@@ -1,7 +1,7 @@
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from openprogram.interfaces.server.routes.settings import misc
+from openprogram.interfaces.server.routes.settings import system as system_routes
 from openprogram.interfaces.server.routes import self_updates
 from openprogram.host import system_access
 from openprogram.operations.self_update.control.projection import ProjectionAccessError
@@ -13,7 +13,7 @@ from openprogram.runtime.permissions.authority import owner_authority
 
 def test_status_never_requests_and_remote_setup_is_denied(monkeypatch):
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     monkeypatch.setattr(system_access, 'report', lambda: {'capabilities': []})
     requested = []
     monkeypatch.setattr(system_access, 'request_access', lambda cap, **kwargs: requested.append((cap, kwargs)) or {'status': 'granted'})
@@ -30,7 +30,7 @@ def test_status_never_requests_and_remote_setup_is_denied(monkeypatch):
 
 def test_unified_setup_is_explicit_local_owner_action(monkeypatch):
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     monkeypatch.setattr(self_updates, 'require_owner', lambda request: None)
     calls = []
     monkeypatch.setattr(system_access, 'setup_all_access', lambda: calls.append(True) or {
@@ -46,7 +46,7 @@ def test_unified_setup_is_explicit_local_owner_action(monkeypatch):
 
 def test_non_owner_cannot_prompt(monkeypatch):
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     def deny(request):
         raise ProjectionAccessError('denied')
     monkeypatch.setattr(self_updates, 'require_owner', deny)
@@ -56,7 +56,7 @@ def test_non_owner_cannot_prompt(monkeypatch):
 
 def test_reverse_proxy_cannot_request_system_permission(monkeypatch):
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     monkeypatch.setattr(self_updates, 'require_owner', lambda request: None)
     calls = []
     monkeypatch.setattr(system_access, 'request_access', lambda cap: calls.append(cap))
@@ -107,7 +107,7 @@ def test_system_access_waits_are_scoped_and_not_questions(monkeypatch, tmp_path)
     app.state.owner_auth = type("OwnerAuth", (), {
         "authority": owner_authority("owner/install/0123456789abcdef"),
     })()
-    misc.register(app)
+    system_routes.register(app)
     with TestClient(app) as client:
         response = client.get(
             "/api/system/access/waits",
@@ -133,7 +133,7 @@ def _local(app):
 def test_guide_endpoint_starts_missing_capabilities_in_order(monkeypatch):
     from openprogram.host.system_access import guide
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     monkeypatch.setattr(self_updates, 'require_owner', lambda request: None)
     calls = []
     monkeypatch.setattr(guide, 'start', lambda caps: calls.append(list(caps)) or ['accessibility'])
@@ -149,7 +149,7 @@ def test_guide_endpoint_starts_missing_capabilities_in_order(monkeypatch):
 def test_guide_endpoint_is_owner_and_loopback_only(monkeypatch):
     from openprogram.host.system_access import guide
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     calls = []
     monkeypatch.setattr(guide, 'start', lambda caps: calls.append(caps) or [])
     body = {'capabilities': ['screen_recording']}
@@ -173,7 +173,7 @@ def test_guide_endpoint_is_owner_and_loopback_only(monkeypatch):
                                   {'capabilities': 'screen_recording'}, {'capabilities': [1]}])
 def test_guide_endpoint_rejects_a_malformed_body(monkeypatch, body):
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     monkeypatch.setattr(self_updates, 'require_owner', lambda request: None)
     with _local(app) as client:
         response = (client.post('/api/system/access/guide') if body is None
@@ -184,7 +184,7 @@ def test_guide_endpoint_rejects_a_malformed_body(monkeypatch, body):
 def test_guide_endpoint_refuses_unknown_ids_and_starts_nothing_off_macos(monkeypatch):
     from openprogram.host.system_access import guide
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
     monkeypatch.setattr(self_updates, 'require_owner', lambda request: None)
     monkeypatch.setattr(guide.platform, 'system', lambda: 'Linux')
     with _local(app) as client:

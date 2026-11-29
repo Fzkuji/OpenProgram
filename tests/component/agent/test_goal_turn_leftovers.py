@@ -296,9 +296,11 @@ def test_only_a_goal_on_the_turns_own_branch_stops_its_restart_continuation(monk
 
 def test_a_resumed_turn_counts_the_usage_of_the_whole_turn():
     from openprogram.models.providers.types import AssistantMessage, TextContent, ToolCall, Usage
-    from openprogram.runtime.conversation.turn_runtime import loop_runner
-    from openprogram.runtime.conversation.turn_runtime.loop_runner import (
-        _TurnTally, _seed_tally_from_continuation)
+    from openprogram.runtime.conversation.turn_runtime import turn_tally
+    from openprogram.runtime.conversation.turn_runtime.turn_tally import (
+        _TurnTally,
+        _seed_tally_from_continuation,
+    )
 
     def response(content, usage, stop_reason):
         return AssistantMessage(content=content, api="completion", provider="openai", model="stub",
@@ -329,7 +331,7 @@ def test_a_resumed_turn_counts_the_usage_of_the_whole_turn():
     request = SimpleNamespace(structured_output=None, structured_output_mode=None,
                               structured_output_attempt=None, last_round_text="", session_id=SID,
                               user_msg_id="u1")
-    loop_runner._record_turn_end(SimpleNamespace(message=after), tally, req=request,
+    turn_tally._record_turn_end(SimpleNamespace(message=after), tally, req=request,
                                  on_event=lambda _event: None, ordered_blocks_out=None)
     assert tally.usage_total["provider_request_count"] == 4
     assert tally.usage_total["input_tokens"] == 630 and tally.usage_total["output_tokens"] == 44
@@ -337,8 +339,10 @@ def test_a_resumed_turn_counts_the_usage_of_the_whole_turn():
 
 def test_a_continuation_without_a_journal_counts_the_response_it_paused_on():
     from openprogram.models.providers.types import AssistantMessage, TextContent, Usage
-    from openprogram.runtime.conversation.turn_runtime.loop_runner import (
-        _TurnTally, _seed_tally_from_continuation)
+    from openprogram.runtime.conversation.turn_runtime.turn_tally import (
+        _TurnTally,
+        _seed_tally_from_continuation,
+    )
     paused_on = AssistantMessage(content=[TextContent(text="One response.")], api="completion",
                                  provider="openai", model="stub", usage=Usage(input=5, output=2),
                                  timestamp=int(time.time() * 1000))

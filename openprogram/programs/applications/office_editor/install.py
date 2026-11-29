@@ -22,6 +22,7 @@ from .assets import (
     MAX_ASSETS, OfficeAssetPack, _safe_relative, install_office_pack,
     prepared_office_cache, validate_prepared_office_pack,
 )
+from openprogram.host._platform.environment import package_version
 
 OFFICE_RELEASES = "https://github.com/Fzkuji/OpenProgram/releases"
 OFFICE_ARCHIVE_NAME = "OfficeAssets-d15d12b-dc31dd9d-24d2d8e1.zip"
@@ -65,16 +66,6 @@ def _release_parts(version: str | None) -> tuple[int, ...] | None:
 def _predates_office(version: str | None) -> bool:
     parts = _release_parts(version)
     return parts is not None and parts < _release_parts(FIRST_RELEASE_WITH_OFFICE)
-
-
-def installed_version() -> str | None:
-    """The installed ``openprogram`` version, ``None`` from a bare checkout."""
-    from importlib.metadata import PackageNotFoundError, version
-
-    try:
-        return version("openprogram")
-    except PackageNotFoundError:
-        return None
 
 
 def office_download_urls(version: str | None) -> list[str]:
@@ -123,7 +114,7 @@ def download_office_pack() -> OfficeAssetPack:
 
     target = prepared_office_cache()
     target.parent.mkdir(parents=True, exist_ok=True)
-    version = installed_version()
+    version = package_version()
     with tempfile.TemporaryDirectory(prefix=".office-install-", dir=target.parent) as name:
         temporary = Path(name)
         archive = temporary / "office.zip"

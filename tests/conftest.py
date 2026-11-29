@@ -484,7 +484,7 @@ def _reset_browser_operation_forwarding():
 def _forget_learned_provider_limits():
     """Clear what the process learned about providers and conversations.
 
-    A provider's byte cap (body_cap), a model's prefill refusal (prefill),
+    A provider's byte cap (body_limit), a model's prefill refusal (prefill),
     a conversation's compaction failures
     (compaction.hold) and a conversation's credential (its binding) are
     kept for the process's life on purpose. Under pytest every test shares
@@ -493,10 +493,10 @@ def _forget_learned_provider_limits():
     """
     yield
     from openprogram.models.auth.selection import forget_bindings
-    from openprogram.models.providers.utils.failures import body_cap, prefill
+    from openprogram.models.providers.failures import body_limit, prefill
     from openprogram.runtime.context.compaction.hold import default_hold
 
-    body_cap.forget()
+    body_limit.forget()
     prefill.forget()
     default_hold.clear()
     forget_bindings()

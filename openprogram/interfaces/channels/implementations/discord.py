@@ -138,7 +138,7 @@ class DiscordChannel(Channel):
             self.handle_inbound(ch_msg)
 
         async def _watch_stop() -> None:
-            while not stop.is_set():
+            while not stop.is_set():  # noqa: ASYNC110 - stop is a threading.Event set from another thread
                 await asyncio.sleep(0.5)
             print(f"[{tag}] stop signal received")  # noqa: T201 - terminal status
             await client.close()

@@ -8,7 +8,7 @@ from jsonschema import Draft7Validator
 import pytest
 
 from openprogram.models.providers.types import Tool, ToolCall
-from openprogram.models.providers.utils.validation import validate_tool_call
+from openprogram.models.providers.schema.validation import validate_tool_call
 
 
 def _wire(tool):
@@ -176,7 +176,7 @@ def test_public_agent_tool_executes_unchanged_python_default(monkeypatch, strict
 
 
 def test_basic_fallback_restores_optional_null_and_rejects_required_null(monkeypatch):
-    from openprogram.models.providers.utils import validation
+    from openprogram.models.providers.schema import validation
     monkeypatch.setattr(validation, "JSONSCHEMA_AVAILABLE", False)
     schema = {"type": "object", "properties": {"value": {"type": "string"}}}
     assert _validate(schema, {"value": None}) == {}
@@ -188,7 +188,7 @@ def test_basic_fallback_restores_optional_null_and_rejects_required_null(monkeyp
 
 @pytest.mark.parametrize("basic_fallback", [False, True])
 def test_passthrough_only_boolean_property_schema_retains_native_null(monkeypatch, basic_fallback):
-    from openprogram.models.providers.utils import validation
+    from openprogram.models.providers.schema import validation
     if basic_fallback:
         monkeypatch.setattr(validation, "JSONSCHEMA_AVAILABLE", False)
     tool = Tool(name="fixture", description="Fixture", parameters={"type": "object", "properties": {"free": True}})
@@ -202,7 +202,7 @@ def test_passthrough_only_boolean_property_schema_retains_native_null(monkeypatc
     {"if": {"type": "string"}, "then": {"minLength": 1}, "else": False},
 ])
 def test_basic_fallback_does_not_remove_null_when_wire_acceptance_is_unknown(monkeypatch, constraint):
-    from openprogram.models.providers.utils import validation
+    from openprogram.models.providers.schema import validation
     schema = {"type": "object", "properties": {"value": {"type": "string", **constraint}}}
     tool = Tool(name="fixture", description="Fixture", parameters=schema)
     call = ToolCall(id="fixture", name="fixture", arguments={"value": None})

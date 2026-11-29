@@ -44,7 +44,7 @@ def _client(tmp_path, monkeypatch, *, running=False):
     db = Db()
     pins, frames = [], []
     live = {"c1": {"id": "c1", "agent_id": "main", "runtime": None}}
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(runtime, "_db", lambda: db)
     monkeypatch.setattr(runtime, "_broadcast", lambda frame: frames.append(frame))
     monkeypatch.setattr("openprogram.runtime.conversation.session_settings.session_model.write_session_chat_model",

@@ -5,7 +5,7 @@ from __future__ import annotations
 def conversation_activity_branches(items: list[dict], *, conversation_session_id: str | None = None, session_store=None) -> list[dict]:
     from openprogram.state.store import SessionNodeWriter
     if session_store is None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         session_store = default_db()
 
     branches = []

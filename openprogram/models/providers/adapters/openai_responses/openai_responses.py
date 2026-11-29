@@ -19,7 +19,7 @@ from openprogram.models.providers.shared.openai_responses import (
 )
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 from openprogram.models.providers.shared.simple_options import build_base_options
-from openprogram.models.providers.utils.streams.event_stream import EventStream
+from openprogram.models.providers.streams.event_stream import EventStream
 
 if TYPE_CHECKING:
     from openprogram.models.providers.types import Context, Model, SimpleStreamOptions
@@ -201,7 +201,7 @@ def _create_client(
     # Shared hardened httpx client: unified proxy semantics + keepalive,
     # one connection pool per event loop (the SDK never closes
     # externally-supplied clients).
-    from ...utils.http_transport.http_client import get_shared_async_client
+    from ...http_transport.http_client import get_shared_async_client
 
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 

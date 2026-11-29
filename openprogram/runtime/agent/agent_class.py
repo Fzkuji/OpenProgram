@@ -101,7 +101,7 @@ class Agent(TurnOperations):
         return options
 
     def _role_site(self, frame):
-        from openprogram.runtime.agent.workflow_site import capture_site, role_name
+        from openprogram.runtime.agent.program_site import capture_site, role_name
         site = capture_site(frame)
         if site is not None:
             role_name(self, site)
@@ -116,7 +116,7 @@ class Agent(TurnOperations):
         """Run one synchronous agent call with explicit option overrides."""
         from openprogram.runtime.agent.agent_function import agent
         from openprogram.runtime.agent.runtime_scope import prepared_agent_call
-        from openprogram.runtime.agent.workflow_site import bind_site
+        from openprogram.runtime.agent.program_site import bind_site
         site = self._role_site(sys._getframe(1))
         context = overrides.pop("context", _UNSET)
         instructions = overrides.pop("instructions", self.instructions)
@@ -137,12 +137,12 @@ class Agent(TurnOperations):
             for key, label in options.items()
         ):
             raise ValueError("Choice options must map non-empty string IDs to string labels.")
-        from openprogram.runtime.agent.llm import llm
+        from openprogram.runtime.agent.model_request import llm
         from openprogram.runtime.agent.call_scope import managed_function
         from openprogram.runtime.agent.runtime.shared import (
             _current_agent_options, _current_response_format, _current_model_call_budget,
         )
-        from openprogram.runtime.agent.workflow_site import bind_site
+        from openprogram.runtime.agent.program_site import bind_site
         site = self._role_site(sys._getframe(1))
 
         def choose(prompt, **options):
@@ -176,7 +176,7 @@ class Agent(TurnOperations):
         """Run one asynchronous agent call with explicit option overrides."""
         from openprogram.runtime.agent.agent_function import agent_async
         from openprogram.runtime.agent.runtime_scope import prepared_agent_call
-        from openprogram.runtime.agent.workflow_site import bind_site
+        from openprogram.runtime.agent.program_site import bind_site
         site = self._role_site(sys._getframe(1))
         context = overrides.pop("context", _UNSET)
         instructions = overrides.pop("instructions", self.instructions)

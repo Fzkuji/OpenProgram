@@ -92,10 +92,10 @@ PROGRAM_ENTRIES = [project_report]</code></pre>
 </tbody></table>
 <p class="note">历史写在 <code translate="no">Context(..., history=...)</code> 或 <code translate="no">ctx.derive(history=...)</code>。</p>
 <p>内置 provider 告诉模型它的调用在程序的什么位置：</p>
-<pre translate="no" tabindex="0"><code>from openprogram.runtime.context import call_path, workflow_source
+<pre translate="no" tabindex="0"><code>from openprogram.runtime.context import call_path, program_source
 
-ctx = Context(providers={"call path": call_path, "program": workflow_source})</code></pre>
-<p class="note"><code translate="no">call_path</code> 列出栈上的 Workflow 函数（<code translate="no">project_report → check</code>）；<code translate="no">call_path(docs=True)</code> 加上文档字符串。<code translate="no">workflow_source</code> 返回入口的源码。普通块如 <code translate="no">{"flow": "Draft first, then review."}</code> 也可以。</p>
+ctx = Context(providers={"call path": call_path, "program": program_source})</code></pre>
+<p class="note"><code translate="no">call_path</code> 列出栈上的 Workflow 函数（<code translate="no">project_report → check</code>）；<code translate="no">call_path(docs=True)</code> 加上文档字符串。<code translate="no">program_source</code> 返回入口的源码。普通块如 <code translate="no">{"flow": "Draft first, then review."}</code> 也可以。</p>
 <h3 id="entry-options">入口选项</h3>
 <pre translate="no" tabindex="0"><code>ENTRY_OPTIONS = {
     "project_report": {

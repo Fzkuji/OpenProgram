@@ -147,7 +147,7 @@ def test_compute_breakdown_counts_memory_and_structured_tool_payloads(monkeypatc
             "tools": [],
         }
 
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.runtime.context.token_accounting.breakdown as breakdown
     import openprogram.extensions.skills.loader as skill_loader
     import openprogram.state.memory as memory
@@ -238,7 +238,7 @@ def test_compute_breakdown_uses_recorded_prompt_and_tool_snapshot(monkeypatch):
             "tools": [],
         }
 
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.runtime.context.token_accounting.breakdown as breakdown
     import openprogram.programs as programs
     import openprogram.extensions.skills.loader as skill_loader
@@ -332,7 +332,7 @@ def test_empty_recorded_tool_snapshot_does_not_read_live_registry(monkeypatch):
         def get_session(self, _session_id):
             return {"head_id": "head", "model": ""}
 
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.runtime.context.token_accounting.breakdown as breakdown
     import openprogram.programs as programs
     import openprogram.extensions.skills.loader as skill_loader
@@ -468,7 +468,7 @@ def test_non_advancing_turn_records_snapshots_on_its_bound_branch(monkeypatch):
 
 
 def test_tool_snapshot_never_creates_a_conversation(tmp_path):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.context.prompt_assembly.tool_snapshot_node import record_tool_snapshot
 
     db = SessionDB(tmp_path / "sessions.sqlite")

@@ -16,6 +16,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import asyncio
@@ -41,6 +42,8 @@ from openprogram.interfaces.server.device_access import (
     DeviceRegistry,
     label_from_user_agent,
 )
+
+_log = logging.getLogger(__name__)
 
 _INLINE_SCRIPT_RE = re.compile(
     rb"<script(?P<attributes>[^>]*)>(?P<body>.*?)</script\s*>",
@@ -1051,7 +1054,8 @@ class OwnerAuthMiddleware:
             try:
                 await send({"type": "websocket.close", "code": 4401})
             except Exception:
-                pass
+                # The socket may already be gone; the disconnect below ends it either way.
+                _log.debug("close frame for a revoked device not sent", exc_info=True)
             return {"type": "websocket.disconnect", "code": 4401}
 
         try:
@@ -1080,7 +1084,7 @@ class OwnerAuthMiddleware:
             failed = True
         revision = values.get("revision", "")
         if revision:
-            from openprogram.interfaces.server.routes.settings.misc import _head_sha
+            from openprogram.interfaces.server.routes.settings.system import _head_sha
 
             if not hmac.compare_digest(revision, _head_sha()):
                 failed = True

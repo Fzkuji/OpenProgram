@@ -4,9 +4,7 @@
 a repository into the user's Programs directory,
 ``~/.openprogram/programs/<name>/``, and records that directory in
 ``program-sources.json``; unrecorded directories are never imported.
-Nothing installed lives in the source tree: clones that older installers
-made under ``openprogram/programs/packages/`` or ``applications/`` are
-moved here by ``program_directory.migrate_user_directory``. An existing
+Nothing installed lives in the source tree. An existing
 development symlink can be recorded explicitly without modifying its
 target.
 
@@ -77,19 +75,8 @@ def _read_program_sources_document() -> dict:
         payload = {}
     rows = payload.get("programs", [])
     payload["version"] = 2
-    # Packages load from ~/.openprogram/programs by Git state; records
-    # of the former published-Workflow trust model are dropped.
-    payload.pop("workflow_projects_migrated", None)
-    payload["programs"] = [
-        row for row in (rows if isinstance(rows, list) else [])
-        if isinstance(row, dict) and not _is_workflow_record(row)
-    ]
+    payload["programs"] = [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
     return payload
-
-
-def _is_workflow_record(row: dict) -> bool:
-    return (row.get("kind") in {"workflow-publish", "workflow-migration"}
-            or str(row.get("path", "")).startswith("workflow/"))
 
 
 def _read_program_sources() -> list[dict]:
@@ -99,12 +86,10 @@ def _read_program_sources() -> list[dict]:
 def _recorded_root(row: dict) -> str | None:
     """The absolute directory a record names, or None for a malformed row.
 
-    Records are absolute paths. Rows that older versions wrote relative to
-    an in-tree catalog (``"scope": "programs"``) name nothing here; the
-    user-directory migration rewrites the ones it can still find.
+    Records are absolute paths.
     """
     raw = str(row.get("path", "")).strip()
-    if not raw or row.get("scope") is not None:
+    if not raw:
         return None
     expanded = os.path.expanduser(raw)
     if not os.path.isabs(expanded):

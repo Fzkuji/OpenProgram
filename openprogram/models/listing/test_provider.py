@@ -5,7 +5,7 @@ Credential validation now lives in ``credentials.validate_credential`` — a
 model-independent auth probe (``GET /key`` / ``GET /models`` / ``x-api-key
 /v1/models`` / ``?key=`` / CredentialProvider) with an inference ping only as layer 2
 when a model is named. ``test_provider`` is a thin adapter that delegates to it
-and reshapes the result into the legacy ``{ok, latency_ms, model?, note?,
+and reshapes the result into the ``{ok, latency_ms, model?, note?,
 error?}`` dict the React ``Connectivity`` component reads. See
 ``docs/reference/design/providers/auth/credential-validation-unification.html``.
 """
@@ -27,5 +27,5 @@ def test_provider(
 
     return validate_credential(
         provider_id, model=model, timeout=timeout, use_cache=False
-    ).to_legacy()
+    ).to_connectivity()
 

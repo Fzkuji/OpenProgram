@@ -135,7 +135,7 @@ def test_summary_covers_ids_ignores_malformed_metadata():
 @pytest.fixture
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionStore:
     st = SessionStore(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: st)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: st)
     return st
 
 

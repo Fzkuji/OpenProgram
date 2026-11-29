@@ -41,8 +41,15 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">latestScrollTop = max(0, scrollHeight - clientHeight)</code>。留白随输入框变高变矮，所以定位视图时最后一行下面的空间总是同一个大小。</p>
-<p class="note">输入框从不挪动文字。输入框变高时留白加长但视图不动，最后几行被盖住，直到读者自己滚动。变矮时视图本会被截到新的底部，所以内容列用 <code translate="no">--composer-hold</code> 保留原来的空间，等视图因别的原因移动时（向上滚动、回复变长、发送、跳到最新）再收回。</p>
-<p class="note">输入框滑到新高度时（上下两行收起、函数表单展开或收起），根元素带 <code translate="no">data-composer-sliding</code>，留白在滑动结束后才写入。</p>
+<p class="note">输入框从不挪动文字。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">输入框</th><th scope="col">留白和视图</th></tr></thead>
+<tbody>
+<tr><th scope="row">变高</th><td>留白加长，视图不动；最后几行被输入框盖住，直到读者自己滚动</td></tr>
+<tr><th scope="row">变矮</th><td>内容列用 <code translate="no">--composer-hold</code> 保留原来的空间，停在底部的视图不会被截断，等视图因别的原因移动时（向上滚动、回复变长、发送、跳到最新）再收回</td></tr>
+<tr><th scope="row">滑到新高度</th><td>上下两行收起、函数表单展开或收起：根元素带 <code translate="no">data-composer-sliding</code>，留白在滑动结束后才写入</td></tr>
+</tbody>
+</table>
 <p class="note">两个留白变量都注册为不继承的自定义属性，只有滚动层、内容列和“跳到最新”按钮显式 <code translate="no">inherit</code>，新值只重算这几个元素的样式，不波及每一行。</p>
 <h3 id="distances">三个距离</h3>
 <table class="stack fixed">

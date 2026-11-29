@@ -37,20 +37,31 @@
 </table>
 
 <h2 id="pairing">配对和地址</h2>
-<ul>
-<li>第一屏只有一个动作：扫电脑上 设置 → 设备 → 添加设备 显示的码，或者用系统的粘贴按钮粘贴它的链接，不弹授权提示。</li>
-<li>App 用不带 <code translate="no">Origin</code> 的 <code translate="no">POST /api/auth/pair</code> 兑换，返回 <code translate="no">{"device_id","token"}</code> 而不是 cookie。</li>
-<li>链接里有这台电脑所有已打开的地址（同一 Wi-Fi、任何地方）。App 全部保存，同时向每个地址请求 <code translate="no">/api/auth/session</code>，用第一个应答的；远程地址先答后 300ms 内局域网也答了，仍用局域网。</li>
-<li>启动时先用上次应答的地址，网络变化或回到 App 时重新探测。只有没有任何地址应答时，401 才算被吊销。没人需要选地址。</li>
-<li>地址变化时页面不重新加载：请求每次读当前地址，页面会收到新的 socket 地址（<code translate="no">openprogram-mobile-address</code>）。从后台回来时，socket 2 秒内不回 ping 就立刻换一个新的。</li>
-<li>页面按电脑保存最近一次的对话列表和项目列表，启动时在 socket 连上前先显示它（<code translate="no">lib/mobile/session-list-cache.ts</code>）；第一次绘制前视图显示页面本身的底色，不是白色。</li>
-<li>网络上失败的请求换下一个地址重试，绝不显示成登录问题。只有能连上的电脑返回 <code translate="no">401</code> 才说明设备被吊销，这时 App 回到这台电脑的扫码页。</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">时机</th><th scope="col">App 怎么做</th></tr></thead>
+<tbody>
+<tr><th scope="row">第一屏</th><td>一个动作：扫电脑上 设置 → 设备 → 添加设备 显示的码，或者用系统的粘贴按钮粘贴它的链接，不弹授权提示</td></tr>
+<tr><th scope="row">兑换</th><td>不带 <code translate="no">Origin</code> 的 <code translate="no">POST /api/auth/pair</code> 返回 <code translate="no">{"device_id","token"}</code> 而不是 cookie</td></tr>
+<tr><th scope="row">选地址</th><td>链接里有这台电脑所有已打开的地址（同一 Wi-Fi、任何地方）。App 同时向每个地址请求 <code translate="no">/api/auth/session</code>，用第一个应答的；远程地址先答后 300ms 内局域网也答了，仍用局域网。没人需要选地址</td></tr>
+<tr><th scope="row">网络变化或回到 App</th><td>先用上次应答的地址，重新探测</td></tr>
+<tr><th scope="row">地址变化</th><td>页面不重新加载：请求每次读当前地址，页面会收到新的 socket 地址（<code translate="no">openprogram-mobile-address</code>）。从后台回来时，socket 2 秒内不回 ping 就立刻换一个新的</td></tr>
+<tr><th scope="row">启动</th><td>页面在 socket 连上前先显示这台电脑最近一次的对话列表和项目列表（<code translate="no">lib/mobile/session-list-cache.ts</code>）；第一次绘制前视图显示页面本身的底色，不是白色</td></tr>
+<tr><th scope="row">网络失败</th><td>换下一个地址重试，绝不显示成登录问题</td></tr>
+<tr><th scope="row">被吊销</th><td>没有任何地址应答时收到 <code translate="no">401</code>；App 回到这台电脑的扫码页</td></tr>
+</tbody>
+</table>
 
 <h2 id="layout">布局</h2>
-<p>App 的页面是一套独立的手机界面，在网页界面里用它的数据和渲染写成（<a href="../ui/phone-app.zh.html">手机界面</a>）：先是项目列表，点进去是项目里的对话，底部固定新对话框；带返回和 ⓘ 的对话页；输入框里一个按钮打开这一轮的设置菜单；详情页放改动、文件、活动、资源和对话操作。</p>
-<p>从左边缘滑动返回一页。</p>
-<p>第一版把电脑的三栏改成对话两边各一个抽屉，看起来仍是塞进手机的电脑，已经换掉。</p>
+<p>App 的页面是一套独立的手机界面，在网页界面里用它的数据和渲染写成（<a href="../ui/phone-app.zh.html">手机界面</a>）。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">页面</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row">项目</th><td>第一页；点进项目是它的对话，底部固定新对话框</td></tr>
+<tr><th scope="row">对话</th><td>返回和 ⓘ；输入框里一个按钮打开这一轮的设置菜单</td></tr>
+<tr><th scope="row">详情</th><td>改动、文件、活动、资源和对话操作</td></tr>
+</tbody>
+</table>
+<p class="note">从左边缘滑动返回一页。不把电脑的三栏改成对话两边各一个抽屉：那样看起来仍是塞进手机的电脑。</p>
 
 <h2 id="later">实现状态</h2>
 <table class="stack fixed">

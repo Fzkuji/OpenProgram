@@ -74,40 +74,6 @@ class DispatchOperations:
             return None
 
 
-    def _terminate_canonical_worker(self, handle, reason: str):
-        """Return the process runner's result as an exact termination receipt."""
-        from openprogram.runtime.execution import TerminationReceipt
-
-        execution = self._execution_store.get_execution(handle.execution_id)
-        if execution is None:
-            return TerminationReceipt(
-                attempt_id=handle.attempt_id,
-                terminated=False,
-                reason=reason,
-                details={"code": "execution_not_found"},
-            )
-        try:
-            from openprogram.runtime.conversation_link import kill_process
-
-            terminated = kill_process(
-                execution.session_id,
-                execution_id=handle.execution_id,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return TerminationReceipt(
-                attempt_id=handle.attempt_id,
-                terminated=False,
-                reason=reason,
-                details={"code": "termination_error", "error": str(exc)},
-            )
-        return TerminationReceipt(
-            attempt_id=handle.attempt_id,
-            terminated=terminated,
-            reason=reason,
-            details={"source": "process_runner"},
-        )
-
-
     def _activate_canonical_claim(self, claim, cancel_ev):
         """Lease and activate the canonical attempt for one resource claim."""
         return self._activate_canonical_execution(claim.job_id, cancel_ev)

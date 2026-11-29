@@ -25,10 +25,10 @@ from openprogram.runtime.jobs.types import Job, JobStatus
 @pytest.fixture
 def sessions(tmp_path, monkeypatch):
     """A real session store in this test's folder, with sessions A and B."""
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
 
     db = SessionDB(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
     db.create_session("A", "main", title="sender")

@@ -14,7 +14,6 @@ import tempfile
 import time
 
 from ..control.supervisor import _tree_digest
-from ..store import SelfUpdateStore
 from openprogram.state.store.session.files.atomic_file import atomic_write_text
 from openprogram.host._platform import filesystem
 from openprogram.host._platform.architecture import interpreter_architecture
@@ -259,8 +258,8 @@ def prepare_controller(update_dir: Path) -> ControllerBundle:
         shutil.copytree(runtime, staged / "runtime", symlinks=True, copy_function=_copy_file)
         for directory in (staged / "runtime").rglob("*"):
             if directory.is_dir() and not directory.is_symlink():
-                SelfUpdateStore._fsync_directory(directory)
-        SelfUpdateStore._fsync_directory(staged / "runtime")
+                filesystem.sync_directory(directory)
+        filesystem.sync_directory(staged / "runtime")
         atomic_write_text(staged / "manifest.json", json.dumps({
             "schema": 1, "runtime_sha256": digest,
             "installer_sha256": hashlib.sha256(content).hexdigest(),
@@ -271,7 +270,7 @@ def prepare_controller(update_dir: Path) -> ControllerBundle:
         if _tree_digest(runtime) != digest or installer.read_bytes() != content:
             raise ValueError("installed controller resources changed during snapshot")
         filesystem.replace_file(staged, target)
-        SelfUpdateStore._fsync_directory(update_dir)
+        filesystem.sync_directory(update_dir)
     # Paths used in the relocation probe refer to the staging directory.
     return ControllerBundle(_runtime_python(target / "runtime"), hashlib.sha256(content).hexdigest(), digest)
 

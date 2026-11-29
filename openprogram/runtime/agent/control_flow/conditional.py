@@ -1,7 +1,7 @@
 """Conditional control flow primitive."""
 
 from typing import Callable, Optional
-from openprogram.runtime.agent.llm import llm
+from openprogram.runtime.agent.model_request import llm
 
 
 def conditional(

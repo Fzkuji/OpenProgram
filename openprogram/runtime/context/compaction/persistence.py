@@ -154,7 +154,7 @@ class Persister:
         if not summary_text or cut_idx <= 0 or cut_idx >= len(history):
             return None
 
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
 

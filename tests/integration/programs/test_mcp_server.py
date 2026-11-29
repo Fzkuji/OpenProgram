@@ -183,7 +183,7 @@ def audit(event):
            run_control_cleared=current_token(event.payload["session_id"]) is None)
 get_event_bus().subscribe(audit, types={"mcp.request.cancelled"})
 
-from openprogram.runtime.context.session_db import default_db
+from openprogram.runtime.context.session_database import default_db
 db = default_db()
 if db.get_session("fixture-session") is None:
     db.create_session("fixture-session", "main", title="Fixture", source="mcp")

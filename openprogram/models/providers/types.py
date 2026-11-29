@@ -205,18 +205,15 @@ class TextContent(BaseModel):
     cache_control: dict | None = None
 
 
-class TextSignatureV1(BaseModel):
-    """Structured text signature for OpenAI Responses API (v1 format)."""
-    v: Literal[1] = 1
-    id: str
-    phase: Literal["commentary", "final_answer"] | None = None
-
-
 class ThinkingContent(BaseModel):
     type: Literal["thinking"] = "thinking"
     thinking: str
     thinking_signature: str | None = None
     redacted: bool | None = None  # True for Anthropic redacted_thinking blocks
+    # Chat Completions only: the response field the reasoning arrived in
+    # (reasoning_content, reasoning, reasoning_text), so the history sends
+    # it back in the same field. Not a signature: nothing verifies it.
+    reasoning_field: str | None = None
 
 
 class ImageContent(BaseModel):
@@ -408,18 +405,6 @@ class AgentToolResult(BaseModel):
     content: list[TextContent | ImageContent | AudioContent]
     details: Any = None
     is_error: bool = False
-
-    @model_validator(mode="before")
-    @classmethod
-    def _bridge_legacy_details_error(cls, data: Any) -> Any:
-        if not isinstance(data, dict) or "is_error" in data:
-            return data
-        details = data.get("details")
-        if isinstance(details, dict) and "is_error" in details:
-            bridged = dict(data)
-            bridged["is_error"] = bool(details["is_error"])
-            return bridged
-        return data
 
 
 AgentToolUpdateCallback = Callable[["AgentToolResult"], None]

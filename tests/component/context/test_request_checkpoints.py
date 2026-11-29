@@ -336,7 +336,7 @@ def test_default_provider_path_keeps_checkpoint_across_tool_continuation(monkeyp
         return AgentToolResult(content=[TextContent(text='checked')])
     monkeypatch.setattr('openprogram.models.providers.catalog.api_registry.resolve_api_provider_snapshot',
                         lambda m: SimpleNamespace(provider=object(), supports_idempotency_key=False))
-    monkeypatch.setattr('openprogram.models.providers.utils.failures.failover.resolve_fallback_models', lambda m: [])
+    monkeypatch.setattr('openprogram.models.providers.failures.failover.resolve_fallback_models', lambda m: [])
     monkeypatch.setattr(importlib.import_module('openprogram.models.providers.streaming.stream'), 'stream_simple_with_provider', stream)
     async def run():
         context = AgentContext(messages=[UserMessage(content='Read only.', timestamp=0),

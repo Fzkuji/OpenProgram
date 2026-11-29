@@ -21,7 +21,7 @@ from openprogram.state.store import SessionStore as DagSessionDB
 @pytest.fixture
 def dag_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DagSessionDB:
     db = DagSessionDB(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
     return db

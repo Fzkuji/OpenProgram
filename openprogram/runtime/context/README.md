@@ -73,11 +73,6 @@ reads        上下文引用    "我看了哪些节点"      fan-in 的 LLM prom
 **算法 helper**：
 
 ```
-last_user_message(graph)             找最近一条 user-role Call
-linear_back_to(graph, target)        seq ≥ target.seq 的所有节点，按 seq 升序
-branch_terminals(spawn_id, graph)    沿 called_by 链找每个分支的末端
-branch_internal(spawn_id, term, g)   单个分支从 spawn 到 terminal 的内部节点链
-fold_history(current_id, graph)      把历史按 turn 折叠：每个 prior turn 留 (user, final-llm) 对
 compute_reads(graph,                 按 expose / render_range 算出
               head_seq=...,           Agent method 下次 LLM 调用的 reads
               frame_entry_seq=...,
@@ -113,11 +108,11 @@ nodes_fts     FTS5 虚表  text / session_id / node_id  全文搜索
 
 `DagSessionManager(db_path)` 是多会话管理器：`create()` / `load()` / `list()` / `rename()` / `delete()` / `exists()`，一个 SQLite 文件可以存任意多个 session，按 `updated_at` 排序返回。
 
-### 0.4 SessionDB 适配器 `session_db.py`
+### 0.4 SessionDB 适配器 `session_database.py`
 
 `DagSessionDB` 提供**跟老 `SessionDB` 同名同签名的 API**——`create_session` / `append_message` / `get_messages` / `get_branch` / `set_head` / `list_branches` / `get_branch_token_stats` / `search_messages` 等 14 个方法，但底下走 DAG schema。
 
-外部 `from openprogram.runtime.context.session_db import SessionDB` 其实是 `SessionDB = DagSessionDB` 的别名（`agent/session_db.py` 是个 16 行 re-export）。dispatcher / channels / webui 代码一行没改、全部跑在 DAG 后端上。
+外部 `from openprogram.runtime.context.session_database import SessionDB` 其实是 `SessionDB = DagSessionDB` 的别名（`agent/session_db.py` 是个 16 行 re-export）。dispatcher / channels / webui 代码一行没改、全部跑在 DAG 后端上。
 
 message dict ↔ Call 的双向映射在这一层：
 - legacy `role="user"` ↔ `Call(role="user", output=content)`
@@ -144,7 +139,7 @@ message dict ↔ Call 的双向映射在这一层：
 
 ```
 循环：
-  1. fold_history 折叠之前 turn 的细节，加上本轮用户输入
+  1. 渲染之前 turn 的上下文，加上本轮用户输入
   2. runtime.exec → 拿到 LLM 回复
   3. parse_tool_call(reply) → 看 LLM 要不要调工具
      - 调 → 执行 + 写 code Call + 继续循环
@@ -161,7 +156,7 @@ message dict ↔ Call 的双向映射在这一层：
 - `_store`（`context/storage.py`）—— 本回合的 `GraphStore`。
 - `_call_id`（`context/scope.py`）—— 当前正在执行的 `Agent method` 的 code 节点 id；写在它内部的任何节点都拿这个做 `called_by`。
 
-`context/scope.py` 存放调用核心设置、`Context` 读取的任务局部状态：`_call_id`、`_forced_predecessor`、`default_expose()`，以及 workflow 调用点（`CallSite`、`current_site()`、`current_entry()`）。`agent/call_state.py` 和 `agent/workflow_site.py` 从这里导入同一批对象，所以 `context` 不导入 `agent`，每个 ContextVar 也只有一份。
+`context/scope.py` 存放调用核心设置、`Context` 读取的任务局部状态：`_call_id`、`_forced_predecessor`、`default_expose()`，以及 Program 调用点（`CallSite`、`current_site()`）。`agent/call_state.py` 和 `agent/program_site.py` 从这里导入同一批对象，所以 `context` 不导入 `agent`，每个 ContextVar 也只有一份。
 
 **turn 入口**（`dispatcher.process_user_turn`，以及 webui 的 `run` 路径）：
 - `_store.set(GraphStore(db_path, session_id))` —— 装上本会话的 DAG store
@@ -582,13 +577,11 @@ Per-agent engine override      有            无            有         有
 
 ```
 ─── 数据底座（DAG） ─────────────────────────────────────────
-session_dag/nodes.py  基于 state/store/session/nodes.py 的 helpers (last_user_message /
-                    linear_back_to / branch_terminals / branch_internal /
-                    fold_history / render_context)
+session_dag/nodes.py  基于 state/store/session/nodes.py 的 helpers (render_context 等)
 storage.py         GraphStore：SQLite 三表（sessions/nodes/nodes_fts），
                     append + update + FTS5
 session.py         DagSession + DagSessionManager：一个 SQLite 文件多 session
-session_db.py      DagSessionDB：跟老 SessionDB 同 API 的适配器（chat msg ↔ Call 映射）
+session_database.py      DagSessionDB：跟老 SessionDB 同 API 的适配器（chat msg ↔ Call 映射）
 runtime.py         DagRuntime：provider_call wrapper，exec → 写 llm-role Call
 session_dag/render.py  render_dag_messages：把 reads 节点列表渲染成 provider messages
 chat.py            chat_turn：LLM↔tool 循环 + parse_tool_call
@@ -605,7 +598,7 @@ summarize.py       Summarizer：找切点 + LLM 调用 + structural 兜底
 compaction/persistence.py   Persister：写 compactionSummary 节点 + re-parent kept tail
 engine.py          ContextEngine ABC + DefaultContextEngine + 注册表
 prompt_assembly/components.py  系统提示段落注册表与装配（其他包可注册段落）
-scope.py           调用核心写、Context 读的任务局部状态（_call_id、workflow 调用点）
+scope.py           调用核心写、Context 读的任务局部状态（_call_id、Program 调用点）
 ```
 
 ## 7. 数据类型

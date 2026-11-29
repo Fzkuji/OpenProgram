@@ -258,7 +258,7 @@ def persist_assistant_message(
         )
     if cancel_event is not None and cancel_event.is_set():
         # A stopped reply keeps what was shown: ``final_text`` already holds
-        # the cut response's text (``loop_runner._keep_stopped_response``).
+        # the cut response's text (``turn_tally._keep_stopped_response``).
         # The next turn is told it was cut (``interruption``, read by ``prep``).
         assistant_msg["interruption"] = stopped_reply_interruption(blocks)
     if _placeholder_inserted:

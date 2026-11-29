@@ -26,7 +26,7 @@ from openprogram.runtime.conversation.peer_agents.sub_agent_run import AgentTurn
 def store(tmp_path, monkeypatch):
     """Isolated SessionStore + a parent session with one committed turn."""
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
     s = SessionStore(tmp_path / "sessions-git")
     monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: s)

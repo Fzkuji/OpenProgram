@@ -44,8 +44,9 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .. import edit
-from ..edit import ConfigText, ConfigUnreadable, get_path, load
+from ..edit import ConfigText, get_path, load
 from .base import Agent, Field, Pick, Wiring, Write
+from .json_kept import merge_theirs
 
 PROVIDER_ID = "openprogram"
 #: Pi's thinking levels (pi-ai's EXTENDED_THINKING_LEVELS); a scope pattern may end in one.
@@ -240,20 +241,6 @@ def read_doc(path: Path, fmt: str = "json") -> dict[str, Any]:
     """A config file as data; ``{}`` when it isn't there."""
     text = ConfigText.read(path)
     return load(fmt, text.text, str(path)) if text.exists else {}
-
-
-def merge_theirs(have: Any, want: Any, whole: tuple[str, ...] = ()) -> Any:
-    """``want`` with each key of ``have`` it lacks, objects in both merged
-    alike; a key named in ``whole`` is ``want``'s as it is (magpie ``mergeTheirs``)."""
-    if not isinstance(have, dict) or not isinstance(want, dict):
-        return want
-    out = dict(want)
-    for key, value in have.items():
-        if key not in want:
-            out[key] = value
-        elif key not in whole and isinstance(value, dict) and isinstance(want[key], dict):
-            out[key] = merge_theirs(value, want[key])
-    return out
 
 
 def theirs_kept(doc: dict[str, Any], key: str, want: Any, whole: tuple[str, ...] = ("models",)) -> Any:

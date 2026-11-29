@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 def test_doctor_route_contract(monkeypatch):
     from openprogram.operations.diagnostics import checks as doctor
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
 
     results = [
         {"ok": True, "label": "python", "detail": "3.14"},
@@ -12,7 +12,7 @@ def test_doctor_route_contract(monkeypatch):
     ]
     monkeypatch.setattr(doctor, "run_checks", lambda: results)
     app = FastAPI()
-    misc.register(app)
+    system_routes.register(app)
 
     response = TestClient(app).get("/api/doctor")
 

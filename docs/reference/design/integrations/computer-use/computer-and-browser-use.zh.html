@@ -87,7 +87,7 @@
 <tr><th scope="row"><span class="nb">后端</span></th><td>按平台的 <code translate="no">desktop/</code>；浏览器应用的 <code translate="no">tabs.py</code> 和 <code translate="no">extension.py</code>；OSWorld 服务</td><td>在用户的工作后面读取和操作真实屏幕</td><td>结果，以及操作了什么：窗口、点、位置</td></tr>
 <tr><th scope="row"><span class="nb">代码</span></th><td><code translate="no">code_mode/calls.py</code>、<code translate="no">code_mode/sandbox/</code></td><td>没有文件、网络和进程的 Python 解释器</td><td>同样的动作调用，经由 broker</td></tr>
 <tr><th scope="row"><span class="nb">报告</span></th><td><code translate="no">host/resources/session.py</code>、<code translate="no">host/resources/native_window.py</code></td><td>谁用了什么：资源记录，以及每个对话的最新画面</td><td>发给每个 App 窗口的画面</td></tr>
-<tr><th scope="row"><span class="nb">嵌入</span></th><td><code translate="no">desktop/embedding/</code>、<code translate="no">ws_actions/embedded_window.py</code></td><td>标签页或视图里的另一个应用的窗口，以及谁持有它</td><td>被放置或被观看的窗口</td></tr>
+<tr><th scope="row"><span class="nb">嵌入</span></th><td><code translate="no">desktop/embedding/</code>、<code translate="no">websocket_actions/embedded_window.py</code></td><td>标签页或视图里的另一个应用的窗口，以及谁持有它</td><td>被放置或被观看的窗口</td></tr>
 <tr><th scope="row"><span class="nb">App</span></th><td><code translate="no">apps/web/lib/chat/resources/</code>、<code translate="no">components/center-tabs/pip/</code>、<code translate="no">components/center-tabs/window/</code></td><td>资源列表、聊天小窗、标签页、桌面叠加层和 <code translate="no">@</code> 菜单</td><td>用户选中的东西，放进下一条提示</td></tr>
 </tbody>
 </table>
@@ -140,7 +140,7 @@
 <tbody>
 <tr><th scope="row">所有屏幕一个工具</th><td>上下文里只留一份小 schema，而且从不改变，所以设备连上时提示缓存仍然有效。动作随首次结果、在类型指南里送达，模型不需要多一次调用，也不需要记住它们。</td></tr>
 <tr><th scope="row">目标是同一份约定后面的提供方</th><td><code translate="no">computer_use</code> 为设备的连接方式登记的打开函数，给出的每个目标打开一个提供方。工具、权限代码和代码模式都问提供方，不点名目标，所以新提供方只是一个模块，只在 <code translate="no">&lt;devices&gt;</code> 里多一行，不改工具。</td></tr>
-<tr><th scope="row">后端共用结果类型和动作名</th><td><code translate="no">desktop/common/base.py</code>。指南和工具在每个平台上读起来一样，平台缺什么就在目标说明里写明，而不是悄悄不同。</td></tr>
+<tr><th scope="row">后端共用结果类型和动作名</th><td><code translate="no">desktop/cross_platform/base.py</code>。指南和工具在每个平台上读起来一样，平台缺什么就在目标说明里写明，而不是悄悄不同。</td></tr>
 <tr><th scope="row">调用方自己操作</th><td>与 Codex 一样，知道任务的 agent 掌握屏幕。工具里没有任何东西会启动别的 agent，交接时不丢上下文。</td></tr>
 <tr><th scope="row">状态按 agent，标签页按对话</th><td>并行运行的 agent 不能互相替换元素编号（<code translate="no">state_scope</code>）。浏览器标签页对每一轮、每个 agent 保持同一个 id，所以有意共享。</td></tr>
 <tr><th scope="row">锁是文件</th><td>调用和代码里的一步从 <code translate="no">routing/locks.py</code> 取同样的键，每个 worker 进程都看得到，所以两个 agent 不会同时操作同一个应用或同一整块屏幕。</td></tr>

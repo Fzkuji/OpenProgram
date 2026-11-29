@@ -4,7 +4,7 @@ from __future__ import annotations
 import ctypes
 import time
 
-from ..common.base import MAX_COPY_CHARS, BadArgument, ComputerUseError, Report
+from ..cross_platform.base import MAX_COPY_CHARS, BadArgument, ComputerUseError, Report
 from .formats import cf_html
 from .send_input import _send_key
 from .win32 import TEXT, WM_PASTE, _STATE, _class

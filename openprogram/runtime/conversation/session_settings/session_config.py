@@ -158,7 +158,7 @@ def resolve_branch_settings(
     """
     if row is None:
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             row = default_db().get_session(session_id) or {}
         except Exception:
             row = {}
@@ -321,7 +321,7 @@ def save_session_run_config(
     if isinstance(service_tier, str) and service_tier in VALID_SERVICE_TIER:
         fields["service_tier"] = service_tier
 
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     db = default_db()
     row = db.get_session(session_id)
     if row is not None and additional_working_dirs is None and "additional_working_dirs" not in row:
@@ -491,7 +491,7 @@ def load_agent_session_binding(session_id: str) -> dict[str, Any]:
     flag which could disappear after refresh or a later normal chat message.
     """
     from copy import deepcopy
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     row = default_db().get_session(session_id) or {}
     if not row.get("agent_trial"):

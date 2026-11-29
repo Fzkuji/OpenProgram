@@ -20,7 +20,7 @@ from openprogram.state.store.session.session_store import SessionStore
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     s = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: s)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: s)
     import openprogram.state.store.session.session_store as ss_mod
     monkeypatch.setattr(ss_mod.shared, "_default_store", s)
     yield s
@@ -149,7 +149,7 @@ def test_turns_on_a_branch_that_is_not_selected_continue_one_line(store):
     follows, and neither the selection nor the number of branches changes."""
     from types import SimpleNamespace
     from openprogram.runtime.agent.turn_request import INHERIT_PARENT
-    from openprogram.runtime.conversation.turn_runtime.prep import _own_branch_tip
+    from openprogram.runtime.conversation.turn_runtime.preparation import _own_branch_tip
     from openprogram.runtime.conversation.turn_runtime.turn_writer import TurnWriter
     from openprogram.state.store import SessionNodeWriter
     from openprogram.state.store.session.nodes import Call

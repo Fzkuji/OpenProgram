@@ -146,7 +146,7 @@ def build(package: Path, data: Path, *, idle_minutes: float = 10.0):
 
     @app.get("/api/standalone/health")
     async def health():
-        return {"ok": True, "data": str(data.resolve()), "application": definition["id"]}
+        return {"ok": True, "data": str(data.resolve()), "application": definition["id"]}  # noqa: ASYNC240 - resolves one local path
 
     @app.post("/api/standalone/sign-in")
     async def sign_in(body: dict):
@@ -353,7 +353,7 @@ def main(argv: list[str] | None = None) -> None:
         url = launch(package, data, settings_from=args.settings_from, idle_minutes=args.idle_minutes,
                      open_it=not args.no_open)
         if args.no_open:
-            print(url)
+            print(url)  # noqa: T201 - command output: the address to open
 
 
 __all__ = ["build", "launch", "main", "open_window", "running", "serve", "token"]

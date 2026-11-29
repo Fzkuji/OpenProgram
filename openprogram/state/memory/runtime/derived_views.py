@@ -97,39 +97,6 @@ def _core_chunks(text: str) -> list[tuple[str, str | None]]:
     return chunks
 
 
-def promote_legacy_core(memory_dir: Path) -> bool:
-    """Move a hand-written ``core.md`` into ``topics/``. True if it moved.
-
-    A workspace from before the block was derived has its always-on
-    content at the root. It already carries block IDs and evidence
-    footnotes, so it is a topic file as it stands — unless a hand edit
-    left a paragraph the Topic format cannot parse, in which case it
-    stays where it is and the render leaves it alone rather than
-    replacing content nothing else holds a copy of.
-    """
-    from ..markdown import parse_topic_tree
-
-    memory_dir = Path(memory_dir)
-    master = memory_dir / "topics" / CORE_TOPIC
-    legacy = memory_dir / CORE_TOPIC
-    if master.exists() or not legacy.is_file():
-        return False
-    master.parent.mkdir(parents=True, exist_ok=True)
-    master.write_text(
-        _move_links(
-            legacy.read_text(encoding="utf-8"),
-            source_dir=".", target_dir="topics",
-        ),
-        encoding="utf-8",
-    )
-    try:
-        parse_topic_tree(memory_dir / "topics")
-    except Exception:
-        master.unlink()
-        return False
-    return True
-
-
 def render_core_block(memory_dir: Path, *, budget_tokens: int) -> CoreBlock:
     """Rebuild the core section of ``MEMORY.md`` from ``topics/core.md``
     under a token budget.

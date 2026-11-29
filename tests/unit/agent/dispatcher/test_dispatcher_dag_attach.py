@@ -15,7 +15,7 @@ import pytest
 
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.runtime.agent import turn_request as agent_turn_request
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.agent import Agent
 from openprogram.runtime.agent.runtime import Runtime
 from openprogram.state.store import SessionNodeWriter as GraphStore
@@ -24,7 +24,7 @@ from openprogram.state.store import SessionNodeWriter as GraphStore
 @pytest.fixture
 def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     db = SessionDB(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db",
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db",
                         lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store",
                         lambda: db)

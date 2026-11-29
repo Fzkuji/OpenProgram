@@ -15,7 +15,7 @@ import pytest
 
 from openprogram.interfaces.channels.inbound import _conversation as C
 from openprogram.interfaces.channels.delivery._transport import SendResult
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation import bound_reply as B
 from openprogram.runtime.conversation import turn_runtime as D
 from tests.component.channels.test_channels_dispatch_inbound import (  # noqa: F401 - fixtures

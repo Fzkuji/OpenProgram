@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def action_goal(tmp_path, monkeypatch):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.interfaces.server.routes.execution import goal as routes
 
     package = importlib.import_module("openprogram.programs.tools.planning.goal")
@@ -35,7 +35,7 @@ def action_goal(tmp_path, monkeypatch):
     )
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: executions)
     monkeypatch.setattr(package, "_db", lambda: db)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(package, "_emit_goal_update", lambda *_a: None)
     package.save_goal(
         "actions",

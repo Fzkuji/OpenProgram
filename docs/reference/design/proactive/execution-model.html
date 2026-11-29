@@ -38,13 +38,13 @@
 
 <h2>Add a rule</h2>
 <ol>
-<li>Write a class in <code translate="no">openprogram/runtime/proactive/policies/</code> with <code translate="no">on</code>, <code translate="no">lane</code> and <code translate="no">cooldown_s</code>.</li>
+<li>Write a class in <code translate="no" data-claim="example">openprogram/runtime/proactive/policies/</code> with <code translate="no">on</code>, <code translate="no">lane</code> and <code translate="no">cooldown_s</code>.</li>
 <li>Write <code translate="no">evaluate</code>.</li>
 <li><code translate="no">register_policy</code> it (same name twice is ignored).</li>
 </ol>
 <p class="note">The engine, event stream and fold stay untouched. Interruption budgets and automatic breakers are out of scope; <code translate="no">cooldown_s</code> is the one knob. Mechanics of the gate: <a href="event-layer.html">Event layer</a>.</p>
 
 <h2>Implementation status</h2>
-<p>The engine, registry and three rules exist and are tested. <code translate="no">install_proactive()</code> and <code translate="no">install_mvp_policies()</code> are not called at worker start, so no rule runs in production.</p>
+<p>Not built: the engine, its registry and the three rules have no code. The event layer they subscribe to is in <code translate="no">openprogram/runtime/events/</code>.</p>
 
 <p class="next"><a href="policies-mvp.html">Three template rules</a></p>

@@ -35,7 +35,7 @@ pytestmark = [pytest.mark.macos, MACOS_DESKTOP_INSTALL]
 def recoverable(accepted, monkeypatch):
     from openprogram.operations.self_update.delivery import controller_bundle
     from openprogram.operations.self_update.delivery import launcher
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     from tests.component.self_update.control.test_launcher import _trusted_installer
     from tests.component.self_update.delivery.test_install_transaction import INSTALLER
     v = accepted
@@ -50,7 +50,7 @@ def recoverable(accepted, monkeypatch):
         result = v.command(argument, directory, sha, mode)
         if mode.startswith("--restart-terminal:"):
             v.v.flags["pid"] = os.getpid() + 1000
-            monkeypatch.setattr(misc, "os", SimpleNamespace(getpid=lambda: v.v.flags["pid"]))
+            monkeypatch.setattr(system_routes, "os", SimpleNamespace(getpid=lambda: v.v.flags["pid"]))
         return result
     monkeypatch.setattr(supervisor, "_installer_command", command)
     monkeypatch.setattr(launcher, "launch_supervisor", lambda _id, **_: run(v))
@@ -338,7 +338,7 @@ def test_public_aborted_repair_checks_old_app_without_activation(live, installat
     from openprogram.operations.self_update.delivery import launcher
     from openprogram.operations.self_update.repair import owner_repair
     from openprogram.operations.self_update.control.maintenance import enter_maintenance
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     from tests.component.self_update.control.test_launcher import _trusted_installer
     from tests.component.self_update.delivery.test_install_transaction import prepare, INSTALLER
     record, _, _ = live
@@ -366,7 +366,7 @@ def test_public_aborted_repair_checks_old_app_without_activation(live, installat
                              "TMPDIR": str(tmp / "tmp"), "PATH": os.environ["PATH"]}
         return native_run(args, **kwargs)
     monkeypatch.setattr(supervisor.subprocess, "run", fixture_run)
-    monkeypatch.setattr(misc, "_HEAD_SHA", "3" * 40)
+    monkeypatch.setattr(system_routes, "_HEAD_SHA", "3" * 40)
     monkeypatch.setattr(launcher, "launch_supervisor", lambda uid, **kw: supervisor.run_supervisor(uid, state_root=store.root, installer_sha256=bundle.installer_sha256))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
@@ -415,7 +415,7 @@ def test_public_repair_waits_for_restarted_worker_web_readiness(recoverable, mon
     from openprogram.operations.self_update.repair import owner_repair
     from openprogram.operations.self_update.verification import system_probe
     from openprogram.operations.worker import lifecycle
-    from openprogram.interfaces.server.routes.settings import misc
+    from openprogram.interfaces.server.routes.settings import system as system_routes
     v = recoverable
     manual(v)
     lock_path, ready_path = v.tmp / "inert-child.lock", v.tmp / "inert-child.web-ready"
@@ -451,7 +451,7 @@ def test_public_repair_waits_for_restarted_worker_web_readiness(recoverable, mon
             assert lifecycle.restart_worker() == 0
             early_returns.append(not ready_path.exists())
             v.v.flags["pid"] = fixture_pid()
-            monkeypatch.setattr(misc, "os", SimpleNamespace(getpid=lambda: v.v.flags["pid"]))
+            monkeypatch.setattr(system_routes, "os", SimpleNamespace(getpid=lambda: v.v.flags["pid"]))
             def become_ready():
                 until = time.monotonic() + 8
                 while not ready_path.exists() and time.monotonic() < until:

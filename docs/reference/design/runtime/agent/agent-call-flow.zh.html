@@ -91,6 +91,6 @@
 <li>删除 <code translate="no">turn_lifecycle.py</code> 中的重复写入（<code translate="no">fold_error_into_placeholder</code>）。</li>
 <li>端到端验证聊天：气泡、卡片、token、停止、分叉。</li>
 </ol>
-<p class="note">前端不受影响：<code translate="no">_node_to_msg</code>（<code translate="no">state/store/session/_msg_adapter.py</code>）仍返回 <code translate="no">assistant</code>；存储只有 <code translate="no">user</code>、<code translate="no">llm</code>、<code translate="no">code</code>。保持提示词缓存前缀稳定，并保留 <code translate="no">_run_loop_blocking</code> 作为测试接缝。</p>
+<p class="note">前端不受影响：<code translate="no">_node_to_msg</code>（<code translate="no">state/store/session/_message_adapter.py</code>）仍返回 <code translate="no">assistant</code>；存储只有 <code translate="no">user</code>、<code translate="no">llm</code>、<code translate="no">code</code>。保持提示词缓存前缀稳定，并保留 <code translate="no">_run_loop_blocking</code> 作为测试接缝。</p>
 
 <p class="next"><a href="../dag/overview.zh.html">会话 DAG 设计</a></p>

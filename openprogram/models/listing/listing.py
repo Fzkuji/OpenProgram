@@ -312,8 +312,8 @@ def _list_providers() -> list[dict[str, Any]]:
     # (the latter adds config-defined custom providers with registered rows).
     seen: set[str] = set()
     for pid in sorted(set(get_providers()) | _shipped_provider_ids()):
-        # An id that's a known alias of another provider (e.g. legacy
-        # ``bailian`` → ``alibaba-token-plan-cn``) must not surface as its
+        # An id that's a known alias of another provider (e.g. ``claude``
+        # → ``anthropic``) must not surface as its
         # own sidebar row — it's the same service. The canonical id carries it.
         if _resolve_alias(pid) != pid:
             continue

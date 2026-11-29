@@ -47,7 +47,7 @@ def test_state_dir_follows_home_rather_than_the_passwd_entry():
 
 
 def test_session_store_root_is_a_throwaway():
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     root = str(getattr(default_db(), "root_path", ""))
     assert "openprogram-test-home" in root, (

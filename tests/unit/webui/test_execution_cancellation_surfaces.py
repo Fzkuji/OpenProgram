@@ -28,7 +28,7 @@ def test_surfaces_send_execution_cancel_and_use_cancel_copy():
         ROOT / "openprogram/interfaces/cli/parser.py"
     ).read_text(encoding="utf-8")
     runtime = (
-        ROOT / "openprogram/interfaces/server/ws_actions/runtime.py"
+        ROOT / "openprogram/interfaces/server/websocket_actions/runtime.py"
     ).read_text(encoding="utf-8")
     cli_cmd = (
         ROOT / "openprogram/interfaces/cli/commands/conversations/execution.py"

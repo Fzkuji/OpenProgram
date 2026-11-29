@@ -87,7 +87,7 @@ def _discover_package_functions(seen: set[str]) -> list[dict]:
         if not (
             module in builtin_modules
             or module.startswith(tuple(f"{m}." for m in builtin_modules))
-            or getattr(registered, "_workflow_owner", None)
+            or getattr(registered, "_package_owner", None)
         ):
             continue
         if "._generation." in module or "._project." in module or "._runtime." in module:

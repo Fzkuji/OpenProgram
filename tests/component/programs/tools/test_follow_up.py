@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-import openprogram.runtime.agent.follow_up_session as session_module
+import openprogram.state.follow_up_session as session_module
 from openprogram.programs.tools.interaction.ask_user import (
     FollowUp,
     ask_user,
@@ -23,11 +23,10 @@ from openprogram.programs.tools.interaction.ask_user import (
 )
 from openprogram.runtime.agent.questions import set_ask_user
 from openprogram import Agent
-from openprogram.runtime.agent.follow_up_session import (
+from openprogram.state.follow_up_session import (
     Session,
-    SESSIONS_DIR,
+    _sessions_dir,
     list_sessions,
-    run_with_session,
 )
 
 
@@ -182,7 +181,7 @@ class TestSessionResume:
 
     def setup_method(self):
         """Clean up any stale test sessions."""
-        self._cleanup_dir = os.path.join(SESSIONS_DIR, "_test_")
+        self._cleanup_dir = os.path.join(_sessions_dir(), "_test_")
         if os.path.exists(self._cleanup_dir):
             shutil.rmtree(self._cleanup_dir)
 
@@ -251,7 +250,7 @@ class TestSessionResume:
 
     def test_list_sessions_ignores_root_metadata_files(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
-            "openprogram.runtime.agent.follow_up_session._sessions_dir",
+            "openprogram.state.follow_up_session._sessions_dir",
             lambda: str(tmp_path),
         )
         (tmp_path / "locations.json").write_text("{}", encoding="utf-8")
@@ -263,43 +262,6 @@ class TestSessionResume:
         assert len(rows) == 1
         assert rows[0]["question"] == "Which option?"
         assert rows[0]["session_id"] == "waiting"
-
-    def test_run_with_session_no_follow_up(self, capsys):
-        """Function without follow-up outputs result directly."""
-        result = run_with_session(_no_ask)
-        assert result == 42
-        captured = capsys.readouterr()
-        assert '"type": "result"' in captured.out
-
-    def test_run_with_session_with_follow_up(self, capsys):
-        """Function with follow-up outputs follow-up JSON, waits for answer file."""
-        output_lines = []
-
-        def _capture_and_resume():
-            """Wait for follow-up output, then send answer via session file."""
-            # Wait for the follow-up line to appear
-            time.sleep(0.5)
-            captured = capsys.readouterr()
-            output_lines.append(captured.out)
-            import json
-
-            for line in captured.out.strip().split("\n"):
-                try:
-                    msg = json.loads(line)
-                    if msg.get("type") == "follow_up":
-                        session = Session(msg["session"])
-                        session.send_answer("TestUser")
-                        return
-                except Exception:
-                    pass
-
-        t = threading.Thread(target=_capture_and_resume)
-        t.start()
-
-        result = run_with_session(_simple_ask)
-        t.join(timeout=10)
-        assert result == "Hello, TestUser!"
-
 
 # ===========================================================================
 # Scenario 3: Web UI handler (simulates _web_follow_up)

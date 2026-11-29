@@ -195,31 +195,10 @@ def test_extension_readers(tmp_path) -> None:
 
 # Keys that hold Codex's compaction (codex_compact_held_test.go)
 
-def test_compact_held_named_and_taken_out(homes) -> None:
-    config = homes / "codex" / "config.toml"
-    config.write_text('# mine\nmodel_context_window = 128_000\nprofile = "work"\nmodel = "x"\n\n'
-                      '[profiles.work]\nmodel_auto_compact_token_limit = 100000\nmodel = "y"\n')
-    held = codex_agent.compact_held()
-    assert [(h.key, h.profile, h.value) for h in held] == [
-        ("model_context_window", "", "128000"), ("model_auto_compact_token_limit", "work", "100000")]
-    codex_agent.drop_compact_holds()
-    assert codex_agent.compact_held() == []
-    text = config.read_text()
-    assert text.startswith("# mine\n") and _toml(config) == {"profile": "work", "model": "x", "profiles": {"work": {"model": "y"}}}
-
-
 def test_compact_held_none(homes) -> None:
     assert codex_agent.compact_held() == []
     (homes / "codex" / "config.toml").write_text('model = "x"\n')
     assert codex_agent.compact_held() == []
-
-
-def test_codex_model_reads_the_profile(homes) -> None:
-    config = homes / "codex" / "config.toml"
-    config.write_text('model = "gpt-5.5"\nprofile = "p"\n\n[profiles.p]\nmodel_provider = "openprogram"\nmodel = "deepseek/deepseek-chat"\n')
-    assert codex_agent.codex_model() == "deepseek/deepseek-chat"
-    config.write_text('model = "gpt-5.5"\n')
-    assert codex_agent.codex_model() == ""
 
 
 # The Codex app's error page (codex_app_crash_test.go)

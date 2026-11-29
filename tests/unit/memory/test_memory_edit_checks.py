@@ -25,7 +25,7 @@ def _paragraph(fact: str, label: str, ref: str) -> str:
 
 @pytest.fixture
 def writer(tmp_path: Path, chats):
-    from openprogram.state.memory.chat_refs import link
+    from openprogram.state.memory.chat_references import link
     from openprogram.state.memory.management import MemoryWorkspace
     from openprogram.state.memory.management.tools import management_tools
 

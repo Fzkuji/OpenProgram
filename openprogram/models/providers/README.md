@@ -20,11 +20,14 @@ the provider packages here hold only model, auth and wire code.
 
 - **`adapters/`** — Per-provider adapters: one directory per provider, each with a ``provider.json``
 - **`catalog/`** — Which providers and models exist and are enabled
+- **`failures/`** — Classifying a failed provider request and mending it or failing it
+- **`http_transport/`** — HTTP transport shared by the provider adapters: clients, timeouts, the
 - **`recording/`** — Record, replay and capture provider requests
+- **`request_hygiene/`** — What a request is cleaned of before it leaves: secrets and email
 - **`schema/`** — Tool-schema normalization across providers
 - **`settings/`** — How a provider call is configured
 - **`shared/`** — Shared helpers used by multiple provider stream implementations
 - **`streaming/`** — The provider call path
-- **`utils/`**
+- **`streams/`** — The event stream of one provider response: the stream itself, its
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

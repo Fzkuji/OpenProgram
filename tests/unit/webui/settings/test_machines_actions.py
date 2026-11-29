@@ -14,7 +14,7 @@ import pytest
 
 from openprogram.host import machines
 from openprogram.host.machines import kinds
-from openprogram.interfaces.server.ws_actions import machines as actions
+from openprogram.interfaces.server.websocket_actions import machines as actions
 
 
 class _WS:

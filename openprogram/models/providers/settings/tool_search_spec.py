@@ -25,7 +25,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
-from openprogram.models.providers.settings.thinking_spec import _load_folded
+from openprogram.models.providers.settings.thinking_spec import provider_json_block
 
 #: The forms an adapter knows how to render.
 FORMS = frozenset({"anthropic-reference"})
@@ -36,7 +36,7 @@ def _declared(provider_id: str) -> dict[str, str]:
     if not provider_id:
         return {}
     for dir_name in (provider_id, provider_id.replace("-", "_")):
-        block = _load_folded(dir_name, "tool_search", "tool_search.json")
+        block = provider_json_block(dir_name, "tool_search")
         if isinstance(block, dict):
             return {str(api): str(form) for api, form in block.items()
                     if isinstance(form, str) and form in FORMS}
@@ -48,7 +48,7 @@ def _models_off(provider_id: str) -> tuple[str, ...]:
     if not provider_id:
         return ()
     for dir_name in (provider_id, provider_id.replace("-", "_")):
-        block = _load_folded(dir_name, "tool_search", "tool_search.json")
+        block = provider_json_block(dir_name, "tool_search")
         if isinstance(block, dict):
             return tuple(str(part).lower() for part in block.get("models_off") or () if part)
     return ()

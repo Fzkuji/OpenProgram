@@ -67,9 +67,9 @@ def test_without_speech_a_transcription_names_the_missing_interface(no_speech):
 
 
 def test_the_speech_interface_errors_are_transcription_errors():
-    from openprogram.interfaces.speech import stt
+    from openprogram.interfaces.speech import speech_to_text
 
-    assert issubclass(stt.VoiceError, speech_link.TranscriptionError)
+    assert issubclass(speech_to_text.VoiceError, speech_link.TranscriptionError)
 
 
 def test_spawned_children_reimport_the_registered_link_modules(no_channels, no_speech):
@@ -126,7 +126,7 @@ def test_without_speech_files_cannot_be_transcribed_and_readiness_says_so(no_spe
 
 def test_a_silent_recording_file_is_not_sent_to_speech_to_text(tmp_path, monkeypatch):
     import wave
-    from openprogram.interfaces.speech import audio, stt
+    from openprogram.interfaces.speech import audio, speech_to_text
     from openprogram.interfaces.speech.link_registration import SpeechToText
 
     path = tmp_path / "quiet.wav"
@@ -136,7 +136,7 @@ def test_a_silent_recording_file_is_not_sent_to_speech_to_text(tmp_path, monkeyp
         writer.setframerate(16000)
         writer.writeframes(b"\0\0" * 16000)
     monkeypatch.setattr(audio, "ffmpeg", lambda: None)              # speech-form WAV needs no ffmpeg
-    monkeypatch.setattr(stt, "transcribe_segments", lambda *a, **k: pytest.fail("silence must not be transcribed"))
+    monkeypatch.setattr(speech_to_text, "transcribe_segments", lambda *a, **k: pytest.fail("silence must not be transcribed"))
     assert SpeechToText().transcribe_file(str(path)) == {
         "duration_ms": 1000, "silent": True, "segments": [], "engine": "", "model": ""}
 

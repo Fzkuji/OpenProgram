@@ -18,7 +18,7 @@ from tests.unit.dag.test_rewind_modes import store  # noqa: F401 - fixture
 
 
 def _bind(monkeypatch, store):
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules",
                         lambda sid, **kwargs: ("rules", kwargs.get("branch_id")))
 
@@ -120,7 +120,7 @@ def test_a_branch_record_keeps_its_own_token_count(store):
 
 def test_two_branches_budget_against_their_own_last_request(store, monkeypatch):
     a, b = two_branches(store)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     from openprogram.runtime.context.token_accounting.usage import UsageTracker
     tracker = UsageTracker()
     tracker.record_turn("s", usage={"context_tokens": 50_000, "input_tokens": 50_000}, branch_id=b)
@@ -142,7 +142,7 @@ def test_two_branches_budget_against_their_own_last_request(store, monkeypatch):
 
 def test_the_turns_branch_comes_from_the_usage_context(store, monkeypatch):
     a, b = two_branches(store)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     from dataclasses import replace
     from openprogram.models.usage.context import _current
     from openprogram.runtime.context.token_accounting.usage import UsageTracker

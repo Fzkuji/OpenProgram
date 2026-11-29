@@ -153,7 +153,7 @@ def test_real_driver_publishes_fallback_before_tool_dispatch(tmp_path, monkeypat
     from openprogram.runtime.execution.recovery.effects import EffectStore
     from openprogram.runtime.execution.waits import DurableWaitStore
     from openprogram.models.providers.types import AssistantMessage, ToolCall
-    from openprogram.models.providers.utils.streams.event_stream import EventStream
+    from openprogram.models.providers.streams.event_stream import EventStream
     from tests.component.agent.test_production_driver._support import _prepare_long_turn, _long_turn_snapshot
     store, _, _, _, request, _, execution, _, hook = _prepare_long_turn(tmp_path, "fallback-wait")
     request.permission_mode = "auto"
@@ -316,7 +316,7 @@ def test_changed_working_directory_invalidates_review(automatic, monkeypatch, tm
 def test_identical_auto_refusals_reach_approval_through_real_loop(automatic, monkeypatch):
     from openprogram.runtime.agent.loop import _execute_tool_calls
     from openprogram.models.providers.types import AssistantMessage, ToolCall
-    from openprogram.models.providers.utils.streams.event_stream import EventStream
+    from openprogram.models.providers.streams.event_stream import EventStream
     store, execution, request = automatic
     async def classify(*args, **kwargs):
         return True, "risky"

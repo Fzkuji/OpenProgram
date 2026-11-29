@@ -65,7 +65,7 @@ def test_write_pin_raises_when_persist_fails(monkeypatch):
         def update_session(self, *_args, **_kwargs):
             raise RuntimeError("db down")
 
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     monkeypatch.setattr(session_db, "default_db", lambda: DB())
     with pytest.raises(RuntimeError, match="db down"):
         sm.write_session_chat_model("s4", "openai", "gpt-5.6-sol")

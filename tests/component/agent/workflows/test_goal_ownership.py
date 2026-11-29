@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 
 
 def test_ownership_is_shared_across_processes_and_released(tmp_path):
@@ -14,7 +14,7 @@ def test_ownership_is_shared_across_processes_and_released(tmp_path):
 
     db = SessionDB(tmp_path / "sessions")
     script = (
-        "import sys; from openprogram.runtime.context.session_db import SessionDB; "
+        "import sys; from openprogram.runtime.context.session_database import SessionDB; "
         "from openprogram.programs.tools.planning.goal.ownership import goal_owner\n"
         "with goal_owner(SessionDB(sys.argv[1]), 's') as owned: print(owned)\n"
     )
@@ -42,7 +42,7 @@ def test_live_goal_owner_survives_sibling_startup(tmp_path, monkeypatch):
     db = SessionDB(tmp_path / "sessions")
     db.create_session("s", "main")
     monkeypatch.setattr(goal_pkg, "_db", lambda: db)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(goal_pkg, "_emit_goal_update", lambda *_a, **_k: None)
     goal_pkg.save_goal("s", {"text": "task", "status": "running", "version": 0})
     db.update_session("s", status="running")
@@ -64,7 +64,7 @@ def test_abrupt_owner_exit_releases_lock(tmp_path):
 
     db = SessionDB(tmp_path / "sessions")
     script = (
-        "import sys; from openprogram.runtime.context.session_db import SessionDB; "
+        "import sys; from openprogram.runtime.context.session_database import SessionDB; "
         "from openprogram.programs.tools.planning.goal.ownership import goal_owner\n"
         "with goal_owner(SessionDB(sys.argv[1]), 's') as owned:\n"
         " print(owned, flush=True)\n"

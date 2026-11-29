@@ -17,9 +17,9 @@ wins: a project skill overrides the same name in the user's home.
 block. Every path into the model reads this one function, so the chat
 system prompt and a ``Runtime(skills=...)`` exec show the same listing.
 
-Credit: the XML layout tracks OpenClaw's ``formatSkillsForPrompt`` so
-transcripts stay comparable; see
-``references/openclaw/src/agents/skills/skill-contract.ts``. The
+Credit: the XML layout tracks OpenClaw's ``formatSkillsForPrompt``
+(``src/agents/skills/skill-contract.ts`` in openclaw/openclaw) so
+transcripts stay comparable. The
 250-char description cap is claude-code's ``MAX_LISTING_DESC_CHARS``:
 the listing is for discovery, the ``skill`` tool loads the full body.
 """
@@ -351,73 +351,6 @@ def resolve(
     if len(sub_matches) > 1:
         raise AmbiguousSkillError(q, [s.name for s in sub_matches])
     return None
-
-
-def complete(
-    query: str,
-    cwd: str | os.PathLike | None = None,
-    limit: int = 20,
-) -> list[dict]:
-    """Return autocomplete candidates for slash-command / picker UI.
-
-    Each entry: ``{name, leaf, parent, description, source, match}`` where
-    ``match`` is one of ``prefix | leaf | suffix | substring | alias``.
-    Ordered by match quality.
-    """
-    q = (query or "").strip().lstrip("/")
-    skills = list_skills(cwd)
-    if not q:
-        return [
-            {
-                "name": s.name, "leaf": s.leaf,
-                "parent": "/".join(s.path_segments[:-1]),
-                "description": s.description, "source": s.source,
-                "match": "all",
-            }
-            for s in skills[:limit]
-        ]
-    ql = q.lower()
-
-    def entry(s: Skill, match: str) -> dict:
-        return {
-            "name": s.name,
-            "leaf": s.leaf,
-            "parent": "/".join(s.path_segments[:-1]),
-            "description": s.description,
-            "source": s.source,
-            "match": match,
-        }
-
-    seen: set[str] = set()
-    out: list[dict] = []
-
-    def add(s: Skill, match: str) -> None:
-        if s.name in seen:
-            return
-        seen.add(s.name)
-        out.append(entry(s, match))
-
-    # prefix on full path (so /research/ filters to that branch)
-    for s in skills:
-        if s.name.lower().startswith(ql):
-            add(s, "prefix")
-    # alias prefix
-    for s in skills:
-        if any(a.lower().startswith(ql) for a in s.aliases):
-            add(s, "alias")
-    # leaf prefix
-    for s in skills:
-        if s.leaf.lower().startswith(ql):
-            add(s, "leaf")
-    # suffix
-    for s in skills:
-        if s.name.lower().endswith("/" + ql):
-            add(s, "suffix")
-    # substring anywhere
-    for s in skills:
-        if ql in s.name.lower():
-            add(s, "substring")
-    return out[:limit]
 
 
 def _escape_xml(s: str) -> str:

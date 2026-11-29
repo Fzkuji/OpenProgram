@@ -1,4 +1,4 @@
-"""Speech to text for composer voice input (openprogram.interfaces.speech.stt)."""
+"""Speech to text for composer voice input (openprogram.interfaces.speech.speech_to_text)."""
 from __future__ import annotations
 
 from unittest.mock import patch
@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from openprogram.interfaces.speech import stt as voice
+from openprogram.interfaces.speech import speech_to_text as voice
 
 
 def _cfg(**values):

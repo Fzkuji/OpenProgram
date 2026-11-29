@@ -267,7 +267,7 @@ def test_validate_layer2_ok(monkeypatch):
 
 def test_validate_legacy_shape(monkeypatch, stub_base):
     _patch_http_get(monkeypatch, (200, "[]", 7))
-    d = cr.validate_credential("deepseek", api_key="k", use_cache=False).to_legacy()
+    d = cr.validate_credential("deepseek", api_key="k", use_cache=False).to_connectivity()
     assert d["ok"] is True and d["via"] == "GET /models" and "error" not in d
     assert d["status"] == cr.VALID
 
@@ -278,7 +278,7 @@ def test_ok_only_for_exact_valid():
     down = cr._result("p", cr.VALID_MODEL_UNAVAILABLE, kind="openai_bearer")
     assert ok.ok is True
     assert no_bal.ok is False and down.ok is False
-    legacy = no_bal.to_legacy()
+    legacy = no_bal.to_connectivity()
     assert legacy["ok"] is False and "error" in legacy
 
 

@@ -12,7 +12,7 @@ from openprogram.programs.tools.computer_use.computer_use.routing import locks
 from openprogram.programs.tools.computer_use.computer_use import tool as entry
 from openprogram.programs.tools.computer_use.computer_use.contract import Call
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer as macos
-from openprogram.programs.tools.computer_use.computer_use.desktop.common.base import NotAnswering, NotDispatched
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import NotAnswering, NotDispatched
 from openprogram.programs.tools.computer_use.computer_use.routing.dispatch import run_steps
 from openprogram.programs.tools.computer_use.computer_use.providers.window import agents as window_agents
 from openprogram.programs.tools.computer_use.computer_use.providers.window import provider as desktop
@@ -234,7 +234,7 @@ class _Desk:
         self.log.append((session, "settle", None))
 
     def get_state(self, session, app, **kwargs):
-        from openprogram.programs.tools.computer_use.computer_use.desktop.common.base import Observation
+        from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import Observation
         self.log.append((session, "state", None))
         return Observation(text="tree", image=None, app=app)
 
@@ -327,13 +327,13 @@ def test_listing_applications_waits_for_no_one(desk, monkeypatch):
 # --- an element the app replaced since it was read
 
 def _nodes(*rows):
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common.tree import Node
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.tree import Node
     return [Node(role=role, depth=depth, label=label, value=value) for depth, role, label, value in rows]
 
 
 def _read(rows, handles):
     """A window state as get_state leaves it: numbered, with the app's element handles."""
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common import tree
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import tree
     nodes = _nodes(*rows)
     fresh = tree.number(nodes, None)
     return mac_frameworks.WindowState(pid=1, window_title="Form", window_id=7,
@@ -347,7 +347,7 @@ _FORM = [(0, "AXWindow", "Form", ""), (1, "AXTextField", "Name", ""), (1, "AXTex
 
 
 def test_a_replaced_element_is_found_again_under_its_index():
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common import tree
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import tree
     state = _read(_FORM, ["w", "name", "school", "save"])
     seen = state.snapshot
     # The page drew itself again: a new line above, a value typed by another agent, new handles throughout.
@@ -361,7 +361,7 @@ def test_a_replaced_element_is_found_again_under_its_index():
 
 
 def test_an_index_whose_line_now_reads_something_else_is_not_taken():
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common import tree
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import tree
     state = _read(_FORM, ["w", "name", "school", "save"])
     before = dict(state.elements)
     again = _nodes((0, "AXWindow", "Form", ""), (1, "AXTextField", "Name", ""), (1, "AXTextField", "Company", ""),
@@ -373,7 +373,7 @@ def test_an_index_whose_line_now_reads_something_else_is_not_taken():
 
 
 def test_an_unnamed_control_that_changed_is_left_to_a_fresh_read():
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common import tree
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import tree
     rows = [(0, "AXWindow", "Form", ""), (1, "AXTextField", "", "a"), (1, "AXTextField", "", "b")]
     state = _read(rows, ["w", "first", "second"])
     # Read again exactly as it was, the field is the same one.
@@ -663,7 +663,7 @@ def test_a_step_that_was_sent_stays_done_when_its_result_cannot_be_read(desk, mo
 
 @pytest.mark.parametrize("prior", [False, True])
 def test_stale_control_returns_fresh_state_without_replaying_steps(prior, desk, monkeypatch):
-    from openprogram.programs.tools.computer_use.computer_use.desktop.common.base import StaleElement, Observation
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import StaleElement, Observation
     calls = []
     def act(session, action, args):
         calls.append(action)

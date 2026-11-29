@@ -91,7 +91,7 @@ class Context(MutableMapping[str, Any]):
             if current.session_id != session_id:
                 raise ValueError('Context belongs to a different session.')
             return current.store.store
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         return default_db()
 
     def render_blocks(self):

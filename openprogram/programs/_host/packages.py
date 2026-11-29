@@ -107,8 +107,8 @@ if hasattr(os, "register_at_fork"):
 
 def programs_root() -> Path:
     """``~/.openprogram/programs``, the user's program source directories."""
-    from openprogram.runtime.agent.workflow_site import user_workflow_root
-    return Path(user_workflow_root())
+    from openprogram.runtime.agent.program_site import user_program_root
+    return Path(user_program_root())
 
 
 # ---------------------------------------------------------------------------
@@ -142,7 +142,7 @@ def _wait_for_calls(owner: str, timeout: float | None = None) -> bool:
 
 def _bound_entry(entry, fn, owner: str = ""):
     """Call ``entry`` (decorators included) with ``fn`` bound as the running entry."""
-    from openprogram.runtime.agent.workflow_site import bind_entry
+    from openprogram.runtime.agent.program_site import bind_entry
     if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def bound(*args, **kwargs):
@@ -219,14 +219,14 @@ def register_entries(module, *, owner: str = "") -> list[str]:
         fn = inspect.unwrap(entry)
         name = options_by_name.get(fn.__name__, {}).get("name") or fn.__name__
         existing = get(name)
-        if existing is not None and getattr(existing, "_workflow_owner", None) != owner:
+        if existing is not None and getattr(existing, "_package_owner", None) != owner:
             taken.append(name)
     if taken:
         raise ImportError("Tool names already in use: " + ", ".join(taken))
     registered = []
     replacements = {}
     for entry in module.PROGRAM_ENTRIES:
-        if getattr(entry, "_workflow_entry", False):
+        if getattr(entry, "_package_entry", False):
             tool = entry._agent_tool
             if get(tool.name) is not tool:
                 # Registered before and disposed since (a disabled built-in
@@ -244,14 +244,14 @@ def register_entries(module, *, owner: str = "") -> list[str]:
         run_in_worker = bool(options.pop("run_in_worker", False))
         bound = _bound_entry(entry, fn, owner)
         if options.get("resumable"):
-            bound._workflow_revision = functools.partial(_revision, owner, fn)
+            bound._package_revision = functools.partial(_revision, owner, fn)
         wrapper = wrap_agent_method(bound, options)
         tool = register_agent_method(wrapper, options)
-        wrapper._workflow_entry = True
-        wrapper._workflow_owner = owner
+        wrapper._package_entry = True
+        wrapper._package_owner = owner
         if tool is not None:
             tool._python_callable = wrapper
-            tool._workflow_owner = owner
+            tool._package_owner = owner
             if run_in_worker:
                 tool._run_in_worker = True
             wrapper._agent_tool = tool
@@ -717,11 +717,11 @@ def _point_finder(name: str, directory: Path) -> None:
 
 def load_user_packages(root: Path | None = None) -> dict[str, PackageStatus]:
     """Load, reload or drop the user's packages to match the directory."""
-    from openprogram.runtime.agent.workflow_site import add_workflow_root
+    from openprogram.runtime.agent.program_site import add_program_root
     root = root or programs_root()
     with _lock:
-        add_workflow_root(root)
-        add_workflow_root(_cache_root(root))
+        add_program_root(root)
+        add_program_root(_cache_root(root))
         _install_finder()
         found = {name: path for name, path in _candidates(root).items() if name not in _under_check}
         _migrate_checked_refs(root, found)

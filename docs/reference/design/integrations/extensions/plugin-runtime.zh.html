@@ -33,7 +33,7 @@
 <tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">ctx.command(name, prompt, description)</code></td><td><code translate="no">contrib["_commands"]</code>，由命令注册表适配器读取</td><td>随贡献清空</td></tr>
 <tr><th scope="row"><code translate="no">hooks</code></th><td><code translate="no">ctx.gate</code>、<code translate="no">ctx.on</code>，配 shell 关卡或通知器</td><td><code translate="no">EventBus.subscribe_gate</code>、<code translate="no">subscribe</code></td><td>订阅的 disposer</td></tr>
 <tr><th scope="row"><code translate="no">mcpServers</code></th><td><code translate="no">ctx.mcp_server(name, config)</code></td><td>在宿主循环上 <code translate="no">add_server</code> 为 <code translate="no">&lt;plugin&gt;_&lt;name&gt;</code>；不写入 <code translate="no">mcp_servers.json</code></td><td><code translate="no">remove_server</code></td></tr>
-<tr><th scope="row"><code translate="no">providers</code></th><td><code translate="no">ctx.provider_root(dir)</code></td><td><code translate="no">models/providers/catalog/plugin_dirs.py</code>，<code translate="no">provider.json</code> 查找路径。内置目录重名时胜出</td><td>移除根目录</td></tr>
+<tr><th scope="row"><code translate="no">providers</code></th><td><code translate="no">ctx.provider_root(dir)</code></td><td><code translate="no">models/providers/catalog/plugin_directories.py</code>，<code translate="no">provider.json</code> 查找路径。内置目录重名时胜出</td><td>移除根目录</td></tr>
 <tr><th scope="row"><code translate="no">agents</code></th><td>缺失时 <code translate="no">manager.create</code> 为 <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code></td><td>Agent 注册表</td><td>无：删除智能体会删除其会话</td></tr>
 </tbody>
 </table>

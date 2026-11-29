@@ -73,10 +73,13 @@
 </table>
 <details>
 <summary>Why this design</summary>
-<dl>
-<dt>A summary per chain</dt><dd>Follows Pi: the last compaction on the path from the leaf. Compared: one newest summary per conversation (Claude Code, Codex, with one linear history), which leaves every other branch raw to compact again. Branches here run in parallel, so the summary belongs to the chain.</dd>
-<dt>Rewind falls back</dt><dd>Codex drops a compaction when the rollback goes behind it; the same rule here keeps a retracted summary from naming turns the chain no longer holds.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">A summary per chain</th><td>Follows Pi: the last compaction on the path from the leaf. Compared: one newest summary per conversation (Claude Code, Codex, with one linear history), which leaves every other branch raw to compact again. Branches here run in parallel, so the summary belongs to the chain.</td></tr>
+<tr><th scope="row">Rewind falls back</th><td>Codex drops a compaction when the rollback goes behind it; the same rule here keeps a retracted summary from naming turns the chain no longer holds.</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="rendering-rule">Rendering rule</h2>
@@ -126,11 +129,14 @@
 </table>
 <details>
 <summary>Why this design</summary>
-<dl>
-<dt>Last count plus the change</dt><dd>Follows Claude Code (<code translate="no">tokenCountWithEstimation</code>) and Codex (<code translate="no">get_total_token_usage</code>). Compared: a ratio of count to estimate applied to every later estimate. A Grok reply that searched the web twice reported 339k for a 109k prompt; the ratio of 3.95 refused every later request of that turn although it fit.</dd>
-<dt>Provider tools excluded</dt><dd>Claude Code reads the last of Anthropic's <code translate="no">usage.iterations</code> for the same reason; xAI and OpenAI Responses report no per-pass figures, so such a reply is skipped. Pi drops counts from aborted or failed replies.</dd>
-<dt>Reasoning counted</dt><dd>Twenty reasoning items went back with every request of a Grok conversation and the estimate counted none: the history read 22% short, so compaction came late.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Last count plus the change</th><td>Follows Claude Code (<code translate="no">tokenCountWithEstimation</code>) and Codex (<code translate="no">get_total_token_usage</code>). Compared: a ratio of count to estimate applied to every later estimate. A Grok reply that searched the web twice reported 339k for a 109k prompt; the ratio of 3.95 refused every later request of that turn although it fit.</td></tr>
+<tr><th scope="row">Provider tools excluded</th><td>Claude Code reads the last of Anthropic's <code translate="no">usage.iterations</code> for the same reason; xAI and OpenAI Responses report no per-pass figures, so such a reply is skipped. Pi drops counts from aborted or failed replies.</td></tr>
+<tr><th scope="row">Reasoning counted</th><td>Twenty reasoning items went back with every request of a Grok conversation and the estimate counted none: the history read 22% short, so compaction came late.</td></tr>
+</tbody>
+</table>
 </details>
 <p><code translate="no">/compact</code> is the branch's foreground operation (<code translate="no">op_kind: compact</code>, an <code translate="no">op_id</code> on <code translate="no">compaction_started</code>). The page's Stop and the terminal's Ctrl-C both send <code translate="no">operation.cancel</code> with that id; the summary request ends with nothing written and the row reads "stopped". An automatic compaction that fails says nothing; the next request tries again.</p>
 <p class="note">Why: Claude Code, Codex and Kimi Code all cancel a manual compaction with the key that stops a turn; follows Claude Code, whose terminal is also Ink.</p>
@@ -162,10 +168,13 @@
 </table>
 <details>
 <summary>Why this design</summary>
-<dl>
-<dt>Retry the one request</dt><dd>Follows Claude Code and Codex: both compact on a context-length error and resend the request that failed, with a bound on attempts. Compared: rerunning the whole turn's loop, which repeats every step already done, tool calls with side effects included.</dd>
-<dt>Compact between steps</dt><dd>Codex compacts mid-turn when usage passes its limit after a sampling step; Claude Code checks before each request. A long tool loop inside one message otherwise only grows until the provider refuses it.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Retry the one request</th><td>Follows Claude Code and Codex: both compact on a context-length error and resend the request that failed, with a bound on attempts. Compared: rerunning the whole turn's loop, which repeats every step already done, tool calls with side effects included.</td></tr>
+<tr><th scope="row">Compact between steps</th><td>Codex compacts mid-turn when usage passes its limit after a sampling step; Claude Code checks before each request. A long tool loop inside one message otherwise only grows until the provider refuses it.</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="summary-prompt">Summary prompt and role</h2>
@@ -177,11 +186,14 @@
 </ul>
 <details>
 <summary>Why this design</summary>
-<dl>
-<dt>Sections and a reminder</dt><dd>Follows Claude Code's sectioned summary, with the user's own messages kept, and its check for a summary that left them out. Compared: two prompts (first and update) with five loose parts, which let a rolling summary drop the user's earlier instructions.</dd>
-<dt>User role, with a prefix</dt><dd>Follows Codex and Pi, which hand the summary back as user input that names itself. An assistant-role summary reads as something the model said and was believed as its own claim.</dd>
-<dt>A capped summary fails</dt><dd>Claude Code treats an incomplete summary as a failure; a cut-off summary loses the Next step and Relevant files, the parts a continuation needs most.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Sections and a reminder</th><td>Follows Claude Code's sectioned summary, with the user's own messages kept, and its check for a summary that left them out. Compared: two prompts (first and update) with five loose parts, which let a rolling summary drop the user's earlier instructions.</td></tr>
+<tr><th scope="row">User role, with a prefix</th><td>Follows Codex and Pi, which hand the summary back as user input that names itself. An assistant-role summary reads as something the model said and was believed as its own claim.</td></tr>
+<tr><th scope="row">A capped summary fails</th><td>Claude Code treats an incomplete summary as a failure; a cut-off summary loses the Next step and Relevant files, the parts a continuation needs most.</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="restores">What a compaction restores</h2>
@@ -197,9 +209,12 @@
 </table>
 <details>
 <summary>Why this design</summary>
-<dl>
-<dt>State written, not re-read</dt><dd>Follows Claude Code, which re-attaches the plan, todos, running tasks and read files after compacting. Compared: re-reading file contents, the most bytes and stale once the file changes; paths let the model read again. Kept in the node, the block stays cached.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">State written, not re-read</th><td>Follows Claude Code, which re-attaches the plan, todos, running tasks and read files after compacting. Compared: re-reading file contents, the most bytes and stale once the file changes; paths let the model read again. Kept in the node, the block stays cached.</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="summary-request">Summary request</h2>
@@ -208,19 +223,25 @@
 <p>It reads the covered text instead when the model differs, the request plus the summary would not fit, the request is not on the chain, or the compaction recovers from an overflow.</p>
 <details>
 <summary>Why this design</summary>
-<dl>
-<dt>Fork the cached prefix</dt><dd>Follows Claude Code's forked summary and OpenCode's compaction on the same message list: the conversation is already cached, so the summary pays cache reads instead of a fresh input. Compared: rendering the covered turns as text in a new request, which pays every token at full price; it remains the fallback.</dd>
-<dt>The prompt names itself</dt><dd>Follows Codex, whose compaction prompt opens as a context checkpoint, and Claude Code, which asks for "the conversation so far". Sent bare, the prompt is the newest user message, and a model quoted it as the user's latest request. Compared: covering only the turns before the kept tail, which changes the prefix and loses the cache.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Fork the cached prefix</th><td>Follows Claude Code's forked summary and OpenCode's compaction on the same message list: the conversation is already cached, so the summary pays cache reads instead of a fresh input. Compared: rendering the covered turns as text in a new request, which pays every token at full price; it remains the fallback.</td></tr>
+<tr><th scope="row">The prompt names itself</th><td>Follows Codex, whose compaction prompt opens as a context checkpoint, and Claude Code, which asks for "the conversation so far". Sent bare, the prompt is the newest user message, and a model quoted it as the user's latest request. Compared: covering only the turns before the kept tail, which changes the prefix and loses the cache.</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="model-downshift">Model downshift</h2>
 <p>A branch that follows its Agent onto a model with a smaller window is compacted before its next turn with the model the history was written with (<code translate="no">trigger: model_downshift</code>). If that model fails, the turn's own model summarises once. A model whose window is not larger takes no part.</p>
 <details>
 <summary>Why this design</summary>
-<dl>
-<dt>The larger model summarises</dt><dd>Follows Codex's model downshift compaction. The smaller model may not hold the history it is asked to summarise; the one that read it still does.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">The larger model summarises</th><td>Follows Codex's model downshift compaction. The smaller model may not hold the history it is asked to summarise; the one that read it still does.</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="head-integrity">HEAD integrity</h2>
@@ -263,12 +284,15 @@
 </table>
 <details>
 <summary>Why this design</summary>
-<dl>
-<dt>Fit, then send</dt><dd>No peer refuses a request on its own estimate: Claude Code and Codex compact and send, and fail only after the provider reports an overflow and recovery is spent. Compared: keeping every user message, picture and signed reasoning verbatim and failing when they did not fit, which ended a turn of a 109k conversation in a 256k window.</dd>
-<dt>Cheap steps first</dt><dd>Media before summaries follows Hermes, which keeps only the latest picture, and OpenCode, which strips media to recover. Shortening results before leaving steps out follows OpenClaw; leaving the oldest out follows Codex, whose compaction drops history from the front when it does not fit. User messages kept within 20,000 tokens follows Codex.</dd>
-<dt>No per-result summaries while it fits</dt><dd>Codex, OpenCode, Pi and Kimi Code have none, and Hermes turns its own off: replacing tool results one by one rewrites the middle of the request, so every later request misses the prompt cache. The steps above run only when the request does not fit.</dd>
-<dt>No cache-edit clearing</dt><dd>Anthropic's <code translate="no">clear_tool_uses</code> context edit cleared old results on the provider side with the same effect on the cache and only on one provider; it is not sent.</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Fit, then send</th><td>No peer refuses a request on its own estimate: Claude Code and Codex compact and send, and fail only after the provider reports an overflow and recovery is spent. Compared: keeping every user message, picture and signed reasoning verbatim and failing when they did not fit, which ended a turn of a 109k conversation in a 256k window.</td></tr>
+<tr><th scope="row">Cheap steps first</th><td>Media before summaries follows Hermes, which keeps only the latest picture, and OpenCode, which strips media to recover. Shortening results before leaving steps out follows OpenClaw; leaving the oldest out follows Codex, whose compaction drops history from the front when it does not fit. User messages kept within 20,000 tokens follows Codex.</td></tr>
+<tr><th scope="row">No per-result summaries while it fits</th><td>Codex, OpenCode, Pi and Kimi Code have none, and Hermes turns its own off: replacing tool results one by one rewrites the middle of the request, so every later request misses the prompt cache. The steps above run only when the request does not fit.</td></tr>
+<tr><th scope="row">No cache-edit clearing</th><td>Anthropic's <code translate="no">clear_tool_uses</code> context edit cleared old results on the provider side with the same effect on the cache and only on one provider; it is not sent.</td></tr>
+</tbody>
+</table>
 </details>
 </details>
 
@@ -333,7 +357,7 @@
 <tr><th scope="row">Overflow recovery, mid-turn compaction</th><td><code translate="no">runtime/agent/loop/loop.py</code>, <code translate="no">turn_runtime/turn_compaction.py</code></td></tr>
 <tr><th scope="row">Prompt, restore, fork</th><td><code translate="no">compaction/prompts.py</code>, <code translate="no">summarize.py</code>, <code translate="no">bounded_summary.py</code>, <code translate="no">restore.py</code>, <code translate="no">fork.py</code></td></tr>
 <tr><th scope="row">Model downshift</th><td><code translate="no">turn_runtime/loop_runner.py</code> (<code translate="no">_auto_compact_new_turn</code>)</td></tr>
-<tr><th scope="row"><code translate="no">/compact</code> as an operation</th><td><code translate="no">server_runtime/run_slots.py</code>, <code translate="no">ws_actions/chat/commands.py</code>; terminal Ctrl-C in <code translate="no">apps/cli/src/screens/REPL.tsx</code></td></tr>
+<tr><th scope="row"><code translate="no">/compact</code> as an operation</th><td><code translate="no">server_runtime/run_slots.py</code>, <code translate="no">websocket_actions/chat/commands.py</code>; terminal Ctrl-C in <code translate="no">apps/cli/src/screens/REPL.tsx</code></td></tr>
 <tr><th scope="row">HEAD integrity</th><td><code translate="no">state/store/session/session_store/messages.py</code>; <code translate="no">interfaces/server/persistence.py</code> strips <code translate="no">head_id</code></td></tr>
 <tr><th scope="row">Not built: cutting inside the current turn</th><td>Mid-turn and overflow compaction cover only the history before the turn's user message; a turn whose own steps outgrow the window still relies on the request checkpoint. Covering the turn's finished steps needs each step stored as it ends, and the transcript marker placed mid-turn</td></tr>
 <tr><th scope="row">Not built: the in-process terminal through the server</th><td>The older Python REPL's <code translate="no">/compact</code> runs in its own process, outside the branch's foreground slot</td></tr>

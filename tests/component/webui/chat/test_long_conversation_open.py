@@ -17,7 +17,7 @@ import time
 
 import pytest
 
-from openprogram.interfaces.server.ws_actions import session as ws_session
+from openprogram.interfaces.server.websocket_actions import session as ws_session
 from openprogram.state.store import SessionStore
 from openprogram.state.store.session.files import session_log, session_state_file
 
@@ -97,7 +97,7 @@ def _open_cold(root, monkeypatch) -> tuple[float, _WS]:
     """A worker's first open: a new store and nothing of the session cached."""
     from openprogram.interfaces.server import server
     store = SessionStore(root)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     with session_log._meta_cache_lock:
         session_log._meta_cache.clear()
     session_state_file.forget_directory(store._session_dir(SID))
@@ -157,7 +157,7 @@ def test_reading_a_conversation_for_the_first_time_holds_no_other_lookup(monkeyp
         def get_session(self, session_id):
             return {"agent_id": "main"}
 
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: SlowStore())
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: SlowStore())
     with server._sessions_lock:
         server._sessions["open-chat"] = {"id": "open-chat"}
     worker = threading.Thread(target=server._get_or_create_session, args=("slow-chat",))

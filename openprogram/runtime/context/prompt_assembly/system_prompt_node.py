@@ -33,21 +33,6 @@ def prompt_hash(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
 
 
-def is_context_node(node_or_msg: Any) -> bool:
-    """True for machinery nodes whose name is under ``context/``.
-
-    Accepts a ``Call``, a message dict, or a bare name.
-    """
-    if isinstance(node_or_msg, str):
-        name = node_or_msg
-    elif isinstance(node_or_msg, dict):
-        name = node_or_msg.get("name") or (
-            (node_or_msg.get("metadata") or {}).get("name") or "")
-    else:
-        name = getattr(node_or_msg, "name", "") or ""
-    return str(name).startswith(CONTEXT_NAME_PREFIX)
-
-
 def latest_recorded_prompt(
     store: Any,
     session_id: str,
@@ -249,7 +234,6 @@ __all__ = [
     "CONTEXT_NAME_PREFIX",
     "prompt_hash",
     "latest_recorded_sections",
-    "is_context_node",
     "latest_recorded_prompt",
     "record_system_prompt",
 ]

@@ -17,7 +17,7 @@ FAKE = Path(__file__).with_name("fake_claude_code.py")
 @pytest.fixture
 def claude(tmp_path, monkeypatch):
     from openprogram.runtime.harnesses.claude_code import client
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.state.store.session.session_store as session_store_module
     from openprogram.state.store.session.session_store import SessionStore
 
@@ -193,7 +193,7 @@ def test_a_synced_session_resumes_in_its_folder(claude):
 
 
 def test_a_failed_result_is_the_providers_error(claude):
-    from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
     claude.script([[{"fail": "Claude usage limit reached"}]])
     with pytest.raises(LLMError) as raised:
         _run(_request())

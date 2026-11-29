@@ -175,7 +175,7 @@ def build_exec_dag_by_id(session_id: str,
     id gives each card its own subtree. Returns None if the id is unknown.
     """
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         nodes_list = _without_control_subtrees(
             default_db().get_nodes(session_id),
         )
@@ -198,7 +198,7 @@ def build_exec_dags_by_id(session_id: str, root_node_ids: list[str]) -> dict[str
     if not root_node_ids:
         return {}
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         nodes_list = _without_control_subtrees(default_db().get_nodes(session_id))
     except Exception:
         return {}
@@ -227,7 +227,7 @@ def build_exec_dag(session_id: str, func_name: str,
     None if the run left no nodes at all.
     """
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         nodes_list = _without_control_subtrees(
             default_db().get_nodes(session_id),
         )
@@ -356,7 +356,7 @@ def _watch_session_files(session_id: str) -> Optional[list]:
     if not changes.file_events_available():
         return None
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.files.session_log import (
             AGENT_LOG_DIRECTORY, MAIN_LOG, RECORDS_TOPIC,
         )
@@ -418,7 +418,7 @@ def _poll(session_id: str, msg_id: str, func_name: str,
     # streaming-resume: also patch the persisted placeholder reply with
     # the latest tree so a mid-run page refresh sees the in-progress
     # Execution DAG, not an empty ``paper_agent()`` shell. The reply
-    # placeholder lives at ``msg_id + "_reply"`` (see ws_actions/chat/turn.py).
+    # placeholder lives at ``msg_id + "_reply"`` (see websocket_actions/chat/turn.py).
     _placeholder_id = msg_id + "_reply"
 
     def _tick(force: bool) -> None:
@@ -442,7 +442,7 @@ def _poll(session_id: str, msg_id: str, func_name: str,
             # on-disk completed state.
             if force:
                 try:
-                    from openprogram.runtime.context.session_db import default_db
+                    from openprogram.runtime.context.session_database import default_db
                     default_db().invalidate_cache(session_id)
                 except Exception:
                     # Build anyway; the tree may still show the stale running state.
@@ -487,7 +487,7 @@ def _poll(session_id: str, msg_id: str, func_name: str,
                     try:
                         if state["shim"] is None:
                             from openprogram.state.store import SessionNodeWriter
-                            from openprogram.runtime.context.session_db import default_db
+                            from openprogram.runtime.context.session_database import default_db
                             state["shim"] = SessionNodeWriter(
                                 default_db(), session_id)
                         _root_status = (tree.get("status")
@@ -716,7 +716,7 @@ def _close_stale_attach(node, session_id: str, shim) -> bool:
 
 def reconcile_session_projection(session_id: str) -> int:
     """Repair one session's stale restart projection during hydration."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution import default_store as execution_store
     from openprogram.state.store import SessionNodeWriter
 
@@ -833,7 +833,7 @@ def reconcile_interrupted_runs() -> int:
 
     Returns the count fixed.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store import SessionNodeWriter
 
     store = default_db()
@@ -1023,7 +1023,7 @@ def build_session_dag(session_id: str) -> Optional[dict]:
     are nested under their parent llm node.
     """
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         db = default_db()
         nodes_list = db.get_nodes(session_id)
     except Exception:

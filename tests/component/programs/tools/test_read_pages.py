@@ -134,7 +134,7 @@ def _project_read(tmp_path, monkeypatch, agents_chars, context_window=None):
     import time
     from openprogram.models.providers.shared.tool_attachments import record
     from openprogram.models.providers.types import AssistantMessage, ToolCall
-    from openprogram.models.providers.utils.streams.event_stream import EventStream
+    from openprogram.models.providers.streams.event_stream import EventStream
     from openprogram.runtime.agent.loop import _execute_tool_calls
     from openprogram.runtime.context.prompt_assembly import agents_md
 

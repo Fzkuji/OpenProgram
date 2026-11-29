@@ -23,12 +23,15 @@ outside them is refused.
 """
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 from pathlib import Path
 from typing import Any
 
 from . import catalog, state
+
+_log = logging.getLogger(__name__)
 
 #: The longest a ``conversation.ask`` turn may take before the backend hears it failed.
 ASK_TIMEOUT_SECONDS = 30 * 60
@@ -79,7 +82,7 @@ def _readiness(instance: dict, params: dict) -> dict:
 
 def _open_conversation(instance: dict, params: dict) -> dict:
     from openprogram.runtime.agent_registry.manager import get_default
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.session_settings.session_model import ensure_session_chat_model
 
     title = " ".join(str(params.get("title") or "").split())[:160] or catalog.get(instance["app_id"])["title"]
@@ -90,7 +93,7 @@ def _open_conversation(instance: dict, params: dict) -> dict:
     try:
         ensure_session_chat_model(session_id, agent_id)
     except Exception:  # noqa: BLE001 — the turn pins the chat model again at dispatch
-        pass
+        _log.debug("chat model not pinned for session %s", session_id, exc_info=True)
     state.remember_conversation(instance["id"], session_id)
     return {"session_id": session_id}
 

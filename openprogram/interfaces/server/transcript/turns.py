@@ -37,8 +37,8 @@ class TurnReader:
 
     def project(self, entry: TurnEntry) -> Turn:
         from openprogram.interfaces.server.persistence import aggregate_tool_messages
-        from openprogram.interfaces.server.ws_actions.session.tool_output import _truncate_tool_outputs_for_wire
-        from openprogram.interfaces.server.ws_actions.session.transcript import _runtime_card
+        from openprogram.interfaces.server.websocket_actions.session.tool_output import _truncate_tool_outputs_for_wire
+        from openprogram.interfaces.server.websocket_actions.session.transcript import _runtime_card
 
         view = self.view
         raw_rows = self.stored_rows(entry)

@@ -13,7 +13,8 @@ import time
 from openprogram.models.providers.types import (
     AgentTool, AgentToolResult, AssistantMessage, TextContent, ToolCall, ToolResultMessage,
 )
-from openprogram.programs._host.runtime import Tier, mark_unavailable, schema_not_sent_hint, set_tier
+from openprogram.programs._host.runtime import Tier, mark_unavailable, set_tier
+from openprogram.programs._host.tool_search import schema_not_sent_hint
 from openprogram.runtime.agent.loop import _execute_tool_calls
 
 

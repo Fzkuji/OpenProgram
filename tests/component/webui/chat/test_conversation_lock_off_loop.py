@@ -38,7 +38,7 @@ def held(tmp_path, monkeypatch):
         "openprogram.state.store.session.session_store.shared._default_store", store,
         raising=False,
     )
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(server, "_broadcast", lambda *_a, **_k: None)
     store.create_session(SID, "main", title="held")
@@ -114,12 +114,12 @@ def test_a_lock_taken_on_the_loop_stalls_every_connection(held):
     "get_full_tool_output", "set_sandbox",
 ])
 def test_a_held_conversation_delays_only_its_own_request(held, monkeypatch, action):
-    from openprogram.interfaces.server.ws_actions.branch import handle_checkout_branch
-    from openprogram.interfaces.server.ws_actions.session.lifecycle import handle_rename_session
-    from openprogram.interfaces.server.ws_actions.session.load import handle_load_session
-    from openprogram.interfaces.server.ws_actions.session.run_config import handle_set_sandbox
-    from openprogram.interfaces.server.ws_actions.session.run_state import handle_get_run_state
-    from openprogram.interfaces.server.ws_actions.session.tool_output import (
+    from openprogram.interfaces.server.websocket_actions.branch import handle_checkout_branch
+    from openprogram.interfaces.server.websocket_actions.session.lifecycle import handle_rename_session
+    from openprogram.interfaces.server.websocket_actions.session.load import handle_load_session
+    from openprogram.interfaces.server.websocket_actions.session.run_config import handle_set_sandbox
+    from openprogram.interfaces.server.websocket_actions.session.run_state import handle_get_run_state
+    from openprogram.interfaces.server.websocket_actions.session.tool_output import (
         handle_get_full_tool_output,
     )
 
@@ -193,7 +193,7 @@ def test_a_slot_waits_for_a_conversation_still_loading(held):
 
 
 def test_a_lock_not_had_in_time_is_reported_as_locked(held, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.chat.turn import _reserve_run
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _reserve_run
     from openprogram.state.store.session.files import session_lock
     from openprogram.state.store.session.files.session_lock import (
         SessionLockTimeout,
@@ -306,7 +306,7 @@ def test_a_conversation_read_route_waits_off_the_loop(held, monkeypatch, path):
 
 
 def test_marking_a_held_conversation_read_waits_off_the_loop(held):
-    from openprogram.interfaces.server.ws_actions.session.lifecycle import (
+    from openprogram.interfaces.server.websocket_actions.session.lifecycle import (
         handle_mark_session_read,
     )
 
@@ -328,7 +328,7 @@ def test_marking_a_held_conversation_read_waits_off_the_loop(held):
 def test_an_execution_replay_reads_its_job_off_the_loop(held, monkeypatch):
     """A page reconnecting replays each execution; the snapshot's job view
     reads the conversation's jobs under its lock."""
-    from openprogram.interfaces.server.ws_actions import runtime as runtime_actions
+    from openprogram.interfaces.server.websocket_actions import runtime as runtime_actions
 
     execution = SimpleNamespace(execution_id="exec-1", session_id=SID)
     replay = SimpleNamespace(
@@ -408,10 +408,10 @@ def _held_scenario(held, coroutine_factory):
 
 
 def _ws_handler(action: str):
-    from openprogram.interfaces.server.ws_actions import branch, context_commits, dag_nodes, project
-    from openprogram.interfaces.server.ws_actions import runtime as runtime_actions
-    from openprogram.interfaces.server.ws_actions.chat import commands, conversation_channel
-    from openprogram.interfaces.server.ws_actions.session import lifecycle
+    from openprogram.interfaces.server.websocket_actions import branch, context_commits, dag_nodes, project
+    from openprogram.interfaces.server.websocket_actions import runtime as runtime_actions
+    from openprogram.interfaces.server.websocket_actions.chat import commands, conversation_channel
+    from openprogram.interfaces.server.websocket_actions.session import lifecycle
 
     return {
         "attach_branch": (branch.handle_attach_branch,
@@ -581,7 +581,7 @@ def test_noting_a_queued_message_never_waits_for_the_conversation(held):
 def test_forty_waiters_on_one_conversation_leave_the_others_served(held, monkeypatch):
     """Requests queued on a held conversation take at most its lane's
     threads: another conversation's load still answers at once."""
-    from openprogram.interfaces.server.ws_actions.session.run_state import handle_get_run_state
+    from openprogram.interfaces.server.websocket_actions.session.run_state import handle_get_run_state
 
     other = "s-other"
     held.store.create_session(other, "main", title="other")

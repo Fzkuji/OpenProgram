@@ -486,3 +486,29 @@ def prompt_toolkit_usable() -> bool:
     except Exception:  # noqa: BLE001 — any failure is "don't use it"
         _PROMPT_TOOLKIT_USABLE_CACHE = False
     return _PROMPT_TOOLKIT_USABLE_CACHE
+
+
+def print_qr(payload: str) -> bool:
+    """Render ``payload`` as an ASCII QR code to stdout. Returns True
+    on success, False if the ``qrcode`` library isn't installed.
+
+    Uses ``print_ascii(invert=True)`` so the QR has a white background
+    and black squares — the orientation phone cameras expect.
+    Half-block rendering isn't used because many terminal font pairings
+    still clip at 1x row heights; the full-block ASCII path is
+    reliable across iTerm / Terminal.app / VS Code terminal.
+    """
+    try:
+        import qrcode
+    except ImportError:
+        return False
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_L,
+        box_size=1,
+        border=2,
+    )
+    qr.add_data(payload)
+    qr.make(fit=True)
+    qr.print_ascii(invert=True)
+    return True

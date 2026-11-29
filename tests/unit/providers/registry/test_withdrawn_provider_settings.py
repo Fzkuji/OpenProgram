@@ -67,7 +67,7 @@ def test_a_conversation_override_on_it_falls_back_to_the_last_used_model(monkeyp
 
 
 def test_a_saved_pick_on_it_is_no_pick():
-    from openprogram.models.providers.utils.failures.errors import LLMError
+    from openprogram.models.providers.failures.errors import LLMError
     from openprogram.runtime.conversation.model_tools import NO_MODEL_CONFIGURED, resolve_model
 
     with pytest.raises(LLMError) as raised:

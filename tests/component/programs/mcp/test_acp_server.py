@@ -28,7 +28,7 @@ from openprogram.interfaces.acp.server import (
     _tool_kind,
 )
 from openprogram.runtime.conversation import turn_runtime as D
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.execution.control import ObservedCancelSubmission
 from openprogram.runtime.execution.model import CommandStatus
 from openprogram.models.providers.types import (
@@ -224,7 +224,7 @@ class FakeClient:
 @pytest.fixture
 def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     db = SessionDB(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
     return db
@@ -876,7 +876,7 @@ def test_not_found_cancel_requires_direct_store_lookup(
         get_nodes=lambda _session_id: (_ for _ in ()).throw(RuntimeError("read failed")),
     )
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db", lambda: broken_store,
+        "openprogram.runtime.context.session_database.default_db", lambda: broken_store,
     )
 
     c.server._session_cancel({"sessionId": sid})
@@ -918,7 +918,7 @@ def test_not_found_cancel_requires_placeholder_absence(
         ],
     )
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db", lambda: existing_store,
+        "openprogram.runtime.context.session_database.default_db", lambda: existing_store,
     )
 
     c.server._session_cancel({"sessionId": sid})

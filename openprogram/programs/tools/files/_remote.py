@@ -149,23 +149,23 @@ def edit(fs: RemoteFS, file_path: str, old_string: str, new_string: str,
             return refusal
         assert current is not None
         text = current.decode("utf-8", "replace")
-        count = text.count(old_string)
-        if count == 0:
+        from ._edit_match import plan_edit
+        match = plan_edit(text, old_string, new_string, replace_all)
+        if match.status == "not_found":
             return f"Error: old_string not found in {path}"
-        if count > 1 and not replace_all:
-            return (f"Error: old_string occurs {count} times in {path}. "
+        if match.status == "ambiguous":
+            return (f"Error: old_string occurs {match.count} times in {path}. "
                     "Add surrounding context to make it unique, or set replace_all=true.")
-        new_text = (text.replace(old_string, new_string) if replace_all
-                    else text.replace(old_string, new_string, 1))
+        new_text = match.new_text or ""
         payload = new_text.encode("utf-8")
         fs.write_bytes(path, payload)
     except (OSError, ConnectionError) as exc:
         return f"Error editing {path}: {exc}"
     mark_seen(fs.machine, path, payload)
     _emit(path, "edit")
-    replaced = count if replace_all else 1
+    replaced = match.count
     return (f"Edited {fs.label}:{path} "
-            f"({replaced} replacement{'s' if replaced != 1 else ''})")
+            f"({replaced} replacement{'s' if replaced != 1 else ''}{match.note()})")
 
 
 def apply_patch(fs: RemoteFS, sections: list[tuple[str, str, list[str]]]) -> str:
@@ -200,7 +200,7 @@ def apply_patch(fs: RemoteFS, sections: list[tuple[str, str, list[str]]]) -> str
                     if state != FRESH:
                         errors.append(stale_message(f"{fs.label}:{path}", state))
                         continue
-                new_text, err, _ = _apply_hunks_to_text(drafts[path] or "", body, path)
+                new_text, err, _, _ = _apply_hunks_to_text(drafts[path] or "", body, path)
                 if err:
                     errors.append(err)
                 else:

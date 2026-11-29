@@ -418,7 +418,7 @@ class BranchesOperations:
             def _opens_task_branch(kid_id: str) -> bool:
                 """A scheduled task's first message leaves this line without ending it."""
                 kid_md = idx.nodes_by_id[kid_id].metadata or {}
-                return kid_md.get("source") == "scheduler" and (node.metadata or {}).get("source") != "scheduler"
+                return kid_md.get("source") == "scheduler" and (node.metadata or {}).get("source") != "scheduler"  # noqa: B023 - called within this iteration
 
             continued = [k for k in kids if _conv_child(k) and not _opens_task_branch(k)]
             side_only = node.id == head and all(

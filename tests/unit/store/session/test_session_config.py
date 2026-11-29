@@ -10,13 +10,13 @@ from openprogram.runtime.conversation.session_settings.session_config import (
     save_session_run_config,
     tools_override_from_config,
 )
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 
 
 @pytest.fixture
 def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     return db
 
 
@@ -118,10 +118,10 @@ def _set_sandbox_payload(monkeypatch, tmp_db, cmd):
     import json
 
     from openprogram.interfaces.server import server as srv
-    from openprogram.interfaces.server.ws_actions.session import handle_set_sandbox
+    from openprogram.interfaces.server.websocket_actions.session import handle_set_sandbox
 
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db", lambda: tmp_db)
+        "openprogram.runtime.context.session_database.default_db", lambda: tmp_db)
     frames: list[dict] = []
     monkeypatch.setattr(srv, "_broadcast", lambda msg: frames.append(json.loads(msg)))
 

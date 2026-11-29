@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..common.base import BadArgument, NotDispatched, StaleElement, refuse_password_field, check_cancelled
-from ..common.tree import Node, leave_out, rebind
+from ..cross_platform.base import BadArgument, NotDispatched, StaleElement, refuse_password_field, check_cancelled
+from ..cross_platform.tree import Node, leave_out, rebind
 from .x11 import (App, MAX_DEPTH, MAX_NODES, WindowState, _CLASS_NAME, _PRIMARY, _SECURE, _TOGGLE_ROLES,
     _TRANSPARENT, _atspi)
 

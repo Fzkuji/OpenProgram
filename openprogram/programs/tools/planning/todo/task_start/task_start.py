@@ -6,6 +6,8 @@ import time
 from openprogram.models.providers.types import AgentToolResult, TextContent
 from openprogram.programs._host.runtime import function
 from .. import shared
+from openprogram.programs._authoring import helpers
+from openprogram.state.store.snapshot import read_tracking
 
 
 @function(
@@ -95,7 +97,7 @@ def _task_start_impl(title: str, purpose: str = "", steps: list[str] | str | Non
     ``call_id`` names the tool call whose ``task_progress`` started the
     task (``progress.py``); it is kept on the task so the call is applied
     once."""
-    sid = shared.current_session_id()
+    sid = helpers.current_session_id()
     if not sid:
         return "[task_start error] no active session context"
     title = " ".join(str(title or "").split())[:shared.MAX_TITLE].strip()
@@ -115,7 +117,7 @@ def _task_start_impl(title: str, purpose: str = "", steps: list[str] | str | Non
         from openprogram.programs.tools.planning.goal import chat
         goal = chat.current_identity() or {}
         scope = shared.current_scope()
-        anchor = shared.current_anchor()
+        anchor = read_tracking.current_anchor()
         changed: list = []
         notes: list[str] = []
         previous = shared.open_task(tasks, scope)

@@ -118,7 +118,7 @@ def test_release_wheel_probe_runs_outside_the_checkout():
     assert "import openprogram.interfaces.server.frontend as frontend" in workflow
     assert "openprogram/interfaces/server/_frontend/index.html" in workflow
     assert "openprogram/interfaces/server/routes/files/tree.py" in workflow
-    assert "openprogram/interfaces/server/ws_actions/webtab.py" in workflow
+    assert "openprogram/interfaces/server/websocket_actions/webtab.py" in workflow
     assert "openprogram/interfaces/cli/application.py" in workflow
     assert 'openprogram.interfaces.cli.build_parser().prog == "openprogram"' in workflow
     assert "is_relative_to(checkout)" in workflow

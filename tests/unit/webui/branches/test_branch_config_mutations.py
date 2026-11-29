@@ -130,7 +130,7 @@ def test_sandbox_reply_uses_one_post_write_branch_snapshot(store, monkeypatch):
     _checkout_server(monkeypatch, store)
     Session(store, "s").turn_edits()
     store.update_session("s", active_branch_id="A", sandbox_enabled=False)
-    from openprogram.interfaces.server.ws_actions.session.run_config import handle_set_sandbox
+    from openprogram.interfaces.server.websocket_actions.session.run_config import handle_set_sandbox
     from openprogram.interfaces.server import server
     monkeypatch.setattr(server, "_broadcast", lambda *_: None)
     def save(*_, **__):
@@ -147,10 +147,10 @@ def test_permission_reply_uses_one_post_write_branch_snapshot(store, monkeypatch
     _checkout_server(monkeypatch, store)
     Session(store, "s").turn_edits()
     store.update_session("s", active_branch_id="A")
-    from openprogram.interfaces.server.ws_actions.permissions import handle_set_permission
+    from openprogram.interfaces.server.websocket_actions.permissions import handle_set_permission
     from openprogram.interfaces.server import server
     monkeypatch.setattr(server, "_broadcast", lambda *_: None)
-    monkeypatch.setattr("openprogram.interfaces.server.ws_actions.runtime._trusted_runtime_actor",
+    monkeypatch.setattr("openprogram.interfaces.server.websocket_actions.runtime._trusted_runtime_actor",
                         lambda _: {"interaction": "interactive"})
     def update(*_, **__):
         store.update_session("s", active_branch_id="B", permission_state={"mode": "ask", "version": 4})
@@ -166,7 +166,7 @@ def test_permission_reply_uses_one_post_write_branch_snapshot(store, monkeypatch
 
 
 def first_send_request():
-    from openprogram.interfaces.server.ws_actions.chat.turn_request import _ChatRequest
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import _ChatRequest
     return _ChatRequest(cmd={"expected_branch_id": None}, text="hello", session_id="newdraft",
                         agent_id="main", thinking_effort="high", tools_flag=None, web_search_flag=True,
                         permission_mode="ask", sandbox_flag=None, surface_ref=None, service_tier=None,
@@ -176,7 +176,7 @@ def first_send_request():
 def test_new_draft_first_send_materializes_exact_accepted_guard(store, monkeypatch):
     _checkout_server(monkeypatch, store)
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.chat.turn import _save_run_config
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _save_run_config
     req = first_send_request()
     cfg, _ = _save_run_config(server, req, {"id": "newdraft"}, "first-user")
     assert cfg.thinking_effort == "high"
@@ -187,7 +187,7 @@ def test_new_draft_first_send_materializes_exact_accepted_guard(store, monkeypat
 def test_new_draft_open_pins_no_model_then_first_send(store, monkeypatch):
     _checkout_server(monkeypatch, store)
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.chat.turn import _open_session, _save_run_config
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _open_session, _save_run_config
     monkeypatch.setattr("openprogram.runtime.conversation.session_settings.session_model.new_session_chat_model", lambda *_: ("p", "m"))
     monkeypatch.setattr(server, "_user_pinned_provider", None)
     monkeypatch.setattr(server, "_user_pinned_model", None)
@@ -207,7 +207,7 @@ def test_existing_branch_null_guard_is_still_rejected_on_send(store, monkeypatch
     import pytest
     _checkout_server(monkeypatch, store)
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.chat.turn import _save_run_config
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _save_run_config
     from openprogram.state.store.session.branch_config import BranchConfigConflict
     store.create_session("newdraft", "main")
     req = first_send_request()
@@ -236,7 +236,7 @@ def test_guarded_model_endpoint_accepts_only_its_own_draft_initialization(store,
         result = asyncio.run(endpoint(app, "/api/model", "POST")(body))
         assert result.status_code == 200, json.loads(result.body)
     else:
-        from openprogram.interfaces.server.ws_actions.runtime import handle_switch_model
+        from openprogram.interfaces.server.websocket_actions.runtime import handle_switch_model
         monkeypatch.setattr(server, "_broadcast", lambda *_: None)
         socket = SettingsSocket()
         asyncio.run(handle_switch_model(socket, body))
@@ -248,7 +248,7 @@ def test_guarded_model_endpoint_accepts_only_its_own_draft_initialization(store,
 def test_initial_send_guard_does_not_follow_a_different_created_branch(store, monkeypatch):
     _checkout_server(monkeypatch, store)
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.chat.turn import _save_run_config
+    from openprogram.interfaces.server.websocket_actions.chat.turn import _save_run_config
     from openprogram.interfaces.server.branch_settings import prepare_initial_guard
     from openprogram.state.store.session.branch_config import BranchConfigConflict
     req = first_send_request()

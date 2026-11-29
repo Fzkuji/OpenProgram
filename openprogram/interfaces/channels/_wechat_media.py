@@ -73,11 +73,6 @@ def encrypt(data: bytes, key: bytes) -> bytes:
     return encryptor.update(padder.update(data) + padder.finalize()) + encryptor.finalize()
 
 
-def padded_size(size: int) -> int:
-    """PKCS7 补齐后的密文长度 (正好整块时也多一整块)."""
-    return (size // 16 + 1) * 16
-
-
 class Decryptor:
     """边下载边解密: ``update`` 喂密文块, ``finish`` 去掉 PKCS7 填充."""
 

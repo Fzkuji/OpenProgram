@@ -22,11 +22,6 @@ def request(path: str, *, method: str = "GET", body=None):
     return value
 
 
-def list_applications() -> list[dict]:
-    """List installed applications and their operation schemas."""
-    return request("/api/applications")["applications"]
-
-
 def run(app_id: str, operation: str, input: dict, *, project_id: str = "", request_key: str | None = None) -> dict:
     """Start a declared Agent-visible operation; return its durable run ID."""
     opened = request(f"/api/applications/{quote(app_id, safe='')}/open", method="POST", body={"project_id": project_id})

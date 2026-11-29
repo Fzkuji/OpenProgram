@@ -19,7 +19,7 @@ def standalone_tool_policy():
 
 def test_framework_web_commands_name_a_tab_of_the_browser_target(monkeypatch, standalone_tool_policy):
     from openprogram.programs._host.runtime import _allowed_tool_names
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     tab = tabs.Tab("tk3fa", "window", "tab", binding_id="binding", page_key="page")
 

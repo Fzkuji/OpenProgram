@@ -133,13 +133,6 @@ class EventsOperations:
         )
 
 
-    def get_event(self, execution_id: str, sequence: int) -> ExecutionEvent | None:
-        """Return one event by its global sequence within the exact execution."""
-        with closing(self._connect()) as connection:
-            row = connection.first("execution_events", execution_id=execution_id, sequence=sequence)
-        return self._event(row) if row is not None else None
-
-
     def execution_snapshot_at(
         self, execution_id: str, sequence: int
     ) -> ExecutionRecord | None:

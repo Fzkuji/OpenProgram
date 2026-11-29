@@ -406,32 +406,6 @@ def compact_held(codex_home: Optional[Path] = None) -> list[CompactHold]:
     return found
 
 
-def drop_compact_holds(codex_home: Optional[Path] = None) -> None:
-    """Take those keys out, so Codex compacts where the catalog says
-    (magpie ``DropCodexCompactHolds``); asked for by the user only."""
-    from ..edit import ConfigText, edit
-    for hold in compact_held(codex_home):
-        text = ConfigText.read(Path(hold.path))
-        dotted = hold.key if not hold.profile else f"profiles.{hold.profile.replace('.', chr(92) + '.')}.{hold.key}"
-        text.write(edit("toml", text.text, deletes=[dotted], where=hold.path))
-
-
-def codex_model(codex_home: Optional[Path] = None) -> str:
-    """The OpenProgram model this Codex config runs: the profile's the config
-    picks, else the top level's; ``""`` on a provider of its own
-    (magpie ``CodexModel``)."""
-    try:
-        doc = _doc((codex_home or home()) / "config.toml")
-    except Exception:  # noqa: BLE001
-        return ""
-    model, provider = doc.get("model", ""), doc.get("model_provider", "")
-    profile = doc.get("profile")
-    if isinstance(profile, str) and profile:
-        table = (doc.get("profiles") or {}).get(profile) or {}
-        model, provider = table.get("model") or model, table.get("model_provider") or provider
-    return model if provider == PROVIDER_ID else ""
-
-
 # The route and what to say
 
 def original_provider(record: dict[str, Any]) -> str:

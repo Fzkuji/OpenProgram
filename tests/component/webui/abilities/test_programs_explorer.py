@@ -150,9 +150,9 @@ def test_installed_programs_are_applications(tmp_path: Path, monkeypatch) -> Non
     _write(calculator / "backend.py", "def add(a, b):\n    return a + b\n")
     inner = user_root / "weekly_report" / "app"
     _write(inner / "application.json", '{"id": "local.weekly-report", "title": "Weekly report", "icon": "calendar", "description": "Drafts weekly reports."}')
-    harness = user_root / "gui_harness"
+    harness = user_root / "gallery_harness"
     _write(harness / "pyproject.toml", "")
-    _write(harness / "gui_harness" / "__init__.py", "")
+    _write(harness / "gallery_harness" / "__init__.py", "")
     demo = user_root / "demo_harness"
     _write(demo / "pyproject.toml", "")
     _write(demo / "demo_harness" / "__init__.py", "")
@@ -193,7 +193,7 @@ def test_installed_programs_are_applications(tmp_path: Path, monkeypatch) -> Non
         ("alpha", "builtin"),
         ("calculator", "installed"),
         ("demo_harness", "installed"),
-        ("gui_harness", "installed"),
+        ("gallery_harness", "installed"),
         ("literature_review", "builtin"),
         ("paper_search", "builtin"),
         ("sample_pipeline", "builtin"),
@@ -235,8 +235,8 @@ def test_installed_programs_are_applications(tmp_path: Path, monkeypatch) -> Non
         "Adds numbers.", "calculator", "2.0.0",
     )
     assert calculator_entry["agent_entries"] == []
-    harness_title = {entry["name"]: entry for entry in _listing(client, "applications")}["gui_harness"]["title"]
-    assert harness_title == "gui_harness"
+    harness_title = {entry["name"]: entry for entry in _listing(client, "applications")}["gallery_harness"]["title"]
+    assert harness_title == "gallery_harness"
     assert calculator_entry["enabled"] is False
     assert "callable_name" not in calculator_entry
     assert calculator_entry["note"] == {"kind": "ui_only"}
@@ -253,11 +253,11 @@ def test_installed_programs_are_applications(tmp_path: Path, monkeypatch) -> Non
 
     assert "local.weekly-report" not in applications
 
-    harness_entry = applications["gui_harness"]
+    harness_entry = applications["gallery_harness"]
     assert harness_entry["origin"] == "installed"
     assert harness_entry["has_children"] is False
-    assert harness_entry["callable_name"] == "gui_harness"
-    assert programs_routes._source_for("applications/gui_harness") == harness.resolve()
+    assert harness_entry["callable_name"] == "gallery_harness"
+    assert programs_routes._source_for("applications/gallery_harness") == harness.resolve()
     # A harness that registered an Agent entry lists it as a child.
     demo_entry = applications["demo_harness"]
     assert demo_entry["callable_name"] == "demo_agent"
@@ -600,7 +600,7 @@ def test_user_packages_are_listed_with_state_and_import_edges(tmp_path, monkeypa
             _is_agent_method=True,
             _python_callable=namespace[name],
             _source_module=namespace["__name__"],
-            _workflow_owner=name,
+            _package_owner=name,
             description=name,
         )
 

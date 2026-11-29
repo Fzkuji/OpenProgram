@@ -128,7 +128,7 @@ def _run_turn_with_history(
     # Rows go straight into the store; head advances by the append rule
     # (both nodes extend the chain — context/compaction.md §5). Meta
     # carries no head_id: SessionStore.set_head is HEAD's only writer.
-    from openprogram.runtime.context.session_db import default_db as _db
+    from openprogram.runtime.context.session_database import default_db as _db
     db = _db()
     db.append_message(session_id, user_msg)
     db.append_message(session_id, reply_msg)
@@ -143,7 +143,7 @@ def _run_turn_with_history(
     # a CLI turn must never fail because titling did.
     try:
         from openprogram.runtime.conversation.turn_runtime.titles import _maybe_auto_title
-        from openprogram.runtime.context.session_db import default_db as _title_db
+        from openprogram.runtime.context.session_database import default_db as _title_db
         _tdb = _title_db()
         _trow = _tdb.get_session(session_id) or {}
         _maybe_auto_title(_tdb, session_id, _trow, message, reply_text)

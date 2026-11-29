@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from tests.support.agent_journal import journal_continuation
 from openprogram.runtime.conversation.checkpoint import AgentContinuation, runtime_contract_snapshot
-from openprogram.runtime.conversation.turn_runtime.loop_runner import (
+from openprogram.runtime.conversation.turn_runtime.continuation import (
     _ordered_block_from_content,
     _seed_continuation_cards,
 )

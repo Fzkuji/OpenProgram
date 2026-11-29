@@ -83,9 +83,9 @@ def test_stop_session_work_cancels_roots_waits_slot_and_inbox(monkeypatch):
 
 def test_delete_session_stops_work_before_removing_the_repo(monkeypatch):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.session import handle_delete_session
-    import openprogram.interfaces.server.ws_actions.session.lifecycle as lifecycle
-    import openprogram.runtime.context.session_db as session_db
+    from openprogram.interfaces.server.websocket_actions.session import handle_delete_session
+    import openprogram.interfaces.server.websocket_actions.session.lifecycle as lifecycle
+    import openprogram.runtime.context.session_database as session_db
 
     order: list[str] = []
     broadcasts: list[dict] = []
@@ -112,9 +112,9 @@ def test_delete_session_stops_work_before_removing_the_repo(monkeypatch):
 
 def test_delete_session_failure_resends_the_real_list(monkeypatch):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.session import handle_delete_session
-    import openprogram.interfaces.server.ws_actions.session.lifecycle as lifecycle
-    import openprogram.runtime.context.session_db as session_db
+    from openprogram.interfaces.server.websocket_actions.session import handle_delete_session
+    import openprogram.interfaces.server.websocket_actions.session.lifecycle as lifecycle
+    import openprogram.runtime.context.session_database as session_db
 
     listed: list[object] = []
     broadcasts: list[dict] = []
@@ -143,9 +143,9 @@ def test_delete_session_failure_resends_the_real_list(monkeypatch):
 
 def test_clear_sessions_stops_every_session(monkeypatch):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_actions.session import handle_clear_sessions
-    import openprogram.interfaces.server.ws_actions.session.lifecycle as lifecycle
-    import openprogram.runtime.context.session_db as session_db
+    from openprogram.interfaces.server.websocket_actions.session import handle_clear_sessions
+    import openprogram.interfaces.server.websocket_actions.session.lifecycle as lifecycle
+    import openprogram.runtime.context.session_database as session_db
 
     stopped: list[str] = []
     deleted: list[str] = []

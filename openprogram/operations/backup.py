@@ -71,7 +71,7 @@ INCLUDED: tuple[str, ...] = (
     "workflow_archives",  # archived versions of the user's Workflows
     "recordings",  # recorded Workflow demonstrations and provider recordings
     "scheduler",  # scheduled jobs
-    "always_on",  # always-on agents and their handoffs
+    "always_on",  # always-on agents
     "memory-spaces",  # memory kept per agent
     "output-styles",
     "plugin-trust.json",
@@ -99,13 +99,11 @@ REGENERATED: tuple[str, ...] = (
     "tool_results", "browser-states", "chrome-profile", "computer-use", "cli-questions",
     "trash", "shadow-git", "logs", "user_errors.jsonl", "run-state", "mutation-locks",
     "file_operations.jsonl", "file_operations.lock",  # retry receipts, seven days
-    "processes.db", "session-resources.db", "session-resources.changed",  # what is running now
-    "executions.db", "active", "delivery", "gui_harness",  # left by earlier versions, not written now
+    "processes.db", "session-resources.db", "session-resources.changed", "active",  # what is running now
     "release-source", "artifacts",
-    "cron", ".scheduler-store-migration",  # moved into scheduler
     # the installation itself
     "backups", "runtime", "self-updates", "source-repo", "upgrade-state.json",
-    "migrations", "worktrees", "system-access-grant.json", "ssh", "source",
+    "worktrees", "system-access-grant.json", "ssh", "source",
     "desktop-shell",  # the development App's shell, built again when it is missing
     # live process files and secrets that are issued again
     "web", "web.lock", "mcp_server_token", "browser-cdp-port", "browser-cdp.lock",

@@ -710,23 +710,6 @@ def reset_turn_environment(token) -> None:
         _current_environment.reset(token)
 
 
-def still_usable(machine: Machine) -> Machine:
-    """The machine as configured now; raises :class:`MachineError` when it was switched off or removed.
-
-    A turn or a call holds the machine it started with; this is read again
-    before anything is sent to it, so a machine switched off mid-turn takes
-    no further work. This computer and discovered machines always pass.
-    """
-    if machine.is_local or machine.discovered:
-        return machine
-    current = get_machine(machine.id)
-    if current is None:
-        raise MachineError(f"machine {machine.id!r} was removed")
-    if not current.enabled:
-        raise MachineError(f"machine {machine.id!r} is switched off")
-    return current
-
-
 def current_environment() -> Machine:
     """The machine the running tool call's commands run on.
 
@@ -802,7 +785,6 @@ __all__ = [
     "resolve_for_session",
     "save_machine",
     "secret",
-    "still_usable",
     "set_enabled",
     "usable_as_environment",
 ]

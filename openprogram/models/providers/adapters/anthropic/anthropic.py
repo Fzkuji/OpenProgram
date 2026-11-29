@@ -50,9 +50,9 @@ from ...types import (
     Usage,
     UserMessage,
 )
-from ...utils.streams.cancelable_stream import iter_until_cancelled
-from ...utils.streams.json_parse import parse_streaming_json
-from ...utils.sanitize_unicode import sanitize_surrogates
+from ...streams.cancelable_stream import iter_until_cancelled
+from ...streams.json_parse import parse_streaming_json
+from ...request_hygiene.sanitize_unicode import sanitize_surrogates
 from ...shared.transform_messages import transform_messages as _transform_messages
 from ...shared.tool_attachments import AttachmentMessage
 from ...shared.validate_modalities import validate_input_modalities
@@ -377,7 +377,7 @@ def _shared_http_client(base_url: str | None = None):
     Policy and construction failures propagate so the SDK cannot fall back to
     its unmanaged default transport.
     """
-    from openprogram.models.providers.utils.http_transport.http_client import get_shared_async_client
+    from openprogram.models.providers.http_transport.http_client import get_shared_async_client
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 
     configured_origin = normalize_origin(base_url or "https://api.anthropic.com")
@@ -773,7 +773,7 @@ async def stream_simple(
     if not api_key:
         # No credential anywhere — fail precisely instead of sending an
         # empty x-api-key header (a misleading upstream 401).
-        from ...utils.failures.errors import ErrorReason, LLMError
+        from ...failures.errors import ErrorReason, LLMError
         raise LLMError(
             message=(
                 f"No API key configured for provider '{model.provider}'. "

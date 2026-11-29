@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -14,6 +15,8 @@ from openprogram.host._platform.changes import signal
 from openprogram.runtime.execution.model import ExecutionStatus as Status, TERMINAL_EXECUTION_STATUSES
 from openprogram.runtime.execution.store import default_store
 from . import catalog, state
+
+_log = logging.getLogger(__name__)
 
 
 _WORKER_STOPPED = "The worker stopped. Review saved progress before starting a new operation."
@@ -286,7 +289,7 @@ class ApplicationService:
         try:
             owner.terminate()
         except Exception:  # noqa: BLE001  it is already gone
-            pass
+            _log.debug("application runner owner not terminated", exc_info=True)
         import threading
         threading.Thread(target=process.wait, daemon=True, name="application-runner-reap").start()
 

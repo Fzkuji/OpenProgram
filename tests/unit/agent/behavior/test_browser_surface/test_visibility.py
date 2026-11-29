@@ -8,7 +8,7 @@ from ._support import _WS
 
 def test_surface_context_forwards_background_preview_without_activate(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     ws = _WS()
     sent = []
@@ -47,7 +47,7 @@ def test_surface_context_forwards_background_preview_without_activate(monkeypatc
 
 
 def test_webtab_result_preserves_geometry_stale_reason():
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     event = threading.Event()
@@ -71,7 +71,7 @@ def test_webtab_result_preserves_geometry_stale_reason():
 def test_open_page_opens_background_tab_on_registered_desktop(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     webtab.ensure_connection_revision(owner)
@@ -106,7 +106,7 @@ def test_open_page_opens_background_tab_on_registered_desktop(monkeypatch):
 
 def test_open_page_forwards_background_contract_through_child_bridge(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     sent = []
     monkeypatch.setenv("OPENPROGRAM_IN_AGENTIC_SUBPROCESS", "1")
@@ -155,7 +155,7 @@ def test_child_background_open_names_the_run_window(monkeypatch):
     """A scheduled run has a window and no Page: its background open names
     that window, which is the only one the parent opens it in."""
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     sent = []
     monkeypatch.setenv("OPENPROGRAM_IN_AGENTIC_SUBPROCESS", "1")
@@ -186,7 +186,7 @@ def test_open_page_background_response_timeout_requires_manual_cleanup(
 ):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     webtab.ensure_connection_revision(owner)
@@ -229,7 +229,7 @@ def test_open_page_background_response_timeout_requires_manual_cleanup(
 
 @pytest.mark.parametrize("scale", [0.125, 1, float("inf"), -1, True])
 def test_webtab_result_preserves_only_positive_finite_input_scale(scale):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     owner = _WS()
     holder = {}

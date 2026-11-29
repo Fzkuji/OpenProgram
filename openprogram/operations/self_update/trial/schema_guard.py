@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
-import json
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -242,11 +241,3 @@ def compare_logs(state_dir: Path, before: dict[str, LogSnapshot],
             problems.append(f"{name}: lines already written were changed or removed")
     return problems
 
-
-def to_evidence(snapshots: dict[str, DatabaseSnapshot]) -> str:
-    return json.dumps({
-        name: {"user_version": item.user_version, "min_reader_schema": item.min_reader_schema,
-               "tables": {table: {"columns": entry.columns, "sampled_rows": len(entry.rows)}
-                          for table, entry in item.tables.items()}}
-        for name, item in snapshots.items()
-    }, sort_keys=True)

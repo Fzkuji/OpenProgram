@@ -326,7 +326,7 @@ def _replan_path(store, update_id, execution_id):
 def _replan(store, record, runner, execution):
     """Start a new planning turn, never replay a mismatched pending operation."""
     from openprogram.state.authority import normalize_authority
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from ..control.continuation import blocking_executions
     from copy import deepcopy
     import json

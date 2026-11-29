@@ -70,7 +70,6 @@
 <tr><th scope="row">块 ID</th><td>编辑前存在的块 ID 必须都留下，否则事务以 <code translate="no">block ID must not be removed</code> 失败。裁掉持有唯一 ID 的文件过不了这关。渲染出的 ID 永远是 <code translate="no">topics/</code> 里某个 ID 的副本。</td></tr>
 <tr><th scope="row">拒绝式上限</th><td>一次超限就回滚整个事务，连 Topic 改动一起；此后每条稳定事实都被劝走，core 区冻结。</td></tr>
 <tr><th scope="row">一种文件</th><td><code translate="no">topics/core.md</code> 遵守 Topic 契约。<code translate="no">validate_writable_path</code> 拒绝写 <code translate="no">topics/**/*.md</code> 之外的路径，错误码 <code translate="no">READ_ONLY_PATH</code>。</td></tr>
-<tr><th scope="row">旧的根目录 <code translate="no">core.md</code></th><td><code translate="no">promote_legacy_core</code> 把它一次性移进 <code translate="no">topics/</code>。</td></tr>
 <tr><th scope="row">重整</th><td>重整提示词要求 <code translate="no">topics/core.md</code> 只留对多数交互有用的事实；超出预算不是留下一段的理由。按大小拆分时跳过这个文件。</td></tr>
 </tbody>
 </table>
@@ -139,7 +138,7 @@
 <thead><tr><th scope="col">路径</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row" colspan="2">派生 core</th></tr>
-<tr><th scope="row"><code translate="no">runtime/derived_views.py</code></th><td><code translate="no">render_core_block</code>、<code translate="no">promote_legacy_core</code></td></tr>
+<tr><th scope="row"><code translate="no">runtime/derived_views.py</code></th><td><code translate="no">render_core_block</code></td></tr>
 <tr><th scope="row"><code translate="no">runtime/memory_guide.py</code></th><td>把 core 写进 <code translate="no">MEMORY.md</code> 的标记之间</td></tr>
 <tr><th scope="row"><code translate="no">management/block_views.py</code></th><td>在其他视图之后调用渲染</td></tr>
 <tr><th scope="row"><code translate="no">management/transaction.py</code></th><td>可写路径</td></tr>

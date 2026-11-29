@@ -17,7 +17,7 @@ def _fingerprint(root: Path) -> dict[str, str]:
 def _world(tmp_path, monkeypatch):
     import openprogram.state.paths as paths
     from openprogram.runtime.agent_registry import manager
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session import session_store
 
     state = tmp_path / "state"
@@ -31,7 +31,7 @@ def _world(tmp_path, monkeypatch):
 
 
 def test_report_finds_what_needs_attention_and_writes_nothing(tmp_path, monkeypatch):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.always_on import store
 
     state, agent_id, session_id = _world(tmp_path, monkeypatch)
@@ -66,8 +66,8 @@ def test_report_finds_what_needs_attention_and_writes_nothing(tmp_path, monkeypa
     assert text.splitlines()[-1].startswith("NEEDS ATTENTION")
 
 
-def test_report_reads_tasks_handoffs_memory_and_run_lengths(tmp_path, monkeypatch):
-    from openprogram.runtime.context.session_db import default_db
+def test_report_reads_tasks_memory_and_run_lengths(tmp_path, monkeypatch):
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.always_on import store
     from openprogram.runtime.scheduler import task_runs
     from openprogram.state.store.project.layout import personal_memory_dir
@@ -77,9 +77,6 @@ def test_report_reads_tasks_handoffs_memory_and_run_lengths(tmp_path, monkeypatc
     store.update_state(session_id, joined_at=now)
     task_runs.record("task-1", task_runs.FAILED, "broke")
     task_runs.record("task-1", task_runs.QUIET)
-    store.save_handoffs({"late": {"phase": "waiting", "at": now - 2 * 86400},
-                         "finished": {"phase": "done", "at": now - 2 * 86400},
-                         "recent": {"phase": "running", "at": now - 60}})
     personal_memory_dir().mkdir(parents=True, exist_ok=True)
     (personal_memory_dir() / "notes.md").write_text("x" * 321, encoding="utf-8")
     default_db().append_run_rows(session_id, [
@@ -96,13 +93,12 @@ def test_report_reads_tasks_handoffs_memory_and_run_lengths(tmp_path, monkeypatc
     text = build_report(state, now)
 
     assert "- failed 1, quiet 1" in text
-    assert "Unfinished for over 24 hours: 1" in text
     assert "Memory size: 321 bytes" in text
     assert "Scheduled run: 90 s" in text and "Check-in: 40 s" in text
 
 
 def test_a_settled_intent_and_a_quiet_week_are_healthy(tmp_path, monkeypatch):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.always_on import store
 
     state, _agent_id, session_id = _world(tmp_path, monkeypatch)

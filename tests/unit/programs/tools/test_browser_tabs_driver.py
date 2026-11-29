@@ -101,7 +101,7 @@ def test_every_process_names_a_tab_alike_and_a_moved_tab_keeps_its_name(driver):
 
 
 def test_a_new_listing_releases_the_binding_it_replaces_and_a_new_page_forgets_the_old(driver, monkeypatch):
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
     released = []
     monkeypatch.setattr(webtab, "release_binding", released.append)
     driver._refresh()

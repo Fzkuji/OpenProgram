@@ -26,7 +26,7 @@ from openprogram.models.providers.types import (
     TextContent,
 )
 from openprogram.runtime.agent_registry.manager import AgentModelRef
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation import turn_runtime as turns
 from openprogram.runtime.execution import default_store
 
@@ -80,7 +80,7 @@ def edits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state.mkdir(mode=0o700)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
     database = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: database)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: database)
     monkeypatch.setattr(turns, "_resolve_model", lambda profile, override=None: Model(
         id="stub", name="stub", api="completion", provider="openai", base_url="https://x",
     ))

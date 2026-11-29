@@ -13,19 +13,15 @@ run's header is the same whichever transport ran it.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import threading
 from collections import OrderedDict
 from typing import Any
+from openprogram.host._platform.filesystem import text_digest
 
 #: The most executions watched at once; the oldest is dropped beyond it (a
 #: turn that never sent its result frame).
 WATCH_LIMIT = 64
-
-
-def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def wire_effort(wire: str, body: dict[str, Any]) -> Any:
@@ -76,8 +72,8 @@ def wire_facts(request: Any) -> dict[str, Any]:
         "include": body.get("include"),
         "store": body.get("store"),
         "tools": [unit.label[len("tools:"):] for unit in tools],
-        "tools_sha256": _sha256("\n".join(unit.text for unit in tools)),
-        "system_sha256": _sha256("\n".join(unit.text for unit in system)) if system else None,
+        "tools_sha256": text_digest("\n".join(unit.text for unit in tools)),
+        "system_sha256": text_digest("\n".join(unit.text for unit in system)) if system else None,
     }
 
 

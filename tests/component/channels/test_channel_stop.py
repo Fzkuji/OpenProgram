@@ -79,7 +79,7 @@ def test_cancel_session_executions_stops_a_channel_turn(tmp_path, monkeypatch) -
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: store)
     monkeypatch.setattr("openprogram.runtime.execution.default_control_service", lambda: control)
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db",
+        "openprogram.runtime.context.session_database.default_db",
         lambda: SessionStore(tmp_path / "sessions"),
     )
     entered, cancelled = threading.Event(), threading.Event()

@@ -9,13 +9,13 @@ import pytest
 from openprogram.programs.tools.agents.send_message.list_agents.list_agents import (
     _list_agents_impl as list_agents,
 )
-from openprogram.programs.tools.agents.send_message.shared import _clip
+from openprogram.state.store.session.reading.text_clip import shorten
 
 
 @pytest.fixture
 def two_sessions(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
 
     s = SessionStore(tmp_path / "sessions-git")
     monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
@@ -45,9 +45,9 @@ def two_sessions(tmp_path, monkeypatch):
 
 
 def test_clip():
-    assert _clip("a" * 100).endswith("…")
-    assert _clip("short") == "short"
-    assert _clip("line1\nline2") == "line1 line2"
+    assert shorten("a" * 100, 70).endswith("…")
+    assert shorten("short", 70) == "short"
+    assert shorten("line1\nline2", 70) == "line1 line2"
 
 
 def test_list_agents_lists_both_sessions(two_sessions):

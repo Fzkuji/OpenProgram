@@ -10,7 +10,7 @@ import time
 from openprogram.models.providers.types import (
     AgentTool, AgentToolResult, AssistantMessage, TextContent, ToolCall,
 )
-from openprogram.models.providers.utils.streams.event_stream import EventStream
+from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.programs.tools.planning.todo import progress, shared
 from openprogram.runtime.agent.loop import _execute_tool_calls
 

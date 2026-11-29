@@ -84,7 +84,7 @@ def final_blocks(tap: StreamTap, ordered: list[dict], cancel_event) -> list[dict
 
     The loop's ordered blocks win: on a Stop they hold every response that
     ended, signed as it was, and the cut one's text marked ``partial``
-    (``loop_runner._keep_stopped_response``). The tap's trace stands in
+    (``turn_tally._keep_stopped_response``). The tap's trace stands in
     when they hold nothing. Either way each block is stamped with the task
     and step it belongs to, from the task calls the tap saw
     (``state.task_blocks``).
@@ -133,7 +133,7 @@ def make_stream_tap(
     only frames with a higher ``seq``, so no delta is shown twice or lost.
     """
     _tool_args_by_id: dict[str, dict] = {}
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store import SessionNodeWriter
     store = default_db()
     writer = SessionNodeWriter(store, req.session_id)
@@ -468,7 +468,7 @@ def make_stream_tap(
                 _tname = meta.get("tool") or evt.get("tool") or ""
                 if _tname in agentic_tool_names:
                     return
-                from openprogram.runtime.context.session_db import (
+                from openprogram.runtime.context.session_database import (
                     default_db as _db,
                 )
                 from openprogram.state.store.session.nodes import Call, ROLE_CODE

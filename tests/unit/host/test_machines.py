@@ -392,19 +392,6 @@ def test_file_tools_refuse_on_a_machine_that_is_gone(cfg_path, monkeypatch):
         machines.reset_turn_environment(token)
 
 
-def test_still_usable_reads_the_machine_again(cfg_path):
-    devbox = machines.save_machine(_ssh())
-    assert machines.still_usable(devbox) == devbox
-    local = machines.local_machine()
-    assert machines.still_usable(local) is local
-    machines.set_enabled("devbox", False)
-    with pytest.raises(MachineError, match="switched off"):
-        machines.still_usable(devbox)
-    machines.delete_machine("devbox")
-    with pytest.raises(MachineError, match="removed"):
-        machines.still_usable(devbox)
-
-
 # ---- backends ---------------------------------------------------------------
 
 

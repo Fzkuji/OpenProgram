@@ -3,7 +3,7 @@
 import re
 from collections.abc import Iterable, Iterator
 
-from .. import chat_refs
+from .. import chat_references
 from .models import (
     BLOCK_ID,
     FOOTNOTE_ID,
@@ -21,21 +21,15 @@ DEFINITION = re.compile(
     rf"Time:\s*(?P<tick>`)?(?P<when>{TEMPORAL_VALUE_PATTERN}|undated)(?(tick)`)"
     r"\s*;\s*Sources:\s*(?P<sources>.+?)\s*$"
 )
-LEGACY_DEFINITION = re.compile(
-    rf"^\[\^(?P<id>{FOOTNOTE_ID})\]:\s*"
-    rf"(?P<when>{TEMPORAL_VALUE_PATTERN}|undated)"
-    r"\s*·\s*Sources:\s*(?P<sources>.+?)\s*$"
-)
 LINK = re.compile(r"\[([^]]+)\]\(([^)]+)\)")
 # A merged paragraph carries every ID it absorbed, so the suffix is a run.
 BLOCK_SUFFIX = re.compile(rf"(?:\s+\^{BLOCK_ID})*\s+\^(?P<id>{BLOCK_ID})\s*$")
-BLOCK_SUFFIX_RUN = re.compile(rf"(?:\s+\^{BLOCK_ID})+\s*$")
 ANY_BLOCK_SUFFIX = re.compile(r"\s+\^(?P<id>\S+)\s*$")
 BLOCK_TARGET_ID = rf"(?:{MEMORY_ID}|{BLOCK_ID})"
 BLOCK_LINK = re.compile(rf"\[[^]]+\]\([^)#]*#\^(?P<id>{BLOCK_TARGET_ID})\)")
 def definition_match(line: str) -> re.Match[str] | None:
-    """Match canonical definitions plus legacy definitions for migration."""
-    return DEFINITION.match(line) or LEGACY_DEFINITION.match(line)
+    """Match a footnote definition line."""
+    return DEFINITION.match(line)
 
 
 def render_definition(
@@ -51,7 +45,7 @@ def render_definition(
 
 def source_reference(_label: str, target: str) -> str:
     """The chat reference a footnote source link names."""
-    resolved = chat_refs.from_target(target)
+    resolved = chat_references.from_target(target)
     if resolved is None:
         raise TopicFormatError(f"invalid source target: {target}")
     return resolved

@@ -21,24 +21,26 @@ from ._host.runtime import (
     AgentTool,
     ToolReturn,
     all_tools as _all_agent_tools,
-    catalog_note,
-    deferred_catalog,
-    deferred_catalog_text,
     filter_for as _filter_agent_tools,
     function,
     get as _get_agent_tool,
+    tool_requires_approval,
+    Tier,
+    as_resident,
+    current_tool as _current_tool,
+    unsafe_in_for as _unsafe_in_for,
+)
+from openprogram.programs._host.tool_search import (
+    catalog_note,
+    deferred_catalog,
+    deferred_catalog_text,
     install_allowed_tool_names,
     install_turn_tools,
     loaded_tools,
     note_request_loaded,
     schema_not_sent_hint,
     split_tools_for_dispatch,
-    tool_requires_approval,
     tool_search,
-    Tier,
-    as_resident,
-    current_tool as _current_tool,
-    unsafe_in_for as _unsafe_in_for,
 )
 from ._host.lower_layers import register as _register_lower_layer_ports
 
@@ -102,6 +104,8 @@ DEFAULT_TOOLS: list[str] = [
     "task_step",
     # What the Agent still owes the user, across its conversations.
     "open_work",
+    # A Goal persists over turns. Deferred below: the /goal form starts most
+    # Goals, and the Goal note names ``update_goal`` and how to load it.
     "create_goal",
     "get_goal",
     "update_goal",
@@ -121,8 +125,7 @@ DEFAULT_TOOLS: list[str] = [
     # Plan comes from the selector alone, so no enter tool is offered.
     "exit_plan_mode",
     # MCP meta — read resources / render prompts on any configured
-    # MCP server. Lightweight (one read per call), and the LLM needs
-    # them on turn 1 to discover what's there; not deferred.
+    # MCP server. Deferred below: measured, never called.
     "list_mcp_resources",
     "read_mcp_resource",
     "list_mcp_prompts",
@@ -168,6 +171,18 @@ DEFERRED_DEFAULT_TOOLS: set = {
     # ``task_start`` stays resident: deferred, the model loaded it and still
     # called it alone, two round trips instead of one.
     "task_step",
+    # Measured over 918 local conversations (111k tool calls, May–Nov 2026;
+    # docs/reference/design/runtime/agent-configuration/tool-toggle-management.html#measured):
+    # the four MCP meta tools were never called, also with MCP servers
+    # configured (573 tok); the three Goal tools were called once (292 tok).
+    # A catalog line each, as Oh My Pi keeps rare tools as names only.
+    "list_mcp_resources",
+    "read_mcp_resource",
+    "list_mcp_prompts",
+    "get_mcp_prompt",
+    "create_goal",
+    "get_goal",
+    "update_goal",
 }
 
 # 常驻工具：schema 一直带在请求里（不 defer）。= DEFAULT_TOOLS 减去上面的冷门大块

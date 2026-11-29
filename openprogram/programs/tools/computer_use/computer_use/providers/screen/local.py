@@ -31,6 +31,7 @@ yields no target.
 """
 from __future__ import annotations
 
+import logging
 import platform
 import time
 from typing import Any, Callable
@@ -42,9 +43,11 @@ from ... import errors
 from ...routing import locks
 from ...contract import Approval, Call, Described, Provider, Row, Steps
 from .shots import MAX_IMAGE_SIDE, Shot, _scale, _shots, _shots_lock
-from .step_args import (Policy, _Stopped, _click, _failure_text, _number, _read_policy, _scroll, _seconds, _stopped,
+from .step_arguments import (Policy, _Stopped, _click, _failure_text, _number, _read_policy, _scroll, _seconds, _stopped,
     _text)
 from . import shots
+
+_log = logging.getLogger(__name__)
 
 
 TARGET = "screen"
@@ -114,7 +117,8 @@ class LocalScreen(Provider):
         try:
             version = self.driver.version()
         except Exception:
-            pass
+            # The note reads without the version.
+            _log.debug("system version unknown", exc_info=True)
         shortcuts = _NOTE_SHORTCUTS.get(system, "")
         return (f"Note: type=\"screen\" is this computer ({system} {version}".rstrip() + "), where OpenProgram "
                 "runs. It moves the real pointer and types with the real keyboard: the user sees the pointer move, "
@@ -172,7 +176,7 @@ class LocalScreen(Provider):
                            "Nothing was sent.")
 
     def _displays(self) -> list:
-        from ...desktop.common.base import ComputerUseError
+        from ...desktop.cross_platform.base import ComputerUseError
         try:
             return list(self.driver.displays())
         except ComputerUseError as exc:
@@ -217,7 +221,7 @@ class LocalScreen(Provider):
 
     def _capture(self, call: Call, display, policy: Policy) -> tuple[Shot, bytes | None]:
         """A screenshot of ``display``, which becomes the one later x,y refer to. Without images, only its size."""
-        from ...desktop.common.base import ComputerUseError
+        from ...desktop.cross_platform.base import ComputerUseError
         scale = _scale(display)
         shot = Shot(display, max(1, int(round(display.size[0] * scale))), max(1, int(round(display.size[1] * scale))))
         image = None
@@ -292,7 +296,7 @@ class LocalScreen(Provider):
             raise refusal.computer_use_password_field(what)
 
     def _zoom(self, display, shot: Shot | None, step: dict, policy: Policy) -> tuple[str, bytes]:
-        from ...desktop.common.base import ComputerUseError
+        from ...desktop.cross_platform.base import ComputerUseError
         if shot is None:
             raise errors.BadArgument("zoom takes a region of the last screenshot of this display: call get_state "
                                      "first.")
@@ -379,7 +383,7 @@ class LocalScreen(Provider):
     def act(self, subject: dict, steps: Steps, call: Call) -> ToolReturn:
         from openprogram.runtime.permissions.refusal import Refused
 
-        from ...desktop.common.base import BadArgument, ComputerUseError, NotDispatched
+        from ...desktop.cross_platform.base import BadArgument, ComputerUseError, NotDispatched
         try:
             self._ready()
             display = self._display(subject)

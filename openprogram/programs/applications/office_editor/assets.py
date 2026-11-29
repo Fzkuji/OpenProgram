@@ -9,7 +9,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import replace_file, sync_directory
 
 _MANIFEST = "openprogram-office-assets.json"
 OFFICE_SOURCE = "d15d12b6945be4d8b0f3aa1806120e740d2950ee"
@@ -177,16 +177,6 @@ def validate_prepared_office_pack(root: Path) -> OfficeAssetPack:
     return pack
 
 
-def _sync_dir(path: Path) -> None:
-    if os.name == "nt":
-        return
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def install_office_pack(source: Path, target: Path) -> Path:
     """Publish immutable verified bytes, then atomically select the version.
 
@@ -216,7 +206,7 @@ def install_office_pack(source: Path, target: Path) -> Path:
                     os.fsync(dst.fileno())
             validate_prepared_office_pack(stage)
             for directory, _, _ in os.walk(stage, topdown=False):
-                _sync_dir(Path(directory))
+                sync_directory(Path(directory))
             try:
                 os.rename(stage, destination)
             except OSError:
@@ -225,7 +215,7 @@ def install_office_pack(source: Path, target: Path) -> Path:
                 existing = validate_prepared_office_pack(destination)
                 if hashlib.sha256(existing.manifest_bytes).hexdigest() != version:
                     raise ValueError("Office version directory identity mismatch")
-            _sync_dir(versions)
+            sync_directory(versions)
         finally:
             if stage.exists():
                 shutil.rmtree(stage)
@@ -240,7 +230,7 @@ def install_office_pack(source: Path, target: Path) -> Path:
             stream.flush()
             os.fsync(stream.fileno())
         replace_file(name, target / "current.json")
-        _sync_dir(target)
+        sync_directory(target)
     finally:
         Path(name).unlink(missing_ok=True)
     return destination

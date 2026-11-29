@@ -182,7 +182,7 @@ def test_parent_revert_restores_owned_child_only(store, tmp_path):
         id="j_worktree", relation="worktree", worktree_id="wt-1", head_id="wt-a",
     ))
 
-    from openprogram.interfaces.server.ws_actions.turn_files import _turn_scope
+    from openprogram.interfaces.server.websocket_actions.turn_files import _turn_scope
 
     scope = _turn_scope("s", "a1")
     assert {row["path"] for row in scope["files"]} == {
@@ -204,7 +204,7 @@ def test_parent_revert_restores_owned_child_only(store, tmp_path):
     assert linked_file.read_text(encoding="utf-8") == "after\n"
     assert worktree_file.read_text(encoding="utf-8") == "after\n"
 
-    from openprogram.interfaces.server.ws_actions.turn_files import _branch_scope
+    from openprogram.interfaces.server.websocket_actions.turn_files import _branch_scope
 
     reverted_scope = _branch_scope("s")
     assert str(parent_file) not in {row["path"] for row in reverted_scope["files"]}
@@ -293,7 +293,7 @@ def test_owned_sibling_completion_order_does_not_override_mutation_order(
     save_job("s", _job(id="j-c1", head_id="c1-a"))
     save_job("s", _job(id="j-c2", head_id="c2-a"))
 
-    from openprogram.interfaces.server.ws_actions.turn_files import (
+    from openprogram.interfaces.server.websocket_actions.turn_files import (
         _branch_file_diff,
         _branch_scope,
         _review_turn_file_diff,

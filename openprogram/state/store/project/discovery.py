@@ -8,7 +8,7 @@ from collections import deque
 from pathlib import Path
 
 from . import identity, project_store as projects
-from .location import reconcile_registered_projects, refresh_project_location
+from .location import reconcile_registered_projects
 
 _log = logging.getLogger(__name__)
 _SKIP = {"node_modules", "vendor", "venv", "build", "dist", "target", "__pycache__"}
@@ -107,10 +107,6 @@ def find_project_folder(project, *, roots=None, max_directories: int = 4000,
     if scan is None:
         scan = MarkerScan(roots, max_directories=max_directories)
     return scan.folder_for(project.directory_identity)
-
-
-def discover_moved_projects(roots=None, *, max_directories=4000) -> list[str]:
-    return reconcile_registered_projects(roots=roots, max_directories=max_directories)
 
 
 async def run_discovery(stop: asyncio.Event, notify) -> None:

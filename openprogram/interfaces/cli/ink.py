@@ -31,12 +31,6 @@ _TUI_READY_ENV = "_OPENPROGRAM_TUI_READY_FILE"
 _TUI_READY_MARKER = "OpenProgram Ink TUI first frame ready\n"
 
 
-def _find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
 def _wait_until_listening(port: int, timeout: float = 5.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:

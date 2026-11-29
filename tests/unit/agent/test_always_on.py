@@ -88,7 +88,7 @@ def world(monkeypatch, tmp_path):
     goals: dict[str, dict] = {}
     running: set[str] = set()
     monkeypatch.setattr(runtime, "_db", lambda: db)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(standing, "_goal", lambda sid: goals.get(sid))
     monkeypatch.setattr(runtime, "_turn_running", lambda sid: sid in running)
     monkeypatch.setattr(runtime, "_broadcast", lambda frame: calls["frames"].append(frame))
@@ -550,7 +550,7 @@ def test_channels_off_keeps_a_scheduled_result_in_the_app(agent, world, monkeypa
 
 
 def test_channel_targets_come_from_conversations_and_peer_bindings(agent, monkeypatch):
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.interfaces.channels import bindings
 
     rows = [
@@ -564,7 +564,7 @@ def test_channel_targets_come_from_conversations_and_peer_bindings(agent, monkey
         def list_sessions(self, *, agent_id, **_):
             assert agent_id == agent
             return rows
-    monkeypatch.setattr(session_db, "default_db", lambda: Db())
+    monkeypatch.setattr(session_database, "default_db", lambda: Db())
     added = [
         bindings.add(agent, {"channel": "slack", "account_id": "work", "peer": {"kind": "group", "id": "C1_U1"}}),
         bindings.add(agent, {"channel": "telegram", "account_id": "default"}),
@@ -1019,7 +1019,7 @@ def test_a_stopped_turn_says_so_on_its_result(tmp_path, monkeypatch):
     from openprogram.state.store import SessionStore
 
     sessions = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: sessions)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: sessions)
     cancel = threading.Event()
@@ -2699,12 +2699,12 @@ def test_tail_counts_text_the_model_receives_beyond_the_visible_message(metadata
 
 
 def _long_conversation(tmp_path, monkeypatch):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.conversation import turn_runtime
     from openprogram.models.providers.types import Model
 
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     model = Model(id="stub", name="stub", api="completion", provider="openai",
                   base_url="https://x", max_tokens=4096, context_window=30_000)
     monkeypatch.setattr(turn_runtime, "_resolve_model", lambda profile, override=None: model)
@@ -3000,7 +3000,7 @@ def _stoppable(world, sid, origin="check_in", **fields):
 
 def _set_archived(world, monkeypatch, sid, archived):
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions.session import lifecycle
+    from openprogram.interfaces.server.websocket_actions.session import lifecycle
     monkeypatch.setattr(server, "_broadcast", lambda frame: None)
     monkeypatch.setattr(lifecycle, "_close_browser_tabs", lambda session_id: None)
     asyncio.run(lifecycle.handle_update_session_flags(None, {"session_id": sid, "archived": archived}))
@@ -3543,11 +3543,11 @@ def test_a_due_self_set_wake_is_used_up_by_its_check_in(agent, world):
 
 def _user_row_of_a_real_turn(tmp_path, monkeypatch, **fields) -> dict:
     from openprogram.runtime.agent.turn_request import TurnRequest
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.conversation import turn_runtime
 
     db = SessionDB(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: db)
     monkeypatch.setattr(turn_runtime, "_run_loop_blocking", lambda **_kw: ("done", {}, []))
@@ -3960,7 +3960,10 @@ def test_chat_signal_names_the_channel_or_the_bound_chat(monkeypatch):
 
 
 def test_the_last_model_round_is_kept_apart_from_the_joined_reply():
-    from openprogram.runtime.conversation.turn_runtime.loop_runner import _record_turn_end, _TurnTally
+    from openprogram.runtime.conversation.turn_runtime.turn_tally import (
+        _record_turn_end,
+        _TurnTally,
+    )
 
     def round_of(said):
         return SimpleNamespace(message=SimpleNamespace(content=said, stop_reason="stop", usage=None))

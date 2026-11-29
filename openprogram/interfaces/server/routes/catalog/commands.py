@@ -38,22 +38,10 @@ def register(app):
         view["body"] = spec.raw.body if spec.raw else ""
         return JSONResponse(content=view)
 
-    @app.post("/api/commands/reload")
-    async def reload_commands_api():
-        from openprogram.runtime import commands as _cmd
-        _cmd.reload()
-        return JSONResponse(content={"ok": True,
-                                     "count": len(_cmd.list_all(include_hidden=True))})
-
-    @app.get("/api/commands/conflicts")
-    async def conflicts_api():
-        from openprogram.runtime.commands import registry as _reg
-        return JSONResponse(content={"conflicts": _reg.conflicts()})
-
     @app.post("/api/commands/invoke")
     async def invoke_command_api(body: dict[str, Any]):
         """Render a command body for a given args string. Caller (web
-        ws_actions) is responsible for actually posting the rendered
+        websocket_actions) is responsible for actually posting the rendered
         text to the agent — this endpoint only resolves + renders.
 
         For MCP-sourced commands the rendering happens on the remote

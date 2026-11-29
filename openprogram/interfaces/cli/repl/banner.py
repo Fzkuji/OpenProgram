@@ -28,35 +28,6 @@ def _skill_inventory() -> tuple[int, list[tuple[str, str]]]:
     return len(skills), [(s.name, getattr(s, "description", "") or "") for s in skills]
 
 
-def _function_inventory() -> tuple[int, list[str]]:
-    """Return (count, [name, ...]) of the legacy agentic functions on disk.
-
-    Harness apps (the *-Agent-Harness symlinks) are reported separately
-    by :func:`_application_inventory`.
-    """
-    import os
-    import openprogram
-    base = os.path.join(
-        os.path.dirname(openprogram.__file__),
-        "programs", "functions", "agentic",
-    )
-    if not os.path.isdir(base):
-        return 0, []
-    names: list[str] = []
-    for entry in sorted(os.listdir(base)):
-        if entry.startswith("_") or entry.startswith("."):
-            continue
-        full = os.path.join(base, entry)
-        # Skip harness apps — those are listed under "applications".
-        if entry.endswith("-Agent-Harness"):
-            continue
-        if os.path.isdir(full) and not entry.startswith("__"):
-            names.append(entry)
-        elif entry.endswith(".py") and entry != "__init__.py":
-            names.append(entry[:-3])
-    return len(names), names
-
-
 def _application_inventory() -> tuple[int, list[str]]:
     """Return (count, [name, ...]) of the harnesses installed on this machine.
 
@@ -133,7 +104,6 @@ def _print_banner(console, provider: str, model: str,
 
     tool_count, tool_names = _tool_inventory()
     skill_count, skill_items = _skill_inventory()
-    fn_count, fn_names = _function_inventory()
     app_count, app_names = _application_inventory()
 
     # --- Header rows: Model / Agent / Session ---------------------
@@ -146,7 +116,7 @@ def _print_banner(console, provider: str, model: str,
     if session_id:
         header.add_row("Session:", Text(session_id, style="dim"))
 
-    # --- Inventory grid (Tools/Skills then Functions/Applications) ---
+    # --- Inventory grid (Tools/Skills then Applications) ---
     grid = Table.grid(padding=(0, 2), expand=True)
     grid.add_column(ratio=1)
     grid.add_column(ratio=1)
@@ -158,10 +128,9 @@ def _print_banner(console, provider: str, model: str,
     )
     grid.add_row(Text(""), Text(""))  # spacer
     grid.add_row(
-        _section_text("Functions", fn_names, fn_count, "green",
-                      empty_msg="no functions registered"),
         _section_text("Applications", app_names, app_count, "yellow",
                       empty_msg="no applications registered"),
+        Text(""),
     )
 
     # --- Footer: totals + /help hint -----------------------------
@@ -169,8 +138,6 @@ def _print_banner(console, provider: str, model: str,
     footer.append(f"{tool_count} tools", style="cyan")
     footer.append(" · ")
     footer.append(f"{skill_count} skills", style="magenta")
-    footer.append(" · ")
-    footer.append(f"{fn_count} functions", style="green")
     footer.append(" · ")
     footer.append(f"{app_count} apps", style="yellow")
     footer.append(" · /help for commands", style="dim")

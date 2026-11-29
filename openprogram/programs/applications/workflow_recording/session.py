@@ -7,7 +7,6 @@ this module groups typing, decides when a screenshot is taken, writes
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import threading
 import time

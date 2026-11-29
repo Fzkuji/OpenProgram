@@ -46,7 +46,7 @@
 <thead><tr><th scope="col">对模型隐藏</th><th scope="col">由谁取代</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">agent(to=...)</code></th><td><code translate="no">send_message(to=...)</code>；该参数被拒绝，并指向它</td></tr>
-<tr><th scope="row"><code translate="no">handoff</code></th><td>已移除。<code translate="no">send_message</code> 按标题解析对话、按名称解析 Agent；已存的交接已迁到它上面（<a href="#stored-handoffs">已存的交接</a>）</td></tr>
+<tr><th scope="row"><code translate="no">handoff</code></th><td>已移除。<code translate="no">send_message</code> 按标题解析对话、按名称解析 Agent</td></tr>
 <tr><th scope="row"><code translate="no">job_output</code>、<code translate="no">list_jobs</code></th><td><code translate="no">read_conversation(execution_id)</code>、<code translate="no">list_agents</code></td></tr>
 <tr><th scope="row"><code translate="no">archive_agent</code></th><td><code translate="no">close_agent</code></td></tr>
 <tr><th scope="row"><code translate="no">mixture_of_agents</code></th><td>需要时才开：不在 <code translate="no">full</code> 预设里，自动工具的 Agent 不带它；Agent 点名它或用 <code translate="no">mixture_of_agents</code> 预设才有。它让几个模型合出一个答案，不是协作；而且每个列出的工具都占前缀 token（Pi 出于同样原因保持工具列表很短）。</td></tr>
@@ -202,20 +202,6 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row">失败</th><td>同样报告；通知提示缩小范围用 <code translate="no">send_message</code> 重试，或告诉用户。不会自动重新提交。</td></tr>
 </tbody>
 </table>
-<h3 id="stored-handoffs">已存的交接</h3>
-<p>已移除的 <code translate="no">handoff</code> 工具把它的回合存在 <code translate="no">&lt;state&gt;/always_on/handoffs.json</code>。Worker 启动时每条记录都迁走（<code translate="no">always_on/handoff_migration.py</code>），文件清空；交接自己的重放已经删除：</p>
-<table class="stack fixed">
-<thead><tr><th scope="col">记录</th><th scope="col">变成</th></tr></thead>
-<tbody>
-<tr><th scope="row">等待中的消息</th><td>从发送方到目标的一次投递，保留跳数和在它上面等待的对话；回复以通知返回</td></tr>
-<tr><th scope="row">等待中的回复</th><td>从作答的对话（回复里写明）到提问对话的一次投递</td></tr>
-<tr><th scope="row">运行中或暂停的回合</th><td>一个观察：对话空闲后，发送方收到它最新的回复（<code translate="no">notices.watch</code>）</td></tr>
-<tr><th scope="row">还欠的更早对话（<code translate="no">owed_after</code>）</th><td>每个一条转交，近的在前：下面那个答复后，它收到那个答复（<code translate="no">notices.hold_reply</code>）</td></tr>
-<tr><th scope="row">已结束的，或没写明对话的回复</th><td>只留在记录里</td></tr>
-</tbody>
-</table>
-<p class="note">先把文件复制一次到 <code translate="no">handoffs.before-migration.json</code>。每条记录原样留在 <code translate="no">handoffs.migrated.json</code>，附投递状态和 <code translate="no">execution_id</code>。每次投递的 Job id 和每个观察的 id 由记录决定，Worker 中途停下也只送达一次。</p>
-<p class="note"><code translate="no">send_message</code> 拒收的投递换一个 Job id 保持待送，下次 Worker 启动再试；对话已不存在的记为失败。不带 <code translate="no">apply</code> 的 <code translate="no">migrate()</code> 只报告。记录里的 📨 和 ↩️ 行不变。</p>
 <p class="note">存储的行点名的对话存在时，聊天界面读它的头部，画成和其他 Agent 往来一样的一行。</p>
 
 <p class="note">接收方在最终回复里作答；再用 <code translate="no">send_message</code> 回发会送达两次，回执里写明了这一点。来自另一个对话的消息标为另一个 Agent 的输入，而不是接收方的用户。</p>
@@ -312,7 +298,6 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row">保存的 Agent 设置、Markdown Agent</th><td><code translate="no">openprogram/runtime/agent_registry/delegation.py</code>、<code translate="no">markdown_imports.py</code></td></tr>
 <tr><th scope="row">合并等待</th><td><code translate="no">openprogram/state/worktree/manager.py</code>、<code translate="no">runtime/jobs/execution_hooks.py</code></td></tr>
 <tr><th scope="row">权限交集、询问路线</th><td><code translate="no">openprogram/runtime/permissions/delegation.py</code>、<code translate="no">lifecycle.py</code>（<code translate="no">spawn_question_route</code>）、<code translate="no">runtime/jobs/input.py</code></td></tr>
-<tr><th scope="row">已存的交接</th><td><code translate="no">openprogram/runtime/conversation/always_on/handoff_migration.py</code></td></tr>
 <tr><th scope="row">结果形状、转交、名单信息</th><td><code translate="no">openprogram/runtime/jobs/agent_result.py</code>、<code translate="no">notices.py</code>、<code translate="no">agent_status.py</code></td></tr>
 <tr><th scope="row">花费、卡住、强制停止</th><td><code translate="no">openprogram/runtime/jobs/delegation_watch.py</code>、<code translate="no">runner/progress.py</code></td></tr>
 <tr><th scope="row">收件箱</th><td><code translate="no">openprogram/runtime/conversation/peer_agents/inbox.py</code></td></tr>

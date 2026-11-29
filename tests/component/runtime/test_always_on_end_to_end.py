@@ -90,7 +90,7 @@ def _idle(session_id):
 def _said(session_id, text):
     """The owner said something in the conversation: it has a head."""
     import time
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     default_db().append_message(session_id, {"id": "u-" + uuid.uuid4().hex[:8], "role": "user",
                                              "content": text, "timestamp": time.time()})
 
@@ -103,7 +103,7 @@ def _wake_ended(session_id):
 
 
 def test_check_in_reports_and_delivers_to_a_channel(world):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import always_on
     from openprogram.runtime.conversation.always_on import store
     from tests.component.providers.scripted_provider import ScriptedText, ScriptedToolCall
@@ -161,7 +161,7 @@ def test_check_in_reports_and_delivers_to_a_channel(world):
 
 
 def test_a_check_in_that_finds_nothing_stays_out_of_sight(world):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import always_on
     from openprogram.runtime.conversation.turn_admission.owner_turn import start_owner_turn
     from tests.component.providers.scripted_provider import ScriptedText
@@ -193,7 +193,7 @@ def test_a_check_in_that_finds_nothing_stays_out_of_sight(world):
 
 
 def test_standing_goal_starts_once_as_a_goal(world):
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import always_on
     from openprogram.runtime.conversation.always_on import store
     import openprogram.programs.tools.planning.goal as goals
@@ -261,7 +261,7 @@ def test_send_message_reaches_the_other_conversation_by_its_title(world, monkeyp
         # Auto mode reviews a message like any action; the reviewer approves here.
         return classifier.ReviewResult(False, "", "")
     monkeypatch.setattr(classifier, "auto_classify_tool", allow)
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.turn_admission.owner_turn import start_owner_turn
     from openprogram.runtime.jobs.store import list_jobs
     from tests.component.providers.scripted_provider import ScriptedToolCall
@@ -300,7 +300,7 @@ def test_the_owner_can_type_while_a_check_in_runs(world):
     import threading
     from openprogram.interfaces.server import server as _s
     from openprogram.models.providers.catalog import api_registry
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import always_on
     from openprogram.runtime.conversation.always_on import store
     from openprogram.runtime.conversation.run_control import is_turn_running, run_slot

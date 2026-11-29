@@ -112,7 +112,7 @@ def _cmd_subagent_spawn(
     the same session. It sees only the prompt; the reply becomes an
     independent DAG tree alongside the original conversation.
     """
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.peer_agents.sub_agent_run import run_agent_turn
 
     db = default_db()
@@ -182,7 +182,7 @@ def _cmd_subagent_merge(
     one branch as the merge base — the merge agent writes its reply as
     a continuation of that branch, with the others as supplemental
     context. Equivalent to attach-style merging."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.peer_agents.merge import process_merge_turn
 
     db = default_db()

@@ -27,7 +27,7 @@ _said: set[tuple[str, str]] = set()
 def _keys_refused(exc: BaseException) -> bool:
     """``exc`` is "no credential of this way can be used", every one of them
     refused (not waiting, not pinned)."""
-    from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
     failure = getattr(exc, "failure", None)
     return (isinstance(exc, LLMError) and isinstance(failure, dict)
             and failure.get("cause") == "credentials_unavailable" and not failure.get("pinned")

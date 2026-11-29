@@ -30,7 +30,7 @@
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">哪台机器</th></tr></thead>
 <tbody>
 <tr><th scope="row">草稿</th><td>待定项目的那台。输入框的机器胶囊显示它，不能切换</td></tr>
-<tr><th scope="row">首条消息</th><td>首个 <code translate="no">chat</code> 帧指定的项目照旧绑定 session；机器不随帧发送，也不存在 session 上</td></tr>
+<tr><th scope="row">首条消息</th><td>首个 <code translate="no">chat</code> 帧指定的项目绑定 session；机器不随帧发送，也不存在 session 上</td></tr>
 <tr><th scope="row">之后</th><td>session 的项目固定，机器也就固定</td></tr>
 <tr><th scope="row">Channel 对话</th><td>主项目：这台电脑</td></tr>
 <tr><th scope="row">机器被删除、关闭或不能跑命令</th><td><code translate="no">resolve_for_session</code> 抛 <code translate="no">MachineError</code>，指向 Settings &gt; Machines；后端变为 <code translate="no">UnavailableBackend</code>：每条命令返回同样的说明，启动进程（<code translate="no">execute_code</code>、后台命令）也以它拒绝。<code translate="no">current_environment()</code> 每次工具调用都重新读取绑定的机器，所以回合中途被关闭或删除的机器，下一条命令和下一次文件调用就会拒绝。工具绝不回落到本机</td></tr>
@@ -60,20 +60,25 @@
 
 <details>
 <summary>Docker 容器生命周期</summary>
-<ul>
-<li>对话的实例：一个长期容器，<code translate="no">container_name</code> = <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>（<code translate="no">[a-zA-Z0-9_.-]</code> 以外的字符变为 <code translate="no">-</code>，最多 120 个），带标签 <code translate="no" data-claim="example">openprogram.machine</code>、<code translate="no" data-claim="example">openprogram.conversation</code> 和 <code translate="no" data-claim="example">openprogram.home</code>（状态目录的摘要，两套安装共用一个 Docker 时据此分清各自的容器），用 <code translate="no">docker run -d --init … tail -f /dev/null</code> 启动。</li>
-<li>工作文件夹、项目文件夹和附加工作目录以相同路径绑定挂载，第一个挂载是起始文件夹。</li>
-<li>镜像加挂载的哈希存为 <code translate="no" data-claim="example">openprogram.mounts</code> 标签。变了就删除重建，相同就重新启动已停止的容器。进程内缓存让首条命令后跳过 <code translate="no">docker inspect</code>；启动进程时不信任这个缓存，每次都检查容器。</li>
-<li>守护进程因容器已不存在（“No such container”）或已停止（“is not running”，Docker 重启或 <code translate="no">docker stop</code> 之后）而拒绝命令时，丢掉缓存项，重新启动或创建容器，再运行一次：旧容器什么也没收到。只有以 <code translate="no">Error response from daemon:</code> 开头的拒绝才算。</li>
-<li>会话的容器只在它的机器已配置且启用时创建。命令在机器上计数之后、以及那次重试之前，若机器在后端建好之后被关闭或删除，命令被拒绝（“machine '&lt;id&gt;' was switched off” 或 “was removed”），不创建容器。</li>
-<li><code translate="no">remove_instances</code> 按这些标签找本安装的容器，不看当前配置了哪些机器，在后台线程删除：对话被删除时（单独删除或“全部清除”），不论 worker 启动后是否打开过它，按对话；机器被删除、关闭或保存为关闭时按机器。</li>
-<li>按对话删除时只询问某台已配置机器（包括已关闭的）的连接方式用到的 Shell，所以没有 Docker 机器时不会运行 <code translate="no">docker ps</code>。“全部清除”把所有被删除的对话交给一个线程，逐个处理。</li>
-<li>没有 session ID 时用一次性的 <code translate="no">docker run --rm</code>，<code translate="no">machines test</code> 也是这样；它不按机器的状态检查。</li>
-<li>按机器时，<code translate="no">remove_instances</code> 先让正在进行的 <code translate="no">computer_use</code> 调用结束（最多 <code translate="no">registry.FINISH_SECONDS</code>，300 秒），再等它上面计数的命令结束（<code translate="no">wait_idle</code>，最多 <code translate="no">RELEASE_WAIT</code>，300 秒）；其间 <code translate="no">current_environment()</code> 拒绝新命令。</li>
-<li>计数的是 SSH 和 Docker 后端的 <code translate="no">run</code> 调用和启动的进程，后台命令或受监督 bash 命令的 supervisor（只要它还活着），以及为启动进程检查或创建容器的过程。</li>
-<li>在释放之前和等待之后检查，机器又被配置且启用时，删除结束，它的容器保留。</li>
-<li><code translate="no">openprogram machines remove</code> 和 <code translate="no">disable</code> 在返回之前删除机器的容器（<code translate="no">wait=True</code>）。CLI 的进程不计 worker 的任何调用和命令，所以它们不等这些。</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">容器</th><td>每个对话一个长期容器，<code translate="no">container_name</code> = <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>（<code translate="no">[a-zA-Z0-9_.-]</code> 以外的字符变为 <code translate="no">-</code>，最多 120 个），用 <code translate="no">docker run -d --init … tail -f /dev/null</code> 启动</td></tr>
+<tr><th scope="row">标签</th><td><code translate="no" data-claim="example">openprogram.machine</code>、<code translate="no" data-claim="example">openprogram.conversation</code> 和 <code translate="no" data-claim="example">openprogram.home</code>，后者是状态目录的摘要，两套安装共用一个 Docker 时据此分清各自的容器</td></tr>
+<tr><th scope="row">挂载</th><td>工作文件夹、项目文件夹和附加工作目录以相同路径绑定挂载；第一个是起始文件夹</td></tr>
+<tr><th scope="row">挂载变了</th><td>镜像加挂载的哈希存为 <code translate="no" data-claim="example">openprogram.mounts</code> 标签。变了就删除重建，相同就重新启动已停止的容器</td></tr>
+<tr><th scope="row">缓存</th><td>按进程，首条命令后跳过 <code translate="no">docker inspect</code>；启动进程时不信任它，每次都检查容器</td></tr>
+<tr><th scope="row">容器不存在或已停止</th><td>守护进程以 <code translate="no">Error response from daemon:</code> 开头、带“No such container”或“is not running”（Docker 重启或 <code translate="no">docker stop</code> 之后）的拒绝：丢掉缓存项，重新启动或创建容器，再运行一次；旧容器什么也没收到</td></tr>
+<tr><th scope="row">机器被关闭</th><td>容器只在它的机器已配置且启用时创建。命令在机器上计数之后、以及那次重试之前，若机器在后端建好之后被关闭或删除，命令被拒绝（“machine '&lt;id&gt;' was switched off” 或 “was removed”），不创建容器</td></tr>
+<tr><th scope="row">没有 session ID</th><td>一次性的 <code translate="no">docker run --rm</code>，<code translate="no">machines test</code> 也是这样；不按机器的状态检查</td></tr>
+<tr><th scope="row">按对话删除</th><td><code translate="no">remove_instances</code> 按标签找本安装的容器，不看当前配置了哪些机器，在对话被删除时（单独删除或“全部清除”，不论 worker 启动后是否打开过它）由后台线程删除</td></tr>
+<tr><th scope="row">询问的 Shell</th><td>只问某台已配置机器（包括已关闭的）的连接方式用到的 Shell，所以没有 Docker 机器时不会运行 <code translate="no">docker ps</code>。“全部清除”把所有被删除的对话交给一个线程，逐个处理</td></tr>
+<tr><th scope="row">按机器删除</th><td>机器被删除、关闭或保存为关闭时：先让正在进行的 <code translate="no">computer_use</code> 调用结束（最多 <code translate="no">registry.FINISH_SECONDS</code>，300 秒），再等它上面计数的命令结束（<code translate="no">wait_idle</code>，最多 <code translate="no">RELEASE_WAIT</code>，300 秒）；其间 <code translate="no">current_environment()</code> 拒绝新命令</td></tr>
+<tr><th scope="row">计数的</th><td>SSH 和 Docker 后端的 <code translate="no">run</code> 调用和启动的进程，后台命令或受监督 bash 命令的 supervisor（只要它还活着），以及为启动进程检查或创建容器的过程</td></tr>
+<tr><th scope="row">机器又启用</th><td>在释放之前和等待之后检查：机器又被配置且启用时，删除结束，它的容器保留</td></tr>
+<tr><th scope="row">从 CLI</th><td><code translate="no">openprogram machines remove</code> 和 <code translate="no">disable</code> 在返回之前删除机器的容器（<code translate="no">wait=True</code>）。CLI 的进程不计 worker 的任何调用和命令，所以它们不等这些</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="file-tools">远程文件工具</h2>

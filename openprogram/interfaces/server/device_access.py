@@ -27,6 +27,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -35,6 +36,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+_log = logging.getLogger(__name__)
 
 PAIRING_TTL_SECONDS = 10 * 60
 IDLE_LIMIT_SECONDS = 30 * 24 * 60 * 60
@@ -311,7 +314,7 @@ class DeviceRegistry:
             try:
                 notify()
             except Exception:
-                pass
+                _log.warning("a connection of revoked device %s was not closed", device_id, exc_info=True)
         return True
 
     def watch(self, device_id: str, notify: Callable[[], None]) -> Callable[[], None]:

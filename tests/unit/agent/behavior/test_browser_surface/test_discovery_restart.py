@@ -25,7 +25,7 @@ def _inventory(window_id: str, suffix: str) -> dict:
 def test_listing_survives_disconnected_origin_window(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     secondary = _WS()
     monkeypatch.setattr(server, "_ws_connections", [secondary])
@@ -52,7 +52,7 @@ def test_listing_survives_disconnected_origin_window(monkeypatch):
 def test_listing_waits_for_restarting_desktop_to_register(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     restarted = _WS()
     monkeypatch.setattr(server, "_ws_connections", [])
@@ -101,7 +101,7 @@ def test_listing_reports_desktop_unavailable_after_bounded_wait(monkeypatch):
 def test_listing_does_not_promote_another_window_when_origin_inventory_fails(monkeypatch):
     from openprogram.runtime.conversation import surface_context
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     primary = _WS()
     secondary = _WS()
@@ -135,7 +135,7 @@ def test_listing_does_not_promote_another_window_when_origin_inventory_fails(mon
 
 def test_workflow_subprocess_listing_stays_in_its_window(monkeypatch):
     from openprogram.runtime.conversation import surface_context
-    from openprogram.interfaces.server.ws_actions import webtab
+    from openprogram.interfaces.server.websocket_actions import webtab
 
     monkeypatch.setenv("OPENPROGRAM_IN_AGENTIC_SUBPROCESS", "1")
     monkeypatch.setattr(surface_context, "DESKTOP_RECONNECT_WAIT_SECONDS", 5.0)

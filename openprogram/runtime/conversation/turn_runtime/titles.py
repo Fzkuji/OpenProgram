@@ -29,7 +29,7 @@ Leaf module: depends only on the stdlib, ``types`` (TurnRequest /
 EventCallback / _noop), and ``_model_tools`` (profile + model resolution,
 the same source ``__init__`` uses). The package ``__init__`` re-exports
 these so existing callers — ``from openprogram.runtime.conversation.turn_runtime import
-trigger_compaction`` (webui/ws_actions/chat/commands.py) and the dispatcher tests'
+trigger_compaction`` (webui/websocket_actions/chat/commands.py) and the dispatcher tests'
 ``D.trigger_compaction`` — resolve unchanged.
 
 See docs/design/runtime/dispatcher-split.md.
@@ -49,7 +49,7 @@ from openprogram.runtime.conversation.model_tools import (
     resolve_model as _resolve_model,
 )
 from openprogram.models.providers.structured_output import JsonSchemaOutput
-from openprogram.models.providers.utils.http_transport.http_client import shutdown_loop_clients as _shutdown_loop_clients
+from openprogram.models.providers.http_transport.http_client import shutdown_loop_clients as _shutdown_loop_clients
 
 logger = logging.getLogger(__name__)
 _log = logger
@@ -666,7 +666,7 @@ def trigger_compaction(session_id: str, agent_id: str = "main",
     chain has.
     """
     on_event = on_event or _noop
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.context import resolve_engine_for
 
     db = default_db()

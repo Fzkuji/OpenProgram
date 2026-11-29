@@ -103,7 +103,7 @@ def test_non_archive_and_broken_archive(client, project):
 
 
 def test_reveal_selects_an_allowed_file_only(client, project, tmp_path, monkeypatch):
-    from openprogram.interfaces.server.ws_actions.files import mutations
+    from openprogram.interfaces.server.websocket_actions.files import mutations
     shown = []
     monkeypatch.setattr(mutations, "reveal_in_file_manager", lambda target: shown.append(target) or {"ok": True})
     inside = project / "report.pdf"; inside.write_bytes(b"%PDF")

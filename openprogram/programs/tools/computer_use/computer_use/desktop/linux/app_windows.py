@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ..common.base import ComputerUseError, Report
+from ..cross_platform.base import ComputerUseError, Report
 from .x11 import App, WindowState, XWindow, _WINDOW_ROLES
 from . import x11
 

@@ -25,7 +25,7 @@ def _name_job_branch(job: shared.Job, *, creates_agent: bool) -> None:
             or shared._continued_job(job)):
         return
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         default_db().name_spawned_branch(
             job.parent_session_id, f"{job.id}{shared._JOB_REPLY_SUFFIX}", str(job.label))
     except Exception:
@@ -423,7 +423,7 @@ class AdmissionOperations:
         dispatcher's. A terminal pre-created job (withdrawn while
         queued) is NOT resurrected: the id is returned untouched.
         """
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         if default_db().get_session(session_id) is None:
             raise ValueError(f"session {session_id!r} not found")
         existing: shared.Optional[shared.Job] = None

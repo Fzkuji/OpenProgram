@@ -30,20 +30,20 @@
 <tr><th scope="row">构建时机</th><td>写入时</td><td>加载时，由 <code translate="no">aggregate_tool_messages</code> 完成</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">_msg_adapter.py</code> 只从 <code translate="no">Call</code> 的顶层字段取 <code translate="no">predecessor</code>，metadata 里的多余副本不能覆盖它。</p>
+<p class="note"><code translate="no">_message_adapter.py</code> 只从 <code translate="no">Call</code> 的顶层字段取 <code translate="no">predecessor</code>，metadata 里的多余副本不能覆盖它。</p>
 
 <details>
 <summary>代码</summary>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">文件</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram/state/store/session/_msg_adapter.py</code></th><td>节点转消息</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/state/store/session/_message_adapter.py</code></th><td>节点转消息</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/session_store/branches.py</code></th><td><code translate="no">get_branch</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/context/git/dag.py</code></th><td><code translate="no">linear_history</code>、<code translate="no">active_branch_chain</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/persistence.py</code></th><td><code translate="no">aggregate_tool_messages</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/transcript/turn_index.py</code></th><td><code translate="no">turn_groups</code>、<code translate="no">splice_attach_pointers</code>、分支视图</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/interfaces/server/ws_actions/session/load.py</code></th><td><code translate="no">handle_load_session</code></td></tr>
-<tr><th scope="row"><code translate="no">openprogram/interfaces/server/ws_actions/session/transcript.py</code></th><td><code translate="no">_rebuild_runtime_cards</code>、<code translate="no">_annotate_spawn_origin</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/session/load.py</code></th><td><code translate="no">handle_load_session</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/session/transcript.py</code></th><td><code translate="no">_rebuild_runtime_cards</code>、<code translate="no">_annotate_spawn_origin</code></td></tr>
 </tbody>
 </table>
 </details>

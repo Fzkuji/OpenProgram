@@ -1,5 +1,5 @@
 """The UI-only compaction card spliced into the shown rows."""
-from openprogram.interfaces.server.ws_actions.session import splice_compaction_event_rows
+from openprogram.interfaces.server.websocket_actions.session import splice_compaction_event_rows
 
 
 def test_active_summary_emits_only_its_card_at_the_boundary():

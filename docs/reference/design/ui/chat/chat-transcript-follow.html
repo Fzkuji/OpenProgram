@@ -41,8 +41,15 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">latestScrollTop = max(0, scrollHeight - clientHeight)</code>. The pad follows the composer as it grows or shrinks, so the room under the last row is one size when the view is placed.</p>
-<p class="note">The composer never moves the text. A taller composer grows the pad and the view stays, so the last rows sit under it until the reader scrolls. A shorter one would clamp a view at the bottom, so the column keeps the room it had in <code translate="no">--composer-hold</code> until the view moves for another reason: scrolling up, a reply growing, a send, Jump.</p>
-<p class="note">A composer sliding to a new height (rows tucking, the function form opening or closing) marks its root <code translate="no">data-composer-sliding</code>; the pad lands when the slide ends.</p>
+<p class="note">The composer never moves the text.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Composer</th><th scope="col">Pad and view</th></tr></thead>
+<tbody>
+<tr><th scope="row">Grows</th><td>The pad grows and the view stays; the last rows sit under the composer until the reader scrolls</td></tr>
+<tr><th scope="row">Shrinks</th><td>The column keeps the room it had in <code translate="no">--composer-hold</code>, so a view at the bottom is not clamped, until the view moves for another reason: scrolling up, a reply growing, a send, Jump</td></tr>
+<tr><th scope="row">Slides to a new height</th><td>Rows tucking, the function form opening or closing: the root carries <code translate="no">data-composer-sliding</code> and the pad lands when the slide ends</td></tr>
+</tbody>
+</table>
 <p class="note">Both pads are registered custom properties that do not inherit; only the scroller, the column and the Jump to latest chip take them (<code translate="no">inherit</code>), so a new value restyles those few elements, not every row.</p>
 <h3 id="distances">Three distances</h3>
 <table class="stack fixed">

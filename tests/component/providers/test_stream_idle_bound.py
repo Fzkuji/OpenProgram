@@ -33,8 +33,8 @@ from openprogram.models.providers.types import (
     ToolCall,
     UserMessage,
 )
-from openprogram.models.providers.utils.failures.errors import ErrorReason, classify_error
-from openprogram.models.providers.utils.streams.stream_idle import StreamIdleTimeout
+from openprogram.models.providers.failures.errors import ErrorReason, classify_error
+from openprogram.models.providers.streams.stream_idle import StreamIdleTimeout
 
 IDLE_S = 0.3
 _API = "idle-bound-test-api"
@@ -102,7 +102,7 @@ class StallingProvider:
 
 async def _read(provider, options: SimpleStreamOptions | None = None):
     # Recovery off: the request is one attempt, so the bound's own outcome shows.
-    from openprogram.models.providers.utils.failures.recovery import RecoveryState, current_recovery
+    from openprogram.models.providers.failures.recovery import RecoveryState, current_recovery
 
     current_recovery.set(RecoveryState(limit=0))
     seen = []
@@ -185,23 +185,20 @@ def registered() -> Iterator[StallingProvider]:
 
 
 def test_a_turn_whose_reply_stalls_is_retried_and_answers(registered, monkeypatch):
-    from openprogram.models.providers.utils.streams import stream_retry
+    from openprogram.models.providers.streams import stream_retry
     from openprogram.runtime.agent.loop.retry import RetrySettings
     from openprogram.runtime.agent.loop.session import AgentSession
 
     monkeypatch.setattr(stream_retry, "_BACKOFF_BASE_S", 0.01)
-    session_retries = []
     resends = []
 
-    class Bus:
-        def emit(self, channel, event):
-            if channel == "session" and event.get("type") == "auto_retry_start":
-                session_retries.append(event)
-            inner = getattr(event, "assistant_message_event", None)
-            if channel == "agent" and getattr(inner, "type", None) == "retry":
-                resends.append(inner)
+    def watch(event):
+        inner = getattr(event, "assistant_message_event", None)
+        if getattr(inner, "type", None) == "retry":
+            resends.append(inner)
 
-    session = AgentSession(_model(), api_key="k", retry=RetrySettings(base_delay_ms=1), event_bus=Bus())
+    session = AgentSession(_model(), api_key="k", retry=RetrySettings(base_delay_ms=1))
+    session.agent.subscribe(watch)
     final = asyncio.run(session.run("hi"))
     # From the first request, so a cold import of the agent loop is not timed.
     took = time.monotonic() - registered.first_call_at
@@ -210,6 +207,6 @@ def test_a_turn_whose_reply_stalls_is_retried_and_answers(registered, monkeypatc
     assert [block.text for block in final.content] == ["answer"]
     assert IDLE_S <= took < IDLE_S + 2.0, took
     # The request layer sent it again; the session did not retry on top.
-    assert session_retries == []
+    assert session._retry_attempt == 0
     assert len(resends) == 1 and "StreamIdleTimeout" in resends[0].error
     assert len([m for m in session.messages if m.role == "assistant"]) == 1

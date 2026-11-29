@@ -51,7 +51,7 @@ from typing import Any, Callable, Optional, Union
 
 from openprogram.models.providers.types import AgentToolResult
 from openprogram.models.providers.types import AudioContent, ImageContent, TextContent
-from openprogram.state.store.session.files.tool_output_gc import TOOL_RESULTS_DIRNAME
+from openprogram.state.store.session.files.tool_output_collection import TOOL_RESULTS_DIRNAME
 import logging
 
 _log = logging.getLogger(__name__)
@@ -132,7 +132,7 @@ def _session_results_dir() -> Path | None:
     does not exist (a one-off CLI call)."""
     try:
         from openprogram.runtime.execution.run_control import get_current_session_id
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         session_id = get_current_session_id()
         if not session_id:

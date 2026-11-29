@@ -32,7 +32,6 @@ safely.
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 from pathlib import Path
@@ -269,7 +268,7 @@ def _stamp_session_meta(agent_id: str, session_id: str,
     created, so it silently no-op'd on every call — the binding never
     actually landed on the session."""
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         db = default_db()
         if db.get_session(session_id) is None:
             return

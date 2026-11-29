@@ -7,7 +7,7 @@ markers (Anthropic, Bedrock — declared `mode: "explicit"` in cache.json) are
 touched; OpenAI's implicit prefix caching and Gemini's out-of-band cache are
 skipped (emitting markers there is harmless but pointless).
 
-Mirrors `references/opencode/packages/llm/src/cache-policy.ts`:
+Mirrors opencode's `packages/llm/src/cache-policy.ts` (sst/opencode):
 
   AUTO places one breakpoint at the last tool and one at the latest user
   message. Production agent harnesses converge on this for tool-use loops: the

@@ -1,6 +1,5 @@
 <title>Memory 接口</title>
 <meta name="description" content="Scheduler 任务如何用稳定 ID 引用 Memory 记录，而不共享状态或事务。">
-<span id="commitments-migration"></span><span id="commitments-迁移"></span>
 <h1>Memory 接口</h1>
 
 <figure>
@@ -75,17 +74,6 @@
 </tbody>
 </table>
 <p class="note">已提交、仓库仍在且历史未改写时，删除的内容可从可达的 Git 历史恢复。<code translate="no">memory_get</code> 只查 HEAD，所以 API 查不到旧 ID。</p>
-
-<h2>旧 Commitments</h2>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">记录</th><th scope="col">变成</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">open</code>，有日期</th><td>当日本地 09:00 的已启用一次性任务</td></tr>
-<tr><th scope="row"><code translate="no">open</code>，无日期</th><td>暂停的一次性草稿，保留文字和来源，等用户设时间</td></tr>
-<tr><th scope="row">原文件</th><td><code translate="no">commitments.jsonl</code> 移到 Scheduler 迁移归档；重复启动不产生重复</td></tr>
-<tr><th scope="row">Memory writer</th><td>没有 <code translate="no">record_commitments</code> 工具和提示词。旧解析器只为迁移保留。</td></tr>
-</tbody>
-</table>
 
 <p>用户在哪里查看和编辑任务：<a href="tasks-page.zh.html">任务页</a>。</p>
 

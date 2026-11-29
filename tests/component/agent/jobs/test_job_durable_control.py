@@ -120,7 +120,7 @@ def _execution(runner, execution_store, **kwargs):
 
 
 def _run_runtime_action(action: str, ws: _WS, envelope: dict) -> None:
-    from openprogram.interfaces.server.ws_actions import runtime
+    from openprogram.interfaces.server.websocket_actions import runtime
 
     asyncio.run(runtime.ACTIONS[action](ws, envelope))
 
@@ -255,7 +255,7 @@ def test_ws_pause_uses_complete_execution_command_update_envelope(durable_job, m
     job_id, execution = _execution(runner, execution_store)
     ws = _WS("p1")
     monkeypatch.setattr(
-        "openprogram.interfaces.server.ws_actions.runtime._broadcast_execution",
+        "openprogram.interfaces.server.websocket_actions.runtime._broadcast_execution",
         lambda *_args, **_kwargs: None,
     )
     command = {

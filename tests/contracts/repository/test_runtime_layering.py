@@ -11,7 +11,7 @@
 * ``conversation`` — chat sessions and turns, built on the Agent.
 * ``jobs`` — background runs.
 * ``agent_registry`` — saved Agent configurations.
-* ``scheduler``, ``proactive``, ``commands`` — features built on the above.
+* ``scheduler``, ``commands`` — features built on the above.
 
 The lower packages must not reach up into the features built on them,
 ``execution`` does not depend on the model-call core, and ``context``,
@@ -93,7 +93,7 @@ _RUNTIME_ENTRYPOINT_PREFIXES = (
             ("permissions", "openprogram.runtime.permissions"),
             ("authority", "openprogram.runtime.permissions.authority"),
             ("attended", "openprogram.runtime.permissions.attended"),
-            ("session_db", "openprogram.runtime.context.session_db"),
+            ("session_db", "openprogram.runtime.context.session_database"),
             ("exec", "openprogram.host.processes.command"),
         )
     ),
@@ -102,7 +102,7 @@ _RUNTIME_ENTRYPOINT_PREFIXES = (
     # submodule listed above.
     ("openprogram.runtime.agentic_programming.agent", "openprogram.runtime.agent.agent_function"),
     ("openprogram.runtime.agentic_programming.continuation", "openprogram.runtime.agent.durable_steps"),
-    ("openprogram.runtime.agentic_programming.session", "openprogram.runtime.agent.follow_up_session"),
+    ("openprogram.runtime.agentic_programming.session", "openprogram.state.follow_up_session"),
     ("openprogram.runtime.agentic_programming", "openprogram.runtime.agent"),
 )
 

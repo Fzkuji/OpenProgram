@@ -48,7 +48,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
     store = _store(tmp_path)
     real_is_run_active = web_server._is_run_active
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db", lambda: store)
+        "openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr(
         "openprogram.interfaces.server.server._get_or_create_session",
         lambda sid=None, **k: {"id": sid or "s1"})
@@ -59,7 +59,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
     monkeypatch.setattr(
         "openprogram.interfaces.server.server._emit_running_task_event", lambda *a, **k: None)
     monkeypatch.setattr(
-        "openprogram.interfaces.server.ws_actions.session.broadcast_sessions_list",
+        "openprogram.interfaces.server.websocket_actions.session.broadcast_sessions_list",
         lambda *a, **k: None)
 
     class _Tool:
@@ -614,7 +614,7 @@ def test_child_error_marks_precreated_running_node(monkeypatch, tmp_path):
     shim.append(node)
 
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db", lambda: store)
+        "openprogram.runtime.context.session_database.default_db", lambda: store)
 
     class _Tool:
         name = "wc"
@@ -705,7 +705,7 @@ def test_parent_page_cleanup_failure_preserves_terminal_metadata(
     }
 
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db", lambda: store,
+        "openprogram.runtime.context.session_database.default_db", lambda: store,
     )
 
     class _Tool:

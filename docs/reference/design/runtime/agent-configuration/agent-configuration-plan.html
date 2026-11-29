@@ -37,7 +37,7 @@
 <tbody>
 <tr><th scope="row">Persistence: <code translate="no">runtime/agent_registry/manager.py</code>, <code translate="no">workspace.py</code></th><td>Keep AgentSpec and storage owner; proposed colocated configuration and resolution modules for typed values and pure logic</td></tr>
 <tr><th scope="row">API: <code translate="no">interfaces/server/routes/catalog/agents.py</code></th><td>One atomic manager operation; typed preview, revision and readiness responses; no route-local merge or second tools write</td></tr>
-<tr><th scope="row">Function calls: <code translate="no">runtime/agent/agent_function.py</code>, <code translate="no">llm.py</code>, <code translate="no">runtime/execution.py</code></th><td>Normalize old and new arguments once; immutable scoped configuration; keep return and validation, no Program/MCP tool loop, explicit authorized native search</td></tr>
+<tr><th scope="row">Function calls: <code translate="no">runtime/agent/agent_function.py</code>, <code translate="no">model_request.py</code>, <code translate="no">runtime/execution.py</code></th><td>Normalize old and new arguments once; immutable scoped configuration; keep return and validation, no Program/MCP tool loop, explicit authorized native search</td></tr>
 <tr><th scope="row">Durable dispatch: <code translate="no">programs/tools/agents/agent/agent/agent.py</code>, <code translate="no">runtime/conversation/peer_agents/sub_agent_run.py</code></th><td>Reuse dispatch and task lifecycle; persist snapshot and lineage through actual run and DAG stores</td></tr>
 <tr><th scope="row">Memory: <code translate="no">state/memory/backend.py</code>, <code translate="no">state/memory/management/config.py</code></th><td>Policy enforcement above the backend; namespace and commit contracts within it; trace every caller before signoff</td></tr>
 <tr><th scope="row">UI: <code translate="no">apps/web/components/agents/agents-page.tsx</code></th><td>Reuse components; typed draft, atomic save; extend the API and type layer at its actual import path</td></tr>
@@ -161,7 +161,7 @@ uv run --locked --extra dev --extra browser python -m pytest -q -m browser tests
 <tbody>
 <tr><th scope="row">P0</th><td>Revision/CAS, compatible reads</td><td>Schema 2 migration, transactional lifecycle</td></tr>
 <tr><th scope="row">P1</th><td>Existing runtime resolution and capability policies reused</td><td>Unified resolver, effective preview</td></tr>
-<tr><th scope="row">P2</th><td>Execution, background extraction, derived eligibility and recovery policy for <code translate="no">self</code> and <code translate="no">legacy_global</code></td><td></td></tr>
+<tr><th scope="row">P2</th><td>Execution, background extraction, derived eligibility and recovery policy for <code translate="no">self</code> and <code translate="no">global</code></td><td></td></tr>
 <tr><th scope="row">P3</th><td>Saved Web configurations and trial snapshots</td><td>Full Python, CLI and scheduler entry parity</td></tr>
 <tr><th scope="row">P4</th><td>Eight sections, shared drafts, model selection, conflict comparison</td><td>Embedded trial, effective preview</td></tr>
 <tr><th scope="row">P5</th><td>Duplication, deletion, product docs</td><td>Portable import/export</td></tr>

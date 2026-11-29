@@ -18,9 +18,13 @@ An empty/missing config is a legal fresh-install state → empty registry.
 """
 from __future__ import annotations
 
+import logging
+
 from openprogram.models import part_ports
 
 from ..types import Model
+
+_log = logging.getLogger(__name__)
 
 #: This module's port: ``catalog_changed`` is told after every reload. The
 #: gateway (above the catalogue) keeps outside agents' model lists and picks
@@ -177,7 +181,7 @@ def reload() -> dict[str, Model]:
         try:
             changed()
         except Exception:  # noqa: BLE001 - the registry is rebuilt either way
-            pass
+            _log.debug("model gateway not told the catalog changed", exc_info=True)
     return ENABLED_MODELS
 
 

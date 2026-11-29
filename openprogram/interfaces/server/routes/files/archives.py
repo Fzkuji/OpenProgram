@@ -52,7 +52,7 @@ def archive_format(name: str) -> str | None:
 
 def _target(path: str, session_id: str, project_id: str) -> Path:
     if project_id:
-        from openprogram.interfaces.server.ws_actions.files import _resolve
+        from openprogram.interfaces.server.websocket_actions.files import _resolve
         resolved, error = _resolve(project_id, path)
         if resolved is None:
             raise HTTPException(status_code=403 if error == "path escapes project root" else 404,

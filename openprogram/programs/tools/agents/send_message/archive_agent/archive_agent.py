@@ -22,9 +22,9 @@ import time
 
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.agents.send_message.shared import (
-    _current_session,
     _db,
 )
+from openprogram.programs._authoring.helpers import current_session_id
 
 
 _DESCRIPTION = (
@@ -50,7 +50,7 @@ def _archive_agent_impl(to: str, reason: str = "") -> str:
             "[archive_agent error] `to` is required — pass a SID:HEAD "
             "address or a branch name (see list_agents)."
         )
-    cur = _current_session()
+    cur = current_session_id()
     status, payload = resolve_existing_target(
         to.strip(), cur or "", allow_archived=True,
     )

@@ -38,13 +38,13 @@
 
 <h2>新增规则</h2>
 <ol>
-<li>在 <code translate="no">openprogram/runtime/proactive/policies/</code> 写一个类，定义 <code translate="no">on</code>、<code translate="no">lane</code>、<code translate="no">cooldown_s</code>。</li>
+<li>在 <code translate="no" data-claim="example">openprogram/runtime/proactive/policies/</code> 写一个类，定义 <code translate="no">on</code>、<code translate="no">lane</code>、<code translate="no">cooldown_s</code>。</li>
 <li>写 <code translate="no">evaluate</code>。</li>
 <li><code translate="no">register_policy</code> 注册（同名重复注册被忽略）。</li>
 </ol>
 <p class="note">引擎、事件流和折叠都不用动。打扰预算和自动熔断不在范围内，<code translate="no">cooldown_s</code> 是唯一的旋钮。gate 机制见<a href="event-layer.zh.html">事件层</a>。</p>
 
 <h2>实现状态</h2>
-<p>引擎、注册表和三条规则都已存在并有测试。worker 启动时没有调用 <code translate="no">install_proactive()</code> 和 <code translate="no">install_mvp_policies()</code>，所以生产环境中没有规则运行。</p>
+<p>尚未实现：引擎、注册表和三条规则都没有代码。它们订阅的事件层在 <code translate="no">openprogram/runtime/events/</code>。</p>
 
 <p class="next"><a href="policies-mvp.zh.html">三条模板规则</a></p>

@@ -76,7 +76,7 @@ def claude_effort(effort: Optional[str], supported: Optional[list[str]] = None) 
 
 
 def _error_reason(message: str):
-    from openprogram.models.providers.utils.failures.errors import ErrorReason
+    from openprogram.models.providers.failures.errors import ErrorReason
     text = message.lower()
     if "rate limit" in text or "usage limit" in text or "credit balance" in text or "429" in text:
         return ErrorReason.RATE_LIMIT
@@ -260,7 +260,7 @@ class ClaudeTurn:
         """The session the branch runs in: the process identity, the arguments that open it,
         and the handoff for its next message."""
         import os
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
         key = handoff.branch_key(self.req)
@@ -470,7 +470,7 @@ class ClaudeTurn:
         return live, note
 
     def run(self) -> tuple[str, dict, list[dict]]:
-        from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
         binary = client.binary_path()
         if binary is None:
@@ -635,7 +635,7 @@ class ClaudeTurn:
         if not self.session_id or self.fresh and not self.inited:
             return  # a session started in place of a gone one that never began keeps the old record
         try:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             db = default_db()
             key = handoff.branch_key(self.req)
             record = handoff.read_records(db, self.req.session_id, PROVIDER).get(key) or {}
@@ -925,7 +925,7 @@ def _restore_after_plan(req: Any) -> Optional[str]:
     updated = update_permission(req.session_id, state.get("before_plan") or DEFAULT_PERMISSION, state["version"],
                                 normalize_authority(req), branch_id=branch_id)
     # Every open window showing that branch follows, as when the owner clicks it.
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     active = (default_db().get_session(req.session_id) or {}).get("active_branch_id")
     emit_ws_frame({"type": "permission_changed", "data": {
         "session_id": req.session_id, "action": "set_permission", "mode": updated["mode"],

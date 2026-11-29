@@ -42,13 +42,15 @@ WINDOW_USERS: dict[str, tuple[str, str]] = {
         ("fallback", "browser_pages_available counts the driver's own browser; open_page reports "
                      "desktop_unavailable at once and the driver falls back"),
     "openprogram/runtime/conversation/process_runner.py":
+        ("window", "starts a Program's child process with the bridge to the window its turn came from"),
+    "openprogram/runtime/conversation/process_webtab_bridge.py":
         ("window", "bridges a Program's child process to the window its turn came from"),
     "openprogram/runtime/scheduler/worker.py":
         ("window", "names an open window to a scheduled run and bridges its child process to it; "
                    "with none open the run goes on without one"),
-    "openprogram/interfaces/server/ws_actions/webtab.py":
+    "openprogram/interfaces/server/websocket_actions/webtab.py":
         ("window", "the windows' own end of the link"),
-    "openprogram/interfaces/server/ws_actions/interface.py":
+    "openprogram/interfaces/server/websocket_actions/interface.py":
         ("window", "the windows' own end of interface commands"),
     "openprogram/interfaces/server/server_runtime/websocket_dispatch.py":
         ("window", "forgets a window when its connection closes"),

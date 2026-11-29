@@ -3,7 +3,7 @@ the host should take.
 
 Pure function — does not push the rendered message into a session,
 post to the agent, or spawn a subagent. Returns a structured result
-describing what to do next; the calling layer (web ws_actions or CLI
+describing what to do next; the calling layer (web websocket_actions or CLI
 handler) carries it out. Keeps this module trivially testable.
 """
 from __future__ import annotations

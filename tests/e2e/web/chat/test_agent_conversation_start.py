@@ -189,7 +189,7 @@ def test_ack_consumes_only_matching_agent_intent(conversation_browser):
 
 @pytest.fixture
 def rejected_agent_frame():
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     class Socket:
         frames = []
         async def send_text(self, value):

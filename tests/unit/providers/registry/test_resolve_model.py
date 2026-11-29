@@ -13,7 +13,7 @@ from __future__ import annotations
 import pytest
 
 from openprogram.runtime.conversation.turn_runtime import _resolve_model
-from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
 from tests.component.providers._registry_fixture import install_registry
 

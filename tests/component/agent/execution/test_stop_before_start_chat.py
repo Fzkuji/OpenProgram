@@ -109,7 +109,7 @@ def _stop_between_activation_and_binding(h, monkeypatch) -> list[str]:
 
 
 def _send(h) -> None:
-    from openprogram.interfaces.server.ws_actions.chat import handle_chat
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     asyncio.run(handle_chat(_real._WebSocket(), {
         "text": "stop me before you start", "session_id": h.session_id, "permission_mode": "bypass",

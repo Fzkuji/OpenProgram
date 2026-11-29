@@ -148,7 +148,7 @@ def register(app):
             from pathlib import Path
             from openprogram.programs._host.ui.export import export
             folder = str(body.get("output") or "").strip() or "~/Downloads"
-            if not Path(folder).expanduser().is_dir():
+            if not Path(folder).expanduser().is_dir():  # noqa: ASYNC240 - one stat of a local folder
                 raise ValueError(f"{folder} is not a folder")
             # The page draws the application's icon and sends it as a PNG data URL.
             icon = None
@@ -177,7 +177,7 @@ def register(app):
             path = str(body.get("path") or "")
             if path not in exported:
                 raise FileNotFoundError("not an export of this session")
-            from openprogram.interfaces.server.ws_actions.files.mutations import reveal_in_file_manager
+            from openprogram.interfaces.server.websocket_actions.files.mutations import reveal_in_file_manager
             result = await asyncio.to_thread(reveal_in_file_manager, path)
             if result.get("error"):
                 raise ValueError(result["error"])
@@ -197,7 +197,7 @@ def register(app):
             from openprogram.state.store.project.project_store import folder_is_here
             # An application runs on this computer: only folders here can be its project.
             projects = [{"id": p.id, "name": p.name, "path": p.path} for p in list_projects()
-                        if p.path and not p.hidden and folder_is_here(p) and Path(p.path).is_dir()]
+                        if p.path and not p.hidden and folder_is_here(p) and Path(p.path).is_dir()]  # noqa: ASYNC240 - one stat per project folder
             valid = {p["id"] for p in projects}
             with state.connect() as db:
                 bindings = [r[0] for r in db.execute("SELECT project_id FROM instances WHERE app_id=? AND owner=? ORDER BY rowid DESC",

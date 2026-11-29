@@ -15,36 +15,36 @@ import pytest
 
 
 def test_a_reference_and_its_chat_link_name_the_same_message():
-    from openprogram.state.memory import chat_refs
+    from openprogram.state.memory import chat_references
 
-    ref = chat_refs.ref("s-1", "m:2")
+    ref = chat_references.ref("s-1", "m:2")
     assert ref == "openprogram/s-1/m:2"
-    assert chat_refs.link(ref) == "/s/s-1#m:2"
-    assert chat_refs.from_target("/s/s-1#m:2") == ref
-    assert chat_refs.from_target(ref) == ref
+    assert chat_references.link(ref) == "/s/s-1#m:2"
+    assert chat_references.from_target("/s/s-1#m:2") == ref
+    assert chat_references.from_target(ref) == ref
     for target in ("../sources/x.md#source-1", "/s/s-1", "https://x/s/a#b", ""):
-        assert chat_refs.from_target(target) is None
+        assert chat_references.from_target(target) is None
 
 
 def test_an_excerpt_shows_the_cited_turn_among_its_neighbours(chats):
-    from openprogram.state.memory import chat_refs
+    from openprogram.state.memory import chat_references
 
     for index, (role, text) in enumerate([
         ("user", "first"), ("assistant", "second"), ("tool", "ls output"),
         ("user", "the cited one"), ("assistant", "after"),
     ]):
         chats.say("s1", f"m{index}", text, role=role)
-    lookup = chat_refs.ChatLookup()
+    lookup = chat_references.ChatLookup()
     excerpt = lookup.excerpt("openprogram/s1/m3", before=2, after=1)
     assert [(turn["text"], turn["cited"]) for turn in excerpt["turns"]] == [
         ("second", False), ("the cited one", True), ("after", False),
     ]
-    rendered = chat_refs.render_excerpt(excerpt)
+    rendered = chat_references.render_excerpt(excerpt)
     assert "**→** **user**" in rendered
     assert "ls output" not in rendered
 
     assert lookup.excerpt("openprogram/gone/m1")["deleted"] is True
-    assert "deleted" in chat_refs.render_excerpt({"deleted": True})
+    assert "deleted" in chat_references.render_excerpt({"deleted": True})
 
 
 def _anchor(ref: str) -> str:

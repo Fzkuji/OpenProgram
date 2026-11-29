@@ -76,7 +76,7 @@ def register_public_entries(module, entrypoint=None, *, require_exports=False, s
     """Adapt only explicitly exported functions to the existing tool registry.
 
     ``summary`` describes an entrypoint whose function has no docstring, as a
-    published Workflow's project summary does. Returns the registered tool
+    published Program's project summary does. Returns the registered tool
     names."""
     from openprogram.runtime.agent.agent_method import wrap_agent_method, register_agent_method
     from openprogram.runtime.agent.call_scope import managed_function

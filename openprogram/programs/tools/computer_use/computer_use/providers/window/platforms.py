@@ -25,7 +25,7 @@ def _backends():
 
 
 def _base():
-    from ...desktop.common import base
+    from ...desktop.cross_platform import base
     return base
 
 

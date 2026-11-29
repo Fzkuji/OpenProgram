@@ -280,8 +280,9 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                             if not own_reasoning:
                                 continue
                             response.content.append(ThinkingContent(
-                                thinking=block.get("text") or "", thinking_signature=block["signature"],
-                                redacted=True if block.get("redacted") else None))
+                                thinking=block.get("text") or "", thinking_signature=block.get("signature"),
+                                redacted=True if block.get("redacted") else None,
+                                reasoning_field=block.get("reasoning_field")))
                             continue
                         code = calls.get(str(block.get("tool_call_id") or ""))
                         if code is None or code.id in sent_in_round:
@@ -464,11 +465,18 @@ def _reply_rounds(node: Call) -> "list[list[dict]] | None":
         kind = block.get("type")
         if kind == "text" and isinstance(block.get("text"), str) and block["text"]:
             rounds[-1].append(block)
-        elif kind == "thinking" and isinstance(block.get("signature"), str) and block["signature"]:
+        elif kind == "thinking" and (
+            (isinstance(block.get("signature"), str) and block["signature"])
+            or (isinstance(block.get("reasoning_field"), str) and block["reasoning_field"]
+                and isinstance(block.get("text"), str) and block["text"])
+        ):
             # A signed block: a Responses reasoning item, an Anthropic
-            # thinking block, a signed Gemini thought part. An unsigned one
-            # stays out; a Gemini thought part without a signature was sent
-            # inside its turn, so the next turn's request differs there.
+            # thinking block, a signed Gemini thought part; or Chat
+            # Completions reasoning, which goes back in the field it came in
+            # (``reasoning_field``) on every later request. Any other
+            # unsigned one stays out; a Gemini thought part without a
+            # signature was sent inside its turn, so the next turn's request
+            # differs there.
             rounds[-1].append(block)
         elif kind == "tool" and not block.get("provider_executed"):
             rounds[-1].append(block)

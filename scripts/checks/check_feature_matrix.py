@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Validate feature-matrix values derived from its canonical table."""
+"""Validate feature-matrix values derived from its canonical table.
+
+The canonical table is the ``#matrix`` section of the page: one folded table
+per category, each row holding the OpenProgram mark and the marks of the 18
+FrontierHarness Eval v1.1 harnesses. Every published number, list and version
+elsewhere on the page must be what that table computes.
+"""
 
 from __future__ import annotations
 
@@ -10,34 +16,46 @@ from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 import re
+import statistics
 from typing import Sequence
 
 
+ROOT = Path(__file__).resolve().parents[2]
 SYMBOL_SCORES = {"●": 1.0, "◐": 0.5, "○": 0.5, "·": 0.0}
-REFERENCE_NAMES = (
-    "claude",
-    "codex",
-    "openclaw",
-    "opencode",
-    "hermes",
-    "pi-mono",
-    "pi-ai",
-    "weclaw",
-    "cc内",
-    "cx内",
-    "gm内",
-    "buddy",
+MARK_ORDER = ("●", "◐", "○")
+# Initials and names in leaderboard order, as the page lists them.
+HARNESSES = (
+    ("CX", "Codex CLI"),
+    ("PI", "Pi"),
+    ("OC", "OpenCode"),
+    ("OMP", "Oh My Pi"),
+    ("ZC", "ZCode"),
+    ("KC", "KimiCode"),
+    ("MK", "Maka"),
+    ("MM", "MiniMax Code"),
+    ("DS", "DeepSeek Harness"),
+    ("HA", "Hermes Agent"),
+    ("CL", "Cline CLI"),
+    ("GB", "Grok Build"),
+    ("AL", "Alma"),
+    ("MS", "mini-SWE-agent"),
+    ("EX", "Exo"),
+    ("GH", "GitHub Copilot CLI"),
+    ("CC", "Claude Code"),
+    ("AG", "Antigravity CLI"),
 )
-REFERENCE_NAMES_EN = (*REFERENCE_NAMES[:8], "cc internal", "cx internal", "gm internal", "buddy")
-HEADERS = ("功能", "OpenProgram", "其他项目")
-HEADERS_EN = ("Feature", "OpenProgram", "Confirmed elsewhere")
-FRAMEWORK_NAMES = ("我们", *REFERENCE_NAMES)
-FRAMEWORK_NAMES_EN = ("Ours", *REFERENCE_NAMES_EN)
-EXPECTED_SNAPSHOT = "2fb471b3"
+INITIALS = tuple(initials for initials, _name in HARNESSES)
+HARNESS_NAMES = tuple(name for _initials, name in HARNESSES)
+FEATURE_COUNT = 160
+HEADERS = ("功能", "OpenProgram", "18 个框架")
+HEADERS_EN = ("Feature", "OpenProgram", "18 harnesses")
+NO_MARKS = {"none", "无"}
+JSON_SCHEMA_ROWS = {"按 JSON schema 约束输出", "JSON-schema-constrained output"}
+JSON_SCHEMA_EVIDENCE = ("models/providers/structured_output.py",)
+SSRF_ROWS = {"私网访问与 SSRF 防护", "Private-network access and SSRF protection"}
+SSRF_EVIDENCE = ("host/security/url_policy.py", "host/security/safe_http.py")
+EXPECTED_RECHECK = "Version 1.6.2"
 EXPECTED_INTEGRATION_SNAPSHOT = "d91c3e66"
-JSON_SCHEMA_ROW = "按 JSON schema 约束输出"
-EXPECTED_SSRF_SNAPSHOT = "be5eaa3c"
-SSRF_ROW = "私网访问与 SSRF 防护"
 
 
 class MatrixError(ValueError):
@@ -53,13 +71,28 @@ class FeatureRow:
 
 
 @dataclass(frozen=True)
+class Harness:
+    initials: str
+    name: str
+    versions: tuple[str, ...]
+    ranks: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class MatrixResult:
     feature_count: int
+    harness_count: int
     openprogram_score: float
     openprogram_gaps: int
     openprogram_only: int
+    openprogram_only_full: int
     json_schema_status: str
-    snapshot: str
+    ssrf_status: str
+    harnesses: tuple[Harness, ...]
+
+
+def _plain(fragment: str) -> str:
+    return " ".join(unescape(re.sub(r"<[^>]+>", "", fragment)).split())
 
 
 def _is_hidden(attributes: dict[str, str | None]) -> bool:
@@ -72,30 +105,69 @@ def _is_hidden(attributes: dict[str, str | None]) -> bool:
     )
 
 
-def _reference_cells(name: str, text: str) -> tuple[str, ...]:
-    """Expand "● claude, codex · ◐ buddy" into one status per reference column."""
-    aliases = {
-        alias: index
-        for names in (REFERENCE_NAMES, REFERENCE_NAMES_EN)
-        for index, alias in enumerate(names)
-    }
-    cells = ["·"] * len(REFERENCE_NAMES)
-    seen: set[int] = set()
-    if text in {"None confirmed", "无确认"}:
+def _hidden_attrs(attrs: str) -> bool:
+    return bool(
+        re.search(r"(?:^|\s)(?:hidden|aria-hidden\s*=)", attrs, re.IGNORECASE)
+        or re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", attrs, re.IGNORECASE)
+    )
+
+
+def _harness_cells(name: str, text: str) -> tuple[str, ...]:
+    """Expand "● CX PI\\n◐ AL" into one status per harness column."""
+    cells = ["·"] * len(INITIALS)
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    if not lines:
+        raise MatrixError(f"{name!r} has invalid status ''")
+    if len(lines) == 1 and lines[0] in NO_MARKS:
         return tuple(cells)
-    for group in text.split(" · "):
-        status, _, members = group.partition(" ")
-        if status not in {"●", "◐", "○"} or not members:
-            raise MatrixError(f"{name!r} has invalid status {group!r}")
-        for member in members.split(", "):
-            index = aliases.get(member)
-            if index is None:
+    seen: set[int] = set()
+    order: list[int] = []
+    for line in lines:
+        status, _, members = line.partition(" ")
+        if status not in MARK_ORDER or not members.strip():
+            raise MatrixError(f"{name!r} has invalid status {line!r}")
+        rank = MARK_ORDER.index(status)
+        if order and rank <= order[-1]:
+            raise MatrixError(f"{name!r} lists status groups out of order")
+        order.append(rank)
+        previous = -1
+        for member in members.split():
+            if member not in INITIALS:
                 raise MatrixError(f"{name!r} has invalid status {member!r}")
+            index = INITIALS.index(member)
             if index in seen:
                 raise MatrixError(f"{name!r} lists {member!r} twice")
+            if index < previous:
+                raise MatrixError(f"{name!r} lists harnesses out of order")
+            previous = index
             seen.add(index)
             cells[index] = status
     return tuple(cells)
+
+
+def _evidence_marks(name: str, evidence: str) -> tuple[str | None, dict[str, str]]:
+    """Subjects and marks named in a row's evidence: (OpenProgram, {initials: mark})."""
+    openprogram: str | None = None
+    marks: dict[str, str] = {}
+    for line in evidence.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        subject, _, rest = line.partition(" ")
+        mark = rest[:1]
+        if mark not in SYMBOL_SCORES:
+            raise MatrixError(f"evidence for {name!r} has no mark for {subject!r}")
+        if subject == "OpenProgram":
+            if openprogram is not None:
+                raise MatrixError(f"evidence for {name!r} lists OpenProgram twice")
+            openprogram = mark
+        elif subject in INITIALS:
+            if subject in marks:
+                raise MatrixError(f"evidence for {name!r} lists {subject!r} twice")
+            marks[subject] = mark
+        else:
+            raise MatrixError(f"evidence for {name!r} names unknown subject {subject!r}")
+    return openprogram, marks
 
 
 class _MatrixParser(HTMLParser):
@@ -117,12 +189,16 @@ class _MatrixParser(HTMLParser):
         self.cell_scope: str | None = None
         self.in_evidence = False
         self.in_evidence_summary = False
+        self.in_code = False
         self.cell_name: list[str] = []
         self.cell_evidence: list[str] = []
-        self.cells: list[tuple[str, str, str]] = []
+        self.cell_codes: list[str] = []
+        self.codes: list[str] = []
+        self.cells: list[tuple[str, str, str, tuple[str, ...]]] = []
         self.outside_row_header = False
         self.headers: list[tuple[str, ...]] = []
         self.rows: list[FeatureRow] = []
+        self.row_codes: dict[str, tuple[str, ...]] = {}
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
@@ -171,6 +247,12 @@ class _MatrixParser(HTMLParser):
             self.cell_scope = attributes.get("scope")
             self.cell_name = []
             self.cell_evidence = []
+            self.cell_codes = []
+        elif self.in_cell and tag == "br":
+            (self.cell_evidence if self.in_evidence else self.cell_name).append("\n")
+        elif self.in_cell and tag == "code":
+            self.in_code = True
+            self.codes = []
 
     def handle_data(self, data: str) -> None:
         if self.in_group_summary:
@@ -179,6 +261,8 @@ class _MatrixParser(HTMLParser):
             return
         elif self.in_evidence:
             self.cell_evidence.append(data)
+            if self.in_code:
+                self.codes.append(data)
         else:
             self.cell_name.append(data)
 
@@ -187,7 +271,11 @@ class _MatrixParser(HTMLParser):
             self.outside_row_header = False
         if not self.in_section:
             return
-        if tag == "summary":
+        if tag == "code" and self.in_code:
+            self.in_code = False
+            if self.in_evidence:
+                self.cell_codes.append("".join(self.codes))
+        elif tag == "summary":
             if self.in_group_summary:
                 self.in_group_summary = False
                 heading = " ".join("".join(self.group_summary).split())
@@ -207,13 +295,17 @@ class _MatrixParser(HTMLParser):
                         f"category heading count for {self.category} does not match its rows"
                     )
         elif tag in {"td", "th"} and self.in_cell:
-            name = " ".join("".join(self.cell_name).split())
-            evidence = " ".join("".join(self.cell_evidence).split())
-            self.cells.append((self.cell_scope or "", name, evidence))
+            name = "\n".join(
+                " ".join(line.split()) for line in "".join(self.cell_name).split("\n")
+            ).strip()
+            evidence = "\n".join(
+                " ".join(line.split()) for line in "".join(self.cell_evidence).split("\n")
+            ).strip()
+            self.cells.append((self.cell_scope or "", name, evidence, tuple(self.cell_codes)))
             self.in_cell = False
         elif tag == "tr" and self.in_row:
             self.in_row = False
-            if all(scope == "col" for scope, _name, _evidence in self.cells):
+            if all(cell[0] == "col" for cell in self.cells):
                 self.headers.append(tuple(cell[1] for cell in self.cells))
                 return
             if len(self.cells) != 3 or self.cells[0][0] != "row":
@@ -224,142 +316,106 @@ class _MatrixParser(HTMLParser):
                     name=name,
                     evidence=self.cells[0][2],
                     category=self.category,
-                    cells=(self.cells[1][1], *_reference_cells(name, self.cells[2][1])),
+                    cells=(self.cells[1][1], *_harness_cells(name, self.cells[2][1])),
                 )
             )
+            self.row_codes[name] = self.cells[0][3]
             self.group_rows += 1
         elif tag == "table":
             self.in_table = False
 
 
-def _published_rows(source: str, start_marker: str, end_marker: str, cells: int) -> list[tuple[str, ...]]:
-    """The body rows of a published summary table, as plain text."""
+def _section(source: str, start_marker: str, end_marker: str) -> str:
     start = source.find(start_marker)
-    end = source.find(end_marker, start)
+    end = source.find(end_marker, start + 1) if start >= 0 else -1
     if start < 0 or end < 0:
         raise MatrixError(f"missing published section {start_marker}")
+    return source[start:end]
+
+
+def _published_rows(section: str, cells: int, label: str) -> list[tuple[str, ...]]:
+    """The body rows of a published summary table; cell line breaks become newlines."""
     rows: list[tuple[str, ...]] = []
-    for body in re.findall(r"<tr[^>]*>(.*?)</tr>", source[start:end], re.DOTALL):
+    for attrs, body in re.findall(r"<tr([^>]*)>(.*?)</tr>", section, re.DOTALL):
         if 'scope="col"' in body:
             continue
+        if _hidden_attrs(attrs):
+            raise MatrixError(f"hidden {label} row")
         values = tuple(
-            " ".join(unescape(re.sub(r"<[^>]+>", "", value)).split())
+            "\n".join(_plain(part) for part in re.split(r"<br\s*/?>", value)).strip()
             for value in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", body, re.DOTALL)
         )
         if len(values) != cells:
-            raise MatrixError(f"published row in {start_marker} is malformed")
+            raise MatrixError(f"published row in {label} is malformed")
         rows.append(values)
     return rows
 
 
-def _published_integer(source: str, pattern: str, label: str) -> int:
-    raw_matches = re.findall(pattern, source)
-    matches = [
-        int(next(value for value in item if value))
-        if isinstance(item, tuple)
-        else int(item)
-        for item in raw_matches
+def _published_integers(source: str, pattern: str, label: str) -> list[int]:
+    values = [
+        int(next(value for value in item if value)) if isinstance(item, tuple) else int(item)
+        for item in re.findall(pattern, source)
     ]
-    if not matches:
+    if not values:
         raise MatrixError(f"missing published {label}")
-    if len(set(matches)) != 1:
-        raise MatrixError(f"published {label} values disagree: {matches}")
-    return matches[0]
+    return values
 
 
-def _visible_detail_rows(
-    source: str,
-    start_marker: str,
-    end_marker: str,
-    *,
-    include_category: bool,
-    label: str,
-) -> list[tuple[str, ...]]:
-    start = source.index(start_marker)
-    end = source.index(end_marker, start)
-    rows: list[tuple[str, ...]] = []
-    for attrs, body in re.findall(
-        r"<tr([^>]*)>(.*?)</tr>", source[start:end], re.DOTALL
-    ):
-        if re.search(
-            r"(?:^|\s)(?:hidden|aria-hidden\s*=)", attrs, re.IGNORECASE
-        ) or re.search(
-            r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", attrs, re.IGNORECASE
-        ):
-            raise MatrixError(f"hidden {label} row")
-        name = re.search(r'<td class="name">(.*?)</td>', body, re.DOTALL)
-        if not name:
-            continue
-
-        def plain(fragment: str) -> str:
-            return " ".join(unescape(re.sub(r"<[^>]+>", "", fragment)).split())
-
-        values = [plain(name.group(1))]
-        if include_category:
-            category = re.search(r'<td class="sz">(.*?)</td>', body, re.DOTALL)
-            if not category:
-                raise MatrixError(f"{label} row is missing its category")
-            values.append(plain(category.group(1)))
-        rows.append(tuple(values))
-    return rows
+def _published_integer(source: str, pattern: str, label: str) -> int:
+    values = _published_integers(source, pattern, label)
+    if len(set(values)) != 1:
+        raise MatrixError(f"published {label} values disagree: {values}")
+    return values[0]
 
 
-def _validate_detail_group_counts(
-    source: str,
-    start_marker: str,
-    end_marker: str,
-    *,
-    label: str,
-) -> None:
-    start = source.index(start_marker)
-    end = source.index(end_marker, start)
-    declared: dict[str, int] = {}
-    actual: Counter[str] = Counter()
-    current_group: str | None = None
-
-    def plain(fragment: str) -> str:
-        return " ".join(unescape(re.sub(r"<[^>]+>", "", fragment)).split())
-
-    for attrs, body in re.findall(
-        r"<tr([^>]*)>(.*?)</tr>", source[start:end], re.DOTALL
-    ):
-        if re.search(
-            r"(?:^|\s)(?:hidden|aria-hidden\s*=)", attrs, re.IGNORECASE
-        ) or re.search(
-            r"(?:display\s*:\s*none|visibility\s*:\s*hidden)",
-            attrs,
-            re.IGNORECASE,
-        ):
-            raise MatrixError(f"hidden {label} row")
-        classes = re.search(r'class="([^"]*)"', attrs)
-        if classes and "grp" in classes.group(1).split():
-            heading = re.search(
-                r"<b[^>]*>(.*?)</b>\s*<span[^>]*>(\d+)\s*(?:项|features)</span>",
-                body,
-                re.DOTALL,
-            )
-            if not heading:
-                raise MatrixError(f"published {label} group heading is malformed")
-            current_group = plain(heading.group(1))
-            if current_group in declared:
-                raise MatrixError(f"duplicate published {label} group")
-            declared[current_group] = int(heading.group(2))
-        elif re.search(r'<td class="name">', body):
-            if current_group is None:
-                raise MatrixError(f"published {label} row appears before a group")
-            actual[current_group] += 1
-
-    if set(declared) != set(actual):
-        raise MatrixError(f"published {label} groups are incomplete")
-    for group, expected in declared.items():
-        if actual[group] != expected:
-            raise MatrixError(
-                f"published {label} group count for {group} does not match its rows"
-            )
-
-
-def _detail_identity(value: str) -> str:
+def _identity(value: str) -> str:
     return "".join(value.split())
+
+
+def _percent(value: float) -> str:
+    return f"{round(value * 100)}%"
+
+
+def _harness_table(source: str) -> tuple[Harness, ...]:
+    section = _section(source, '<h2 id="matrix"', "<details>")
+    tables = re.findall(r"<table[^>]*>(.*?)</table>", section, re.DOTALL)
+    if len(tables) != 2:
+        raise MatrixError("harness table is missing")
+    harnesses: list[Harness] = []
+    for initials, label, rank in _published_rows(tables[1], 3, "harness table"):
+        match = re.fullmatch(r"(.+?) ([0-9][0-9A-Za-z.+-]*(?:, [0-9][0-9A-Za-z.+-]*)*)", label)
+        if not match:
+            raise MatrixError(f"harness version for {initials} is malformed")
+        ranks = tuple(int(value) for value in re.findall(r"(?<![v\d])\d+", rank))
+        if not ranks:
+            raise MatrixError(f"harness rank for {initials} is malformed")
+        harnesses.append(
+            Harness(
+                initials=initials,
+                name=match.group(1),
+                versions=tuple(match.group(2).split(", ")),
+                ranks=ranks,
+            )
+        )
+    if tuple((item.initials, item.name) for item in harnesses) != HARNESSES:
+        raise MatrixError("harness table does not match the reference set")
+    return tuple(harnesses)
+
+
+def _code_path_exists(code: str) -> bool | None:
+    """Whether a code span naming a repository path exists; None when it names no path."""
+    path = code.split("::", 1)[0].strip()
+    if "/" not in path or path.startswith("/") or " " in path or "{" in path:
+        return None
+    path = path.rstrip("/")
+    return (ROOT / "openprogram" / path).exists() or (ROOT / path).exists()
+
+
+def _single_row(rows: list[FeatureRow], names: set[str], label: str) -> FeatureRow:
+    found = [row for row in rows if row.name in names]
+    if len(found) != 1:
+        raise MatrixError(f"{label} row is missing or duplicated")
+    return found[0]
 
 
 def check_matrix(path: Path) -> MatrixResult:
@@ -367,206 +423,223 @@ def check_matrix(path: Path) -> MatrixResult:
     parser = _MatrixParser()
     parser.feed(source)
     if parser.section_count != 1:
-        raise MatrixError(
-            f"expected one canonical matrix table, found {parser.section_count}"
-        )
+        raise MatrixError(f"expected one canonical matrix table, found {parser.section_count}")
     if not parser.headers or len(set(parser.headers)) != 1 or parser.headers[0] not in (HEADERS, HEADERS_EN):
         raise MatrixError("framework headers are stale")
-    framework_names = FRAMEWORK_NAMES_EN if parser.headers[0] == HEADERS_EN else FRAMEWORK_NAMES
+    harnesses = _harness_table(source)
     if len({row.name for row in parser.rows}) != len(parser.rows):
         raise MatrixError("feature row is duplicated")
-    if len(parser.rows) != 160:
+    if len(parser.rows) != FEATURE_COUNT:
         raise MatrixError(f"feature row count is stale: {len(parser.rows)}")
 
-    scores = [0.0] * 13
-    gaps = 0
-    only = 0
+    columns = 1 + len(HARNESSES)
+    scores = [0.0] * columns
     for row in parser.rows:
-        if len(row.cells) != 13:
-            raise MatrixError(f"{row.name!r} does not have 13 framework cells")
+        if len(row.cells) != columns:
+            raise MatrixError(f"{row.name!r} does not have {columns} framework cells")
         for index, cell in enumerate(row.cells):
             if cell not in SYMBOL_SCORES:
                 raise MatrixError(f"{row.name!r} has invalid status {cell!r}")
             scores[index] += SYMBOL_SCORES[cell]
-        gaps += row.cells[0] == "·" and any(cell != "·" for cell in row.cells[1:])
-        only += row.cells[0] != "·" and all(cell == "·" for cell in row.cells[1:])
+        openprogram, marks = _evidence_marks(row.name, row.evidence)
+        expected = {
+            initials: cell for initials, cell in zip(INITIALS, row.cells[1:]) if cell != "·"
+        }
+        if marks != expected:
+            raise MatrixError(f"evidence for {row.name!r} disagrees with its marks")
+        if openprogram is not None and openprogram != row.cells[0]:
+            raise MatrixError(f"evidence for {row.name!r} disagrees with the OpenProgram mark")
 
-    json_rows = [row for row in parser.rows if row.name in {JSON_SCHEMA_ROW, "JSON-schema-constrained output"}]
-    if len(json_rows) != 1:
-        raise MatrixError("JSON Schema row is missing or duplicated")
-    json_row = json_rows[0]
+    def is_gap(row: FeatureRow) -> bool:
+        return row.cells[0] == "·" and any(cell != "·" for cell in row.cells[1:])
+
+    def is_only(row: FeatureRow) -> bool:
+        return row.cells[0] != "·" and all(cell == "·" for cell in row.cells[1:])
+
+    def is_only_full(row: FeatureRow) -> bool:
+        return row.cells[0] == "●" and all(cell != "●" for cell in row.cells[1:])
+
+    gaps = sum(map(is_gap, parser.rows))
+    only = sum(map(is_only, parser.rows))
+    only_full = sum(map(is_only_full, parser.rows))
+
+    # Rows whose evidence the page pins to specific code.
+    json_row = _single_row(parser.rows, JSON_SCHEMA_ROWS, "JSON Schema")
     if json_row.cells[0] != "●":
-        raise MatrixError(
-            "JSON Schema status must remain at the user-approved matrix value"
-        )
-    if EXPECTED_SNAPSHOT not in json_row.evidence:
-        raise MatrixError("JSON Schema snapshot is stale")
-    if source.count(EXPECTED_SNAPSHOT) < 4 or "deadbeef" in source:
-        raise MatrixError("published snapshot evidence is stale")
-    if source.count(f"integrated candidate@{EXPECTED_INTEGRATION_SNAPSHOT}") < 3:
-        raise MatrixError("integration snapshot evidence is stale")
-    if ("runtime llm(response_format=…) 的 JSON schema 结构化输出" in source
-            or "runtime llm(response_format=…) JSON schema structured output" in source):
+        raise MatrixError("JSON Schema status must remain at the user-approved matrix value")
+    if not all(item in parser.row_codes[json_row.name] for item in JSON_SCHEMA_EVIDENCE):
+        raise MatrixError("JSON Schema evidence is stale")
+    if (
+        "runtime llm(response_format=…) 的 JSON schema 结构化输出" in source
+        or "runtime llm(response_format=…) JSON schema structured output" in source
+    ):
         raise MatrixError("old snapshot still claims complete JSON Schema support")
-
-    ssrf_rows = [row for row in parser.rows if row.name in {SSRF_ROW, "Private-network access and SSRF protection"}]
-    if len(ssrf_rows) != 1:
-        raise MatrixError("SSRF row is missing or duplicated")
-    ssrf_row = ssrf_rows[0]
+    ssrf_row = _single_row(parser.rows, SSRF_ROWS, "SSRF")
     if ssrf_row.cells[0] != "◐":
-        raise MatrixError("SSRF status must match the integrated evidence gate")
-    if EXPECTED_SSRF_SNAPSHOT not in ssrf_row.evidence:
-        raise MatrixError("SSRF snapshot is stale")
+        raise MatrixError("SSRF status must match the Runtime-owned HTTP scope")
+    if not all(item in parser.row_codes[ssrf_row.name] for item in SSRF_EVIDENCE):
+        raise MatrixError("SSRF evidence is stale")
+    for row in parser.rows:
+        for code in parser.row_codes[row.name]:
+            if _code_path_exists(code) is False:
+                raise MatrixError(f"evidence for {row.name!r} cites a missing path {code!r}")
 
-    score_rows = _published_rows(source, '<h3 id="cover"', '<h3 id="bycat"', 2)
+    status = _section(source, '<h3 id="implementation-status"', "</table>")
+    if EXPECTED_RECHECK not in status:
+        raise MatrixError("recheck baseline in implementation status is stale")
+    if re.findall(r"integrated candidate@([0-9a-f]{8})", source) != [EXPECTED_INTEGRATION_SNAPSHOT]:
+        raise MatrixError("integration snapshot evidence is stale")
+
+    # Counts in prose.
+    feature_counts = _published_integers(
+        source,
+        r"(\d+) user-callable|(\d+) 个用户可调用|all (\d+) features|全部 (\d+) 项",
+        "feature count",
+    )
+    if any(value != len(parser.rows) for value in feature_counts):
+        raise MatrixError("published feature count does not match the canonical table")
+    harness_counts = _published_integers(source, r"(\d+) harnesses|(\d+) 个框架", "harness count")
+    if any(value != len(HARNESSES) for value in harness_counts):
+        raise MatrixError("published harness count does not match the reference set")
+
+    # Coverage score.
+    score_rows = _published_rows(
+        _section(source, '<h3 id="cover"', '<h3 id="bycat"'), 2, "coverage score"
+    )
+    names = ("OpenProgram", *HARNESS_NAMES)
     published_scores: dict[str, float] = {}
     for name, label in score_rows:
-        if not re.fullmatch(r"[0-9.]+", label):
+        if not re.fullmatch(r"\d+\.\d", label):
             raise MatrixError(f"published score for {name} is not numeric")
         published_scores[name] = float(label)
-    if len(score_rows) != len(framework_names) or set(published_scores) != set(framework_names):
+    if len(score_rows) != len(names) or set(published_scores) != set(names):
         raise MatrixError("published framework score rows are stale")
-    for name, expected in zip(framework_names, scores):
+    for name, expected in zip(names, scores):
         if published_scores[name] != expected:
-            raise MatrixError(
-                f"published score for {name} does not match the canonical table"
-            )
-    summary = re.findall(r"(?:Feature matrix, |功能矩阵、)([0-9.]+)(?: score| 分)", source)
-    if not summary or any(float(value) != scores[0] for value in summary):
-        raise MatrixError("published score summary does not match the canonical table")
+            raise MatrixError(f"published score for {name} does not match the canonical table")
+    ordered = [float(label) for _name, label in score_rows]
+    if ordered != sorted(ordered, reverse=True):
+        raise MatrixError("published score rows are not ranked")
 
+    # Confirmed share by category.
+    categories = list(dict.fromkeys(row.category for row in parser.rows))
+    category_rows = _published_rows(
+        _section(source, '<h3 id="bycat"', '<h2 id="gaps"'), 4, "category share"
+    )
+    if [row[0] for row in category_rows] != categories:
+        raise MatrixError("published category rows are stale")
+    for category, ours, spread, highest in category_rows:
+        rows = [row for row in parser.rows if row.category == category]
+        shares = [
+            sum(SYMBOL_SCORES[row.cells[index]] for row in rows) / len(rows)
+            for index in range(columns)
+        ]
+        references = shares[1:]
+        best = max(references)
+        leaders = ", ".join(
+            initials for initials, share in zip(INITIALS, references) if share == best
+        )
+        expected_spread = (
+            f"{_percent(min(references))}–{_percent(best)}[,，] ?"
+            f"{re.escape(_percent(statistics.median(references)))}"
+        )
+        if (
+            ours != _percent(shares[0])
+            or not re.fullmatch(expected_spread, spread)
+            or highest != f"{leaders} {_percent(best)}"
+        ):
+            raise MatrixError(f"published category point for {category} is stale")
+
+    # Features unconfirmed in OpenProgram.
+    gaps_section = _section(source, '<h2 id="gaps"', '<h2 id="ours"')
     published_gaps = _published_integer(
-        source,
-        r"(?:未确认的|参考列已确认的|这)\s*(\d+)\s*项|功能矩阵、[0-9.]+\s*分、(\d+)\s*个候选差异"
-        r"|(\d+) features unconfirmed in OpenProgram|Feature matrix, [0-9.]+ score, (\d+) candidate differences",
+        gaps_section,
+        r'<h2 id="gaps">(?:(\d+) features unconfirmed in OpenProgram|OpenProgram 未确认的 (\d+) 项)</h2>',
         "gaps",
     )
     if published_gaps != gaps:
         raise MatrixError("published gaps do not match the canonical table")
+    by_identity = {_identity(row.name): row for row in parser.rows}
+    published_gap_rows: Counter[tuple[str, str]] = Counter()
+    declared: dict[str, int] = {}
+    actual: Counter[str] = Counter()
+    group: str | None = None
+    token = re.compile(
+        r"(?:<h3[^>]*>|<summary>)([^<]*?)[,，]\s*(\d+)(?:</h3>|</summary>)"
+        r"|<tr([^>]*)>(.*?)</tr>",
+        re.DOTALL,
+    )
+    for match in token.finditer(gaps_section):
+        if match.group(1) is not None:
+            group = match.group(1).strip()
+            if group in declared:
+                raise MatrixError("duplicate published gap detail group")
+            declared[group] = int(match.group(2))
+            continue
+        attrs, body = match.group(3), match.group(4)
+        if 'scope="col"' in body:
+            continue
+        if _hidden_attrs(attrs):
+            raise MatrixError("hidden gap detail row")
+        (name, category, marks), = _published_rows(f"<tr>{body}</tr>", 3, "gap detail")
+        if group is None:
+            raise MatrixError("published gap detail row appears before a group")
+        actual[group] += 1
+        row = by_identity.get(_identity(name))
+        if row is None or _harness_cells(name, marks) != row.cells[1:]:
+            raise MatrixError("published gap detail rows do not match the canonical table")
+        published_gap_rows[(_identity(name), category)] += 1
+    expected_gap_rows = Counter(
+        (_identity(row.name), row.category) for row in parser.rows if is_gap(row)
+    )
+    if published_gap_rows != expected_gap_rows:
+        raise MatrixError("published gap detail rows do not match the canonical table")
+    if set(declared) != set(actual) or any(actual[key] != value for key, value in declared.items()):
+        raise MatrixError("published gap detail group count does not match its rows")
+
+    # Features confirmed only in OpenProgram.
+    ours_section = _section(source, '<h2 id="ours"', '<h2 id="plan"')
     published_only = _published_integer(
-        source,
-        r"仅 OpenProgram 确认的\s*(\d+)\s*项|功能矩阵、[0-9.]+\s*分、\d+\s*个候选差异、(\d+)\s*个快照差异"
-        r"|(\d+) features (?:currently )?confirmed only in OpenProgram"
-        r"|Feature matrix, [0-9.]+ score, \d+ candidate differences, (\d+) version-evidence differences",
+        ours_section,
+        r"(\d+) features confirmed only in OpenProgram|只在 OpenProgram 确认的 (\d+) 项",
         "OpenProgram-only count",
     )
     if published_only != only:
-        raise MatrixError(
-            "published OpenProgram-only count does not match the canonical table"
-        )
+        raise MatrixError("published OpenProgram-only count does not match the canonical table")
+    published_only_full = _published_integer(
+        ours_section,
+        r"(\d+) are fully confirmed \(●\) only in OpenProgram|只有 OpenProgram 完整确认（●）的有 (\d+) 项",
+        "OpenProgram-only (●) count",
+    )
+    if published_only_full != only_full:
+        raise MatrixError("published OpenProgram-only (●) count does not match the canonical table")
+    published_only_rows: Counter[str] = Counter()
+    for name, _evidence, marks in _published_rows(ours_section, 3, "OpenProgram-only detail"):
+        row = by_identity.get(_identity(name))
+        if row is None or _harness_cells(name, marks) != row.cells[1:]:
+            raise MatrixError("published OpenProgram-only detail rows do not match the canonical table")
+        published_only_rows[_identity(name)] += 1
+    if published_only_rows != Counter(_identity(row.name) for row in parser.rows if is_only_full(row)):
+        raise MatrixError("published OpenProgram-only detail rows do not match the canonical table")
 
-    expected_gap_details = Counter(
-        (_detail_identity(row.name), row.category)
-        for row in parser.rows
-        if row.cells[0] == "·" and any(cell != "·" for cell in row.cells[1:])
+    # Versions examined list the same harnesses.
+    versions = _published_rows(
+        _section(source, '<h3 id="current-evidence"', '<h3 id="implementation-status"'),
+        3,
+        "versions examined",
     )
-    published_gap_details = Counter(
-        (_detail_identity(name), category)
-        for name, category in _visible_detail_rows(
-            source,
-            '<h2 id="gaps"',
-            '<h3 id="newfound"',
-            include_category=True,
-            label="gap detail",
-        )
-    )
-    if published_gap_details != expected_gap_details:
-        raise MatrixError("published gap detail rows do not match the canonical table")
-    _validate_detail_group_counts(
-        source,
-        '<h2 id="gaps"',
-        '<h3 id="newfound"',
-        label="gap detail",
-    )
-
-    expected_only_details = Counter(
-        (_detail_identity(row.name),)
-        for row in parser.rows
-        if row.cells[0] != "·" and all(cell == "·" for cell in row.cells[1:])
-    )
-    published_only_details = Counter(
-        (_detail_identity(name),)
-        for (name,) in _visible_detail_rows(
-            source,
-            '<h2 id="ours"',
-            '<h2 id="plan"',
-            include_category=False,
-            label="OpenProgram-only detail",
-        )
-    )
-    if published_only_details != expected_only_details:
-        raise MatrixError(
-            "published OpenProgram-only detail rows do not match the canonical table"
-        )
-
-    category_rows_published = _published_rows(source, '<h3 id="bycat"', '<h2 id="gaps"', 3)
-    published_categories = {row[0]: row[1:] for row in category_rows_published}
-    categories = {row.category for row in parser.rows}
-    if len(category_rows_published) != len(categories) or set(published_categories) != categories:
-        raise MatrixError("published category rows are stale")
-    for category in categories:
-        category_rows = [row for row in parser.rows if row.category == category]
-        framework_scores = [
-            sum(SYMBOL_SCORES[row.cells[index]] for row in category_rows)
-            for index in range(13)
-        ]
-        reference_scores = sorted(
-            score
-            for index, score in enumerate(framework_scores[1:], start=1)
-            if index not in {7, 8}
-        )
-        median = (
-            reference_scores[len(reference_scores) // 2 - 1]
-            + reference_scores[len(reference_scores) // 2]
-        ) / 2
-        percent = lambda value: round(100 * value / len(category_rows))
-        expected_ours = f"{percent(framework_scores[0])}%"
-        expected_range = (
-            f"{percent(reference_scores[0])}%–{percent(reference_scores[-1])}%, "
-            f"(?:median|中位数) {percent(median)}%"
-        )
-        ours, reference_range = published_categories[category]
-        if ours != expected_ours or not re.fullmatch(expected_range, reference_range):
-            raise MatrixError(f"published category point for {category} is stale")
-
-    legend_start = source.index('<h3 id="bycat"')
-    legend_start = source.index('<p class="note">', source.index("</figure>", legend_start))
-    legend_end = source.index("</p>", legend_start)
-    legend = " ".join(
-        unescape(re.sub(r"<[^>]+>", "", source[legend_start:legend_end])).split()
-    )
-    leaders: list[str] = []
-    gaps_by_category: list[tuple[int, str]] = []
-    for category in categories:
-        category_rows = [row for row in parser.rows if row.category == category]
-        framework_scores = [
-            sum(SYMBOL_SCORES[row.cells[index]] for row in category_rows)
-            for index in range(13)
-        ]
-        references = [
-            score
-            for index, score in enumerate(framework_scores[1:], start=1)
-            if index not in {7, 8}
-        ]
-        op_percent = round(100 * framework_scores[0] / len(category_rows))
-        reference_max = round(100 * max(references) / len(category_rows))
-        if framework_scores[0] > max(references):
-            leaders.append(category)
-        gaps_by_category.append((reference_max - op_percent, category))
-    for category in leaders:
-        if category.casefold() not in legend.casefold():
-            raise MatrixError("published category legend is stale")
-    for _gap, category in sorted(gaps_by_category, reverse=True)[:3]:
-        if category.casefold() not in legend.casefold():
-            raise MatrixError("published category legend is stale")
-
+    if tuple(row[0] for row in versions) != INITIALS:
+        raise MatrixError("versions examined do not match the reference set")
     return MatrixResult(
         feature_count=len(parser.rows),
+        harness_count=len(harnesses),
         openprogram_score=scores[0],
         openprogram_gaps=gaps,
         openprogram_only=only,
+        openprogram_only_full=only_full,
         json_schema_status=json_row.cells[0],
-        snapshot=EXPECTED_SNAPSHOT,
+        ssrf_status=ssrf_row.cells[0],
+        harnesses=harnesses,
     )
 
 
@@ -586,9 +659,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         "feature-matrix: "
         f"features={result.feature_count} "
+        f"harnesses={result.harness_count} "
         f"openprogram_score={result.openprogram_score:g} "
         f"openprogram_gaps={result.openprogram_gaps} "
-        f"openprogram_only={result.openprogram_only}"
+        f"openprogram_only={result.openprogram_only} "
+        f"openprogram_only_full={result.openprogram_only_full}"
     )
     return 0
 

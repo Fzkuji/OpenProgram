@@ -20,11 +20,6 @@ UNASSIGNED = "unassigned"
 _FROZEN_LIFECYCLES = frozenset({
     "closed", "unavailable", "restoring", "restore_failed", "superseded", "dormant",
 })
-# "dormant": the tab is there and its page has no native view yet. The view
-# is made when the page is wanted, so the page reads as open all along.
-_RESTORABLE_LIFECYCLES = frozenset({
-    "restoring", "unavailable", "restore_failed", "dormant",
-})
 _FROZEN_SQL = (
     "'closed','unavailable','restoring','restore_failed','superseded','dormant'"
 )
@@ -982,7 +977,7 @@ def _is_conversation_node(node) -> bool:
 
 def _load_nodes(session_id: str, session_store=None):
     if session_store is None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         session_store = default_db()
     # The branch projection only reads ids, predecessors and roles, so it
     # reads the store's own nodes: copying every node of a long conversation
@@ -1089,7 +1084,7 @@ class _BranchProjection:
 
     def __init__(self, session_id, session_store=None):
         if session_store is None:
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             session_store = default_db()
         self.session_id = session_id
         self.session_store = session_store
@@ -1505,7 +1500,7 @@ def project_conversation_resources(
     """
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.conversation_scope import conversation_execution_scope
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     store = default_store()
     if scope is None and store:
@@ -1554,17 +1549,6 @@ def _status_value(execution) -> str:
     status = getattr(execution, "status", None)
     value = getattr(status, "value", status)
     return str(value or "")
-
-
-def _inflight_pause_command(resource: Mapping[str, Any] | None) -> str | None:
-    if not resource:
-        return None
-    pending = resource.get("pause_command_id")
-    if pending and (resource.get("control_state") or "") in {
-        "yielding", "paused", "stop_unconfirmed",
-    }:
-        return str(pending)
-    return None
 
 
 def _page_inflight(page_key: str) -> bool:
@@ -1730,55 +1714,6 @@ async def _submit_owner_command(
     if isinstance(command, dict) and command.get("status") == "rejected":
         raise PermissionError(str(command.get("rejection_code") or "command_rejected"))
     return result
-
-
-async def request_page_pause(
-    *, resource_id: str, command_id: str, actor: Mapping[str, Any] | None,
-    conversation_session_id: str,
-):
-    from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.conversation_scope import authorize_conversation_execution
-    from openprogram.runtime.execution.model import ExecutionStatus
-
-    store = BrowserResourceStore()
-    reconcile_resource_control(resource_id, store=store)
-    resource = store.get_resource(resource_id) or {}
-    pending = _inflight_pause_command(resource)
-    if pending:
-        command_id = pending
-    executions = default_store()
-    last = None
-    owner_ids = _controlling_execution_ids(resource_id)
-    if not owner_ids:
-        owner_ids = [
-            assoc.get("execution_id") for assoc in store.associations_for_page(resource_id)
-            if assoc.get("execution_id")
-        ]
-    for execution_id in owner_ids:
-        if not execution_id or executions is None:
-            continue
-        execution = executions.get_execution(execution_id)
-        if execution is None or not _active_execution(execution):
-            continue
-        authorize_conversation_execution(
-            actor or {}, "execution.pause", execution, store=executions,
-            session_id=conversation_session_id, bound_session=None,
-        )
-        status = execution.status
-        if status in {ExecutionStatus.PAUSING, ExecutionStatus.PAUSED}:
-            last = execution
-            continue
-        if not getattr(execution.capabilities, "pause", False):
-            continue
-        last = await _submit_owner_command(
-            operation="pause", command_id=command_id, execution=execution,
-            actor=actor, conversation_session_id=conversation_session_id,
-        )
-        if hasattr(last, "status"):
-            execution = last
-        elif isinstance(last, dict):
-            last = executions.get_execution(execution_id)
-    return last
 
 
 async def apply_resource_control(

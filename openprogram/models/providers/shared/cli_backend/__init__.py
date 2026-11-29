@@ -9,13 +9,13 @@ per-runtime subprocess code.
 
 References:
 
-- ``references/openclaw/src/config/types.agent-defaults.ts:83`` —
+- openclaw/openclaw ``src/config/types.agent-defaults.ts:83`` —
   ``CliBackendConfig`` TypeScript source of truth
-- ``references/openclaw/src/agents/cli-watchdog-defaults.ts`` — default
+- openclaw/openclaw ``src/agents/cli-watchdog-defaults.ts`` — default
   watchdog timings for fresh vs resumed runs
-- ``references/openclaw/src/plugins/types.ts`` — ``CliBackendPlugin``
+- openclaw/openclaw ``src/plugins/types.ts`` — ``CliBackendPlugin``
   interface (lifecycle hooks)
-- ``references/openclaw/extensions/anthropic/cli-backend.ts`` — concrete
+- openclaw/openclaw ``extensions/anthropic/cli-backend.ts`` — concrete
   Anthropic ``claude`` CLI wiring (the first runtime we'll port)
 
 Names mirror openclaw's verbatim, in snake_case.

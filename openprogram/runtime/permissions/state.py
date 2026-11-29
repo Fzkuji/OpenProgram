@@ -18,7 +18,7 @@ class PermissionUpdateError(ValueError):
 
 def permission_state(session_id: str, *, db=None, branch_id: str | None = None) -> dict[str, Any]:
     if db is None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         db = default_db()
     row = db.get_session(session_id) or {}
     if branch_id:
@@ -53,7 +53,7 @@ def update_permission(session_id: str, mode: str, expected_version: int, actor: 
     if not isinstance(mode, str) or mode not in VALID_PERMISSION or type(expected_version) is not int or expected_version < 0:
         raise PermissionUpdateError("invalid_permission_update")
     if db is None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         db = default_db()
     if db.get_session(session_id) is None:
         raise PermissionUpdateError("session_not_found")

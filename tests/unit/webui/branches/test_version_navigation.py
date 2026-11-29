@@ -14,7 +14,7 @@ SESSION = "session-1"
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     sessions = SessionStore(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: sessions)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     sessions.create_session(SESSION, "main")
     return sessions
 

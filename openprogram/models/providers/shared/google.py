@@ -12,10 +12,10 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from openprogram.models.providers.utils.sanitize_unicode import sanitize_surrogates
+from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
 
 if TYPE_CHECKING:
-    from openprogram.models.providers.types import Context, Model, StopReason, Tool
+    from openprogram.models.providers.types import Context, Model, StopReason
 
 # Models accessed via Google APIs that require explicit tool call IDs
 _REQUIRES_TOOL_CALL_ID_PREFIXES = ("claude-", "gpt-oss-")
@@ -31,21 +31,6 @@ _SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 # ---------------------------------------------------------------------------
 # Thought signature helpers
 # ---------------------------------------------------------------------------
-
-def is_thinking_part(part: dict[str, Any]) -> bool:
-    """Return True if a Gemini Part represents a thinking (thought summary) block."""
-    return part.get("thought") is True
-
-
-def retain_thought_signature(
-    existing: str | None,
-    incoming: str | None,
-) -> str | None:
-    """Preserve the last non-empty thought signature within a streaming block."""
-    if isinstance(incoming, str) and incoming:
-        return incoming
-    return existing
-
 
 def _is_valid_thought_signature(signature: str | None) -> bool:
     if not signature:
@@ -256,39 +241,6 @@ def _merge_adjacent_user_turns(contents: list[dict[str, Any]]) -> list[dict[str,
 # Tool conversion
 # ---------------------------------------------------------------------------
 
-def convert_tools(
-    tools: "list[Tool]",
-    use_parameters: bool = False,
-) -> list[dict[str, Any]] | None:
-    """Convert tools to Gemini function declarations format.
-
-    Two schema slots, picked by ``use_parameters``:
-      * ``parameters`` — Gemini's OpenAPI-3.0 subset. REJECTS
-        ``additionalProperties`` / ``anyOf`` / ``$schema`` / … so the
-        schema MUST run through the ``gemini_openapi`` dialect first
-        (was raw-passed before → latent 400s).
-      * ``parametersJsonSchema`` — the fuller JSON-Schema mode; standard
-        schema is accepted, so ``passthrough`` (deep-copy only).
-    """
-    if not tools:
-        return None
-    from openprogram.models.providers.schema import normalize
-    key = "parameters" if use_parameters else "parametersJsonSchema"
-    dialect = "gemini_openapi" if use_parameters else "passthrough"
-    return [
-        {
-            "functionDeclarations": [
-                {
-                    "name": t.name,
-                    "description": t.description,
-                    key: normalize(t.parameters, dialect),
-                }
-                for t in tools
-            ]
-        }
-    ]
-
-
 # ---------------------------------------------------------------------------
 # Provider-side web search (Google Search grounding)
 # ---------------------------------------------------------------------------
@@ -388,24 +340,6 @@ _FINISH_REASON_MAP: dict[str, "StopReason"] = {
     "MAX_TOKENS": "length",
 }
 
-_ERROR_FINISH_REASONS = {
-    "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "SAFETY",
-    "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION",
-    "IMAGE_OTHER", "RECITATION", "FINISH_REASON_UNSPECIFIED", "OTHER",
-    "LANGUAGE", "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "NO_IMAGE",
-}
-
-
-def map_stop_reason_string(reason: str) -> "StopReason":
-    """Map a raw finish reason string to StopReason."""
-    return _FINISH_REASON_MAP.get(reason.upper(), "error")
-
-
 # ---------------------------------------------------------------------------
 # Tool choice mapping
 # ---------------------------------------------------------------------------
-
-def map_tool_choice(choice: str) -> str:
-    """Map a tool choice string to Gemini FunctionCallingConfigMode value."""
-    mapping = {"auto": "AUTO", "none": "NONE", "any": "ANY"}
-    return mapping.get(choice, "AUTO")

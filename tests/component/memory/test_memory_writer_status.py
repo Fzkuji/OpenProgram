@@ -22,12 +22,12 @@ def _close_store(store) -> None:
 @pytest.fixture
 def environment(tmp_path, monkeypatch):
     import openprogram.state.paths as paths
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import set_backend, store
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     db = SessionDB(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     try:
         yield db, store.ensure()
     finally:

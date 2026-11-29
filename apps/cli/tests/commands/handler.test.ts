@@ -7,7 +7,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { handleSlash, SlashContext } from '../../src/commands/handler.js';
+import { contextBreakdownText, handleSlash, SlashContext } from '../../src/commands/handler.js';
 
 const originalCwd = process.cwd();
 
@@ -645,5 +645,27 @@ describe('handleSlash', () => {
       );
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('/context', () => {
+  it('lists the Web panel categories against the window', () => {
+    const text = contextBreakdownText({
+      total_used: 12_000, window: 200_000, model: 'm',
+      system_prompt: 3_000, skills: 1_000, tools_schema: 4_000, mcp_tools: 1_000,
+      memory: 0, messages: 3_000, unclassified: 0,
+    });
+    expect(text.split('\n')[0]).toBe('Context: 12,000 of 200,000 tokens 6.0% · m');
+    expect(text).toMatch(/System prompt\s+4,000 2\.0%/);
+    expect(text).toMatch(/Tools\s+5,000 2\.5%/);
+    expect(text).toMatch(/Conversation\s+3,000 1\.5%/);
+    expect(text).not.toMatch(/Memory|Unclassified/);
+  });
+
+  it('reads the breakdown over HTTP instead of a WebSocket action nobody answers', () => {
+    const ctx = makeCtx({ currentConversation: undefined } as never);
+    handleSlash('/context', ctx);
+    expect(ctx.pushSystem).toHaveBeenCalledWith('No conversation yet: the context is empty.');
+    expect((ctx.client as any).send).not.toHaveBeenCalled();
   });
 });

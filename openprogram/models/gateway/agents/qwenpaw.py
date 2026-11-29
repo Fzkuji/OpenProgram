@@ -36,13 +36,13 @@ The agent's ``thinking_level`` (magpie's effort field) is not set here.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 from pathlib import Path
 from typing import Any, Optional
 
 from .base import ROOT, Agent, Wiring, Write
+from openprogram.host._platform.filesystem import read_json_or_none
 
 PROVIDER_ID = "openprogram"
 DEFAULT = "default"
@@ -121,18 +121,11 @@ def provider_path(work: Optional[Path] = None) -> Path:
     return secret(work or working()) / "providers" / "custom" / f"{PROVIDER_ID}.json"
 
 
-def _read_json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 def profiles(work: Path) -> list[tuple[str, Path]]:
     """QwenPaw's agents, ``(id, workspace)``, in ``agent_order``, the default
     first; those switched off are left out (magpie ``qwenpawProfiles``)."""
     default = (DEFAULT, work / "workspaces" / DEFAULT)
-    config = _read_json(work / "config.json")
+    config = read_json_or_none(work / "config.json")
     if not isinstance(config, dict):
         return [default]
     agents = config.get("agents") if isinstance(config.get("agents"), dict) else {}
@@ -156,7 +149,7 @@ def profiles(work: Path) -> list[tuple[str, Path]]:
 
 
 def backend(path: Path) -> str:
-    data = _read_json(path)
+    data = read_json_or_none(path)
     value = data.get("backend") if isinstance(data, dict) else None
     return (str(value).strip() if value else "") or "qwenpaw"
 
@@ -273,7 +266,7 @@ def names_provider(prov: Path) -> bool:
     if prov != provider_path(work):
         return False
     for _agent_id, workspace in profiles(work):
-        data = _read_json(workspace / "agent.json")
+        data = read_json_or_none(workspace / "agent.json")
         if not isinstance(data, dict):
             continue
         named = [data.get("active_model"), data.get("subagent_model"),
@@ -306,7 +299,7 @@ def extra_agents() -> list[Agent]:
         path = workspace / "agent.json"
         if not path.is_file() or backend(path) != "qwenpaw":
             continue
-        data = _read_json(path)
+        data = read_json_or_none(path)
         name = str(data.get("name") or "").strip() if isinstance(data, dict) else ""
         rows.append(Agent(
             id=f"qwenpaw#{agent_id}", name=f"QwenPaw · {name or agent_id}", icon="qwenpaw", kind="app",

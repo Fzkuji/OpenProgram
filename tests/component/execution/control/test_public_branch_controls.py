@@ -129,7 +129,7 @@ def _fork_payload(store, source, checkpoint) -> dict[str, str]:
 
 
 def test_public_branch_commands_use_control_service_and_exact_session_scope(tmp_path, monkeypatch) -> None:
-    from openprogram.interfaces.server.ws_actions.runtime import submit_execution_control
+    from openprogram.interfaces.server.websocket_actions.runtime import submit_execution_control
 
     store, service, source, checkpoint = _paused_source(tmp_path)
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: store)

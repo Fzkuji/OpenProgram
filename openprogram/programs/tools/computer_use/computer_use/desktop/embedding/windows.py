@@ -22,6 +22,7 @@ shortcuts that read the keyboard state stay out of reach in the background.
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import queue
 import threading
@@ -34,6 +35,8 @@ from ..windows.win32 import (MK_CONTROL, MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MK_
     WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, PIXELS_PER_NOTCH)
 from ..windows.computer import WindowsComputer
+
+_log = logging.getLogger(__name__)
 
 GWL_STYLE = -16
 GWL_EXSTYLE = -20
@@ -460,9 +463,9 @@ class WindowsEmbedder:
                 continue
             try:
                 self._post(window_id, record, event)
-            except Exception:
+            except Exception:  # noqa: S110 - one event that cannot be posted must not stop the rest
                 # One event that cannot be posted must not stop the rest.
-                pass
+                _log.debug("input event for window %s not posted", window_id, exc_info=True)
 
     def _post(self, window_id: int, record: dict[str, Any], event: dict[str, Any]) -> None:
         user32 = _desktop_user32()

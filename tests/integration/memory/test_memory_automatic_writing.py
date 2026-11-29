@@ -44,7 +44,7 @@ def _configure_runtime(
     from openprogram.state import paths
     from openprogram.runtime.permissions import authority
     from openprogram.runtime.agent_registry import manager
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import set_backend
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
@@ -70,7 +70,7 @@ def _configure_runtime(
         make_default=True,
     )
     db = SessionDB(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     return db
 
 

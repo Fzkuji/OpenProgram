@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ..common.base import BadArgument, NotDispatched, ComputerUseError, check_cancelled, find_text, seconds_arg
+from ..cross_platform.base import BadArgument, NotDispatched, ComputerUseError, check_cancelled, find_text, seconds_arg
 from .send_input import _Forward
 from .win32 import EXPAND_COLLAPSE, INVOKE, LEGACY, RANGE_VALUE, SELECTION_ITEM, TEXT, TOGGLE, VALUE
 from . import win32

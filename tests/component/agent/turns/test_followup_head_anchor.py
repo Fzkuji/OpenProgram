@@ -33,7 +33,7 @@ def _runner_lifecycle(monkeypatch, tmp_path):
     from openprogram.runtime.execution import store as execution_store_mod
     from openprogram.state.store.session.session_store import SessionStore
     from openprogram.state.store.session import session_store
-    from openprogram.runtime.context import session_db as session_db_mod
+    from openprogram.runtime.context import session_database as session_db_mod
 
     runner_mod.shutdown_runner()
     isolated_store = SessionStore(tmp_path / "sessions")
@@ -116,7 +116,7 @@ def test_followup_never_resets_head_backwards(monkeypatch):
         "process_user_turn",
         lambda req, **kw: (done.set(), type("_R", (), {})())[1],
     )
-    from openprogram.runtime.context import session_db as sdb
+    from openprogram.runtime.context import session_database as sdb
     db = sdb.default_db()
     monkeypatch.setattr(db, "set_head", lambda *a, **k: calls.append(a))
     runner_mod.get_runner()._dispatch_followup(_make_job())
@@ -228,10 +228,10 @@ def test_followup_lock_is_per_delivery_session(monkeypatch):
 def test_followup_keeps_protected_result_read_only(monkeypatch):
     from openprogram.runtime.jobs import runner as runner_mod
     from openprogram.runtime.conversation import turn_runtime as dispatcher
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state.memory.policy import MemoryPolicy
 
-    db = session_db.default_db()
+    db = session_database.default_db()
     db.append_message('S', {
         'id': 'sub_tip', 'role': 'assistant', 'content': 'protected result',
         'memory_policy': MemoryPolicy('main', mode='read_only', eligible=False).snapshot(),

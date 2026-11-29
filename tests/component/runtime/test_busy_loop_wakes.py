@@ -167,7 +167,7 @@ def test_a_runs_live_tree_goes_out_when_its_nodes_are_written(monkeypatch) -> No
 
     monkeypatch.setattr(dag, "build_exec_dag", build)
     monkeypatch.setattr(branches, "build_branches_payload", lambda *_a: {})
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db",
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db",
                         lambda: SimpleNamespace(invalidate_cache=lambda *_: None))
     monkeypatch.setattr(dag, "LIVE_MIN_GAP_SECONDS", 0.05)
     frames: list[dict] = []

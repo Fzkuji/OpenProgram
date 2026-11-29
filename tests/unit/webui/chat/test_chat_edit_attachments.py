@@ -29,7 +29,7 @@ def test_edit_forwards_attachment_batch(monkeypatch):
 
 def test_edit_persists_then_dispatches_images_only(monkeypatch, tmp_path):
     from openprogram.interfaces.server import server
-    import openprogram.runtime.context.session_db as db
+    import openprogram.runtime.context.session_database as db
     import openprogram.runtime.conversation.production_driver as driver
     import openprogram.runtime.conversation.session_settings.workdir as workdir
     from openprogram.runtime.conversation.session_settings.session_config import SessionRunConfig

@@ -33,7 +33,9 @@ reached through ``openprogram.runtime.program_host``.
 - **`model_tools.py`** — Agent-profile → Model + tools + history resolution
 - **`open_work.py`** — Open work: what a conversation's agent still owes the user
 - **`process_notices.py`** — Tell the agent when a command it left running in the background ends
+- **`process_question_bridge.py`** — The parent side of a child process's questions to the user
 - **`process_runner.py`** — Run a turn's Agent method tools in an isolated subprocess
+- **`process_webtab_bridge.py`** — The parent side of a child process's browser pages
 - **`screen_tool.py`** — What a turn needs from the screen tool
 - **`session_context.py`** — Unified per-turn session context
 - **`side_work.py`** — Background work a finished turn starts beside itself

@@ -9,7 +9,7 @@ import pytest
 
 @pytest.fixture
 def runtime(tmp_path, monkeypatch):
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.execution import ExecutionStore, AttemptStore
     from openprogram.runtime.execution.driver import DriverRegistry
     from openprogram.runtime.execution.control import RuntimeControlService
@@ -21,7 +21,7 @@ def runtime(tmp_path, monkeypatch):
     control = RuntimeControlService(store, AttemptStore(store), DriverRegistry())
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: store)
     monkeypatch.setattr("openprogram.runtime.execution.default_control_service", lambda: control)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(goals, "_db", lambda: db)
     monkeypatch.setattr(goals, "_emit_goal_update", lambda *a, **k: None)
     monkeypatch.setattr(goals, "goal_usage", lambda *a: {"total_tokens": 0, "cost_usd": 0, "cost_known": True})

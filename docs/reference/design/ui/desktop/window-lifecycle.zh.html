@@ -46,7 +46,7 @@
 <dl class="pairs">
 <dt><code translate="no">windows.get("main")</code></dt><dd>存活的主窗口</dd>
 <dt><code translate="no">createMainWindowGate({ windows, createWindow })</code></dt><dd>返回 <code translate="no">ensureMainWindow</code>，创建或复用它的唯一入口</dd>
-<dt><code translate="no">registerSingleMainWindow({ app, BrowserWindow, ensureMainWindow, recoverErroredWindows, onReady })</code></dt><dd>获取单实例锁并绑定事件。<code translate="no">onReady</code>（IPC、菜单、主题）只运行一次，在第一次 <code translate="no">ensureMainWindow()</code> 之前。</dd>
+<dt><code translate="no">registerSingleMainWindow({ app, BrowserWindow, ensureMainWindow, recoverErroredWindows, onReady })</code></dt><dd>获取单实例锁（<code translate="no">singleInstance: false</code> 时不取，用于更新试运行的独立实例）并绑定事件。<code translate="no">onReady</code>（IPC、菜单、主题）只运行一次，在第一次 <code translate="no">ensureMainWindow()</code> 之前。</dd>
 <dt><code translate="no">createWindow({ detached: true })</code></dt><dd>拖出路径</dd>
 </dl>
 <p class="note"><code translate="no">apps/desktop/main/windows/window-lifecycle.js</code>、<code translate="no">apps/desktop/main.js</code>。测试：<code translate="no">apps/desktop/tests/windows/check-window-lifecycle.js</code>。</p>

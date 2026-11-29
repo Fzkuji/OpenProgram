@@ -20,7 +20,7 @@ from openprogram.runtime.permissions.authority import (
 )
 from openprogram.runtime.permissions import refusal
 from openprogram.runtime.permissions.tool_authority import decide_tool_authority
-from openprogram.runtime.context.session_db import SessionDB, default_db
+from openprogram.runtime.context.session_database import SessionDB, default_db
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.runtime.execution.control import ObservedCancelSubmission, submit_observed_cancel
 from openprogram.interfaces.mcp_server.tools import json_result, prompt_result, to_mcp_content

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from openprogram.models.providers.utils.http_transport.rate_limit import parse_rate_limit
+from openprogram.models.providers.http_transport.rate_limit import parse_rate_limit
 from openprogram.models.usage import quota
 from openprogram.models.usage.ledger import UsageLedger
 from openprogram.models.usage.quota import QuotaLimit, QuotaStore

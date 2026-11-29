@@ -38,9 +38,11 @@ EVERYTHING = {
 
 
 def _latest_notes() -> tuple[str, Path]:
+    """The latest feature release (vX.Y.0): only those run the build and
+    offer installers; a code-only release ships no installer of its own."""
     versions = sorted(
         tuple(int(part) for part in path.stem[1:].split("."))
-        for path in NOTES.glob("v*.md") if re.fullmatch(r"v\d+\.\d+\.\d+", path.stem)
+        for path in NOTES.glob("v*.md") if re.fullmatch(r"v\d+\.\d+\.0", path.stem)
     )
     version = ".".join(str(part) for part in versions[-1])
     return version, NOTES / f"v{version}.md"

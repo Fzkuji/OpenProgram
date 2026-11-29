@@ -265,12 +265,6 @@ class _Stop(threading.Event):
 
 
 def start_in_worker(interval: float = TICK_SECONDS) -> tuple[threading.Event, threading.Thread]:
-    from openprogram.runtime.conversation.always_on import handoff_migration
-    try:
-        # What the removed handoff tool left goes through send_message now.
-        handoff_migration.migrate_in_worker()
-    except Exception as exc:  # noqa: BLE001
-        _log.warning("stored handoffs not migrated: %s: %s", type(exc).__name__, exc, exc_info=True)
     from openprogram.runtime.agent_registry.manager import ALWAYS_ON_WAKES_TOPIC
     listener = changes.listen(ALWAYS_ON_WAKES_TOPIC)
     stop = _Stop(listener)

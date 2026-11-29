@@ -18,7 +18,7 @@ from openprogram.state.store.session.session_store import SessionStore
 @pytest.fixture
 def conversation(tmp_path, monkeypatch):
     store = SessionStore(tmp_path / 'sessions')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: store)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: store)
     store.create_session('compact', 'main')
     prev = None
     for i in range(8):
@@ -186,7 +186,7 @@ def test_recompaction_absorbs_summary_and_counts_real_coverage(conversation, mon
 
 def test_multiple_assistant_messages_keep_two_user_turns(tmp_path, monkeypatch):
     store = SessionStore(tmp_path / 'sessions')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: store)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: store)
     store.create_session('multi', 'main')
     prev = None
     try:
@@ -307,7 +307,7 @@ def test_a_conversation_without_reports_cuts_where_it_did():
 
 def test_reports_in_a_real_conversation_fold_into_a_summary(tmp_path, monkeypatch):
     store = SessionStore(tmp_path / 'sessions')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: store)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: store)
     store.create_session('compact', 'main')
     store.append_message('compact', {'id': 'u0', 'role': 'user', 'content': 'watch this', 'predecessor': None})
     previous = 'u0'

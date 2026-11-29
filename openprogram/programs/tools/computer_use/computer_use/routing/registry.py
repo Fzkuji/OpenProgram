@@ -33,7 +33,7 @@ _log = logging.getLogger(__name__)
 
 def load() -> None:
     """Import the provider modules, which offer their openers."""
-    from .. import providers
+    from .. import providers  # noqa: F401 — registers the providers
 
 
 # What computer_use opens on a device, by its connection method: ``opener(machine, conversation) ->

@@ -180,7 +180,7 @@ def test_telegram_get_me_uses_fixed_managed_service_client(managed_service_clien
 def test_tts_http_providers_use_declared_managed_service(
     monkeypatch, managed_service_clients, provider, config, consumer
 ):
-    import openprogram.interfaces.speech.tts as tts
+    import openprogram.interfaces.speech.text_to_speech as tts
 
     monkeypatch.setenv("TTS_TEST_KEY", "secret")
     result = (
@@ -416,7 +416,7 @@ def test_pkce_token_failure_never_exposes_code_or_peer_envelope(monkeypatch):
 
 
 def test_local_tts_reaches_real_managed_socket(monkeypatch):
-    import openprogram.interfaces.speech.tts as tts
+    import openprogram.interfaces.speech.text_to_speech as tts
 
     class Handler(http.server.BaseHTTPRequestHandler):
         paths: list[str] = []

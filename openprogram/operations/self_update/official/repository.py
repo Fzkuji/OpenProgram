@@ -18,7 +18,6 @@ keeps, whichever updates a machine skipped.
 from __future__ import annotations
 
 from collections.abc import Iterable
-import json
 import os
 from pathlib import Path
 import re

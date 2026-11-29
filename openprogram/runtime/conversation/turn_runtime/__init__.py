@@ -38,13 +38,13 @@ from openprogram.runtime.conversation.turn_runtime.forced_tool import dispatch_f
 from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_agentic_runtime_block
 # Stage modules called by _process_turn_once (internal — not re-exported
 # for external callers):
-#   prep.py         — steps 1-2 (session/history/user persist)
+#   preparation.py         — steps 1-2 (session/history/user persist)
 #   turn_context.py — step 3 (per-turn ContextVar bindings)
 #   stream_tap.py   — the tool-node-persisting on_event wrap
 #   persistence.py  — phase-5 assistant persistence
 #   finalize.py     — phase-6 bookkeeping
 #   error_path.py   — the except branch
-from openprogram.runtime.conversation.turn_runtime.prep import prepare_turn
+from openprogram.runtime.conversation.turn_runtime.preparation import prepare_turn
 from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings
 from openprogram.runtime.conversation.turn_runtime.turn_writer import beside_conversation
 from openprogram.runtime.conversation.turn_runtime.stream_tap import final_blocks, make_stream_tap, naming_reply_row
@@ -296,7 +296,7 @@ def execute_continuation(
             execution_context=context,
             continuation=continuation,
         )
-    except BaseException as exc:
+    except BaseException:
         if _bound_reply is not None:
             _bound_reply.abort()
         raise
@@ -597,7 +597,7 @@ def _run_turn_once(
     _writer = TurnWriter(db, req)
 
     # 1-2. Session ensure + history resolution + user-message persist
-    #      (prep.py). Head movement stays inside the TurnWriter.
+    #      (preparation.py). Head movement stays inside the TurnWriter.
     with maintenance.turn_admission(req.source) as admitted:
         if not admitted:
             if maintenance.hold_turn(req):

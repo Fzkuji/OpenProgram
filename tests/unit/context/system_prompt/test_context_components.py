@@ -223,11 +223,11 @@ def test_text_appended_after_the_recorded_sections_is_other():
 
 def test_a_chat_bound_to_a_channel_is_not_taught_to_draw(monkeypatch):
     from types import SimpleNamespace
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.conversation.turn_runtime.loop_runner import _prompt_channel
 
     sessions = {"bound": {"channel": "wechat"}, "plain": {"channel": None}}
-    monkeypatch.setattr(session_db, "default_db",
+    monkeypatch.setattr(session_database, "default_db",
                         lambda: SimpleNamespace(get_session=lambda sid: sessions.get(sid)))
     assert _prompt_channel(SimpleNamespace(source="web", session_id="bound")) == ""
     assert _prompt_channel(SimpleNamespace(source="web", session_id="plain")) == "web"

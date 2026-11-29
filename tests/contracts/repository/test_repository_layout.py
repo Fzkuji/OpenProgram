@@ -313,7 +313,6 @@ def test_user_docs_do_not_advertise_removed_bundled_skills() -> None:
         *sorted((ROOT / "openprogram/runtime/agent/runtime").glob("*.py")),
         ROOT / "openprogram/interfaces/cli/parser.py",
         ROOT / "openprogram/interfaces/cli/commands/capabilities/skills.py",
-        ROOT / "openprogram/interfaces/server/routes/catalog/functions.py",
         ROOT / "openprogram/interfaces/server/routes/catalog/skills.py",
     ]
     stale_markers = (
@@ -376,3 +375,17 @@ def test_node_apps_share_one_root_npm_workspace_lock() -> None:
         not (ROOT / "apps" / app / "package-lock.json").exists()
         for app in ("web", "desktop", "cli")
     )
+
+
+# A directory is named for what it holds; a bucket name says nothing about it
+# (docs/reference/design/repository/structure.html).
+BUCKET_DIRECTORY_NAMES = frozenset({"utils", "misc", "helpers", "common"})
+
+
+def test_no_package_directory_is_a_utility_bucket() -> None:
+    buckets = sorted(
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "openprogram").rglob("*")
+        if path.is_dir() and path.name in BUCKET_DIRECTORY_NAMES and any(path.glob("*.py"))
+    )
+    assert buckets == []

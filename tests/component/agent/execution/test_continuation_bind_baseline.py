@@ -8,14 +8,14 @@ import pytest
 
 from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings
 from openprogram.runtime.agent.turn_request import TurnRequest
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.state.store.project.project_store import ProjectGit
 
 
 @pytest.fixture
 def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
     db = SessionDB(tmp_path / "sessions-git")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.default_store", lambda: db,
     )

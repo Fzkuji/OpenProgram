@@ -99,4 +99,28 @@ except ImportError:  # Windows
                 _time.sleep(_RETRY_INTERVAL)
 
 
-__all__ = ["LOCK_EX", "LOCK_NB", "LOCK_UN", "flock"]
+__all__ = ["KeyedLocks", "LOCK_EX", "LOCK_NB", "LOCK_UN", "flock"]
+
+
+class KeyedLocks:
+    """One in-process ``threading.Lock`` per key, made on first use.
+
+    ``locks(key)`` returns the same lock for the same key every time, so
+    writers of one record serialise while writers of others run.
+    """
+
+    def __init__(self) -> None:
+        import threading
+
+        self._locks: dict[str, "threading.Lock"] = {}
+        self._master = threading.Lock()
+
+    def __call__(self, key: str):
+        import threading
+
+        with self._master:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks[key] = lock
+            return lock

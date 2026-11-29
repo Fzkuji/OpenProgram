@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse
 
 from openprogram.models.auth.store import get_store
 from openprogram.models.auth.types import AuthEvent, Credential
+from openprogram.models.auth.summary import mask_secret
 
 
 router = APIRouter(prefix="/api/providers", tags=["providers"])
@@ -28,17 +29,6 @@ router = APIRouter(prefix="/api/providers", tags=["providers"])
 # ---------------------------------------------------------------------------
 # Serialization — mask secrets before shipping to UI
 # ---------------------------------------------------------------------------
-
-def _mask(secret: str, *, keep_prefix: int = 6, keep_suffix: int = 4) -> str:
-    """Return a shortened preview: ``sk-abc…z123``. Keeps enough of the
-    prefix that the user can identify which key this is, enough of the
-    suffix to copy-check, never enough to reconstruct."""
-    if not secret:
-        return ""
-    if len(secret) <= keep_prefix + keep_suffix + 1:
-        return "*" * len(secret)
-    return f"{secret[:keep_prefix]}…{secret[-keep_suffix:]}"
-
 
 def _payload_preview(cred: Credential) -> dict[str, Any]:
     """Return a dict-shaped, UI-safe view of a credential payload.
@@ -49,11 +39,11 @@ def _payload_preview(cred: Credential) -> dict[str, Any]:
     button only if the underlying payload isn't delegated / external."""
     payload = cred.payload
     if payload.kind == "api_key":
-        return {"type": "api_key", "api_key_preview": _mask(payload.auth_value)}
+        return {"type": "api_key", "api_key_preview": mask_secret(payload.auth_value)}
     if payload.kind == "oauth":
         return {
             "type": "oauth",
-            "access_token_preview": _mask(payload.auth_value),
+            "access_token_preview": mask_secret(payload.auth_value),
             "has_refresh_token": bool(payload.data.get("refresh_token")),
             "expires_at_ms": payload.data.get("expires_at_ms", 0),
             "client_id": payload.data.get("client_id"),
@@ -62,7 +52,7 @@ def _payload_preview(cred: Credential) -> dict[str, Any]:
     if payload.kind == "device_code":
         return {
             "type": "device_code",
-            "access_token_preview": _mask(payload.auth_value),
+            "access_token_preview": mask_secret(payload.auth_value),
             "has_refresh_token": bool(payload.data.get("refresh_token")),
             "expires_at_ms": payload.data.get("expires_at_ms", 0),
         }

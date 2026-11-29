@@ -17,7 +17,7 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionStore:
     s = SessionStore(tmp_path / "sessions")
     s.create_session("alpha", "main", title="Alpha", updated_at=NOW - 60)
     s.create_session("beta", "main", title="Beta", updated_at=NOW)
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: s)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: s)
     return s
 
 

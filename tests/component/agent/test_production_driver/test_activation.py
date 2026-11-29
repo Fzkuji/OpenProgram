@@ -68,7 +68,7 @@ def test_public_retry_gate_accepts_an_ordinary_agent_execution(tmp_path, monkeyp
 
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.execution import ExecutionStore
-    from openprogram.interfaces.server.ws_actions.runtime import submit_execution_control
+    from openprogram.interfaces.server.websocket_actions.runtime import submit_execution_control
 
     store = ExecutionStore(tmp_path / "execution.sqlite3")
     payload = {

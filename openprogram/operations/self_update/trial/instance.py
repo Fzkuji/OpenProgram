@@ -327,11 +327,5 @@ class TrialInstance:
     def __exit__(self, *_arguments: object) -> None:
         self.stop()
 
-    def with_label(self, label: str, version: str, base: str) -> "TrialInstance":
-        return TrialInstance(self.workspace, self.layout, version, base, port=self.port,
-                             model_port=self.model_port, live_state=self.live_state, launcher=self.launcher,
-                             label=label, extra_readable=self.extra_readable)
-
-
 __all__ = ["COLD_START_SECONDS", "MIGRATION_LIMIT_SECONDS", "TrialError", "TrialInstance", "WINDOWS_NOTE",
            "Workspace", "prune_trials", "workspace_for"]

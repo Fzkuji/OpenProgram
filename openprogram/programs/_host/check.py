@@ -31,8 +31,8 @@ _SOURCE_ROOT = str(Path(openprogram.__file__).resolve().parent.parent)
 _PROBE = r'''
 import json, sys
 sys.path[:0] = [sys.argv[1], sys.argv[2]]
-from openprogram.runtime.agent.workflow_site import add_workflow_root
-add_workflow_root(sys.argv[1])
+from openprogram.runtime.agent.program_site import add_program_root
+add_program_root(sys.argv[1])
 report = {"entries": [], "problems": []}
 try:
     import importlib, os
@@ -55,8 +55,8 @@ print("\n@@CHECK@@" + json.dumps(report))
 _RUNNER = r'''
 import importlib, os, sys
 sys.path[:0] = [sys.argv[1], sys.argv[2]]
-from openprogram.runtime.agent.workflow_site import add_workflow_root
-add_workflow_root(sys.argv[1])
+from openprogram.runtime.agent.program_site import add_program_root
+add_program_root(sys.argv[1])
 # Register the entries as tools, as the worker does, so tests can call them
 # through the tool registry.
 from pathlib import Path

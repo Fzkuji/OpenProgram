@@ -35,7 +35,7 @@ def verifier(store_fixture, live, monkeypatch, request):
 
     plan = getattr(request, "param", None)
     original, flags, _ = live
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store_fixture)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store_fixture)
     monkeypatch.setattr("openprogram.runtime.conversation.model_tools.load_agent_profile", lambda _: {"id": "main", "system_prompt": "verify"})
     monkeypatch.setattr("openprogram.runtime.conversation.model_tools.resolve_model", lambda *a: SimpleNamespace(
         provider="fake", id="fixed", input=["text", "image"] if plan and any(c["entry"] == "ui:main" for c in plan["checks"]) else ["text"]))

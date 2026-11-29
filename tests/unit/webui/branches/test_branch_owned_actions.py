@@ -19,7 +19,7 @@ def two_branches(tmp_path, monkeypatch):
     from openprogram.state.store import SessionNodeWriter
     from openprogram.state.store.session.nodes import Call, ROLE_USER
     from openprogram.state.store.session.session_store import SessionStore
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
 
     store = SessionStore(tmp_path / "sessions")
     monkeypatch.setattr(session_db, "default_db", lambda: store)
@@ -165,7 +165,7 @@ def test_a_goal_records_the_branch_it_was_started_on(two_branches):
 def test_a_message_to_another_branch_than_the_goals_is_not_refused(two_branches, monkeypatch):
     import openprogram.programs.tools.planning.goal as goals
     from openprogram.interfaces.server.server_runtime import session_lifecycle
-    from openprogram.interfaces.server.ws_actions.chat import turn
+    from openprogram.interfaces.server.websocket_actions.chat import turn
 
     h = two_branches
     goal = {"execution_mode": "chat", "status": "active", "branch_id": h.a}

@@ -139,4 +139,4 @@ def settle_check(check: Any, usage: Any) -> Any:
     return _call("settle_check", check, check, usage)
 
 
-__all__ = sorted(BEHAVIOURS | {"BEHAVIOURS", "register"})
+__all__ = sorted(BEHAVIOURS | {"BEHAVIOURS", "register"})  # noqa: PLE0605 - sorted() builds a list; every name is defined above

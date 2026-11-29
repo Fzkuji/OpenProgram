@@ -25,7 +25,7 @@ def engine(monkeypatch):
     stamped = {}
     eng = DefaultContextEngine()
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_db.default_db",
+        "openprogram.runtime.context.session_database.default_db",
         lambda: type("DB", (), {
             "get_session": staticmethod(lambda _sid: {}),
             "update_session": staticmethod(lambda *_a, **_k: None),

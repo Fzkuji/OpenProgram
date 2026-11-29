@@ -30,20 +30,20 @@
 <tr><th scope="row">Built</th><td>At write</td><td>At load, by <code translate="no">aggregate_tool_messages</code></td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">_msg_adapter.py</code> takes <code translate="no">predecessor</code> from the top-level <code translate="no">Call</code> field only, so a stray metadata copy cannot override it.</p>
+<p class="note"><code translate="no">_message_adapter.py</code> takes <code translate="no">predecessor</code> from the top-level <code translate="no">Call</code> field only, so a stray metadata copy cannot override it.</p>
 
 <details>
 <summary>Code</summary>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">File</th><th scope="col">Holds</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram/state/store/session/_msg_adapter.py</code></th><td>Node to message</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/state/store/session/_message_adapter.py</code></th><td>Node to message</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/session_store/branches.py</code></th><td><code translate="no">get_branch</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/context/git/dag.py</code></th><td><code translate="no">linear_history</code>, <code translate="no">active_branch_chain</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/persistence.py</code></th><td><code translate="no">aggregate_tool_messages</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/transcript/turn_index.py</code></th><td><code translate="no">turn_groups</code>, <code translate="no">splice_attach_pointers</code>, the branch view</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/interfaces/server/ws_actions/session/load.py</code></th><td><code translate="no">handle_load_session</code></td></tr>
-<tr><th scope="row"><code translate="no">openprogram/interfaces/server/ws_actions/session/transcript.py</code></th><td><code translate="no">_rebuild_runtime_cards</code>, <code translate="no">_annotate_spawn_origin</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/session/load.py</code></th><td><code translate="no">handle_load_session</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/session/transcript.py</code></th><td><code translate="no">_rebuild_runtime_cards</code>, <code translate="no">_annotate_spawn_origin</code></td></tr>
 </tbody>
 </table>
 </details>

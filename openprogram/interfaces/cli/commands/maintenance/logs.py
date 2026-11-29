@@ -28,6 +28,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Optional
+from openprogram.host._platform.filesystem import format_byte_size
 
 
 def _log_targets() -> list[tuple[str, Path]]:
@@ -58,14 +59,6 @@ def _resolve(name: Optional[str]) -> Optional[Path]:
     return None
 
 
-def _human_size(n: int) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024:
-            return f"{n:.1f}{unit}" if isinstance(n, float) else f"{n}{unit}"
-        n = n / 1024  # type: ignore[assignment]
-    return f"{n:.1f}TB"
-
-
 def _human_age(seconds: float) -> str:
     if seconds < 60:
         return f"{int(seconds)}s ago"
@@ -82,7 +75,7 @@ def _cmd_logs_list() -> int:
     for tag, path in _log_targets():
         if path.exists():
             stat = path.stat()
-            rows.append((tag, str(path), _human_size(stat.st_size),
+            rows.append((tag, str(path), format_byte_size(stat.st_size),
                          _human_age(now - stat.st_mtime)))
         else:
             rows.append((tag, str(path), "(missing)", ""))

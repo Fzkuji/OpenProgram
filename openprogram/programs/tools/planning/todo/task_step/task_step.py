@@ -6,6 +6,8 @@ import time
 from openprogram.models.providers.types import AgentToolResult, TextContent
 from openprogram.programs._host.runtime import function
 from .. import shared
+from openprogram.programs._authoring import helpers
+from openprogram.state.store.snapshot import read_tracking
 
 _NO_TASK = ("No task is open, so nothing was changed. Carry on with the work; open a task with "
             "task_start only when the work ahead is three steps or more.")
@@ -88,7 +90,7 @@ def _task_step_impl(next: bool = False, step: int = 0, add: list[str] | str | No
     tests can call it directly (the binding object is not callable).
     ``call_id`` names the tool call whose ``task_progress`` moved the task
     (``progress.py``); it is kept on the task so the call is applied once."""
-    sid = shared.current_session_id()
+    sid = helpers.current_session_id()
     if not sid:
         return "[task_step error] no active session context"
     try:
@@ -112,7 +114,7 @@ def _task_step_impl(next: bool = False, step: int = 0, add: list[str] | str | No
         tasks = shared.load_tasks(sid)
         plans = shared.load_plans(sid)
         scope = shared.current_scope()
-        anchor = shared.current_anchor()
+        anchor = read_tracking.current_anchor()
         task = shared.open_task(tasks, scope)
         if task is None:
             if not scope:

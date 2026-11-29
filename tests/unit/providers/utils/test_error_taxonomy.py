@@ -8,7 +8,7 @@ rate-limit from a fatal auth/context failure.
 """
 from __future__ import annotations
 
-from openprogram.models.providers.utils.failures.errors import (
+from openprogram.models.providers.failures.errors import (
     ErrorReason,
     LLMError,
     taxonomy_fields,
@@ -61,7 +61,7 @@ def test_assistant_message_has_error_taxonomy_fields():
 def test_sdk_connection_errors_are_retryable_transport():
     """The openai/anthropic SDKs report a dropped network as
     APIConnectionError("Connection error.") caused by the httpx error."""
-    from openprogram.models.providers.utils.failures.errors import classify_error
+    from openprogram.models.providers.failures.errors import classify_error
 
     class APIConnectionError(Exception):
         pass
@@ -82,8 +82,8 @@ def test_sdk_connection_errors_are_retryable_transport():
 def test_error_kind_names_a_stalled_stream_whichever_layer_gave_up():
     """A stalled stream and a reset connection share the ``transport``
     reason; ``error_kind`` tells them apart, through any wrapping."""
-    from openprogram.models.providers.utils.failures.errors import error_kind
-    from openprogram.models.providers.utils.streams.stream_idle import StreamIdleTimeout
+    from openprogram.models.providers.failures.errors import error_kind
+    from openprogram.models.providers.streams.stream_idle import StreamIdleTimeout
 
     idle = StreamIdleTimeout("no response event for 120s")
     assert error_kind(idle) == "stream_idle"
@@ -103,7 +103,7 @@ def test_error_kind_names_a_stalled_stream_whichever_layer_gave_up():
 
 
 def test_error_kind_names_memory_and_auth_failures():
-    from openprogram.models.providers.utils.failures.errors import error_kind
+    from openprogram.models.providers.failures.errors import error_kind
     from openprogram.state.memory.policy import MemoryPolicyError
 
     assert error_kind(MemoryPolicyError("memory is required")) == "memory_unavailable"

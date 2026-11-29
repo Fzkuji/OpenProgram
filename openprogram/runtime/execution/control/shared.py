@@ -25,7 +25,6 @@ from ..model import (
     ControlCommand,
     ExecutionRecord,
     RevisionRecord,
-    TERMINAL_EXECUTION_STATUSES,
 )
 from ..store import (
     CommandConflict,

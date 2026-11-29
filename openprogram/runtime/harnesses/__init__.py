@@ -79,7 +79,7 @@ def branch_setting(req: Any, key: str) -> Any:
     if not session_id:
         return None
     try:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         row = default_db().get_session(session_id) or {}
         if branch_id:
             from openprogram.state.store.session.branch_config import config_for_branch

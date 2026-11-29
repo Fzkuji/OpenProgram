@@ -26,7 +26,7 @@ def test_background_move_updates_registry_and_notifies(tmp_path, monkeypatch):
 
 def test_registry_is_available_while_session_locations_update(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-    from openprogram.state.store.project.discovery import discover_moved_projects
+    from openprogram.state.store.project.discovery import reconcile_registered_projects
     monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: str(tmp_path / 'state'))
     old = tmp_path / 'old'; old.mkdir()
     project = projects.resolve_project(old)
@@ -43,7 +43,7 @@ def test_registry_is_available_while_session_locations_update(tmp_path, monkeypa
     monkeypatch.setattr(
         'openprogram.state.store.session.session_store.default_store',
         lambda: type('Store', (), {'relocate_project_sessions': relocate_sessions})())
-    assert discover_moved_projects([tmp_path]) == [project.id]
+    assert reconcile_registered_projects(roots=[tmp_path]) == [project.id]
     assert acquired_results == [True]
 
 

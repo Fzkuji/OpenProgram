@@ -1,10 +1,10 @@
 """Self-recursion guard for Agent method (regression test).
 
-An agentic harness (e.g. ``wiki_agent``) runs an inner agent loop via
+An agentic harness (e.g. ``research_agent``) runs an inner agent loop via
 ``runtime.exec()`` with the FULL toolset, and the FULL toolset is every
 exposed tool, harness entry points included (gui_agent /
-wiki_agent). The inner
-model could in principle call ``wiki_agent`` from inside ``wiki_agent``
+research_agent). The inner
+model could in principle call ``research_agent`` from inside ``research_agent``
 → unbounded nesting (the "7-layer nesting" root cause).
 
 The guard is a recursion depth cap: the wrapper bumps a per-method
@@ -60,16 +60,16 @@ def test_self_name_NOT_denied_during_call(runtime):
     seen = {}
 
     class _WikiAgentAgent(Agent):
-        method_options = {'wiki_agent': {'tool': True, 'expose': 'io', 'capture_io': True, 'name': 'wiki_agent'}}
+        method_options = {'research_agent': {'tool': True, 'expose': 'io', 'capture_io': True, 'name': 'research_agent'}}
 
-        def wiki_agent(self, task, runtime=None):
+        def research_agent(self, task, runtime=None):
             seen["deny"] = _deny()
             return "ok"
 
-    wiki_agent = _WikiAgentAgent().wiki_agent
+    research_agent = _WikiAgentAgent().research_agent
 
-    assert wiki_agent("x", runtime=runtime) == "ok"
-    assert "wiki_agent" not in seen["deny"]
+    assert research_agent("x", runtime=runtime) == "ok"
+    assert "research_agent" not in seen["deny"]
 
 
 # --- Layer 2: recursion-depth backstop -----------------------------------

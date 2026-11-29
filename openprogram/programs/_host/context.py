@@ -302,7 +302,7 @@ class ProgramContext:
 
     def provider_root(self, directory: str | Path) -> Callable[[], None]:
         """Add model providers: each child directory holds a ``provider.json``."""
-        from openprogram.models.providers.catalog.plugin_dirs import add_root
+        from openprogram.models.providers.catalog.plugin_directories import add_root
         root = self.path(directory)
         dispose = add_root(f"plugin:{self.name}", root)
         for child in sorted(root.iterdir()) if root.is_dir() else []:

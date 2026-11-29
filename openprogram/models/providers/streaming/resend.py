@@ -39,7 +39,7 @@ import logging
 from typing import Any
 
 from ..types import EventRetry
-from ..utils.failures.errors import ErrorReason, ExecInterrupt, taxonomy_fields
+from ..failures.errors import ErrorReason, ExecInterrupt, taxonomy_fields
 
 _log = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ class Resend:
     """The re-send decisions of one request, attempt after attempt."""
 
     def __init__(self, model: Any, opts: Any, *, governed: bool) -> None:
-        from ..utils.streams.stream_retry import PROVIDER_STREAM_MAX_ATTEMPTS
+        from ..streams.stream_retry import PROVIDER_STREAM_MAX_ATTEMPTS
 
         self._model = model
         self._opts = opts
@@ -75,9 +75,9 @@ class Resend:
         ``shown`` says whether this attempt had streamed any content.
         """
         from ..structured_output import StructuredOutputError
-        from ..utils.http_transport.deadline import expired, remaining
-        from ..utils.failures.recovery import current_recovery, reserve_recovery
-        from ..utils.streams.stream_retry import (
+        from ..http_transport.deadline import expired, remaining
+        from ..failures.recovery import current_recovery, reserve_recovery
+        from ..streams.stream_retry import (
             retry_after_beyond_cap,
             retry_error_text,
             stream_backoff_seconds,
@@ -124,7 +124,7 @@ class Resend:
 
     async def wait(self, wait_s: float) -> None:
         """Sit out the backoff; a stop during it ends the request instead."""
-        from ..utils.streams.stream_retry import _sleep_unless_aborted
+        from ..streams.stream_retry import _sleep_unless_aborted
 
         await _sleep_unless_aborted(wait_s, self._stopped)
 
@@ -132,7 +132,7 @@ class Resend:
         """The request got through: its re-sends are not charged to the invocation."""
         if self._reserved <= 0:
             return
-        from ..utils.failures.recovery import current_recovery
+        from ..failures.recovery import current_recovery
 
         state = current_recovery.get()
         if state is not None:

@@ -19,7 +19,7 @@ def gemini(tmp_path, monkeypatch):
     from openprogram.runtime.harnesses.gemini_cli import client
     from openprogram.runtime.harnesses import models
     from openprogram.runtime.harnesses.codex.client import ProcessPool
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.state.store.session.session_store as session_store_module
     from openprogram.state.store.session.session_store import SessionStore
 
@@ -182,7 +182,7 @@ def test_a_session_that_cannot_load_starts_another_with_a_handoff(gemini):
 
 
 def test_without_a_sign_in_the_turn_fails_as_a_sign_in(gemini):
-    from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
     with pytest.raises(LLMError) as raised:
         _run(_request())
     assert str(raised.value).startswith("Gemini CLI: Gemini API key is missing")
@@ -238,7 +238,7 @@ def test_an_auth_type_the_person_chose_is_their_own_sign_in(gemini, monkeypatch)
 
 
 def test_a_failed_prompt_is_the_providers_error_and_the_session_keeps_the_message(gemini):
-    from openprogram.models.providers.utils.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
     gemini.sign_in()
     gemini.script([[{"error": "Rate limit exceeded. Try again later."}], [_chunk("agent_message_chunk", "ok")]])
     with pytest.raises(LLMError) as raised:

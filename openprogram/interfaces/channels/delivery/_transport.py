@@ -32,12 +32,10 @@
 """
 from __future__ import annotations
 
-import base64
 import html as _html
 import json
 import logging
 import mimetypes
-import random
 import re
 import time
 import uuid
@@ -55,6 +53,7 @@ from openprogram.host.security.url_policy import (
     URLPolicyError,
     normalize_origin,
 )
+from openprogram.interfaces.channels.implementations.wechat import make_wechat_uin
 
 _log = logging.getLogger(__name__)
 
@@ -904,13 +903,6 @@ def _post_file_slack(
 # WeChat — iLink. 不支持 edit; 文件走 CDN 加密上传.
 # ---------------------------------------------------------------------------
 
-def _make_wechat_uin() -> str:
-    """Stable-per-process X-WECHAT-UIN the iLink server expects."""
-    uin = random.getrandbits(32)
-    decimal = str(uin)
-    return base64.b64encode(decimal.encode("ascii")).decode("ascii")
-
-
 def _post_wechat(account_id: str, user_id: str, text: str) -> SendResult:
     return _send_wechat_item(
         account_id, user_id, {"type": 1, "text_item": {"text": text}},
@@ -940,7 +932,7 @@ def _send_wechat_item(account_id: str, user_id: str, item: dict) -> SendResult:
                     "Content-Type": "application/json",
                     "AuthorizationType": "ilink_bot_token",
                     "Authorization": f"Bearer {bot_token}",
-                    "X-WECHAT-UIN": _make_wechat_uin(),
+                    "X-WECHAT-UIN": make_wechat_uin(),
                 },
                 json={
                     "msg": {
@@ -1186,7 +1178,7 @@ def _wechat_post(account_id: str, endpoint: str, body: dict) -> dict:
                 "Content-Type": "application/json",
                 "AuthorizationType": "ilink_bot_token",
                 "Authorization": f"Bearer {bot_token}",
-                "X-WECHAT-UIN": _make_wechat_uin(),
+                "X-WECHAT-UIN": make_wechat_uin(),
             },
             json={**body, "base_info": {}},
             timeout=10,

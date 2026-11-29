@@ -495,6 +495,19 @@ def worktree_notice(cwd: str) -> str:
             "here by their relative path; re-read a file here before editing it.")
 
 
+def _commit_attribution() -> str:
+    """The trailer to end a commit with, as Claude Code's commit instructions
+    ask for one; empty when ``git.co_author`` is off."""
+    try:
+        from openprogram.state.co_author import co_author_trailer
+        trailer = co_author_trailer()
+    except Exception:
+        return ""
+    if not trailer:
+        return ""
+    return f"Commits: end each commit message you write with the trailer `{trailer}`."
+
+
 def _remote_environment_lines(env: Any, tools: Optional[list]) -> list[str]:
     """Where a conversation on another machine runs, and that everything else stays here.
 
@@ -543,6 +556,9 @@ def environment_block(tools: Optional[list] = None,
     root = _git_root(cwd)
     if root:
         lines.append(f"Git repository: {root}")
+        attribution = _commit_attribution()
+        if attribution:
+            lines.append(attribution)
     notice = worktree_notice(str(cwd))
     if notice:
         lines.append(notice)

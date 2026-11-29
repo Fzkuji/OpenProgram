@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openprogram"
-version = "1.6.2"
+version = "1.6.3"
 description = "OpenProgram: Self-Programming AI Agent Framework"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -316,7 +316,7 @@ timeout = 120
 timeout_method = "thread"
 
 [tool.ruff]
-# Ruff enforces the exception-handling gate described in
+# Ruff enforces the exception-handling gate and the bug-pattern rules described in
 # docs/reference/design/repository/error-handling.html. It is not a general style gate —
 # formatting and import order are deliberately left alone.
 target-version = "py311"
@@ -328,14 +328,39 @@ target-version = "py311"
 # T201  `print` — library code logs through `logging`; `print` is only for a
 #       command's output, a stdout protocol or a prompt to a human, and each
 #       such call outside the paths below says so with `# noqa: T201 - why`.
-select = ["E722", "S110", "T201"]
+# B023  a closure made in a loop reads the loop variable when it runs, not
+#       when it was made — wrong once it outlives its iteration.
+# RUF006 a task nothing references can be collected before it finishes;
+#       start it with `host._platform.asyncio.run_in_background`.
+# B039  a mutable ContextVar default is one object shared by every context.
+# B008  a call in an argument default runs once, and its value is shared.
+# B033  a duplicate set member — usually a typo for a different one.
+# F811  a redefinition hides the first definition.
+# PLE0605 `__all__` must be a list or tuple of names.
+# ASYNC110 a sleep loop polling for a condition an Event could signal.
+# ASYNC230 blocking `open` in an async function stalls the event loop.
+# ASYNC240 blocking path I/O in an async function stalls the event loop.
+select = [
+    "E722", "S110", "T201",
+    "B023", "RUF006", "B039", "B008", "B033", "F811", "PLE0605",
+    "ASYNC110", "ASYNC230", "ASYNC240",
+]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's parameter markers and frozen dataclasses are immutable defaults.
+extend-immutable-calls = [
+    "fastapi.Body", "fastapi.Query", "fastapi.Path", "fastapi.Header",
+    "fastapi.Depends", "fastapi.File", "fastapi.Form",
+    "openprogram.runtime.execution.model.CapabilitySet",
+]
 
 [tool.ruff.lint.per-file-ignores]
 # The gate covers the whole package. Tests and scripts stay muted: a test
-# that swallows an exception on purpose is asserting on what follows, and the
-# scripts are run by hand and print their results.
-"tests/*" = ["E722", "S110", "T201"]
-"scripts/*" = ["E722", "S110", "T201"]
+# that swallows an exception on purpose is asserting on what follows (and
+# redefines pytest fixtures by name), and the scripts are run by hand and
+# print their results.
+"tests/*" = ["E722", "S110", "T201", "B023", "RUF006", "B039", "B008", "B033", "F811", "PLE0605", "ASYNC110", "ASYNC230", "ASYNC240"]
+"scripts/*" = ["E722", "S110", "T201", "B023", "RUF006", "B039", "B008", "B033", "F811", "PLE0605", "ASYNC110", "ASYNC230", "ASYNC240"]
 # Command-line surfaces whose prints are the command's output: the CLI, the
 # `openprogram worker ...` commands (worker_print is the worker's own status
 # line format) and the upgrade commands.

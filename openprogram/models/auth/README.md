@@ -22,7 +22,6 @@
 - **`doctor.py`** — Credential health report: what is wrong with the stored credential pools
 - **`env_api_keys.py`** — Provider API-key resolution outside a model request
 - **`key_move.py`** — Move every API key to the company that issued it, once per key
-- **`provider_contract.py`** — ProviderAuthContract
 - **`provider_policy.py`** — Which credentials and providers OpenProgram accepts
 - **`provider_port.py`** — What credentials need from the provider adapters and their catalogue
 - **`redaction.py`** — Scrub credential-shaped values out of text and JSON-like data

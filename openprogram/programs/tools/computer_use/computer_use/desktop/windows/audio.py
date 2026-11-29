@@ -14,7 +14,7 @@ from ctypes import POINTER, byref, c_uint32, c_uint64, c_void_p, wintypes
 import threading
 import time
 
-from ..common import audio
+from ..cross_platform import audio
 
 LOOPBACK_DEVICE = "VAD\\Process_Loopback"
 ACTIVATION_PROCESS_LOOPBACK = 1

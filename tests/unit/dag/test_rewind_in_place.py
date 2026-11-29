@@ -81,7 +81,7 @@ def test_a_summary_of_retracted_turns_is_retracted_and_the_one_before_applies(st
 
 
 def test_the_context_timeline_offers_no_retracted_attempt():
-    from openprogram.interfaces.server.ws_actions.context_commits import _find_fork_group
+    from openprogram.interfaces.server.websocket_actions.context_commits import _find_fork_group
 
     nodes = {key: SimpleNamespace(predecessor=parent) for key, parent in
              {"u1": "ROOT", "a1": "u1", "u2": "a1", "a2": "u2", "u3": "a1", "a3": "u3"}.items()}

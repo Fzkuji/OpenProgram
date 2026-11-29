@@ -18,7 +18,7 @@ from openprogram.operations.self_update.control import held_turns, maintenance
 from openprogram.runtime.scheduler import store as task_store, worker
 from openprogram.runtime import maintenance as runtime_maintenance
 from openprogram.runtime.agent.turn_request import TurnRequest
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation import turn_runtime
 from openprogram.runtime.conversation.production_driver import AgentProductionDriver
 from openprogram.runtime.conversation.turn_runtime.types import TurnResult
@@ -620,31 +620,6 @@ def test_a_check_in_that_died_before_a_safe_point_is_not_started_over(world, tmp
     started = _record_new_turns(monkeypatch)
     restart.reconcile(_restart_runner(driver, store, monkeypatch))
     assert started == [] and _unanswered(store, active.execution_id) == []
-
-
-def test_a_migrated_handoff_waits_while_the_restart_settles_its_conversation(world, tmp_path, monkeypatch):
-    from openprogram.runtime.conversation.turn_admission import owner_turn
-    from openprogram.runtime.conversation.always_on import handoff_migration
-    from openprogram.runtime.execution import store as execution_store
-    driver, active, store = _ran_turn(tmp_path, scheduled_task=None, source="web")
-    _die_before_the_safe_point(driver, active, store, monkeypatch)
-    session_id = store.get_execution(active.execution_id).session_id
-    monkeypatch.setattr(execution_store, "default_store", lambda: store)
-    monkeypatch.setattr(owner_turn, "WAKE_POLL_S", 0.01)
-    monkeypatch.setattr(owner_turn, "WAKE_WAIT_S", 5.0)
-    checks = []
-    real = restart.conversation_settling
-
-    def settling(*args):
-        checks.append(real(*args))
-        if len(checks) == 2:
-            monkeypatch.setattr(hooks, "start_recovery_turn", lambda *_a: "expired")
-            restart.reconcile(_restart_runner(driver, store, monkeypatch))
-        return checks[-1]
-
-    monkeypatch.setattr(restart, "conversation_settling", settling)
-    handoff_migration.wait_for_restart_to_settle(session_id)
-    assert checks[:2] == [True, True] and checks[-1] is False
 
 
 def test_a_new_turn_that_cannot_start_reports_nothing_continues(world, tmp_path, monkeypatch):

@@ -22,7 +22,7 @@ def test_a_real_check_in_finishes_and_leaves_its_row(tmp_path, monkeypatch):
     import openprogram.state.paths as paths
     from openprogram.models.providers import get_model
     from openprogram.runtime.agent_registry import manager
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import always_on, turn_runtime
     from openprogram.runtime.conversation.always_on import store
     from openprogram.runtime.permissions import authority

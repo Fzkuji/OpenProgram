@@ -15,7 +15,7 @@ from openprogram.state.store import SessionNodeWriter, SessionStore, _store
 def test_failed_function_result_persists_error(tmp_path, monkeypatch, async_body, result_type):
     db = SessionStore(tmp_path / 'sessions')
     db.create_session('s', 'main')
-    monkeypatch.setattr('openprogram.runtime.context.session_db.default_db', lambda: db)
+    monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     outcome = (ToolReturn(text='browser unavailable', is_error=True) if result_type == 'return'
                else AgentToolResult(content=[TextContent(text='browser unavailable')], is_error=True))
 

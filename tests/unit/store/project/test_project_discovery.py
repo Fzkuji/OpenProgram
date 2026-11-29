@@ -2,7 +2,7 @@ from pathlib import Path
 import shutil
 
 from openprogram.state.store.project import project_store as projects
-from openprogram.state.store.project.discovery import discover_moved_projects
+from openprogram.state.store.project.discovery import reconcile_registered_projects
 
 
 def test_discovers_renamed_folder_preserving_project(tmp_path, monkeypatch):
@@ -11,7 +11,7 @@ def test_discovers_renamed_folder_preserving_project(tmp_path, monkeypatch):
     old = tmp_path / 'old'; old.mkdir()
     project = projects.resolve_project(old)
     new = tmp_path / 'renamed'; old.rename(new)
-    assert discover_moved_projects() == [project.id]
+    assert reconcile_registered_projects() == [project.id]
     assert projects.get_project(project.id).path == str(new)
     assert projects.resolve_project(new).id == project.id
     old.mkdir()
@@ -29,7 +29,7 @@ def test_ambiguous_session_copies_are_not_claimed(tmp_path, monkeypatch):
     (old / '.openprogram/sessions/s1').mkdir(parents=True)
     shutil.copytree(old, tmp_path / 'copy')
     old.rename(tmp_path / 'moved')
-    relocated = discover_moved_projects()
+    relocated = reconcile_registered_projects()
     assert relocated == []
     assert Path(projects.get_project(project.id).path) == old
     monkeypatch.setattr('openprogram.state.store.session.session_store.default_store', lambda: type('Store', (), {'relocate_project_sessions': lambda *args, **kwargs: 0})())
@@ -43,9 +43,9 @@ def test_incomplete_search_and_existing_original_do_not_relocate(tmp_path, monke
     monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: str(tmp_path / 'state'))
     old = tmp_path / 'old'; old.mkdir()
     project = projects.resolve_project(old)
-    assert discover_moved_projects() == []
+    assert reconcile_registered_projects() == []
     old.rename(tmp_path / 'new')
-    assert discover_moved_projects(max_directories=1) == []
+    assert reconcile_registered_projects(max_directories=1) == []
     assert projects.get_project(project.id).path == str(old)
 
 

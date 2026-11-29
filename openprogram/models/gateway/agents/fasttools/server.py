@@ -10,6 +10,7 @@ verified after (apply_edits), and independent checks run side by side
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 import sys
@@ -18,6 +19,8 @@ from typing import Any, BinaryIO, TextIO
 
 from .plugin import PLUGIN_NAME
 from .tools import INSTRUCTIONS, SERVER_NAME, tool_list
+
+_log = logging.getLogger(__name__)
 
 # OUT_CAP is the most text a tool gives back: Antigravity keeps a longer
 # MCP result in a file of its own and gives the model a path to read
@@ -48,7 +51,7 @@ def run(args: list[str]) -> int:
         try:
             serve(sys.stdin.buffer, sys.stdout)
         except Exception as e:  # the scanner's error, as magpie returns it
-            print(f"openprogram: {e}", file=sys.stderr)
+            print(f"openprogram: {e}", file=sys.stderr)  # noqa: T201 - command output: the fast-tools mcp error
             return 1
         return 0
     if sub == "session-start":
@@ -56,9 +59,9 @@ def run(args: list[str]) -> int:
         session_start(sys.stdin.buffer, sys.stdout)
         return 0
     if sub in ("-h", "--help", "help"):
-        print(USAGE)
+        print(USAGE)  # noqa: T201 - command output: fast-tools help
         return 0
-    print(USAGE, file=sys.stderr)
+    print(USAGE, file=sys.stderr)  # noqa: T201 - command output: fast-tools usage
     return 2
 
 
@@ -73,8 +76,9 @@ class _Server:
             try:
                 self._w.write(line + "\n")
                 self._w.flush()
-            except Exception:
-                pass
+            except (OSError, ValueError):
+                # The client closed stdout (a broken pipe, a closed file): nobody reads the reply.
+                _log.debug("fast-tools reply not written", exc_info=True)
 
     def handle(self, req: dict) -> None:
         method = _get(req, "method")

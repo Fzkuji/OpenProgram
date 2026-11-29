@@ -17,7 +17,7 @@ from openprogram.models.auth.types import AuthConfigError, Credential, Credentia
 from openprogram.models.providers.types import (
     AssistantMessage, EventDone, EventStart, Model, SimpleStreamOptions,
 )
-from openprogram.models.providers.utils.failures.errors import LLMError
+from openprogram.models.providers.failures.errors import LLMError
 
 P = "testprov"
 
@@ -461,7 +461,7 @@ def test_a_429_retry_does_not_use_up_the_refresh_a_401_gets(store, monkeypatch):
 
 
 def test_a_pinned_key_that_is_only_cooling_is_a_rate_limit(store):
-    from openprogram.models.providers.utils.failures.errors import ErrorReason
+    from openprogram.models.providers.failures.errors import ErrorReason
     sid = _session(store)
     _a, b = _key(store, "a"), _key(store, "b")
     selection.set_pin(sid, P, b.id)
@@ -549,7 +549,7 @@ def test_a_pin_to_a_key_that_is_gone_says_how_to_get_back_to_auto(store):
 
 
 def test_a_pinned_key_that_is_turned_off_is_a_setting_not_a_failed_sign_in(store):
-    from openprogram.models.providers.utils.failures.errors import ErrorReason
+    from openprogram.models.providers.failures.errors import ErrorReason
     sid = _session(store)
     _a, b = _key(store, "a"), _key(store, "b")
     selection.set_pin(sid, P, b.id)

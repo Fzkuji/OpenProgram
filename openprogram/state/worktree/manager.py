@@ -26,7 +26,7 @@ from typing import Callable, Optional
 
 from openprogram.state import paths as state_paths
 from openprogram.state.worktree.include_sync import sync_include_files
-from openprogram.state.worktree.pr_ref import PrRefError, fetch_pr_branch, parse_pr_ref
+from openprogram.state.worktree.pull_request_reference import PrRefError, fetch_pr_branch, parse_pr_ref
 from openprogram.state.worktree.store import (
     find_active_for_session,
     list_worktrees as _store_list,

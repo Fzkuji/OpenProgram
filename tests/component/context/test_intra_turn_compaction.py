@@ -324,7 +324,7 @@ def test_fallback_resolves_its_own_default_output_cap(monkeypatch, requested, ex
         ),
     )
     monkeypatch.setattr(
-        "openprogram.models.providers.utils.failures.failover.resolve_fallback_models",
+        "openprogram.models.providers.failures.failover.resolve_fallback_models",
         lambda model: [fallback],
     )
     monkeypatch.setattr(
@@ -387,7 +387,7 @@ def test_fallback_rechecks_actual_model_window(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        "openprogram.models.providers.utils.failures.failover.resolve_fallback_models",
+        "openprogram.models.providers.failures.failover.resolve_fallback_models",
         lambda model: [fallback],
     )
     import importlib

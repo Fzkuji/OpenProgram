@@ -37,10 +37,6 @@ _stop = threading.Event()
 _callbacks: list[Callable[[], None]] = []
 
 
-def _mtime_map() -> dict[str, float]:
-    return _walk()[0]
-
-
 def _walk() -> tuple[dict[str, float], dict[str, int], dict[str, tuple[int, int]], list[str]]:
     """The ``SKILL.md`` files of every source, and what would show that a
     second walk finds others: each directory's time, each file's time and

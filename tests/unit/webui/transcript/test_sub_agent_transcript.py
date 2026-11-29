@@ -57,7 +57,7 @@ def test_conversation_turn_frames_name_their_session():
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     """A conversation whose turn spawned one agent, then sent it a follow-up."""
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
     from openprogram.state.store.session.session_store import SessionStore
 
     s = SessionStore(tmp_path / "sessions-git")
@@ -95,7 +95,7 @@ def test_branch_tip_follows_later_messages_to_the_agent(store):
 
 
 def test_transcript_reads_the_agent_branch_in_turn_order(store):
-    from openprogram.interfaces.server.ws_actions.sub_agent import _transcript
+    from openprogram.interfaces.server.websocket_actions.sub_agent import _transcript
 
     tip, turns, window = _transcript("p1", "", "j_a_user_reply")
     assert tip == "j_b_user_reply"
@@ -107,7 +107,7 @@ def test_transcript_reads_the_agent_branch_in_turn_order(store):
 
 
 def test_transcript_action_replies_without_moving_the_head(store):
-    from openprogram.interfaces.server.ws_actions.sub_agent import ACTIONS
+    from openprogram.interfaces.server.websocket_actions.sub_agent import ACTIONS
 
     sent = []
 
@@ -132,7 +132,7 @@ def test_transcript_action_replies_without_moving_the_head(store):
 
 
 def _read_rows(session_id, head_id):
-    from openprogram.interfaces.server.ws_actions.sub_agent import _transcript
+    from openprogram.interfaces.server.websocket_actions.sub_agent import _transcript
 
     _, turns, _ = _transcript(session_id, "", head_id)
     return {row["id"]: row for turn in turns for row in turn["rows"]}
@@ -185,7 +185,7 @@ def test_a_sub_agent_read_stands_apart_from_the_conversation_view(store):
     """One session, two views: reading the agent neither changes nor enters the parent's."""
     from openprogram.interfaces.server.transcript import reader
     from openprogram.interfaces.server.transcript.turn_index import forget_views, get_view
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     forget_views()
     db = default_db()
@@ -257,7 +257,7 @@ def test_a_later_turn_of_an_agent_keeps_the_step_rows_it_started(store):
 def test_the_conversation_keeps_its_step_rows_when_an_agent_inherits(store):
     from openprogram.interfaces.server.transcript import reader
     from openprogram.interfaces.server.transcript.turn_index import forget_views, get_view
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     _inherit_turn(store, "j_i", "a1", 10)
     _attach(store, "own-card", "a1", "j_i", 12)
@@ -303,7 +303,7 @@ def _spawn_rows():
 
 
 def test_a_sub_agent_branch_names_the_way_back_to_the_conversation():
-    from openprogram.interfaces.server.ws_actions.session import _spawned_branch
+    from openprogram.interfaces.server.websocket_actions.session import _spawned_branch
 
     rows = _spawn_rows()
     assert _spawned_branch("j_a_user_reply", rows) == {
@@ -320,7 +320,7 @@ def test_a_sub_agent_branch_names_the_way_back_to_the_conversation():
 def test_the_way_back_passes_through_an_agent_notice(store):
     """A completion notice is a runtime user row; the conversation goes on
     through it, so neither the way back nor the branch list stops there."""
-    from openprogram.interfaces.server.ws_actions.session import _spawned_branch
+    from openprogram.interfaces.server.websocket_actions.session import _spawned_branch
 
     rows = _spawn_rows() + [
         {"id": "n1", "role": "user", "predecessor": "a2", "display": "runtime",
@@ -343,7 +343,7 @@ def test_the_way_back_passes_through_an_agent_notice(store):
 def test_a_branch_stopped_before_its_card_is_named_by_its_agent_call():
     import json
 
-    from openprogram.interfaces.server.ws_actions.session import _spawned_branch
+    from openprogram.interfaces.server.websocket_actions.session import _spawned_branch
 
     rows = [row for row in _spawn_rows() if row["id"] != "card"]
     rows[-2]["content"] = "Check the close path"
@@ -357,7 +357,7 @@ def test_a_branch_stopped_before_its_card_is_named_by_its_agent_call():
 
 
 def test_a_job_branch_root_without_a_pointer_head_gets_its_spawn_origin():
-    from openprogram.interfaces.server.ws_actions.session import _annotate_spawn_origin
+    from openprogram.interfaces.server.websocket_actions.session import _annotate_spawn_origin
 
     rows = _spawn_rows()
     graph = [dict(row) for row in rows if row.get("function") != "attach"]

@@ -43,7 +43,7 @@
 <li>Resolve the head, then <code translate="no">render_context</code>, then <code translate="no">render_dag_messages</code>.</li>
 <li>Take the system prompt the caller assembled (identity, <code translate="no">AGENTS.md</code> chain, skills, tools).</li>
 <li>Compute the token budget: system, history, tools, output reserve.</li>
-<li>Reconcile usage: the last provider measurement plus a local estimate of what was added since.</li>
+<li>Reconcile usage (<a href="#occupancy">Occupancy</a>).</li>
 <li>Return <code translate="no">TurnPrep</code>.</li>
 </ol>
 </details>
@@ -87,7 +87,7 @@
 <tbody>
 <tr><th scope="row">Selection</th><td><code translate="no">render_context</code> walks the predecessor chain from the head and admits each turn's call subtree through the frame and <code translate="no">expose</code> rules. It writes nothing. <code translate="no">render_dag_messages</code> turns the chosen nodes into provider messages; a direct function call becomes a text pair.</td></tr>
 <tr><th scope="row">Finished turn</th><td>Rendered as its requests sent it: the stored turn block (recalled memory, run note) on the user message, then each provider response as one assistant message under the reply's own provider, api and model, then those calls' results. The message holds the response's reasoning, its text under the provider's message id, and its calls.</td></tr>
-<tr><th scope="row">Reasoning</th><td>A finished turn's reasoning items go back whole (shown only when they have a summary) to the model that wrote the reply. Another model gets none: it cannot use the items and would read a summary as something the assistant said.</td></tr>
+<tr><th scope="row">Reasoning</th><td>A finished turn's reasoning items go back whole (shown only when they have a summary) to the model that wrote the reply; Chat Completions reasoning goes back in the field it came in (<a href="../providers/requests/responses-reasoning-replay.html#chat-completions">Reasoning replay</a>). Another model gets none: it cannot use the items and would read a summary as something the assistant said.</td></tr>
 <tr><th scope="row">Response marks</th><td>The reply's ordered blocks mark where each response began (<code translate="no">round_start</code>); a turn resumed from a checkpoint takes them from its journal, one per decision. A reply without them (recorded earlier, or with spilled text) gives each call its own message and puts its text last.</td></tr>
 <tr><th scope="row">Old tool results</th><td>Sent whole, as their turn sent them, however many turns follow. Nothing ages them; only compaction replaces old turns. A <code translate="no">render_manifest</code> recorded by an earlier version is ignored, so such a turn renders whole too.</td></tr>
 <tr><th scope="row">Compaction</th><td>At <code translate="no">context.auto_compact_percent</code> (default 80), on <code translate="no">/compact</code>, or when the provider rejects a request as too long, <code translate="no">engine.compact</code> summarizes the oldest whole turns into one <code translate="no">context/summary</code> whose <code translate="no">covers_ids</code> lists them. Each branch reads the summary that lies wholly on its chain and reaches furthest, with its kept tail; a branch with none renders raw. The summary must be non-empty and strictly smaller; images are left out of what it summarizes. <a href="compaction.html">Compaction</a></td></tr>
@@ -102,7 +102,7 @@
 <tr><th scope="row">Result form</th><td>The turn sends a result as one text block, joined as its node stores it, with images where they were, so every later request sends the same bytes on every provider</td></tr>
 <tr><th scope="row">Result size</th><td>A weight (<code translate="no">state/store/session/weight.py</code>: a CJK or full-width character counts 1, anything else 0.25, so about a token). The cap is the model's <code translate="no">tool_output_weight</code>, default 10,000 (Codex's <code translate="no">truncation_policy</code>), at most 30% of its window, and at most the tool's own <code translate="no">max_result_weight</code> when it declares a smaller one (<code translate="no">spill.result_cap</code>). 10,000 Chinese characters or 40,000 English ones fit; an 8,000-token window gives 2,400</td></tr>
 <tr><th scope="row">One cut</th><td>A tool never cuts its own text: <code translate="no">@function(max_result_weight=…)</code> records the cap in <code translate="no">details["cap"]</code> and the loop applies it. The cut keeps the head (60%) and tail on line breaks, then names the whole text's path and the lines to read as a <code translate="no">read("…", offset, limit)</code> call. The note is measured before the tail is chosen, so the result never passes the cap and the range is exact</td></tr>
-<tr><th scope="row">Full text</th><td>Kept once, by its content, at <code translate="no">&lt;conversation&gt;/tool_results/&lt;sha256&gt;.txt</code>, deleted and backed up with the conversation. Outside a conversation it goes to the profile's <code translate="no">tool_results/</code>, which the Worker collects once a day: a file older than 24 hours that no conversation's records name is removed, and if any record cannot be read nothing is (<code translate="no">tool_output_gc.py</code>)</td></tr>
+<tr><th scope="row">Full text</th><td>Kept once, by its content, at <code translate="no">&lt;conversation&gt;/tool_results/&lt;sha256&gt;.txt</code>, deleted and backed up with the conversation. Outside a conversation it goes to the profile's <code translate="no">tool_results/</code>, which the Worker collects once a day: a file older than 24 hours that no conversation's records name is removed, and if any record cannot be read nothing is (<code translate="no">tool_output_collection.py</code>)</td></tr>
 <tr><th scope="row">Empty result</th><td>A result with neither text nor media reads <code translate="no">(name completed with no output)</code> or <code translate="no">failed</code>; media alone carries no empty text block</td></tr>
 <tr><th scope="row">Guides and AGENTS.md</th><td>Recorded on the result as <code translate="no">details["attachment"]</code> (<code translate="no">{text, paths, guides}</code>), bounded on their own, and sent as one message after each group of results: a text block in the same user message on Anthropic and Bedrock, a user message elsewhere. The AGENTS.md files already attached are read from the request's own messages, so a branch, a compaction or a restarted Worker each see their own set</td></tr>
 <tr><th scope="row">Read size</th><td><code translate="no">read</code> pages within the cap itself: a range too long for one result is a contiguous page ending on a whole line (a whole page for a PDF), with the offset to continue from. Attachments no longer share that room</td></tr>
@@ -187,7 +187,7 @@
 <thead class="sr"><tr><th scope="col">View</th><th scope="col">Shows</th></tr></thead>
 <tbody>
 <tr><th scope="row">History</th><td>The full DAG, one node shape per role: tool calls, retry branches, merges</td></tr>
-<tr><th scope="row">Context timeline</th><td>Recorded context commits, with siblings at one fork grouped; items, state badges, token counts. <code translate="no">apps/web/components/right-sidebar/context-commit-timeline/</code>, <code translate="no">ws_actions/context_commits.py</code></td></tr>
+<tr><th scope="row">Context timeline</th><td>Recorded context commits, with siblings at one fork grouped; items, state badges, token counts. <code translate="no">apps/web/components/right-sidebar/context-commit-timeline/</code>, <code translate="no">websocket_actions/context_commits.py</code></td></tr>
 <tr><th scope="row">Ring</th><td><code translate="no">apps/web/components/chat/badges/context-badge.tsx</code>: <code translate="no">total_used / window</code></td></tr>
 <tr><th scope="row"><code translate="no">/context</code> panel</th><td><code translate="no">context-breakdown-panel.tsx</code>: same fields; derives Free space</td></tr>
 </tbody>
@@ -211,9 +211,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Change</th><th scope="col">Site, under <code translate="no">openprogram/interfaces/server/</code></th></tr></thead>
 <tbody>
-<tr><th scope="row">Compaction mid-turn</th><td><code translate="no">ws_actions/chat/context_usage.py</code></td></tr>
-<tr><th scope="row">Model switch</th><td><code translate="no">routes/execution/runtime.py</code>, <code translate="no">ws_actions/runtime.py</code></td></tr>
-<tr><th scope="row">Branch checkout, delete</th><td><code translate="no">ws_actions/branch.py</code></td></tr>
+<tr><th scope="row">Compaction mid-turn</th><td><code translate="no">websocket_actions/chat/context_usage.py</code></td></tr>
+<tr><th scope="row">Model switch</th><td><code translate="no">routes/execution/runtime.py</code>, <code translate="no">websocket_actions/runtime.py</code></td></tr>
+<tr><th scope="row">Branch checkout, delete</th><td><code translate="no">websocket_actions/branch.py</code></td></tr>
 <tr><th scope="row">Sibling checkout</th><td><code translate="no">routes/chat_branches.py</code></td></tr>
 </tbody>
 </table>

@@ -11,7 +11,6 @@ exercised implicitly by other tests; this file pins the new shell path:
 """
 from __future__ import annotations
 
-import os
 
 import pytest
 
@@ -31,7 +30,7 @@ def sched(tmp_path, monkeypatch):
     monkeypatch.setattr(
         task_store, "_caller_authority", authority.local_owner_authority,
     )
-    monkeypatch.setenv(task_store.DEFAULT_CRON_ENV, str(path))
+    monkeypatch.setenv(task_store.DEFAULT_SCHEDULER_ENV, str(path))
     yield path
 
 
@@ -398,12 +397,12 @@ def chat_turn(tmp_path, monkeypatch):
     from openprogram.runtime.permissions import authority
     from openprogram.runtime.execution.run_control import binding
     from openprogram.state.authority import runtime_authority
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state import store as chat_store
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     authority._reset_owner_cache_for_tests()
-    db = session_db.SessionDB(tmp_path / "sessions")
+    db = session_database.SessionDB(tmp_path / "sessions")
     db.create_session("chat", "main")
     owner = authority.local_owner_authority()
     db.append_message("chat", {
@@ -419,7 +418,7 @@ def chat_turn(tmp_path, monkeypatch):
         "timestamp": 2, "predecessor": "ask_reply",
         **runtime_authority(owner, "agent/main"),
     })
-    monkeypatch.setattr(session_db, "default_db", lambda: db)
+    monkeypatch.setattr(session_database, "default_db", lambda: db)
     session_token = binding._current_session_id.set("chat")
     try:
         yield chat_store

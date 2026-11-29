@@ -141,7 +141,7 @@ def register(app):
             if any(not isinstance(value, str) or not value or len(value) > 512
                    for value in (window_id, tab_id)):
                 return JSONResponse({"error": "invalid_command"}, status_code=400)
-            from openprogram.interfaces.server.ws_actions.webtab import attach_existing_page
+            from openprogram.interfaces.server.websocket_actions.webtab import attach_existing_page
             items = attach_existing_page(session_id, window_id, tab_id)
             return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
         except ValueError:
@@ -192,7 +192,7 @@ def register(app):
             pages = _browser_pages()
             if pages is None:
                 return JSONResponse({"error": "not_found"}, status_code=404)
-            from openprogram.interfaces.server.ws_actions.webtab import close_page_resource
+            from openprogram.interfaces.server.websocket_actions.webtab import close_page_resource
             associations = pages.BrowserResourceStore().associations_for_page(resource_id)
             if not any(
                 session_id in {item.get("conversation_session_id"), item.get("session_id")}
@@ -228,7 +228,7 @@ def register(app):
                 # tool call; it becomes a program once it moves to the background.
                 if record.get("background", True):
                     items.append(public_record(record))
-            from openprogram.runtime.context.session_db import default_db
+            from openprogram.runtime.context.session_database import default_db
             from openprogram.runtime.execution.projections.activity_calls import active_tool_calls, agent_calls
             calls = active_tool_calls(default_store(), scope.values())
             spawns = agent_calls(default_store(), session_id, list(scope.values()), default_db().get_messages)

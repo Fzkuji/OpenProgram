@@ -26,7 +26,7 @@ RETURN_FIELDS = ("provider_override", "model_override", "thinking_effort")
 
 def _branch_config(session_id: str, body: dict) -> dict:
     from openprogram.interfaces.server.branch_settings import branch_target
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.branch_config import config_for_branch
     row = default_db().get_session(session_id) or {}
     named = branch_target(body)["branch_id"]
@@ -106,7 +106,7 @@ def switch_harness(session_id: str, body: dict) -> tuple[int, dict]:
     emit_ws_frame({"type": "agent_settings_changed", "data": {}})
     if selected:
         # The sidebar marks the conversations an outside agent runs.
-        from openprogram.interfaces.server.ws_actions.session.listing import broadcast_sessions_list
+        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_list
         broadcast_sessions_list()
     return 200, {"session_id": session_id, **picked_reply(row)}
 

@@ -12,9 +12,12 @@ from __future__ import annotations
 
 import collections
 import gc
+import logging
 import sys
 import types
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 REQUEST_NAME = "sample-memory"
 RESULT_NAME = "memory-sample.txt"
@@ -37,7 +40,7 @@ def process_size() -> int:
         import psutil
         return int(psutil.Process().memory_info().rss)
     except Exception:  # noqa: BLE001 - psutil is optional
-        pass
+        _log.debug("psutil cannot tell the resident size; asking ps", exc_info=True)
     try:
         import subprocess
         import os

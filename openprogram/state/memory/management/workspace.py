@@ -170,7 +170,7 @@ class MemoryWorkspace(
 
         self.outside = ownership.outside_paths(self.memory_dir)
         self._outside_base = set(self.outside)
-        for name in ("recent_events.jsonl", "commitments.jsonl"):
+        for name in ("recent_events.jsonl",):
             derived = self.memory_dir / name
             if derived.exists():
                 shutil.copy2(derived, self.stage_dir / derived.name)
@@ -416,7 +416,7 @@ class MemoryWorkspace(
     # What the stage mirrors of the workspace, and installs back over it.
     _MIRRORED_DIRS = ("topics", "timeline")
     _MIRRORED_FILES = (
-        "recent_events.jsonl", "commitments.jsonl", "relations.json",
+        "recent_events.jsonl", "relations.json",
         "core.md", "MEMORY.md",
     )
 

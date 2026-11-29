@@ -24,7 +24,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from ..common import audio
+from ..cross_platform import audio
 from . import window_watch
 from .frameworks import WindowState
 from .accessibility import Accessibility

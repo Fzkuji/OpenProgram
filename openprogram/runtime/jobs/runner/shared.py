@@ -27,7 +27,7 @@ transcripts through the transcript publisher.
 from __future__ import annotations
 
 
-import asyncio  # read by the runner modules as shared.asyncio
+import asyncio  # noqa: F401 — read by the runner modules as shared.asyncio
 import atexit
 
 
@@ -91,7 +91,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 
-from openprogram.runtime.jobs.resource_governance.limits import (  # noqa: E402
+from openprogram.runtime.jobs.resource_governance.limits import (  # noqa: E402,F401 - read as shared._DEFAULT_MAX_WORKERS
     DEFAULT_JOB_WORKERS as _DEFAULT_MAX_WORKERS,
 )
 

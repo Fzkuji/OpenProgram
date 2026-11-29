@@ -9,7 +9,7 @@ from pathlib import Path
 from openprogram.runtime.agent.loop import _execute_tool_calls
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import AssistantMessage, TextContent, ToolCall
-from openprogram.models.providers.utils.streams.event_stream import EventStream
+from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.state.store import SessionNodeWriter, SessionStore, _current_turn_id, _store
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore
 from openprogram.state.worktree.context import reset_worktree, set_worktree

@@ -131,12 +131,12 @@ def test_maintenance_cannot_enter_during_turn_admission(tmp_path, monkeypatch) -
 
 
 def test_dispatcher_marks_running_before_maintenance_can_enter(tmp_path, monkeypatch) -> None:
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
 
     profile = tmp_path / "profile"
     _ready(profile, monkeypatch)
     db = SessionDB(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: db)
     prepared = threading.Event()

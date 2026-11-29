@@ -51,7 +51,7 @@ def test_terminal_settlement_reaches_the_goal_tool_at_call_time(monkeypatch):
 
 def test_session_goals_use_the_goal_owner_lock(tmp_path):
     import openprogram.runtime.conversation  # noqa: F401
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
 
     store = SessionDB(tmp_path / "sessions")
     goals = hooks.session_goals()

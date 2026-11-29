@@ -220,7 +220,7 @@ def test_a_function_run_and_its_retry_are_admitted_under_the_request_id() -> Non
     import inspect
 
     from openprogram.interfaces.server.routes import chat
-    from openprogram.interfaces.server.ws_actions.chat import retry
+    from openprogram.interfaces.server.websocket_actions.chat import retry
 
     run = inspect.getsource(chat.run_agent_method_call)
     admit = run[run.index("_adapter.admit_payload("):]

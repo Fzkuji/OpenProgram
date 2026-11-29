@@ -17,7 +17,7 @@ class _WS:
 
 
 def test_owner_gone_subscription_returns_durable_ordered_snapshot(monkeypatch):
-    from openprogram.interfaces.server.ws_actions import runtime as actions
+    from openprogram.interfaces.server.websocket_actions import runtime as actions
 
     snapshot = {
         "generation": 2,
@@ -59,7 +59,7 @@ def test_owner_gone_subscription_returns_durable_ordered_snapshot(monkeypatch):
         def get_nodes(self, session_id):
             return [node]
 
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: _DB())
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: _DB())
     monkeypatch.setattr(
         "openprogram.runtime.agent.runtime.execution_stream.transport.lookup_owner",
         lambda *_args, **_kwargs: None,

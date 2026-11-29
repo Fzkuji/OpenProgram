@@ -335,7 +335,7 @@ def test_browser_url_follows_the_bind_instead_of_assuming_localhost(
     explicit allowed origin, so printing it sends the user to a dead page
     and minting a token URL for it raises outright.
     """
-    from openprogram.interfaces.cli.commands.services import web as web_cli
+    from openprogram.interfaces.cli.commands.background_processes import web as web_cli
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     lan_origin = f"http://192.168.1.20:{EPHEMERAL_PORT}"
@@ -365,7 +365,7 @@ def test_token_url_requires_the_target_origin_to_prove_itself(
     configured DNS/proxy Origin, so that exact URL must pass its own
     challenge before a token is minted for it.
     """
-    from openprogram.interfaces.cli.commands.services import web as web_cli
+    from openprogram.interfaces.cli.commands.background_processes import web as web_cli
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     external = "https://agent.example.com"

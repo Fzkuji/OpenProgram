@@ -129,7 +129,7 @@ def test_thinking_only_mid_stream_error_retries(monkeypatch):
 
 
 def test_retry_error_text_is_one_short_line():
-    from openprogram.models.providers.utils.streams.stream_retry import RETRY_ERROR_MAX_CHARS, retry_error_text
+    from openprogram.models.providers.streams.stream_retry import RETRY_ERROR_MAX_CHARS, retry_error_text
 
     assert retry_error_text(None) is None
     assert retry_error_text(TimeoutError()) == "TimeoutError"
@@ -222,7 +222,7 @@ def _connection_error():
 
 
 def test_unreachable_endpoint_waits_for_the_network(monkeypatch):
-    from openprogram.models.providers.utils.streams import stream_retry
+    from openprogram.models.providers.streams import stream_retry
 
     offline = 9
     streams = [_connection_error() for _ in range(offline)] + [
@@ -259,7 +259,7 @@ def test_unreachable_endpoint_waits_for_the_network(monkeypatch):
 
 
 def test_a_connection_error_with_retries_disabled_does_not_wait(monkeypatch):
-    from openprogram.models.providers.utils.streams import stream_retry
+    from openprogram.models.providers.streams import stream_retry
     from openprogram.models.usage.context import UsageContext, _current
 
     streams = [_connection_error(), _Stream([_chunk(text="never", finish="stop")])]

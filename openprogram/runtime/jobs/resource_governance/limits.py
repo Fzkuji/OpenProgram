@@ -304,7 +304,7 @@ def global_resource_limits() -> ResourceLimits:
 
 
 def session_resource_limits(session_id: str) -> ResourceLimits:
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     row = default_db().get_session(session_id) or {}
     return ResourceLimits.from_mapping(row.get("resource_limits") or {})
@@ -330,7 +330,7 @@ def save_session_resource_limits(
     parsed = ResourceLimits.from_mapping(limits)
     global_limits = global_resource_limits()
     resolve_resource_limits(global_limits, session=parsed)
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
 
     db = default_db()
     if db.get_session(session_id) is None:

@@ -1,5 +1,6 @@
 <title>Proactive layer</title>
 <meta name="description" content="The event foundation and the proactive rules built on it, with a reading order for the design documents.">
+<meta name="covers" content="openprogram/runtime/events/">
 <h1>Proactive layer</h1>
 
 <p>While the agent works the framework watches and steps in: blocks dangerous commands, reminds about missing tests, notices a stuck model. Everything that happens becomes an event; rules subscribe to events and decide.</p>
@@ -8,7 +9,7 @@
 <thead><tr><th scope="col">Part</th><th scope="col">What</th><th scope="col">State</th></tr></thead>
 <tbody>
 <tr><th scope="row">Event foundation</th><td>One unified stream anyone can subscribe to. Proactive is its first consumer</td><td>Running: bus on, both source classes emit, <code translate="no">tool.before</code> has the synchronous query point, Web UI is an ordinary subscriber</td></tr>
-<tr><th scope="row">Proactive rules</th><td>Policies subscribe and step in. Decoupled from the foundation</td><td>Code in <code translate="no">openprogram/runtime/proactive/</code>, not installed at worker start</td></tr>
+<tr><th scope="row">Proactive rules</th><td>Policies subscribe and step in. Decoupled from the foundation</td><td>Not built</td></tr>
 </tbody>
 </table>
 

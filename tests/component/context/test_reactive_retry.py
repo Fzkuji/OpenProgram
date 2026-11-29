@@ -201,7 +201,7 @@ def store(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
 
     store = SessionStore(tmp_path / "sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.runtime.context.model.Context.turn_store", staticmethod(lambda _sid: store))
     store.create_session("c", "main")
     prev = None

@@ -10,7 +10,7 @@ export type ToolPolicy = {
 };
 export type GatePolicy = { allowed: string[]; disabled: string[]; categories?: string[] };
 export type McpPolicy = GatePolicy & { required: string[] };
-export type MemorySpace = "self" | "legacy_global";
+export type MemorySpace = "self" | "global";
 export type AgentMemory = {
   mode: "off" | "read_only" | "read_write";
   read_spaces: MemorySpace[];
@@ -68,7 +68,7 @@ export const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 export function normalizeAgent(raw: Agent): Agent {
   return {
     ...raw, description: raw.description ?? "", revision: raw.revision ?? 0,
-    memory: raw.memory ?? { mode: "read_write", read_spaces: ["legacy_global"], write_space: "legacy_global", required: false },
+    memory: raw.memory ?? { mode: "read_write", read_spaces: ["global"], write_space: "global", required: false },
     skills: { ...raw.skills, allowed: raw.skills?.allowed ?? [], disabled: raw.skills?.disabled ?? [], categories: raw.skills?.categories ?? [] },
     mcp: { ...raw.mcp, allowed: raw.mcp?.allowed ?? [], disabled: raw.mcp?.disabled ?? [], required: raw.mcp?.required ?? [] },
     hold_outbound: raw.hold_outbound === true,

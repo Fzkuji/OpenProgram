@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import time
 
-from ..common import ocr
-from ..common.base import (INCLUDE, OCR_SPARSE_NODES, BadArgument, NotDispatched, claim_line, claimed,
+from ..cross_platform import ocr
+from ..cross_platform.base import (INCLUDE, OCR_SPARSE_NODES, BadArgument, NotDispatched, claim_line, claimed,
     ComputerUseError, Observation, check_cancelled, window_node_count)
-from ..common.tree import diff, leave_out, number, role_name, snapshot
+from ..cross_platform.tree import diff, leave_out, number, role_name, snapshot
 from .x11 import (App, BUSY_MAX, MAX_IMAGE_SIDE, MAX_NODES, QUICK_NODES, SETTLE_MAX, SETTLE_MIN, WindowState,
     XWindow, _BUSY_ROLES, _CLAIMED_ROLES, _gdk)
 

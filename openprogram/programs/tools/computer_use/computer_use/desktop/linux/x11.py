@@ -11,10 +11,10 @@ import subprocess
 import threading
 from typing import Any
 
-from ..common import audio
-from ..common import ocr
-from ..common.base import ComputerUseError
-from ..common.tree import Node, Snapshot
+from ..cross_platform import audio
+from ..cross_platform import ocr
+from ..cross_platform.base import ComputerUseError
+from ..cross_platform.tree import Node, Snapshot
 
 
 # A browser window's page: what a browser target claims (see base.claimed).

@@ -27,7 +27,7 @@ from openprogram.models.providers.types import (
     ThinkingContent,
     Usage,
 )
-from openprogram.models.providers.utils.streams import stream_retry
+from openprogram.models.providers.streams import stream_retry
 from tests.component.cli.test_print_turn import (  # noqa: F401 - fixtures
     API,
     MODEL,
@@ -133,12 +133,12 @@ def test_a_resent_request_counts_in_the_turns_provider_requests():
     from types import SimpleNamespace
 
     from openprogram.models.providers.types import EventRetry
-    from openprogram.runtime.conversation.turn_runtime import loop_runner
+    from openprogram.runtime.conversation.turn_runtime import turn_tally
 
-    tally = loop_runner._TurnTally()
+    tally = turn_tally._TurnTally()
 
     def update(event):
-        loop_runner._record_agent_event(
+        turn_tally._record_agent_event(
             SimpleNamespace(type="message_update", assistant_message_event=event),
             tally, req=None, on_event=lambda _: None, ordered_blocks_out=None)
 

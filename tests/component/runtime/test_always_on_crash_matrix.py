@@ -176,7 +176,7 @@ def _in_a_process(body: Callable[[], Any]) -> SimpleNamespace:
 
 def _join(world, config: dict | None = None) -> None:
     """A conversation with something said, whose next wake has passed."""
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import always_on
     from openprogram.runtime.conversation.always_on import store
 
@@ -208,7 +208,7 @@ def _next_worker(world, then: Callable[[], Any] | None = None) -> dict[str, Any]
     _replies(world)
 
     def body() -> dict[str, Any]:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.conversation.always_on import runtime, store, ticker
         from openprogram.runtime.execution import default_control_service, default_store
         from openprogram.runtime.execution.recovery import restart
@@ -428,7 +428,7 @@ def test_killed_while_posting_the_report_the_conversation_is_not_broken(world):
     config = _reporting_check_in(world)
 
     def arrange() -> None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         db = default_db()
         _die_after(type(db), "append_after_head", lambda _self, _sid, message: bool(message.get("always_on_report")))
 
@@ -444,7 +444,7 @@ def test_killed_while_posting_the_report_the_conversation_is_not_broken(world):
 
 def _owner_turn(world, text: str, user_id: str) -> Any:
     from openprogram.runtime.agent.turn_request import TurnRequest
-    from openprogram.runtime.context.session_db import default_db
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.permissions.authority import local_owner_authority
 
@@ -461,7 +461,7 @@ def _owner_turn(world, text: str, user_id: str) -> Any:
 def test_a_killed_chat_turn_the_owner_stopped_sends_no_empty_reply_to_the_model(world):
     """The placeholder head: killed before its first word, then stopped by the owner."""
     def die_in_a_chat_turn() -> None:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
 
         world.api_registry.register_api_provider(_API, _provider(on_call=lambda _n: _kill()))
         default_db().create_session(world.session_id, world.agent_id)
@@ -471,7 +471,7 @@ def test_a_killed_chat_turn_the_owner_stopped_sends_no_empty_reply_to_the_model(
     assert _in_a_process(die_in_a_chat_turn).exit_code == _KILLED
 
     def stop_then_type() -> dict[str, Any]:
-        from openprogram.runtime.context.session_db import default_db
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.execution.run_control.cancellation import cancel_session_executions
         from tests.component.providers.scripted_provider import ScriptedText
 

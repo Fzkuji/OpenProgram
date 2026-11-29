@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import openprogram.runtime.context.session_db as session_db
+import openprogram.runtime.context.session_database as session_db
 import openprogram.state.store as store
-from openprogram.interfaces.server.ws_actions import branch
+from openprogram.interfaces.server.websocket_actions import branch
 
 
 def _node(node_id, predecessor=None, **metadata):

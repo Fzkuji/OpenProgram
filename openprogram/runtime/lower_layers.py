@@ -35,7 +35,7 @@ part):
 
 Each provider imports its runtime module when it is called, never here,
 so loading the runtime package stays cheap and a test that replaces a
-runtime function (``session_db.default_db``, ``run_control.…``) is what
+runtime function (``session_database.default_db``, ``run_control.…``) is what
 the lower layers see.
 """
 from __future__ import annotations
@@ -46,9 +46,9 @@ from openprogram.state.store.current import register_current_store_resolver
 
 
 def _current_store():
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
 
-    return session_db.default_db()
+    return session_database.default_db()
 
 
 def _sessions_above_execution(execution_id: str) -> list[str]:

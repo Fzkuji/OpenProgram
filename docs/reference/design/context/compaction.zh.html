@@ -73,10 +73,13 @@
 </table>
 <details>
 <summary>为什么这样设计</summary>
-<dl>
-<dt>每条链一份摘要</dt><dd>沿用 Pi：取从叶子出发路径上的最后一次压缩。对比过：每个会话只有最新一份摘要（Claude Code、Codex，只有一条线性历史），其他分支都原样渲染、要再压缩。这里分支并行运行，所以摘要属于链。</dd>
-<dt>回退时退回</dt><dd>Codex 在回滚越过压缩时丢弃那次压缩；这里同一规则让被撤回的摘要不再指向链上已没有的轮次。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">每条链一份摘要</th><td>沿用 Pi：取从叶子出发路径上的最后一次压缩。对比过：每个会话只有最新一份摘要（Claude Code、Codex，只有一条线性历史），其他分支都原样渲染、要再压缩。这里分支并行运行，所以摘要属于链。</td></tr>
+<tr><th scope="row">回退时退回</th><td>Codex 在回滚越过压缩时丢弃那次压缩；这里同一规则让被撤回的摘要不再指向链上已没有的轮次。</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="rendering-rule">渲染规则</h2>
@@ -126,11 +129,14 @@
 </table>
 <details>
 <summary>为什么这样设计</summary>
-<dl>
-<dt>上次计数加变化</dt><dd>沿用 Claude Code（<code translate="no">tokenCountWithEstimation</code>）和 Codex（<code translate="no">get_total_token_usage</code>）。对比：用计数与估算的比例去乘之后所有估算。一条搜了两次网页的 Grok 回复对 109k 的提示报了 339k，3.95 的比例让这一轮之后的请求全部被拒，其实都放得下。</dd>
-<dt>排除 provider 工具</dt><dd>Claude Code 出于同样原因读取 Anthropic <code translate="no">usage.iterations</code> 的最后一项；xAI 和 OpenAI Responses 不报每轮数字，所以这种回复直接跳过。Pi 丢弃中止或失败回复的计数。</dd>
-<dt>计入推理</dt><dd>一个 Grok 对话每次请求都带回 20 条推理，估算一条也没算：历史少读了 22%，压缩来得太晚。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">上次计数加变化</th><td>沿用 Claude Code（<code translate="no">tokenCountWithEstimation</code>）和 Codex（<code translate="no">get_total_token_usage</code>）。对比：用计数与估算的比例去乘之后所有估算。一条搜了两次网页的 Grok 回复对 109k 的提示报了 339k，3.95 的比例让这一轮之后的请求全部被拒，其实都放得下。</td></tr>
+<tr><th scope="row">排除 provider 工具</th><td>Claude Code 出于同样原因读取 Anthropic <code translate="no">usage.iterations</code> 的最后一项；xAI 和 OpenAI Responses 不报每轮数字，所以这种回复直接跳过。Pi 丢弃中止或失败回复的计数。</td></tr>
+<tr><th scope="row">计入推理</th><td>一个 Grok 对话每次请求都带回 20 条推理，估算一条也没算：历史少读了 22%，压缩来得太晚。</td></tr>
+</tbody>
+</table>
 </details>
 <p><code translate="no">/compact</code> 是这个分支的前台操作（<code translate="no">op_kind: compact</code>，<code translate="no">compaction_started</code> 上带 <code translate="no">op_id</code>）。页面的停止按钮和终端的 Ctrl-C 都用这个 id 发送 <code translate="no">operation.cancel</code>；摘要请求结束，不写任何东西，那一行显示"已停止"。自动压缩失败时不提示，下一个请求会再试。</p>
 <p class="note">原因：Claude Code、Codex 和 Kimi Code 都用停止一轮的那个键取消手动压缩；照 Claude Code 做，它的终端同样基于 Ink。</p>
@@ -162,10 +168,13 @@
 </table>
 <details>
 <summary>为什么这样设计</summary>
-<dl>
-<dt>只重试那个请求</dt><dd>沿用 Claude Code 和 Codex：两者遇到上下文长度错误时压缩，再重发失败的请求，并限制次数。对比过：重跑整轮循环，那会重复所有已完成的步骤，包括有副作用的工具调用。</dd>
-<dt>步骤之间压缩</dt><dd>Codex 在一次采样后用量超过上限时于轮次中途压缩；Claude Code 在每个请求前检查。否则一条消息里的长工具循环只会一直增长，直到 provider 拒绝。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">只重试那个请求</th><td>沿用 Claude Code 和 Codex：两者遇到上下文长度错误时压缩，再重发失败的请求，并限制次数。对比过：重跑整轮循环，那会重复所有已完成的步骤，包括有副作用的工具调用。</td></tr>
+<tr><th scope="row">步骤之间压缩</th><td>Codex 在一次采样后用量超过上限时于轮次中途压缩；Claude Code 在每个请求前检查。否则一条消息里的长工具循环只会一直增长，直到 provider 拒绝。</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="summary-prompt">摘要提示词与角色</h2>
@@ -177,11 +186,14 @@
 </ul>
 <details>
 <summary>为什么这样设计</summary>
-<dl>
-<dt>分段和提醒</dt><dd>沿用 Claude Code 的分段摘要，保留用户自己的消息，并检查摘要是否漏掉它们。对比过：两份提示词（首次和更新）加五个松散部分，滚动摘要会丢掉用户早先的指示。</dd>
-<dt>用户角色，带前缀</dt><dd>沿用 Codex 和 Pi，它们把摘要作为说明自身身份的用户输入交回。assistant 角色的摘要读起来像模型自己说过的话，会被当成它自己的结论。</dd>
-<dt>碰到上限算失败</dt><dd>Claude Code 把不完整的摘要当作失败；被截断的摘要丢掉 Next step 和 Relevant files，正是继续工作最需要的部分。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">分段和提醒</th><td>沿用 Claude Code 的分段摘要，保留用户自己的消息，并检查摘要是否漏掉它们。对比过：两份提示词（首次和更新）加五个松散部分，滚动摘要会丢掉用户早先的指示。</td></tr>
+<tr><th scope="row">用户角色，带前缀</th><td>沿用 Codex 和 Pi，它们把摘要作为说明自身身份的用户输入交回。assistant 角色的摘要读起来像模型自己说过的话，会被当成它自己的结论。</td></tr>
+<tr><th scope="row">碰到上限算失败</th><td>Claude Code 把不完整的摘要当作失败；被截断的摘要丢掉 Next step 和 Relevant files，正是继续工作最需要的部分。</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="restores">压缩恢复什么</h2>
@@ -197,9 +209,12 @@
 </table>
 <details>
 <summary>为什么这样设计</summary>
-<dl>
-<dt>写状态，不重读内容</dt><dd>沿用 Claude Code：压缩后重新附上计划、待办、运行中的任务和读过的文件。对比过：重读文件内容，字节最多，文件一变就过期；有路径，模型可以再读。状态存在节点里，保持在缓存中。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">写状态，不重读内容</th><td>沿用 Claude Code：压缩后重新附上计划、待办、运行中的任务和读过的文件。对比过：重读文件内容，字节最多，文件一变就过期；有路径，模型可以再读。状态存在节点里，保持在缓存中。</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="summary-request">摘要请求</h2>
@@ -208,19 +223,25 @@
 <p>以下情况改为读被覆盖的文本：模型不同、请求加摘要放不下、请求不在这条链上、或这次压缩是在从超长中恢复。</p>
 <details>
 <summary>为什么这样设计</summary>
-<dl>
-<dt>分叉已缓存的前缀</dt><dd>沿用 Claude Code 的分叉摘要和 OpenCode 在同一消息列表上的压缩：对话已在缓存里，摘要按缓存读计费而不是全新输入。对比过：把被覆盖轮次渲染成文本放进新请求，每个 token 都按全价；它保留为兜底。</dd>
-<dt>提示词先说明自己</dt><dd>沿用 Codex（压缩提示词以“上下文检查点”开头）和 Claude Code（要求总结“到目前为止的对话”）。不加说明时，提示词就是请求里最新的用户消息，模型曾把它当作用户的最近请求列出并引用。对比过：只覆盖保留尾部之前的轮次，这会改变前缀、丢掉缓存。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">分叉已缓存的前缀</th><td>沿用 Claude Code 的分叉摘要和 OpenCode 在同一消息列表上的压缩：对话已在缓存里，摘要按缓存读计费而不是全新输入。对比过：把被覆盖轮次渲染成文本放进新请求，每个 token 都按全价；它保留为兜底。</td></tr>
+<tr><th scope="row">提示词先说明自己</th><td>沿用 Codex（压缩提示词以“上下文检查点”开头）和 Claude Code（要求总结“到目前为止的对话”）。不加说明时，提示词就是请求里最新的用户消息，模型曾把它当作用户的最近请求列出并引用。对比过：只覆盖保留尾部之前的轮次，这会改变前缀、丢掉缓存。</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="model-downshift">模型降级</h2>
 <p>跟随其 Agent 换到更小窗口模型的分支，在下一轮前用写这段历史的模型压缩（<code translate="no">trigger: model_downshift</code>）。该模型失败时，由该轮自己的模型总结一次。窗口不更大的模型不参与。</p>
 <details>
 <summary>为什么这样设计</summary>
-<dl>
-<dt>由更大的模型总结</dt><dd>沿用 Codex 的模型降级压缩。小模型可能装不下要它总结的历史；读过这段历史的模型仍装得下。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">由更大的模型总结</th><td>沿用 Codex 的模型降级压缩。小模型可能装不下要它总结的历史；读过这段历史的模型仍装得下。</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="head-integrity">HEAD 完整性</h2>
@@ -263,12 +284,15 @@
 </table>
 <details>
 <summary>为什么这样设计</summary>
-<dl>
-<dt>先放下，再发送</dt><dd>没有一家同类框架会因为自己的估算拒发请求：Claude Code 和 Codex 都是压缩后发送，只有 provider 报了超长、恢复手段也用完时才失败。对比：所有用户消息、图片和签名推理都原样保留，放不下就失败，这让 256k 窗口里一个 109k 的对话中途停了。</dd>
-<dt>先做便宜的步骤</dt><dd>先处理媒体再做摘要，沿用 Hermes（只保留最新图片）和 OpenCode（恢复时剥掉媒体）。先缩短结果再去掉步骤沿用 OpenClaw；从最早处去掉沿用 Codex，它的压缩放不下时从头部删历史。用户消息在 20,000 tokens 内保留沿用 Codex。</dd>
-<dt>放得下时不逐个总结结果</dt><dd>Codex、OpenCode、Pi 和 Kimi Code 都没有，Hermes 也把自己的关掉了：逐个替换工具结果会改写请求中段，之后每个请求都错过提示缓存。上面的步骤只在请求放不下时才运行。</dd>
-<dt>不用缓存编辑清除</dt><dd>Anthropic 的 <code translate="no">clear_tool_uses</code> 上下文编辑在 provider 端清除旧结果，对缓存的影响相同，且只适用于一家 provider；不再发送。</dd>
-</dl>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">先放下，再发送</th><td>没有一家同类框架会因为自己的估算拒发请求：Claude Code 和 Codex 都是压缩后发送，只有 provider 报了超长、恢复手段也用完时才失败。对比：所有用户消息、图片和签名推理都原样保留，放不下就失败，这让 256k 窗口里一个 109k 的对话中途停了。</td></tr>
+<tr><th scope="row">先做便宜的步骤</th><td>先处理媒体再做摘要，沿用 Hermes（只保留最新图片）和 OpenCode（恢复时剥掉媒体）。先缩短结果再去掉步骤沿用 OpenClaw；从最早处去掉沿用 Codex，它的压缩放不下时从头部删历史。用户消息在 20,000 tokens 内保留沿用 Codex。</td></tr>
+<tr><th scope="row">放得下时不逐个总结结果</th><td>Codex、OpenCode、Pi 和 Kimi Code 都没有，Hermes 也把自己的关掉了：逐个替换工具结果会改写请求中段，之后每个请求都错过提示缓存。上面的步骤只在请求放不下时才运行。</td></tr>
+<tr><th scope="row">不用缓存编辑清除</th><td>Anthropic 的 <code translate="no">clear_tool_uses</code> 上下文编辑在 provider 端清除旧结果，对缓存的影响相同，且只适用于一家 provider；不再发送。</td></tr>
+</tbody>
+</table>
 </details>
 </details>
 
@@ -333,7 +357,7 @@
 <tr><th scope="row">超长恢复、轮次中途压缩</th><td><code translate="no">runtime/agent/loop/loop.py</code>，<code translate="no">turn_runtime/turn_compaction.py</code></td></tr>
 <tr><th scope="row">提示词、恢复、分叉</th><td><code translate="no">compaction/prompts.py</code>、<code translate="no">summarize.py</code>、<code translate="no">bounded_summary.py</code>、<code translate="no">restore.py</code>、<code translate="no">fork.py</code></td></tr>
 <tr><th scope="row">模型降级</th><td><code translate="no">turn_runtime/loop_runner.py</code>（<code translate="no">_auto_compact_new_turn</code>）</td></tr>
-<tr><th scope="row"><code translate="no">/compact</code> 作为操作</th><td><code translate="no">server_runtime/run_slots.py</code>、<code translate="no">ws_actions/chat/commands.py</code>；终端 Ctrl-C 在 <code translate="no">apps/cli/src/screens/REPL.tsx</code></td></tr>
+<tr><th scope="row"><code translate="no">/compact</code> 作为操作</th><td><code translate="no">server_runtime/run_slots.py</code>、<code translate="no">websocket_actions/chat/commands.py</code>；终端 Ctrl-C 在 <code translate="no">apps/cli/src/screens/REPL.tsx</code></td></tr>
 <tr><th scope="row">HEAD 完整性</th><td><code translate="no">state/store/session/session_store/messages.py</code>；<code translate="no">interfaces/server/persistence.py</code> 去掉 <code translate="no">head_id</code></td></tr>
 <tr><th scope="row">未实现：在当前轮内部切分</th><td>轮次中途和超长压缩只覆盖该轮用户消息之前的历史；自身步骤超出窗口的轮次仍依赖请求检查点。覆盖该轮已完成的步骤需要每一步结束时就存储，并把转录标记放在轮次中间</td></tr>
 <tr><th scope="row">未实现：进程内终端经由服务器</th><td>旧的 Python REPL 的 <code translate="no">/compact</code> 在自己的进程里运行，不经过分支的前台槽位</td></tr>

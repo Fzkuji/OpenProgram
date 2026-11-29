@@ -107,7 +107,7 @@ def test_a_turn_runs_on_the_overlay_and_never_on_a_gateway_model(wired, tmp_path
     from openprogram.runtime.harnesses.codex.client import ProcessPool
     from openprogram.runtime.harnesses.deepseek import client
     from openprogram.runtime.harnesses.deepseek.engine import DeepSeekHarnessEngine
-    import openprogram.runtime.context.session_db as session_db
+    import openprogram.runtime.context.session_database as session_db
     import openprogram.state.store.session.session_store as session_store_module
     from openprogram.state.store.session.session_store import SessionStore
 

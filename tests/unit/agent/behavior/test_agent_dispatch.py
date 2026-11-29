@@ -32,7 +32,7 @@ def parent_turn(tmp_path, monkeypatch, request):
     Deliveries are captured at run_agent_turn_async; captured kwargs are
     exposed as ``store.async_calls``."""
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_db as sdb_mod
+    from openprogram.runtime.context import session_database as sdb_mod
 
     s = SessionStore(tmp_path / "sessions-git")
     # Register immediately so setup errors also join deferred index writers.

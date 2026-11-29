@@ -1,7 +1,9 @@
-<title>Responses reasoning replay</title>
-<meta name="description" content="How stored reasoning signatures are cleaned before same-model history is sent again.">
-<meta name="covers" content="openprogram/models/providers/shared/openai_responses.py openprogram/models/providers/adapters/openai_responses/">
-<h1>Responses reasoning replay</h1>
+<title>Reasoning replay</title>
+<meta name="description" content="How a model's earlier reasoning goes back to it: Responses reasoning items and Chat Completions reasoning fields.">
+<meta name="covers" content="openprogram/models/providers/shared/openai_responses.py openprogram/models/providers/adapters/openai_responses/ openprogram/models/providers/adapters/openai_completions/openai_completions.py">
+<h1>Reasoning replay</h1>
+
+<h2 id="responses">Responses</h2>
 
 <p>SDK output objects can serialize absent optional fields as null, and a compatible endpoint answers HTTP 422 to <code translate="no">content: null</code> on reuse. <code translate="no">convert_responses_messages</code>, shared by all Responses adapters, handles it at the outgoing boundary.</p>
 
@@ -20,3 +22,19 @@
 </table>
 
 <p class="note">No new queue, provider fallback or retry policy. The installed OpenAI SDK <code translate="no">ResponseReasoningItem</code> declares these fields optional; its output serialization differs from input requirements.</p>
+
+<h2 id="chat-completions">Chat Completions</h2>
+
+<p>Thinking models on Chat Completions stream unsigned reasoning; the next request sends it back so the model keeps its plan across tool calls.</p>
+
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Item</th><th scope="col">Handling</th></tr></thead>
+<tbody>
+<tr><th scope="row">Streamed</th><td>From <code translate="no">reasoning_content</code>, <code translate="no">reasoning</code> or <code translate="no">reasoning_text</code>; the thinking block records the field as <code translate="no">reasoning_field</code>, not as a signature</td></tr>
+<tr><th scope="row">Sent back</th><td>On the assistant message, in that same field, inside the turn and in every later turn to the same model, so each request starts with the bytes of the one before it</td></tr>
+<tr><th scope="row">DeepSeek</th><td>Every replayed assistant message carries <code translate="no">reasoning_content</code>, empty when it had none</td></tr>
+<tr><th scope="row">Another model</th><td>Gets the reasoning as plain text, never in a reasoning field</td></tr>
+<tr><th scope="row">Follows</th><td>Pi's <code translate="no">openai-completions</code> provider; KimiCode and Maka keep it too. Exo drops it and has the eval's lowest pass rate (<a href="../../framework-comparison/overview.html">Framework comparison</a>)</td></tr>
+</tbody>
+</table>
+

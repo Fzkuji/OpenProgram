@@ -8,17 +8,18 @@ import pytest
 from openprogram.programs._host import runtime as R
 from openprogram.programs._host.runtime import function, reset_registry, restore_registry, snapshot_registry
 from openprogram.programs._host.tool_rank import document, rank, tokenize
+from openprogram.programs._host import tool_search as _tool_search
 
 
 @pytest.fixture(autouse=True)
 def _isolate_registry():
     saved = snapshot_registry()
     allowed = R._allowed_tool_names.set(None)
-    loaded = R._request_loaded.set(frozenset())
+    loaded = _tool_search._request_loaded.set(frozenset())
     reset_registry()
     yield
     restore_registry(saved)
-    R._request_loaded.reset(loaded)
+    _tool_search._request_loaded.reset(loaded)
     R._allowed_tool_names.reset(allowed)
 
 
@@ -73,10 +74,10 @@ def test_keyword_search_loads_the_ranked_tools_and_respects_plus_terms():
         """Append a note; you can also mail it later."""
         return "ok"
 
-    text, loaded = R._tool_search_run("send mail")
+    text, loaded = _tool_search._tool_search_run("send mail")
     assert [t.name for t in loaded][0] == "gmail__send"
     assert "<functions>" in text
-    _, filtered = R._tool_search_run("+notes mail")
+    _, filtered = _tool_search._tool_search_run("+notes mail")
     assert [t.name for t in filtered] == ["notes__append"]
 
 
@@ -86,7 +87,7 @@ def test_select_of_a_loaded_tool_returns_its_definition_and_records_it():
         """Schedule a probe."""
         return "ok"
 
-    R.note_request_loaded({"cron_probe"})
-    result = asyncio.run(R._tool_search_execute("c1", {"select": "select:cron_probe"}, None, None))
+    _tool_search.note_request_loaded({"cron_probe"})
+    result = asyncio.run(_tool_search._tool_search_execute("c1", {"select": "select:cron_probe"}, None, None))
     assert "Loaded 1 deferred tool" in result.content[0].text
     assert [entry["name"] for entry in result.details["loads"]] == ["cron_probe"]

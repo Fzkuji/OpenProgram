@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.runtime.context.session_db import SessionDB
-from openprogram.interfaces.server.ws_actions import session as ws_session
+from openprogram.runtime.context.session_database import SessionDB
+from openprogram.interfaces.server.websocket_actions import session as ws_session
 
 
 class FakeWS:
@@ -56,7 +56,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
        ``broadcasts == []`` / ``== [...]`` 的断言打挂。
     """
     db = SessionDB(tmp_path / "sessions.sqlite")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.interfaces.server.server._default_agent_id", lambda: "main")
 
     async def _direct_to_thread(_session_id, func, /, *args, **kwargs):

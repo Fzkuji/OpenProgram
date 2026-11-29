@@ -15,13 +15,11 @@ import pytest
 def scheduler_env(tmp_path, monkeypatch):
     import openprogram.state.paths as paths
     from openprogram.runtime.permissions import authority
-    from openprogram.runtime.scheduler import store as task_store
 
     schedule = tmp_path / "scheduler" / "tasks.json"
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     authority._reset_owner_cache_for_tests()
     monkeypatch.setenv("OPENPROGRAM_SCHEDULER_PATH", str(schedule))
-    monkeypatch.delenv(task_store.DEFAULT_CRON_ENV, raising=False)
     monkeypatch.chdir(tmp_path)
     return tmp_path
 
@@ -179,7 +177,7 @@ def test_waking_reminder_starts_a_turn_and_sends_its_answer(monkeypatch):
 
 def test_a_paused_reminder_turn_sends_nothing_and_its_resumed_attempt_carries_the_answer(monkeypatch):
     from openprogram.runtime.conversation import bound_reply
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.runtime.scheduler import reminders
 
     session = {"agent_id": "writer", "channel": "wechat", "account_id": "acc", "peer_id": "peer"}
@@ -190,7 +188,7 @@ def test_a_paused_reminder_turn_sends_nothing_and_its_resumed_attempt_carries_th
     assert sent == [], "the pause has no answer to send yet"
     # After the approval the same turn resumes; its text goes out through the
     # chat's bound reply, because a reminder's source is not the channel.
-    monkeypatch.setattr(session_db, "default_db", lambda: SimpleNamespace(get_session=lambda _id: session))
+    monkeypatch.setattr(session_database, "default_db", lambda: SimpleNamespace(get_session=lambda _id: session))
     target = bound_reply.ReplyTarget("wechat", "acc", "peer")
     monkeypatch.setattr(bound_reply, "reply_target", lambda *_a, **_k: target)
     request = SimpleNamespace(session_id="sess-1", source="web", background=False, user_msg_id="m1")

@@ -8,7 +8,7 @@ import pytest
 
 from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings
 from openprogram.runtime.agent.turn_request import TurnRequest
-from openprogram.runtime.context.session_db import SessionDB
+from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.agent.call_state import _current_runtime
 
 
@@ -20,7 +20,7 @@ def test_tool_runtime_uses_chat_model(tmp_path, monkeypatch, selection):
 
     db = SessionDB(tmp_path / "sessions")
     db.create_session("chat", "main", source="test")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
     profile = {"model": "chat-provider/profile-model"}
     monkeypatch.setattr(dispatcher, "_load_agent_profile", lambda _id: profile)
@@ -114,12 +114,12 @@ def selected_turn(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_CONFIG_DIR", str(tmp_path / ".openprogram"))
     from openprogram.runtime.conversation import turn_runtime as dispatcher
     from openprogram.runtime.conversation.session_settings import session_model
-    from openprogram.runtime.context.session_db import SessionDB
+    from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.agent.turn_request import TurnRequest
 
     db = SessionDB(tmp_path / "sessions")
     db.create_session("chat", "main", source="test")
-    monkeypatch.setattr("openprogram.runtime.context.session_db.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
     monkeypatch.setattr(
         dispatcher, "_load_agent_profile", lambda _: {"model": "selected/chat-model"}

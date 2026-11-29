@@ -170,7 +170,7 @@ def test_a_deleted_conversation_moves_the_peer_to_a_new_session(
 
 
 def test_session_deleted_reads_the_store_delete_mark(tmp_path) -> None:
-    from openprogram.runtime.context import session_db
+    from openprogram.runtime.context import session_database
     from openprogram.state.store.session.files.placement import record_delete_intent
 
     root = tmp_path / "projects"
@@ -180,7 +180,7 @@ def test_session_deleted_reads_the_store_delete_mark(tmp_path) -> None:
         root_path = root
 
     import unittest.mock as mock
-    with mock.patch.object(session_db, "default_db", lambda: _Store()):
+    with mock.patch.object(session_database, "default_db", lambda: _Store()):
         assert R._session_deleted("acct_direct_7") is False
         record_delete_intent(root, "acct_direct_7", {"session_id": "acct_direct_7"})
         assert R._session_deleted("acct_direct_7") is True
@@ -442,8 +442,6 @@ def test_appending_after_head_follows_a_message_that_landed_just_before(tmp_path
 
 def test_the_ticker_recovers_reports_once_per_worker_start(monkeypatch: pytest.MonkeyPatch) -> None:
     recovered, ticks = [], []
-    monkeypatch.setattr("openprogram.runtime.conversation.always_on.handoff_migration.migrate_in_worker",
-                        lambda: None)
     monkeypatch.setattr(runtime, "recover_reports", recovered.append)
 
     def tick(outlook=None) -> None:
