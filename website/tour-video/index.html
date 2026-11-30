@@ -103,13 +103,6 @@ svg.links{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 .tag{display:inline-flex;align-items:center;gap:10px;height:42px;padding:0 16px;border-radius:12px;font-size:18px;font-weight:620;color:#6d28d9;background:rgba(139,92,246,.1);box-shadow:0 0 0 1px rgba(139,92,246,.25) inset}
 .tag i{width:8px;height:8px;border-radius:50%;background:#8b5cf6;display:block}
 
-/* mosaic */
-.tile{position:absolute;width:520px}
-.tile .fr{width:520px;height:325px;border-radius:18px;overflow:hidden;background:#fff;
-  box-shadow:0 1px 2px rgba(10,10,15,.05),0 30px 60px -24px rgba(20,24,60,.35),0 0 0 1px rgba(10,10,15,.06)}
-.tile img{width:100%;height:100%;object-fit:cover;display:block}
-.tile .lb{font-size:22px;font-weight:660;margin-top:16px;letter-spacing:-.01em}
-
 /* loop scene */
 .node{position:absolute;width:250px;height:214px;margin:-107px 0 0 -125px;border-radius:30px;background:var(--panel);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
   box-shadow:0 1px 2px rgba(10,10,15,.05),0 34px 70px -26px rgba(20,24,60,.38),0 0 0 1px rgba(10,10,15,.06)}
@@ -129,7 +122,7 @@ html.dark #dots{background-image:radial-gradient(circle,rgba(255,255,255,.075) 1
 html.dark .glow{opacity:.5}
 html.dark #g1{background:radial-gradient(circle,rgba(59,130,246,.42),transparent 65%)}
 html.dark #g2{background:radial-gradient(circle,rgba(139,92,246,.38),transparent 65%)}
-html.dark .win,html.dark .card,html.dark .chip,html.dark .node,html.dark .tile .fr,html.dark .elab{box-shadow:0 0 0 1px rgba(255,255,255,.09),0 40px 80px -30px rgba(0,0,0,.8)}
+html.dark .win,html.dark .card,html.dark .chip,html.dark .node,html.dark .elab{box-shadow:0 0 0 1px rgba(255,255,255,.09),0 40px 80px -30px rgba(0,0,0,.8)}
 html.dark .chrome{background:#24242b;border-bottom-color:rgba(255,255,255,.06)}
 html.dark .card .acts u{background:#2a2a32;color:var(--ink2)}
 html.dark .card .acts u.p{background:var(--accent);color:#fff}
@@ -209,7 +202,7 @@ html.dark .logo{box-shadow:0 30px 60px -20px rgba(0,0,0,.8),0 0 0 1px rgba(255,2
 <!-- S5 loop -->
 <div class="scene" id="s5">
   <div class="abs" id="s5text" style="left:110px;top:270px;width:560px">
-    <div class="kicker" id="s5k"><b>05</b>Program anything</div>
+    <div class="kicker" id="s5k"><b>06</b>Program anything</div>
     <h2 id="s5h" style="margin-top:28px">Everything<br>is a program.</h2>
     <p class="sub" id="s5s" style="margin-top:26px;width:520px">Workflows, apps with AI inside, and the agents themselves. Agents write and rewrite all of them, their own code included.</p>
   </div>
@@ -222,12 +215,29 @@ html.dark .logo{box-shadow:0 30px 60px -20px rgba(0,0,0,.8),0 0 0 1px rgba(255,2
   </div>
 </div>
 
-<!-- S6 mosaic -->
+<!-- S6 and S8: large shots with captions -->
 <div class="scene" id="s6">
-  <div class="abs" style="left:150px;top:96px" id="s6head">
-    <div class="kicker"><b>04</b>And everything else</div>
+  <div class="abs" style="left:110px;top:250px;width:420px">
+    <div class="kicker" id="s6k"><b>04</b>Only in OpenProgram</div>
+    <div style="position:relative;height:330px;margin-top:34px" id="s6caps"></div>
+    <div class="bars" id="s6bars"></div>
   </div>
-  <div id="s6grid" class="abs" style="left:0;top:0;width:1920px;height:1080px"></div>
+  <div class="win" id="s6win" style="left:560px;top:122px;width:1280px">
+    <div class="chrome"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+    <div class="screen" id="s6screen" style="width:1280px;height:800px"></div>
+  </div>
+</div>
+
+<div class="scene" id="s8">
+  <div class="abs" style="left:110px;top:250px;width:420px">
+    <div class="kicker" id="s8k"><b>05</b>Bring your agents</div>
+    <div style="position:relative;height:330px;margin-top:34px" id="s8caps"></div>
+    <div class="bars" id="s8bars"></div>
+  </div>
+  <div class="win" id="s8win" style="left:560px;top:122px;width:1280px">
+    <div class="chrome"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+    <div class="screen" id="s8screen" style="width:1280px;height:800px"></div>
+  </div>
 </div>
 
 <!-- S7 outro -->
@@ -238,7 +248,7 @@ html.dark .logo{box-shadow:0 30px 60px -20px rgba(0,0,0,.8),0 0 0 1px rgba(255,2
   <div class="title" id="s7title" style="font-size:112px"><span class="w" id="s7a">Agents</span><span class="w gg" id="s7pw"><span class="g" id="s7prog">program</span></span><span class="w" id="s7b">anything.</span></div>
   <p class="sub" id="s7sub">Workflows, apps with AI inside, and the agents themselves.</p>
   <div id="s7cta" style="display:flex;gap:16px;align-items:center;margin-top:10px"><span class="pill dark">Download for macOS, Windows and Linux</span></div>
-  <div class="url" id="s7url">fzkuji.github.io/OpenProgram</div>
+  <div class="url" id="s7url">openprogram.io</div>
   </div>
 </div>
 
@@ -247,6 +257,7 @@ import { renderAvatarSvg, examples } from "./lib/index.js";
 import { GALLERY_DEFINITIONS } from "./gallery.js";
 import { QR } from "./qr.js";
 
+const FRAMES = await fetch("fx/frames.json").then((r) => r.json()); // frame count per shot, written by record.py
 const DEF = new Map([...examples, ...GALLERY_DEFINITIONS].map(d => [d.id, d]));
 const $ = (s) => document.querySelector(s);
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
@@ -292,7 +303,8 @@ const CAPS = [
   ["Every step, on a context graph.", "Open, rewind or branch from any step."],
   ["It opens what it built.", "In the App's own browser."],
 ];
-const SEG = [[.25, 2.25, "d1", 60, "62% 100%", 1.35, 1.6], [2.25, 4.15, "d2", 57, "55% 20%", 1.45, 1.7], [4.15, 6.05, "d3", 58, "55% 38%", 1.35, 1.55], [6.05, 7.95, "d4", 57, "60% 50%", 1.6, 1.95], [7.95, 9.6, "d5", 60, "60% 30%", 1.1, 1.25]];
+// [start, end, dir, frames (0 = all), transform-origin, zoom from, zoom to]; zooms stay at 3% so the whole window, sidebar included, stays in view
+const SEG = [[.25, 2.25, "d1", 0, "40% 60%", 1, 1.03], [2.25, 4.15, "d2", 0, "40% 40%", 1, 1.03], [4.15, 6.05, "d3", 0, "40% 50%", 1, 1.03], [6.05, 7.95, "d4", 0, "40% 50%", 1, 1.03], [7.95, 9.6, "d5", 0, "40% 40%", 1, 1.03]];
 const caps = $("#s2caps"), bars = $("#s2bars"), scr = $("#s2screen");
 CAPS.forEach(([t, d]) => { const c = document.createElement("div"); c.className = "cap"; c.innerHTML = `<div class="t">${t}</div><div class="d">${d}</div>`; caps.appendChild(c);
   const b = document.createElement("i"); b.innerHTML = "<s></s>"; bars.appendChild(b);
@@ -417,13 +429,51 @@ function drawCity(ctx, l, zoom, alphaRain) {
     }
   }
 }
-// S6
-const TILES = [["m_tasks", 78, "Scheduled tasks"], ["m_skills", 84, "Skills and MCP"], ["m_models", 117, "337 model providers"], ["m_graph", 126, "Context graph"], ["m_browser", 108, "Built-in browser"], ["m_agents", 105, "Agents for every job"]];
-const tileEls = TILES.map(([dir, n, lb], i) => { const d = document.createElement("div"); d.className = "tile"; d.style.left = (150 + (i % 3) * 572) + "px"; d.style.top = (190 + Math.floor(i / 3) * 418) + "px";
-  d.innerHTML = `<div class="fr"><img></div><div class="lb">${lb}</div>`; $("#s6grid").appendChild(d); return d; });
+// S6 and S8: large shots shown 1:1 (the footage is 1280x800 CSS px at 2x), one caption each
+const CAPS6 = [
+  ["Memory you can browse.", "Conversations are filed into a wiki of linked topics."],
+  ["Tasks that run on their own.", "One-time, recurring and monitors, each tied to its project's memory."],
+];
+// the outside agents OpenProgram runs as a conversation's engine (openprogram/runtime/harnesses)
+const CAPS8 = [
+  ["Run them in one place.", "Codex, Claude Code, Gemini CLI and DeepSeek Harness run inside OpenProgram."],
+  ["Switch mid-conversation.", "Codex picks up a chat that OpenProgram's own agent started."],
+  ["One conversation, one graph.", "Every turn keeps the agent and the model that wrote it."],
+];
+// [start, end, dir, frames, transform-origin, zoom from, zoom to]
+const SEG6 = [[.25, 2.85, "m_memory", 0, "40% 40%", 1, 1.03], [2.85, 5.35, "m_tasks", 0, "40% 40%", 1, 1.03]];
+const SEG8 = [[.25, 2.65, "h_pick", 0, "40% 70%", 1, 1.03], [2.65, 4.85, "h_switch", 0, "40% 50%", 1, 1.03], [4.85, 7.0, "h_graph", 0, "40% 40%", 1, 1.03]];
+function buildShots(id, CAPS) {
+  const caps = $(`#${id}caps`), bars = $(`#${id}bars`), scr = $(`#${id}screen`);
+  CAPS.forEach(([t, d]) => { const c = document.createElement("div"); c.className = "cap"; c.style.width = "420px"; c.innerHTML = `<div class="t" style="font-size:54px">${t}</div><div class="d">${d}</div>`; caps.appendChild(c);
+    const b = document.createElement("i"); b.innerHTML = "<s></s>"; b.style.width = "72px"; bars.appendChild(b);
+    const im = document.createElement("img"); scr.appendChild(im); });
+}
+buildShots("s6", CAPS6); buildShots("s8", CAPS8);
+function shots(id, SEG, t) {
+  if (!scene($(`#${id}`), t, ...T[id])) return;
+  const l = t - T[id][0];
+  rise($(`#${id}k`), l, .1, .7, 20, 4);
+  const w = outExpo(p(l, 0, 1.1));
+  $(`#${id}win`).style.transform = `perspective(2400px) translateY(${(1 - w) * 90}px) rotateX(${(1 - w) * 8}deg) scale(${lerp(.95, 1, w)})`;
+  $(`#${id}win`).style.opacity = outCubic(p(l, 0, .6));
+  const imgs = [...$(`#${id}screen`).children], capEls = [...$(`#${id}caps`).children], barEls = [...$(`#${id}bars`).children];
+  SEG.forEach(([a, b, dir, n, origin, z0, z1], i) => {
+    const fadeIn = i === 0 ? 1 : outCubic(p(l, a - .15, a + .2));
+    const vis = l >= a - .2 && l <= b + .25;
+    imgs[i].style.opacity = vis ? fadeIn : 0; imgs[i].style.zIndex = i;
+    if (vis) { frame(imgs[i], dir, n || FRAMES[dir], l - a); imgs[i].style.transformOrigin = origin; imgs[i].style.transform = `scale(${lerp(z0, z1, inOutCubic(p(l, a, b + .25)))})`; }
+    const ci = outExpo(p(l, a, a + .55)), last = i === SEG.length - 1, co = last ? 0 : inOutCubic(p(l, b - .05, b + .3));
+    const c = capEls[i];
+    c.style.opacity = (l >= a ? ci : 0) * (1 - co);
+    c.style.transform = `translateY(${(1 - ci) * 50 - co * 40}px)`;
+    c.style.filter = (ci < 1 || co > 0) ? `blur(${(1 - ci) * 8 + co * 8}px)` : "none";
+    barEls[i].firstChild.style.transform = `scaleX(${p(l, a, b)})`;
+  });
+}
 
-const FIN = 41.4;
-const T = { s1: [0, 3.4], s2: [3.2, 13.2], s3: [13.0, 21.0], s4: [20.8, 28.6], s6: [28.4, 33.4], s5: [33.2, FIN + 1.7], s7: [FIN, FIN + 7.6] };
+const FIN = 49.2;
+const T = { s1: [0, 3.4], s2: [3.2, 13.2], s3: [13.0, 21.0], s4: [20.8, 28.6], s6: [28.4, 34.0], s8: [33.8, 41.2], s5: [41.0, FIN + 1.7], s7: [FIN, FIN + 7.6] };
 window.DURATION = FIN + 7.6;
 window.THEME = new URLSearchParams(location.search).get("theme") || "light";
 if (window.THEME === "dark") document.documentElement.classList.add("dark");
@@ -459,7 +509,7 @@ window.renderAt = async function (t) {
       const fadeOut = i === SEG.length - 1 ? 0 : p(l, b - .12, b + .18);
       const vis = l >= a - .15 && l <= b + .2;
       imgs[i].style.opacity = vis ? fadeIn : 0; imgs[i].style.zIndex = i;
-      if (vis) { frame(imgs[i], dir, n, l - a); const z = lerp(z0, z1, inOutCubic(p(l, a, b + .2))); imgs[i].style.transformOrigin = origin; imgs[i].style.transform = `scale(${z})`; }
+      if (vis) { frame(imgs[i], dir, n || FRAMES[dir], l - a); const z = lerp(z0, z1, inOutCubic(p(l, a, b + .2))); imgs[i].style.transformOrigin = origin; imgs[i].style.transform = `scale(${z})`; }
       // captions
       const ci = outExpo(p(l, a, a + .55)), co = inOutCubic(p(l, b - .05, b + .3));
       const last = i === SEG.length - 1;
@@ -477,7 +527,7 @@ window.renderAt = async function (t) {
     rise($("#s3k"), l, .05, .7, 20, 4); rise($("#s3h"), l, .15, .9, 50, 10); rise($("#s3s"), l, .35, .9, 30, 6);
     const ph = spring(p(l, .1, 1.2) * 1.6);
     $("#s3phone").style.transform = `translateY(${(1 - ph) * 140}px) rotate(${(1 - ph) * 4}deg)`; $("#s3phone").style.opacity = outCubic(p(l, .1, .5));
-    frame($("#s3pimg"), "p1", 90, l - .5);
+    frame($("#s3pimg"), "p1", FRAMES.p1, l - .5);
     const nb = spring(p(l, 4.3, 5.3) * 1.6) * (1 - inOutCubic(p(l, 6.9, 7.3)));
     $("#s3notif").style.transform = `translateY(${(1 - nb) * -130}px) scale(${lerp(.92, 1, nb)})`; $("#s3notif").style.opacity = clamp(nb * 1.4);
     // ring of bots around the phone
@@ -516,7 +566,7 @@ window.renderAt = async function (t) {
     $("#s4scan").style.top = (125 + Math.sin(l * 3.4) * 120) + "px";
     const ph = spring(p(l, 2.9, 3.9) * 1.6);
     $("#s4phone").style.transform = `translateX(${(1 - ph) * 220}px) rotate(${(1 - ph) * 6}deg)`; $("#s4phone").style.opacity = outCubic(p(l, 2.9, 3.3));
-    frame($("#s4pimg"), "p2", 136, l - 3.1);
+    frame($("#s4pimg"), "p2", FRAMES.p2, l - 3.1);
     const nb = spring(p(l, 5.0, 6.0) * 1.6);
     $("#s4notif").style.transform = `translateY(${(1 - nb) * -110}px)`; $("#s4notif").style.opacity = clamp(nb * 1.4);
     // link between laptop and phone
@@ -572,17 +622,8 @@ window.renderAt = async function (t) {
     $("#s5text").style.transform = `translateX(${-p(t, FIN - .3, FIN + .6) * 60}px)`;
   }
 
-  /* S6 */
-  if (scene($("#s6", ), t, ...T.s6)) {
-    const l = t - T.s6[0];
-    rise($("#s6head"), l, .05, .6, 20, 4);
-    $("#s6grid").style.transform = `scale(${lerp(1.04, 1, outCubic(p(l, 0, 4.5)))})`;
-    tileEls.forEach((d, i) => {
-      const a = .15 + i * .1; const x = outExpo(p(l, a, a + 1));
-      d.style.opacity = x; d.style.transform = `perspective(1600px) translateY(${(1 - x) * 80}px) rotateX(${(1 - x) * 28}deg)`;
-      frame(d.querySelector("img"), TILES[i][0], TILES[i][1], l - a);
-    });
-  }
+  /* S6, S8 */
+  shots("s6", SEG6, t); shots("s8", SEG8, t);
 
   /* S7 */
   if (scene($("#s7"), t, T.s7[0], T.s7[1] + 1, .01, .01)) {

@@ -48,7 +48,7 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/images/openprogram-tour-dark.webp">
       <source media="(prefers-color-scheme: light)" srcset="docs/images/openprogram-tour-light.webp">
-      <img src="docs/images/openprogram-tour-light.webp" alt="OpenProgram tour: one task from start to finish, always-on agents, every device, and agents that program anything" width="100%">
+      <img src="docs/images/openprogram-tour-light.webp" alt="OpenProgram tour: one task from start to finish, always-on agents, every device, other agents run in one place, and agents that program anything" width="100%">
     </picture>
   </a>
 </p>
