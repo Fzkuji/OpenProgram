@@ -95,7 +95,8 @@ rm -rf "$web_dir/public/document-assets/office"
     else
       rm -rf "$next_build_dir"
     fi
-    NEXT_IGNORE_INCORRECT_LOCKFILE=1 npm run build --workspace apps/web
+    # Client source maps outgrow V8's default heap (a quarter of RAM) on a 7 GB machine.
+    NODE_OPTIONS="--max-old-space-size=4096 ${NODE_OPTIONS:-}" NEXT_IGNORE_INCORRECT_LOCKFILE=1 npm run build --workspace apps/web
     if test -n "$web_stamp" && test -d "$next_build_dir/cache"; then
       printf '%s\n' "$web_stamp" > "$web_stamp_file"
     fi

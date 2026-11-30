@@ -73,11 +73,15 @@ try {
     }
     Remove-Item -LiteralPath $SourceDir, $NextBuildDir -Recurse -Force -ErrorAction SilentlyContinue
     $env:NEXT_IGNORE_INCORRECT_LOCKFILE = "1"
+    # Client source maps outgrow V8's default heap (a quarter of RAM) on a 7 GB machine.
+    $PreviousNodeOptions = $env:NODE_OPTIONS
+    $env:NODE_OPTIONS = "--max-old-space-size=4096 $PreviousNodeOptions".Trim()
     try {
         Invoke-Native $Npm run build --workspace apps/web
         Invoke-Native $Npm run build:standalone --workspace apps/cli
     } finally {
         Remove-Item Env:NEXT_IGNORE_INCORRECT_LOCKFILE -ErrorAction SilentlyContinue
+        $env:NODE_OPTIONS = $PreviousNodeOptions
     }
 
     if ($NodeModules) {
