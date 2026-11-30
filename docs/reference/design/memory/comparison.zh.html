@@ -70,7 +70,7 @@
 <tr><th scope="row">codex-cli</th><td>轮开始时发后不管；额度不足就退出，只处理闲置超过六小时的会话，用数据库租约去重，完成后记录水位</td></tr>
 <tr><th scope="row">openclaw</th><td>Cron，默认每天 03:00；短期条目按六项加权标准晋升；会话内不写</td></tr>
 <tr><th scope="row">hermes-agent</th><td>模型自选时机调用工具；后台 Agent 每十轮提醒</td></tr>
-<tr><th scope="row">OpenProgram</th><td>每轮检查；到 16k token 写入（可设 8k、16k、32k），闲置 30 分钟后写完剩余，03:00 整理</td></tr>
+<tr><th scope="row">OpenProgram</th><td>每轮检查；到 16k token 写入（可设 8k、16k、32k），闲置 30 分钟后写完剩余，写入积累后和 03:00 整理改动过的 Topic</td></tr>
 <tr><th scope="row">pi-mono</th><td>不写记忆；原始事件同步持久化</td></tr>
 <tr><th scope="row">opencode、pi-ai、weclaw</th><td>不写</td></tr>
 </tbody>

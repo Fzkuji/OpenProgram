@@ -1,0 +1,47 @@
+<title>Vim mode</title>
+<meta name="description" content="Edit the message input with Vim keys in the TUI and the Web composer, turned on with /vim.">
+<meta name="covers" content="apps/web/lib/vim/">
+<h1>Vim mode</h1>
+<svg class="fig-wide" viewBox="0 0 680 150" role="img" aria-label="Two message inputs. In the Web composer the mode label sits at the end of the first line, inside the input, before the send button. In the TUI it sits at the right end of the input box. The label reads INSERT while typing and NORMAL after Escape.">
+<rect class="tile" x="0" y="14" width="420" height="52" rx="12"/>
+<text x="44" y="45">fix the failing test</text>
+<rect class="tone-purple" x="318" y="30" width="64" height="20" rx="10"/>
+<text class="mid" x="350" y="44">NORMAL</text>
+<text class="t-soft" x="450" y="36">Web composer</text><text x="450" y="58">label inside the input</text>
+<rect class="tile" x="0" y="86" width="420" height="44" rx="6"/>
+<text class="t-cmd" x="16" y="113">&gt; fix the failing test</text>
+<text class="t-soft" x="346" y="113">INSERT</text>
+<text class="t-soft" x="450" y="104">TUI</text><text x="450" y="126">right end of the input box</text>
+</svg>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Way</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">/vim</code></th><td>Turns Vim mode on, or off if it is on</td></tr>
+<tr><th scope="row"><code translate="no">/vim on</code>, <code translate="no">/vim off</code></th><td>Sets it either way</td></tr>
+<tr><th scope="row"><code translate="no">openprogram config set editor.vim_mode true</code></th><td>The same setting from a shell</td></tr>
+</tbody>
+</table>
+<p>Off by default. The setting is saved in <code translate="no">config.json</code> and every open input follows it: the TUI, the Web and App composer, and the box for editing a sent message. Off, the input looks and works as without it.</p>
+<h2>Modes</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Key</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">Typing</th><td>INSERT, where keys type as usual. Each new message starts here.</td></tr>
+<tr><th scope="row">Esc</th><td>INSERT to NORMAL. An open command or file menu closes first.</td></tr>
+<tr><th scope="row">Esc in NORMAL</th><td>Cancels a half-typed command; with none, stops a running turn</td></tr>
+<tr><th scope="row"><code translate="no">i</code> <code translate="no">a</code> <code translate="no">I</code> <code translate="no">A</code> <code translate="no">o</code> <code translate="no">O</code></th><td>Back to INSERT: before or after the cursor, at the line's start or end, on a new line below or above</td></tr>
+<tr><th scope="row">Enter</th><td>Sends, in either mode</td></tr>
+</tbody>
+</table>
+<h2>NORMAL keys</h2>
+<table class="stack">
+<thead><tr><th scope="col">Group</th><th scope="col">Keys</th><th scope="col">Does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Move</th><td><code translate="no">h j k l</code> <code translate="no">w b e</code> <code translate="no">W B E</code> <code translate="no">0 ^ $</code> <code translate="no">gg G</code> <code translate="no">f F t T ; ,</code></td><td>Character, line, word, line ends, first or last line, to a character</td></tr>
+<tr><th scope="row">Operate</th><td><code translate="no">d</code> <code translate="no">c</code> <code translate="no">y</code> + a move, <code translate="no">iw</code> or <code translate="no">aw</code>; <code translate="no">dd cc yy</code></td><td>Delete, change, copy that span; doubled, whole lines</td></tr>
+<tr><th scope="row">Edit</th><td><code translate="no">x X s S D C Y r</code> <code translate="no">p P</code></td><td>Delete or change a character or the line's rest, replace a character, paste after or before</td></tr>
+<tr><th scope="row">History</th><td><code translate="no">u</code> <code translate="no">Ctrl-r</code> <code translate="no">.</code></td><td>Undo, redo, repeat the last change</td></tr>
+<tr><th scope="row">Count</th><td><code translate="no">3w</code> <code translate="no">2dd</code> <code translate="no">d2w</code> <code translate="no">3.</code></td><td>A number first repeats</td></tr>
+</tbody>
+</table>
+<p class="note">One INSERT stretch is one undo step. Not included: Visual mode, named registers, macros, search and <code translate="no">:</code> commands. Arrow keys, Tab and shortcuts keep their usual job in both modes; in the TUI, <code translate="no">Ctrl-r</code> in INSERT still opens context search.</p>

@@ -14,6 +14,7 @@ with no refs and its ``origin`` saying where it came from.
 
 from __future__ import annotations
 
+import math
 import re
 import threading
 from dataclasses import asdict, dataclass
@@ -78,6 +79,63 @@ def tokenize(text: str) -> list[str]:
             for first, second in zip(characters, characters[1:])
         )
     return tokens
+
+
+#: Words that say nothing about a subject: function words, and what a person
+#: types to acknowledge or keep a conversation going ("ok", "继续").
+STOPWORDS = frozenset("""
+a an the and or but if so of to in on at for with from by about as into onto
+is are was were be been being am do does did done have has had will would
+can could should shall may might must it its this that these those there here
+i me my mine you your yours we us our he she they them their his her
+what which who whom whose how why when where
+not no yes yeah yep ok okay okey k kk sure fine cool great nice good thanks
+thank thx ty please pls continue go keep going on next again more also too
+just now then let lets hi hello hey done right alright
+""".split()) | frozenset({
+    "继续", "好的", "好吧", "好", "嗯", "嗯嗯", "哦", "噢", "行", "行吧", "可以",
+    "对", "对的", "是的", "谢谢", "多谢", "收到", "明白", "知道了", "没问题",
+    "请", "一下", "然后", "接着", "下一步", "开始",
+})
+#: Characters of unsegmented scripts that only bind a sentence together.
+_STOP_CHARACTERS = frozenset("的了吗呢吧啊呀嘛")
+#: The multi-character fillers, longest first, cut out of a Chinese run.
+_RUN_FILLERS = sorted(
+    (word for word in STOPWORDS if _UNSEGMENTED_RE.match(word) and len(word) > 1),
+    key=len, reverse=True,
+)
+
+
+def content_terms(text: str) -> list[str]:
+    """The words of ``text`` that name something, as index tokens.
+
+    Stopwords and fillers are left out. A run of an unsegmented script loses
+    its fillers and binding characters first, and the pieces left become
+    their adjacent pairs (a lone character stands as itself), the same
+    pairs ``tokenize`` indexes. Empty for "ok 继续" or "thanks": a message
+    that names nothing.
+    """
+    terms: list[str] = []
+    for token in _WORD_RE.findall(text):
+        word = token.casefold()
+        if word in STOPWORDS:
+            continue
+        characters = _UNSEGMENTED_RE.findall(word)
+        if len(characters) != len(word):
+            terms.append(word)
+            continue
+        for filler in _RUN_FILLERS:
+            word = word.replace(filler, " ")
+        for piece in "".join(
+            " " if char in _STOP_CHARACTERS else char for char in word
+        ).split():
+            if piece in STOPWORDS:
+                continue
+            if len(piece) == 1:
+                terms.append(piece)
+            else:
+                terms.extend(a + b for a, b in zip(piece, piece[1:]))
+    return list(dict.fromkeys(terms))
 
 
 def _clean_markdown(text: str) -> str:
@@ -368,8 +426,9 @@ class MemoryBM25Index:
         corpus = [tokenize(self._search_text(event)) for event in candidates]
         scores = BM25Plus(corpus).get_scores(query_tokens)
         max_positive = max((float(score) for score in scores if score > 0), default=0.0)
+        coverage = _coverage(content_terms(query), corpus)
         results = []
-        for event, raw_score in zip(candidates, scores):
+        for index, (event, raw_score) in enumerate(zip(candidates, scores)):
             raw = float(raw_score)
             lexical = raw / max_positive if max_positive else 0.0
             adjustment, reasons = self._rule_adjustment(event, query, query_tokens) if rerank else (0.0, [])
@@ -382,11 +441,40 @@ class MemoryBM25Index:
                 "lexical_score": round(lexical, 6),
                 "rule_adjustment": round(adjustment, 6),
                 "final_score": round(final, 6),
+                "coverage": round(coverage(index), 4),
                 "rule_features": reasons,
             })
 
         results.sort(key=lambda row: (-row["final_score"], row["path"], row["line"], row["event_id"]))
         return results[: max(1, min(int(top_k), 50))]
+
+
+def _coverage(terms: list[str], corpus: list[list[str]]):
+    """``coverage(i)``: the share of the query's content terms document ``i``
+    holds, each weighted by its inverse document frequency.
+
+    BM25Plus gives every document a floor for every query term, and the
+    final score is normalized to the best hit, so neither says whether a
+    hit is about the query at all. This does: 0 for a hit that holds none
+    of the words that name something, 1 for one that holds them all. A
+    term no document holds is left out, since nothing could match it.
+    """
+    documents = [set(tokens) for tokens in corpus]
+    total = len(documents)
+    weights = {}
+    for term in terms:
+        frequency = sum(term in document for document in documents)
+        if frequency:
+            weights[term] = math.log(1 + total / frequency)
+    whole = sum(weights.values())
+
+    def share(index: int) -> float:
+        if not whole:
+            return 0.0
+        document = documents[index]
+        return sum(w for term, w in weights.items() if term in document) / whole
+
+    return share
 
 
 #: What a result that cites nothing says instead of its refs.

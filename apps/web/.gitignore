@@ -12,6 +12,7 @@
 # next.js
 /.next/
 /out/
+/out-maps/
 
 # production
 /build
@@ -34,3 +35,4 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+/out-profiling/

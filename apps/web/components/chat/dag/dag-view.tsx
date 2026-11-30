@@ -55,6 +55,7 @@ import { DagCanvasTools } from "@/components/chat/dag/dag-tools";
 import { DagKeySheet, PANEL_MOTION, useKeySheetOpen } from "@/components/chat/dag/dag-key-sheet";
 import { PipDockSlot } from "@/components/center-tabs/pip/pip-dock-slot";
 import { keySheetOpen, setKeySheet } from "@/lib/runtime-bridge/dag/interaction/selection/key-sheet";
+import { capsOf, useKeybindings } from "@/lib/keybindings/use-keybindings";
 
 /** A tile swatch: the same `dag-tile t-<tone>` classes the canvas tiles
  *  carry (render/tiles.ts, app/styles/dag/graph/nodes.css), so the key and the
@@ -157,30 +158,32 @@ function DagZoomColumn() {
   const { text } = useTranslation();
   const mapOn = useSyncExternalStore(subscribeMinimap, minimapOn, minimapOn);
   const sheetOpen = useKeySheetOpen();
+  const bindings = useKeybindings().resolved;
+  const caps = (id: string) => capsOf(bindings, id);
   return (
     <div className="dag-zoom-column">
       <div className="dag-tool-rail" role="toolbar" aria-orientation="vertical"
         aria-label={text("Zoom", "缩放")}>
         <button type="button" className="dag-tool-btn" onClick={() => zoomStep(1)}
           aria-label={text("Zoom in", "放大")} aria-keyshortcuts="+"
-          data-tip={text("Zoom in", "放大")} data-tip-keys="+" data-tip-side="left">
+          data-tip={text("Zoom in", "放大")} data-tip-keys={caps("graph.zoomIn")} data-tip-side="left">
           <SolarIcon name="magnifer-zoom-in" size={16} />
         </button>
         <button type="button" className="dag-tool-btn dag-zoom-readout" onClick={() => resetZoom()}
           aria-keyshortcuts="Shift+0"
-          data-tip={text("Back to 100%", "回到 100%")} data-tip-keys="⇧ 0" data-tip-side="left">
+          data-tip={text("Back to 100%", "回到 100%")} data-tip-keys={caps("graph.resetZoom")} data-tip-side="left">
           100%
         </button>
         <button type="button" className="dag-tool-btn" onClick={() => zoomStep(-1)}
           aria-label={text("Zoom out", "缩小")} aria-keyshortcuts="-"
-          data-tip={text("Zoom out", "缩小")} data-tip-keys="−" data-tip-side="left">
+          data-tip={text("Zoom out", "缩小")} data-tip-keys={caps("graph.zoomOut")} data-tip-side="left">
           <SolarIcon name="magnifer-zoom-out" size={16} />
         </button>
         <span className="dag-tool-sep" aria-hidden="true" />
         <button type="button" className="dag-tool-btn" onClick={() => focusAgent()}
           aria-label={text("Find the working agent", "找到正在工作的 agent")} aria-keyshortcuts="F"
           data-tip={text("Find the agent\nAgain for the next one", "找到 agent\n再按换下一个")}
-          data-tip-keys="F" data-tip-side="left">
+          data-tip-keys={caps("graph.focusAgent")} data-tip-side="left">
           <SolarIcon name="gps" size={16} />
         </button>
       </div>
@@ -189,7 +192,7 @@ function DagZoomColumn() {
         <button type="button" className="dag-tool-btn" onClick={() => toggleMinimap()}
           aria-pressed={mapOn} aria-label={text("Minimap", "小地图")} aria-keyshortcuts="M"
           data-tip={mapOn ? text("Hide the minimap", "隐藏小地图") : text("Show the minimap", "显示小地图")}
-          data-tip-keys="M"
+          data-tip-keys={caps("graph.minimap")}
           data-tip-side="left">
           <SolarIcon name="map" size={16} />
         </button>
@@ -200,7 +203,7 @@ function DagZoomColumn() {
         <button type="button" className="dag-tool-btn" data-key-sheet-toggle=""
           onClick={() => setKeySheet(!keySheetOpen())}
           aria-pressed={sheetOpen} aria-label={text("Controls", "操作说明")} aria-keyshortcuts="?"
-          data-tip={sheetOpen ? undefined : text("Controls", "操作说明")} data-tip-keys="?"
+          data-tip={sheetOpen ? undefined : text("Controls", "操作说明")} data-tip-keys={caps("graph.keySheet")}
           data-tip-side="left">
           <SolarIcon name="notes" size={16} />
         </button>

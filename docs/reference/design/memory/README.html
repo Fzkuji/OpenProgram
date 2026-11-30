@@ -50,7 +50,7 @@
 <thead class="sr"><tr><th scope="col">Area</th><th scope="col">State</th></tr></thead>
 <tbody>
 <tr><th scope="row">Authority provenance</th><td>SessionDB writer and <code translate="no">memory_update</code> build it from persisted turn authority, never from a payload. A Source without it fails closed</td></tr>
-<tr><th scope="row">Automatic writer</th><td>Reads SessionDB branches, records handling on source nodes, uses the default chat provider and model unless <code translate="no">memory.writer.model</code> is set, installs through a staged transaction</td></tr>
+<tr><th scope="row">Automatic writer</th><td>Reads SessionDB branches, records handling on source nodes, writes each conversation on the model it chatted with unless <code translate="no">memory.writer.model</code> is set, installs through a staged transaction</td></tr>
 <tr><th scope="row">Surfaces</th><td>Memory tools, CLI, Web UI, writer status, one-shot trusted-Source backfill, <code translate="no">memory.backend=none</code> guards, a composed test from SessionDB to watcher state</td></tr>
 <tr><th scope="row">Citations</th><td>A new Topic reference must resolve to a <code translate="no">trusted</code> Source frame in the transaction's own evidence, so no tool path cites a <code translate="no">pending</code> Source</td></tr>
 <tr><th scope="row">Failures</th><td>One closed <code translate="no">MemoryWriteFailureCode</code> taxonomy across status file, CLI, tool, API, Web UI. The idle watcher persists each outcome under a cross-process lock. Unpaired group archival has rate and storage ceilings</td></tr>

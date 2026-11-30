@@ -30,19 +30,43 @@ export function formatDate(mtime: number, locale: "en" | "zh" = "en"): string {
   return d.toLocaleDateString();
 }
 
-/** Group wiki pages by their top-level folder prefix (e.g.
- *  ``concepts/foo.md`` → "concepts"). Pages at the root land
- *  under the empty-string bucket so the caller can render them
- *  ungrouped. */
-export function groupByFolder(pages: TopicPage[]): Map<string, TopicPage[]> {
-  const groups = new Map<string, TopicPage[]>();
-  for (const p of pages) {
-    const parts = p.path.split("/");
-    const folder = parts.length > 1 ? parts[0] : "";
-    if (!groups.has(folder)) groups.set(folder, []);
-    groups.get(folder)!.push(p);
+/** One folder of the Topic tree: its subfolders and its own pages. */
+export interface TopicFolder {
+  name: string;
+  /** Workspace-relative folder path; "" for the root. */
+  path: string;
+  folders: TopicFolder[];
+  pages: TopicPage[];
+  /** Pages in this folder and every folder under it. */
+  count: number;
+}
+
+/** The Topic pages as the folders they are filed in, at every depth.
+ *  Folders come before pages, each sorted by name. */
+export function buildTopicTree(pages: TopicPage[]): TopicFolder {
+  const root: TopicFolder = { name: "", path: "", folders: [], pages: [], count: 0 };
+  for (const page of pages) {
+    const parts = page.path.split("/");
+    let node = root;
+    node.count += 1;
+    for (const part of parts.slice(0, -1)) {
+      let next = node.folders.find((folder) => folder.name === part);
+      if (!next) {
+        next = { name: part, path: node.path ? `${node.path}/${part}` : part, folders: [], pages: [], count: 0 };
+        node.folders.push(next);
+      }
+      node = next;
+      node.count += 1;
+    }
+    node.pages.push(page);
   }
-  return groups;
+  const sort = (node: TopicFolder) => {
+    node.folders.sort((a, b) => a.name.localeCompare(b.name));
+    node.pages.sort((a, b) => a.path.localeCompare(b.path));
+    node.folders.forEach(sort);
+  };
+  sort(root);
+  return root;
 }
 
 /** Group derived Timeline files by calendar year and month. The filename date

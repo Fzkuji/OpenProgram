@@ -11,7 +11,16 @@
 // is why a Page in use is never put to sleep: visible, loading, playing
 // audio, carrying an Agent's control overlay or action cue, in a picture-
 // in-picture layout, mid-transfer or mid-navigation.
-function createIdleDiscard({ now, idleMs, destroyView, tabTransfers }) {
+//
+// Pages also have a count budget, as Chrome discards tabs under memory
+// pressure: a window keeps at most LIVE_PAGE_CAP live Pages (the renderer
+// shows at most that many web panes at once, app-shell.tsx liveWebIds).
+// Past it, the least recently used Pages not in use sleep at once, however
+// recently they were used. A sleeping Page keeps its URL, title, favicon
+// and scroll position, and wakes with them.
+const LIVE_PAGE_CAP = 8;
+
+function createIdleDiscard({ now, idleMs, destroyView, tabTransfers, liveCap = LIVE_PAGE_CAP }) {
   function touch(record) {
     if (record) record.lastUsedAt = now();
   }
@@ -43,10 +52,43 @@ function createIdleDiscard({ now, idleMs, destroyView, tabTransfers }) {
     }
     // A Page with no URL (a popup still opening) has nowhere to come back to.
     if (!url) return false;
+    const kept = {
+      url,
+      title,
+      faviconUrl: record.faviconUrl || "",
+      faviconSourceUrl: record.faviconSourceUrl || "",
+      // Read when the Page was last hidden (web-views.js rememberScroll).
+      scroll: record.scroll && record.scroll.url === url ? { x: record.scroll.x, y: record.scroll.y } : null,
+    };
     if (!destroyView(ctx, record.id)) return false;
     if (!ctx.sleepingViews) ctx.sleepingViews = new Map();
-    ctx.sleepingViews.set(record.id, { url, title, sleptAt: now() });
+    ctx.sleepingViews.set(record.id, { ...kept, sleptAt: now() });
     return true;
+  }
+
+  /** Live Pages of the window, its own only. */
+  function livePages(ctx) {
+    return [...ctx.views.values()].filter((record) => record.ownerId === ctx.id);
+  }
+
+  /** Put Pages to sleep, least recently used first, until the window is within its budget. */
+  function enforceCap(ctx) {
+    if (!ctx || ctx.win?.isDestroyed?.()) return 0;
+    const live = livePages(ctx);
+    let excess = live.length - liveCap;
+    if (excess <= 0) return 0;
+    const idle = live
+      .filter((record) => !inUse(ctx, record))
+      .sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0));
+    let count = 0;
+    for (const record of idle) {
+      if (excess <= 0) break;
+      if (sleep(ctx, record)) {
+        count += 1;
+        excess -= 1;
+      }
+    }
+    return count;
   }
 
   /** Put every idle Page of the window to sleep; returns how many. */
@@ -62,10 +104,10 @@ function createIdleDiscard({ now, idleMs, destroyView, tabTransfers }) {
       if (now() - (record.lastUsedAt || 0) < idleMs) continue;
       if (sleep(ctx, record)) count += 1;
     }
-    return count;
+    return count + enforceCap(ctx);
   }
 
-  return { touch, inUse, sleep, sweep };
+  return { touch, inUse, sleep, sweep, enforceCap, livePages, liveCap };
 }
 
 /** Where a sleeping Page was, or null when it is live or unknown. */
@@ -73,4 +115,4 @@ function sleepingView(ctx, id) {
   return ctx?.sleepingViews?.get(id) ?? null;
 }
 
-module.exports = { createIdleDiscard, sleepingView };
+module.exports = { createIdleDiscard, sleepingView, LIVE_PAGE_CAP };

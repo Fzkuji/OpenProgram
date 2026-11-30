@@ -49,7 +49,7 @@
 <thead class="sr"><tr><th scope="col">领域</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">权限出处</th><td>SessionDB 写入器和 <code translate="no">memory_update</code> 都从持久化的轮次权限构建，绝不取自载荷。没有出处的 Source 按失败关闭</td></tr>
-<tr><th scope="row">自动写入器</th><td>读取 SessionDB 分支，在来源节点记录处理结果，默认用聊天 provider 和模型（可由 <code translate="no">memory.writer.model</code> 覆盖），经分阶段事务安装</td></tr>
+<tr><th scope="row">自动写入器</th><td>读取 SessionDB 分支，在来源节点记录处理结果，默认用对话自己聊天的模型（可由 <code translate="no">memory.writer.model</code> 覆盖），经分阶段事务安装</td></tr>
 <tr><th scope="row">接口</th><td>记忆工具、CLI、Web UI、写入器状态、一次性可信 Source 回填、<code translate="no">memory.backend=none</code> 保护、从 SessionDB 到 watcher 状态的组合测试</td></tr>
 <tr><th scope="row">引用</th><td>新的 Topic 引用必须解析到本事务证据中的 <code translate="no">trusted</code> Source 帧，因此任何工具路径都不能引用 <code translate="no">pending</code> Source</td></tr>
 <tr><th scope="row">失败</th><td>状态文件、CLI、工具、API、Web UI 共用一个封闭的 <code translate="no">MemoryWriteFailureCode</code> 分类。空闲 watcher 在跨进程锁下持久化每个结果。未配对群归档有速率和存储上限</td></tr>

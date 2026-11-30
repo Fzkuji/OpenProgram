@@ -10,12 +10,10 @@ import type { TranscriptChange } from "@/lib/chat/transcript/wire-types.generate
 import { useSessionHistory, updateSessionHistory } from "@/lib/chat/history/session-history";
 import { flushTextFrames, onTextFrameGap } from "@/lib/net/ws/text-frames";
 import { applyReadToView } from "@/lib/chat/transcript/apply-read";
-import { rowsOfTurns } from "@/lib/chat/transcript/turn-rows";
 import { settleDeliveredSteer } from "@/lib/chat/send/send-queue";
-import { registerSessionHistory, type HistoryPage } from "@/lib/chat/history/session-history";
 import type { TurnWindow, WireTurn } from "@/lib/chat/history/history-window";
 import { selectServerRows, useSessionStore } from "@/lib/session-store";
-import { dropHistoryWindow, historyWindowOf, isViewShown, retrySessionHistory, seedTurnWindow } from "./session-history-loader";
+import { dropHistoryWindow, historyWindowOf, isViewShown, retrySessionHistory, seedWholeRead } from "./session-history-loader";
 import { exclusiveSessionRead, requestSessionLoad, sessionReadBusy } from "./session-load";
 
 interface UpdateFrame {
@@ -49,9 +47,7 @@ onTextFrameGap(readAtAnchor);
 
 /** A chat ack told a socket with no view of its session what the view holds. */
 export function applyFirstRead(sessionId: string, read: { turns: WireTurn[]; window: TurnWindow }): void {
-  seedTurnWindow(sessionId, read.turns, read.window);
-  registerSessionHistory(sessionId, read.window as unknown as HistoryPage);
-  applyReadToView(sessionId, rowsOfTurns(read.turns));
+  applyReadToView(sessionId, seedWholeRead(sessionId, read.turns, read.window));
 }
 
 /** Apply one update, or send the view for one read when it has fallen behind. */

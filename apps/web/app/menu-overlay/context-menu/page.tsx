@@ -23,7 +23,7 @@ import { ChevronRight } from "lucide-react";
 import { TabFavicon } from "@/components/center-tabs/strip/tab-favicon";
 import { CHECK_SLOT_PAD, itemCls, MENU_PANEL, MENU_SEPARATOR } from "@/components/ui/menu/menu-styles";
 import { SolarIcon, SOLAR_BODIES } from "@/components/solar-icons";
-import { MenuIcon, MenuKey, type MenuGlyph, type MenuKeys } from "@/components/ui/menu/menu-parts";
+import { ActionMenuKey, MenuIcon, MenuKey, type MenuGlyph, type MenuKeys } from "@/components/ui/menu/menu-parts";
 import { MenuOptionContent } from "@/components/ui/menu/option-content";
 import { isThemeId } from "@/lib/prefs/appearance/theme-pref";
 import { MenuCheck } from "@/components/ui/menu/menu-check";
@@ -37,7 +37,7 @@ interface ContextMenuItem {
   iconFallbackUrl?: string;
   icon?: "folder";
   glyph?: MenuGlyph;
-  keys?: MenuKeys;
+  keys?: MenuKeys | string;
   disabled?: boolean;
   checked?: boolean;
   separatorBefore?: boolean;
@@ -116,6 +116,7 @@ function ItemCheck({ item }: { item: ContextMenuItem }) {
 
 /** The row's key badge, when the opener gave one. */
 function ItemKeys({ item }: { item: ContextMenuItem }) {
+  if (typeof item.keys === "string") return <ActionMenuKey action={item.keys} />;
   return item.keys && typeof item.keys.key === "string" ? <MenuKey keys={item.keys} /> : null;
 }
 

@@ -1,0 +1,63 @@
+<title>Client SDK</title>
+<meta name="description" content="How the Python SDK drives a running Worker over its public protocol, and which peers each choice follows.">
+<meta name="covers" content="openprogram/interfaces/sdk/">
+<h1>Client SDK</h1>
+
+<table class="stack">
+<thead><tr><th scope="col"></th><th scope="col">SDK</th></tr></thead>
+<tbody>
+<tr><th scope="row">Serves</th><td>Python programs that drive OpenProgram: conversations, streamed turns, approvals, stopping, Program runs</td></tr>
+<tr><th scope="row">Surface</th><td><code translate="no">OpenProgram</code> and <code translate="no">AsyncOpenProgram</code>; <code translate="no">session()</code>, <code translate="no">send()</code>, <code translate="no">run()</code>, <code translate="no">cancel()</code>, <code translate="no">sessions()</code>, <code translate="no">agents()</code>, <code translate="no">models()</code>, <code translate="no">run_program()</code></td></tr>
+<tr><th scope="row">Code</th><td><code translate="no">openprogram/interfaces/sdk/</code>: <code translate="no">connection.py</code> (endpoint, socket, HTTP), <code translate="no">client.py</code> (turns, waits, Program runs), <code translate="no">events.py</code>, <code translate="no">errors.py</code>, <code translate="no">sync.py</code></td></tr>
+<tr><th scope="row">User docs</th><td><a href="../../../interfaces/sdk.html">Python SDK</a></td></tr>
+<tr><th scope="row">Tests</th><td><code translate="no">tests/component/sdk/</code> against <code translate="no">tests/support/live_worker.py</code>: the production <code translate="no">create_app</code> behind owner auth on a loopback port, with a scripted model. Full turn, streaming, tool calls, usage across an approval pause, approve, deny, unattended refusal, cancel from both clients, wrong token, no Worker, a Program run</td></tr>
+</tbody>
+</table>
+
+<h2 id="peers">Peers</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Peer</th><th scope="col">Its SDK</th></tr></thead>
+<tbody>
+<tr><th scope="row">Codex</th><td>Python <code translate="no">openai-codex</code> and a TypeScript SDK. Spawns the <code translate="no">codex app-server</code> binary and speaks its JSON-RPC; <code translate="no">Codex</code> and <code translate="no">AsyncCodex</code>, <code translate="no">thread_start</code>/<code translate="no">thread_resume</code>, <code translate="no">thread.run()</code> returning a <code translate="no">TurnResult</code> with usage, a turn handle with <code translate="no">stream()</code>, <code translate="no">steer()</code>, <code translate="no">interrupt()</code>. Types generated from the protocol's JSON schema; a separate distribution pinned to the binary. Approvals by mode, not by callback.</td></tr>
+<tr><th scope="row">Claude Agent SDK</th><td>A separate package that runs the CLI with stream-json; <code translate="no">query()</code> for one-shot, a client object for a conversation, a <code translate="no">can_use_tool</code> callback for approvals.</td></tr>
+<tr><th scope="row">OpenCode</th><td><code translate="no">@opencode/sdk</code> hosts the server's router in process; <code translate="no">@opencode/client</code> is generated from its OpenAPI and reaches a running server.</td></tr>
+<tr><th scope="row">KimiCode</th><td><code translate="no">@moonshot-ai/klient</code>: a contract-driven facade over the agent core, over IPC or in memory.</td></tr>
+<tr><th scope="row">Pi</th><td>An in-process SDK, and an RPC client over a subprocess.</td></tr>
+</tbody></table>
+<p>The peers split into SDKs that start their own agent process (Codex, Claude, Pi's RPC client) and clients of a running server (OpenCode's client, KimiCode over IPC). OpenProgram already runs one Worker per profile that every window shares, so the SDK is a client of it: the Codex shape of the surface, OpenCode's way of reaching the server.</p>
+
+<h2 id="decisions">Decisions</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Question</th><th scope="col">Choice and reason</th></tr></thead>
+<tbody>
+<tr><th scope="row">What it talks to</th><td>The running Worker, over the protocol the Web UI and TUI use: the <code translate="no">chat</code> command and its frames, <code translate="no">execution.command</code>, <code translate="no">question.asked</code>, <code translate="no">list_sessions</code>, <code translate="no">load_session</code>, <code translate="no">list_agents</code>, and <code translate="no">/api/models/enabled</code>, <code translate="no">/api/model</code>, <code translate="no">/api/function/&lt;name&gt;</code>. A turn started here is the same stored, visible conversation as one typed in the App, and an approval can be answered from either. In-process use stays <code translate="no">from openprogram import Agent</code>.</td></tr>
+<tr><th scope="row">Where it lives</th><td><code translate="no">openprogram.interfaces.sdk</code>. The structure rules put every surface through which a program talks to OpenProgram under <code translate="no">interfaces</code>, allow no new top-level package, and ship one wheel. The package imports no server code: only <code translate="no">host.security.backend_endpoint</code> to find the local Worker and <code translate="no">operations.worker.spawn_detached</code> to start one, both lower layers.</td></tr>
+<tr><th scope="row">One wheel</th><td>Codex and Claude ship a separate package pinned to a binary because the binary is the product. Here the SDK and the Worker are the same install, so their protocol versions cannot drift; the <code translate="no">worker_capabilities</code> frame still names what a Worker on another computer offers, and the client reads <code translate="no">cancel_by_request</code> from it.</td></tr>
+<tr><th scope="row">Finding the Worker</th><td>As the CLI does: the profile's access snapshot, the nonce/HMAC challenge, then the owner token; a Worker is started when none runs (<code translate="no">start=False</code> to only connect). <code translate="no">url=</code> and <code translate="no">token=</code> name another one. A 401 or 403 is <code translate="no">AuthenticationError</code>, no answer <code translate="no">WorkerNotFound</code>.</td></tr>
+<tr><th scope="row">Events</th><td>Frozen dataclasses built from frames, each with <code translate="no">raw</code>. One <code translate="no">ToolCall</code> per call id, though the Worker repeats <code translate="no">tool_use</code> when a wait resumes. Sub-agent frames of the same conversation carry another <code translate="no">msg_id</code> and are left out. <code translate="no">ApprovalRequest</code> and <code translate="no">Question</code> carry their own <code translate="no">approve</code>/<code translate="no">deny</code> and <code translate="no">answer</code>/<code translate="no">decline</code>, sent as <code translate="no">execution.wait.answer</code>/<code translate="no">decline</code> at the wait's own <code translate="no">expected_version</code>, as the TUI does.</td></tr>
+<tr><th scope="row">Approvals</th><td>On the stream, and as Claude's <code translate="no">can_use_tool</code>-style <code translate="no">on_approval</code> in <code translate="no">run()</code>, returning <code translate="no">True</code>, <code translate="no">False</code> or a scope. Without a handler <code translate="no">run()</code> sends the turn non-interactive, so an approval is refused at once instead of pausing a script no one watches; <code translate="no">send()</code> stays interactive.</td></tr>
+<tr><th scope="row">How a turn ends</th><td>The <code translate="no">result</code> frame, or <code translate="no">cancelled</code>; a <code translate="no">cancelled</code> or <code translate="no">failed</code> execution status ends it after a short grace, for a stop the frame never follows. A failure is <code translate="no">TurnFailed</code> with the frame's <code translate="no">retryable</code> and <code translate="no">kind</code>; a refusal before the ack is <code translate="no">TurnRefused</code>.</td></tr>
+<tr><th scope="row">Stopping</th><td><code translate="no">execution.cancel</code> by execution id, or by <code translate="no">client_request_id</code> before the ack names it, when the Worker offers <code translate="no">cancel_by_request</code>. The result keeps the text written before the stop.</td></tr>
+<tr><th scope="row">Sync and async</th><td><code translate="no">AsyncOpenProgram</code> is the implementation; <code translate="no">OpenProgram</code> runs it on a private event loop in a daemon thread, as Codex pairs <code translate="no">Codex</code> with <code translate="no">AsyncCodex</code>. Its waits answer by blocking, and <code translate="no">run()</code> handlers run in the caller's thread so they can prompt.</td></tr>
+<tr><th scope="row">No TypeScript SDK</th><td>Codex and OpenCode generate theirs from a schema. The Worker's frames have none; the TUI's hand-written types in <code translate="no">apps/cli/src/ws/client.ts</code> are the nearest thing. A hand-written second SDK would drift, so TypeScript waits for a frame schema.</td></tr>
+</tbody>
+</table>
+
+<h2 id="protocol">Protocol additions</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Addition</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">node_id</code> in the <code translate="no">POST /api/function/&lt;name&gt;</code> response</th><td>A Program run's output arrives in the <code translate="no">tree_update</code> frames of its code node, whose <code translate="no">msg_id</code> is the node id. The Web UI draws that card itself; a client that did not had no way to address the result.</td></tr>
+<tr><th scope="row"><code translate="no">usage</code> in the turn's <code translate="no">result</code> frame</th><td>The in-flight <code translate="no">context_usage</code> reports stay inside the Worker (they feed <code translate="no">context_stats</code>, the conversation's running total), so no frame said what one turn used. The result frame now carries the turn's tally: input, output and cache tokens and the request count, the requests before an approval pause included.</td></tr>
+</tbody></table>
+
+<h2 id="status">Implementation status</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Item</th><th scope="col">State</th></tr></thead>
+<tbody>
+<tr><th scope="row">Conversations, streaming, approvals, questions, cancel, listings, model and Agent choice, Program runs, sync and async</th><td>Implemented</td></tr>
+<tr><th scope="row">Reattaching to a running turn after the socket or the Worker restarts</th><td>Open: <code translate="no">ConnectionLost</code> ends the turn handle; the turn's stored result is read with <code translate="no">messages()</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram --print</code> on the SDK</th><td>Open: <code translate="no">interfaces/cli/print_mode/worker_turn.py</code> relays the same frames with its own code</td></tr>
+<tr><th scope="row">Steering a running turn, forking, attachments</th><td>Not built</td></tr>
+<tr><th scope="row">TypeScript</th><td>Waits for a machine-readable frame schema</td></tr>
+</tbody></table>

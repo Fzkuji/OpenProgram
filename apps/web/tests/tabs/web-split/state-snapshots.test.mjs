@@ -338,6 +338,9 @@ export async function run(testContext) {
 
   testContext.secondarySession.getState().setComposerInput("secondary text");
 
+  // Typing is written once the composer goes quiet; land it now.
+  (await import("../../../lib/chat/send/session-draft-persistence.ts")).flushSessionDraftState();
+
   testContext.secondarySession.getState().setComposerSettings({ tools: false, thinking: "high" });
 
   testContext.secondarySession.getState().setPendingProject("local_one", "project-one");
@@ -430,6 +433,9 @@ export async function run(testContext) {
   testContext.sourceTransfer.getState().setCurrentDraft("local_move");
 
   testContext.sourceTransfer.getState().setComposerInput("move me");
+
+  // Typing is written once the composer goes quiet; land it now.
+  (await import("../../../lib/chat/send/session-draft-persistence.ts")).flushSessionDraftState();
 
   testContext.sourceTransfer.getState().setComposerSettings({ tools: false, thinking: "medium" });
 
@@ -528,6 +534,9 @@ export async function run(testContext) {
   testContext.rollbackSourceModule.useSessionStore.getState().setCurrentDraft("local_keep");
 
   testContext.rollbackSourceModule.useSessionStore.getState().setComposerInput("keep me");
+
+  // Typing is written once the composer goes quiet; land it now.
+  (await import("../../../lib/chat/send/session-draft-persistence.ts")).flushSessionDraftState();
 
   (testContext.rollbackSourceBefore = testContext.rollbackSourceModule.snapshotSessionTransfer(["local_keep"]));
 

@@ -28,7 +28,7 @@ function trayMenuTemplate(state, actions) {
     { label: statusLabel(state), enabled: false },
     { type: "separator" },
     { label: "Open OpenProgram", click: actions.open },
-    ...(actions.screenshot ? [{ label: "Take Screenshot", accelerator: "CommandOrControl+Shift+2", click: actions.screenshot }] : []),
+    ...(actions.screenshot ? [{ label: "Take Screenshot", accelerator: actions.screenshotAccelerator?.(), click: actions.screenshot }] : []),
     {
       label: "Stop background",
       enabled: Boolean(state && state.running),
@@ -48,7 +48,7 @@ function trayIconPath(iconRoot) {
  * screenshot tool; `stop()` stops the worker.
  * Returns `{refresh, destroy}`, or null without an icon.
  */
-function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop, screenshot,
+function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop, screenshot, screenshotAccelerator,
   setInterval: every = setInterval, clearInterval: cancel = clearInterval, exists = fs.existsSync }) {
   const icon = trayIconPath(iconRoot);
   if (!exists(icon)) return null;
@@ -60,6 +60,7 @@ function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop
   const render = () => tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, {
     open,
     screenshot,
+    screenshotAccelerator,
     stop: async () => {
       await stop();
       await refresh();
@@ -79,6 +80,8 @@ function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop
   const timer = every(() => { void refresh(); }, REFRESH_MS);
   return {
     refresh,
+    // The screenshot key changed (Settings → Keyboard shortcuts).
+    render,
     destroy() {
       cancel(timer);
       tray.destroy();

@@ -1,3 +1,4 @@
+import { execFile } from 'child_process';
 import { BackendClient } from '../ws/client.js';
 import type { PickerKind } from '../screens/repl/types.js';
 import { allSlashCommands } from './registry.js';
@@ -200,6 +201,9 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       return true;
 
     case 'keybindings':
+      // With words (set, add, remove, reset) the worker's shared command
+      // edits keybindings.json; the REPL follows the file and reloads.
+      if (args.length > 0) return false;
       ctx.openPicker('shortcuts');
       return true;
 
@@ -1031,6 +1035,26 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         return true;
       }
       ctx.pushSystem('Usage: /mcp [list|show|add|edit|remove|restart|enable|disable] [name]');
+      return true;
+    }
+
+    case 'terminal-setup': {
+      // Runs the CLI in this terminal's environment: the worker cannot tell
+      // which terminal the TUI is in. Without "apply" it only lists changes.
+      const python = process.env.OPENPROGRAM_CLI_PYTHON;
+      if (!python) {
+        ctx.pushSystem('Run `openprogram terminal-setup` in this terminal.');
+        return true;
+      }
+      const cliArgs = ['-m', 'openprogram', 'terminal-setup'];
+      const named = args.filter((word) => word !== 'apply' && word !== '--apply');
+      if (args.length !== named.length) cliArgs.push('--apply');
+      if (named[0]) cliArgs.push('--terminal', named[0]);
+      execFile(python, cliArgs, { timeout: 30_000 }, (error, stdout, stderr) => {
+        const text = `${stdout}${stderr}`.trim()
+          .replace(/`openprogram terminal-setup --apply( --terminal (\S+))?`/, (_m, _g, name) => `/terminal-setup apply${name ? ` ${name}` : ''}`);
+        ctx.pushSystem(text || (error ? `/terminal-setup failed: ${error.message}` : ''));
+      });
       return true;
     }
 

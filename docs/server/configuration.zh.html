@@ -37,9 +37,12 @@
 <tr><th scope="row"><code translate="no">ui.open_browser</code></th><td><code translate="no">openprogram web</code> 是否打开浏览器</td><td>true</td><td>下次启动</td></tr>
 <tr><th scope="row"><code translate="no">search.default_provider</code></th><td>网页搜索 provider；<code translate="no">auto</code> 选已配置中优先级最高的</td><td>auto</td><td>立即</td></tr>
 <tr><th scope="row"><code translate="no">memory.backend</code></th><td><code translate="no">local</code>，或 <code translate="no">none</code>：无提示词记忆、召回、自动写入、整理和记忆线索</td><td>local</td><td>下次启动</td></tr>
-<tr><th scope="row"><code translate="no">memory.writer.model</code></th><td>后台写入用的 <code translate="no">provider/model</code>；为空跟随默认聊天 agent</td><td>空</td><td>立即</td></tr>
+<tr><th scope="row"><code translate="no">memory.writer.model</code></th><td>后台写入和整理用的 <code translate="no">provider/model</code>；为空则每个对话用它自己的模型写入</td><td>空</td><td>立即</td></tr>
 <tr><th scope="row"><code translate="no">tools.disabled.&lt;name&gt;</code></th><td>单个工具开关</td><td>全部启用</td><td>立即</td></tr>
 <tr><th scope="row"><code translate="no">execution.prevent_idle_sleep</code></th><td>agent 执行期间阻止系统空闲睡眠；Linux 需要 <code translate="no">systemd-inhibit</code></td><td>false</td><td>立即</td></tr>
+<tr><th scope="row"><code translate="no">execution.native_delete</code></th><td>直接删除，不移入<a href="../capabilities/permissions.zh.html#deleted-files">回收站</a></td><td>false</td><td>立即</td></tr>
+<tr><th scope="row"><code translate="no">execution.trash_retention_days</code></th><td>一次运行删掉的文件保留几天；0 表示一直保留</td><td>30</td><td>立即</td></tr>
+<tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>本机回收站超过这个大小就先清最早的运行；0 表示不限</td><td>5120</td><td>立即</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">config list</code> 还显示只读的 <code translate="no">providers.&lt;name&gt;</code> 行；用 <code translate="no">openprogram providers login</code> 或 Providers 页配置。</p>

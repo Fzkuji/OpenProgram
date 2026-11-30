@@ -87,6 +87,7 @@ class Event:
 <pre translate="no"><code>{"hooks": {"turn.stop": [{"command": "python check_done.py", "timeout": 30}]}}</code></pre>
 <p class="note"><code translate="no">config.json</code> 顶层的 <code translate="no">hooks</code> 键。<code translate="no">install_config_hooks()</code> 把 gate 类注册为同步 shell gate，notify 类注册为后台运行器（守护线程，忽略退出码）。修改在 worker 下次重启时生效。</p>
 <p class="note">命令在 macOS 和 Linux 上由 <code translate="no">/bin/sh</code> 运行，在 Windows 上由 bash 运行，没有 bash 时改用 PowerShell 并提示一次。条目可以写 <code translate="no">"shell": "powershell"</code>，或给出 <code translate="no">args</code>，不经 shell 直接运行 <code translate="no">command</code>（<a href="../distribution/windows-command-shell.zh.html#hook-shell">hook 用哪个 shell</a>）。事件以 UTF-8 JSON 从标准输入送入。</p>
+<p class="note">写 <code translate="no">"type": "http"</code> 的条目改为把事件发到 <code translate="no">url</code>，gate 上回复 block 或 403 即拒绝。写 <code translate="no">"type": "prompt"</code> 的条目让后台模型判断 gate 事件，回答 <code translate="no">{"ok", "reason"}</code>。两者出错都放行（<code translate="no">hook_handlers.py</code>）。</p>
 
 <details>
 <summary><code translate="no">turn.stop</code> 续跑循环</summary>
@@ -136,6 +137,7 @@ class Event:
 <tr><th scope="row">注册表</th><td><code translate="no">registry.py</code></td></tr>
 <tr><th scope="row">事件、分发、订阅、进程单例</th><td><code translate="no">bus.py</code>（<code translate="no">get_event_bus()</code>，与 <code translate="no">get_store()</code> 一样的双重检查锁）</td></tr>
 <tr><th scope="row">shell 协议</th><td><code translate="no">shell_hooks.py</code></td></tr>
+<tr><th scope="row">HTTP 和 prompt hook</th><td><code translate="no">hook_handlers.py</code></td></tr>
 <tr><th scope="row">日志</th><td><code translate="no">event_log.py</code></td></tr>
 <tr><th scope="row">桥接</th><td><code translate="no">bridges.py</code></td></tr>
 </tbody>

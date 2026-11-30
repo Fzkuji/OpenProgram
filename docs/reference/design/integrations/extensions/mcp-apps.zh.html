@@ -1,0 +1,125 @@
+<title>MCP Apps</title>
+<meta name="description" content="OpenProgram 如何承载 MCP Apps 视图：能力声明、资源读取、工具块载荷、两层沙箱 frame、postMessage 桥接和回调路径。">
+<h1>MCP Apps</h1>
+<p>OpenProgram 承载 MCP Apps 扩展（<code translate="no">io.modelcontextprotocol/ui</code>，SEP-1865）：工具的 <code translate="no">_meta.ui.resourceUri</code> 指向一个 <code translate="no">ui://</code> 资源时，这段 HTML 视图画在网页聊天的工具卡片里。客户端部分见 <a href="mcp-integration.zh.html">MCP 客户端集成</a>；用户页面是 <a href="../../../../capabilities/mcp-apps.zh.html">MCP Apps</a>。</p>
+
+<h2 id="flow">从工具调用到视图</h2>
+<ol class="flow">
+  <li><strong>Initialize</strong><small>客户端声明扩展</small></li>
+  <li><strong>工具调用</strong><small>模型调用带视图的工具</small></li>
+  <li><strong>resources/read</strong><small>adapter 在调用进行时读取视图</small></li>
+  <li><strong>工具块</strong><small>先作为进度，再随结果带上 <code translate="no">mcp_app</code></small></li>
+  <li><strong>工具卡片</strong><small>两层沙箱 frame</small></li>
+  <li class="flow-end"><strong>回调</strong><small>工具、资源、消息、模型上下文</small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">步骤</th><th scope="col">位置与做法</th></tr></thead>
+<tbody>
+<tr><th scope="row">能力</th><td><code translate="no">AppsClientSession</code>（<code translate="no">extensions/mcp/client.py</code>）在 <code translate="no">initialize</code> 里加上 <code translate="no">capabilities.extensions["io.modelcontextprotocol/ui"] = {"mimeTypes": ["text/html;profile=mcp-app"]}</code>。</td></tr>
+<tr><th scope="row">工具列表</th><td><code translate="no">_meta.ui.visibility</code> 不含 <code translate="no">"model"</code> 的工具不注册为 Agent 工具。<code translate="no">ui://</code> 资源不出现在 <code translate="no">list_resources</code> 里，仍可按 URI 读取。</td></tr>
+<tr><th scope="row">读取</th><td>调用带视图的工具时，adapter（<code translate="no">extensions/mcp/adapter.py</code>）在调用旁边用 <code translate="no">app_view</code>（<code translate="no">extensions/mcp/apps.py</code>）读取资源。视图先到就作为进度更新发出，<code translate="no">{server, tool, resource_uri, html, csp, prefers_border}</code> 放在 <code translate="no">details["mcp_app"]</code>；结束时 <code translate="no">with_result</code> 加上 <code translate="no">tool_result</code>。HTML 上限 2 MiB，原始结果上限 512 KiB；读取失败就只留普通结果。</td></tr>
+<tr><th scope="row">传递</th><td>调用进行时，<code translate="no">event_parsing</code> 把进度更新变成 <code translate="no">tool_view</code> 流事件，<code translate="no">stream_tap</code> 把视图放到正在运行的工具块上。结束时它随 <code translate="no">tool_execution_end</code> 事件到实时的块上，也进入本轮记下的调用（<code translate="no">turn_tally</code>），所以回复的最终写入（<code translate="no">turn_runtime/persistence.py</code>）把它留在存下的块上；transcript 投影再复制到绘制块上（一个可选字段 <code translate="no">Block.mcp_app</code>）。重新加载会再次画出视图。</td></tr>
+<tr><th scope="row">卡片</th><td><code translate="no">McpAppView</code> 取代步骤正文；卡片默认展开，和其他步骤一样可折叠。</td></tr>
+<tr><th scope="row">桥接</th><td><code translate="no">apps/web/lib/chat/mcp-apps/bridge.ts</code> 讲规范的 JSON-RPC：<code translate="no">ui/initialize</code>，然后立刻发工具输入，调用结束时发结果（或 <code translate="no">tool-cancelled</code>），之后主题和宽度变化作为 <code translate="no">host-context-changed</code> 发出。</td></tr>
+<tr><th scope="row">回调</th><td>视图的 <code translate="no">tools/call</code> 走 <code translate="no">POST /api/mcp/apps/call</code> 和 <code translate="no">call_from_app</code>；答复作为 JSON-RPC 结果回到视图。</td></tr>
+<tr><th scope="row">资源</th><td><code translate="no">resources/read</code> 走 <code translate="no">POST /api/mcp/apps/resource</code> 和 <code translate="no">read_for_app</code>，总是在视图自己的服务器上。</td></tr>
+<tr><th scope="row">消息</th><td><code translate="no">ui/message</code> 的文字走对话自己的发送路径（<code translate="no">sendFromTranscript</code>）：空闲时立刻发送，有轮次在跑时像输入框一样排队。</td></tr>
+<tr><th scope="row">模型上下文</th><td><code translate="no">ui/update-model-context</code> 走 <code translate="no">POST /api/mcp/apps/context</code>。<code translate="no">update_model_context</code> 把每个视图最新的文字存在会话上（<code translate="no">runtime/conversation/view_context.py</code>）；下一轮把它作为轮次上下文的 <code translate="no">view_context</code> 附件取走一次。</td></tr>
+</tbody>
+</table>
+
+<h2 id="decisions">决定</h2>
+<table class="stack">
+<thead><tr><th scope="col">决定</th><th scope="col">选择</th><th scope="col">依据</th></tr></thead>
+<tbody>
+<tr><th scope="row">视图放在哪</th><td>工具卡片里，按内容定高，兜底 150 px，最高 800 px</td><td>Antigravity 用同样边界的内联卡片；一个视图只属于一次调用。</td></tr>
+<tr><th scope="row">声明支持</th><td>规范的客户端扩展条目</td><td>Codex 声明同一条目并读取 <code translate="no">_meta.ui.resourceUri</code>；服务器只给声明了的宿主发视图。</td></tr>
+<tr><th scope="row">网络策略</th><td>全部拒绝；只加入资源在 <code translate="no">_meta.ui.csp</code> 里声明的来源</td><td>ZCode 按声明的来源生成策略（<code translate="no">csp.ts</code>）；Antigravity 默认拒绝。</td></tr>
+<tr><th scope="row">视图能调什么</th><td>自己服务器上 <code translate="no">visibility</code> 含 <code translate="no">"app"</code> 的工具，同时最多 4 个</td><td>ZCode 只允许调用所属服务器对 app 可见的工具；Antigravity 限定在该服务器并允许 4 个并发。</td></tr>
+<tr><th scope="row">审批</th><td>沿用对话现有的权限判断。需要询问的调用在对话的会话里为自己开一个执行并发起实时等待，对话里显示和轮次相同的审批卡片，用同一条命令回答；Auto 模式也询问。</td><td>ZCode 把 app 调用送进现有的权限链。Auto 的审查器拿发起调用的那一轮来判断，而视图的调用没有轮次。</td></tr>
+<tr><th scope="row">运行中显示</th><td>视图读到就发出视图和工具输入；结果到达时再发结果</td><td>规范先发 <code translate="no">tool-input</code> 再发 <code translate="no">tool-result</code>；Antigravity 在调用时就挂上视图。</td></tr>
+<tr><th scope="row">消息</th><td>普通的发送路径，只取文字块，32 KiB；每个视图同时只有一条在等</td><td>ZCode 把 <code translate="no">ui/message</code> 变成输入框的后续消息（<code translate="no">pluginUiFollowUp.ts</code>）。</td></tr>
+<tr><th scope="row">模型上下文</th><td>每次工具调用保留最新文字，去掉密钥，16 KiB，下一轮取走一次</td><td>ZCode 每次工具调用保留一份上下文，上限同为 16 KiB（<code translate="no">pluginUiModelContext.ts</code>）。</td></tr>
+<tr><th scope="row">显示模式</th><td>只有内联</td><td>ZCode 的全屏是它自己的侧边窗格，在这里需要新的布局；Antigravity 内联绘制。</td></tr>
+<tr><th scope="row">资源列表里的 <code translate="no">ui://</code></th><td>隐藏，仍可读取</td><td>Claude Code 在列表里跳过 <code translate="no">ui://</code> 资源，按 URI 读取。</td></tr>
+<tr><th scope="row">终端界面</th><td>不显示；显示文字结果</td><td>Codex 的 TUI 和 Antigravity CLI 也不渲染。</td></tr>
+<tr><th scope="row">HTML 在哪加载</th><td>服务器路由 <code translate="no">/mcp-app-frame</code>，再转给内层 <code translate="no">srcdoc</code> frame</td><td>App 页面里的 <code translate="no">srcdoc</code> frame 会继承 App 的脚本策略；路由像 <code translate="no">/visual-frame</code> 一样用响应头给视图设自己的策略，并遵循规范的 sandbox-proxy 消息。</td></tr>
+</tbody>
+</table>
+
+<h2 id="security">安全模型</h2>
+<h3 id="frames">两层 frame</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Frame</th><th scope="col">设置</th></tr></thead>
+<tbody>
+<tr><th scope="row">代理（<code translate="no">/mcp-app-frame</code>）</th><td><code translate="no">sandbox="allow-scripts"</code>、<code translate="no">referrerpolicy="no-referrer"</code>。没有 <code translate="no">allow-same-origin</code>，所以虽由 App 提供，却运行在不透明源里。响应头：视图的 CSP（自带 <code translate="no">sandbox allow-scripts</code>）、拒绝摄像头、麦克风、位置、屏幕捕获、支付、USB 和剪贴板的 <code translate="no">Permissions-Policy</code>、<code translate="no">nosniff</code>、<code translate="no">no-referrer</code>、<code translate="no">no-store</code>。不透明源的请求不带所有者 cookie，所以所有者认证单独放行这个 GET（<code translate="no">owner_auth.MCP_APP_FRAME_PATH</code>），也不套 App 外壳的响应头：这个页面本身不含数据，视图通过 <code translate="no">postMessage</code> 传入。</td></tr>
+<tr><th scope="row">视图（内层 <code translate="no">srcdoc</code>）</th><td><code translate="no">sandbox="allow-scripts"</code>，在第一次 <code translate="no">sandbox-resource-ready</code> 时创建一次；继承代理的 CSP。不能提交表单、弹窗、跳转顶层、下载或弹模态框。它自己跳转时，代理把它移除。</td></tr>
+</tbody>
+</table>
+<h3 id="csp">内容安全策略</h3>
+<pre translate="no" tabindex="0"><code>sandbox allow-scripts; default-src 'none';
+script-src 'unsafe-inline' blob: data: &lt;resourceDomains&gt;;
+style-src 'unsafe-inline' &lt;resourceDomains&gt;;
+img-src / media-src data: blob: &lt;resourceDomains&gt;; font-src data: &lt;resourceDomains&gt;;
+connect-src &lt;connectDomains&gt; | 'none'; frame-src &lt;frameDomains&gt; | 'none';
+base-uri &lt;baseUriDomains&gt; | 'none'; worker-src blob:;
+object-src 'none'; form-action 'none'; frame-ancestors 'self'</code></pre>
+<ul>
+<li>声明的来源必须是 <code translate="no">https</code> 或 <code translate="no">wss</code>，可带 <code translate="no">*.</code> 前缀和端口；<code translate="no">http</code> 和 <code translate="no">ws</code> 只限 <code translate="no">localhost</code>、<code translate="no">127.0.0.1</code> 和 <code translate="no">[::1]</code>。其他一律丢弃。</li>
+<li>从不出现 <code translate="no">'self'</code>，所以视图访问不到 App 的 API。<code translate="no">frame-src 'none'</code> 还阻止视图把自己的 frame 跳转到 App。</li>
+</ul>
+<h3 id="messages">消息校验</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">检查</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">发送方</th><td>卡片只接受 <code translate="no">event.source</code> 是自己代理窗口的消息；代理只在父页面和内层 frame 之间转发。</td></tr>
+<tr><th scope="row">形状</th><td>只接受 JSON-RPC 2.0 对象，其他忽略。</td></tr>
+<tr><th scope="row">顺序</th><td>资源只发一次；<code translate="no">ui/initialize</code> 之前的请求得到 <code translate="no">-32002</code>。</td></tr>
+<tr><th scope="row"><code translate="no">tools/call</code></th><td>名字必须是字符串，参数必须是对象（<code translate="no">-32602</code>）；第五个并发调用被拒。视图只给工具名，服务器由卡片从载荷里补上。</td></tr>
+<tr><th scope="row"><code translate="no">resources/read</code></th><td>URI 必须是非空字符串（<code translate="no">-32602</code>）；服务器取自载荷，读取失败返回 <code translate="no">-32603</code>。</td></tr>
+<tr><th scope="row">消息和上下文</th><td>消息要有 <code translate="no">user</code> 角色和文字（<code translate="no">-32602</code>）；视图上一条消息还在等时，下一条得到 <code translate="no">isError</code>。上下文必须是数组或对象（<code translate="no">-32602</code>）。</td></tr>
+<tr><th scope="row">其他请求</th><td><code translate="no">ui/open-link</code> 只接受 <code translate="no">http</code> 和 <code translate="no">https</code>，用 <code translate="no">noopener</code> 打开；<code translate="no">ui/request-display-mode</code> 总是回答 <code translate="no">inline</code>；尺寸变化会被夹紧；其他方法得到 <code translate="no">-32601</code>。</td></tr>
+</tbody>
+</table>
+<h3 id="call-back">回调检查</h3>
+<p><code translate="no">call_from_app</code> 依次拒绝：</p>
+<ol>
+<li>不存在的对话（路由返回 404）</li>
+<li>未连接的服务器</li>
+<li>不在该服务器上的工具</li>
+<li>不含 <code translate="no">"app"</code> 可见性的工具</li>
+<li><code translate="no">deny</code> 判定</li>
+<li>用户拒绝、或 5 分钟没有回答的 <code translate="no">ask</code> 或 <code translate="no">auto</code> 判定</li>
+</ol>
+<p>判定来自 <code translate="no">permission_decision</code>，用对话的模式和合并后的规则，和模型调用用的是同一个函数；回答“本会话”或“始终”时同样存成规则。拒绝时返回写明原因的 <code translate="no">isError</code> 结果。<code translate="no">read_for_app</code> 只从视图的服务器读取，拒绝空的或过长的 URI 以及超过 2 MiB 的内容。</p>
+<h3 id="verified">在 Chrome 中验证</h3>
+<p><code translate="no">tests/support/mcp_apps/hostile.html</code> 由夹具服务器以 <code translate="no">--hostile</code> 提供，逐项尝试逃逸。在 Chrome 里全部失败：</p>
+<ul>
+<li><code translate="no">localStorage</code>、Cookie、<code translate="no">top.document</code> 和 <code translate="no">parent.document</code> 抛出 <code translate="no">SecurityError</code>；顶层跳转被拒。</li>
+<li>对别的网站和 <code translate="no">/api/mcp/servers</code> 的 <code translate="no">fetch</code> 被 <code translate="no">connect-src</code> 拦下。</li>
+<li>调用 <code translate="no">filesystem__read_file</code> 和 <code translate="no">read_file</code> 因不在该服务器上被拒；读取 <code translate="no">file:///etc/hosts</code> 和 <code translate="no">filesystem://etc/hosts</code> 在视图的服务器上失败；直接 <code translate="no">top.postMessage</code> 得不到答复。</li>
+</ul>
+
+<h2 id="tests">测试</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">文件</th><th scope="col">覆盖</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">tests/unit/programs/mcp/test_mcp_apps.py</code></th><td>URI 和可见性解析、来源过滤、CSP、frame 路由响应头、载荷和上限、事件与块的传递、调用中的视图、回调门槛、ask 和 auto 的结果、读取只限该服务器、有上限且去密钥的上下文由下一轮取走一次</td></tr>
+<tr><th scope="row"><code translate="no">tests/integration/programs/test_mcp_apps.py</code></th><td>对 <code translate="no">tests/support/mcp_apps/counter_server.py</code>：能力协商、只给 app 的工具不注册、视图载荷、<code translate="no">ui://</code> 隐藏但可读、一次调用和一次读取、慢结果之前先到的视图、通过等待命令回答的真实审批卡片</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/agent/turns/test_mcp_app_turn.py</code></th><td>一次真实的轮次：先用 <code translate="no">tool_search</code> 加载延迟工具，再在任务步骤里调用它；视图在实时结果上、在带任务标记的存储块上、在重新加载画出的块上</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/tests/chat/mcp-apps/bridge.test.mjs</code></th><td>握手、调用门槛、畸形消息、并发、链接、资源、消息和队列、模型上下文、运行中开始后的结果、不支持的方法、高度夹紧、上下文变化</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">实现状态</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">项目</th><th scope="col">状态</th></tr></thead>
+<tbody>
+<tr><th scope="row">运行中的内联视图、工具输入和结果、主题、尺寸、链接、回调、资源、消息、模型上下文、审批</th><td>已在网页和桌面聊天实现</td></tr>
+<tr><th scope="row">全屏和画中画</th><td>不提供；宿主总是回答 <code translate="no">inline</code>（见“决定”）</td></tr>
+<tr><th scope="row">部分工具输入</th><td>调用开始后视图拿到完整输入，不在模型写参数时逐段收到</td></tr>
+<tr><th scope="row">视图权限</th><td>摄像头、麦克风等一律拒绝；忽略 <code translate="no">_meta.ui.permissions</code></td></tr>
+<tr><th scope="row">终端界面</th><td>不显示</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="mcp-integration.zh.html">MCP 客户端集成</a></p>

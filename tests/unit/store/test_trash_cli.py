@@ -21,7 +21,7 @@ def test_trash_list_reports_records_and_capture_limit(tmp_path, monkeypatch, cap
     assert entry["id"] in output
     assert str(source) in output
     assert "available" in output
-    assert "cron jobs, background tasks, remote backends" in output
+    assert "Not covered: absolute paths such as /bin/rm" in output
 
 
 def test_trash_restore_finds_record_without_overwriting(tmp_path, monkeypatch, capsys):

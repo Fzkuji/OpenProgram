@@ -12,7 +12,7 @@
 </tbody>
 </table>
 
-<p class="note">全部走云端 provider 使用的 Chat Completions 传输：流式、工具调用、取消、重试和结构化输出。服务器由用户启动；OpenProgram 不安装模型、不分配 GPU、不启动推理服务器。</p>
+<p class="note">全部走云端 provider 使用的 Chat Completions 传输：流式、工具调用、取消、重试和结构化输出。服务器由用户启动，或在打开自动启动后由调用按用户的命令启动；OpenProgram 不安装模型、不分配 GPU，也不停止服务器。</p>
 
 <h2>约定</h2>
 
@@ -35,6 +35,44 @@
 <p>没有 key：显式的 SDK 占位符防止回退到环境变量，每个 Chat Completions 请求都省略 Authorization 头。必须按请求省略，因为 SDK 认证校验器不认只移除默认头的做法。有 key：使用配置的服务器 key。云端请求仍需各自的凭据。</p>
 </details>
 
+<h2 id="server-start">按需启动服务器</h2>
+
+<ol class="flow fig-narrow">
+  <li><strong>发往本地 Provider 的请求</strong><small><code translate="no">stream_simple_with_provider</code>，在适配器之前</small></li>
+  <li class="via"><code translate="no">providers.&lt;id&gt;.server.autostart</code> 为 true，且本机地址没有响应</li>
+  <li><strong>启动命令</strong><small>独立会话，输出到 <code translate="no">logs/local-server-&lt;id&gt;.log</code></small></li>
+  <li class="via">每 0.25 秒查询一次模型列表，最多 45 秒</li>
+  <li class="flow-end"><strong>请求继续</strong><small>或者这一轮带着原因结束</small></li>
+</ol>
+<p class="note">代码：<code translate="no">models/providers/streaming/local_server.py</code>；<code translate="no">models/providers/streaming/stream.py</code> 里的调用点；设置在 <code translate="no">models/providers/settings/storage.py</code> 和 Worker 的 Provider 配置路由；CLI <code translate="no">interfaces/cli/commands/providers/local_server.py</code>。测试：<code translate="no">tests/component/providers/test_local_server_autostart.py</code>，用一个会响应 <code translate="no">/v1/models</code> 的假服务程序。用户页面：<a href="../../../../models/local-models.zh.html">本地模型</a>。</p>
+
+<h3 id="server-rules">规则</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">设置</th><td><code translate="no">providers.&lt;id&gt;.server</code>：<code translate="no">autostart</code>（布尔，默认关）和 <code translate="no">command</code>（参数列表，或按 shell 规则拆分的一个字符串）。只有本地 Provider 接受。修改后清除记住的失败</td></tr>
+<tr><th scope="row">默认命令</th><td><code translate="no">shutil.which</code> 找得到程序时，Ollama 用 <code translate="no">ollama serve</code>，LM Studio 用 <code translate="no">lms server start</code>。vLLM、llama.cpp 和自定义服务没有默认值：命令里要写模型</td></tr>
+<tr><th scope="row">什么时候运行</th><td>只在打开自动启动、地址是本机、缓存的探测结果（最多 2 秒前）显示没在运行时。远程地址从不启动。廉价检查先读 Provider 配置，没设这一项的 Provider 没有额外开销</td></tr>
+<tr><th scope="row">并发</th><td>每个 Base URL 一把锁；等过锁的调用启动前再探测一次，并行调用只启动一次</td></tr>
+<tr><th scope="row">就绪</th><td>服务能列出模型。以 0 退出的启动器（<code translate="no">lms server start</code>）继续等；非 0 退出立即结束等待，附日志最后五行</td></tr>
+<tr><th scope="row">失败</th><td><code translate="no">LocalServerStartError</code>，写明 Provider、地址、命令和日志路径。记住 60 秒，一轮里的重试不会每次都等满 45 秒</td></tr>
+<tr><th scope="row">停止</th><td>从不。已经在响应的服务不碰；这里启动的服务在独立会话里运行，Worker 停了它也继续，和用户在终端里启动的一样。Worker 只回收它的退出状态</td></tr>
+<tr><th scope="row">授权</th><td>不弹确认。打开设置就是同意；命令是用户自己的</td></tr>
+</tbody>
+</table>
+
+<h3 id="server-peers">为什么这样做</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">同类项目</th><th scope="col">做法，以及我们取什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">Hermes</th><td><code translate="no">hermes_cli/local_runtime/supervisor.py</code> 自己管一个 llama-server：选端口、下载程序、最多等 120 秒 <code translate="no">/health</code>，负责停止它和子进程。那是一个模型运行时；OpenProgram 连接用户选的服务，所以只取有上限的就绪等待和日志文件</td></tr>
+<tr><th scope="row">Pi</th><td>llama.cpp 路由按需加载模型，但服务由用户启动（docs/llama-cpp.md）。自动启动补上这一步，不接管生命周期</td></tr>
+<tr><th scope="row">Copilot CLI</th><td>发现正在运行的 Ollama，不启动它。发现保持不变；启动按 Provider 单独开启</td></tr>
+</tbody>
+</table>
+
 <h2 id="status">实现状态</h2>
 
 <p>尚未对真实本地部署的模型做端到端推理；这需要运维方提供服务器。</p>
+
+<p>设置可从 CLI（<code translate="no">openprogram providers local-server</code>）和 Provider 配置路由（<code translate="no">server_autostart</code>、<code translate="no">server_command</code>）修改。Web 的 Provider 面板还没有对应控件。</p>

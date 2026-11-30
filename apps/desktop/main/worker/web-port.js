@@ -28,6 +28,8 @@ function validPort(value) {
   return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : null;
 }
 
+// The port files are read synchronously at module init, before any window
+// exists, and are a few bytes each.
 function settingsPort(stateDir) {
   try {
     const config = JSON.parse(fs.readFileSync(path.join(stateDir, "config.json"), "utf8"));

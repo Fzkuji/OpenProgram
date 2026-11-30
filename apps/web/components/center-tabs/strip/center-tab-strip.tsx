@@ -16,11 +16,11 @@
  * Closing a tab with unsaved edits (dirty=true, set by the file
  * editor) saves the document first; a failed save keeps the tab open.
  */
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CirclePlus, LayoutGrid, Plus, SquarePen } from "lucide-react";
 
-import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
 import { topLevelTabs } from "@/lib/browser/web-tab/web-page-management";
 import { PageNavigation } from "../browser/toolbar/page-navigation";
 import { usePhoneViewport } from "@/lib/layout/phone";
@@ -217,6 +217,37 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   tabMenuRef.current = tabMenu;
   const { splitPickerTabId, splitPickerHost, setSplitPickerTabId } = menu;
 
+  // Each TabItem is memoized (tab-items.tsx), so a strip render redraws only
+  // the tabs whose own props changed. Its handlers therefore must not change
+  // per render: these forward to the newest ones, installed after each commit
+  // (events and animation ends only arrive after it).
+  const latestHandlers = useRef({
+    onTabClickFromPointer,
+    onTabClose,
+    finishClose,
+    onTabPointerDown,
+    openTabMenu: menu.openTabMenu,
+  });
+  useLayoutEffect(() => {
+    latestHandlers.current = {
+      onTabClickFromPointer,
+      onTabClose,
+      finishClose,
+      onTabPointerDown,
+      openTabMenu: menu.openTabMenu,
+    };
+  });
+  const [tabHandlers] = useState(() => ({
+    onActivate: (tab: CenterTab) => latestHandlers.current.onTabClickFromPointer(tab),
+    onClose: (event: React.SyntheticEvent, tab: CenterTab) =>
+      latestHandlers.current.onTabClose(event, tab),
+    onExited: (tab: CenterTab) => latestHandlers.current.finishClose(tab),
+    onDragPointerDown: (...args: Parameters<typeof onTabPointerDown>) =>
+      latestHandlers.current.onTabPointerDown(...args),
+    onOpenMenu: (...args: Parameters<typeof menu.openTabMenu>) =>
+      latestHandlers.current.openTabMenu(...args),
+  }));
+
   const overviewMode = useCanvasOverview((s) => s.mode);
   const visibleTabs = topLevelTabs(tabs, groups);
   const stripFocusId = visibleTabs.some(tab => tab.id === focusedTabId)
@@ -376,14 +407,14 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
               closing={closingIds.has(tab.id)}
               label={labelOf(tab, t, text)}
               closeLabel={text("Close tab", "关闭标签")}
-              onActivate={onTabClickFromPointer}
+              onActivate={tabHandlers.onActivate}
               onFocusTab={setFocusedTabId}
-              onOpenMenu={menu.openTabMenu}
-              onClose={onTabClose}
-              onExited={finishClose}
+              onOpenMenu={tabHandlers.onOpenMenu}
+              onClose={tabHandlers.onClose}
+              onExited={tabHandlers.onExited}
               dragSubject={{ kind: "tab", tabIds: [tab.id] }}
               shiftX={liveShifts.get(entry.id) ?? 0}
-              onDragPointerDown={onTabPointerDown}
+              onDragPointerDown={tabHandlers.onDragPointerDown}
             />
           );
         })}

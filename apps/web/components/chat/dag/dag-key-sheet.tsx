@@ -17,8 +17,11 @@ import { useTranslation } from "@/lib/i18n";
 import { GROUP_LABEL, MENU_PANEL, MENU_TRAILING } from "@/components/ui/menu/menu-styles";
 import { MenuKey, type MenuKeys } from "@/components/ui/menu/menu-parts";
 import { keySheetOpen, setKeySheet, subscribeKeySheet } from "@/lib/runtime-bridge/dag/interaction/selection/key-sheet";
+import { formatSequence } from "@/lib/keybindings/core";
+import { useKeybindings } from "@/lib/keybindings/use-keybindings";
 
-type Row = [en: string, zh: string, keys: MenuKeys[]];
+/** A gesture written in words, or the id of a shortcut-table action whose keys show. */
+type Row = [en: string, zh: string, keys: MenuKeys[] | string];
 
 const GROUPS: [en: string, zh: string, rows: Row[]][] = [
   ["Mouse and trackpad", "鼠标与触控板", [
@@ -29,18 +32,19 @@ const GROUPS: [en: string, zh: string, rows: Row[]][] = [
     ["Zoom", "缩放", [{ key: "Wheel" }, { key: "Pinch" }]],
   ]],
   ["Camera", "镜头", [
-    ["Find the working agent", "找到正在工作的 agent", [{ key: "F" }]],
-    ["Show the whole graph", "显示整张图", [{ key: "1", shift: true }]],
-    ["Back to 100%", "回到 100%", [{ key: "0", shift: true }]],
-    ["Zoom in / out", "放大 / 缩小", [{ key: "+" }, { key: "−" }]],
-    ["Hide / show the minimap", "隐藏 / 显示小地图", [{ key: "M" }]],
+    ["Find the working agent", "找到正在工作的 agent", "graph.focusAgent"],
+    ["Show the whole graph", "显示整张图", "graph.fit"],
+    ["Back to 100%", "回到 100%", "graph.resetZoom"],
+    ["Zoom in", "放大", "graph.zoomIn"],
+    ["Zoom out", "缩小", "graph.zoomOut"],
+    ["Hide / show the minimap", "隐藏 / 显示小地图", "graph.minimap"],
     ["Leave full screen", "退出全屏", [{ key: "Esc" }]],
   ]],
   ["Selection", "选择", [
-    ["Fit the selection", "缩放到所选", [{ key: "2", shift: true }]],
-    ["Delete", "删除", [{ key: "⌫" }]],
-    ["Clear", "取消选择", [{ key: "Esc" }]],
-    ["Undo the delete", "撤销删除", [{ key: "Z", mod: true }]],
+    ["Fit the selection", "缩放到所选", "graph.frameSelection"],
+    ["Delete", "删除", "graph.delete"],
+    ["Clear", "取消选择", "graph.clearSelection"],
+    ["Undo the delete", "撤销删除", "graph.undoDelete"],
   ]],
 ];
 
@@ -68,6 +72,7 @@ export function useKeySheetOpen(): boolean {
 export function DagKeySheet() {
   const { text } = useTranslation();
   const open = useKeySheetOpen();
+  const bindings = useKeybindings().resolved;
   useEffect(() => () => setKeySheet(false), []);
   return (
     <AnimatePresence>
@@ -81,7 +86,10 @@ export function DagKeySheet() {
             <div key={en} className="flex min-h-(--ui-button-h-sm) items-center gap-1.5 px-1.5 py-1 text-fs-xs">
               <span className="flex-1 whitespace-nowrap">{text(en, zh)}</span>
               <span className={MENU_TRAILING}>
-                {keys.map((k) => (
+                {typeof keys === "string" ? (bindings.byAction[keys] ?? []).map((sequence) => {
+                  const label = formatSequence(sequence, bindings.platform);
+                  return <MenuKey key={label} label={label} />;
+                }) : keys.map((k) => (
                   <MenuKey key={k.key} keys={{ ...k, key: GESTURE[k.key] ? text(k.key, GESTURE[k.key]) : k.key }} />
                 ))}
               </span>

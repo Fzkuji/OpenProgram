@@ -1,0 +1,75 @@
+<title>OpenTelemetry export</title>
+<meta name="description" content="Send traces of turns, model calls and tool calls, with token, cost and tool metrics, to your own OpenTelemetry collector over OTLP.">
+<meta name="covers" content="openprogram/operations/telemetry/">
+<h1>OpenTelemetry export</h1>
+
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 150" role="img" aria-label="Each turn becomes one trace: an invoke_agent span with chat spans for model calls and execute_tool spans for tool calls under it. The worker sends traces and metrics over OTLP to your collector only.">
+  <defs><marker id="ot-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="0" y="10" width="330" height="130" rx="8"/>
+  <text class="t-big" x="18" y="40">invoke_agent openprogram</text>
+  <text class="t-soft" x="18" y="60">one turn: tokens, cost, outcome</text>
+  <path class="ln-faint" d="M30 68V122M30 90H50M30 122H50"/>
+  <text class="t-cmd" x="58" y="95">chat &lt;model&gt;</text>
+  <text class="t-cmd" x="58" y="127">execute_tool &lt;tool&gt;</text>
+  <line class="ln" x1="340" y1="75" x2="440" y2="75" marker-end="url(#ot-a)"/>
+  <text class="t-soft" x="352" y="64">OTLP</text>
+  <text class="t-big" x="452" y="70">Your collector</text>
+  <text class="t-soft" x="452" y="92">Jaeger, Grafana, Langfuse,</text>
+  <text class="t-soft" x="452" y="112">Phoenix, Datadog …</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>invoke_agent openprogram</strong><small>one turn: tokens, cost, outcome; chat and execute_tool spans under it</small></li>
+  <li class="flow-end"><strong>Your collector</strong><small>over OTLP</small></li>
+</ol>
+</figure>
+
+<h2 id="turn-on">Turn on</h2>
+<p>Off by default. Nothing is sent anywhere until you turn it on; then the data goes only to the collector you name. Settings apply when the worker starts.</p>
+<pre translate="no"><code>openprogram config set telemetry.otel.enabled true
+openprogram config set telemetry.otel.endpoint http://localhost:4318
+openprogram restart</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Setting</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">telemetry.otel.enabled</code></th><td>Export traces and metrics. <code translate="no">OPENPROGRAM_ENABLE_TELEMETRY=1</code> also turns it on; <code translate="no">OTEL_SDK_DISABLED=true</code> keeps it off</td></tr>
+<tr><th scope="row"><code translate="no">telemetry.otel.endpoint</code></th><td>The collector's base address; <code translate="no">/v1/traces</code> and <code translate="no">/v1/metrics</code> are added for HTTP. Empty: <code translate="no">OTEL_EXPORTER_OTLP_ENDPOINT</code>, then <code translate="no">localhost</code></td></tr>
+<tr><th scope="row"><code translate="no">telemetry.otel.protocol</code></th><td><code translate="no">auto</code>, <code translate="no">http/protobuf</code> or <code translate="no">grpc</code>. <code translate="no">auto</code> reads <code translate="no">OTEL_EXPORTER_OTLP_PROTOCOL</code>, then uses <code translate="no">http/protobuf</code></td></tr>
+<tr><th scope="row"><code translate="no">telemetry.otel.headers</code></th><td>Headers for every export, such as an <code translate="no">Authorization</code> header. Empty: <code translate="no">OTEL_EXPORTER_OTLP_HEADERS</code></td></tr>
+<tr><th scope="row"><code translate="no">telemetry.otel.log_user_prompts</code></th><td>Add the prompt text to each turn</td></tr>
+<tr><th scope="row"><code translate="no">telemetry.otel.log_tool_details</code></th><td>Add tool arguments and result text to each tool call</td></tr>
+</tbody>
+</table>
+<p class="note">The other standard variables work too: <code translate="no">OTEL_SERVICE_NAME</code>, <code translate="no">OTEL_RESOURCE_ATTRIBUTES</code>, <code translate="no">OTEL_METRIC_EXPORT_INTERVAL</code>, and <code translate="no">OTEL_TRACES_EXPORTER=none</code> or <code translate="no">OTEL_METRICS_EXPORTER=none</code> to send only one of the two. The App exports over HTTP; gRPC needs a source install with the <code translate="no">telemetry-grpc</code> extra.</p>
+
+<h2 id="what-is-sent">What is sent</h2>
+<table class="stack">
+<thead><tr><th scope="col">Span</th><th scope="col">Attributes</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">invoke_agent openprogram</code></th><td>Session, turn, prompt length, total tokens and cost, model and tool call counts, outcome</td></tr>
+<tr><th scope="row"><code translate="no">chat &lt;model&gt;</code></th><td>Provider, model, input, output and cache tokens, cost, time to first token, outcome. A title, compaction or memory write is its own span under the turn</td></tr>
+<tr><th scope="row"><code translate="no">execute_tool &lt;tool&gt;</code></th><td>Tool name, call id, duration, result length, outcome</td></tr>
+</tbody>
+</table>
+<table class="stack">
+<thead><tr><th scope="col">Metric, each named <code translate="no">openprogram.</code> + this</th><th scope="col">Labels</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">token.usage</code></th><td><code translate="no">type</code> (input, output, cache_read, cache_write), model, provider, call_kind</td></tr>
+<tr><th scope="row"><code translate="no">cost.usage</code> (USD)</th><td>model, provider, call_kind</td></tr>
+<tr><th scope="row"><code translate="no">model.request.count</code></th><td>model, provider, call_kind</td></tr>
+<tr><th scope="row"><code translate="no">tool.call.count</code>, <code translate="no">tool.call.duration</code> (ms)</th><td>tool, outcome</td></tr>
+<tr><th scope="row"><code translate="no">turn.count</code>, <code translate="no">turn.duration</code> (ms)</th><td>outcome</td></tr>
+<tr><th scope="row"><code translate="no">session.count</code></th><td></td></tr>
+</tbody>
+</table>
+<p class="note">Span names and <code translate="no">gen_ai.*</code> attributes follow the OpenTelemetry GenAI semantic conventions, so GenAI views in collectors read them as they are.</p>
+
+<h2 id="content">Prompts and tool content</h2>
+<dl class="pairs">
+<dt>Default</dt><dd>No prompt, reply, tool argument or tool result leaves the computer: only lengths, names, counts and timings</dd>
+<dt>Opted in</dt><dd>Text passes through secret removal (API keys, tokens, private keys, passwords in assignments) and is cut at 64 KiB</dd>
+<dt>Never</dt><dd>Credentials, and the export headers, which go only to the collector</dd>
+</dl>
+<p class="note">Prompt text is taken from messages typed in an OpenProgram window; a turn started from a channel carries only its length.</p>
+
+<p class="next"><a href="configuration.html">Configuration</a> · <a href="troubleshooting.html">Troubleshooting</a></p>

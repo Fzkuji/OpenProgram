@@ -11,7 +11,7 @@
  * (`enteringIds` / `closingIds`) that the strip renders from.
  */
 import { preloadSession } from "@/lib/tabs/navigation/preload-session";
-import { isMacPlatform } from "@/lib/shortcut-keys";
+import { registerShortcut } from "@/lib/keybindings/registry";
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
@@ -35,7 +35,7 @@ import { pushPath } from "@/lib/nav/shallow-nav";
 import { navigate } from "@/lib/nav/navigate";
 import { cancelTabRouteNavigation, navigateTabRoute } from "@/lib/tabs/navigation/route";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
-import { shortcutForKey, tabForShortcut, type TabShortcut } from "@/lib/tabs/navigation/tab-shortcuts";
+import { TAB_SHORTCUT_ACTIONS, tabForShortcut, type TabShortcut } from "@/lib/tabs/navigation/tab-shortcuts";
 import { useTranslation } from "@/lib/i18n";
 import { selectTabsReadyForHumanClose } from "@/lib/browser/control/browser-control";
 import { documentControllers } from "@/lib/files/document/document-controller";
@@ -124,6 +124,7 @@ export function useTabLifecycle({
   // in the previous list and gone now — a merely stale localStorage
   // restore or a not-yet-loaded list must not close tabs.
   const prevConvIds = useRef<Set<string> | null>(null);
+  const prevTitles = useRef<Map<string, string>>(new Map());
   // 退场动画按 id 维持，标题/dirty 等 immutable 更新不能取消关闭；同时
   // 保存开始关闭时的实例，标题/dirty 等 immutable 更新不能取消关闭。
   const closingInstances = useRef<Map<string, CenterTab>>(new Map());
@@ -163,9 +164,17 @@ export function useTabLifecycle({
     for (const id of prev ?? []) {
       if (!ids.has(id)) useCenterTabs.getState().removeSessionFromHistory(id);
     }
+    // Only a title that changed since the last pass renames: every rename
+    // is a store write the whole tab strip hears, and the list changes on
+    // each conversation's every update (a load, an unread mark).
+    const titles = prevTitles.current;
     for (const [id, conversation] of Object.entries(conversations)) {
-      if (conversation.title) renameSessionTab(id, conversation.title);
+      const title = conversation.title;
+      if (!title || titles.get(id) === title) continue;
+      titles.set(id, title);
+      renameSessionTab(id, title);
     }
+    for (const id of titles.keys()) if (!ids.has(id)) titles.delete(id);
   }, [conversations, renameSessionTab]);
 
   /** Navigate the live chat to a session tab's conversation — the
@@ -503,18 +512,14 @@ export function useTabLifecycle({
       const shortcut = (event as CustomEvent<TabShortcut | null>).detail;
       if (shortcut?.action) runShortcut(shortcut);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || desktopBridge()) return;
-      const shortcut = shortcutForKey(event, isMacPlatform());
-      if (!shortcut) return;
-      event.preventDefault();
-      runShortcut(shortcut);
-    };
+    // In the desktop App these are the menu's accelerators, which arrive as
+    // `op-tab-shortcut`; the registry leaves them to the menu there.
+    const unregister = Object.entries(TAB_SHORTCUT_ACTIONS)
+      .map(([id, shortcut]) => registerShortcut(id, () => runShortcut(shortcut)));
     window.addEventListener("op-tab-shortcut", onShortcut);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
+      for (const off of unregister) off();
       window.removeEventListener("op-tab-shortcut", onShortcut);
-      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("op-desktop-close-tab", onDesktopClose);
       window.removeEventListener("op-desktop-reload", onDesktopReload);
       window.removeEventListener("op-close-center-tabs", onCloseTabs);

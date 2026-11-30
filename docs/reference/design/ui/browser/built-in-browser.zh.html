@@ -78,6 +78,7 @@
 <tr><th scope="row">加载</th><td>刷新变成强调色的 Lucide X，名称为“停止加载”，工具栏下方有不确定进度细条，不显示百分比，不改变高度。减少动态效果时静止。完成、失败、取消后恢复刷新。</td></tr>
 <tr><th scope="row">未保存的网页</th><td>被阻止的刷新或导航（<code translate="no">will-prevent-unload</code>）在所属窗口弹原生对话框。“留在此页”是默认和取消项；“离开此页”只放行这一次操作。没有所属窗口、已销毁或对话框失败时保留网页。不在聚焦窗口里显示的网页直接离开，不弹对话框：没有人在场回答，对话框还会挡到用户正在做的事前面。关闭标签和退出 App 不在此列。</td></tr>
 <tr><th scope="row">标签图标</th><td>解码出可见像素时用站点图标，否则用带动画的 Lucide 浏览器图标。主进程经页面 session 读取：HTTP(S) 和图片 data，256 KiB，五秒，以 data URL 返回，以便渲染进程识别全透明图标。导航和销毁取消读取，过期结果不生效。快照带站点图标；历史保留原 URL。</td></tr>
+<tr><th scope="row">图标大小</th><td>能解码的图标缩成 32 px PNG（几 KB）；解码不了的（SVG、macOS 上的 ICO）不超过 16 KiB 才保留，否则不要。标签和书签存储不存超过 24 K 字符的图标，标签内容没变时不重写。</td></tr>
 <tr><th scope="row">查找、缩放、打印</th><td>只作用于发起窗口所拥有的那个 WebTab。查找有上一个、下一个、计数和关闭，关闭时清除选区。<code translate="no">⌘/Ctrl+F</code>、<code translate="no">⌘/Ctrl++/-/0</code>、<code translate="no">⌘/Ctrl+P</code> 与菜单一致。旧外壳缺 IPC 时禁用对应操作。</td></tr>
 <tr><th scope="row">打印</th><td>先走系统打印；失败或没有打印机时，弹所属窗口的存为 PDF 对话框。取消不写文件；打印成功不再生成 PDF。PDF 先写唯一临时文件再替换目标，失败时保留原文件。</td></tr>
 </tbody>

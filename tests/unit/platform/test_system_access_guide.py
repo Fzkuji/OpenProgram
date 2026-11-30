@@ -189,6 +189,8 @@ def test_helper_runs_as_the_worker_executable(monkeypatch):
         def __init__(self, command, **kwargs):
             commands.append((command, kwargs))
     monkeypatch.setattr(system_access, '_native_executor', lambda: '/runtime/OpenProgram')
+    monkeypatch.setattr(system_access, '_native_identity', lambda: {
+        'bundle_path': '/runtime/identity/OpenProgram.app', 'application': 'OpenProgram'})
     monkeypatch.setattr(guide.subprocess, 'Popen', Popen)
     guide._launch('accessibility')
     command, kwargs = commands[0]
@@ -196,6 +198,26 @@ def test_helper_runs_as_the_worker_executable(monkeypatch):
     assert command[-1] == 'accessibility'
     assert 'openprogram.host.system_access.guide' in command[-2]
     assert kwargs['start_new_session'] is True
+    # The helper is a bare interpreter: the worker names the bundle to drag.
+    assert kwargs['env'][guide.GRANTED_APP_ENV] == '/runtime/identity/OpenProgram.app'
+
+
+def test_a_worker_outside_a_bundle_offers_nothing_to_drag(monkeypatch):
+    monkeypatch.setattr(system_access, '_native_identity', lambda: {
+        'executable': '/venv/bin/python', 'bundle_path': '/venv/bin'})
+    monkeypatch.setattr(guide.subprocess, 'Popen', lambda *a, **k: pytest.fail('no helper without a bundle'))
+    assert guide._launch('accessibility') is None
+
+
+def test_helper_reads_the_name_from_the_handed_bundle(monkeypatch, tmp_path):
+    import plistlib
+    bundle = tmp_path / 'OpenProgram Dev.app'
+    (bundle / 'Contents').mkdir(parents=True)
+    (bundle / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleName': 'OpenProgram Dev'}))
+    monkeypatch.setenv(guide.GRANTED_APP_ENV, str(bundle))
+    assert guide._helper_application() == (str(bundle), 'OpenProgram Dev')
+    monkeypatch.setenv(guide.GRANTED_APP_ENV, '/venv/bin')
+    assert guide._helper_application() == ('', 'OpenProgram')
 
 
 def test_helper_refuses_a_capability_without_a_list():

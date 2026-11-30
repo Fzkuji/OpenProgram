@@ -1,0 +1,114 @@
+<title>Python SDK</title>
+<meta name="description" content="Drive the running OpenProgram from a Python script: conversations, streamed replies, approvals, stopping, and Program runs.">
+<meta name="covers" content="openprogram/interfaces/sdk/">
+<h1>Python SDK</h1>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 190" role="img" aria-label="Your Python script uses openprogram.interfaces.sdk, which connects to the same Worker on port 18100 that the App, the Web UI and the TUI use. The Worker runs the turn with the Agent's model, tools and permissions, stores it as a conversation, and streams events back to the script: text, tool calls, approvals, the result.">
+  <defs><marker id="sdk-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="0" y="20" width="200" height="70" rx="8"/>
+  <text class="t-big" x="16" y="48">Your script</text>
+  <text class="t-cmd notranslate" translate="no" x="16" y="72">OpenProgram()</text>
+  <line class="ln" x1="200" y1="45" x2="276" y2="45" marker-end="url(#sdk-a)"/>
+  <line class="ln" x1="280" y1="68" x2="204" y2="68" marker-end="url(#sdk-a)"/>
+  <rect class="tile" x="280" y="20" width="200" height="70" rx="8"/>
+  <text class="t-big" x="296" y="48">Worker</text>
+  <text class="t-soft" x="296" y="72">the App's, port 18100</text>
+  <line class="ln" x1="480" y1="55" x2="526" y2="55" marker-end="url(#sdk-a)"/>
+  <rect class="tile" x="530" y="20" width="150" height="70" rx="8"/>
+  <text class="t-big" x="546" y="48">Conversation</text>
+  <text class="t-soft" x="546" y="72">in every sidebar</text>
+  <text class="t-soft" x="0" y="130">sends: messages, answers, stops</text>
+  <text class="t-soft" x="280" y="130">streams: text, tool calls, approvals, result</text>
+  <text class="t-soft" x="0" y="170">Same models, permissions and memory as the App; continue the conversation there.</text>
+</svg>
+<ol class="flow fig-narrow">
+<li><strong>Your script</strong><small><code translate="no">OpenProgram()</code> sends messages, answers and stops</small></li>
+<li><strong>Worker</strong><small>the App's, port 18100; streams text, tool calls, approvals and the result</small></li>
+<li class="flow-end"><strong>Conversation</strong><small>stored; shows in every sidebar</small></li>
+</ol>
+</figure>
+<p>The SDK ships with OpenProgram; nothing else to install. It finds this profile's Worker and starts one if none runs.</p>
+<pre translate="no" tabindex="0"><code>from openprogram.interfaces.sdk import OpenProgram
+
+with OpenProgram() as op:
+    result = op.session().run("Summarise README.md")
+    print(result.text, result.usage)</code></pre>
+<p class="note">With no approval handler, <code translate="no">run()</code> is unattended: a step that would ask for approval is refused at once, as with <code translate="no">openprogram --print</code>.</p>
+<h2 id="streaming">Stream a reply</h2>
+<pre translate="no" tabindex="0"><code>import asyncio
+from openprogram.interfaces.sdk import AsyncOpenProgram, TextDelta, ToolCall
+
+async def main():
+    async with AsyncOpenProgram() as op:
+        turn = await op.session().send("List the open TODOs")
+        async for event in turn:
+            if isinstance(event, TextDelta):
+                print(event.text, end="", flush=True)
+            elif isinstance(event, ToolCall):
+                print(f"\n[{event.name}] {event.arguments}")
+        result = await turn.result()
+
+asyncio.run(main())</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Event</th><th scope="col">When</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">TurnStarted</code></th><td>The Worker took the message; names the execution</td></tr>
+<tr><th scope="row"><code translate="no">StatusChanged</code></th><td><code translate="no">running</code>, <code translate="no">paused</code> (waiting for an answer), <code translate="no">cancelling</code>, …</td></tr>
+<tr><th scope="row"><code translate="no">TextDelta</code>, <code translate="no">ThinkingDelta</code></th><td>A piece of the reply, or of visible reasoning</td></tr>
+<tr><th scope="row"><code translate="no">ToolCall</code>, <code translate="no">ToolResult</code></th><td>A tool call and its output, matched by <code translate="no">id</code></td></tr>
+<tr><th scope="row"><code translate="no">ApprovalRequest</code>, <code translate="no">Question</code></th><td>The turn waits for you; see below</td></tr>
+<tr><th scope="row"><code translate="no">UsageUpdate</code></th><td>The turn's tokens, as it ends; also <code translate="no">result.usage</code></td></tr>
+</tbody></table>
+<p>The blocking client is the same: <code translate="no">for event in session.send(...)</code>, then <code translate="no">turn.result()</code>.</p>
+<h2 id="approvals">Answer approvals</h2>
+<pre translate="no" tabindex="0"><code>def decide(request):
+    print(request.tool, request.arguments, request.risk_level)
+    return input("Allow? [y/N] ") == "y"      # or a scope: "session", "always"
+
+with OpenProgram() as op:
+    op.session().run("Deploy the docs", permission_mode="ask", on_approval=decide)</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Method</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">request.approve(scope="once")</code></th><td>The call runs; <code translate="no">request.scopes</code> lists the wider grants the Worker offers</td></tr>
+<tr><th scope="row"><code translate="no">request.deny(reason)</code></th><td>The call is refused; the reason reaches the model</td></tr>
+<tr><th scope="row"><code translate="no">question.answer(value)</code>, <code translate="no">question.decline()</code></th><td>A question from the Agent; <code translate="no">on_question=</code> in <code translate="no">run()</code></td></tr>
+</tbody></table>
+<p class="note">An approval answered here is answered in the App too, and the other way round. The first answer counts; a later one raises <code translate="no">CommandRejected</code>.</p>
+<h2 id="stop">Stop a turn</h2>
+<pre translate="no" tabindex="0"><code>turn = session.send("Rewrite every test")
+...
+turn.cancel()
+assert turn.result().status == "cancelled"   # result.text: what was written before the stop</code></pre>
+<h2 id="conversations">Conversations, Agents, models</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Call</th><th scope="col">Returns</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">op.session()</code></th><td>A new conversation, created by its first message; <code translate="no">agent="reviewer"</code> binds a saved Agent, <code translate="no">project=</code> a project</td></tr>
+<tr><th scope="row"><code translate="no">op.session(id)</code></th><td>An existing one, to continue; <code translate="no">.messages()</code> reads it</td></tr>
+<tr><th scope="row"><code translate="no">op.sessions()</code></th><td>Every conversation, newest first</td></tr>
+<tr><th scope="row"><code translate="no">op.agents()</code>, <code translate="no">op.models()</code></th><td>Saved Agents; models enabled in Settings, as <code translate="no">provider/model</code></td></tr>
+<tr><th scope="row"><code translate="no">send(text, model=, effort=, permission_mode=)</code></th><td>Overrides for one turn; <code translate="no">session.set_model()</code> keeps a model for the conversation</td></tr>
+<tr><th scope="row"><code translate="no">send(text, response_format=)</code></th><td>A JSON schema; the value is <code translate="no">result.structured_output</code></td></tr>
+</tbody></table>
+<h2 id="programs">Run a Program</h2>
+<pre translate="no" tabindex="0"><code>with OpenProgram() as op:
+    run = op.run_program("research", {"topic": "agent sandboxes"})
+    print(run.result().output)</code></pre>
+<p>It runs as the Programs page runs it: a code node in a conversation, in its own process on the Worker.</p>
+<h2 id="errors">Errors</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Error</th><th scope="col">When</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">WorkerNotFound</code></th><td>No Worker, and <code translate="no">start=False</code> or it did not start</td></tr>
+<tr><th scope="row"><code translate="no">AuthenticationError</code></th><td>The token was refused: a token from an earlier Worker, or a wrong one</td></tr>
+<tr><th scope="row"><code translate="no">TurnRefused</code></th><td>The message was not taken, for example the conversation is busy; <code translate="no">code</code> says why</td></tr>
+<tr><th scope="row"><code translate="no">TurnFailed</code></th><td>The turn ran and failed, usually the model; <code translate="no">retryable</code> and <code translate="no">kind</code></td></tr>
+<tr><th scope="row"><code translate="no">ProgramNotFound</code>, <code translate="no">ProgramFailed</code></th><td>No such Program entry; the run ended in error</td></tr>
+<tr><th scope="row"><code translate="no">ConnectionLost</code></th><td>The Worker went away; the turn goes on there, read it with <code translate="no">messages()</code></td></tr>
+</tbody></table>
+<p class="note">All of them are <code translate="no">OpenProgramError</code> with a <code translate="no">code</code>.</p>
+<h2 id="another-computer">Another computer's Worker</h2>
+<pre translate="no" tabindex="0"><code>OpenProgram(url="https://studio.example.net:18100", token=token)</code></pre>
+<p>The token is one that Worker accepts: its owner token, or the credential of a <a href="other-devices.html">paired device</a>. On this computer the owner token is read for you. Whoever holds a token acts as you.</p>
+<p class="next"><a href="voice-input.html">Voice input</a></p>

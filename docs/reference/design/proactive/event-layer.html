@@ -87,6 +87,7 @@ class Event:
 <pre translate="no"><code>{"hooks": {"turn.stop": [{"command": "python check_done.py", "timeout": 30}]}}</code></pre>
 <p class="note">The top-level <code translate="no">hooks</code> key of <code translate="no">config.json</code>. <code translate="no">install_config_hooks()</code> registers gate kinds as synchronous shell gates and notify kinds as background runners (daemon thread, exit code ignored). Edits apply at the next worker restart.</p>
 <p class="note">The command runs in <code translate="no">/bin/sh</code> on macOS and Linux and in bash on Windows, falling back to PowerShell with one notice when there is none. An entry may say <code translate="no">"shell": "powershell"</code>, or give <code translate="no">args</code> to run <code translate="no">command</code> directly with no shell (<a href="../distribution/windows-command-shell.html#hook-shell">which shell runs a hook</a>). The event arrives on standard input as UTF-8 JSON.</p>
+<p class="note">An entry with <code translate="no">"type": "http"</code> posts the event to its <code translate="no">url</code> instead; on a gate a block decision or 403 denies. One with <code translate="no">"type": "prompt"</code> has the background model judge a gate event and answer <code translate="no">{"ok", "reason"}</code>. Both fail open (<code translate="no">hook_handlers.py</code>).</p>
 
 <details>
 <summary>The <code translate="no">turn.stop</code> continuation loop</summary>
@@ -136,6 +137,7 @@ class Event:
 <tr><th scope="row">Registry</th><td><code translate="no">registry.py</code></td></tr>
 <tr><th scope="row">Event, dispatch, subscriptions, process singleton</th><td><code translate="no">bus.py</code> (<code translate="no">get_event_bus()</code>, double-checked locking like <code translate="no">get_store()</code>)</td></tr>
 <tr><th scope="row">Shell protocol</th><td><code translate="no">shell_hooks.py</code></td></tr>
+<tr><th scope="row">HTTP and prompt hooks</th><td><code translate="no">hook_handlers.py</code></td></tr>
 <tr><th scope="row">Log</th><td><code translate="no">event_log.py</code></td></tr>
 <tr><th scope="row">Bridges</th><td><code translate="no">bridges.py</code></td></tr>
 </tbody>

@@ -201,7 +201,7 @@ openprogram mcp serve</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">trash</code></th><td><code translate="no">list</code>, <code translate="no">restore</code>: recoverable local deletions, no overwriting</td></tr>
+<tr><th scope="row"><code translate="no">trash</code></th><td><code translate="no">list</code>, <code translate="no">restore</code> (<code translate="no">--machine</code> for an SSH host), <code translate="no">clean</code>: what agent commands deleted, never overwriting</td></tr>
 <tr><th scope="row"><code translate="no">backup</code></th><td><code translate="no">create</code>, <code translate="no">list</code>, <code translate="no">restore</code>, <code translate="no">prune</code>: tar.gz snapshots in <code translate="no">&lt;state&gt;/backups/</code></td></tr>
 </tbody>
 </table>
@@ -222,6 +222,7 @@ openprogram mcp serve</code></pre>
 <tr><th scope="row"><code translate="no">doctor</code></th><td>End-to-end health check. <code translate="no">--json</code>, <code translate="no">credentials</code>.</td></tr>
 <tr><th scope="row"><code translate="no">rescue</code></th><td>Diagnoses problems, prints fix commands</td></tr>
 <tr><th scope="row"><code translate="no">diagnostics</code></th><td>Redacted support zip. <code translate="no">--output PATH</code>, default <code translate="no">./openprogram-diagnostics-&lt;date&gt;.zip</code>. See <a href="diagnostics.html">Diagnostics bundle</a>.</td></tr>
+<tr><th scope="row"><code translate="no">performance</code></th><td><code translate="no">report</code>: the slowest long frames, Worker event-loop lags and replies of the last week from <code translate="no">logs/performance.jsonl</code>, grouped by source function, route and action. <code translate="no">--days N</code>, <code translate="no">--top N</code>.</td></tr>
 <tr><th scope="row"><code translate="no">logs</code></th><td><code translate="no">list</code>; <code translate="no">tail [name]</code> with <code translate="no">-n</code>, <code translate="no">-f</code>; <code translate="no">path [name]</code>. Names: worker (default), runtime, ink.</td></tr>
 <tr><th scope="row"><code translate="no">self-update</code></th><td><code translate="no">status</code>, <code translate="no">repair</code>: inspects or recovers an in-chat App update. See <a href="../install/upgrade.html#conversational-self-update">Upgrade</a>.</td></tr>
 <tr><th scope="row"><code translate="no">dev</code></th><td><code translate="no">status</code>, <code translate="no">deploy</code>, <code translate="no">open</code>, <code translate="no">copy-models</code>, <code translate="no">auth-url</code>. See <a href="../install/upgrade.html#development-checkout">Upgrade</a>.</td></tr>

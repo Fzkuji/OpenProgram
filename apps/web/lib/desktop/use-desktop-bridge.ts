@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { desktopBridge, type DesktopBridge } from "./desktop-bridge";
+import { desktopBridge, type DesktopBridge } from "./bridge/bridge-api";
 
 const never = () => () => {};
 const noBridge = () => null;

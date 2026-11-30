@@ -2,7 +2,9 @@
 
 The worker calls ``start_nightly_reorganizer(...)`` at boot. We spawn a
 daemon thread that sleeps until the next 03:00 local time, reorganizes,
-and loops. Lightweight; doesn't depend on a cron daemon.
+and loops. Lightweight; doesn't depend on a cron daemon. Between nights,
+``organize_due_spaces`` organizes a memory once enough writes have
+gathered there; the idle session watcher calls it after each pass.
 
 Reorganizing rewrites topic files: splitting one that has grown to cover
 several subjects, merging paragraphs that say the same thing, repairing
@@ -83,9 +85,8 @@ def _seconds_until(hour: int) -> float:
     return (target - now).total_seconds()
 
 
-def reorganize_spaces(*, model=None):
-    """Maintain the legacy workspace, writable Agent spaces and project Memory."""
-    report = get_backend().reorganize(model=model)
+def _agent_spaces():
+    """``(agent id, scope)`` for each Agent that writes a space of its own."""
     from openprogram.state.execution_facts import agent_registry
     from .policy import resolve, scope, space_path
     for spec in agent_registry().list_all():
@@ -94,7 +95,14 @@ def reorganize_spaces(*, model=None):
             continue
         if not space_path(policy, 'self').is_dir():
             continue
-        with scope(policy, space='self'):
+        yield spec.id, scope(policy, space='self')
+
+
+def reorganize_spaces(*, model=None):
+    """Maintain the legacy workspace, writable Agent spaces and project Memory."""
+    report = get_backend().reorganize(model=model)
+    for _agent_id, space in _agent_spaces():
+        with space:
             get_backend().reorganize(model=model)
     projects = reorganize_projects(model=model)
     return {**report, "projects": projects} if projects else report
@@ -111,4 +119,43 @@ def reorganize_projects(*, model=None) -> dict:
         except Exception as exc:  # noqa: BLE001 - one project must not stop the rest
             logger.warning("memory reorganize of a project failed: %s", exc)
             reports[str(root)] = {"status": "failed", "error": str(exc)}
+    return reports
+
+
+def organize_due_spaces(*, model=None) -> dict:
+    """Organize every memory whose writes have reached the thresholds.
+
+    The idle watcher calls this after each pass. A memory that has not
+    gathered enough writes costs one state-file read and no model call;
+    one that has gets the scoped pass of ``organizing.organize_changed``.
+    One memory failing never stops the rest.
+    """
+    from . import is_enabled, project_layer
+    from .organizing import organize_if_due
+
+    if not is_enabled():
+        return {"status": "disabled"}
+    reports: dict = {}
+
+    def run(name, space=None):
+        try:
+            if space is None:
+                reports[name] = organize_if_due(model=model)
+            else:
+                with space:
+                    reports[name] = organize_if_due(model=model)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("memory organize of %s failed: %s", name, exc)
+            reports[name] = {"status": "failed", "error": str(exc)}
+
+    run("personal")
+    try:
+        spaces = list(_agent_spaces())
+    except Exception as exc:  # noqa: BLE001 - the other memories still count
+        logger.debug("memory: agent spaces unavailable: %s", exc)
+        spaces = []
+    for agent_id, space in spaces:
+        run(f"agent:{agent_id}", space)
+    for root in project_layer.project_roots():
+        run(str(root), project_layer.use(root, write=True))
     return reports

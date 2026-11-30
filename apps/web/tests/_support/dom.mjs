@@ -19,6 +19,7 @@
  * given a `media` function.
  */
 import { parseHTML } from "linkedom";
+import "./linkedom-react19.mjs";
 
 /** A Map-backed Storage with the real method surface. */
 export function memoryStorage(initial = {}) {

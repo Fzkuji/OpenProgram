@@ -10,8 +10,12 @@ export type StackPoint = { ts: number; values: number[] };
 
 const PAD = { t: 14, r: 16, b: 26, l: 52 };
 
+// Made once: `toLocaleDateString` with options builds a formatter per call,
+// and the chart labels every day.
+const DAY = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
 function fmtDate(ts: number): string {
-  return new Date(ts * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return DAY.format(new Date(ts * 1000));
 }
 
 /** Daily stacked bars with a y scale, date ticks and a hover total.

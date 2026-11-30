@@ -91,6 +91,19 @@ def threads(home: Path) -> list[Thread]:
     return found
 
 
+def archived_ids(home: Path) -> set[str]:
+    """The threads the person archived in Codex."""
+    db = state_db(home)
+    if db is None:
+        return set()
+    try:
+        with _connect(db) as connection:
+            return {row["id"] for row in connection.execute("SELECT id FROM threads WHERE archived = 1")}
+    except sqlite3.Error as exc:
+        _log.info("Codex threads not read from %s: %s", db, exc)
+        return set()
+
+
 def originator(path: Path) -> str:
     """The client that started a rollout, from its ``session_meta``."""
     try:

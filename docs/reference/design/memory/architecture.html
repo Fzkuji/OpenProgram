@@ -8,7 +8,8 @@
 <tbody>
 <tr><th scope="row">End of each turn</th><td><code translate="no">runtime/conversation/turn_runtime</code></td><td><code translate="no">write(session_id=…)</code></td><td>One pass, only once <code translate="no">memory.writer.trigger_tokens</code> have accumulated (8,000, 16,000 or 32,000; default 16,000)</td></tr>
 <tr><th scope="row">Session idle</th><td><code translate="no">state/memory/session_watcher</code>: idle after 30 minutes; scans when the next known conversation goes idle or a retry is due, at most 5 minutes apart</td><td><code translate="no">write(…, force=True)</code></td><td>Passes until nothing remains. A finished session has no later batch.</td></tr>
-<tr><th scope="row">Daily at 03:00</th><td><code translate="no">state/memory/scheduler</code>; by hand <code translate="no">openprogram memory sleep</code></td><td><code translate="no">reorganize(model=…)</code></td><td>Reorganizes Topics on disk, adds no content</td></tr>
+<tr><th scope="row">After each idle scan</th><td><code translate="no">state/memory/session_watcher</code></td><td><code translate="no">organize_after_scan()</code></td><td>Organizes each memory whose writes reached a threshold, only the Topics changed since the last pass; adds no content</td></tr>
+<tr><th scope="row">Daily at 03:00</th><td><code translate="no">state/memory/scheduler</code>; by hand <code translate="no">openprogram memory sleep</code></td><td><code translate="no">reorganize(model=…)</code></td><td>Files notes, splits oversized Topics, organizes what changed; adds no content</td></tr>
 </tbody>
 </table>
 <p class="note">Writes reread the session store through <code translate="no">get_branch</code>. Nothing is buffered in the process, so a restart loses nothing and every message keeps a stable ID. Only user messages and assistant replies count: tool calls and results, runtime-scheduled turns (subagent reports, branch-merge notices) and empty messages never enter memory.</p>
@@ -19,8 +20,8 @@
 <li><strong>Select</strong> every branch message without a written marker, minus tool calls and runtime-scheduled turns (<code translate="no">runtime.pending()</code>).</li>
 <li><strong>Batch</strong> from the oldest message up to the token threshold. The rest waits for the next pass.</li>
 <li><strong>Edit</strong>: the writer gets the batch text and the directory structure, and edits <code translate="no">topics/</code> in staging.</li>
-<li><strong>Organize</strong> after 5 batches or 40,000 tokens, and again once a day has passed since global organization with new commits. Skipped otherwise.</li>
 <li><strong>Commit</strong> the transaction, then mark the nodes. The batch stays in chat history; footnotes link its messages, so nothing is copied.</li>
+<li><strong>Count</strong> the write toward organizing: due after 5 batches or 40,000 tokens, or a day after the last pass with new writes. A write never organizes; the <a href="overview.html#why-the-nightly-reorganize-exists">organize pass</a> runs on its own.</li>
 </ol>
 <details>
 <summary>Validation before install</summary>
@@ -378,7 +379,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td>Both write entries, staged transactions, written markers, live-branch enumeration at session boundaries, rendered Core, default-Agent writer with <code translate="no">memory.writer.model</code>, writer status in tools, CLI and Web, <code translate="no">memory.backend=none</code> rejecting CLI verbs and <code translate="no">/api/memory/*</code> before a workspace exists, structured changes and source labels</td></tr>
+<tr><th scope="row">Implemented</th><td>Both write entries, staged transactions, written markers, live-branch enumeration at session boundaries, rendered Core, a writer on each conversation's own model with <code translate="no">memory.writer.model</code>, writer status in tools, CLI and Web, <code translate="no">memory.backend=none</code> rejecting CLI verbs and <code translate="no">/api/memory/*</code> before a workspace exists, structured changes and source labels</td></tr>
 <tr><th scope="row">Implemented in the redesign</th><td>One lenient reader for both indexes, with per-file isolation; deletion rules stated as they are enforced; changes beside a write taken in; the watcher's failures kept by scope in <code translate="no">ingest-state.json</code>, which replaced <code translate="no">session-end.json</code> and <code translate="no">session-end-retries.json</code> on first load; the <code translate="no">installed.json</code> origin record; everything in <a href="#outside">Files written outside OpenProgram</a></td></tr>
 <tr><th scope="row">Measured after deployment</th><td>On the dev instance: no <code translate="no">repair-format</code> run in 24 hours (there is no such stage any more), and how often <code translate="no">memory.ingest_ended</code> fires in an hour with an invalid writer key; a real-model writer pass and 03:00 pass leaving every outside file byte for byte. These need real model requests and a running instance</td></tr>
 <tr><th scope="row">Before it ships</th><td>Before-and-after screenshots of the editor's origin badges and the two status rows, for approval</td></tr>

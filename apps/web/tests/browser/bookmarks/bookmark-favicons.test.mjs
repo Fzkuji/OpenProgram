@@ -42,3 +42,24 @@ test('saved bookmark icons update by exact URL, survive empty state, and preserv
     globalThis.window=previousWindow;
   }
 });
+
+test('oversized bookmark icons stay out of storage', async () => {
+  const { MAX_PERSISTED_FAVICON_LENGTH } = await import('../../../lib/tabs/browser/bookmarks.ts');
+  const previousStorage = globalThis.localStorage;
+  const previousWindow = globalThis.window;
+  const data = new Map();
+  globalThis.localStorage = {getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+  globalThis.window = {dispatchEvent:()=>{}};
+  const huge = `data:image/png;base64,${'A'.repeat(MAX_PERSISTED_FAVICON_LENGTH)}`;
+  try {
+    toggleBookmark({title:'Big icon',url:'https://big.test/',faviconUrl:huge});
+    assert.equal(readBookmarkTree().children[0].faviconUrl, undefined);
+    updateBookmarkFavicon('https://big.test/', huge);
+    assert.equal(readBookmarkTree().children[0].faviconUrl, undefined);
+    updateBookmarkFavicon('https://big.test/', 'data:image/png;base64,AQID');
+    assert.equal(readBookmarkTree().children[0].faviconUrl, 'data:image/png;base64,AQID');
+  } finally {
+    globalThis.localStorage = previousStorage;
+    globalThis.window = previousWindow;
+  }
+});

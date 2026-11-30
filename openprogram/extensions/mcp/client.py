@@ -177,6 +177,29 @@ def _now_ts() -> float:
     return _t.time()
 
 
+class AppsClientSession(ClientSession):
+    """A ``ClientSession`` whose ``initialize`` also advertises MCP Apps.
+
+    The SDK builds ``capabilities`` with no way to add an extension, so the
+    one outgoing ``initialize`` request is given
+    ``capabilities.extensions["io.modelcontextprotocol/ui"]`` on its way out
+    (Codex and ZCode send the same). Servers written against the MCP Apps SDK
+    attach their views only when a client advertises it.
+    """
+
+    async def send_request(self, request, *args, **kwargs):  # noqa: ANN001 — SDK types
+        from mcp.types import InitializeRequest
+        from .apps import CLIENT_SETTINGS, EXTENSION_ID
+
+        root = getattr(request, "root", None)
+        if isinstance(root, InitializeRequest):
+            capabilities = root.params.capabilities
+            extensions = dict(getattr(capabilities, "extensions", None) or {})
+            extensions[EXTENSION_ID] = dict(CLIENT_SETTINGS)
+            capabilities.extensions = extensions
+        return await super().send_request(request, *args, **kwargs)
+
+
 async def _list_roots_callback(context):  # noqa: ANN001 — SDK type
     from mcp import types as _mcp_types
     from .config import load_roots
@@ -290,8 +313,11 @@ class MCPClient:
             result = await self._session.list_resources()
         except Exception:  # noqa: BLE001 — servers without capability raise
             return []
+        # A tool's view (``ui://``, MCP Apps) is for the chat to show, not
+        # for the model to list; reading one by URI still works (Claude Code
+        # leaves them out of its resource list the same way).
         return [r.model_dump(mode="json", exclude_none=True)
-                for r in result.resources]
+                for r in result.resources if not str(r.uri).startswith("ui://")]
 
     async def read_resource(self, uri: str) -> list[dict]:
         """Server's resources/read response — list of content blocks."""
@@ -662,7 +688,7 @@ class MCPClient:
         async def _logging_callback(params) -> None:
             await _handle_log_notification(server_name, params)
 
-        async with ClientSession(
+        async with AppsClientSession(
             read, write,
             list_roots_callback=_list_roots_callback,
             sampling_callback=sampling_callback,

@@ -2,6 +2,8 @@
 
 The top-level ``hooks`` key in config.json (``state.settings`` setting
 ``hooks``) maps event type → list of ``{"command": str, "timeout": s?}``.
+An entry with ``"type": "http"`` or ``"type": "prompt"`` posts the event to
+a URL or has the model judge it instead (``hook_handlers.py``).
 :func:`install_config_hooks` reads it once at worker start and registers
 each command on the bus: gate-kind events get a synchronous shell gate,
 notify-kind events get a background runner. Config edits take effect on
@@ -184,6 +186,18 @@ def install_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
                          event_type, ", ".join(sorted(EVENTS)))
             continue
         for entry in entries or []:
+            if isinstance(entry, dict) and entry.get("type") in ("http", "prompt"):
+                from openprogram.runtime.events.hook_handlers import subscriber
+                made = subscriber(entry, spec.kind, f"hooks config: {event_type}")
+                if made is None:
+                    continue
+                how, function = made
+                if how == "gate":
+                    bus.subscribe_gate(event_type, function)
+                else:
+                    bus.subscribe(function, types={event_type})
+                count += 1
+                continue
             command = (entry or {}).get("command")
             if not isinstance(command, str) or not command.strip():
                 _log.warning("hooks config: %s entry without a command "

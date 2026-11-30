@@ -80,10 +80,15 @@ test("selecting several graph nodes follows the platform's key", () => {
   assert.doesNotMatch(code(nodes) + code(gestures), /shiftKey \|\| e\.metaKey/);
 });
 
-test("the tiling menu names its macOS keys only on macOS", () => {
+test("the tiling menu names its macOS keys only on macOS", async () => {
+  const { ACTIONS, defaultKeys } = await import("../../lib/keybindings/core.ts");
+  const tiling = ACTIONS.filter((a) => /^split\.(tile|arrange|fill|restore)/.test(a.id));
+  assert.equal(tiling.length, 10);
+  for (const action of tiling) {
+    assert.deepEqual(defaultKeys(action, "windows"), [], `${action.id} has no key off macOS`);
+    assert.match(defaultKeys(action, "mac")[0], /^ctrl\+alt\+/, `${action.id} is ⌃⌥ on macOS`);
+  }
   const canvas = read("components/center-tabs/canvas/canvas-controls.tsx");
-  assert.match(canvas, /if \(mac && e\.ctrlKey && e\.altKey && !e\.metaKey\)/, "the keys are handled on macOS only");
-  assert.match(canvas, /keys && tilingKeys \?/);
-  assert.match(canvas, /Hold \$\{tilingKeys \? "Option" : "Alt"\} for quarters/, "the key is called Alt off macOS");
-  assert.match(canvas, /tilingKeys \? <span[^>]*>⌃⌥R<\/span> : null/);
+  assert.match(canvas, /keys: "split\.tileLeft"/, "the menu names each item's action");
+  assert.match(canvas, /Hold \$\{mac \? "Option" : "Alt"\} for quarters/, "the key is called Alt off macOS");
 });

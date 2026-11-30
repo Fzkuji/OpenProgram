@@ -56,7 +56,7 @@ export interface UseComposerAttachmentsResult {
   imageError: string | null;
   pendingDocs: PendingDoc[];
   dragActive: boolean;
-  fileInputRef: React.RefObject<HTMLInputElement>;
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
   composerRootRef: React.MutableRefObject<HTMLDivElement | null>;
   addImagesForOwner: (ownerKey: string | null, imgs: PendingImage[]) => void;
   removeImage: (id: string) => void;

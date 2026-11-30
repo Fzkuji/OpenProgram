@@ -2,6 +2,9 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
+// Writes here stay synchronous on purpose: a transfer's decision must be on
+// disk (fsync, rename, directory fsync) before the transfer is acknowledged,
+// and it is written once per tab move, a few hundred bytes.
 const STORE_VERSION = 1;
 const VALID_ROLES = new Set(["source", "destination"]);
 

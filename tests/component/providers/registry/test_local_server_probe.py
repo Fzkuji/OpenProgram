@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from openprogram.models.listing import detected
+from openprogram.models.providers.streaming import local_server
 
 
 def test_a_local_server_counts_when_it_answers():
@@ -22,8 +22,8 @@ def test_a_local_server_counts_when_it_answers():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        assert detected.local_server_running("ollama", f"http://127.0.0.1:{port}/v1") is True
+        assert local_server.local_server_running("ollama", f"http://127.0.0.1:{port}/v1") is True
     finally:
         server.shutdown()
         server.server_close()
-    assert detected.local_server_running("ollama", f"http://127.0.0.1:{port}/v1") is False
+    assert local_server.local_server_running("ollama", f"http://127.0.0.1:{port}/v1") is False

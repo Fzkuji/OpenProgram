@@ -1,4 +1,4 @@
-"""Outside coding agents that run a conversation's turns (Codex, Claude Code, and DeepSeek Harness and Gemini CLI over ACP).
+"""Outside coding agents that run a conversation's turns (Codex, Claude Code, DeepSeek Harness, Gemini CLI and Hermes over ACP, the Antigravity app, Cursor's CLI).
 
 A conversation whose model belongs to a harness provider (``codex-harness``)
 hands each turn to that agent's engine instead of OpenProgram's agent loop:
@@ -29,6 +29,9 @@ _ENGINES: dict[str, tuple[str, str]] = {
     "deepseek-harness": ("openprogram.runtime.harnesses.deepseek.engine", "DeepSeekHarnessEngine"),
     "claude-code-harness": ("openprogram.runtime.harnesses.claude_code.engine", "ClaudeCodeEngine"),
     "gemini-cli-harness": ("openprogram.runtime.harnesses.gemini_cli.engine", "GeminiCliEngine"),
+    "antigravity-harness": ("openprogram.runtime.harnesses.antigravity.engine", "AntigravityEngine"),
+    "hermes-harness": ("openprogram.runtime.harnesses.hermes.engine", "HermesEngine"),
+    "cursor-harness": ("openprogram.runtime.harnesses.cursor.engine", "CursorEngine"),
 }
 _loaded: dict[str, HarnessEngine] = {}
 
@@ -64,7 +67,9 @@ def split_ref(model_ref: Optional[str]) -> tuple[Optional[str], Optional[str]]:
 
 #: The harness setting's value for each harness provider (``None`` is OpenProgram's own engine).
 HARNESS_IDS: dict[str, str] = {"codex-harness": "codex", "deepseek-harness": "deepseek-harness",
-                               "claude-code-harness": "claude-code", "gemini-cli-harness": "gemini-cli"}
+                               "claude-code-harness": "claude-code", "gemini-cli-harness": "gemini-cli",
+                               "antigravity-harness": "antigravity", "hermes-harness": "hermes",
+                               "cursor-harness": "cursor"}
 
 
 def provider_of(harness: Optional[str]) -> Optional[str]:

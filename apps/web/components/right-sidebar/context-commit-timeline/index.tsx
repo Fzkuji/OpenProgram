@@ -40,6 +40,8 @@ import { activateOnKey } from "@/lib/utils";
 /** The last list read of each conversation, and every commit's items. */
 const keptCommits = new Map<string, CommitMeta[]>();
 const keptDetails = new Map<string, CommitDetail>();
+/** The start of a `context_commits_list` or `context_commit_detail` frame. */
+const COMMIT_FRAME_HEAD = /^\{\s*"type"\s*:\s*"context_commit/;
 /** Commits the server answered it has no items for; not asked again. */
 const refusedDetails = new Set<string>();
 
@@ -98,9 +100,12 @@ export function ContextCommitTimeline() {
   useEffect(() => () => window.clearTimeout(listRetry.current), []);
   useEffect(() => { listFailures.current = 0; }, [sessionId]);
   const onMsg = useCallback((ev: MessageEvent) => {
+    // Every frame on the socket passes here, whole transcript reads among
+    // them: only a frame whose type names a context commit is parsed.
+    if (typeof ev.data !== "string" || !COMMIT_FRAME_HEAD.test(ev.data.slice(0, 64))) return;
     let msg: { type?: string; data?: Record<string, unknown> } | null = null;
     try {
-      msg = JSON.parse(typeof ev.data === "string" ? ev.data : "");
+      msg = JSON.parse(ev.data);
     } catch {
       return;
     }

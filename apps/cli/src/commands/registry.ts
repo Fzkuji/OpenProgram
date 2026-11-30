@@ -13,7 +13,7 @@ export interface SlashCommand {
  *  comes from the worker's unified registry via loadBackendCommands. */
 export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'help', description: 'Show available commands' },
-  { name: 'keybindings', description: 'Show keyboard shortcuts' },
+  { name: 'keybindings', description: 'Show and change keyboard shortcuts; set|add|remove|reset ACTION edits the file' },
   { name: 'agents', description: 'List or switch agents' },
   { name: 'agent', description: 'Switch to a different agent' },
   { name: 'model', description: 'Change the model' },
@@ -50,6 +50,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'connections', description: 'List channel bindings' },
   { name: 'copy', description: 'Copy the last assistant reply' },
   { name: 'bell', description: 'Toggle terminal-bell on long turns' },
+  { name: 'terminal-setup', description: 'Set up this terminal so Shift+Enter adds a new line (apply to make the changes)' },
   { name: 'theme', description: 'Switch the color theme (dark / light / dim)' },
   { name: 'style', description: 'Show or set the output style (how replies are written)' },
   { name: 'welcome', description: 'Re-show the welcome banner' },

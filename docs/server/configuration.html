@@ -37,9 +37,12 @@
 <tr><th scope="row"><code translate="no">ui.open_browser</code></th><td><code translate="no">openprogram web</code> opens a browser</td><td>true</td><td>next start</td></tr>
 <tr><th scope="row"><code translate="no">search.default_provider</code></th><td>Web search provider; <code translate="no">auto</code> picks the highest-priority configured</td><td>auto</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">memory.backend</code></th><td><code translate="no">local</code>, or <code translate="no">none</code>: no prompt memory, recall, automatic writes, organizer or memory threads</td><td>local</td><td>next start</td></tr>
-<tr><th scope="row"><code translate="no">memory.writer.model</code></th><td><code translate="no">provider/model</code> for background writing; empty follows the default chat agent</td><td>empty</td><td>live</td></tr>
+<tr><th scope="row"><code translate="no">memory.writer.model</code></th><td><code translate="no">provider/model</code> for background writing and organizing; empty writes each conversation on its own model</td><td>empty</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">tools.disabled.&lt;name&gt;</code></th><td>Per-tool switch</td><td>all enabled</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">execution.prevent_idle_sleep</code></th><td>Keep the system awake during agent execution; Linux needs <code translate="no">systemd-inhibit</code></td><td>false</td><td>live</td></tr>
+<tr><th scope="row"><code translate="no">execution.native_delete</code></th><td>Delete for good instead of moving to the <a href="../capabilities/permissions.html#deleted-files">trash</a></td><td>false</td><td>live</td></tr>
+<tr><th scope="row"><code translate="no">execution.trash_retention_days</code></th><td>Days a run's deleted files are kept; 0 keeps them</td><td>30</td><td>live</td></tr>
+<tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>Trash size on this computer before the oldest runs go; 0 is no limit</td><td>5120</td><td>live</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">config list</code> also shows read-only <code translate="no">providers.&lt;name&gt;</code> rows; use <code translate="no">openprogram providers login</code> or the Providers page.</p>

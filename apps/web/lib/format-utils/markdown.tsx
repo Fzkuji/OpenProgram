@@ -30,7 +30,7 @@ function imageResolvingMarked(resolveImage: MarkdownImageResolver): Marked {
 /** Markdown to HTML. Formulas are found by the lexer and come out as
  * `.md-math` elements holding their escaped source (lib/markdown/math.ts). */
 function markdownToHtml(src: string, escapeRawHtml?: boolean, parser?: Marked): string {
-  let s = typeof src === "string" ? src : String(src ?? "");
+  const s = typeof src === "string" ? src : String(src ?? "");
   if (escapeRawHtml) {
     const documentParser = parser ?? createDocumentMarkdown();
     return '<span class="md-rendered">' + documentParser.parse(s, { breaks: true, async: false }) + "</span>";

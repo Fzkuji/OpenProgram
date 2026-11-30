@@ -1,0 +1,51 @@
+<title>启动延迟</title>
+<meta name="description" content="CLI、TUI 首帧和 Worker 启动后的第一轮各把时间花在哪里，从这些路径上去掉了什么，Worker 在后台预热什么。">
+<h1>启动延迟</h1>
+
+<ol class="flow fig-narrow">
+  <li><strong>CLI 命令</strong><small>构建解析器，检查首次运行</small></li>
+  <li class="via">不读模型目录</li>
+  <li><strong>TUI 首帧</strong><small>Node 绘制，Worker 已经在运行</small></li>
+  <li class="via">Worker 启动后预热了 SDK 和轮次模块</li>
+  <li class="flow-end"><strong>第一轮</strong><small>到达模型的速度和之后的轮次一样</small></li>
+</ol>
+<p class="note">代码：<code translate="no">interfaces/server/prewarm.py</code>；<code translate="no">operations/worker/runner.py</code> <code translate="no">_warm_providers</code>；<code translate="no">interfaces/cli/commands/providers/parser.py</code>；<code translate="no">interfaces/cli/application.py</code> <code translate="no">_needs_first_run_setup</code>；<code translate="no">models/auth/store.py</code> <code translate="no">stored_providers</code>；<code translate="no">programs/tools/web/pdf.py</code> <code translate="no">_tool_check_fn</code>。测试：<code translate="no">tests/component/core/test_startup_latency.py</code>。</p>
+
+<h2 id="measured">测了什么</h2>
+<p>隔离的试运行 Worker（<code translate="no">OPENPROGRAM_TRIAL=1</code>，独立数据目录和端口，试运行假模型），每轮重新启动，改动前后的代码树交替运行。测量期间机器负载一直在 50 到 115，单次结果相差可达一倍，表中是每个代码树 12 次 TUI 启动和 5 次 Worker 启动的中位数。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">路径</th><th scope="col">改动前</th><th scope="col">改动后</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">构建 CLI 解析器</th><td>有目录缓存 0.2–0.27 秒；没有缓存 2.6 秒</td><td>0.09 秒</td><td><code translate="no">providers/parser.py</code> 为了参数定义导入 <code translate="no">providers/keys.py</code>，后者导入 <code translate="no">models.listing</code> 并读取 models.dev 目录，没有缓存时还要联网下载。每个命令都会构建完整解析器</td></tr>
+<tr><th scope="row">首次运行检查</th><td>为每个已知 Provider 读取目录</td><td>只读已保存的密钥文件</td><td><code translate="no">store.get</code> 要经目录解析公司别名；检查改为对有文件的 Provider 调 <code translate="no">store.stored</code></td></tr>
+<tr><th scope="row">TUI：CLI 到启动 Node，Worker 运行中</th><td>2.2 秒</td><td>1.2 秒</td><td>上面两项</td></tr>
+<tr><th scope="row">TUI 首帧，Worker 运行中</th><td>3.2 秒</td><td>2.0 秒</td><td>启动 Node 之后的 Ink 渲染没有变</td></tr>
+<tr><th scope="row">Worker 启动后第一轮，到发出模型请求</th><td>3.9 秒；负载较低的一次为 1.14 秒</td><td>0.84 秒；0.76 秒</td><td>轮次上的一次性导入：OpenAI SDK 0.44 秒、其 resources 0.19 秒；computer use 检查用的 AppKit、ApplicationServices 和 ScreenCaptureKit 0.12 秒；PDF 工具可用性检查用的 pypdf 0.07 秒。对这一轮采样：改动前忙 0.95 秒，改动后 0.24 秒</td></tr>
+<tr><th scope="row">之后的轮次</th><td>0.14–0.4 秒</td><td>不变</td><td>第一轮的下限</td></tr>
+</tbody>
+</table>
+
+<h2 id="prewarm">后台预热</h2>
+<p>Provider 初始化完成后，<code translate="no">_warm_providers</code> 在同一个后台线程里运行 <code translate="no">prewarm.run</code>。各步互不依赖；出错的一步被跳过，Worker 日志记一行每步用时。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">步骤</th><th scope="col">加载什么</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">provider_sdks</code></th><td>正在用的模型的 SDK：默认对话模型和每个 Agent 固定的模型，按 API 对应到 <code translate="no">openai</code>、<code translate="no">anthropic</code>、<code translate="no">google.genai</code> 及其 resources 模块。没人用的 Provider 的 SDK 不加载</td></tr>
+<tr><th scope="row"><code translate="no">turn_modules</code></th><td>轮次运行时和 computer use 的 Provider 注册表</td></tr>
+<tr><th scope="row"><code translate="no">computer_use_frameworks</code></th><td>macOS 辅助功能和截屏框架，只在 computer use 报告可用时</td></tr>
+</tbody>
+</table>
+<p>PDF 工具的可用性检查改用 <code translate="no">importlib.util.find_spec</code>，不再导入 pypdf，列出工具时完全不加载它。</p>
+
+<h2 id="peers">为什么这样做</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">同类项目</th><th scope="col">做法，以及我们取什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">oh-my-pi</th><td><code translate="no">connection-prewarm.ts</code> 在用户输入时向 Provider 预先建立连接。这一点搬不过来：每一轮在自己的 asyncio 事件循环上运行（<code translate="no">loop_runner.run_loop_blocking</code>），连接池里的连接活不过打开它的那个循环。能搬过来的是预先做掉第一次请求要付一次的工作，在这里就是导入</td></tr>
+<tr><th scope="row">Hermes</th><td><code translate="no">_startup_fast.py</code> 让 CLI 的导入路径保持很短。解析器用同一条规则：命令启动时只导入这个命令需要的东西</td></tr>
+<tr><th scope="row">OpenCode、Grok Build leader</th><td>多个客户端共用一个常驻进程。OpenProgram 的 Worker 已经是这样，剩下的代价在它的第一轮</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">实现状态</h2>
+<p>未改动：开发检出里 Worker 启动时还会运行 <code translate="no">git rev-parse</code> 取版本，并扫描文档目录找最新文件；安装后的运行时两者都不做。TUI 内 Node 和 Ink 的启动没有做剖析。</p>

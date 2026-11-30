@@ -34,7 +34,9 @@ from openprogram.state.store.session.files.atomic_file import atomic_write_text
 
 from ..prompts import VERIFY_JUDGE, VERIFY_PROBE, VERIFY_REPAIR, VERIFY_RETRIEVE
 from ..workspace_layout import RUNTIME_DIR_NAMES, TEMPORARY_PREFIX, runtime_dir
-from .agent import _record_trajectory, _run_agent, render_conversation
+from .agent import (
+    _record_trajectory, _run_agent, model_name, render_conversation, usage_label,
+)
 from .config import MemoryConfig
 from .retrying import STRUCTURED_OUTPUT_ATTEMPTS
 
@@ -80,20 +82,22 @@ def _structured(
     # of the time; one miss is retried before verification gives up.
     for attempt in range(STRUCTURED_OUTPUT_ATTEMPTS):
         label = stage if attempt == 0 else f"{stage}-retry{attempt}"
+        model = model_name(agent)
         try:
-            result = agent.run(
-                prompt=prompt,
-                system_prompt=system_prompt,
-                cwd=memory_dir,
-                tools=[],
-                max_turns=config.max_turns,
-                max_budget_usd=config.max_budget_usd,
-                output_schema=schema,
-            )
+            with usage_label(label):
+                result = agent.run(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    cwd=memory_dir,
+                    tools=[],
+                    max_turns=config.max_turns,
+                    max_budget_usd=config.max_budget_usd,
+                    output_schema=schema,
+                )
         except BaseException as exc:
-            _record_trajectory(memory_dir, label, system_prompt, prompt, error=exc)
+            _record_trajectory(memory_dir, label, system_prompt, prompt, error=exc, model=model)
             raise
-        _record_trajectory(memory_dir, label, system_prompt, prompt, result)
+        _record_trajectory(memory_dir, label, system_prompt, prompt, result, model=model)
         if isinstance(result.structured_output, dict):
             return result.structured_output
     raise ValueError(

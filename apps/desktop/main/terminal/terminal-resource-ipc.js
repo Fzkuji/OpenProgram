@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const http = require("node:http");
-const { execFileSync } = require("node:child_process");
+const { execFile } = require("node:child_process");
 const { prepareShellIntegration } = require("./terminal-shell-integration");
 const { createTerminalResourceManager } = require("./terminal-resource-manager");
 const { resolveTerminalCommand, waitForTerminalPid, killWindowsProcessTree } = require("./terminal-command");
@@ -63,48 +63,77 @@ async function acknowledgeTerminalResult(origin, token, ticket, windowId, result
   return nativeTerminalRequest(origin, token, "result", { ticket, window_id: windowId, result });
 }
 
+/** `ps -axo pid=,ppid=` without blocking the main process. */
+function listProcessTable(execFileImpl = execFile) {
+  return new Promise((resolve, reject) => {
+    execFileImpl("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }, (error, stdout) => {
+      if (error) reject(error); else resolve(stdout);
+    });
+  });
+}
+
 function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, getOwnerToken,
   spawn = (...args) => require("node-pty").spawn(...args),
   redeem = redeemTerminalTicket, acknowledge = acknowledgeTerminalResult, platform = process.platform,
   env = process.env, fileSystem = fs, kill = process.kill.bind(process),
-  listProcesses = () => execFileSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }),
+  listProcesses = listProcessTable,
   windowsKill = killWindowsProcessTree, waitForPid = waitForTerminalPid,
   timers = { setTimeout, clearTimeout, setInterval, clearInterval } } = {}) {
   const registered = new WeakSet();
   const descendants = new WeakMap();
-  function stop(pty, signal) {
-    const pid = pty.pid;
-    if (platform === "win32") { windowsKill(pid); pty.kill(); return; }
-    if (!descendants.has(pty)) {
-      const all = new Map(), selected = [], seen = new Set([pid]);
-      try {
-        for (const row of listProcesses().split("\n")) {
-          const match = row.trim().match(/^(\d+)\s+(\d+)$/);
-          if (!match) continue;
-          const child = Number(match[1]), parent = Number(match[2]);
-          all.set(parent, [...(all.get(parent) || []), child]);
-        }
-        const pending = [...(all.get(pid) || [])];
-        while (pending.length) {
-          const child = pending.pop(); if (seen.has(child)) continue;
-          seen.add(child); selected.push(child); pending.push(...(all.get(child) || []));
-        }
-      } catch { /* group/root cleanup remains available */ }
-      descendants.set(pty, selected);
+  // The process tree is read once, before the first signal (afterwards the
+  // tree is gone); `ps` is a process start, so it never blocks the main
+  // process: signals wait for the table when it is still being read.
+  function descendantsOf(pid, table) {
+    const all = new Map(), selected = [], seen = new Set([pid]);
+    for (const row of String(table).split("\n")) {
+      const match = row.trim().match(/^(\d+)\s+(\d+)$/);
+      if (!match) continue;
+      const child = Number(match[1]), parent = Number(match[2]);
+      all.set(parent, [...(all.get(parent) || []), child]);
     }
+    const pending = [...(all.get(pid) || [])];
+    while (pending.length) {
+      const child = pending.pop(); if (seen.has(child)) continue;
+      seen.add(child); selected.push(child); pending.push(...(all.get(child) || []));
+    }
+    return selected;
+  }
+  function signalTree(pty, pid, signal, children) {
     let group = false;
     if (Number.isSafeInteger(pid) && pid > 0) {
       try { kill(-pid, signal); group = true; } catch { /* fall back to root */ }
     }
-    for (const child of descendants.get(pty) || []) { try { kill(child, signal); } catch { /* already exited */ } }
+    for (const child of children) { try { kill(child, signal); } catch { /* already exited */ } }
     if (!group) pty.kill(signal);
+  }
+  function stop(pty, signal) {
+    const pid = pty.pid;
+    if (platform === "win32") { windowsKill(pid); pty.kill(); return; }
+    if (!descendants.has(pty)) {
+      let table;
+      try { table = listProcesses(); } catch { table = ""; /* group/root cleanup remains available */ }
+      descendants.set(pty, typeof table?.then === "function"
+        ? Promise.resolve(table).then((value) => descendantsOf(pid, value), () => [])
+        : descendantsOf(pid, table));
+    }
+    const known = descendants.get(pty);
+    if (Array.isArray(known)) { signalTree(pty, pid, signal, known); return; }
+    void known.then((children) => {
+      if (descendants.get(pty) === known) descendants.set(pty, children);
+      signalTree(pty, pid, signal, children);
+    });
   }
   const manager = createTerminalResourceManager({ spawn, stop, timers,
     finalizeStop(pty) {
-      for (const child of descendants.get(pty) || []) {
-        try { kill(child, "SIGKILL"); } catch { /* child may already have exited */ }
-      }
+      const known = descendants.get(pty) || [];
       descendants.delete(pty);
+      const killAll = (children) => {
+        for (const child of children) {
+          try { kill(child, "SIGKILL"); } catch { /* child may already have exited */ }
+        }
+      };
+      if (Array.isArray(known)) killAll(known); else void known.then(killAll);
     },
     waitForPid: (pty, options) => platform === "win32" ? waitForPid(pty, options) : pty.pid,
     resolveLaunch(request) {
@@ -171,7 +200,7 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
     const ctx = owner(event);
     if (!ctx || typeof ticket !== "string" || !/^[0-9a-f]{64}$/.test(ticket)) return { ok: false, error: "unauthorized_sender" };
     try {
-      const token = getOwnerToken();
+      const token = await getOwnerToken();
       const plan = await redeem(origin, token, ticket, ctx.id);
       if (!/^[0-9a-f]{64}$/.test(plan.result_ticket || "")) return { ok: false, error: "terminal_authority_unavailable" };
       const result = !owner(event) || plan.window_id !== ctx.id
@@ -189,4 +218,4 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
   return manager;
 }
 
-module.exports = { registerTerminalResourceIpc, redeemTerminalTicket, acknowledgeTerminalResult };
+module.exports = { registerTerminalResourceIpc, listProcessTable, redeemTerminalTicket, acknowledgeTerminalResult };

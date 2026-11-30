@@ -1,7 +1,7 @@
 """Every change to memory is its own commit, named for what made it.
 
 Edits made outside OpenProgram are committed on their own before a write
-installs, a write and the reorganizing it triggers are separate commits, and
+installs, a write is one commit and never organizes, and
 a rejected write leaves history untouched.
 """
 from __future__ import annotations
@@ -100,7 +100,9 @@ def test_a_rejected_write_leaves_history_alone(memory):
     assert _git(root, "rev-parse", "HEAD") == head
 
 
-def test_a_write_and_the_reorganizing_it_triggers_are_separate_commits(tmp_path: Path, chats):
+def test_a_write_is_one_commit_and_never_organizes(tmp_path: Path, chats):
+    """Organizing is its own pass: a write past every threshold makes its
+    one commit, counts itself, and leaves organizing to the scheduler."""
     from openprogram.state.memory.runtime.online import OnlineMemoryRuntime
     from openprogram.state.memory.store import _ensure_git_history
 
@@ -111,22 +113,19 @@ def test_a_write_and_the_reorganizing_it_triggers_are_separate_commits(tmp_path:
         _write(root, batch[0], "topics/tea.md", "Owner likes tea.")
         return ["topics/tea.md"]
 
-    def organizer(space):
-        tea = root / "topics/tea.md"
-        tea.write_text(tea.read_text().replace("# Notes", "# Drinks"))
-
     runtime = OnlineMemoryRuntime(root, token_counter=len)
     runtime.local_batch_threshold = 1
     runtime.local_token_threshold = 1
     (root / "topics").mkdir(parents=True)
     _ensure_git_history(root)
     assert runtime.process(
-        [record], writer, local_manager=organizer, force=True,
+        [record], writer, force=True,
         history_message='memory: write "Tea chat" (s1)',
     )
-    assert _subjects(root)[:2] == [
-        "memory: reorganize after writing", 'memory: write "Tea chat" (s1) (1 turns)',
-    ]
+    assert _subjects(root)[0] == 'memory: write "Tea chat" (s1) (1 turns)'
+    state = runtime.store.load()
+    assert (state.local_batches, state.write_commits_since_global) == (1, 1)
+    assert runtime.organize_due()
 
 
 def test_a_writer_failure_is_announced_once_per_reason(tmp_path: Path, monkeypatch):

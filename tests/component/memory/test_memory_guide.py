@@ -72,7 +72,9 @@ def test_the_prompt_cuts_a_long_map(tmp_path):
     (tmp_path / "MEMORY.md").write_text("x" * (memory_guide.GUIDE_MAX_BYTES + 500), encoding="utf-8")
     text = memory_guide.prompt_text(tmp_path)
     assert text.endswith("read it for the rest)")
-    assert text.count("x") == memory_guide.GUIDE_MAX_BYTES
+    # A map with no sections to leave out is cut, within the hard cap.
+    assert len(text.encode("utf-8")) <= memory_guide.GUIDE_MAX_BYTES
+    assert text.count("x") > memory_guide.GUIDE_MAX_BYTES - 100
 
 
 def test_git_history_records_the_map(tmp_path):

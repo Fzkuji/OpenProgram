@@ -47,7 +47,7 @@
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Token</th><td>Opaque, single use; expires after 15 seconds unless the move completes</td></tr>
-<tr><th scope="row">Prepare</th><td>Requested synchronously when the drag leaves the strip</td></tr>
+<tr><th scope="row">Prepare</th><td>The source page makes the token when the drag leaves the strip and sends it without waiting; a refused prepare cancels the drag</td></tr>
 <tr><th scope="row">Inspect</th><td>Only the window under the pointer; not the source, not a second window</td></tr>
 <tr><th scope="row">Reject</th><td><code translate="no">duplicate</code> (the destination focuses its own copy) or <code translate="no">group-full</code>: the source is told, nothing changes. A payload the destination cannot validate is not accepted; its token expires.</td></tr>
 <tr><th scope="row">Commit</th><td><code translate="no">committed</code> is written to <code translate="no">tab-transfers.json</code> in the app data directory by atomic replace before success is reported. Uncertain durability: same decision rewritten, backoff 100 ms to 5 s. Write fails: roll back.</td></tr>

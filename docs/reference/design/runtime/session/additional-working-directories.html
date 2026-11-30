@@ -20,7 +20,7 @@
 <ul>
 <li>CLAUDE.md and project settings are not loaded from additional directories. Permission rules follow the main project.</li>
 <li>No per-directory read-only grading: once listed, a directory is a writable safe zone.</li>
-<li>No global additional directories. Cross-session needs are served by projects.</li>
+<li>No global additional directories. Cross-session needs are served by projects, and folders every conversation reads by name by <a href="directory-references.html">directory references</a>, which are read-only unless marked writable.</li>
 <li>Attributed entries: change only <code translate="no">_as_str_list</code> and <code translate="no">check_path_safety</code>; schemaless storage needs no migration.</li>
 <li>MCP roots or multi-root IDE workspaces would use the same field as single source of truth.</li>
 </ul>

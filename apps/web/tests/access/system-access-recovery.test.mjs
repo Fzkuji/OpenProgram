@@ -66,14 +66,14 @@ test('native denial never prompts automatically; later grant remains worker-owne
 test('unknown capability status never triggers an authorization request',async()=>{
  const h=harness(true,[{ok:true,json:async()=>({capabilities:[{id:'screen_recording',status:'unknown',can_request:false}]})}]);
  await h.flush();assert.equal(h.calls.some(([,method])=>method==='POST'),false);
- assert.match(JSON.stringify(h.view),/Waiting for system authorization/);h.unmount();
+ assert.match(JSON.stringify(h.view),/Needs screen_recording/);h.unmount();
 });
 
 test('operation-scoped access does not offer a global settings action',async()=>{
  const fileOutput={status:'infeasible',reason_code:'system_access_required',system_access:[{id:'file_read',status:'unknown'}]};
  const h=harness(true,[{ok:true,json:async()=>({capabilities:[{id:'file_read',status:'unknown',settings_available:false}]})}],fileOutput);
  await h.flush();assert.equal(h.calls.some(([,method])=>method==='POST'),false);
- assert.equal(JSON.stringify(h.view).includes('Open Settings'),false);h.unmount();
+ assert.equal(JSON.stringify(h.view).includes('Allow'),false);h.unmount();
 });
 
 test('an unknown required capability is read-only until the registry reports it',async()=>{
@@ -81,8 +81,7 @@ test('an unknown required capability is read-only until the registry reports it'
  const h=harness(true,[{ok:true,json:async()=>({capabilities:[]})}],staleOutput);
  await h.flush();
  assert.equal(h.calls.some(([,method])=>method==='POST'),false);
- assert.equal(JSON.stringify(h.view).includes('Open Settings'),false);
- assert.equal(JSON.stringify(h.view).includes('Request'),false);
+ assert.equal(JSON.stringify(h.view).includes('Allow'),false);
  h.unmount();
 });
 
@@ -103,5 +102,22 @@ test('nothing checks on a timer; coming back to the window checks again',async()
  await h.focus();
  assert.equal(h.calls.length,2);
  assert.equal(h.calls.some(([,method])=>method==='POST'),false);
+ h.unmount();
+});
+
+test('one line names the missing pane and the application, with one Allow button that opens the guide',async()=>{
+ const denied={ok:true,json:async()=>({capabilities:[{id:'accessibility',status:'not_granted',can_request:true,request_mode:'native',settings_guide:true,settings_label:'Accessibility',settings_label_zh:'辅助功能'}]})};
+ const started={ok:true,json:async()=>({ok:true,started:['accessibility']})};
+ const out={status:'infeasible',reason_code:'system_access_required',system_access:[{id:'accessibility',status:'not_granted'}]};
+ const h=harness(false,[denied,started,denied],out);
+ await h.flush();
+ const view=JSON.stringify(h.view);
+ assert.match(view,/Needs Accessibility/);
+ for(const old of ['Set up all','Request','Open Settings','Not authorized'])assert.equal(view.includes(old),false,old);
+ const find=(node)=>{if(!node||typeof node!=='object')return null;if(node.props?.onClick)return node;for(const child of [].concat(node.props?.children??[], node.props?.label??[]))
+  {const hit=find(child);if(hit)return hit;}return null;};
+ const button=find(h.view);assert.ok(button,'one Allow button');
+ button.props.onClick();await h.flush();
+ assert.deepEqual(h.calls.filter(([,m])=>m==='POST').map(([u])=>u),['/api/system/access/guide']);
  h.unmount();
 });

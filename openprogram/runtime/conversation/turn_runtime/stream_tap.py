@@ -357,6 +357,19 @@ def make_stream_tap(
                     # A continuation: the response ended, the next one adds to it.
                     response_start = _tail()
                 return
+            if etype == "tool_view":
+                # The MCP App view of a call still running: its card shows it
+                # now, and its result joins it when the call ends.
+                for index in range(len(blocks) - 1, -1, -1):
+                    block = blocks[index]
+                    if (block.get("type") == "tool" and block.get("tool_call_id") == evt.get("tool_call_id")
+                            and block.get("result") is None and isinstance(evt.get("mcp_app"), dict)):
+                        block["mcp_app"] = evt["mcp_app"]
+                        _changed(index)
+                        dirty = True
+                        flush()
+                        break
+                return
             if etype in {"thinking", "text", "tool_use", "tool_result"}:
                 if etype in {"thinking", "text"}:
                     delta = evt.get("text") or ""
@@ -408,6 +421,8 @@ def make_stream_tap(
                                          outcome=evt.get("outcome"))
                             if evt.get("full_output"):
                                 block["full_output"] = evt["full_output"]
+                            if isinstance(evt.get("mcp_app"), dict):
+                                block["mcp_app"] = evt["mcp_app"]
                             if evt.get("provider_executed"):
                                 # The query of a provider search is often
                                 # known only when it ends.

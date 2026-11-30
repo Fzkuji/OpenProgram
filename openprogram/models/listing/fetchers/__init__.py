@@ -26,6 +26,7 @@ Each ``fetch`` returns either a list of model dicts (success) or a dict with an
 """
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 # Generic OpenAI-compatible /v1/models fetcher — the fallback for every
@@ -44,14 +45,22 @@ def _load_fetcher(provider_id: str) -> Any:
     fetcher). Mirrors ``_load_probe``: directory name from the provider id,
     convention module ``list_models``, convention function ``fetch``."""
     dir_name = provider_id.replace("-", "_")
+    name = f"openprogram.models.providers.adapters.{dir_name}.list_models"
+    if name not in sys.modules and dir_name in _no_fetcher:
+        return None
     try:
-        mod = __import__(
-            f"openprogram.models.providers.adapters.{dir_name}.list_models",
-            fromlist=["fetch"],
-        )
+        mod = __import__(name, fromlist=["fetch"])
         return mod.fetch
     except (ImportError, AttributeError):
+        # A failed import is not remembered by Python and searches the
+        # package again; the provider list asks once per provider.
+        _no_fetcher.add(dir_name)
         return None
+
+
+#: Adapter directories that ship no ``list_models`` (shipped code: it does
+#: not appear while the process runs).
+_no_fetcher: set[str] = set()
 
 
 # Cache probed reasoning results per Fetch (avoid calling probe() per model)

@@ -10,6 +10,11 @@ export function isMacPlatform(): boolean {
   return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 }
 
+/** Windows, where the shortcut key is Ctrl and the Windows key is the system's. */
+export function isWindowsPlatform(): boolean {
+  return typeof navigator !== "undefined" && /Win/.test(navigator.platform);
+}
+
 /** ⌘ held on macOS, Ctrl held elsewhere. On Windows `metaKey` is the
  *  Windows key, which the system keeps; on macOS Ctrl+click is a right click. */
 export function hasPrimaryModifier(event: ModifierEvent, mac = isMacPlatform()): boolean {

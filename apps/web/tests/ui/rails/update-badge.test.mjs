@@ -9,7 +9,7 @@ installLoader({
     "@/lib/i18n": STUBS.i18n,
     "@/components/solar-icons": "export const SolarIcon = () => null;",
   },
-  replace: { "/lib/desktop/desktop-bridge.ts": "export const desktopBridge = () => globalThis.__bridge ?? null;" },
+  replace: { "/lib/desktop/desktop-bridge.ts": "export const desktopBridge = () => globalThis.__bridge ?? null;", "/lib/desktop/bridge/bridge-api.ts": "export const desktopBridge = () => globalThis.__bridge ?? null;" },
 });
 installDom();
 

@@ -16,7 +16,7 @@ import { BellIcon, type AnimatedNavIconHandle } from "@/components/animated-icon
 import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { MENU_ITEM_STATES, MENU_PANEL, itemCls } from "@/components/ui/menu/menu-styles";
 import { useTranslation } from "@/lib/i18n";
-import { platformKeyCaps } from "@/lib/shortcut-keys";
+import { useShortcutCaps } from "@/lib/keybindings/use-keybindings";
 import { useSessionStore } from "@/lib/session-store";
 import { toggleActivityView, useRecentsView } from "@/lib/prefs/recents-view";
 import { anyNeedsInput } from "./activity";
@@ -40,13 +40,14 @@ export function ActivityBell() {
   const waiting = useSessionStore((s) => anyNeedsInput(s.conversations as Record<string, LegacyConv>));
   const label = text("Activity", "动态");
   const iconRef = useRef<AnimatedNavIconHandle>(null);
+  const activityKeys = useShortcutCaps("app.toggleActivity");
   return (
     <button
       type="button"
       aria-label={waiting ? text("Activity: a conversation needs input", "动态：有对话在等待输入") : label}
       aria-pressed={on}
       data-tip={label}
-      data-tip-keys={platformKeyCaps("⌘ ⌥ U")}
+      data-tip-keys={activityKeys}
       onClick={(event) => {
         event.stopPropagation();
         toggleActivityView();

@@ -16,7 +16,9 @@ registerHooks({
   },
 });
 
-const { isPaletteShortcut, paletteSessions, PALETTE_SESSION_LIMIT } = await import("../../lib/command-palette.ts");
+const { paletteOpensFrom, paletteSessions, PALETTE_SESSION_LIMIT } = await import("../../lib/command-palette.ts");
+const { actionFires, defaultBindings } = await import("../../lib/keybindings/core.ts");
+const { strokeMatches } = await import("../../lib/keybindings/keyboard-event.ts");
 
 const key = (overrides = {}) => ({
   key: "k", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false, target: null,
@@ -24,23 +26,24 @@ const key = (overrides = {}) => ({
 });
 
 test("Cmd+K on macOS and Ctrl+K elsewhere open the palette", () => {
-  assert.equal(isPaletteShortcut(key({ metaKey: true }), true), true);
-  assert.equal(isPaletteShortcut(key({ key: "K", metaKey: true }), true), true, "Caps Lock still matches");
-  assert.equal(isPaletteShortcut(key({ ctrlKey: true }), true), false, "Ctrl+K stays an editing key on macOS");
-  assert.equal(isPaletteShortcut(key({ ctrlKey: true }), false), true);
-  assert.equal(isPaletteShortcut(key({ metaKey: true }), false), false);
+  const mac = defaultBindings({ surfaces: ["web"], platform: "mac" });
+  const linux = defaultBindings({ surfaces: ["web"], platform: "linux" });
+  const fires = (keys, event) => actionFires(keys, "app.commandPalette", (stroke) => strokeMatches(stroke, key(event)), null);
+  assert.equal(fires(mac, { metaKey: true }), true);
+  assert.equal(fires(mac, { key: "K", metaKey: true }), true, "Caps Lock still matches");
+  assert.equal(fires(mac, { ctrlKey: true }), false, "Ctrl+K stays an editing key on macOS");
+  assert.equal(fires(linux, { ctrlKey: true }), true);
+  assert.equal(fires(linux, { metaKey: true }), false);
+  assert.equal(fires(mac, { metaKey: true, shiftKey: true }), false);
+  assert.equal(fires(mac, { metaKey: true, altKey: true }), false);
+  assert.equal(fires(mac, { key: "j", metaKey: true }), false);
 });
 
-test("modified, composing and terminal key presses are left alone", () => {
-  assert.equal(isPaletteShortcut(key({ metaKey: true, shiftKey: true }), true), false);
-  assert.equal(isPaletteShortcut(key({ metaKey: true, altKey: true }), true), false);
-  assert.equal(isPaletteShortcut(key({ metaKey: true, isComposing: true }), true), false);
-  assert.equal(isPaletteShortcut(key({ key: "j", metaKey: true }), true), false);
+test("a focused terminal keeps the palette key (it clears the terminal)", () => {
   const inTerminal = { closest: (selector) => (selector === ".xterm" ? {} : null) };
-  assert.equal(isPaletteShortcut(key({ metaKey: true, target: inTerminal }), true), false,
-    "Cmd+K clears a focused terminal instead");
-  const elsewhere = { closest: () => null };
-  assert.equal(isPaletteShortcut(key({ metaKey: true, target: elsewhere }), true), true);
+  assert.equal(paletteOpensFrom(inTerminal), false);
+  assert.equal(paletteOpensFrom({ closest: () => null }), true);
+  assert.equal(paletteOpensFrom(null), true);
 });
 
 test("sessions are unarchived and newest first, capped", () => {

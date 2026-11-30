@@ -20,7 +20,7 @@ interface AttachmentStripProps {
   pendingImages: PendingImage[];
   pendingDocs: PendingDoc[];
   imageError: string | null;
-  fileInputRef: React.RefObject<HTMLInputElement>;
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
   onFileInputChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onRemoveImage: (id: string) => void;
   /** Present when a staged image can be annotated and replaced. */

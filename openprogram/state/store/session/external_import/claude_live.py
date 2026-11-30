@@ -1,0 +1,328 @@
+"""Claude Code sessions as they are written: what was appended, and what each is doing now.
+
+A transcript is read whole once; after that only the lines appended since
+are read (``state.store.appended_lines``: the offset after the last whole
+line, checked by the bytes before it) and folded onto what was read
+(``claude_code._Fold``). The chain is followed by each record's parent: new
+records that hang off the last one read are fed on; a record that hangs off
+an earlier one (a rewind, a fork) or a file rewritten or cut short reads the
+file whole again. Of the turns read, all but the last two keep only what
+tells them apart, so a long session stays small in memory.
+
+What a session is doing comes first from Claude Code's own registry,
+``~/.claude/sessions/<pid>.json`` (``status`` ``busy`` or ``idle``, its
+process alive), then from the transcript's last records: a prompt, a tool
+result or an ``api-request`` means the model is working, an assistant
+record waiting on its ``tool_use`` means that tool runs, ``end_turn``, a
+stop-hook summary or an interruption means the turn is over. Claude Code
+writes a message's blocks when the model's response is complete, so text
+arrives a block at a time, never as tokens.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+from openprogram.state.store.appended_lines import FileMark, read_new
+
+from . import claude_code
+from .claude_code import INTERRUPTED, _Fold, _active_chain, _is_user_turn_record, _title_from, _user_message, tool_name
+from .model import Activity, ExternalSession, Turn
+
+#: How many sessions are followed at once; the one read longest ago is let go first.
+FOLLOWED = 12
+#: Turns kept whole at the end of a session; the earlier ones are kept as stubs.
+WHOLE_TURNS = 2
+#: With no registry entry, a turn the transcript leaves open counts as running this long
+#: after the file's last write (a ``claude`` that exited mid-turn leaves it open for good).
+UNREGISTERED_RUNNING_SECONDS = 300.0
+
+_STUB_BLOCK = {"type": "stub"}
+
+
+@dataclass
+class _Tail:
+    """What the transcript's newest records say of its turn."""
+    done: bool = True
+    since: Optional[float] = None
+    tools: dict[str, str] = field(default_factory=dict)  # tool_use id → name, still unanswered
+
+    def feed(self, record: dict[str, Any]) -> None:
+        kind = record.get("type")
+        if record.get("isSidechain"):
+            return
+        ts = claude_code.parse_timestamp(record.get("timestamp"))
+        if kind == "user":
+            content = (record.get("message") or {}).get("content")
+            answered = False
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        self.tools.pop(str(block.get("tool_use_id") or ""), None)
+                        answered = True
+            if not _is_user_turn_record(record):
+                return
+            text = _user_message(content)[0]
+            if text.startswith(INTERRUPTED):
+                self.done, self.tools = True, {}
+            elif text and not answered:
+                self.done, self.since, self.tools = False, ts, {}
+            elif answered:
+                self.done = False
+        elif kind == "api-request":
+            self.done = False
+        elif kind == "assistant":
+            message = record.get("message") or {}
+            for block in message.get("content") if isinstance(message.get("content"), list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    self.tools[str(block.get("id") or "")] = tool_name(str(block.get("name") or "tool"))
+            if message.get("stop_reason") in ("end_turn", "stop_sequence", "max_tokens") and not self.tools:
+                self.done = True
+            elif not record.get("isApiErrorMessage"):
+                self.done = False
+        elif kind == "system" and record.get("subtype") == "stop_hook_summary":
+            self.done, self.tools = True, {}
+
+    def activity(self) -> Activity:
+        if self.tools:
+            return Activity("tool", next(reversed(self.tools.values())), self.since)
+        return Activity("thinking", None, self.since)
+
+
+@dataclass
+class _Followed:
+    mark: Optional[FileMark]
+    fold: _Fold
+    parents: dict[str, Optional[str]]
+    leaf: Optional[str]
+    titles: dict[str, str]
+    cwd: Optional[str]
+    tail: _Tail
+    mtime: float
+
+
+def _parent(record: dict[str, Any]) -> Optional[str]:
+    parent = record.get("parentUuid") or record.get("logicalParentUuid")
+    return parent if isinstance(parent, str) else None
+
+
+def _is_leaf(record: dict[str, Any]) -> bool:
+    return (record.get("type") in ("user", "assistant") and not record.get("isSidechain")
+            and isinstance(record.get("uuid"), str))
+
+
+def _lines(read) -> list[dict[str, Any]]:
+    records = []
+    for raw in read.lines:
+        try:
+            record = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def _stub(turn: Turn) -> Turn:
+    """``turn`` by what tells it apart; its reply and pictures let go."""
+    if turn.stub or not turn.blocks:
+        return turn
+    fingerprint = turn.fingerprint()
+    return Turn(user_text=turn.user_text, timestamp=turn.timestamp, blocks=[_STUB_BLOCK],
+                model=turn.model, ended_at=turn.ended_at, command=turn.command,
+                source_fingerprint=fingerprint, turn_id=turn.turn_id, stub=True)
+
+
+class LiveTranscripts:
+    """The Claude Code sessions being followed, each read only as it grows."""
+
+    def __init__(self, followed: int = FOLLOWED) -> None:
+        self._followed: OrderedDict[str, _Followed] = OrderedDict()
+        self._limit = followed
+        self._lock = threading.Lock()
+
+    def _whole(self, path: Path) -> Optional[_Followed]:
+        read = read_new(str(path), None)
+        if read is None:
+            return None
+        records = _lines(read)
+        titles: dict[str, str] = {}
+        tail = _Tail()
+        parents: dict[str, Optional[str]] = {}
+        cwd = None
+        for record in records:
+            _title_from(record, titles)
+            cwd = cwd or record.get("cwd")
+            tail.feed(record)
+            if isinstance(record.get("uuid"), str):
+                parents[record["uuid"]] = _parent(record)
+        fold = _Fold(path)
+        chain = _active_chain(records)
+        for record in chain:
+            fold.feed(record)
+        leaf = next((r["uuid"] for r in reversed(chain) if _is_leaf(r)), None)
+        return _Followed(read.mark, fold, parents, leaf, titles, cwd, tail, _mtime(path))
+
+    def _grow(self, path: Path, followed: _Followed) -> Optional[_Followed]:
+        """``followed`` with the records appended since; None when the file must be read whole."""
+        read = read_new(str(path), followed.mark)
+        if read is None:
+            return followed
+        if read.restarted:
+            return None
+        records = _lines(read)
+        followed.mark = read.mark
+        followed.mtime = _mtime(path)
+        batch: dict[str, dict[str, Any]] = {}
+        newest = None
+        for record in records:
+            _title_from(record, followed.titles)
+            followed.cwd = followed.cwd or record.get("cwd")
+            followed.tail.feed(record)
+            uuid = record.get("uuid")
+            if isinstance(uuid, str):
+                followed.parents[uuid] = _parent(record)
+                batch[uuid] = record
+                if _is_leaf(record):
+                    newest = uuid
+        if newest is None or newest == followed.leaf:
+            return followed
+        # From the newest record back to the last one fed: every conversation record on the
+        # way must be one just read, else the chain moved somewhere earlier (a rewind).
+        path_back: list[str] = []
+        current: Optional[str] = newest
+        seen: set[str] = set()
+        while current is not None and current != followed.leaf:
+            if current in seen:
+                return None
+            seen.add(current)
+            path_back.append(current)
+            current = followed.parents.get(current)
+        if current != followed.leaf:
+            return None
+        for uuid in reversed(path_back):
+            record = batch.get(uuid)
+            if record is None:
+                if uuid in followed.parents:
+                    continue  # a record read earlier off the chain, not a conversation one
+                return None
+            followed.fold.feed(record)
+        followed.leaf = newest
+        return followed
+
+    def _follow(self, path: Path) -> Optional[_Followed]:
+        key = str(path)
+        followed = self._followed.pop(key, None)
+        if followed is not None:
+            followed = self._grow(path, followed)
+        if followed is None:
+            followed = self._whole(path)
+            if followed is None:
+                return None
+        turns = followed.fold.session.turns
+        for index in range(max(0, len(turns) - WHOLE_TURNS)):
+            turns[index] = _stub(turns[index])
+        self._followed[key] = followed
+        while len(self._followed) > self._limit:
+            self._followed.popitem(last=False)
+        return followed
+
+    def read(self, path: Path) -> Optional[ExternalSession]:
+        """The session as written so far; its earlier turns are stubs (``Turn.stub``).
+
+        The last turns are copies, so cleaning them of secrets leaves what is
+        followed as read."""
+        with self._lock:
+            followed = self._follow(path)
+            if followed is None:
+                return None
+            session = followed.fold.view(followed.titles, followed.cwd)
+            session.turns = [t if t.stub else copy.deepcopy(t) for t in session.turns]
+            return session
+
+    def activity(self, path: Path, registry: dict[str, dict]) -> Optional[Activity]:
+        """What the session at ``path`` is doing now, None when it is not running."""
+        with self._lock:
+            followed = self._follow(path)
+            if followed is None:
+                return None
+            entry = registry.get(path.stem)
+            if entry is not None:
+                if entry.get("status") != "busy":
+                    return None
+            elif followed.tail.done or time.time() - followed.mtime > UNREGISTERED_RUNNING_SECONDS:
+                return None
+            activity = followed.tail.activity()
+            if activity.since is None and entry is not None:
+                activity.since = float(entry.get("statusUpdatedAt") or 0) / 1000 or None
+            return activity
+
+    def forget(self, path: Path) -> None:
+        with self._lock:
+            self._followed.pop(str(path), None)
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def registry_dir(claude_home: Optional[Path] = None) -> Path:
+    return Path(claude_home or claude_code.default_home()) / "sessions"
+
+
+def _alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def registry(claude_home: Optional[Path] = None) -> dict[str, dict]:
+    """Claude Code's running sessions by session id: ``status`` and its times.
+
+    Each running ``claude`` writes ``<pid>.json``; one whose process is gone
+    is left out. Only the ``.json`` files are read, never the ``.key`` beside them."""
+    found: dict[str, dict] = {}
+    folder = registry_dir(claude_home)
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return found
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            entry = json.loads((folder / name).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if not isinstance(entry, dict) or not isinstance(entry.get("sessionId"), str):
+            continue
+        if not _alive(entry.get("pid")):
+            continue
+        known = found.get(entry["sessionId"])
+        # One session open in two processes: the busy one says what it does.
+        if known is None or (entry.get("status") == "busy" and known.get("status") != "busy"):
+            found[entry["sessionId"]] = {key: entry.get(key) for key in
+                                         ("status", "statusUpdatedAt", "pid", "entrypoint")}
+    return found
+
+
+#: The sessions followed by this Worker.
+transcripts = LiveTranscripts()

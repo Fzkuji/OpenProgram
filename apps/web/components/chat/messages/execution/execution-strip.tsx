@@ -26,6 +26,7 @@ import { SearchSourceList } from "../bubbles/web-sources";
 import { guiResultNote, isGuiToolCall } from "./gui-tool-view";
 import { summarizeToolGroup, type ToolGroupSummary } from "./tool-group-summary";
 import { useChosenOpen } from "./step-expansion";
+import { McpAppView } from "./mcp-app-view";
 import { spawnFacts } from "@/lib/chat/transcript/owned-children";
 import { isAgentRunning, isStopped } from "@/lib/chat/transcript/row-status";
 import { afterTwoAnimationFrames } from "../list/collapse-frame";
@@ -532,6 +533,9 @@ export function FunctionStep({
   const kids = tree?.children || [];
   const result = fullResult ?? block.result;
   const view = presentTool(name, block.input, text);
+  // An MCP tool's own view is the card's body, open unless the reader closed it.
+  const [appChosen, setAppOpen] = useChosenOpen(expansionId);
+  const app = block.mcp_app;
   // A result bounded for the model: the card shows the head of the tool's
   // own output and says how long the whole output is.
   const fullLines = block.full_output?.total_lines;
@@ -616,6 +620,12 @@ export function FunctionStep({
       detail={detail}
       onOpenDetail={() => void openDetail()}
       syncDetail={!loadingFull}
+      inlineBody={app && !kids.length
+        ? <McpAppView app={app} input={block.input} sessionId={sessionId}
+            viewId={block.tool_call_id} ended={block.result != null || cancelled || unknown} />
+        : undefined}
+      open={app && !kids.length ? appChosen ?? true : undefined}
+      onOpenChange={app && !kids.length ? setAppOpen : undefined}
       subSteps={kids.length > 0
         ? kids.map((c, i) => <TreeStep key={c.path || i} node={c} sessionId={sessionId} />)
         : undefined}

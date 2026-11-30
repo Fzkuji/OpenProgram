@@ -70,7 +70,7 @@
 <tr><th scope="row">codex-cli</th><td>Fire-and-forget task at turn start; exits on low quota, handles only sessions idle over six hours, deduplicated by a database lease that records the watermark on completion</td></tr>
 <tr><th scope="row">openclaw</th><td>Cron, default daily 03:00; short-term entries promoted by six weighted criteria; no in-session writes</td></tr>
 <tr><th scope="row">hermes-agent</th><td>The model calls a tool whenever it chooses; a background agent reminds it every ten turns</td></tr>
-<tr><th scope="row">OpenProgram</th><td>Checked each turn; writes at 16k tokens (8k, 16k or 32k by setting), writes the rest after 30 idle minutes, reorganizes at 03:00</td></tr>
+<tr><th scope="row">OpenProgram</th><td>Checked each turn; writes at 16k tokens (8k, 16k or 32k by setting), writes the rest after 30 idle minutes, organizes the changed Topics once writes gather and at 03:00</td></tr>
 <tr><th scope="row">pi-mono</th><td>No memory writes; original events persist synchronously</td></tr>
 <tr><th scope="row">opencode, pi-ai, weclaw</th><td>No writes</td></tr>
 </tbody>

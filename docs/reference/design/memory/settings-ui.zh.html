@@ -17,7 +17,7 @@
 <tbody>
 <tr><th scope="row">启用 Memory</th><td><code translate="no">memory.backend</code></td><td><strong>开</strong>（<code translate="no">local</code>），关（<code translate="no">none</code>）。需要重启。</td></tr>
 <tr><th scope="row">存储</th><td></td><td>只读：Topic Markdown、派生视图、Git 历史</td></tr>
-<tr><th scope="row">写入模型</th><td><code translate="no">memory.writer.model</code></td><td><strong>自动</strong>（默认 Agent 的模型，否则最近使用的）或已启用的模型</td></tr>
+<tr><th scope="row">写入模型</th><td><code translate="no">memory.writer.model</code></td><td><strong>自动</strong>（每个对话自己的模型；整理用最近使用的，否则默认 Agent 的）或已启用的模型</td></tr>
 <tr><th scope="row">自动写入</th><td><code translate="no">memory.writer.enabled</code></td><td><strong>开</strong></td></tr>
 <tr><th scope="row">写入频率</th><td><code translate="no">memory.writer.trigger_tokens</code></td><td>8K、<strong>16K</strong>、32K</td></tr>
 <tr><th scope="row">写入后校验</th><td><code translate="no">memory.writer.verify</code></td><td><strong>关</strong></td></tr>

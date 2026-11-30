@@ -1,0 +1,140 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; background: transparent; }
+  body {
+    font-family: var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, #333);
+    padding: 14px 16px;
+  }
+  .row { display: flex; align-items: center; gap: 14px; }
+  .count { font-size: 28px; font-variant-numeric: tabular-nums; min-width: 2ch; color: var(--color-text-primary); }
+  .label { color: var(--color-text-secondary, #777); font-size: 13px; }
+  button {
+    font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 8px; cursor: pointer;
+    color: var(--color-text-primary); background: var(--color-background-primary, #fff);
+    border: 1px solid var(--color-border-secondary, #ccc);
+  }
+  button:hover { background: var(--color-background-ghost, #eee); }
+  button:disabled { opacity: .5; cursor: default; }
+  .note { margin-top: 8px; font-size: 12px; color: var(--color-text-danger, #c33); }
+  .note:empty { display: none; }
+</style>
+</head>
+<body>
+<div class="row">
+  <span class="count" id="count">–</span>
+  <span class="label">count</span>
+  <button id="plus" disabled>+1</button>
+  <button id="tell" disabled>Tell the agent</button>
+</div>
+<div class="note" id="note"></div>
+<script>
+// A minimal MCP Apps view written against the spec's wire messages (no SDK):
+// ui/initialize, then tool-input / tool-result notifications, tools/call
+// back to its own server, resources/read of its label, the count kept as the
+// model's context (ui/update-model-context), a message to the conversation
+// (ui/message), and size-changed as its content grows.
+(() => {
+  let nextId = 1;
+  let count = 0;
+  const pending = new Map();
+  const $ = (id) => document.getElementById(id);
+  const send = (message) => window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+  const request = (method, params) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    send({ id, method, params });
+  });
+  const show = (n) => { count = n; $("count").textContent = String(n); };
+  const remember = () => request("ui/update-model-context", {
+    content: [{ type: "text", text: `The counter shows ${count}.` }],
+    structuredContent: { count },
+  }).catch(() => {});
+  const applyContext = (ctx) => {
+    const vars = ctx && ctx.styles && ctx.styles.variables;
+    if (vars) for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
+    if (ctx && ctx.theme) document.documentElement.style.colorScheme = ctx.theme;
+  };
+  const fromResult = (result) => {
+    const structured = result && result.structuredContent;
+    if (structured && typeof structured.count === "number") show(structured.count);
+  };
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const m = event.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.id !== undefined && pending.has(m.id)) {
+      const { resolve, reject } = pending.get(m.id);
+      pending.delete(m.id);
+      if (m.error) reject(new Error(m.error.message)); else resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-input") {
+      const start = m.params && m.params.arguments && m.params.arguments.start;
+      if (typeof start === "number") show(start);
+    } else if (m.method === "ui/notifications/tool-result") {
+      fromResult(m.params);
+      $("plus").disabled = false;
+      $("tell").disabled = false;
+    } else if (m.method === "ui/notifications/host-context-changed") {
+      applyContext(m.params);
+    }
+  });
+
+  $("plus").addEventListener("click", async () => {
+    $("plus").disabled = true;
+    $("note").textContent = "";
+    try {
+      const result = await request("tools/call", { name: "increment", arguments: { count, by: 1 } });
+      if (result && result.isError) {
+        $("note").textContent = (result.content || []).map((b) => b.text || "").join(" ");
+      } else {
+        fromResult(result);
+        remember();
+      }
+    } catch (error) {
+      $("note").textContent = String(error.message || error);
+    } finally {
+      $("plus").disabled = false;
+    }
+  });
+
+  $("tell").addEventListener("click", async () => {
+    $("note").textContent = "";
+    try {
+      const result = await request("ui/message", {
+        role: "user", content: [{ type: "text", text: `The counter is at ${count}. What is ${count} squared?` }],
+      });
+      if (result && result.isError) $("note").textContent = "The last message has not been sent yet.";
+    } catch (error) {
+      $("note").textContent = String(error.message || error);
+    }
+  });
+
+  new ResizeObserver(() => {
+    const height = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    send({ method: "ui/notifications/size-changed", params: { width: window.innerWidth, height } });
+  }).observe(document.documentElement);
+
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "counter", version: "1" },
+    appCapabilities: {},
+  }).then((result) => {
+    applyContext(result.hostContext);
+    send({ method: "ui/notifications/initialized", params: {} });
+    return request("resources/read", { uri: "counter://label" });
+  }).then((read) => {
+    const label = read && read.contents && read.contents[0] && read.contents[0].text;
+    if (label) document.querySelector(".label").textContent = label;
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>

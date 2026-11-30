@@ -1,0 +1,75 @@
+<title>OpenTelemetry 导出</title>
+<meta name="description" content="把轮次、模型调用和工具调用的 trace，连同 token、费用和工具指标，经 OTLP 发到你自己的 OpenTelemetry collector。">
+<meta name="covers" content="openprogram/operations/telemetry/">
+<h1>OpenTelemetry 导出</h1>
+
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 150" role="img" aria-label="每一轮是一条 trace：invoke_agent span 下挂模型调用的 chat span 和工具调用的 execute_tool span。worker 只把 trace 和指标经 OTLP 发给你的 collector。">
+  <defs><marker id="ot-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="0" y="10" width="330" height="130" rx="8"/>
+  <text class="t-big" x="18" y="40">invoke_agent openprogram</text>
+  <text class="t-soft" x="18" y="60">一轮：token、费用、结果</text>
+  <path class="ln-faint" d="M30 68V122M30 90H50M30 122H50"/>
+  <text class="t-cmd" x="58" y="95">chat &lt;model&gt;</text>
+  <text class="t-cmd" x="58" y="127">execute_tool &lt;tool&gt;</text>
+  <line class="ln" x1="340" y1="75" x2="440" y2="75" marker-end="url(#ot-a)"/>
+  <text class="t-soft" x="352" y="64">OTLP</text>
+  <text class="t-big" x="452" y="70">你的 collector</text>
+  <text class="t-soft" x="452" y="92">Jaeger、Grafana、Langfuse、</text>
+  <text class="t-soft" x="452" y="112">Phoenix、Datadog …</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>invoke_agent openprogram</strong><small>一轮：token、费用、结果；下面挂 chat 和 execute_tool span</small></li>
+  <li class="flow-end"><strong>你的 collector</strong><small>经 OTLP</small></li>
+</ol>
+</figure>
+
+<h2 id="turn-on">打开</h2>
+<p>默认关闭。打开之前什么都不发；打开之后数据只发给你指定的 collector。设置在 worker 启动时生效。</p>
+<pre translate="no"><code>openprogram config set telemetry.otel.enabled true
+openprogram config set telemetry.otel.endpoint http://localhost:4318
+openprogram restart</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">设置</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">telemetry.otel.enabled</code></th><td>导出 trace 和指标。<code translate="no">OPENPROGRAM_ENABLE_TELEMETRY=1</code> 也能打开；<code translate="no">OTEL_SDK_DISABLED=true</code> 始终关闭</td></tr>
+<tr><th scope="row"><code translate="no">telemetry.otel.endpoint</code></th><td>collector 的基础地址；HTTP 会补上 <code translate="no">/v1/traces</code> 和 <code translate="no">/v1/metrics</code>。留空：用 <code translate="no">OTEL_EXPORTER_OTLP_ENDPOINT</code>，再没有就是 <code translate="no">localhost</code></td></tr>
+<tr><th scope="row"><code translate="no">telemetry.otel.protocol</code></th><td><code translate="no">auto</code>、<code translate="no">http/protobuf</code> 或 <code translate="no">grpc</code>。<code translate="no">auto</code> 读 <code translate="no">OTEL_EXPORTER_OTLP_PROTOCOL</code>，没有就用 <code translate="no">http/protobuf</code></td></tr>
+<tr><th scope="row"><code translate="no">telemetry.otel.headers</code></th><td>每次导出带的请求头，例如 <code translate="no">Authorization</code>。留空：用 <code translate="no">OTEL_EXPORTER_OTLP_HEADERS</code></td></tr>
+<tr><th scope="row"><code translate="no">telemetry.otel.log_user_prompts</code></th><td>在每轮里加上提示词原文</td></tr>
+<tr><th scope="row"><code translate="no">telemetry.otel.log_tool_details</code></th><td>在每次工具调用里加上参数和结果文本</td></tr>
+</tbody>
+</table>
+<p class="note">其他标准变量同样有效：<code translate="no">OTEL_SERVICE_NAME</code>、<code translate="no">OTEL_RESOURCE_ATTRIBUTES</code>、<code translate="no">OTEL_METRIC_EXPORT_INTERVAL</code>，以及只发其中一种的 <code translate="no">OTEL_TRACES_EXPORTER=none</code> 或 <code translate="no">OTEL_METRICS_EXPORTER=none</code>。App 走 HTTP 导出；gRPC 要源码安装并带 <code translate="no">telemetry-grpc</code> extra。</p>
+
+<h2 id="what-is-sent">发送的内容</h2>
+<table class="stack">
+<thead><tr><th scope="col">Span</th><th scope="col">属性</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">invoke_agent openprogram</code></th><td>会话、轮次、提示词长度、token 与费用合计、模型和工具调用次数、结果</td></tr>
+<tr><th scope="row"><code translate="no">chat &lt;model&gt;</code></th><td>服务商、模型、输入/输出/缓存 token、费用、首 token 时间、结果。标题、压缩或记忆写入各自是轮次下的一个 span</td></tr>
+<tr><th scope="row"><code translate="no">execute_tool &lt;tool&gt;</code></th><td>工具名、调用 id、耗时、结果长度、结果</td></tr>
+</tbody>
+</table>
+<table class="stack">
+<thead><tr><th scope="col">指标，名称均为 <code translate="no">openprogram.</code> 加上此处</th><th scope="col">标签</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">token.usage</code></th><td><code translate="no">type</code>（input、output、cache_read、cache_write）、model、provider、call_kind</td></tr>
+<tr><th scope="row"><code translate="no">cost.usage</code>（美元）</th><td>model、provider、call_kind</td></tr>
+<tr><th scope="row"><code translate="no">model.request.count</code></th><td>model、provider、call_kind</td></tr>
+<tr><th scope="row"><code translate="no">tool.call.count</code>、<code translate="no">tool.call.duration</code>（毫秒）</th><td>tool、outcome</td></tr>
+<tr><th scope="row"><code translate="no">turn.count</code>、<code translate="no">turn.duration</code>（毫秒）</th><td>outcome</td></tr>
+<tr><th scope="row"><code translate="no">session.count</code></th><td></td></tr>
+</tbody>
+</table>
+<p class="note">Span 名和 <code translate="no">gen_ai.*</code> 属性遵循 OpenTelemetry GenAI 语义约定，collector 里的 GenAI 视图可以直接读。</p>
+
+<h2 id="content">提示词和工具内容</h2>
+<dl class="pairs">
+<dt>默认</dt><dd>提示词、回复、工具参数和工具结果都不离开本机：只有长度、名称、次数和耗时</dd>
+<dt>打开后</dt><dd>文本先去掉密钥（API key、token、私钥、赋值里的密码），超过 64 KiB 截断</dd>
+<dt>从不</dt><dd>凭据，以及导出用的请求头——它们只发给 collector</dd>
+</dl>
+<p class="note">提示词原文取自在 OpenProgram 窗口里输入的消息；从渠道发起的轮次只带长度。</p>
+
+<p class="next"><a href="configuration.zh.html">配置</a> · <a href="troubleshooting.zh.html">故障排查</a></p>

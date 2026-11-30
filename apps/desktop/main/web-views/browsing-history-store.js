@@ -85,7 +85,92 @@ function saveHistoryAtomic(filePath, value) {
       if (error?.code !== "ENOENT") throw error;
     }
   }
+  remember(filePath, value);
   return value;
+}
+
+// Every navigation, in-page navigation, title and favicon of every tab
+// records a visit, so the store lives in memory: it is read from disk once
+// and written back asynchronously, at most once a second, off the main
+// thread's way (fs.promises, same temp-fsync-rename shape). Before quitting
+// the App writes what is still pending (flushHistorySync).
+const WRITE_DELAY_MS = 1000;
+const held = new Map();
+
+function remember(filePath, store) {
+  const entry = held.get(filePath);
+  if (entry) entry.store = store;
+  else held.set(filePath, { store, timer: null, writing: Promise.resolve(), dirty: false });
+}
+
+function currentStore(filePath) {
+  let entry = held.get(filePath);
+  if (!entry) {
+    remember(filePath, loadHistory(filePath));
+    entry = held.get(filePath);
+  }
+  return entry.store;
+}
+
+async function writeHistoryFile(filePath, value) {
+  const directory = path.dirname(filePath);
+  await fs.promises.mkdir(directory, { recursive: true });
+  const bytes = Buffer.from(`${JSON.stringify(value)}\n`, "utf8");
+  const tempPath = path.join(
+    directory,
+    `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`,
+  );
+  let handle = null;
+  try {
+    handle = await fs.promises.open(tempPath, "wx", 0o600);
+    await handle.writeFile(bytes);
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    await fs.promises.rename(tempPath, filePath);
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+    await fs.promises.unlink(tempPath).catch(() => {});
+  }
+}
+
+function changed(filePath, store) {
+  remember(filePath, store);
+  const entry = held.get(filePath);
+  entry.dirty = true;
+  if (entry.timer) return;
+  entry.timer = setTimeout(() => {
+    entry.timer = null;
+    void flushHistory(filePath);
+  }, WRITE_DELAY_MS);
+  entry.timer.unref?.();
+}
+
+/** Write what is pending; resolves once it is on disk. */
+function flushHistory(filePath) {
+  const entry = held.get(filePath);
+  if (!entry) return Promise.resolve();
+  if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+  entry.writing = entry.writing.then(async () => {
+    if (!entry.dirty) return;
+    entry.dirty = false;
+    try {
+      await writeHistoryFile(filePath, entry.store);
+    } catch (_error) {
+      /* history is cosmetic; the next change tries again */
+    }
+  });
+  return entry.writing;
+}
+
+/** At quit only: the pending store, written before the process ends. */
+function flushHistorySync() {
+  for (const [filePath, entry] of held) {
+    if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+    if (!entry.dirty) continue;
+    entry.dirty = false;
+    try { saveHistoryAtomic(filePath, entry.store); } catch (_error) { /* cosmetic */ }
+  }
 }
 
 /**
@@ -96,7 +181,7 @@ function saveHistoryAtomic(filePath, value) {
 function recordVisit(filePath, visit) {
   const entry = normalizeEntry(visit);
   if (!entry) return null;
-  const store = loadHistory(filePath);
+  const store = currentStore(filePath);
   const head = store.entries[0];
   if (head && head.url === entry.url) {
     store.entries[0] = {
@@ -109,12 +194,12 @@ function recordVisit(filePath, visit) {
     store.entries.unshift(entry);
   }
   if (store.entries.length > MAX_ENTRIES) store.entries.length = MAX_ENTRIES;
-  saveHistoryAtomic(filePath, store);
+  changed(filePath, store);
   return store.entries[0];
 }
 
 function listHistory(filePath, { limit = 200, query = "" } = {}) {
-  const { entries } = loadHistory(filePath);
+  const { entries } = currentStore(filePath);
   const needle = String(query || "").trim().toLowerCase();
   const matched = needle
     ? entries.filter(
@@ -128,7 +213,7 @@ function listHistory(filePath, { limit = 200, query = "" } = {}) {
 }
 
 function importHistoryEntries(filePath, values) {
-  const store = loadHistory(filePath);
+  const store = currentStore(filePath);
   const existingKeys = new Set(
     store.entries.map((entry) => `${entry.url}\n${entry.visitedAt}`),
   );
@@ -144,7 +229,7 @@ function importHistoryEntries(filePath, values) {
   store.entries = [...byVisit.values()]
     .sort((a, b) => b.visitedAt - a.visitedAt)
     .slice(0, MAX_ENTRIES);
-  saveHistoryAtomic(filePath, store);
+  changed(filePath, store);
   const imported = store.entries.reduce(
     (count, entry) => count + (existingKeys.has(`${entry.url}\n${entry.visitedAt}`) ? 0 : 1),
     0,
@@ -153,7 +238,7 @@ function importHistoryEntries(filePath, values) {
 }
 
 function deleteHistoryEntry(filePath, url, visitedAt) {
-  const store = loadHistory(filePath);
+  const store = currentStore(filePath);
   const before = store.entries.length;
   const stamp = Number(visitedAt);
   store.entries = store.entries.filter(
@@ -162,12 +247,12 @@ function deleteHistoryEntry(filePath, url, visitedAt) {
       (Number.isFinite(stamp) && entry.visitedAt !== stamp),
   );
   if (store.entries.length === before) return false;
-  saveHistoryAtomic(filePath, store);
+  changed(filePath, store);
   return true;
 }
 
 function clearHistory(filePath) {
-  saveHistoryAtomic(filePath, emptyHistory());
+  changed(filePath, emptyHistory());
   return true;
 }
 
@@ -180,6 +265,8 @@ module.exports = {
   importHistoryEntries,
   deleteHistoryEntry,
   clearHistory,
+  flushHistory,
+  flushHistorySync,
 };
 
 // Self-check: `node desktop/browsing-history-store.js`
@@ -267,13 +354,26 @@ if (require.main === module) {
   assert.strictEqual(rows.length, MAX_ENTRIES, "truncated to cap");
   assert.strictEqual(rows[0].url, "https://newest.test/");
 
-  // Corrupt JSON degrades to empty instead of throwing.
-  fs.writeFileSync(file, "{not json");
-  assert.deepStrictEqual(listHistory(file), []);
+  // Writes are asynchronous and coalesced; a flush puts the store on disk.
+  (async () => {
+    await flushHistory(file);
+    assert.strictEqual(loadHistory(file).entries[0].url, "https://newest.test/");
+    recordVisit(file, { url: "https://late.test/", visitedAt: 9e12 + 1 });
+    assert.strictEqual(loadHistory(file).entries[0].url, "https://newest.test/", "recording does not write at once");
+    flushHistorySync();
+    assert.strictEqual(loadHistory(file).entries[0].url, "https://late.test/", "quitting writes what is pending");
+    assert.doesNotMatch(String(recordVisit), /saveHistoryAtomic|Sync\(/, "a visit never blocks on the disk");
 
-  clearHistory(file);
-  assert.deepStrictEqual(listHistory(file), []);
+    // Corrupt JSON degrades to empty instead of throwing.
+    fs.writeFileSync(file, "{not json");
+    assert.deepStrictEqual(loadHistory(file).entries, []);
 
-  fs.rmSync(dir, { recursive: true, force: true });
-  console.log("browsing-history-store self-check passed");
+    clearHistory(file);
+    assert.deepStrictEqual(listHistory(file), []);
+    await flushHistory(file);
+    assert.deepStrictEqual(loadHistory(file).entries, []);
+
+    fs.rmSync(dir, { recursive: true, force: true });
+    console.log("browsing-history-store self-check passed");
+  })().catch((error) => { console.error(error); process.exitCode = 1; });
 }

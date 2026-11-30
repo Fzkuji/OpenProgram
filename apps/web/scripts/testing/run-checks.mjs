@@ -5,7 +5,8 @@
  * A check is discovered by its file name, so adding or deleting one needs no
  * package.json edit, and one red check no longer hides the ones after it.
  * `check-static-resource-budget.mjs` is left out: it measures a production
- * build and runs on its own after `npm run build`.
+ * build, and the scenario gate (`python -m scripts.testing.perf`) runs it
+ * after the development deploy's build.
  *
  *   node scripts/testing/run-checks.mjs            run all checks
  *   node scripts/testing/run-checks.mjs --list     print the discovered checks

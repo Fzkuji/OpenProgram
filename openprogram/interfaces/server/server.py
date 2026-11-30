@@ -705,6 +705,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     async def _lifespan(_app):
         from openprogram.interfaces.server.server_runtime.loop_stall import watch_running_loop
         stall_watch = watch_running_loop()
+        from openprogram.interfaces.server.server_runtime import loop_lag
+        lag_watch = loop_lag.watch_running_loop()
         from openprogram.interfaces.server.server_runtime.thread_sample import watch_sample_requests
         sample_requests = watch_sample_requests()
         # Requests wait for these, so the log says what a slow start waited on.
@@ -737,11 +739,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
             checkpoint_stop, lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}}))))
         from openprogram.interfaces.server.remote_machines.links import run_remote_machines
         remote_machines_task = asyncio.create_task(run_remote_machines(checkpoint_stop))
-        from openprogram.state.store.session.external_import.codex_sync import run_sync as run_codex_sync
+        from openprogram.state.store.session.external_import.live import run as follow_app_conversations
         from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_list
-        codex_sync_task = asyncio.create_task(run_codex_sync(checkpoint_stop, broadcast_sessions_list))
-        from openprogram.state.store.session.external_import.app_sync import run_sync as run_app_sync
-        app_sync_task = asyncio.create_task(run_app_sync(checkpoint_stop, broadcast_sessions_list))
+        from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
+        app_sync_task = asyncio.create_task(follow_app_conversations(
+            checkpoint_stop, broadcast_sessions_list, publish_app_activity))
         from openprogram.interfaces.server import lan_listener
         if _app.state.owner_auth is not None and lan_listener.configured():
             from openprogram.host._platform.asyncio import run_in_background
@@ -752,6 +754,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             if _app.state.owner_auth is not None:
                 await lan_listener.stop(_app.state.owner_auth)
             stall_watch.stop()
+            lag_watch.stop()
             sample_requests.stop()
             checkpoint_stop.set()
             await checkpoint_task
@@ -760,7 +763,6 @@ def create_app(*, owner_auth=None, port: int = 18100):
             await job_notices_task
             await frontend_task
             await remote_machines_task
-            await codex_sync_task
             await app_sync_task
             for hook in reversed(_SHUTDOWN):
                 await hook()
@@ -798,6 +800,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
         auth_state=owner_auth,
         office=office_editor,
     )
+    # Replies over 100 ms go to the local performance log (never the screen).
+    from openprogram.interfaces.server.server_runtime.slow_replies import SlowReplyMiddleware
+    app.add_middleware(SlowReplyMiddleware)
 
     # Auth v2 REST + SSE routes. Kept in a dedicated module so server.py
     # doesn't accumulate more authentication state than it already has.
@@ -880,6 +885,12 @@ def create_app(*, owner_auth=None, port: int = 18100):
     _routes_chat.register(app)
     from openprogram.interfaces.server.routes import visual_frame as _routes_visual_frame
     _routes_visual_frame.register(app)
+    # /mcp-app-frame: the sandboxed page an MCP tool's interactive view runs in.
+    from openprogram.interfaces.server.routes import mcp_app_frame as _routes_mcp_app_frame
+    _routes_mcp_app_frame.register(app)
+    # /api/performance/frames: the page's long animation frames, into the performance log.
+    from openprogram.interfaces.server.routes import performance_frames as _routes_performance_frames
+    _routes_performance_frames.register(app)
     # /v1/models, /v1/chat/completions: an Agent as a model for other tools.
     from openprogram.interfaces.server.routes import openai_compatible as _routes_openai
     _routes_openai.register(app)
@@ -946,6 +957,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Voice input: speech to text for the composer microphone.
     from openprogram.interfaces.server.routes.settings import voice as _routes_voice
     _routes_voice.register(app)
+
+    # Keyboard shortcuts: the keybindings.json the terminal UI reads too.
+    from openprogram.interfaces.server.routes.settings import keybindings as _routes_keybindings
+    _routes_keybindings.register(app)
 
     # Recording a demonstration: start, stop, narration and screenshots.
     from openprogram.interfaces.server.routes.execution import recordings as _routes_recordings

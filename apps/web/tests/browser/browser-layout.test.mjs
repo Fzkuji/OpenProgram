@@ -5,6 +5,10 @@ import { installLoader } from "../_support/load.mjs";
 
 installLoader();
 const layout = await import("@/lib/browser/browser-layout");
+const { defaultBindings, resolveBindings } = await import("@/lib/keybindings/core");
+const surfaces = ["web", "desktop"];
+const mac = defaultBindings({ surfaces, platform: "mac" });
+const linux = defaultBindings({ surfaces, platform: "linux" });
 
 describe("responsive browser menu", () => {
   test("a wide pane keeps Home, Forward and Open in browser on the toolbar", () => {
@@ -23,14 +27,22 @@ describe("responsive browser menu", () => {
 
 describe("page shortcuts", () => {
   for (const [key, action] of [["f", "find"], ["+", "zoom-in"], ["=", "zoom-in"], ["-", "zoom-out"], ["0", "reset-zoom"], ["p", "print"]]) {
-    test(`Cmd or Ctrl + ${key} is ${action}`, () => {
-      assert.equal(layout.browserPageShortcut({ key, metaKey: true, ctrlKey: false }), action);
-      assert.equal(layout.browserPageShortcut({ key, metaKey: false, ctrlKey: true }), action);
+    test(`Cmd + ${key} on macOS and Ctrl + ${key} elsewhere is ${action}`, () => {
+      const shiftKey = key === "+";
+      assert.equal(layout.browserPageShortcut({ key, metaKey: true, ctrlKey: false, altKey: false, shiftKey }, mac), action);
+      assert.equal(layout.browserPageShortcut({ key, metaKey: false, ctrlKey: true, altKey: false, shiftKey }, linux), action);
+      assert.equal(layout.browserPageShortcut({ key, metaKey: false, ctrlKey: true, altKey: false, shiftKey }, mac), null);
     });
   }
 
   test("a key without Cmd or Ctrl is not a page shortcut", () => {
-    assert.equal(layout.browserPageShortcut({ key: "f", metaKey: false, ctrlKey: false }), null);
+    assert.equal(layout.browserPageShortcut({ key: "f", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }, mac), null);
+  });
+
+  test("a page key the person changed follows them", () => {
+    const changed = resolveBindings({ "webpage.find": "mod+g" }, { surfaces, platform: "mac" });
+    assert.equal(layout.browserPageShortcut({ key: "g", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }, changed), "find");
+    assert.equal(layout.browserPageShortcut({ key: "f", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }, changed), null);
   });
 });
 

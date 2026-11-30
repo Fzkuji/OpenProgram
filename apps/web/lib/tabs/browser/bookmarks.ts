@@ -11,6 +11,16 @@
  * vocabulary: each takes the stored tree, returns a new one, and saves.
  */
 
+/** Longest favicon a tab or bookmark keeps in storage. The desktop shell
+ *  sends 32 px PNGs of a few KB; anything far larger is an unshrunk page icon
+ *  that tab storage would rewrite on every commit, so it is left out and the
+ *  icon comes back when the page reports it again. */
+export const MAX_PERSISTED_FAVICON_LENGTH = 24 * 1024;
+
+export function persistableFaviconUrl(url: string | undefined): string | undefined {
+  return typeof url === "string" && url.length <= MAX_PERSISTED_FAVICON_LENGTH ? url : undefined;
+}
+
 export interface Bookmark {
   title: string;
   url: string;
@@ -129,7 +139,7 @@ export function bookmarkFaviconSources(bookmark: Bookmark): { url?: string; fall
 
 /** Keep exact-URL bookmarks current without erasing icons during navigation. */
 export function updateBookmarkFavicon(url: string, faviconUrl?: string): void {
-  if (!faviconUrl || bookmarkFaviconSources({ url, title: "", faviconUrl }).url !== faviconUrl) return;
+  if (!faviconUrl || !persistableFaviconUrl(faviconUrl) || bookmarkFaviconSources({ url, title: "", faviconUrl }).url !== faviconUrl) return;
   const root = readBookmarkTree();
   if (!flattenBookmarks(root).some(item => item.url === url && item.faviconUrl !== faviconUrl)) return;
   saveTree(mapTree(root, node => node.kind === "bookmark" && node.url === url ? { ...node, faviconUrl } : node));
@@ -158,11 +168,21 @@ export function readBookmarkTree(): BookmarkFolder {
   return emptyRoot();
 }
 
+/** Oversized page icons stay out of storage; the bookmark then shows the
+ *  site's /favicon.ico until a small icon arrives from its tab. */
+function storableTree(folder: BookmarkFolder): BookmarkFolder {
+  return mapTree(folder, (node) => {
+    if (node.kind !== "bookmark" || node.faviconUrl === undefined || persistableFaviconUrl(node.faviconUrl)) return node;
+    const { faviconUrl: _drop, ...rest } = node;
+    return rest;
+  });
+}
+
 function persistTree(root: BookmarkFolder): boolean {
   try {
     localStorage.setItem(
       BOOKMARKS_STORAGE_KEY,
-      JSON.stringify({ version: BOOKMARKS_VERSION, root }),
+      JSON.stringify({ version: BOOKMARKS_VERSION, root: storableTree(root) }),
     );
   } catch {
     return false;

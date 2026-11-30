@@ -1,0 +1,114 @@
+<title>Python SDK</title>
+<meta name="description" content="在 Python 脚本里驱动正在运行的 OpenProgram：对话、流式回复、审批、停止和运行 Program。">
+<meta name="covers" content="openprogram/interfaces/sdk/">
+<h1>Python SDK</h1>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 190" role="img" aria-label="你的 Python 脚本使用 openprogram.interfaces.sdk，连接到 App、Web UI 和 TUI 共用的那个 18100 端口上的 Worker。Worker 用 Agent 的模型、工具和权限运行这一轮，存为一个对话，并把事件流回脚本：文本、工具调用、审批和结果。">
+  <defs><marker id="sdk-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="0" y="20" width="200" height="70" rx="8"/>
+  <text class="t-big" x="16" y="48">你的脚本</text>
+  <text class="t-cmd notranslate" translate="no" x="16" y="72">OpenProgram()</text>
+  <line class="ln" x1="200" y1="45" x2="276" y2="45" marker-end="url(#sdk-a)"/>
+  <line class="ln" x1="280" y1="68" x2="204" y2="68" marker-end="url(#sdk-a)"/>
+  <rect class="tile" x="280" y="20" width="200" height="70" rx="8"/>
+  <text class="t-big" x="296" y="48">Worker</text>
+  <text class="t-soft" x="296" y="72">App 用的那个，18100 端口</text>
+  <line class="ln" x1="480" y1="55" x2="526" y2="55" marker-end="url(#sdk-a)"/>
+  <rect class="tile" x="530" y="20" width="150" height="70" rx="8"/>
+  <text class="t-big" x="546" y="48">对话</text>
+  <text class="t-soft" x="546" y="72">出现在每个侧边栏</text>
+  <text class="t-soft" x="0" y="130">发出：消息、回答、停止</text>
+  <text class="t-soft" x="280" y="130">流回：文本、工具调用、审批、结果</text>
+  <text class="t-soft" x="0" y="170">模型、权限和记忆与 App 相同；对话可以在 App 里接着聊。</text>
+</svg>
+<ol class="flow fig-narrow">
+<li><strong>你的脚本</strong><small><code translate="no">OpenProgram()</code> 发出消息、回答和停止</small></li>
+<li><strong>Worker</strong><small>App 用的那个，18100 端口；流回文本、工具调用、审批和结果</small></li>
+<li class="flow-end"><strong>对话</strong><small>存下来；出现在每个侧边栏</small></li>
+</ol>
+</figure>
+<p>SDK 随 OpenProgram 一起安装，不用另装。它会找到当前 profile 的 Worker，没有在运行就启动一个。</p>
+<pre translate="no" tabindex="0"><code>from openprogram.interfaces.sdk import OpenProgram
+
+with OpenProgram() as op:
+    result = op.session().run("Summarise README.md")
+    print(result.text, result.usage)</code></pre>
+<p class="note">没有审批回调时，<code translate="no">run()</code> 按无人值守运行：需要审批的步骤立刻被拒绝，和 <code translate="no">openprogram --print</code> 一样。</p>
+<h2 id="streaming">流式读取回复</h2>
+<pre translate="no" tabindex="0"><code>import asyncio
+from openprogram.interfaces.sdk import AsyncOpenProgram, TextDelta, ToolCall
+
+async def main():
+    async with AsyncOpenProgram() as op:
+        turn = await op.session().send("List the open TODOs")
+        async for event in turn:
+            if isinstance(event, TextDelta):
+                print(event.text, end="", flush=True)
+            elif isinstance(event, ToolCall):
+                print(f"\n[{event.name}] {event.arguments}")
+        result = await turn.result()
+
+asyncio.run(main())</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">事件</th><th scope="col">何时</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">TurnStarted</code></th><td>Worker 收下了消息；带上执行的 id</td></tr>
+<tr><th scope="row"><code translate="no">StatusChanged</code></th><td><code translate="no">running</code>、<code translate="no">paused</code>（等待回答）、<code translate="no">cancelling</code> 等</td></tr>
+<tr><th scope="row"><code translate="no">TextDelta</code>、<code translate="no">ThinkingDelta</code></th><td>回复或可见推理的一段</td></tr>
+<tr><th scope="row"><code translate="no">ToolCall</code>、<code translate="no">ToolResult</code></th><td>一次工具调用和它的输出，按 <code translate="no">id</code> 对应</td></tr>
+<tr><th scope="row"><code translate="no">ApprovalRequest</code>、<code translate="no">Question</code></th><td>这一轮在等你回答，见下文</td></tr>
+<tr><th scope="row"><code translate="no">UsageUpdate</code></th><td>这一轮用的 token，在结束时给出；也在 <code translate="no">result.usage</code></td></tr>
+</tbody></table>
+<p>阻塞式客户端用法相同：<code translate="no">for event in session.send(...)</code>，然后 <code translate="no">turn.result()</code>。</p>
+<h2 id="approvals">回答审批</h2>
+<pre translate="no" tabindex="0"><code>def decide(request):
+    print(request.tool, request.arguments, request.risk_level)
+    return input("Allow? [y/N] ") == "y"      # or a scope: "session", "always"
+
+with OpenProgram() as op:
+    op.session().run("Deploy the docs", permission_mode="ask", on_approval=decide)</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">方法</th><th scope="col">效果</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">request.approve(scope="once")</code></th><td>调用照常运行；<code translate="no">request.scopes</code> 列出 Worker 允许的更大范围</td></tr>
+<tr><th scope="row"><code translate="no">request.deny(reason)</code></th><td>拒绝这次调用；理由会传给模型</td></tr>
+<tr><th scope="row"><code translate="no">question.answer(value)</code>、<code translate="no">question.decline()</code></th><td>Agent 提的问题；<code translate="no">run()</code> 里用 <code translate="no">on_question=</code></td></tr>
+</tbody></table>
+<p class="note">在这里回答的审批在 App 里也算已回答，反过来也一样。第一个回答生效，之后的回答会抛出 <code translate="no">CommandRejected</code>。</p>
+<h2 id="stop">停止一轮</h2>
+<pre translate="no" tabindex="0"><code>turn = session.send("Rewrite every test")
+...
+turn.cancel()
+assert turn.result().status == "cancelled"   # result.text: what was written before the stop</code></pre>
+<h2 id="conversations">对话、Agent、模型</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">调用</th><th scope="col">返回</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">op.session()</code></th><td>一个新对话，第一条消息时创建；<code translate="no">agent="reviewer"</code> 绑定已保存的 Agent，<code translate="no">project=</code> 绑定项目</td></tr>
+<tr><th scope="row"><code translate="no">op.session(id)</code></th><td>已有的对话，接着聊；<code translate="no">.messages()</code> 读取内容</td></tr>
+<tr><th scope="row"><code translate="no">op.sessions()</code></th><td>所有对话，最新的在前</td></tr>
+<tr><th scope="row"><code translate="no">op.agents()</code>、<code translate="no">op.models()</code></th><td>已保存的 Agent；设置里启用的模型，写作 <code translate="no">provider/model</code></td></tr>
+<tr><th scope="row"><code translate="no">send(text, model=, effort=, permission_mode=)</code></th><td>只对这一轮生效；<code translate="no">session.set_model()</code> 为整个对话设定模型</td></tr>
+<tr><th scope="row"><code translate="no">send(text, response_format=)</code></th><td>一个 JSON schema；结果在 <code translate="no">result.structured_output</code></td></tr>
+</tbody></table>
+<h2 id="programs">运行 Program</h2>
+<pre translate="no" tabindex="0"><code>with OpenProgram() as op:
+    run = op.run_program("research", {"topic": "agent sandboxes"})
+    print(run.result().output)</code></pre>
+<p>和 Programs 页面里运行一样：对话里的一个代码节点，在 Worker 上单独的进程里运行。</p>
+<h2 id="errors">错误</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">错误</th><th scope="col">何时</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">WorkerNotFound</code></th><td>没有 Worker，且 <code translate="no">start=False</code> 或没能启动</td></tr>
+<tr><th scope="row"><code translate="no">AuthenticationError</code></th><td>令牌被拒：来自上一个 Worker 的令牌，或者令牌不对</td></tr>
+<tr><th scope="row"><code translate="no">TurnRefused</code></th><td>消息没被收下，例如对话正忙；<code translate="no">code</code> 说明原因</td></tr>
+<tr><th scope="row"><code translate="no">TurnFailed</code></th><td>这一轮运行了但失败，多半是模型；带 <code translate="no">retryable</code> 和 <code translate="no">kind</code></td></tr>
+<tr><th scope="row"><code translate="no">ProgramNotFound</code>、<code translate="no">ProgramFailed</code></th><td>没有这个 Program 入口；运行以错误结束</td></tr>
+<tr><th scope="row"><code translate="no">ConnectionLost</code></th><td>Worker 断开了；这一轮在 Worker 上继续，用 <code translate="no">messages()</code> 读取</td></tr>
+</tbody></table>
+<p class="note">它们都是 <code translate="no">OpenProgramError</code>，都带 <code translate="no">code</code>。</p>
+<h2 id="another-computer">另一台电脑的 Worker</h2>
+<pre translate="no" tabindex="0"><code>OpenProgram(url="https://studio.example.net:18100", token=token)</code></pre>
+<p>令牌是那个 Worker 接受的令牌：它的所有者令牌，或<a href="other-devices.zh.html">已配对设备</a>的凭据。在本机，所有者令牌会自动读取。拿到令牌的人就能以你的身份操作。</p>
+<p class="next"><a href="voice-input.zh.html">语音输入</a></p>

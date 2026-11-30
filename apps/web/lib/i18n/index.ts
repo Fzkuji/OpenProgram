@@ -107,6 +107,7 @@ const DICT = {
   "settings.tab.search": { en: "Web Search", zh: "网页搜索" },
   "settings.tab.machines": { en: "Devices", zh: "设备" },
   "settings.tab.voice": { en: "Voice", zh: "语音" },
+  "settings.tab.keyboard": { en: "Keyboard shortcuts", zh: "快捷键" },
   "settings.tab.channels": { en: "Channels", zh: "消息渠道" },
   "settings.tab.memory": { en: "Memory", zh: "记忆" },
   "settings.tab.permissions": { en: "Permissions", zh: "权限" },

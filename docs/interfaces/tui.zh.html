@@ -19,7 +19,7 @@
 <tr><th scope="row"><code translate="no">Enter</code></th><td>发送</td></tr>
 <tr><th scope="row">生成中按 <code translate="no">Enter</code></th><td>消息排在输入框上方；本轮结束或被停止后，排队的消息逐轮发出</td></tr>
 <tr><th scope="row">有排队消息时在空提示符下按 <code translate="no">↑</code></th><td>选中一条：<code translate="no">Enter</code> 或 <code translate="no">e</code> 编辑，<code translate="no">x</code> 删除，<code translate="no">Esc</code> 返回</td></tr>
-<tr><th scope="row"><code translate="no">Alt+Enter</code></th><td>换行</td></tr>
+<tr><th scope="row"><code translate="no">Shift+Enter</code> <code translate="no">Alt+Enter</code></th><td>换行。Shift+Enter 却发送了消息时，运行 <code translate="no">/terminal-setup</code></td></tr>
 <tr><th scope="row">空提示符下按 <code translate="no">?</code></th><td>快捷键参考</td></tr>
 <tr><th scope="row"><code translate="no">Esc</code></th><td>清空输入；生成中则中止本轮</td></tr>
 <tr><th scope="row">生成中按 <code translate="no">Ctrl-C</code></th><td>第一次提醒，第二次优雅停止，第三次强制</td></tr>
@@ -37,15 +37,16 @@
 <tr><th scope="row"><code translate="no">Home</code> <code translate="no">End</code></th><td>顶部、底部</td></tr>
 </tbody>
 </table>
-<p class="note">在 <code translate="no">~/.openprogram/keybindings.json</code> 里改键，例如 <code translate="no">{"app.toolsExpand": "ctrl+t", "app.commandPalette": "none"}</code>；动作名和当前生效的键在 <code translate="no">?</code> 里列出。文件里的错误在启动时于转录中提示，其余部分照常生效。</p>
+<p class="note">在 <code translate="no">/keybindings</code> 里改键：在某个动作上按 Enter 录新键。按键存在 <code translate="no">~/.openprogram/keybindings.json</code>，网页和 App 也用这个文件；见<a href="keyboard-shortcuts.zh.html">键盘快捷键</a>。文件里的错误会在对话记录里提示，其余部分照常生效。</p>
 <h2>斜杠命令</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">操作</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">/help</code> <code translate="no">/keybindings</code></th><td>命令列表、快捷键参考</td></tr>
+<tr><th scope="row"><code translate="no">/help</code> <code translate="no">/keybindings</code></th><td>命令列表；快捷键列表，按 Enter 改键</td></tr>
 <tr><th scope="row"><code translate="no">/model</code> <code translate="no">/fetch-models</code></th><td>切换模型、重新拉取模型列表</td></tr>
 <tr><th scope="row"><code translate="no">/effort</code></th><td><a href="../models/thinking-effort.html">思考强度</a></td></tr>
 <tr><th scope="row"><code translate="no">/style</code></th><td>输出风格</td></tr>
+<tr><th scope="row"><code translate="no">/vim [on|off]</code></th><td><a href="vim-mode.zh.html">输入框的 Vim 按键</a>，这里和网页输入框都生效</td></tr>
 <tr><th scope="row"><code translate="no">/new</code> <code translate="no">/resume</code> <code translate="no">/sessions</code> <code translate="no">/session</code></th><td>新建、恢复、列表、当前会话</td></tr>
 <tr><th scope="row"><code translate="no">/compact</code> <code translate="no">/context</code> <code translate="no">/clear</code></th><td>压缩上下文、查看上下文、清屏</td></tr>
 <tr><th scope="row"><code translate="no">/permissions</code> <code translate="no">/sandbox</code></th><td>权限配置、沙箱</td></tr>
@@ -56,15 +57,34 @@
 <tr><th scope="row"><code translate="no">/fork</code> <code translate="no">/retry</code></th><td>从检查点分支或重试执行</td></tr>
 <tr><th scope="row"><code translate="no">/mcp</code> <code translate="no">/memory</code></th><td>与 Web UI 对应页面相同的数据</td></tr>
 <tr><th scope="row"><code translate="no">/cost</code></th><td>本会话的 token 用量</td></tr>
+<tr><th scope="row"><code translate="no">/usage [DAYS]</code></th><td>近 30 天（或 DAYS 天）的 token 和费用：模型、程序、用得最多的几天</td></tr>
+<tr><th scope="row"><code translate="no">/references</code></th><td>列出、添加或删除 <code translate="no">@name</code> 指向的文件夹（<a href="../capabilities/references.zh.html">引用</a>）</td></tr>
+<tr><th scope="row"><code translate="no">/security-review</code> <code translate="no">/commit-push-pr</code></th><td>让智能体审查改动里的安全漏洞，或提交、推送并开 PR</td></tr>
 <tr><th scope="row"><code translate="no">/export</code> <code translate="no">/copy</code></th><td>导出会话、复制回复</td></tr>
 <tr><th scope="row"><code translate="no">/config</code> <code translate="no">/theme</code> <code translate="no">/bell</code></th><td>设置、主题、提示音</td></tr>
 <tr><th scope="row"><code translate="no">/doctor</code></th><td>健康检查</td></tr>
+<tr><th scope="row"><code translate="no">/terminal-setup [apply]</code></th><td>列出这个终端要让 Shift+Enter 换行需要改什么；加 <code translate="no">apply</code> 才真正修改</td></tr>
 <tr><th scope="row"><code translate="no">/channel</code> <code translate="no">/attach</code> <code translate="no">/detach</code> <code translate="no">/connections</code></th><td>聊天频道接入和会话路由</td></tr>
 <tr><th scope="row"><code translate="no">/search</code> <code translate="no">/review</code> <code translate="no">/diff</code> <code translate="no">/init</code> <code translate="no">/welcome</code></th><td>也可使用</td></tr>
 <tr><th scope="row"><code translate="no">/quit</code></th><td>退出</td></tr>
 </tbody>
 </table>
 <p class="note">完整列表以 <code translate="no">/help</code> 为准。补全菜单还列出统一命令注册表，和 Web 输入框一样：Skill、MCP prompt、插件命令，以及 <code translate="no">~/.openprogram/commands/</code> 或 <code translate="no">&lt;project&gt;/.openprogram/commands/</code> 下的 Markdown 文件（YAML frontmatter 可选）。运行时把展开后的正文作为消息发送。</p>
+<details>
+<summary>在你的终端里用 Shift+Enter</summary>
+<table class="stack fixed">
+<thead><tr><th scope="col">终端</th><th scope="col"><code translate="no">/terminal-setup apply</code> 改什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">iTerm2、Ghostty、WezTerm、Kitty</th><td>不改：它们自己会报告 Shift+Enter</td></tr>
+<tr><th scope="row">VS Code、Cursor、Windsurf</th><td>在用户 <code translate="no">keybindings.json</code> 里加一条集成终端的 Shift+Enter 绑定</td></tr>
+<tr><th scope="row">Windows Terminal</th><td>在 <code translate="no">settings.json</code> 里加一个 Shift+Enter 的 <code translate="no">sendInput</code> 动作；重开后生效</td></tr>
+<tr><th scope="row">Alacritty</th><td>在 <code translate="no">alacritty.toml</code> 里加一条 Shift+Enter 绑定</td></tr>
+<tr><th scope="row">Terminal.app</th><td>它分不出 Shift+Enter。打开“将 Option 键用作 Meta 键”，换行键改为 Option+Enter；之后 Option 不再输入 é 这类字符</td></tr>
+<tr><th scope="row">tmux</th><td>不改；给出让 Shift+Enter 透传的两行 <code translate="no">~/.tmux.conf</code></td></tr>
+</tbody>
+</table>
+<p class="note">不加 <code translate="no">apply</code> 只列出改动。每个文件先在旁边备份，结果里写明怎么恢复。已经把 Shift+Enter 绑给别的功能、或解析不了的文件，原样不动。TUI 之外：<code translate="no">openprogram terminal-setup [--apply] [--terminal NAME]</code>。</p>
+</details>
 <details>
 <summary><code translate="no">/copy</code> 用的剪贴板</summary>
 <table class="stack">

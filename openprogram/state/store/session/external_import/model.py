@@ -16,11 +16,31 @@ from typing import Any, Optional
 CLAUDE_CODE = "claude-code"
 CODEX = "codex"
 DEEPSEEK_HARNESS = "deepseek-harness"
+#: Google's Antigravity: the desktop app and its ``agy`` command keep conversations alike.
+ANTIGRAVITY = "antigravity"
+#: Cursor: the editor's agent chats and ``cursor-agent``'s.
+CURSOR = "cursor"
+#: Nous Research's Hermes Agent.
+HERMES = "hermes"
 #: The agents ``openprogram sessions import`` reads; DeepSeek Harness
 #: conversations come in only by the app sync (``app_sync``).
 AGENTS = (CLAUDE_CODE, CODEX)
 
-AGENT_LABELS = {CLAUDE_CODE: "Claude Code", CODEX: "Codex", DEEPSEEK_HARNESS: "DeepSeek Harness"}
+AGENT_LABELS = {CLAUDE_CODE: "Claude Code", CODEX: "Codex", DEEPSEEK_HARNESS: "DeepSeek Harness",
+                ANTIGRAVITY: "Antigravity", CURSOR: "Cursor", HERMES: "Hermes"}
+
+
+@dataclass
+class Activity:
+    """What a conversation being answered in its app is doing now: ``thinking`` (the model
+    is working) or ``tool`` (``tool`` names the one running), since when its turn began."""
+    state: str
+    tool: Optional[str] = None
+    since: Optional[float] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"state": self.state, **({"tool": self.tool} if self.tool else {}),
+                **({"since": self.since} if self.since else {})}
 
 
 @dataclass
@@ -55,6 +75,10 @@ class Turn:
     # placeholder the text holds for it: ``[image]``, Codex's ``[Image #1]``; None
     # for one that follows the picture before it). No bytes: the transcript lacks them.
     images: list[tuple[str, str, Optional[str]]] = field(default_factory=list)
+    #: An earlier turn of a session read as it grows, kept only by what tells it apart
+    #: (its fingerprint, ids and times): its reply and pictures were let go once a later
+    #: turn began. Only a whole reading writes it (``claude_code.LiveTranscripts``).
+    stub: bool = False
 
     def reply_text(self) -> str:
         parts = [b["text"].strip() for b in self.blocks

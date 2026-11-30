@@ -1,0 +1,105 @@
+<title>Keyboard shortcuts across the Web UI, the App and the TUI</title>
+<meta name="description" content="One action table, one keybindings.json, one set of resolution rules shared by the Web UI, the desktop App and the TUI; the Web registry, the recorder, the desktop menu and the peers behind each decision.">
+<meta name="covers" content="apps/web/lib/keybindings/ openprogram/state/keybinding_actions.json openprogram/state/keybindings.py openprogram/interfaces/server/routes/settings/keybindings.py openprogram/runtime/commands/keybindings.py apps/cli/src/keybindings/ apps/desktop/main/keybindings.js">
+<h1>Keyboard shortcuts across the Web UI, the App and the TUI</h1>
+<svg class="fig-wide" viewBox="0 0 680 210" role="img" aria-label="The action table and the person's keybindings.json feed one resolver, core.ts. The Web registry, the TUI and, through the renderer, the desktop main process each use its result. The Worker reads and writes the file for the Web and for /keybindings, and announces every change.">
+<rect class="tone-gray" x="0" y="10" width="200" height="44" rx="8"/>
+<text class="mid" x="100" y="30">keybinding_actions.json</text><text class="mid t-soft" x="100" y="46">ids, contexts, defaults</text>
+<rect class="tone-gray" x="0" y="74" width="200" height="44" rx="8"/>
+<text class="mid" x="100" y="94">keybindings.json</text><text class="mid t-soft" x="100" y="110">the person's changes</text>
+<rect class="tone-purple" x="250" y="40" width="160" height="56" rx="8"/>
+<text class="mid" x="330" y="64">core.ts</text><text class="mid t-soft" x="330" y="82">resolve · match · plan</text>
+<line class="ln" x1="200" y1="32" x2="250" y2="60"/><line class="ln" x1="200" y1="96" x2="250" y2="78"/>
+<rect class="tile" x="470" y="0" width="210" height="40" rx="8"/><text class="mid" x="575" y="25">Web registry</text>
+<rect class="tile" x="470" y="50" width="210" height="40" rx="8"/><text class="mid" x="575" y="75">TUI (bundled in)</text>
+<rect class="tile" x="470" y="100" width="210" height="40" rx="8"/><text class="mid" x="575" y="125">App main process</text>
+<line class="ln" x1="410" y1="60" x2="470" y2="20"/><line class="ln" x1="410" y1="68" x2="470" y2="70"/><line class="ln" x1="410" y1="76" x2="470" y2="120"/>
+<rect class="tone-teal" x="0" y="150" width="410" height="44" rx="8"/>
+<text class="mid" x="205" y="170">Worker: GET / PUT /api/keybindings, /keybindings</text><text class="mid t-soft" x="205" y="186">writes the file, announces "settings"</text>
+<line class="ln-faint" x1="100" y1="118" x2="100" y2="150"/>
+</svg>
+
+<h2 id="file">The file and the table</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
+<tbody>
+<tr><th scope="row">Action table</th><td><code translate="no">openprogram/state/keybinding_actions.json</code>: every action once, with its id (<code translate="no">area.verb</code>, the TUI's ids kept), group, context, surfaces (<code translate="no">web</code>, <code translate="no">desktop</code>, <code translate="no">tui</code>), default keys (<code translate="no">keysMac</code> and <code translate="no">keysWindows</code> where a platform differs) and titles in both languages. Flags: <code translate="no">reserved</code> (shown, fixed), <code translate="no">menu</code> (a desktop menu accelerator), <code translate="no">system</code> (registered with the OS), <code translate="no">hold</code> (push to talk). The Web and the TUI import it; Python reads it to validate.</td></tr>
+<tr><th scope="row">The person's file</th><td><code translate="no">&lt;state dir&gt;/keybindings.json</code>, flat <code translate="no">id → "keys" | ["keys"] | "none"</code>, only the changes. Every writer (the Worker route, <code translate="no">/keybindings</code>, the TUI recorder) rewrites the named entries and keeps the rest, <code translate="no">$schema</code> included; an unreadable file is never overwritten.</td></tr>
+<tr><th scope="row">Key syntax</th><td>Modifiers and a key joined by <code translate="no">+</code>; a space separates the two keys of a chord. <code translate="no">mod</code> is ⌘ in a macOS window and Ctrl in every other window and every terminal; <code translate="no">cmd</code> is ⌘, or the Windows / Super key. <code translate="no">mod++</code> is the plus key. Writers emit <code translate="no">mod</code>, so a recorded key works on the person's other computers.</td></tr>
+<tr><th scope="row">Contexts</th><td><code translate="no">global</code>, <code translate="no">input</code>, <code translate="no">chat</code>, <code translate="no">queue</code>, <code translate="no">graph</code>, <code translate="no">webpage</code>. Two contexts overlap when they are equal, when one is global (except the TUI's queue list), or for input and chat. Only overlapping contexts can clash.</td></tr>
+</tbody>
+</table>
+
+<h2 id="rules">Resolution</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">The person binds a default's key</th><td>The default action in an overlapping context gives that key up; its other keys stay</td></tr>
+<tr><th scope="row">Two of their own on one key</th><td>A conflict (a chord that starts with the other's key counts): both keep the key, both rows show it, and neither is dropped silently</td></tr>
+<tr><th scope="row">Another surface's id</th><td>Left alone: the TUI ignores <code translate="no">chat.find</code>, a browser tab ignores <code translate="no">webpage.*</code></td></tr>
+<tr><th scope="row">Problems</th><td>Unknown id, reserved action, unreadable key, a chord on a menu or hold action, a chord without a modifier first, a key the surface reserves (Ctrl+C in the TUI): one warning each, the rest applies</td></tr>
+<tr><th scope="row">Chords</th><td>Two keys at most, the first with a modifier, 1.5 s apart at most. While the first is pending only chords it starts can fire, so ⌘K ⌘T never also runs ⌘T's own action</td></tr>
+</tbody>
+</table>
+
+<h2 id="web">Web registry</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
+<tbody>
+<tr><th scope="row">Registration</th><td><code translate="no">registerShortcut(id, handler, {capture?})</code>. One document listener (after the focused element) and one window capture listener (for the palette and split view, which must beat an editor's own binding). Handlers run in table order; returning <code translate="no">false</code> passes the press on</td></tr>
+<tr><th scope="row">Local handlers</th><td>The composer and the web page pane ask <code translate="no">eventFires(id, event)</code> inside their own handlers, so their keys follow the file too; hold-to-talk asks <code translate="no">releasesHold</code> on key-up</td></tr>
+<tr><th scope="row">Matching</th><td>A stroke matches by <code translate="no">event.code</code> (US names) or <code translate="no">event.key</code>, so Option+U is still U and "?" matches the key that types it</td></tr>
+<tr><th scope="row">Hints</th><td>Menus, tooltips, the run-graph key sheet and placeholders name an action id and draw its keys in force (⌘⇧T on macOS, Ctrl+Shift+T elsewhere); a hint for an action without a key is omitted</td></tr>
+<tr><th scope="row">Store</th><td><code translate="no">GET</code> / <code translate="no">PUT /api/keybindings</code> (<code translate="no">{changes}</code>, null resets an entry); the Worker watches the file and announces <code translate="no">settings</code> with the key <code translate="no">keybindings</code>, so the TUI, a hand edit and another window all reach every open page, and a page reads the file again only for that key or a reconnect, one read at a time</td></tr>
+</tbody>
+</table>
+
+<h2 id="recorder">Settings page and recorder</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
+<tbody>
+<tr><th scope="row">Page</th><td>Settings → Keyboard shortcuts, built from the Settings page, section and row components; groups from the table, search over titles, ids and keys; Reset all in the header with no confirm (it is undoable by recording again)</td></tr>
+<tr><th scope="row">Recording</th><td>Click the key: it records, every other shortcut is suspended. A key with a modifier waits 1 s for a second key (a chord); Esc or a click outside cancels</td></tr>
+<tr><th scope="row">Conflict</th><td>On the control itself: "Used by X" with Replace and Cancel. Replace writes the action's key and removes it from the person's other binding; a default holder needs no entry</td></tr>
+<tr><th scope="row">Per action</th><td>The ⋯ menu: record, add a second key, remove (<code translate="no">"none"</code>), reset. The reset button shows only on a changed row</td></tr>
+<tr><th scope="row"><code translate="no">/keybindings</code></th><td>A shared built-in. The Web composer opens the page; the TUI opens its list; elsewhere it lists, sets, adds, removes and resets in text</td></tr>
+</tbody>
+</table>
+
+<h2 id="desktop">Desktop App and TUI</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Surface</th><th scope="col">Design</th></tr></thead>
+<tbody>
+<tr><th scope="row">App menu</th><td>The renderer sends the main process an accelerator per menu action and the strokes of the web page actions (<code translate="no">keybindings:set</code>). The menu, the tray and the system-wide screenshot key are rebuilt; the renderer leaves menu actions to the menu so a key never fires twice</td></tr>
+<tr><th scope="row">Web pages</th><td>A native page has the keyboard, so <code translate="no">main/keybindings.js</code> matches its <code translate="no">before-input-event</code> against the page keys it was sent</td></tr>
+<tr><th scope="row">TUI</th><td>esbuild bundles <code translate="no">core.ts</code> as it bundles the Vim state machine; <code translate="no">mod</code> is Ctrl, <code translate="no">cmd</code> is Super. The REPL follows the file; <code translate="no">/keybindings</code> and <code translate="no">?</code> list the actions, Enter records a key with the same chord and conflict rules</td></tr>
+</tbody>
+</table>
+
+<details open>
+<summary>Why this design</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Decision</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+<tr><th scope="row">One flat file for every surface</th><td>Pi, oh-my-pi, opencode's TUI, Antigravity and DeepSeek Harness all keep a flat action → keys map; Codex and Claude Code nest by context. The flat map was already the TUI's file, and contexts stay in the table where nobody has to name them. One file instead of opencode's split (TUI file, desktop store) means a key changed in one place is changed everywhere</td></tr>
+<tr><th scope="row"><code translate="no">mod</code></th><td>opencode's desktop recorder writes <code translate="no">mod</code> and DeepSeek Harness writes <code translate="no">primary</code>; Electron's <code translate="no">CmdOrCtrl</code> is the same idea. Without it a file written on a Mac breaks on Windows</td></tr>
+<tr><th scope="row">Chords</th><td>Codex (two strokes plus a leader), Claude Code (chords with a timeout) and opencode's leader support them; DeepSeek Harness, Pi and Gemini CLI do not. Two-key chords with a modifier first cover Codex's and Claude Code's form without a leader action to learn; menu accelerators and hold-to-talk cannot take one</td></tr>
+<tr><th scope="row">A recorder, not only a file</th><td>Codex's <code translate="no">/keymap</code>, opencode's desktop Shortcuts page and DeepSeek Harness's settings recorder capture the key press; Claude Code and Antigravity open the file in an editor. Recording avoids spelling keys by hand and can show a conflict before it is saved</td></tr>
+<tr><th scope="row">Conflicts on the control</th><td>Codex refuses with a dialog, opencode with a toast, DeepSeek Harness on save. The page shows who has the key on the row being edited and offers Replace, so the person decides in place; only the person's own clashing bindings (from a hand edit) stay as a visible conflict</td></tr>
+<tr><th scope="row">Reset per action and all</th><td>DeepSeek Harness and opencode's desktop app have both; Codex has per action only, Antigravity says to delete the file. Reset all here has no confirmation, following the product's rule of asking only before destructive deletion</td></tr>
+<tr><th scope="row">Warnings, not refusal</th><td>Codex refuses to start on a bad keymap; Claude Code and Pi warn and continue. A typo should not lock anyone out of any surface</td></tr>
+<tr><th scope="row">Reserved Ctrl+C in the TUI</th><td>Claude Code reserves Ctrl+C and Ctrl+D because their stop and double-press exit are time-based; Ctrl+C here carries the same stop and exit, so it stays fixed</td></tr>
+<tr><th scope="row">Lists and hints from the table</th><td>A hand-written list drifted from the handlers; generating the TUI's list, the Settings page and every hint from the table the handlers read keeps them equal, which is what Claude Code's and Codex's shortcut overlays do</td></tr>
+</tbody>
+</table>
+</details>
+
+<h2 id="implementation-status">Implementation status</h2>
+<table class="stack">
+<thead><tr><th scope="col">Area</th><th scope="col">Item</th><th scope="col">State</th></tr></thead>
+<tbody>
+<tr><th scope="row">Shared</th><td>Action table, <code translate="no">core.ts</code> rules, <code translate="no">/api/keybindings</code>, <code translate="no">/keybindings</code></td><td>Built</td></tr>
+<tr><th scope="row">Web and App</th><td>Registry for every shortcut, hints from bindings, Settings page with recorder, menu accelerators, page keys, screenshot key</td><td>Built</td></tr>
+<tr><th scope="row">TUI</th><td>Shared core, chords, file follow, record from the list</td><td>Built</td></tr>
+</tbody>
+</table>

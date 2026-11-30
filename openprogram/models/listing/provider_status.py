@@ -650,7 +650,7 @@ def fix_for(provider_id: str, state: str) -> Optional[FixWire]:
 def local_health(provider_id: str, row: Optional[dict] = None, *, max_age: float = 0.0) -> HealthWire:
     """A local server is ready when it accepts a connection, else not running
     (a loopback probe without a key; ``max_age`` reuses a recent one)."""
-    from openprogram.models.listing.detected import local_server_running
+    from openprogram.models.providers.streaming.local_server import local_server_running
     base = (row or {}).get("base_url") or None
     running = local_server_running(provider_id, base, max_age=max_age)
     if running is None:

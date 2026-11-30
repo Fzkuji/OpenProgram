@@ -1,0 +1,51 @@
+<title>Startup latency</title>
+<meta name="description" content="Where the CLI, the TUI's first frame and the first turn after a Worker start spend their time, what was removed from those paths, and what the Worker warms in the background.">
+<h1>Startup latency</h1>
+
+<ol class="flow fig-narrow">
+  <li><strong>CLI command</strong><small>builds the parser, checks first run</small></li>
+  <li class="via">no model catalogue read</li>
+  <li><strong>TUI first frame</strong><small>Node draws, the Worker is already up</small></li>
+  <li class="via">the Worker warmed SDKs and turn modules after start</li>
+  <li class="flow-end"><strong>First turn</strong><small>reaches the model as fast as later turns</small></li>
+</ol>
+<p class="note">Code: <code translate="no">interfaces/server/prewarm.py</code>; <code translate="no">operations/worker/runner.py</code> <code translate="no">_warm_providers</code>; <code translate="no">interfaces/cli/commands/providers/parser.py</code>; <code translate="no">interfaces/cli/application.py</code> <code translate="no">_needs_first_run_setup</code>; <code translate="no">models/auth/store.py</code> <code translate="no">stored_providers</code>; <code translate="no">programs/tools/web/pdf.py</code> <code translate="no">_tool_check_fn</code>. Tests: <code translate="no">tests/component/core/test_startup_latency.py</code>.</p>
+
+<h2 id="measured">What was measured</h2>
+<p>A fresh trial Worker per round (<code translate="no">OPENPROGRAM_TRIAL=1</code>, own data directory, port and fake model), the code before and after the change in alternating rounds. Load average was 50 to 115, so single runs vary twofold; figures are medians of 12 TUI starts and 5 Worker starts per tree.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Path</th><th scope="col">Before</th><th scope="col">After</th><th scope="col">Cause</th></tr></thead>
+<tbody>
+<tr><th scope="row">Building the CLI parser</th><td>0.2–0.27 s with a cached catalogue; 2.6 s without one</td><td>0.09 s</td><td><code translate="no">providers/parser.py</code> imported <code translate="no">providers/keys.py</code> for its arguments, which imported <code translate="no">models.listing</code> and read the models.dev catalogue, fetching it when no cache existed. Every command builds the whole parser</td></tr>
+<tr><th scope="row">First-run check</th><td>Read the catalogue for every known provider</td><td>Reads only the stored key files</td><td><code translate="no">store.get</code> resolves company aliases through the catalogue; the check now asks <code translate="no">store.stored</code> for the providers that have a file</td></tr>
+<tr><th scope="row">TUI: CLI to Node spawn, Worker running</th><td>2.2 s</td><td>1.2 s</td><td>The two items above</td></tr>
+<tr><th scope="row">TUI first frame, Worker running</th><td>3.2 s</td><td>2.0 s</td><td>Node and Ink rendering after the spawn is unchanged</td></tr>
+<tr><th scope="row">First turn after Worker start, to the model request</th><td>3.9 s; 1.14 s in a quieter run</td><td>0.84 s; 0.76 s</td><td>One-time imports on the turn: the OpenAI SDK 0.44 s and its resources 0.19 s, AppKit, ApplicationServices and ScreenCaptureKit 0.12 s for the computer-use check, pypdf 0.07 s for the PDF tool's availability check. Sampling the turn: 0.95 s busy before, 0.24 s after</td></tr>
+<tr><th scope="row">Later turns</th><td>0.14–0.4 s</td><td>unchanged</td><td>The bound for the first turn</td></tr>
+</tbody>
+</table>
+
+<h2 id="prewarm">Background warm-up</h2>
+<p>After the providers are initialised, <code translate="no">_warm_providers</code> runs <code translate="no">prewarm.run</code> on the same background thread. Each step is independent; one that raises is skipped and the Worker log gets one line with each step's time.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Step</th><th scope="col">What it loads</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">provider_sdks</code></th><td>The SDK of each model in use: the default conversation model and every Agent's pinned model, mapped by API (<code translate="no">openai</code>, <code translate="no">anthropic</code>, <code translate="no">google.genai</code>) with their resource modules. SDKs of providers no one uses stay unloaded</td></tr>
+<tr><th scope="row"><code translate="no">turn_modules</code></th><td>The turn runtime and the computer-use provider registry</td></tr>
+<tr><th scope="row"><code translate="no">computer_use_frameworks</code></th><td>The macOS accessibility and capture frameworks, only where computer use reports itself available</td></tr>
+</tbody>
+</table>
+<p>The PDF tool's availability check uses <code translate="no">importlib.util.find_spec</code> instead of importing pypdf, so tool listing no longer loads it at all.</p>
+
+<h2 id="peers">Why this shape</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Peer</th><th scope="col">What it does, and what we take</th></tr></thead>
+<tbody>
+<tr><th scope="row">oh-my-pi</th><td><code translate="no">connection-prewarm.ts</code> opens a connection to the provider while the user types. It does not carry over: each turn runs on its own asyncio loop (<code translate="no">loop_runner.run_loop_blocking</code>), so a pooled connection cannot outlive the loop that opened it. What does carry over is warming the work the first request pays once, which here is imports</td></tr>
+<tr><th scope="row">Hermes</th><td><code translate="no">_startup_fast.py</code> keeps the CLI's import path short. Same rule for our parser: a command's startup imports only what that command needs</td></tr>
+<tr><th scope="row">OpenCode, Grok Build leader</th><td>A resident process shared by clients. OpenProgram's Worker already is one; the remaining cost was its first turn</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">Implementation status</h2>
+<p>Not changed: in a development checkout the Worker's start also runs <code translate="no">git rev-parse</code> for the revision and scans the docs tree for its newest file; an installed runtime does neither. Node and Ink start-up inside the TUI was not profiled.</p>

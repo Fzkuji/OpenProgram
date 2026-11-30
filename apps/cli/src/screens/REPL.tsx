@@ -1,6 +1,8 @@
 import { usePermissionSetting } from './repl/usePermissionSetting.js';
+import { useVimSetting } from '../utils/vimSetting.js';
 import React, { useEffect, useState, useRef } from 'react';
-import { writeFileSync } from 'fs';
+import { watch, writeFileSync } from 'fs';
+import { basename, dirname } from 'path';
 import { Box, Text, useApp, useInput } from '../runtime/index';
 import type { ScrollBoxHandle } from '../runtime/index';
 import { Shell, ModalHost, ToastHost } from '../ui/index.js';
@@ -51,7 +53,7 @@ import { buildPickerNode } from './repl/pickerRouter.js';
 import { useWsEvents } from './repl/useWsEvents.js';
 import { makeCredentialsClient } from '../utils/providerAccounts.js';
 import { KeybindingsProvider } from '../keybindings/KeybindingsContext.js';
-import { bindingMatches, loadBindings } from '../keybindings/resolve.js';
+import { bindingMatches, keybindingsPath, loadBindings } from '../keybindings/resolve.js';
 import { ToolExpansionContext } from '../components/tools/ToolRow.js';
 import { enqueue, nextToSend, removeAt, takeAt, type QueuedMessage } from '../utils/messageQueue.js';
 import {
@@ -171,8 +173,25 @@ export const REPL: React.FC<REPLProps> = ({
   // Thinking effort cycle: off → minimal → low → medium → high → xhigh → off.
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>('xhigh');
   const [connState, setConnState] = useState<ConnectionState>(client.getState());
-  // Keys from the action table plus <state dir>/keybindings.json.
-  const [keybindings] = useState(() => loadBindings());
+  // Keys from the action table plus <state dir>/keybindings.json, read
+  // again whenever the file changes (here, in the Web settings, by hand).
+  const [keybindings, setKeybindings] = useState(() => loadBindings());
+  const [recordingAction, setRecordingAction] = useState<string | null>(null);
+  useEffect(() => {
+    const path = keybindingsPath();
+    let timer: NodeJS.Timeout | null = null;
+    let watcher: ReturnType<typeof watch> | null = null;
+    try {
+      watcher = watch(dirname(path), (_event, name) => {
+        if (name && name !== basename(path)) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => setKeybindings(loadBindings(path)), 100);
+      });
+    } catch {
+      // No state directory yet: the defaults stand until the next start.
+    }
+    return () => { if (timer) clearTimeout(timer); watcher?.close(); };
+  }, []);
   // Messages typed while the turn runs; sent one per turn when it ends.
   const [queued, setQueued] = useState<QueuedMessage[]>([]);
   const queuedRef = useRef(queued);
@@ -247,6 +266,7 @@ export const REPL: React.FC<REPLProps> = ({
   };
 
 
+  const vimEnabled = useVimSetting(client);
   const { setPermissionMode, permissionForSubmit } = usePermissionSetting(
     client, conversationId, permissionMode, setPermissionModeState, pushSystem,
   );
@@ -308,6 +328,8 @@ export const REPL: React.FC<REPLProps> = ({
   }, []);
 
   useInput((input, key) => {
+    // While a new shortcut is recorded every key is the recorder's.
+    if (pickerKind === 'shortcut_record') return;
     if (key.ctrl && input === 'c') {
       // Running: the first press stops it (Claude Code, Codex).
       if (stopCurrent()) return;
@@ -611,6 +633,8 @@ export const REPL: React.FC<REPLProps> = ({
     onSubmit,
     sessionAliasesRef,
     keybindings,
+    recordingAction,
+    setRecordingAction,
   });
 
   return (
@@ -675,6 +699,7 @@ export const REPL: React.FC<REPLProps> = ({
             setPickerKind('context_search');
           }}
           onShowShortcuts={() => setPickerKind('shortcuts')}
+          vim={vimEnabled}
         />
       )}
       <ChannelActivityFeed

@@ -211,7 +211,7 @@ function useGoalExecution(sessionId: string, goal: GoalState, enabled: boolean) 
   const identity = `${sessionId}:${goal.run_id}:${goal.execution_id}:${goal.version}`;
   const [observation, setObservation] = useState<{ controls?: GoalControls; identity?: string; status?: string; finished?: boolean | null; can_start_new_turn?: boolean; provider_response_incomplete?: boolean; recovery_mode?: string | null; recovery_reason?: string | null; fresh: boolean }>({ fresh: false });
   const request = useRef(0);
-  const controller = useRef<AbortController>();
+  const controller = useRef<AbortController | undefined>(undefined);
   // A read that fails is asked again, quietly, with backoff.
   const failures = useRef(0);
   const [retryTick, setRetryTick] = useState(0);

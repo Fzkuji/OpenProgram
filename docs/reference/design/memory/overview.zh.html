@@ -5,7 +5,7 @@
 <p>事实无需提醒就跨对话留存，形式是普通 Markdown，每条都能追溯到来源消息。暂缓的生命周期和重放设计见<a href="entity-memory-proposal.zh.html">实体记忆</a>。</p>
 
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 256" role="img" aria-label="会话存储在累计约 16K Token 或会话空闲时交给后台写入器。写入器在一个事务里安装带引用的 Markdown Topic 文件。每次写入后从 Topic 重建派生视图。03:00 的任务整理 Topic。模型每个会话读 MEMORY.md，每个回合读检索结果，按需使用记忆工具。">
+<svg class="fig-wide" viewBox="0 0 680 256" role="img" aria-label="会话存储在累计约 16K Token 或会话空闲时交给后台写入器。写入器在一个事务里安装带引用的 Markdown Topic 文件。每次写入后从 Topic 重建派生视图。整理在写入累计到一定量后和 03:00 运行，只对改动过的 Topic 合并、拆分、重连链接。模型每个会话读 MEMORY.md，每个回合读检索结果，按需使用记忆工具。">
   <defs><marker id="mem-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="40">会话存储</text>
   <text class="t-soft" x="0" y="66">每个回合，稳定 ID</text>
@@ -23,9 +23,9 @@
   <text class="t-soft" x="508" y="66">核心段、时间线、</text>
   <text class="t-soft" x="508" y="86">事件、关系</text>
   <line class="ln-faint" x1="385" y1="150" x2="385" y2="104" marker-end="url(#mem-a)"/>
-  <text class="t-big" x="352" y="176">夜间整理</text>
-  <text class="t-soft" x="352" y="202">03:00：拆分、合并、</text>
-  <text class="t-soft" x="352" y="222">修复链接</text>
+  <text class="t-big" x="352" y="176">整理</text>
+  <text class="t-soft" x="352" y="202">只整理改动的 Topic，</text>
+  <text class="t-soft" x="352" y="222">写入积累后与 03:00</text>
   <path class="ln-acc" d="M440 104V128H540" fill="none"/>
   <line class="ln-acc" x1="540" y1="104" x2="540" y2="150" marker-end="url(#mem-a)"/>
   <text class="t-big" x="504" y="176">模型</text>
@@ -36,7 +36,7 @@
 <ol class="flow fig-narrow">
   <li><strong>会话存储</strong><small>每个回合，稳定 ID；记忆不留副本</small></li>
   <li><strong>写入器</strong><small>约 16K Token，或会话空闲</small></li>
-  <li><strong>Topic</strong><small>文件夹跟着含义走，每条都带引用；03:00 归档、拆分、合并、修复链接</small></li>
+  <li><strong>Topic</strong><small>文件夹跟着含义走，每条都带引用；写入积累后和 03:00 对改动过的 Topic 拆分、合并、修复链接</small></li>
   <li><strong>派生视图</strong><small>核心段、时间线、事件、关系</small></li>
   <li class="flow-end"><strong>模型</strong><small>MEMORY.md 每个会话，检索每个回合，工具按需</small></li>
 </ol>
@@ -71,40 +71,39 @@
 <tbody>
 <tr><th scope="row"><code translate="no">^block-id</code></th><td>视图和链接定位段落的地址；编辑和移动后不变</td></tr>
 <tr><th scope="row">脚注链接</th><td>聊天页的地址。Memory 页：该消息及前后回合。<code translate="no">memory_get</code> 替模型读同样内容。</td></tr>
-<tr><th scope="row">有多篇笔记的东西</th><td>文件夹，可任意嵌套：<code translate="no">topics/projects/openprogram/</code> 含 <code translate="no">overview.md</code> 和每个方面一个文件。见<a href="#filing">归档</a>。</td></tr>
+<tr><th scope="row">有多篇笔记的主题</th><td>文件夹，可任意嵌套，至少两篇笔记，每篇按内容命名：<code translate="no">topics/projects/openprogram/</code> 含 <code translate="no">plugins.md</code> 和 <code translate="no">roadmap.md</code>。见<a href="#filing">归档</a>。</td></tr>
 <tr><th scope="row">超过 <code translate="no">TOPIC_SPLIT_BYTES</code>（16,000）</th><td>标记目标目录；新事实写进子文件，夜间任务拆分。<code translate="no">topics/core.md</code> 除外：由渲染预算管理。</td></tr>
 </tbody>
 </table>
 
 <h2 id="filing">归档</h2>
-<p>文件夹跟着含义走：现实里的一个东西，一个文件夹。</p>
 <pre translate="no" tabindex="0">topics/career/                          topics/career/
     acme-application.md                     resume.md
     acme-interview.md                       companies/
-    globex-applications.md        →             acme/      overview.md  interview.md
-    globex-applications/assessment.md           globex/    overview.md  assessment.md
-    initech-application.md                      quant/     overview.md
-    quant-applications.md                           initech/   overview.md
+    globex-applications.md        →             acme/      application.md  interview.md
+    globex-applications/assessment.md           globex/    applications.md  assessment.md
+    initech-application.md                      initech.md
+    quant-applications.md                       quant.md
     resume.md</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">含义</th></tr></thead>
 <tbody>
-<tr><th scope="row">一个东西一个文件夹</th><td>一个人、一家公司、一篇论文、一次行程或一个项目，有了第二篇笔记或很可能会有：<code translate="no">overview.md</code> 加每个方面一个文件，文件名只写方面。只有一篇短笔记时可以是单个文件。</td></tr>
-<tr><th scope="row">一类东西一个文件夹</th><td>同类的东西放在以类别命名的文件夹下（<code translate="no">companies/</code>、<code translate="no">people/</code>），位于所属的领域里。笔记自己把它们分了组，就在类别文件夹里再建分组文件夹，带自己的 <code translate="no">overview.md</code>。</td></tr>
-<tr><th scope="row">不平铺</th><td>一个目录直接放的笔记超过 <code translate="no">FLAT_RUN_LIMIT</code>（8）篇（<code translate="no">overview.md</code> 不算）：里面每个东西都建文件夹，只有一篇的也建。</td></tr>
-<tr><th scope="row">笔记不与同名文件夹并存</th><td><code translate="no">x.md</code> 旁边有 <code translate="no">x/</code>，它就是 <code translate="no">x/overview.md</code>。</td></tr>
-<tr><th scope="row">命名</th><td>文件名不重复文件夹已经说过的内容，不带日期。</td></tr>
+<tr><th scope="row">一篇笔记一个文件</th><td>按内容命名：<code translate="no">people/calvin.md</code>、<code translate="no">projects/gui-lens/model-analysis.md</code>。不按对话或日期命名。</td></tr>
+<tr><th scope="row">相关笔记同一个文件夹</th><td>同类笔记（<code translate="no">companies/</code>、<code translate="no">people/</code>）或同一主题的笔记放在以它命名的文件夹里，位于所属领域内；笔记自己形成的分组也是文件夹。文件夹里的笔记只用各自那部分命名。</td></tr>
+<tr><th scope="row">文件夹至少两篇</th><td>只有一篇笔记的文件夹并入上一级。</td></tr>
+<tr><th scope="row">不平铺</th><td>一个目录直接放的笔记不超过 <code translate="no">FLAT_RUN_LIMIT</code>（8）篇（<code translate="no">topics/core.md</code> 不算）：超过就按类别或共同点分进文件夹。</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead><tr><th scope="col">谁</th><th scope="col">做什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">代码（<code translate="no">management/filing.py</code>）</th><td>找出平铺目录和与文件夹并存的笔记；在每个记忆 agent 都会读的工作区结构末尾列为“Filing problems”；移动文件；把与文件夹并存的笔记变成它的 overview。不用模型。</td></tr>
-<tr><th scope="row">写入器</th><td>新笔记按规则归档。存进平铺目录或文件夹旁边时，Write 工具会回答它该放在哪。</td></tr>
-<tr><th scope="row">夜间整理</th><td>先做机械移动，再对每个平铺目录各跑一次 agent，各自一个提交：agent 判断每篇笔记讲的是哪个东西、属于哪一类，然后调用 Move。</td></tr>
-<tr><th scope="row"><code translate="no">Move</code> 工具</th><td><code translate="no">topics/</code> 下的 <code translate="no">{from, to}</code> 列表，要么全做要么不做：不覆盖，不在同名笔记旁边建文件夹，两篇笔记可以互换位置。空出来的文件夹删掉。</td></tr>
-<tr><th scope="row">提交</th><td>改写每一条跨越移动的相对链接；改写 <code translate="no">MEMORY.md</code> 里被移动的路径（完整路径、整个文件夹，以及像 <code translate="no">visa/materials.md</code> 这样只有一个文件以它结尾的短名）；重建按 block ID 记录的 Timeline、Recent 和 Relations；搜索按文件现在的位置读取。</td></tr>
-<tr><th scope="row">被移动的文件</th><td>字节不变，所以不算被写过：不重新检查，不规范化，<code translate="no">installed.json</code> 里的来源不变。外部文件也可以这样归档，它每一段首次被读到的日期跟着走。</td></tr>
+<tr><th scope="row">代码（<code translate="no">management/filing.py</code>）</th><td>找出平铺目录和只有一篇笔记的文件夹；在每个记忆 agent 都会读的工作区结构末尾列为“Filing problems”（结构列出每个 Topic 的路径和大小；只有与正在写的对话最相关的文件、或交给一次整理运行的文件附标题和 block ID，至多 16,000 字符，时间线只占一行）；移动文件。不用模型。</td></tr>
+<tr><th scope="row">合并文件夹（<code translate="no">regroup()</code>）</th><td>每个只有一篇笔记的文件夹并入上一级：<code translate="no">x/overview.md</code> 或 <code translate="no">x/x.md</code> 变成 <code translate="no">x.md</code>，其他 <code translate="no">x/y.md</code> 变成 <code translate="no">y.md</code>；并完又出现这样的文件夹就继续。目标名已被占用、<code translate="no">topics/core.md</code>、OpenProgram 之外写的文件都不动。一个提交，<code translate="no">memory: file notes</code>。</td></tr>
+<tr><th scope="row">写入器</th><td>新笔记按规则归档。存进平铺目录时，Write 工具会回答它该放在哪。</td></tr>
+<tr><th scope="row">夜间整理</th><td>先合并文件夹，再对每个平铺目录各跑一次 agent，各自一个提交：agent 判断每篇笔记讲的是哪个东西、属于哪一类，然后调用 Move。</td></tr>
+<tr><th scope="row"><code translate="no">Move</code> 工具</th><td><code translate="no">topics/</code> 下的 <code translate="no">{from, to}</code> 列表，要么全做要么不做：不覆盖，两篇笔记可以互换位置。空出来的文件夹删掉。</td></tr>
+<tr><th scope="row">提交</th><td>按 block ID 改写每一条跨越移动的相对链接；改写 <code translate="no">MEMORY.md</code> 里被移动的路径（完整路径、整个文件夹，以及像 <code translate="no">visa/materials.md</code> 这样只有一个文件以它结尾的短名）；重建按 block ID 记录的 Timeline、Recent 和 Relations；搜索按文件现在的位置读取。</td></tr>
+<tr><th scope="row">被移动的文件</th><td>字节不变，所以不算被写过：不重新检查，不规范化，<code translate="no">installed.json</code> 里的来源不变。agent 也可以这样归档外部文件，它每一段首次被读到的日期跟着走。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram memory regroup</code></th><td>按需执行，全部工作区或 <code translate="no">--root</code> 指定的一个。<code translate="no">--plan moves.json</code> 不用模型，应用一份审过的移动清单，源文件已不在或目标已被占用的跳过；<code translate="no">--dry-run</code> 只报告。</td></tr>
 </tbody>
 </table>
@@ -113,20 +112,20 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">同类项目</th><th scope="col">文件夹</th><th scope="col">采用</th></tr></thead>
 <tbody>
+<tr><th scope="row">claude-code</th><td>一个主题一个文件，按主题命名；“按主题语义组织”；没有固定文件名</td><td>一个主题一篇笔记，按内容命名，没有固定入口文件。不采用平铺：文件夹仍跟着含义走。</td></tr>
 <tr><th scope="row">openclaw <code translate="no">memory-wiki</code></th><td>页面按类别归档：<code translate="no">entities/</code>、<code translate="no">concepts/</code>、<code translate="no">syntheses/</code>、<code translate="no">sources/</code></td><td>类别文件夹。我们按笔记自己的类别命名，不用固定四类，因为一个工作区放公司，另一个放论文。</td></tr>
-<tr><th scope="row">codex-cli</th><td>有多个文件的东西是一个目录：<code translate="no">skills/&lt;name&gt;/SKILL.md</code> 加它的脚本；相关工作在 <code translate="no">MEMORY.md</code> 里归成 Task Group</td><td>一个东西一个文件夹，入口文件固定（<code translate="no">overview.md</code>）。</td></tr>
-<tr><th scope="row">claude-code</th><td>平铺的主题文件，递归读取；“按主题语义组织”；索引是唯一的结构</td><td>索引跟着文件走。不采用平铺：这条规则替换的就是它。</td></tr>
+<tr><th scope="row">codex-cli</th><td>有多个文件的东西是一个目录：<code translate="no">skills/&lt;name&gt;/SKILL.md</code> 加它的脚本；相关工作在 <code translate="no">MEMORY.md</code> 里归成 Task Group</td><td>有多篇笔记的主题一个文件夹。不采用固定入口文件：技能有一个需要它的读取方，笔记没有。</td></tr>
 <tr><th scope="row">hermes-agent、openclaw 核心</th><td>两个文件；每天一个文件</td><td>无：没有主题树。</td></tr>
 </tbody>
 </table>
 <dl class="pairs">
-<dt>之前错在哪</dt><dd>提示词要求“每个人、关系或反复出现的主题一个文件”，只有“有明确子部分的主题”才建文件夹；代码给的唯一信号是文件超过 16,000 字节时“拆到 <code translate="no">&lt;name&gt;/</code>”。没有任何东西去数同级文件，所以 28 篇公司笔记并排放着，文件夹只在笔记被拆分时出现，还留在原笔记旁边。</dd>
-<dt>为什么用数量</dt><dd>“很可能会有第二篇”是判断，目录树已经是平的时模型会跳过它；代码能检查的数字每次运行都展示给它，和大小上限一样。</dd>
+<dt>为什么没有入口文件</dt><dd>每个东西固定一个 <code translate="no">overview.md</code>，单篇笔记就成了只装一个文件的文件夹，地图和模型读到的名字说明不了里面是什么。按内容命名的文件两者都告诉。</dd>
+<dt>为什么合并单篇文件夹</dt><dd>只装一篇笔记的文件夹多了一层，却没有分组。合并是机械操作，所以由代码做，不用模型，也不花输出 Token。</dd>
+<dt>为什么用数量</dt><dd>“很可能会有第二篇”是判断，目录树已经是平的时模型会跳过它；代码能检查的数字每次运行都展示给它，和大小上限一样。没有它时，28 篇公司笔记并排放着。</dd>
 <dt>为什么由代码移动</dt><dd>让模型重写 30 个文件来移动它们，要把脚注全部输出一遍，每一个都有风险；移动不改任何字节，所以不会丢段落，而且不用模型就能测试。</dd>
-<dt>为什么外部文件也移动</dt><dd>那 28 篇里有 17 篇是聊天 agent 用文件工具写的。移动保留每一个字节，只读规则保护的正是这个。</dd>
+<dt>为什么合并时外部文件不动</dt><dd>合并没有人做判断；别的工具写的文件可能正放在那个工具期望的位置。agent 的 Move 仍可以归档它，保留每一个字节，只读规则保护的正是这个。</dd>
 </dl>
 </details>
-
 <h2 id="citing-chats">引用聊天</h2>
 <dl class="pairs">
 <dt>Runtime 内、检索结果</dt><dd><code translate="no">openprogram/&lt;session&gt;/&lt;message&gt;</code></dd>
@@ -153,15 +152,31 @@
 <tbody>
 <tr><th scope="row">一个回合结束</th><td><code translate="no">write()</code></td><td>写入达到 <code translate="no">memory.writer.trigger_tokens</code>（8,000、默认 16,000、32,000）的最前面若干回合</td></tr>
 <tr><th scope="row">空闲 30 分钟（到空闲时查看，两次最多隔 5 分钟）</th><td><code translate="no">write(force=True)</code></td><td>重复到写完，无论多少；watcher 退出时把会话标记为已处理</td></tr>
-<tr><th scope="row">每天本地 03:00</th><td><code translate="no">reorganize()</code></td><td>重写 Topic 文件</td></tr>
+<tr><th scope="row">每次 watcher 扫描之后</th><td><code translate="no">organize_after_scan()</code></td><td>整理写入达到阈值的每份记忆；见<a href="#why-the-nightly-reorganize-exists">整理</a></td></tr>
+<tr><th scope="row">每天本地 03:00</th><td><code translate="no">reorganize()</code></td><td>归档笔记、拆分超限文件、整理改动过的内容</td></tr>
 </tbody>
 </table>
 <dl class="pairs">
 <dt>开关</dt><dd><code translate="no">memory.writer.enabled</code>，默认开</dd>
+<dt>写入只写</dt><dd><code translate="no">runtime/online.py</code> 的 <code translate="no">process()</code> 运行写入器、标记回合、提交并计数；从不整理，所以无论记忆多大，一次写入的开销都一样。标记或提交失败时，计数也会保存。</dd>
+<dt>两个阶段</dt><dd>先提取，再整合；见<a href="#two-phases">两个阶段</a></dd>
+<dt>写入模型</dt><dd>对话聊天用的模型：最新一条助手回复的服务商和模型。只有设置了 <code translate="no">memory.writer.model</code> 才覆盖它。原因：grok-build 的写入器用会话自己的模型，所以用户选什么模型，记忆就在什么模型上工作，不用另配、另付一个模型。</dd>
 <dt>为什么不逐回合</dt><dd>每回合一次模型调用，记忆也会长成对话记录的样子</dd>
 <dt>一个回合</dt><dd>人说的话和助手的回复；不含工具调用、结果、子 Agent 通知、合并提示</dd>
 <dt>读取自</dt><dd>会话存储；进程内缓冲重启后会丢失</dd>
 </dl>
+
+<h3 id="two-phases">两个阶段</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">阶段</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. 提取</th><td>写入模型上的一次调用，不带工具、不带工作区结构：一段简短说明加上带 ref 的对话，回复 JSON <code translate="no">{"facts": [{"fact", "refs"}]}</code>。用量 <code translate="no">call_label</code> 和历史阶段都是 <code translate="no">extract</code>。</td></tr>
+<tr><th scope="row">无可保留</th><td>空列表就像写入器拒写一样结束这一批：打上标记，不调用工作区，也没有可校验的内容</td></tr>
+<tr><th scope="row">2. 整合</th><td>写入运行拿到这些事实，后面跟着完整对话，所以仍能精确引用，也能纠正提取的偏差</td></tr>
+<tr><th scope="row">回复读不懂</th><td>包在代码块或句子里的 JSON 照样读出；其他情况这一批原样进入第 2 阶段。调用本身失败则这次写入失败，按任何写入失败分类。</td></tr>
+</tbody>
+</table>
+<p class="note">原因：Codex 的记忆流水线先从每段对话单独提取候选记忆，再在第二阶段整合进记忆。这里约三分之一的真实写入什么也不留，每次却都付了系统提示和工作区结构的钱。代码：<code translate="no">writing.write_batch</code>、<code translate="no">management/api.py</code> 的 <code translate="no">extract_facts</code>。</p>
 
 <h3 id="which-turns-memory-has-written">哪些回合已写入</h3>
 <table class="stack fixed">
@@ -170,7 +185,7 @@
 <tr><th scope="row">标记</th><td>事务成功后，每个已写入的源节点获得 <code translate="no">metadata.memory_written_scriptorium = &lt;workspace-id&gt;</code>；会话是 DAG</td></tr>
 <tr><th scope="row">写入者</th><td>沿所选分支从末端走到本工作区最近的标记，把未标记的后缀按从旧到新写入</td></tr>
 <tr><th scope="row">分叉</th><td>继承共享前缀上的标记；位置在分支处会改变含义</td></tr>
-<tr><th scope="row">谁打标记</th><td>改动了文件的写入，或无可保留内容的干净运行，恰好标记其批次（<code translate="no">runtime/online.py</code> 按分支计算待写回合）</td></tr>
+<tr><th scope="row">谁打标记</th><td>改动了文件的写入、提取后无可保留内容的批次，或无可保留内容的干净运行，恰好标记其批次（<code translate="no">runtime/online.py</code> 按分支计算待写回合）</td></tr>
 <tr><th scope="row">强制写入</th><td>先当前 head，再其他存活分支尖端，不重写共享前缀</td></tr>
 </tbody>
 </table>
@@ -204,19 +219,22 @@
 </table>
 </details>
 
-<h2 id="why-the-nightly-reorganize-exists">夜间整理</h2>
+<h2 id="why-the-nightly-reorganize-exists">整理</h2>
 <p>写入只会让文件变长；每个主题一个巨型文件，排序和计数问题就无从回答。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">覆盖</th><td>个人工作区、可写的 Agent 空间、本机有记忆的所有已注册项目。<code translate="no">openprogram memory sleep</code>：手动运行，不含 Agent 空间。</td></tr>
-<tr><th scope="row">归档</th><td>最先做：按<a href="#filing">归档规则</a>把笔记放进文件夹，每个平铺目录跑一次</td></tr>
-<tr><th scope="row">拆分</th><td>每个标记超限的文件拆成子文件，段落保留 block ID</td></tr>
-<tr><th scope="row">合并</th><td>重复段落；只有一两段的子文件并回父文件；修复链接</td></tr>
-<tr><th scope="row">顺序</th><td>每个超限文件从大到小单独运行，再跑全工作区；一次跑完全部会在靠后的大文件之前停下</td></tr>
-<tr><th scope="row">报告</th><td>改动的文件；空列表表示模型判断无事可做</td></tr>
+<tr><th scope="row">何时到期</th><td>距上次整理已有 5 次写入或 40,000 写入 Token，或已过一天且至少有一次写入。空闲 watcher 每次扫描后检查（<code translate="no">scheduler.organize_due_spaces()</code>）；没到期的记忆只读一个状态文件。</td></tr>
+<tr><th scope="row">范围（<code translate="no">organizing.py</code>）</th><td>自 <code translate="no">last_organized_commit</code> 以来改动的 Topic 文件（还没有记录时，取最近 20 个 Topic 提交改动的文件）、上次失败留在 <code translate="no">organize_pending</code> 里的文件，以及与它们互相链接的至多 16 个文件，链接最多的优先</td></tr>
+<tr><th scope="row">没有改动</th><td>不调用模型</td></tr>
+<tr><th scope="row">分块</th><td>每次运行至多 8 个文件，<code translate="no">n</code> 个文件给 <code translate="no">min(8 + 3n, 60)</code> 步；每块一个提交，<code translate="no">memory: organize N topics</code></td></tr>
+<tr><th scope="row">某块失败</th><td>无论怎么结束，都保存计数、到达的提交和没处理到的文件，所以它等下一次触发，不会每次写入都重跑。跑满步数停下的运行保留修改，算作完成。</td></tr>
+<tr><th scope="row">模型</th><td>最近使用的聊天模型，再默认 Agent 的：整理不属于任何对话</td></tr>
+<tr><th scope="row">夜间（03:00）</th><td>个人工作区、可写的 Agent 空间、本机有记忆的所有已注册项目：先<a href="#filing">归档</a>，再把每个标记超限的文件拆成子文件（从大到小，各跑一次，段落保留 block ID），最后强制跑一次限定范围的整理。<code translate="no">openprogram memory sleep</code>：手动运行，不含 Agent 空间。</td></tr>
+<tr><th scope="row">报告</th><td>改动的文件；空列表表示模型判断无事可做。<code translate="no">organized</code> 是交给整理步骤的文件数。</td></tr>
 </tbody>
 </table>
+<p class="note">为什么限定范围：Codex CLI 的记忆整合只读上次运行以来的 diff，diff 为空就不启动。整个工作区的整理随记忆增长；只看改动文件的整理只随当天的写入增长。</p>
 <details>
 <summary>两个上限，同一提示词实测</summary>
 <table class="stack fixed">
@@ -237,10 +255,21 @@
 <tr><th scope="row">每次提交</th><td>删掉 <code translate="no">topics/</code> 路径已不在目录树里的行（<code translate="no">drop_removed</code>）：<code translate="no">memory_update</code> 的删除不经过 agent，而地图每个会话都会读。改写本次写入移动过的 Topic 的路径（<code translate="no">follow_moves</code>）。</td></tr>
 <tr><th scope="row">写入器</th><td>新建 Topic 文件或目录时加一行</td></tr>
 <tr><th scope="row">整理器</th><td>与目录树对齐；简短说明替换只有标题的条目</td></tr>
-<tr><th scope="row">二者</th><td>不动 <code translate="no">&lt;!-- core: … --&gt;</code> 到 <code translate="no">&lt;!-- /core --&gt;</code></td></tr>
+<tr><th scope="row">二者</th><td>不动 <code translate="no">&lt;!-- core: … --&gt;</code> 到 <code translate="no">&lt;!-- /core --&gt;</code>。工作区结构会给它们看地图大小和预算。</td></tr>
 </tbody>
 </table>
 <p>原因：生成的条目引用 Topic 首句，就把事实放进了地图，删掉那条记录后它还会出现在之后每个会话里。Grok Build 生成的清单按标题列文件；Claude Code 的索引在记忆删除时去掉它的指针。地图两样都做。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">地图超预算</th><th scope="col">提示词里显示什么（<code translate="no">fit_map</code>）</th></tr></thead>
+<tbody>
+<tr><th scope="row">预算</th><td>6,000 字节减去 OpenProgram 之外写的文件列表。<a href="#project-memory">两层</a>时两份地图共用：项目的先放，个人的放进剩下的部分；剩余不足 1,500 字节时换成指向 <code translate="no">personal:MEMORY.md</code> 的一行</td></tr>
+<tr><th scope="row">整节保留</th><td>每个 <code translate="no">##</code> 小节放得下就整节保留，最近活跃的优先：活跃度是 <code translate="no">recent_events.jsonl</code> 里对该节提到的文件的最新改动；没被改动过的小节按文件顺序</td></tr>
+<tr><th scope="row">太长的小节</th><td>显示标题和开头几行，接着是“… (the rest of this section is in MEMORY.md)”</td></tr>
+<tr><th scope="row">省略的</th><td>在结尾一行列出名字，模型知道去打开 <code translate="no">MEMORY.md</code></td></tr>
+<tr><th scope="row">同样输入，同样文本</th><td>结果确定，所以在地图或最近改动变化之前，提示词缓存一直有效</td></tr>
+</tbody>
+</table>
+<p class="note">为什么按小节：OpenClaw 在预算内注入 <code translate="no">MEMORY.md</code>。按字节截断会断在行中间，还会丢掉最后那部分，不管它多活跃；整节保留让留下的每部分都可读，丢掉的是最少用的。</p>
 
 <h2 id="the-always-on-block">常驻块</h2>
 <table class="stack fixed">
@@ -250,6 +279,7 @@
 <tr><th scope="row">预算</th><td>2,000 Token（<code translate="no">tiktoken</code> <code translate="no">o200k_base</code>）。只限制渲染，不拒绝写入。</td></tr>
 <tr><th scope="row">选取</th><td>按文件顺序直到下一段放不下；移动段落是普通编辑</td></tr>
 <tr><th scope="row">遗漏</th><td>仍有索引可检索；渲染报告用掉的 Token 和遗漏的 block ID</td></tr>
+<tr><th scope="row">在提示词里</th><td>去掉证据脚注（<code translate="no">[^e-…]</code> 及其定义）：模型需要的是事实，事实依据的消息留在文件里，供 <code translate="no">memory_get</code> 读取</td></tr>
 </tbody>
 </table>
 <details>
@@ -257,7 +287,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">话题</th><th scope="col">说明</th></tr></thead>
 <tbody>
-<tr><th scope="row">原因</th><td>写入器只需一套规则，夜间任务也会维护它。拒绝写入的预算会把常驻块冻结在最先到达的事实上。openclaw 区分自动行和手写行，因为其文件是唯一副本；这里裁剪不销毁任何内容。</td></tr>
+<tr><th scope="row">原因</th><td>写入器只需一套规则，整理也会维护它。拒绝写入的预算会把常驻块冻结在最先到达的事实上。openclaw 区分自动行和手写行，因为其文件是唯一副本；这里裁剪不销毁任何内容。</td></tr>
 <tr><th scope="row">只有根文件</th><td>首次渲染时移到 <code translate="no">topics/core.md</code></td></tr>
 <tr><th scope="row">两者都有</th><td>以 <code translate="no">topics/core.md</code> 为准；渲染删除根文件</td></tr>
 <tr><th scope="row">渲染之前</th><td>注入回退到根 <code translate="no">core.md</code></td></tr>
@@ -269,8 +299,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">每个会话</th><td>各层的 <code translate="no">MEMORY.md</code>：地图截到 6,000 字节，核心段完整。<code translate="no">memory.core.inject</code> 可关闭。</td></tr>
-<tr><th scope="row">每个回合</th><td><code translate="no">search</code> 对该消息的结果，<code translate="no">memory.retrieval.top_k</code> 条（默认 5）</td></tr>
+<tr><th scope="row">每个会话</th><td>各层的 <code translate="no">MEMORY.md</code>，项目在前：地图合起来按<a href="#the-memory-map">整节</a>放进 6,000 字节，每层核心段完整但不带脚注。<code translate="no">memory.core.inject</code> 可关闭。</td></tr>
+<tr><th scope="row">每个回合</th><td><code translate="no">search</code> 对该消息的结果，通过<a href="#recall">门槛</a>的至多 <code translate="no">memory.retrieval.top_k</code> 段（默认 5），共 2,500 字节以内</td></tr>
 <tr><th scope="row">按需</th><td><code translate="no">memory_*</code> 工具</td></tr>
 </tbody>
 </table>
@@ -286,6 +316,20 @@
 <tr><th scope="row"><code translate="no">hybrid</code></th><td>两者合并</td></tr>
 </tbody>
 </table>
+<pre translate="no" tabindex="0">Source: topics/projects/atlas/billing.md#^f888f60e
+The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March.</pre>
+<table class="stack fixed">
+<thead><tr><th scope="col">自动检索</th><th scope="col">规则（<code translate="no">local_backend.py</code>、<code translate="no">retrieval/bm25.py</code>）</th></tr></thead>
+<tbody>
+<tr><th scope="row">什么都没说的消息</th><td>去掉停用词和口头语后没有实词（“好的继续”、“thanks”）：不检索</td></tr>
+<tr><th scope="row">候选</th><td>取 <code translate="no">top_k</code> 的两倍（至多 10），被门槛去掉的命中给后面相关的让出位置</td></tr>
+<tr><th scope="row">覆盖率</th><td>每个 BM25 命中包含消息实词的比例，按 IDF 加权；0.35 及以上才保留。在一份 1,500 段的记忆上测得：问到的主题的命中在 0.46 到 1.0，BM25Plus 仍排进前五的无关命中在 0 到 0.30。只有向量检索找到的命中没有覆盖率，按分数判断。</td></tr>
+<tr><th scope="row">分数</th><td>至少是本层最佳命中的 0.6，因为每层用各自的统计打分</td></tr>
+<tr><th scope="row">标注</th><td>每段前加 <code translate="no">Source: topics/&lt;path&gt;#^&lt;block-id&gt;</code>，和 Topic 链接用的地址一样；两层时前面加 <code translate="no">project:</code> 或 <code translate="no">personal:</code>。<code translate="no">memory_get</code> 可直接读这个标注。</td></tr>
+<tr><th scope="row">大小</th><td>连标注共 2,500 字节，按排名顺序；放不下的段落跳过，第一段截到放得下</td></tr>
+</tbody>
+</table>
+<p class="note">原因：OpenClaw 的检索只保留分数门槛以上的命中，并用 <code translate="no">path#lines</code> 标出每条来源。排序总会返回前五，不管相不相关；没标注的段落也找不回它的文件。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">混合步骤</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -314,7 +358,7 @@
 <table class="stack">
 <thead><tr><th scope="col">设置（默认开）</th><th scope="col">关</th><th scope="col">开</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">memory.layers.project</code></th><td>只有个人层</td><td>项目对话把项目和个人当作一体读取；无项目时只读 home 项目</td></tr>
+<tr><th scope="row"><code translate="no">memory.layers.project</code></th><td>只有个人层</td><td>项目对话先读项目记忆，同时读个人记忆；无项目时只读 home 项目</td></tr>
 <tr><th scope="row"><code translate="no">memory.layers.project_writes</code></th><td>写入个人层</td><td>写入器和 <code translate="no">memory_update</code> 默认写入项目</td></tr>
 </tbody>
 </table>
@@ -323,7 +367,8 @@
 <tbody>
 <tr><th scope="row">工作区</th><td>自己的历史、索引和运行目录；记忆 API 的 <code translate="no">?project=&lt;id&gt;</code> 为 History 的 Memory 标签页提供它</td></tr>
 <tr><th scope="row">检索顺序</th><td>各层独立排序，分数不可比；排名交错，每个名次项目在前，小项目不被淹没</td></tr>
-<tr><th scope="row">注入顺序</th><td>个人在前，项目在后，同 <code translate="no">AGENTS.md</code></td></tr>
+<tr><th scope="row">常驻块</th><td>两个围栏块，先项目后个人，各以一行标签开头，说明是谁的记忆、路径怎么写。两份地图共用 6,000 字节，项目的先放；每层核心段完整（各至多 2,000 token）。文件不变，字节不变。</td></tr>
+<tr><th scope="row">检索标注</th><td><code translate="no">Source: project:topics/api.md#^…</code> 或 <code translate="no">Source: personal:topics/me.md#^…</code>；门槛的最佳分数按层算；共 2,500 字节</td></tr>
 <tr><th scope="row">路径</th><td>两层时为 <code translate="no">project:topics/api.md</code>、<code translate="no">personal:topics/me.md</code>；无前缀指默认层</td></tr>
 <tr><th scope="row">工具</th><td><code translate="no">memory_get</code> 无路径时列出两层并指明写入目标</td></tr>
 <tr><th scope="row">何时算一层</th><td>有 Topic 或 <code translate="no">MEMORY.md</code> 之后；打开其 Memory 页产生的空工作区不算。在此之前读取和编辑都留在个人记忆、不加前缀，只有 <code translate="no">memory_update</code> 新建的记录在项目写入落在这里时进入项目，和写入器一致</td></tr>
@@ -331,6 +376,7 @@
 <tr><th scope="row">执行策略</th><td>记忆关闭时不读项目记忆；只有允许写的执行才写入。有多个读空间时只随第一个读取项目。提交守卫仅在写入已选定项目工作区时接受它。</td></tr>
 </tbody>
 </table>
+<p class="note">为什么两层都读、项目在前：Claude Code 同时加载用户记忆和项目记忆，项目的更具体；Codex 把全局 <code translate="no">AGENTS.md</code> 和仓库的拼在一起；OpenClaw 在全局之外再读工作区。它们都让个人规则在仓库里继续生效。这里项目在前、地图先放，因为项目对话主要谈项目；标签让检索到的事实能追溯到所在层。不加新设置：关掉 <code translate="no">memory.layers.project</code> 就是只读个人记忆。</p>
 
 <h2 id="checking-each-write">校验每次写入</h2>
 <p><code translate="no">memory.writer.verify</code>（默认关）测试每个提交的批次，因为事实可能落在没人会看的地方。至少三次模型调用，修复再加三次。</p>
@@ -346,6 +392,7 @@
 <dl class="pairs">
 <dt>结果</dt><dd><code translate="no">passed</code>、<code translate="no">repaired</code>、<code translate="no">unrepaired</code>、<code translate="no">error</code>，见 <code translate="no">.scriptorium/verification.jsonl</code>（最新 500 条）和 <code translate="no">openprogram memory status</code> 的 <code translate="no">verification</code></dd>
 <dt>绝不</dt><dd>让所跟随的写入失败</dd>
+<dt>只在有改动后</dt><dd>没有改动任何文件的批次（提取什么也没找到，或写入器拒写）没有可检查的内容，不做校验</dd>
 </dl>
 <details>
 <summary>结构化回复</summary>
@@ -359,9 +406,16 @@
 <tr><th scope="row"><code translate="no">memory_search</code></th><td>按语义找段落及其聊天链接（<code translate="no">top_k</code> 至多 10，<code translate="no">path_prefix</code>）。<code translate="no">exact</code>：逐行查字面字符串，Agent 检索下的唯一模式。</td></tr>
 <tr><th scope="row"><code translate="no">memory_get</code></th><td>无路径：内容、分层、写入器健康。有路径：文件、章节或带脚注的块。<code translate="no">/s/&lt;session&gt;#&lt;message&gt;</code>：该消息及前后回合。</td></tr>
 <tr><th scope="row"><code translate="no">memory_update</code></th><td>创建、更新、删除或移动记录，<code translate="no">layer</code> 选项目或个人；用于用户要求立刻记住的内容或可见的错误。引用 <code translate="no">sources</code>，否则引用当前用户消息。</td></tr>
-<tr><th scope="row">仅写入器</th><td>Read、Write、Edit、Move、Grep、Glob，以及暂存副本上的沙箱 shell。没有“保存”工具：记录是写入器的事。</td></tr>
+<tr><th scope="row">仅写入器</th><td>暂存副本上的 Read、Write、Edit、Move、Delete、Grep、Glob，别的都没有。没有“保存”工具：记录是写入器的事。</td></tr>
 </tbody>
 </table>
+<p>写入器没有 shell，照 Claude Code 的记忆工具：查看、创建、替换、插入、删除、重命名，只限记忆目录。有 shell 时，迷路的写入器在 <code translate="no">~/Projects</code> 里 grep 自己的报错。</p>
+<ul>
+<li>每个路径都解析到暂存目录内，否则拒绝。</li>
+<li>Write 和 Edit 只能写 <code translate="no">topics/</code> 下的 Topic Markdown 和地图 <code translate="no">MEMORY.md</code>；其余由 Runtime 生成。</li>
+<li>Glob 列出文件夹：<code translate="no">topics/*</code>，文件夹以 <code translate="no">/</code> 结尾。</li>
+<li>Delete 删除一个 Topic 文件或空文件夹，和其他编辑一样检查；不删 OpenProgram 之外写的文件。</li>
+</ul>
 
 <h2 id="writes-are-transactional">写入是事务性的</h2>
 <figure>
@@ -408,7 +462,7 @@
 <tbody>
 <tr><th scope="row">整批被拒的原因</th><td>引用不存在的消息、定位不存在的记录、链接不存在的块、破坏 Topic 格式</td></tr>
 <tr><th scope="row">定位</th><td>持锁按 block ID，无需比较 revision</td></tr>
-<tr><th scope="row">无引用的正文</th><td>剪枝前报 <code translate="no">INVALID_TOPIC_FORMAT</code>；Runtime 状态、revision 和 Git 历史也不变。只有标题或空白的 Topic 保持为空，可被剪枝。<code translate="no">memory_update</code>、编辑器和 CLI 暂存编辑、写入器 shell 提交共用此边界。</td></tr>
+<tr><th scope="row">无引用的正文</th><td>剪枝前报 <code translate="no">INVALID_TOPIC_FORMAT</code>；Runtime 状态、revision 和 Git 历史也不变。只有标题或空白的 Topic 保持为空，可被剪枝。<code translate="no">memory_update</code>、编辑器和 CLI 暂存编辑、写入器提交共用此边界。</td></tr>
 <tr><th scope="row">锁</th><td><code translate="no">.scriptorium/write.lock</code>，跨进程</td></tr>
 <tr><th scope="row">自动保存与恢复</th><td>历史准备经实例自有的回调，在校验和暂存准备之后、文件移动之前运行；绝不是工具参数或请求值。被拒的编辑不产生检查点，回调出错不安装任何内容，有效的自动保存保留编辑前快照和检查点期限。</td></tr>
 </tbody>
@@ -442,7 +496,8 @@
   <li class="flow-end"><strong>历史</strong><small>每个来源一个 Git 提交</small></li>
 </ol>
 </figure>
-<p class="note">修正说明：<code translate="no">management/guidance.py</code>。修复轮数：<code translate="no">management/agent.py</code> 的 <code translate="no">FIX_ROUNDS</code>。</p>
+<p>每个失败都写明文件、错在哪、怎么改。引用了本任务不能引用的消息时，列出可以引用的链接（<code translate="no">/s/&lt;session&gt;#&lt;message&gt;</code>）：照抄其中一个，或者连同它支撑的句子删掉脚注。</p>
+<p class="note">修正说明：<code translate="no">management/guidance.py</code>。修复和重做轮次共用这次写入的步数预算（<code translate="no">management/agent.py</code> 的 <code translate="no">StepBudget</code>）；见<a href="#cost-control">用量控制</a>。</p>
 <details>
 <summary>规范化与错误</summary>
 <table class="stack fixed">
@@ -462,7 +517,10 @@
 <tr><th scope="row">别的工具或人写的 Topic</th><td>原位读取，从不改写；写入器改动 OpenProgram 之外写的文件会被拒（<code translate="no">OUTSIDE_FILE_READ_ONLY</code>）。解码失败的文件在 <code translate="no">writer.not_text</code> 里列一次。不运行任何修复；见<a href="architecture.zh.html#outside">OpenProgram 之外写的文件</a>。</td></tr>
 <tr><th scope="row">有人保存保留中的 Topic</th><td><code translate="no">release_held</code> 用 <code translate="no">save_problem</code> 逐个单独判断，判断前先补上保存时会分配的 block ID 和证据标签，所以有引用的段落不用手写 <code translate="no">^id</code>。这样能解析的成为普通 Topic，不能解析的按原样保存，并把问题作为警告返回。</td></tr>
 <tr><th scope="row">保留中 Topic 的引用</th><td><code translate="no">save_problem</code> 按安装时的标准检查文件新加的每条引用，会被拒绝的引用（比如关闭记忆的对话）算作这个文件的问题，并写明原因。状态和打开文件时的提示，都按设置页保存（人自己的编辑）来判断。</td></tr>
-<tr><th scope="row">写入模型不可用</th><td>认证、授权、无效请求、不可重试的限流，或设置无法解析：默认 Agent 的模型，再最近使用的。仅在尚未运行工具时切换；可用的模型保持选中。</td></tr>
+<tr><th scope="row">写入模型不可用</th><td>认证、授权、无效请求、不可重试的限流，或设置、对话的模型无法解析：默认 Agent 的模型，再最近使用的。仅在尚未运行工具时切换；可用的模型保持选中。</td></tr>
+<tr><th scope="row">完全没有模型</th><td><code translate="no">MEMORY_PROVIDER_RESOLUTION_FAILED</code>：原因对每个对话都一样，所以所有对话的写入一起暂停（凭据范围），直到配置或登录变化。不放弃任何内容。</td></tr>
+<tr><th scope="row">写入模型跑满步数</th><td>本轮停下并保留已做的修改：每处修改落下时都已校验，事务照完成的一轮安装。否则一个需要更多步数的模型每次都付整轮的钱、什么也留不下。上限是这次写入那一份步数预算剩下的部分。</td></tr>
+<tr><th scope="row">套餐额度用完</th><td>对话里不值得等的限流，在记忆这里稍后重试，5 分钟起翻倍到 6 小时：空闲对话不会再来，额度会恢复。</td></tr>
 </tbody>
 </table>
 </details>
@@ -473,8 +531,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">来源</th><th scope="col">Git 提交</th></tr></thead>
 <tbody>
-<tr><th scope="row">后台写入</th><td>写明对话和回合数；它触发的整理是第二个提交</td></tr>
-<tr><th scope="row">夜间任务</th><td>独立提交，每拆分一个文件一个</td></tr>
+<tr><th scope="row">后台写入</th><td>写明对话和回合数；不做整理</td></tr>
+<tr><th scope="row">整理</th><td>每块一个提交，<code translate="no">memory: organize N topics</code></td></tr>
+<tr><th scope="row">夜间任务</th><td>合并文件夹是 <code translate="no">memory: file notes</code>，每个重新归档的平铺目录、每个拆分的文件各一个提交，然后是它的整理分块</td></tr>
 <tr><th scope="row"><code translate="no">memory_update</code></th><td>写明所属对话</td></tr>
 <tr><th scope="row">Memory 页输入</th><td>五分钟检查点</td></tr>
 <tr><th scope="row">事务外的编辑</th><td>写入通过检查后，<code translate="no">snapshot_outside_edits</code> 刷新待处理的检查点，把 <code translate="no">topics/</code>、<code translate="no">MEMORY.md</code>、<code translate="no">core.md</code> 提交为 <code translate="no">memory: edits made outside OpenProgram</code>，撤销该写入时这些编辑得以保留。自动保存和恢复有各自的历史。</td></tr>
@@ -495,11 +554,30 @@
 <tr><th scope="row">经 OpenProgram 的手改破坏格式</th><td>不安装；已提交文件不变，被拒文本保留以便重试</td></tr>
 <tr><th scope="row">没有值得保留的内容</th><td>无失败编辑的运行标记其批次；编辑一直失败的运行不标记</td></tr>
 <tr><th scope="row">后续运行能完成（锁被占、模型不可达）</th><td><code translate="no">WriteFailure</code>，可重试：watcher 不标记会话，再次尝试；只显示在 Memory 页</td></tr>
+<tr><th scope="row">没有可写的模型</th><td><code translate="no">MEMORY_PROVIDER_RESOLUTION_FAILED</code>：所有对话的写入暂停，直到配置或登录变化；不放弃任何对话</td></tr>
+<tr><th scope="row">整理上限已到</th><td>organize 返回 <code translate="no">capped</code>：这份记忆到本地午夜前不整理，状态不重置，第二天照常到期；写入不受影响；见<a href="#cost-control">用量控制</a></td></tr>
 <tr><th scope="row">后续运行不能完成（内容被拒）</th><td><code translate="no">WriteFailure</code>，不可重试：标记已处理，发出 <code translate="no">memory.ingest_ended</code>（<code translate="no">ok: false</code>），并向打开的客户端发送 <code translate="no">memory_writer_failed</code>，每轮连续失败或原因变化一次</td></tr>
 </tbody>
 </table>
 </details>
 <p class="note">失败保存在 <code translate="no">writer-status.json</code>。钩子吞下并记录自身失败，记忆不会拖垮对话。无欠账时（含未到阈值）<code translate="no">write</code> 什么也不返回。</p>
+
+<h2 id="cost-control">用量控制</h2>
+<p>记忆在后台花 Token，出故障时（模型一直过不了检查、整理陷入循环）花掉的没人看见。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">保护</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">每次写入一份步数预算</th><td>一次写入和它的修复、重做轮次共用写入器的步数上限 <code translate="no">MemoryConfig.max_turns</code>（20）。写入本身可用全部；之后每轮用剩下的，至少 3 步；用完就不再开新轮。修复后仍是同一个问题的轮次不再重复。</td></tr>
+<tr><th scope="row">预算用完</th><td>修改仍不通过时抛出 <code translate="no">COMMIT_REJECTED</code>：什么也不安装，回合不打标记，每一轮都记在运行历史里。为什么只给一份：过去每一轮都拿到完整的步数和提示，实测一批两条消息的写入跑了七轮、每轮都到 20 步上限，约 140 步。</td></tr>
+<tr><th scope="row">先提取</th><td>没有值得保留内容的批次只花一次不带工具和工作区的短调用（<code translate="no">call_label</code> 为 <code translate="no">extract</code>，运行历史里阶段为 <code translate="no">extract</code>）；见<a href="#two-phases">两个阶段</a></td></tr>
+<tr><th scope="row">每份记忆的整理上限（<code translate="no">budget.py</code>）</th><td><code translate="no">memory.organize.daily_tokens</code>，默认 3,000,000，0 为关闭；用 <code translate="no">openprogram config set</code> 设置，设置页不显示。每份记忆（个人、每个项目、每个 Agent）各算各的：读它自己的 <code translate="no">agent-history.jsonl</code>，累加本地当天 <code translate="no">organize*</code> 和 <code translate="no">regroup</code> 阶段的输入加输出 Token，失败的运行也记 Token。</td></tr>
+<tr><th scope="row">到达上限</th><td>阈值触发的整理返回 <code translate="no">capped</code>，计数不清零；整理到一半用完，剩下的文件留在 <code translate="no">organize_pending</code>，下次排最前；夜间的归类和拆分也在每一步前检查。只停这一份记忆，别的照常。</td></tr>
+<tr><th scope="row">为什么只限整理</th><td>写入每次有一份步数预算、一次一批，量随对话走；停掉写入不省钱，只是推迟。没有边界的是整理：故障时它会一遍遍重跑，出故障的日子测得 55M 到 85M，其中大头是整理。按记忆分开算，一个忙的项目到顶不会拖住其他记忆。正常一天整理用得不到 1M，3M 留足余量。</td></tr>
+<tr><th scope="row">运行历史</th><td>运行目录里的 <code translate="no">agent-history.jsonl</code>：每次运行记 <code translate="no">ts</code>、<code translate="no">stage</code>、<code translate="no">model</code>、<code translate="no">input_tokens</code>、<code translate="no">output_tokens</code>、<code translate="no">steps</code>、<code translate="no">stop_reason</code> 和每次工具调用，提示词截到 4,000 字符；超过 20 MB 移到 <code translate="no">.1</code>。用量事件把阶段记在 <code translate="no">call_label</code> 里。</td></tr>
+<tr><th scope="row">模型评测</th><td><code translate="no">scripts/benchmarks/memory_models.py --models …</code> 或 <code translate="no">--enabled</code>：把固定的对话（一条偏好、一个决定、一段闲聊）通过真实的两阶段写入器写进一份全新的记忆。事实写入、闲聊不写、BM25 能召回每条事实、每次写入（各轮合计）不超过 12 步和 120K Token，模型才算通过；任何模型不通过就退出码 1。依赖新模型前先跑它。</td></tr>
+</tbody>
+</table>
+<p class="note">为什么要评测：记忆在对话用的模型上写入，所以用户能选的每个模型都得能用；一个什么都不写或陷入循环的模型，只会表现为记忆缺失或上限被用完。</p>
 
 <h2 id="plugin-point">插件接口</h2>
 <details>
@@ -544,10 +622,12 @@
 <tr><th scope="row"><code translate="no">checkpoints.py</code></th><td>手动编辑的检查点</td></tr>
 <tr><th scope="row"><code translate="no">project_layer.py</code></th><td>哪个项目记忆、何时、写入路由</td></tr>
 <tr><th scope="row"><code translate="no">policy.py</code></th><td>每次执行的访问和空间</td></tr>
-<tr><th scope="row"><code translate="no">scheduler.py</code></th><td>夜间任务的守护线程</td></tr>
-<tr><th scope="row"><code translate="no">session_watcher.py</code></th><td>空闲会话的写入</td></tr>
-<tr><th scope="row"><code translate="no">writing.py</code></th><td>累积、写入、校验、整理</td></tr>
-<tr><th scope="row"><code translate="no">management/</code></th><td>事务、暂存、校验、<code translate="no">verification.py</code>；<code translate="no">filing.py</code> 找出放错位置的笔记并移动；<code translate="no">block_views.py</code> 检查新引用</td></tr>
+<tr><th scope="row"><code translate="no">scheduler.py</code></th><td>夜间任务的守护线程；对每份记忆的 <code translate="no">organize_due_spaces()</code></td></tr>
+<tr><th scope="row"><code translate="no">session_watcher.py</code></th><td>空闲会话的写入；<code translate="no">organize_after_scan()</code></td></tr>
+<tr><th scope="row"><code translate="no">writing.py</code></th><td>累积、写入、校验、夜间任务；选择写入模型</td></tr>
+<tr><th scope="row"><code translate="no">organizing.py</code></th><td>限定范围的整理：范围、分块、步数上限、保存进度</td></tr>
+<tr><th scope="row"><code translate="no">budget.py</code></th><td>每份记忆每天的整理上限</td></tr>
+<tr><th scope="row"><code translate="no">management/</code></th><td>事务、暂存、校验、<code translate="no">verification.py</code>；<code translate="no">filing.py</code> 找出放错位置的笔记、合并单篇文件夹、移动文件；<code translate="no">block_views.py</code> 检查新引用；<code translate="no">agent.py</code> 运行一个阶段并记录历史</td></tr>
 <tr><th scope="row"><code translate="no">retrieval/</code></th><td>BM25、embedding、<code translate="no">fusion.py</code>、<code translate="no">layers.py</code></td></tr>
 <tr><th scope="row"><code translate="no">markdown/</code></th><td>Topic 格式</td></tr>
 <tr><th scope="row"><code translate="no">prompts/</code></th><td>给写入器的提示</td></tr>
@@ -564,8 +644,8 @@
 <tr><th scope="row">写入器</th><td><code translate="no">OpenProgramAgent</code>，<code translate="no">openprogram/runtime/conversation/memory_agent.py</code> 的独立 AgentSession。记忆在 Runtime 之下：通过 <code translate="no">writer_agent.writer_agent()</code> 索取，Runtime 加载时注册工厂。</td></tr>
 <tr><th scope="row">端口</th><td><code translate="no">openprogram/runtime/lower_layers.py</code> 填充 <code translate="no">openprogram/state</code> 的端口：当前会话存储（<code translate="no">store/current.py</code>）、绑定会话和已保存 Agent（<code translate="no">execution_facts.py</code>）、事件总线（<code translate="no">event_sink.py</code>）</td></tr>
 <tr><th scope="row">回合策略</th><td>由 <code translate="no">openprogram/runtime/conversation/memory_execution.py</code> 决定；<code translate="no">policy.py</code> 保存策略及其范围</td></tr>
-<tr><th scope="row">模型</th><td>用户自己的登录和默认 Agent 的模型，或最近使用的；无需单独凭据。覆盖：<code translate="no">memory.writer.model</code>（实时）、<code translate="no">openprogram memory sleep --model</code>、<code translate="no">scheduler.start_nightly_reorganizer(model=...)</code>。</td></tr>
-<tr><th scope="row">Provider 失败</th><td>认证和配置失败保持 <code translate="no">retryable=false</code>，空闲 watcher 不重复</td></tr>
+<tr><th scope="row">模型</th><td>用户自己的登录，无需单独凭据。写入用所属对话的模型；整理用最近使用的，再默认 Agent 的。覆盖：<code translate="no">memory.writer.model</code>（实时）、<code translate="no">openprogram memory sleep --model</code>、<code translate="no">scheduler.start_nightly_reorganizer(model=...)</code>。没有可用模型时抛出 <code translate="no">WriterModelUnavailable</code>。</td></tr>
+<tr><th scope="row">Provider 失败</th><td>认证、授权失败和没有可用模型会暂停所有对话的写入（凭据范围），空闲 watcher 不逐个对话重复</td></tr>
 <tr><th scope="row">写入器状态</th><td>最新成功、最新失败及可重试性、待写回合数。同一约定：<code translate="no">memory_get</code> 无路径、<code translate="no">openprogram memory status</code>、<code translate="no">GET /api/memory/status</code>。尽力而为，在事务之外。</td></tr>
 <tr><th scope="row">权限</th><td><code translate="no">openprogram/state/authority.py</code> 的固定能力表；<code translate="no">decide_tool_authority</code> 把每次工具调用映射到一项能力。未配对消息不进入 Agent，也不记录；所有者和配对回合可被引用。配对调用方：<code translate="no">memory_get</code>，以及限于创建或字节追加引用自身对话记录的 <code translate="no">memory_update</code>。</td></tr>
 <tr><th scope="row">测试</th><td>组合集成测试覆盖 SessionDB、写入模型解析、托管工具、暂存、Topic 安装、节点标记和空闲 watcher，含不可重试的模型和凭据失败。单元测试：融合、分层及路由、核心注入顺序、夜间项目整理、结构化输出、校验序列。</td></tr>
@@ -593,6 +673,7 @@
 <tbody>
 <tr><th scope="row">正文里提到被移动的文件</th><td>笔记里“见 acme-applications.md”这样的句子不是链接，保留旧名；只有链接和地图跟着移动</td></tr>
 <tr><th scope="row">用模型验证分组</th><td>决定分组的 agent 运行由脚本化 agent 的测试覆盖；代码判断不了分组对不对，只能判断没有违反规则</td></tr>
+<tr><th scope="row">模型评测里的整理</th><td><code translate="no">memory_models.py</code> 只检查写入和召回；新模型上的整理没有测量</td></tr>
 <tr><th scope="row">重排 <code translate="no">topics/core.md</code></th><td>超预算后到达的段落可检索但不渲染；夜间任务不了解预算</td></tr>
 <tr><th scope="row">渲染报告</th><td>无人读取，超预算只能靠读文件发现</td></tr>
 <tr><th scope="row">分词器</th><td>预算是近似值：<code translate="no">o200k_base</code> 不是每个模型的分词器</td></tr>

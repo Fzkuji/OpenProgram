@@ -36,7 +36,7 @@ REFRESH_DELAY_SECONDS = 0.4
 #: Frames from the other computer that mean its lists changed.
 CHANGE_FRAMES = frozenset({
     "sessions_list", "projects_changed", "session_updated", "session_alias_changed",
-    "running_task", "running_task_clear", "chat_ack",
+    "running_task", "running_task_clear", "chat_ack", "app_activity",
 })
 NEEDS_UPDATE = "The other computer's OpenProgram needs an update before it can be used from here."
 

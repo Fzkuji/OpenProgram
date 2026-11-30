@@ -15,6 +15,7 @@ installLoader({
     "/components/ui/checkbox.tsx": "export const Checkbox = () => null;",
     "/components/ui/confirm-dialog.tsx": "export const confirmAction = async () => true;",
     "/lib/desktop/desktop-bridge.ts": "export const desktopBridge = () => globalThis.browserBridge ?? null;",
+    "/lib/desktop/bridge/bridge-api.ts": "export const desktopBridge = () => globalThis.browserBridge ?? null;",
     "/components/center-tabs/browser/browser-home-page.tsx": "export const BrowserImportDialog = () => null;",
   },
 });

@@ -1,6 +1,5 @@
 "use client";
 
-import { isMacPlatform } from "@/lib/shortcut-keys";
 import { useRef, useState } from "react";
 import type { ReactElement, ReactNode, RefObject } from "react";
 import { Globe, Lock, Search } from "lucide-react";
@@ -8,7 +7,8 @@ import { Globe, Lock, Search } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { addressDisplayParts, shortcutHint } from "@/lib/browser/browser-layout";
+import { addressDisplayParts } from "@/lib/browser/browser-layout";
+import { useShortcutLabel } from "@/lib/keybindings/use-keybindings";
 import styles from "../browser.module.css";
 
 /** Toolbar control tip. It opens above the control: the page below is a
@@ -17,14 +17,15 @@ import styles from "../browser.module.css";
  *  so it fits in the room above the toolbar. */
 export function ToolbarTip({
   label,
-  shortcut,
+  action,
   children,
 }: {
   label: string;
-  shortcut?: { key: string; shift?: boolean };
+  /** The shortcut-table action whose key the tip shows. */
+  action?: string;
   children: ReactElement;
 }) {
-  const mac = isMacPlatform();
+  const shortcut = useShortcutLabel(action);
   return (
     <HoverTip
       side="top"
@@ -32,7 +33,7 @@ export function ToolbarTip({
       label={
         <span className={`${styles.toolbarTip} inline-flex items-center gap-[8px] min-w-0 max-w-[18rem]`}>
           <span className={styles.toolbarTipLabel}>{label}</span>
-          {shortcut ? <kbd>{shortcutHint(shortcut.key, { shift: shortcut.shift, mac })}</kbd> : null}
+          {shortcut ? <kbd>{shortcut}</kbd> : null}
         </span>
       }
     >
@@ -59,7 +60,7 @@ export function AddressField({
   autoFocus,
   children,
 }: {
-  inputRef?: RefObject<HTMLInputElement>;
+  inputRef?: RefObject<HTMLInputElement | null>;
   value: string;
   onChange(value: string): void;
   onSubmit(): void;

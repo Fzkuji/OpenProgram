@@ -120,6 +120,7 @@ class ContextComponent:
 <tr><th scope="row">消失或重建</th><td>消失的节发一条“不再适用”的更新；关掉记忆就是这样一条更新，记忆在压缩之后第一次重建时离开提示词。提示词别的部分变了，就用当前各节重建提示词。不报告最后渲染了哪些更新的上下文引擎，按可能显示任何已存更新处理</td></tr>
 <tr><th scope="row">更新在哪里渲染</th><td>只在对话自己的请求里，也就是唯一保留分支记录提示词的那类轮次（<code translate="no">loop_runner.owns_conversation_contract</code>）；关掉记忆之后 memory 节的更新也照样渲染：历史从不撤回。用户节点记下这一点（<code translate="no">memory_map_notes</code>），恢复的轮次照原样渲染</td></tr>
 <tr><th scope="row">哪里不渲染</th><td>轮次里的工具、<code translate="no">runtime.exec</code> 或 Agent 方法、Goal 验证、check-in、工作流和摘要都不渲染：它们自己的提示词里就是当前各节。上下文面板在分支最新一轮发了更新时才计入</td></tr>
+<tr><th scope="row">MCP Apps 视图上下文</th><td>在记忆预取之前：对话里的 MCP Apps 视图最近用 <code translate="no">ui/update-model-context</code> 报告的内容，每个视图只留最新一份，去掉密钥，每份最多 16 KiB。它挂在会话上待发（<code translate="no">runtime/conversation/view_context.py</code>），和回退说明一样在下一条消息存储时取到这条消息上：<a href="../integrations/extensions/mcp-apps.zh.html">MCP Apps</a></td></tr>
 <tr><th scope="row">每轮记忆预取</th><td><code translate="no">_inject_memory_prefetch</code>：本轮用户消息内的前缀，加在为请求复制的那份上；循环在其后追加提示时仍留在这条消息上，之后的轮次从存下的节点把它渲染回原处</td></tr>
 <tr><th scope="row">运行说明</th><td>接在记忆预取之后，同在这段前缀里。用户节点存下它（<code translate="no">run_note</code>），之后的轮次把它渲染回原处；从检查点恢复的轮次从节点渲染它，不再追加一次</td></tr>
 <tr><th scope="row">用户输入和附件</th><td>用户消息</td></tr>

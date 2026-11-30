@@ -194,6 +194,7 @@ def test_detached_worker_never_creates_a_windows_console(
     monkeypatch.setattr(lifecycle.paths, "log_path", lambda: log_path)
     monkeypatch.setattr(lifecycle, "_detached_worker_command", lambda: ["python.exe"])
     monkeypatch.setattr(lifecycle.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(lifecycle.sys, "platform", "win32")
     monkeypatch.setattr(lifecycle, "no_window_creation_flags", lambda: 0x08000000)
     monkeypatch.setattr(lifecycle.time, "sleep", lambda _seconds: None)
     spawned: list[int] = []
@@ -219,6 +220,7 @@ def test_detached_worker_is_killed_when_spawn_recording_fails(
     monkeypatch.setattr(lifecycle.paths, "log_path", lambda: log_path)
     monkeypatch.setattr(lifecycle, "_detached_worker_command", lambda: ["python"])
     monkeypatch.setattr(lifecycle.subprocess, "Popen", lambda *_args, **_kwargs: Process())
+    monkeypatch.setattr(lifecycle.sys, "platform", "linux")
     killed: list[int] = []
     monkeypatch.setattr(processes, "kill_process_tree", lambda pid: killed.append(pid) or True)
 

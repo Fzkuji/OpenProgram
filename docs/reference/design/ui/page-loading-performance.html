@@ -1,6 +1,6 @@
 <title>Page loading performance</title>
 <meta name="description" content="What the shared shell loads, the measured gains in startup code and catalog work, and the behaviour those optimizations must keep.">
-<meta name="covers" content="apps/web/lib/prefs/settings-cache.ts apps/web/components/page-shell.tsx apps/web/lib/query-client.ts apps/web/lib/net/json-unknown.d.ts apps/web/lib/net/error-text.ts">
+<meta name="covers" content="apps/web/lib/prefs/settings-cache.ts apps/web/components/page-shell.tsx apps/web/lib/query-client.ts apps/web/lib/net/json-unknown.d.ts apps/web/lib/net/error-text.ts apps/web/lib/settings/idle-slices.ts apps/web/components/ui/sliding-thumb.tsx">
 <h1>Page loading performance</h1>
 
 <p>The shared shell loads on every application page. Startup code, repeated catalog work and provider selection rendering are optimized without changing authentication, route history or model capabilities.</p>
@@ -8,8 +8,8 @@
 <table class="stack">
 <thead><tr><th scope="col">Measure</th><th scope="col">Baseline</th><th scope="col">Now</th></tr></thead>
 <tbody>
-<tr><th scope="row">Initial JavaScript, gzip</th><td>832419 bytes in 33 files</td><td>496156 bytes</td></tr>
-<tr><th scope="row">Warm catalog, five-sample median, same machine</th><td>1248.779 ms</td><td>267.607 ms</td></tr>
+<tr><th scope="row">Initial JavaScript, gzip</th><td>832419 bytes in 33 files</td><td>618268 bytes</td></tr>
+<tr><th scope="row">Warm catalog, five-sample median, same machine</th><td>1248.779 ms</td><td>24.012 ms</td></tr>
 <tr><th scope="row">Credential enumerations per catalog request</th><td>234</td><td>1</td></tr>
 <tr><th scope="row">Rows redrawn on a provider selection</th><td>239</td><td>2</td></tr>
 </tbody>
@@ -21,12 +21,19 @@
 <thead class="sr"><tr><th scope="col">Area</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Avatars</th><td>Optional styles load by explicit <a href="https://nextjs.org/docs/app/guides/lazy-loading">dynamic import</a> (<a href="https://react.dev/reference/react/lazy">React lazy loading</a>); the default <code translate="no">shapes</code> style stays synchronous. In-flight loads are shared; a failed import can retry. Results arriving after unmount or a configuration change are ignored.</td></tr>
+<tr><th scope="row">First-load imports</th><td>The sidebar renders before the app shell, so every module it reaches through static imports is in the first load. Those modules import single files, not barrels or renderers: <code translate="no">escHtml</code> from <code translate="no">dom/esc-html</code>, not the Markdown renderer (marked and KaTeX, about 93 KB gzip); <code translate="no">Avatar</code> from <code translate="no">avatar/avatar</code>, not the avatar barrel with the picker; the desktop bridge accessor from <code translate="no">bridge/bridge-api</code>, not the whole bridge. The rest arrives with the app shell.</td></tr>
 <tr><th scope="row">SVG cache</th><td>Module-level reuse, bounded (128 entries, 512K characters). Upload and letter modes generate no DiceBear SVG.</td></tr>
 <tr><th scope="row">Provider rows</th><td><a href="https://react.dev/reference/react/memo">React memo</a> with stable callbacks; a selection change does not regenerate unchanged icons.</td></tr>
-<tr><th scope="row">Catalog</th><td>One credential-presence snapshot per request. It never crosses requests or becomes an authentication decision cache.</td></tr>
+<tr><th scope="row">Catalog</th><td>One snapshot per request (<code translate="no">credential_status_snapshot</code>): which providers hold credentials, how the catalogue's providers are grouped into companies, and the config file's path, each settled once instead of once per provider. A provider with no credential row and no key variable set is not configured without resolving a key. The config file is still checked on every read. Nothing crosses requests or becomes an authentication decision cache.</td></tr>
+<tr><th scope="row">Change notices</th><td>The query client follows each Worker topic once for all readers (the inbox included), and applies the notices of one moment together: the socket opening, which tells every topic and then everything, reads each query on screen once, and no read is cancelled to send the same read again.</td></tr>
 <tr><th scope="row">Settings reads</th><td>A successful read seeds the first Provider catalog view only while fresh. Mutations invalidate it.</td></tr>
+<tr><th scope="row">Settings opening</th><td>The open tab reads at once; every other tab's reads run at idle after the first paint, a few per idle slice (<code translate="no">runInIdleSlices</code>). About twenty <code translate="no">fetch</code> calls in the opening task held its paint by 21 ms at 4&times; CPU throttle.</td></tr>
+<tr><th scope="row">Layout reads</th><td>A component that measures on mount waits for its <code translate="no">ResizeObserver</code>'s first report (after layout, before paint) instead of reading rects in a layout effect, which laid the new page out an extra time mid-commit. The choice groove's sliding face does this. Formatters with options are built once per module, not per call.</td></tr>
 </tbody>
 </table>
+
+<h2 id="interaction-budget">Interaction budget</h2>
+<p>The budget for a click and the rules that keep it are in <a href="performance-architecture.html">Performance architecture</a>.</p>
 
 <h2 id="no-waiting-text">Waiting without words</h2>
 <p>No page, panel or card says that it is loading, retrying or could not read something, and there is no error page or Retry button for a read the app makes by itself. A wait is made short instead of being narrated.</p>

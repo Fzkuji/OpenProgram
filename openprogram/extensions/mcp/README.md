@@ -39,6 +39,7 @@ interface: ``openprogram.interfaces.mcp_server``.
 ## Files in this directory
 
 - **`adapter.py`** — Translate between MCP wire types and our AgentTool framework types
+- **`apps.py`** — MCP Apps: a tool's interactive HTML view, shown in the chat
 - **`client.py`** — Single MCP server client
 - **`config.py`** — Config schema + loader for MCP servers
 - **`oauth_flow.py`** — Browser-based OAuth 2.1 PKCE flow plumbing for remote MCP servers

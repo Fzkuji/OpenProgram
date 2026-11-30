@@ -20,7 +20,10 @@ import { applyFileDraftSnapshot, snapshotFileDrafts } from "@/lib/files/files-sh
 import { registerPendingTransfer, unregisterPendingTransfer } from "@/lib/tabs/transfer/pending-transfer-projection";
 import { deleteTransferJournal, finalizeTransferJournal, readTransferJournal, rebaseSessionSnapshot, recoverTransferJournalEntry, transferJournalStorageKey, writeTransferJournal } from "@/lib/tabs/transfer/tab-transfer-journal";
 import "@/lib/net/ws/ws-events";
-import { sessionDraftStorageKey } from "@/lib/chat/send/session-draft-persistence";
+import {
+  cancelSessionDraftWrite,
+  sessionDraftStorageKey,
+} from "@/lib/chat/send/session-draft-persistence";
 import type { ChatTransferState, DesktopTransferPayload, SerializedWebViewBookkeeping, SessionTransferSnapshot, TabDropPlacement, TransferJournalEntry, TransferMainStatus, TransferRecoveryHandlers } from "@/lib/tabs/transfer/tab-transfer-journal";
 import { dragCoordinator } from "@/lib/tabs/transfer/tab-drag-coordinator";
 import type { TabDragSubject, TabDropIntent } from "@/lib/tabs/transfer/tab-drag-coordinator";
@@ -563,6 +566,9 @@ export async function handleUndoDestination(
       sessionDraftStorageKey(bridge.windowId),
       transferJournalStorageKey(bridge.windowId),
     ];
+    // A typed draft still queued for this window must not rewrite the
+    // state being discarded.
+    cancelSessionDraftWrite(sessionDraftStorageKey(bridge.windowId));
     try {
       for (const key of keys) localStorage.removeItem(key);
       cleaned = keys.every((key) => localStorage.getItem(key) === null);

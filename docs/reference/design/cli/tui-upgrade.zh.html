@@ -107,34 +107,15 @@
 </details>
 
 <h2 id="keybindings">快捷键</h2>
-<pre translate="no" tabindex="0">// ~/.openprogram/keybindings.json（当前 profile 的状态目录）
-{
-  "app.toolsExpand": "ctrl+t",
-  "app.commandPalette": "none",
-  "queue.remove": ["d", "delete"]
-}</pre>
+<p>TUI 的按键来自网页和 App 共用的动作表和 <code translate="no">keybindings.json</code>，规则相同：<a href="../ui/keybindings.zh.html">网页、App 和 TUI 的快捷键</a>。</p>
 <table class="stack fixed">
-<thead class="sr"><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">在 TUI 里</th></tr></thead>
 <tbody>
-<tr><th scope="row">动作表</th><td>每个可改的键都是一个只声明一次的动作，带作用范围（<code translate="no">global</code>、<code translate="no">input</code>、<code translate="no">queue</code>）、默认键和说明；处理函数问"这个动作是否匹配"，不直接判断原始按键</td></tr>
-<tr><th scope="row">覆盖</th><td>状态目录里 <code translate="no">keybindings.json</code> 的扁平对象 <code translate="no">action → key | [keys] | "none"</code>。用户绑定的键会从重叠范围内的默认动作上拿走</td></tr>
-<tr><th scope="row">问题</th><td>未知动作、读不懂的键、保留的动作或键（Ctrl+C）、用户自己把一个键绑给两个动作，启动时各在转录里出一行；文件其余部分照常生效，JSON 坏了就用默认</td></tr>
-<tr><th scope="row"><code translate="no">?</code> 帮助</th><td>空输入框按 <code translate="no">?</code>（以及 <code translate="no">/keybindings</code>）打开快捷键列表，由同一张表和当前生效的键生成；输入框上的提示和折叠提示也用当前的键</td></tr>
+<tr><th scope="row">按键</th><td><code translate="no">mod</code> 是 Ctrl；Ctrl+C 保留</td></tr>
+<tr><th scope="row">文件</th><td>问题在对话记录里显示一行；REPL 跟着文件的改动更新</td></tr>
+<tr><th scope="row">列表</th><td><code translate="no">?</code> 和 <code translate="no">/keybindings</code> 列出动作和当前生效的键；在某项上按 Enter 录新键</td></tr>
 </tbody>
 </table>
-
-<details open>
-<summary>为什么这样设计</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">主题</th><th scope="col">理由</th></tr></thead>
-<tbody>
-<tr><th scope="row">扁平的动作表</th><td>Pi 的 <code translate="no">keybindings.json</code> 和 opencode 的 <code translate="no">keybinds</code> 是动作到键；Claude Code 按范围嵌套键到动作；Codex 在 <code translate="no">config.toml</code> 里按范围和动作嵌套；Grok Build 不能改键。扁平表最短，范围留在表里，用户不用写</td></tr>
-<tr><th scope="row">警告而不是报错</th><td>Codex 遇到冲突的键位拒绝启动；Claude Code 和 Pi 警告后继续。键位文件里的一个笔误不该让人进不了 TUI</td></tr>
-<tr><th scope="row">Ctrl+C 保留</th><td>Claude Code 保留 Ctrl+C 和 Ctrl+D，因为停止和双击退出依赖时间；这里 Ctrl+C 承担同样的停止和退出，所以固定</td></tr>
-<tr><th scope="row">帮助来自表</th><td>手写的列表会和处理函数脱节；从处理函数读的同一张表生成，两者永远一致，Claude Code 和 Codex 的快捷键面板也是这样</td></tr>
-</tbody>
-</table>
-</details>
 
 <h2 id="interaction">命令和交互</h2>
 <table class="stack fixed">
@@ -157,7 +138,7 @@
 <tr><th scope="row">基础</th><td>hermes-ink、四个主题、BottomBar、Ctrl+K、自动补全建议、<code translate="no">@file</code>、按会话草稿、账号和渠道流程、Markdown memoize、运行中决定占用输入槽</td><td>已实现</td></tr>
 <tr><th scope="row">转录</th><td>按工具渲染、3 行折叠和准确计数、Ctrl+O 展开、edit / apply_patch / write 的 diff、子 agent 和 todo 视图、按 <code translate="no">tool_call_id</code> 匹配结果</td><td>已实现</td></tr>
 <tr><th scope="row">输入</th><td>排队消息（可见、可选中、可编辑、可删除、轮次后发出），按路径、粘贴、剪贴板和 <code translate="no">@path</code> 附加图片和 PDF</td><td>已实现</td></tr>
-<tr><th scope="row">按键</th><td>动作表、<code translate="no">keybindings.json</code> 覆盖和警告、由表生成的 <code translate="no">?</code> 帮助</td><td>已实现</td></tr>
+<tr><th scope="row">按键</th><td>共用的动作表和规则、<code translate="no">keybindings.json</code> 和警告、<code translate="no">?</code> 帮助、在 <code translate="no">/keybindings</code> 里录键</td><td>已实现</td></tr>
 <tr><th scope="row">未实现</th><td><code translate="no">load_session</code> 回复带工具块（恢复的对话只显示文字）；<code translate="no">/diff</code> 走 diff 视图；子 agent 的 <code translate="no">Done</code> 行里的调用数和 token 数（流里没有）；图片缩放；合成 spinner 行、注册表统一、行内危险确认和选择器迁移</td><td>未实现</td></tr>
 </tbody>
 </table>

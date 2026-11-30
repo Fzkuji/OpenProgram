@@ -31,6 +31,11 @@ Docs: every change runs ``scripts.docs_site.check`` over the same scope, so a
 code change is told which pages it may have outdated. A change under ``docs/``
 also runs the tests that read ``docs/`` or import ``scripts.docs_site``.
 
+Performance gates: changed Web sources run ESLint with the ratchet
+(``apps/web/scripts/lint/ratchet.mjs``, only those files; a change to the
+rules, the config or the baseline lints everything), and changed modules
+under ``openprogram/`` run ``scripts.checks.async_blocking`` on those files.
+
 Slow tests (``@pytest.mark.slow``: building a real bundle, cross-compiling,
 starting real processes for many seconds) are left out of a selection unless
 their own file changed or ``--slow`` is given; the full suite and CI run them.
@@ -372,6 +377,13 @@ class Selection:
     docs_scope: list[str] | None = None
     uncovered: list[str] = field(default_factory=list)  # changes no rule covers
     notes: list[str] = field(default_factory=list)
+    # Performance gates (docs/reference/design/ui/performance-architecture.html):
+    # paths to check, or ["--all"] when the rules or their baseline changed.
+    lint_ratchet: list[str] = field(default_factory=list)
+    async_blocking: list[str] = field(default_factory=list)
+    # A file under apps/web/app/ changed: every shell route still needs an
+    # interaction scenario (scripts/testing/perf/coverage.py).
+    perf_coverage: bool = False
 
     def add_python(self, path: str, reason: str) -> None:
         self.python_tests.setdefault(path, reason)
@@ -535,12 +547,36 @@ def select(
 
     if web_changes:
         _select_web(root, files, existing, web_changes, selection)
+    _select_performance_gates(changed, selection)
 
     handled_roots = ("openprogram/", "scripts/", "tests/", "docs/", f"{WEB_ROOT}/")
     for path in changed:
         if not path.startswith(handled_roots):
             selection.uncovered.append(path)
     return selection
+
+
+LINT_RATCHET = "scripts/lint/ratchet.mjs"  # relative to apps/web
+_LINTED_WEB = tuple(f"{WEB_ROOT}/{directory}/" for directory in ("app", "pages", "components", "lib", "src"))
+_LINT_RULE_FILES = (f"{WEB_ROOT}/scripts/lint/", f"{WEB_ROOT}/eslint.config.mjs", f"{WEB_ROOT}/package.json")
+ASYNC_BLOCKING = "scripts.checks.async_blocking"
+_ASYNC_BLOCKING_FILES = ("scripts/checks/async_blocking.py", "scripts/checks/async_blocking_baseline.json")
+
+
+def _select_performance_gates(changed: list[str], selection: Selection) -> None:
+    """Changed Web sources get ESLint with the ratchet; changed Worker modules the async-blocking check."""
+    if any(path.startswith(_LINT_RULE_FILES) for path in changed):
+        selection.lint_ratchet = ["--all"]
+        # Linting every file is what covers the rules, the config and the baseline.
+        selection.uncovered = [path for path in selection.uncovered if not path.startswith(_LINT_RULE_FILES)]
+    else:
+        selection.lint_ratchet = [path for path in changed
+                                  if path.startswith(_LINTED_WEB) and path.endswith(WEB_SOURCE_SUFFIXES)]
+    if any(path in _ASYNC_BLOCKING_FILES for path in changed):
+        selection.async_blocking = ["--all"]
+    else:
+        selection.async_blocking = [path for path in changed
+                                    if path.startswith("openprogram/") and path.endswith(".py")]
 
 
 def _imported_names(root: Path, path: str) -> set[str]:
@@ -564,6 +600,8 @@ def _select_web(
     importers = graph.importers
     starts: dict[str, str] = {}
     for path in web_changes:
+        if path.startswith(f"{WEB_ROOT}/app/"):
+            selection.perf_coverage = True
         if path.endswith((".ts", ".tsx")):
             selection.typecheck.append(path)
         if is_web_test(path):
@@ -629,6 +667,13 @@ def commands(
         ]))
     if selection.typecheck:
         planned.append((WEB_ROOT, ["npx", "tsc", "--noEmit", "-p", "."]))
+    if selection.lint_ratchet:
+        planned.append((WEB_ROOT, ["node", LINT_RATCHET, *selection.lint_ratchet]))
+    if selection.async_blocking:
+        paths = [] if selection.async_blocking == ["--all"] else selection.async_blocking
+        planned.append((".", [python_executable(root), "-m", ASYNC_BLOCKING, *paths]))
+    if selection.perf_coverage:
+        planned.append((".", [python_executable(root), "-m", "scripts.testing.perf", "coverage"]))
     if selection.docs_check:
         scope = selection.docs_check if selection.docs_scope is None else selection.docs_scope
         planned.append((".", [python_executable(root), "-m", "scripts.docs_site.check", *scope]))
@@ -756,10 +801,16 @@ def _is_pytest(command: list[str]) -> bool:
 
 
 def _label(command: list[str]) -> str:
+    if LINT_RATCHET in command:
+        return "lint ratchet"
+    if ASYNC_BLOCKING in command:
+        return "async blocking check"
     if command[0] == "node":
         return "node --test"
     if command[0] == "npx":
         return "tsc"
+    if "scripts.testing.perf" in command:
+        return "scenario coverage"
     return "docs check" if "scripts.docs_site.check" in command else "pytest"
 
 
@@ -792,7 +843,7 @@ def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs
             print("every selected test here is slow; --slow runs them")
         elif status != 0:
             failed.append(label)
-        elif command[0] == "node" and not web_test_count(tail):
+        elif label == "node --test" and not web_test_count(tail):
             print("node --test finished without running a test", file=sys.stderr)
             failed.append("node --test (0 tests)")
     if unavailable:
@@ -852,6 +903,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"web test files: {len(selection.web_tests)} of {web_total}")
     print(f"typecheck: {'yes' if selection.typecheck else 'no'}")
     print(f"docs check: {'yes' if selection.docs_check else 'no'}")
+    for gate, chosen in (("lint ratchet", selection.lint_ratchet), ("async blocking check", selection.async_blocking)):
+        print(f"{gate}: {'all files' if chosen == ['--all'] else f'{len(chosen)} files' if chosen else 'no'}")
     for note in selection.notes:
         print(f"note: {note}")
     if selection.uncovered:

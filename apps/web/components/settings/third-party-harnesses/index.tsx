@@ -5,7 +5,7 @@
 // (openprogram/models/usage/harnesses, GET /api/usage/harnesses). Kept apart
 // from Token Usage so their cost never mixes with OpenProgram's own.
 
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Blocks } from "lucide-react";
 
 import { SettingsPage } from "../settings-ui";
@@ -95,6 +95,8 @@ export function ThirdPartyHarnessesSection() {
   const data = useSettingsData<Report>(HARNESSES_URL);
   const [agent, setAgent] = useState("");
   const [query, setQuery] = useState("");
+  // The field takes each key at once; the session list filters a render behind.
+  const listQuery = useDeferredValue(query);
   const [all, setAll] = useState(false);
 
   useEffect(() => {
@@ -130,11 +132,11 @@ export function ThirdPartyHarnessesSection() {
   }, [data, order]);
 
   const sessions = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = listQuery.trim().toLowerCase();
     return (data?.sessions ?? []).filter((s) =>
       (!agent || s.agent === agent)
       && (!q || [s.title, s.first_prompt, s.cwd, s.branch, ...s.models].some((v) => v.toLowerCase().includes(q))));
-  }, [data, agent, query]);
+  }, [data, agent, listQuery]);
 
   const ago = (ts: number) => {
     const s = Date.now() / 1000 - ts;

@@ -87,6 +87,23 @@ def _validate_fallback_models(value: Any) -> Optional[str]:
     return None
 
 
+def _validate_otlp_endpoint(v: Any) -> Optional[str]:
+    if not isinstance(v, str):
+        return "must be an http:// or https:// address"
+    text = v.strip()
+    if text and not re.fullmatch(r"https?://[^\s/?#]+(/[^\s?#]*)?", text):
+        return "must be an http:// or https:// address"
+    return None
+
+
+def _validate_otlp_headers(v: Any) -> Optional[str]:
+    if not isinstance(v, dict) or not all(
+        isinstance(k, str) and k.strip() and isinstance(val, str) for k, val in v.items()
+    ):
+        return 'must be a JSON object of header names to strings'
+    return None
+
+
 def _search_choices() -> list[str]:
     """``auto`` + every registered web_search provider. Best-effort: with
     no Programs loaded, or a failing provider, it degrades to just ``auto``
@@ -201,6 +218,12 @@ def _validate_memory_writer_trigger(v: Any) -> Optional[str]:
     return None
 
 
+def _validate_memory_daily_tokens(v: Any) -> Optional[str]:
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 1_000_000_000:
+        return "must be a whole number from 0 (no cap) to 1000000000"
+    return None
+
+
 def _validate_memory_top_k(v: Any) -> Optional[str]:
     if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 10:
         return "must be a whole number in 1–10"
@@ -271,6 +294,31 @@ SETTINGS: list[SettingSpec] = [
         help="Automatically continue restart-owned checkpoints after interruption. "
              "Default: -1 (no time limit). Zero disables automatic restart; positive values set a deadline in seconds. Existing deadlines never extend; "
              "user pauses, cancellation and unconfirmed external operations require explicit recovery.",
+    ),
+    SettingSpec(
+        key="execution.native_delete", path=("execution", "native_delete"),
+        group="Execution", label="Delete without the trash", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="Off by default: files the agent deletes (rm, rmdir, unlink, find -delete, git clean, "
+             "and Python and Node delete calls) move to a trash that `openprogram trash restore` "
+             "brings back, on this computer, in Docker containers and on SSH hosts. On: commands "
+             "started from then on delete for good. The sandbox and permission rules are unchanged.",
+    ),
+    SettingSpec(
+        key="execution.trash_retention_days", path=("execution", "trash_retention_days"),
+        group="Execution", label="Keep deleted files (days)", widget="number",
+        apply=APPLY_LIVE, default=30, minimum=0,
+        validate=lambda v: None if type(v) is int and v >= 0 else "must be 0 (keep) or a positive whole number",
+        help="A run's deleted files are removed from the trash this many days after its last "
+             "deletion. Default 30; 0 keeps them until the size limit applies.",
+    ),
+    SettingSpec(
+        key="execution.trash_max_mb", path=("execution", "trash_max_mb"),
+        group="Execution", label="Trash size limit (MB)", widget="number",
+        apply=APPLY_LIVE, default=5120, minimum=0,
+        validate=lambda v: None if type(v) is int and v >= 0 else "must be 0 (no limit) or a positive whole number",
+        help="When the trash on this computer holds more than this, the oldest runs' deleted "
+             "files go first. Default 5120 (5 GB); 0 means no limit.",
     ),
     SettingSpec(
         key="ui.web_port", path=("ui", "web_port"), group="Ports",
@@ -446,9 +494,10 @@ SETTINGS: list[SettingSpec] = [
         key="memory.writer.model", path=("memory", "writer", "model"),
         group="Memory", label="Memory writer model", widget="text",
         apply=APPLY_LIVE, default="",
-        help="Empty uses the default Agent's model, or the last used model "
-             "when that Agent has none. Set provider/model to choose the "
-             "model for background memory writing and organizing.",
+        help="Empty writes each conversation on the model it chatted with, "
+             "and organizes on the last used model, then the default "
+             "Agent's. Set provider/model to use one model for all "
+             "background memory writing and organizing.",
     ),
     SettingSpec(
         key="memory.writer.enabled", path=("memory", "writer", "enabled"),
@@ -472,6 +521,17 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=16_000,
         validate=_validate_memory_writer_trigger,
         help="Conversation tokens accumulated before a background write.",
+    ),
+    SettingSpec(
+        key="memory.organize.daily_tokens",
+        path=("memory", "organize", "daily_tokens"),
+        group="Memory", label="Daily organizing cap", widget="number",
+        apply=APPLY_LIVE, default=3_000_000,
+        validate=_validate_memory_daily_tokens,
+        help="Tokens each memory (personal, each project's, each Agent's) "
+             "may spend organizing per day. Once one reaches it, its "
+             "organizing waits for the next day and resumes where it "
+             "stopped; writing is not limited. 0 turns the cap off.",
     ),
     SettingSpec(
         key="memory.retrieval.method",
@@ -922,6 +982,64 @@ SETTINGS: list[SettingSpec] = [
              "wins over this setting. A path that is not a file is passed "
              "over: the shell is looked for as usual and `openprogram "
              "doctor` says the path is not used. Ignored on macOS and Linux.",
+    ),
+    SettingSpec(
+        key="telemetry.otel.enabled", path=("telemetry", "otel", "enabled"),
+        group="Telemetry", label="Export OpenTelemetry", widget="toggle",
+        apply=APPLY_NEXT_START, default=False,
+        help="Off by default. On: each turn, model call and tool call is sent as an OpenTelemetry "
+             "trace, with token, cost and tool metrics, over OTLP to the endpoint below or to "
+             "OTEL_EXPORTER_OTLP_ENDPOINT. The environment variable OPENPROGRAM_ENABLE_TELEMETRY=1 "
+             "turns it on as well; OTEL_SDK_DISABLED=true keeps it off. Prompts and tool "
+             "content stay out unless the two switches below are on.",
+    ),
+    SettingSpec(
+        key="telemetry.otel.endpoint", path=("telemetry", "otel", "endpoint"),
+        group="Telemetry", label="OTLP endpoint", widget="text",
+        apply=APPLY_NEXT_START, default="",
+        validate=_validate_otlp_endpoint,
+        help="The collector's base address, such as http://localhost:4318 for HTTP or "
+             "http://localhost:4317 for gRPC; /v1/traces and /v1/metrics are added for HTTP. "
+             "Empty uses OTEL_EXPORTER_OTLP_ENDPOINT, then the OpenTelemetry default on this computer.",
+    ),
+    SettingSpec(
+        key="telemetry.otel.protocol", path=("telemetry", "otel", "protocol"),
+        group="Telemetry", label="OTLP protocol", widget="enum",
+        apply=APPLY_NEXT_START, default="auto",
+        choices=lambda: ["auto", "http/protobuf", "grpc"],
+        help="auto uses OTEL_EXPORTER_OTLP_PROTOCOL, then http/protobuf. gRPC needs the "
+             "telemetry-grpc extra, which the App does not include.",
+    ),
+    SettingSpec(
+        key="telemetry.otel.headers", path=("telemetry", "otel", "headers"),
+        group="Telemetry", label="OTLP headers", widget="json",
+        apply=APPLY_NEXT_START, default={}, secret=True,
+        validate=_validate_otlp_headers,
+        help="Headers sent with every export, such as an Authorization header. Empty "
+             "uses OTEL_EXPORTER_OTLP_HEADERS. The values go only to the collector.",
+    ),
+    SettingSpec(
+        key="telemetry.otel.log_user_prompts", path=("telemetry", "otel", "log_user_prompts"),
+        group="Telemetry", label="Include prompt text", widget="toggle",
+        apply=APPLY_NEXT_START, default=False,
+        help="Off by default: a turn carries only the prompt's length. On: the prompt text, with "
+             "secrets removed, is added to the turn's span.",
+    ),
+    SettingSpec(
+        key="telemetry.otel.log_tool_details", path=("telemetry", "otel", "log_tool_details"),
+        group="Telemetry", label="Include tool arguments and results", widget="toggle",
+        apply=APPLY_NEXT_START, default=False,
+        help="Off by default: a tool call carries its name, outcome, duration and result length. "
+             "On: its arguments and result text, with secrets removed, are added to its span.",
+    ),
+    SettingSpec(
+        key="editor.vim_mode", path=("editor", "vim_mode"), group="Editor",
+        label="Vim keybindings in the prompt input", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="Off by default. On: the message input in the TUI and the Web "
+             "composer edits like Vim, starting in INSERT mode; Esc switches "
+             "to NORMAL mode and a NORMAL/INSERT label shows on the input. "
+             "/vim turns it on or off.",
     ),
     SettingSpec(
         key="update.channel", path=("update", "channel"), group="Updates",

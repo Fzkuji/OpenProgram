@@ -61,10 +61,13 @@ def _classify_failure(exc: BaseException) -> tuple[str, bool]:
     return reason.value, retryable
 
 
-def _usage_scope(*, call_kind: str, session_id: str):
+def _usage_scope(*, call_kind: str, session_id: str | None = None,
+                 call_label: str | None = None):
     from openprogram.models import usage
 
-    return usage.usage_scope(call_kind=call_kind, session_id=session_id)
+    return usage.usage_scope(
+        call_kind=call_kind, session_id=session_id, call_label=call_label,
+    )
 
 
 def _check_replay_recording(_value: Any, config: dict) -> str | None:

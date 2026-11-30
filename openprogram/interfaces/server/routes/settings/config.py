@@ -151,7 +151,9 @@ def register(app):
     @app.get("/api/settings")
     async def get_settings_api(scope: str = ""):
         from openprogram.state.settings import get_settings
-        prefix = "memory." if scope == "memory" else None
+        # A page reads only its own rows: Memory, or the editor rows the
+        # prompt inputs follow (``editor.vim_mode``).
+        prefix = {"memory": "memory.", "editor": "editor."}.get(scope)
         return JSONResponse(content={
             "settings": get_settings(key_prefix=prefix),
         })

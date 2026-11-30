@@ -22,13 +22,11 @@ import contextlib
 
 import os
 from typing import Literal, Optional, TypedDict
-from urllib.parse import urlsplit
+
+from openprogram.models.providers.streaming.local_server import local_base_url, local_server_running
 
 AuthKind = Literal["api_key", "sign_in", "local", "cloud"]
 
-#: How long a local server has to answer.
-LOCAL_CONNECT_TIMEOUT_S = 0.5
-_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 _CLOUD = frozenset({"amazon-bedrock", "google-vertex", "azure-openai-responses"})
 
 
@@ -183,48 +181,6 @@ def env_keys(provider_ids: Optional[list[str]] = None, *, stored: Optional[set[s
     return out
 
 
-def local_base_url(provider_id: str) -> str:
-    try:
-        from openprogram.models.providers.settings.storage import _resolve_base_url
-        base = _resolve_base_url(provider_id)
-    except Exception:
-        base = None
-    if base:
-        return base
-    from openprogram.models.providers.catalog.local import LOCAL_PROVIDERS
-    port = LOCAL_PROVIDERS.get(provider_id, ("", 8000))[1]
-    return f"http://127.0.0.1:{port}/v1"
-
-
-#: base URL -> (probed at, running); every probe is remembered for ``max_age`` readers.
-_LOCAL_SEEN: dict[str, tuple[float, bool]] = {}
-
-
-def local_server_running(provider_id: str, base_url: Optional[str] = None, *,
-                         max_age: float = 0.0) -> Optional[bool]:
-    """Whether the local server answers its model list at all (any HTTP status);
-    ``None`` for an address off this machine, which is not probed.
-
-    The request goes through the same managed client and owner exception as
-    the key check's ``GET /models`` (``credentials._http_get``), without a key.
-    With ``max_age`` a probe younger than that many seconds is reused, so a
-    reader that runs on every picker open (``provider_views.picker_state``)
-    probes a local server at most once per ``max_age``.
-    """
-    import time
-    base = base_url or local_base_url(provider_id)
-    host = (urlsplit(base).hostname or "").lower()
-    if host not in _LOOPBACK:
-        return None
-    seen = _LOCAL_SEEN.get(base)
-    if max_age > 0 and seen is not None and time.time() - seen[0] < max_age:
-        return seen[1]
-    from .credentials import _http_get
-    answer = _http_get(base.rstrip("/") + "/models", timeout=LOCAL_CONNECT_TIMEOUT_S, configured_url=base)
-    _LOCAL_SEEN[base] = (time.time(), answer is not None)
-    return answer is not None
-
-
 def local_servers() -> list[DetectedLocal]:
     from openprogram.models.providers.catalog.consoles import LOCAL_OFFERED
     try:
@@ -282,8 +238,6 @@ __all__ = [
     "env_keys",
     "env_value",
     "key_env_names",
-    "local_base_url",
-    "local_server_running",
     "local_servers",
     "popular",
 ]

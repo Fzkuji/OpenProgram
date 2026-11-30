@@ -107,34 +107,15 @@
 </details>
 
 <h2 id="keybindings">Keybindings</h2>
-<pre translate="no" tabindex="0">// ~/.openprogram/keybindings.json (the profile's state folder)
-{
-  "app.toolsExpand": "ctrl+t",
-  "app.commandPalette": "none",
-  "queue.remove": ["d", "delete"]
-}</pre>
+<p>The TUI's keys come from the table and the <code translate="no">keybindings.json</code> the Web UI and the App share, with the same rules: <a href="../ui/keybindings.html">Keyboard shortcuts across the Web UI, the App and the TUI</a>.</p>
 <table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">In the TUI</th></tr></thead>
 <tbody>
-<tr><th scope="row">Action table</th><td>Every rebindable key is an action declared once with its context (<code translate="no">global</code>, <code translate="no">input</code>, <code translate="no">queue</code>), default keys and description; handlers ask whether an action matches instead of testing raw keys</td></tr>
-<tr><th scope="row">Overrides</th><td>A flat <code translate="no">action → key | [keys] | "none"</code> object in <code translate="no">keybindings.json</code> in the state folder. A key the person binds is taken from default actions in an overlapping context</td></tr>
-<tr><th scope="row">Problems</th><td>An unknown action, an unreadable key, a reserved action or key (Ctrl+C) and two of the person's own bindings on one key each become one line in the transcript at start; the rest of the file still applies and bad JSON leaves the defaults</td></tr>
-<tr><th scope="row"><code translate="no">?</code> help</th><td><code translate="no">?</code> on an empty input (and <code translate="no">/keybindings</code>) opens the shortcut list built from the same table with the keys now in force; the hints on the input and the fold note use the active keys too</td></tr>
+<tr><th scope="row">Keys</th><td><code translate="no">mod</code> is Ctrl; Ctrl+C is reserved</td></tr>
+<tr><th scope="row">The file</th><td>A problem is a line in the transcript; the REPL follows the file as it changes</td></tr>
+<tr><th scope="row">List</th><td><code translate="no">?</code> and <code translate="no">/keybindings</code> list the actions with the keys in force; Enter on one records its new key</td></tr>
 </tbody>
 </table>
-
-<details open>
-<summary>Why this design</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Reason</th></tr></thead>
-<tbody>
-<tr><th scope="row">Flat action map</th><td>Pi's <code translate="no">keybindings.json</code> and opencode's <code translate="no">keybinds</code> map action to keys; Claude Code nests key-to-action blocks per context; Codex nests context and action in <code translate="no">config.toml</code>; Grok Build cannot remap. The flat map is the shortest file to write, and contexts stay in the table where the person does not have to name them</td></tr>
-<tr><th scope="row">Warnings, not errors</th><td>Codex refuses to start on a conflicting keymap; Claude Code and Pi warn and continue. A typo in a key file should not keep the person out of the TUI</td></tr>
-<tr><th scope="row">Reserved Ctrl+C</th><td>Claude Code reserves Ctrl+C and Ctrl+D because their stop and double-press exit are time-based; Ctrl+C here carries the same stop and exit, so it stays fixed</td></tr>
-<tr><th scope="row">Help from the table</th><td>A hand-written list drifted from the handlers; generating it from the table that the handlers read keeps them equal, which is what Claude Code's and Codex's shortcut overlays do</td></tr>
-</tbody>
-</table>
-</details>
 
 <h2 id="interaction">Commands and interaction</h2>
 <table class="stack fixed">
@@ -157,7 +138,7 @@
 <tr><th scope="row">Base</th><td>hermes-ink, four themes, BottomBar, Ctrl+K, autosuggest, <code translate="no">@file</code>, per-session drafts, account and channel flows, Markdown memoization, mid-run decisions in the input slot</td><td>Built</td></tr>
 <tr><th scope="row">Transcript</th><td>Per-tool rendering, 3-line fold with accurate count, Ctrl+O expand, diff for edit / apply_patch / write, sub-agent and todo views, results matched by <code translate="no">tool_call_id</code></td><td>Built</td></tr>
 <tr><th scope="row">Input</th><td>Queued messages (shown, selectable, editable, removable, sent after the turn), image and PDF attachments by path, paste, clipboard and <code translate="no">@path</code></td><td>Built</td></tr>
-<tr><th scope="row">Keys</th><td>Action table, <code translate="no">keybindings.json</code> overrides with warnings, <code translate="no">?</code> help from the table</td><td>Built</td></tr>
+<tr><th scope="row">Keys</th><td>The shared action table and rules, <code translate="no">keybindings.json</code> with warnings, <code translate="no">?</code> help, recording from <code translate="no">/keybindings</code></td><td>Built</td></tr>
 <tr><th scope="row">Not built</th><td>Tool blocks in the <code translate="no">load_session</code> reply (a resumed conversation shows text only); <code translate="no">/diff</code> through the diff view; a sub-agent's call and token counts in its <code translate="no">Done</code> line (the stream does not carry them); image resizing; the composite spinner line, registry unification, in-row danger and the picker migration</td><td>Not built</td></tr>
 </tbody>
 </table>

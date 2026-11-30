@@ -168,6 +168,12 @@ BOUNDARY_MANIFEST = (
         kinds=frozenset({"urllib.request.build_opener"}),
     ),
     BoundaryExclusion(
+        path="interfaces/sdk/connection.py",
+        boundary_owner="owner-control-plane",
+        reason="the client SDK calls the authenticated Worker it was pointed at, without proxy inheritance",
+        kinds=frozenset({"urllib.request.build_opener"}),
+    ),
+    BoundaryExclusion(
         path="interfaces/cli/commands/capabilities/plugins.py",
         boundary_owner="owner-control-plane",
         reason="owner CLI applies plugin changes on the challenge-verified backend without redirects or proxy inheritance",
@@ -184,6 +190,20 @@ BOUNDARY_MANIFEST = (
         boundary_owner="owner-control-plane",
         reason="Application clients use the challenge-verified owner backend without redirects or proxy inheritance",
         kinds=frozenset({"httpx.Client"}),
+    ),
+    BoundaryExclusion(
+        path="runtime/events/hook_handlers.py",
+        boundary_owner="owner-control-plane",
+        reason="an http hook posts the event to the URL the owner wrote in config.json or an enabled plugin's manifest; the model never chooses it",
+        kinds=frozenset({"urllib.request.urlopen"}),
+        call_counts=(("urllib.request.urlopen", 1),),
+    ),
+    BoundaryExclusion(
+        path="operations/telemetry/exporters.py",
+        boundary_owner="owner-control-plane",
+        reason="OpenTelemetry export posts spans and metrics to the OTLP collector the owner set in settings or OTEL_EXPORTER_OTLP_*; off by default, the model never chooses it",
+        kinds=frozenset({"requests.Session"}),
+        call_counts=(("requests.Session", 1),),
     ),
     BoundaryExclusion(
         path="operations/worker/dev_instance.py",
@@ -252,6 +272,13 @@ BOUNDARY_MANIFEST = (
         boundary_owner="owner-control-plane",
         reason="loopback worker liveness probe does not fetch a URL",
         kinds=frozenset({"socket.connect"}),
+    ),
+    BoundaryExclusion(
+        path="runtime/harnesses/antigravity/client.py",
+        boundary_owner="owner-control-plane",
+        reason="the Antigravity app's own language server on a 127.0.0.1 port its hub file names, with its CSRF token",
+        kinds=frozenset({"urllib.request.urlopen"}),
+        call_counts=(("urllib.request.urlopen", 1),),
     ),
     BoundaryExclusion(
         path="models/gateway/agents/local_api.py",

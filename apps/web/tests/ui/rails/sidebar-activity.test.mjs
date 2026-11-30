@@ -20,6 +20,9 @@ installLoader({
 
 const { activitySections, activityState, anyNeedsInput, unreadIds } = await import("../../../components/sidebar/sessions/activity.ts");
 const { shortcutForKey } = await import("../../../lib/tabs/navigation/tab-shortcuts.ts");
+const { defaultBindings } = await import("../../../lib/keybindings/core.ts");
+const macKeys = defaultBindings({ surfaces: ["web"], platform: "mac" });
+const linuxKeys = defaultBindings({ surfaces: ["web"], platform: "linux" });
 
 const at = (y, m, d, h = 12) => Math.floor(new Date(y, m - 1, d, h).getTime() / 1000);
 const now = at(2026, 11, 22, 15);
@@ -60,9 +63,9 @@ test("the bell's dot follows any waiting chat; Mark all as read takes the unread
 });
 
 test("Cmd+Option+U toggles Activity, whatever character Option makes of U", () => {
-  const key = (k, extra = {}) => shortcutForKey({ key: k, code: "KeyU", metaKey: true, ctrlKey: false, altKey: true, shiftKey: false, ...extra }, true);
+  const key = (k, extra = {}) => shortcutForKey({ key: k, code: "KeyU", metaKey: true, ctrlKey: false, altKey: true, shiftKey: false, ...extra }, macKeys);
   assert.deepEqual(key("¨"), { action: "toggle-activity" });
-  assert.deepEqual(shortcutForKey({ key: "u", code: "KeyU", metaKey: false, ctrlKey: true, altKey: true, shiftKey: false }, false), { action: "toggle-activity" });
+  assert.deepEqual(shortcutForKey({ key: "u", code: "KeyU", metaKey: false, ctrlKey: true, altKey: true, shiftKey: false }, linuxKeys), { action: "toggle-activity" });
   assert.equal(key("¨", { shiftKey: true }), null);
   assert.equal(key("n", { code: "KeyN" }), null, "other Option chords stay free");
 });

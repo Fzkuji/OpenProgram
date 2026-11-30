@@ -465,6 +465,20 @@ def _conversation_settings(session_id: str, branch_id: str | None = None) -> tup
     return values["permission_mode"], values["sandbox_enabled"]
 
 
+def _task_trash(entry: dict[str, Any], spec: dict[str, Any], run: str):
+    """Attribute a task command's deletions to the task and this run of it.
+
+    A command task starts no conversation turn, so without this its
+    deletions would have no trash to go to.
+    """
+    from openprogram.host.sandbox.recoverable_delete import bind_trash_scope
+
+    task_id = str(entry.get("id") or "task")
+    return bind_trash_scope(f"task-{task_id}", f"{run}-{uuid.uuid4().hex[:6]}",
+                            kind="scheduled task", task_id=task_id,
+                            title=str(entry.get("title") or ""), session_id=spec.get("session_id") or "")
+
+
 def _task_invocation(spec: dict[str, Any], command: str) -> tuple[Any, bool, Any, bool]:
     """How to start a command of this task; it runs as a command in its conversation would."""
     session_id = spec.get("session_id") or ""
@@ -792,7 +806,8 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
             log_fh.flush()
             output_at = os.path.getsize(log_path)
             try:
-                args, use_shell, env, _sandboxed = _task_invocation(spec, body)
+                with _task_trash(entry, spec, f"run-{ts}"):
+                    args, use_shell, env, _sandboxed = _task_invocation(spec, body)
             except _sandbox.SandboxUnavailable as exc:
                 log_fh.write(f"# refused: {exc}\n")
                 report_refusal(str(entry.get("id")), str(exc))
@@ -956,7 +971,8 @@ def _check_watch(entry: dict[str, Any], log_dir: str) -> Any | None:
     def check() -> None:
         from openprogram.runtime.scheduler import task_runs
 
-        ok, output = _run_watch(spec)
+        with _task_trash(entry, spec, f"watch-{dt.datetime.now():%Y%m%dT%H%M%S}"):
+            ok, output = _run_watch(spec)
         if not ok:
             _LOG.warning("watch check failed %s: %s", entry_id, output)
             _record_run(entry, spec, task_runs.FAILED, output, failed_check=True)

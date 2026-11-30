@@ -22,7 +22,7 @@
  */
 "use client";
 
-import { platformKeys } from "@/lib/shortcut-keys";
+import { useShortcutLabel } from "@/lib/keybindings/use-keybindings";
 import { useTouchPhone } from "@/lib/layout/phone";
 import { PendingDecisionPanels } from "../messages/runtime/decision-output";
 import { QueuedMessages } from "../messages/editing/queued-messages";
@@ -229,7 +229,15 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   const setFnFormClosing = useSessionStore((s) => s.setFnFormClosing);
   const setCurrentConv = useSessionStore((s) => s.setCurrentConv);
   const send = wsSend;
-  const modKey = platformKeys("⌘");
+  // The keys the running placeholder names, as the person set them.
+  const submitKey = useShortcutLabel("input.submit");
+  const queueKey = useShortcutLabel("input.queue");
+  const stopKey = useShortcutLabel("app.interrupt");
+  const runningHint = (en: boolean) => [
+    submitKey && (en ? `${submitKey} adds to this turn` : `${submitKey} 插入当前轮`),
+    queueKey && (en ? `${queueKey} queues` : `${queueKey} 排到下一轮`),
+    stopKey && (en ? `${stopKey} stops` : `${stopKey} 停止`),
+  ].filter(Boolean).join(" · ");
   // A touch phone has no Enter-with-modifier or Esc to hint at.
   const touchPhone = useTouchPhone();
   // A touch phone shows where a chat runs (computer, folders) only on a
@@ -768,10 +776,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
           ) : touchPhone ? text(
             "Add to this turn",
             "补充到这一轮",
-          ) : text(
-            `Enter adds to this turn · ${modKey}Enter queues · Esc stops`,
-            `回车插入当前轮 · ${modKey}回车排到下一轮 · Esc 停止`,
-          )}
+          ) : text(runningHint(true), runningHint(false))}
           idlePlaceholder={disconnected ? text(
             "Not connected. Messages wait and send once the connection is back.",
             "未连接。消息会排队，连接恢复后发送。",

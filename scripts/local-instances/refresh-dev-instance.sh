@@ -69,6 +69,29 @@ rm -rf "$repo_root/build"
 # This checkout is built on every deploy: keep the bundler cache and the
 # installed packages between them.
 OPENPROGRAM_INCREMENTAL_ASSETS=1 "$repo_root/scripts/release/stage-release-assets.sh"
+# The interaction scenarios and the bundle budget run against this build
+# before anything is switched: a slower change stops the deploy here, and the
+# running development instance stays on its last revision.
+# A deploy that reuses the last export (only Python, docs or tests changed)
+# and the same scenarios and budgets has nothing new to measure.
+perf_inputs="$(cat "$repo_root/apps/web/.next/cache/.openprogram-export-inputs" 2>/dev/null || true)"
+if test -n "$perf_inputs"; then
+  perf_inputs="$perf_inputs $(git -C "$repo_root" ls-files -s scripts/testing/perf apps/web/tests/perf | shasum -a 256 | cut -d' ' -f1)"
+fi
+perf_passed="$repo_root/apps/web/.next/cache/.openprogram-perf-passed"
+if test -n "$perf_inputs" && test "$perf_inputs" = "$(cat "$perf_passed" 2>/dev/null)"; then
+  stamp "scenario gate skipped: this export and its budgets already passed"
+else
+  stamp "running the scenario gate"
+  test -x "$docs_python" || { printf 'the scenario gate needs %s\n' "$docs_python" >&2; exit 1; }
+  rm -f "$perf_passed"
+  (cd "$repo_root" && "$docs_python" -B -m scripts.testing.perf) || {
+    printf 'scenario gate failed: the development instance was not switched (details above;\n' >&2
+    printf 'a budget is raised only in apps/web/tests/perf/perf-budgets.json, with the reason)\n' >&2
+    exit 1
+  }
+  if test -n "$perf_inputs"; then printf '%s\n' "$perf_inputs" > "$perf_passed"; fi
+fi
 "$uv_bin" build --wheel --out-dir "$work_dir" "$repo_root"
 wheel="$(find "$work_dir" -maxdepth 1 -type f -name 'openprogram-*.whl' -print -quit)"
 test -n "$wheel" || { printf 'OpenProgram wheel was not built\n' >&2; exit 1; }
@@ -103,6 +126,16 @@ requirements="$work_dir/requirements.txt"
 # The embedded Tailscale sidecar behind "Open from anywhere".
 "$py" -I "$repo_root/scripts/release/build-tailnet.py" --optional --install "$runtime"
 stamp "runtime installed"
+
+# The Web bundle's hidden source maps stay with this runtime only (a release
+# carries none), so `openprogram --profile dev performance report` can name the
+# source of a long frame. Chunks are named by content: maps of earlier deploys
+# stay until they are 30 days old, as long as a week's log can refer to them.
+if test -d "$repo_root/apps/web/out-maps"; then
+  mkdir -p "$runtime/source-maps"
+  cp -R "$repo_root/apps/web/out-maps/." "$runtime/source-maps/"
+  find "$runtime/source-maps" -type f -mtime +30 -delete 2>/dev/null || true
+fi
 
 # The worker runs as its own named macOS application ("OpenProgram Dev"), so
 # Screen Recording, Accessibility and other permissions are granted to it

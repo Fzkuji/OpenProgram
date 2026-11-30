@@ -1,0 +1,105 @@
+<title>网页、App 和 TUI 的快捷键</title>
+<meta name="description" content="网页、桌面 App 和 TUI 共用一张动作表、一个 keybindings.json 和一套解析规则；网页的注册表、录键、桌面菜单，以及每个决定所依据的同类产品。">
+<meta name="covers" content="apps/web/lib/keybindings/ openprogram/state/keybinding_actions.json openprogram/state/keybindings.py openprogram/interfaces/server/routes/settings/keybindings.py openprogram/runtime/commands/keybindings.py apps/cli/src/keybindings/ apps/desktop/main/keybindings.js">
+<h1>网页、App 和 TUI 的快捷键</h1>
+<svg class="fig-wide" viewBox="0 0 680 210" role="img" aria-label="动作表和用户的 keybindings.json 进入同一个解析器 core.ts。网页注册表、TUI，以及经由渲染进程的桌面主进程，各自使用它的结果。Worker 为网页和 /keybindings 读写这个文件，并广播每次改动。">
+<rect class="tone-gray" x="0" y="10" width="200" height="44" rx="8"/>
+<text class="mid" x="100" y="30">keybinding_actions.json</text><text class="mid t-soft" x="100" y="46">id、上下文、默认键</text>
+<rect class="tone-gray" x="0" y="74" width="200" height="44" rx="8"/>
+<text class="mid" x="100" y="94">keybindings.json</text><text class="mid t-soft" x="100" y="110">用户的改动</text>
+<rect class="tone-purple" x="250" y="40" width="160" height="56" rx="8"/>
+<text class="mid" x="330" y="64">core.ts</text><text class="mid t-soft" x="330" y="82">解析 · 匹配 · 规划</text>
+<line class="ln" x1="200" y1="32" x2="250" y2="60"/><line class="ln" x1="200" y1="96" x2="250" y2="78"/>
+<rect class="tile" x="470" y="0" width="210" height="40" rx="8"/><text class="mid" x="575" y="25">网页注册表</text>
+<rect class="tile" x="470" y="50" width="210" height="40" rx="8"/><text class="mid" x="575" y="75">TUI（打包进去）</text>
+<rect class="tile" x="470" y="100" width="210" height="40" rx="8"/><text class="mid" x="575" y="125">App 主进程</text>
+<line class="ln" x1="410" y1="60" x2="470" y2="20"/><line class="ln" x1="410" y1="68" x2="470" y2="70"/><line class="ln" x1="410" y1="76" x2="470" y2="120"/>
+<rect class="tone-teal" x="0" y="150" width="410" height="44" rx="8"/>
+<text class="mid" x="205" y="170">Worker：GET / PUT /api/keybindings，/keybindings</text><text class="mid t-soft" x="205" y="186">写文件，广播 "settings"</text>
+<line class="ln-faint" x1="100" y1="118" x2="100" y2="150"/>
+</svg>
+
+<h2 id="file">文件和动作表</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
+<tbody>
+<tr><th scope="row">动作表</th><td><code translate="no">openprogram/state/keybinding_actions.json</code>：每个动作写一次，含 id（<code translate="no">area.verb</code>，沿用 TUI 的 id）、分组、上下文、所在界面（<code translate="no">web</code>、<code translate="no">desktop</code>、<code translate="no">tui</code>）、默认键（平台不同时用 <code translate="no">keysMac</code> 和 <code translate="no">keysWindows</code>）和两种语言的标题。标记：<code translate="no">reserved</code>（显示但不能改）、<code translate="no">menu</code>（桌面菜单快捷键）、<code translate="no">system</code>（向系统注册）、<code translate="no">hold</code>（按住说话）。网页和 TUI 直接导入它，Python 读它做校验。</td></tr>
+<tr><th scope="row">用户的文件</th><td><code translate="no">&lt;state dir&gt;/keybindings.json</code>，扁平的 <code translate="no">id → "keys" | ["keys"] | "none"</code>，只记改动。每个写入方（Worker 路由、<code translate="no">/keybindings</code>、TUI 录键）只重写点到的项，其余照留，<code translate="no">$schema</code> 也留；读不懂的文件绝不覆盖。</td></tr>
+<tr><th scope="row">按键写法</th><td>修饰键和键用 <code translate="no">+</code> 连接；空格分开组合键的两个键。<code translate="no">mod</code> 在 macOS 窗口里是 ⌘，在其他窗口和所有终端里是 Ctrl；<code translate="no">cmd</code> 是 ⌘，或 Windows / Super 键。<code translate="no">mod++</code> 是加号键。写入方一律写 <code translate="no">mod</code>，录下的键换到用户别的电脑上也能用。</td></tr>
+<tr><th scope="row">上下文</th><td><code translate="no">global</code>、<code translate="no">input</code>、<code translate="no">chat</code>、<code translate="no">queue</code>、<code translate="no">graph</code>、<code translate="no">webpage</code>。两个上下文相同、其中一个是 global（TUI 的排队列表除外）、或是 input 与 chat 时算重叠。只有重叠的上下文才会冲突。</td></tr>
+</tbody>
+</table>
+
+<h2 id="rules">解析规则</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">用户绑了默认动作的键</th><td>重叠上下文里的默认动作让出这个键，它的其他键保留</td></tr>
+<tr><th scope="row">用户自己的两项用同一个键</th><td>算冲突（一个组合键以另一项的键开头也算）：两项都保留这个键，两行都显示冲突，谁也不会被悄悄丢掉</td></tr>
+<tr><th scope="row">别的界面的 id</th><td>不动它：TUI 忽略 <code translate="no">chat.find</code>，浏览器标签页忽略 <code translate="no">webpage.*</code></td></tr>
+<tr><th scope="row">问题</th><td>未知 id、保留动作、读不懂的键、给菜单或按住动作写组合键、组合键第一个键没带修饰键、界面保留的键（TUI 的 Ctrl+C）：每个一条警告，其余照常生效</td></tr>
+<tr><th scope="row">组合键</th><td>最多两个键，第一个带修饰键，间隔不超过 1.5 秒。第一个键等待时只有以它开头的组合键能触发，所以 ⌘K ⌘T 不会顺带执行 ⌘T 自己的动作</td></tr>
+</tbody>
+</table>
+
+<h2 id="web">网页注册表</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
+<tbody>
+<tr><th scope="row">注册</th><td><code translate="no">registerShortcut(id, handler, {capture?})</code>。一个 document 监听器（在获得焦点的元素之后）和一个 window 捕获监听器（给命令面板和分屏用，它们要抢在编辑器自己的绑定之前）。处理函数按表的顺序运行；返回 <code translate="no">false</code> 表示让给下一个</td></tr>
+<tr><th scope="row">局部处理</th><td>输入框和网页面板在自己的处理函数里问 <code translate="no">eventFires(id, event)</code>，它们的键也跟着文件走；按住说话在松键时问 <code translate="no">releasesHold</code></td></tr>
+<tr><th scope="row">匹配</th><td>按 <code translate="no">event.code</code>（美式键盘名）或 <code translate="no">event.key</code> 匹配，所以 Option+U 仍是 U，"?" 匹配打出问号的那个键</td></tr>
+<tr><th scope="row">提示</th><td>菜单、悬停提示、运行图按键表和占位文字写的是动作 id，画出当前生效的键（macOS 上 ⌘⇧T，其他平台 Ctrl+Shift+T）；没有键的动作不显示提示</td></tr>
+<tr><th scope="row">存取</th><td><code translate="no">GET</code> / <code translate="no">PUT /api/keybindings</code>（<code translate="no">{changes}</code>，null 恢复一项）；Worker 监视文件并以键 <code translate="no">keybindings</code> 广播 <code translate="no">settings</code>，TUI 的改动、手动编辑和别的窗口都会到达每个打开的页面；页面只在收到这个键或重新连上时再读文件，同一时间只读一次</td></tr>
+</tbody>
+</table>
+
+<h2 id="recorder">设置页和录键</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
+<tbody>
+<tr><th scope="row">页面</th><td>设置 → 快捷键，用设置页、分节和行组件搭成；分组来自动作表，可按标题、id 和按键搜索；顶部的全部恢复默认不弹确认（再录一次就能改回）</td></tr>
+<tr><th scope="row">录键</th><td>点按键开始录，其他快捷键全部暂停。带修饰键的键会等 1 秒看有没有第二个键（组合键）；Esc 或点外面取消</td></tr>
+<tr><th scope="row">冲突</th><td>显示在控件上："已被 X 使用"，带替换和取消。替换写入这一项的键，并从用户的另一项里去掉；默认动作占着的键不用写条目</td></tr>
+<tr><th scope="row">单项</th><td>⋯ 菜单：录制、再加一个键、移除（<code translate="no">"none"</code>）、恢复默认。恢复按钮只在改过的行上出现</td></tr>
+<tr><th scope="row"><code translate="no">/keybindings</code></th><td>共享内置命令。网页输入框打开这个页面；TUI 打开它的列表；其他地方用文字列出、设置、添加、移除和恢复</td></tr>
+</tbody>
+</table>
+
+<h2 id="desktop">桌面 App 和 TUI</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">界面</th><th scope="col">设计</th></tr></thead>
+<tbody>
+<tr><th scope="row">App 菜单</th><td>渲染进程把每个菜单动作的快捷键和网页动作的按键发给主进程（<code translate="no">keybindings:set</code>）。菜单、托盘和全局截图键随之重建；渲染进程把菜单动作留给菜单，一个键不会触发两次</td></tr>
+<tr><th scope="row">网页</th><td>原生网页拿着键盘，所以 <code translate="no">main/keybindings.js</code> 用收到的网页按键去匹配它的 <code translate="no">before-input-event</code></td></tr>
+<tr><th scope="row">TUI</th><td>esbuild 像打包 Vim 状态机一样把 <code translate="no">core.ts</code> 打包进去；<code translate="no">mod</code> 是 Ctrl，<code translate="no">cmd</code> 是 Super。REPL 跟着文件走；<code translate="no">/keybindings</code> 和 <code translate="no">?</code> 列出动作，按 Enter 录键，组合键和冲突规则相同</td></tr>
+</tbody>
+</table>
+
+<details open>
+<summary>为什么这样设计</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">决定</th><th scope="col">理由</th></tr></thead>
+<tbody>
+<tr><th scope="row">所有界面一个扁平文件</th><td>Pi、oh-my-pi、opencode 的 TUI、Antigravity 和 DeepSeek Harness 都用扁平的动作 → 按键表；Codex 和 Claude Code 按上下文嵌套。扁平表本来就是 TUI 的文件，上下文留在动作表里，谁都不用写。一个文件而不是 opencode 那样分两处（TUI 文件、桌面存储），在一处改了就处处改了</td></tr>
+<tr><th scope="row"><code translate="no">mod</code></th><td>opencode 桌面版录键写 <code translate="no">mod</code>，DeepSeek Harness 写 <code translate="no">primary</code>；Electron 的 <code translate="no">CmdOrCtrl</code> 是同一个意思。没有它，在 Mac 上写的文件到 Windows 上就失效</td></tr>
+<tr><th scope="row">组合键</th><td>Codex（两键加前导键）、Claude Code（带超时的组合键）和 opencode 的前导键支持；DeepSeek Harness、Pi 和 Gemini CLI 不支持。第一个键带修饰键的两键组合覆盖了 Codex 和 Claude Code 的写法，又不用学前导键；菜单快捷键和按住说话不能用组合键</td></tr>
+<tr><th scope="row">录键，不只是文件</th><td>Codex 的 <code translate="no">/keymap</code>、opencode 桌面版的快捷键页和 DeepSeek Harness 的设置都直接录按键；Claude Code 和 Antigravity 是在编辑器里打开文件。录键不用手写键名，还能在保存前看到冲突</td></tr>
+<tr><th scope="row">冲突显示在控件上</th><td>Codex 弹对话框拒绝，opencode 弹提示拒绝，DeepSeek Harness 保存时拒绝。这里在正编辑的那一行上写出谁占着这个键并提供替换，用户当场决定；只有用户自己写重的两项（手动编辑造成）会作为可见的冲突留着</td></tr>
+<tr><th scope="row">单项恢复和全部恢复</th><td>DeepSeek Harness 和 opencode 桌面版两种都有；Codex 只有单项，Antigravity 让人删文件。这里的全部恢复不弹确认，遵循产品只在破坏性删除前询问的规则</td></tr>
+<tr><th scope="row">警告而不是拒绝</th><td>Codex 遇到坏的按键表拒绝启动；Claude Code 和 Pi 警告后继续。一个笔误不该把人挡在任何界面之外</td></tr>
+<tr><th scope="row">TUI 保留 Ctrl+C</th><td>Claude Code 保留 Ctrl+C 和 Ctrl+D，因为它们的停止和双击退出依赖时间；这里的 Ctrl+C 同样负责停止和退出，所以不能改</td></tr>
+<tr><th scope="row">列表和提示都来自动作表</th><td>手写的列表曾和处理函数对不上；TUI 的列表、设置页和所有提示都从处理函数读的那张表生成，两边就一致，Claude Code 和 Codex 的快捷键面板也是这样做的</td></tr>
+</tbody>
+</table>
+</details>
+
+<h2 id="implementation-status">实现状态</h2>
+<table class="stack">
+<thead><tr><th scope="col">范围</th><th scope="col">内容</th><th scope="col">状态</th></tr></thead>
+<tbody>
+<tr><th scope="row">共享</th><td>动作表、<code translate="no">core.ts</code> 规则、<code translate="no">/api/keybindings</code>、<code translate="no">/keybindings</code></td><td>已实现</td></tr>
+<tr><th scope="row">网页和 App</th><td>所有快捷键走注册表、提示取自绑定、带录键的设置页、菜单快捷键、网页按键、截图键</td><td>已实现</td></tr>
+<tr><th scope="row">TUI</th><td>共享核心、组合键、跟随文件、在列表里录键</td><td>已实现</td></tr>
+</tbody>
+</table>

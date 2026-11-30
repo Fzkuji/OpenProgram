@@ -13,7 +13,7 @@
 <tr><th scope="row">PowerShell 7</th><td>Windows 没有 bash，PATH 中绝对路径文件夹里有 <code translate="no">pwsh.exe</code></td><td>可恢复删除；规则解析只做到部分</td></tr>
 <tr><th scope="row">Windows PowerShell 5.1</th><td>Windows 两者都没有</td><td>可恢复删除；文件输出 UTF-8 只做到部分（<code translate="no">&gt;</code> 写出带 BOM 的 UTF-8）；规则解析只做到部分</td></tr>
 <tr><th scope="row">WSL 里的 bash</th><td>Windows 上沙箱生效且能运行</td><td>可恢复删除；停止只能结束部分进程树</td></tr>
-<tr><th scope="row">远程</th><td>SSH 主机或 Docker 容器</td><td>可恢复删除；停止只能结束部分进程树</td></tr>
+<tr><th scope="row">远程</th><td>SSH 主机或 Docker 容器</td><td>停止只能结束部分进程树</td></tr>
 </tbody>
 </table>
 <p>承诺有五项：可恢复删除、文件输出 UTF-8、命令自己的退出码、停止整棵进程树、权限规则能读懂命令。每个 profile 把五项都写成支持、部分或不支持。</p>

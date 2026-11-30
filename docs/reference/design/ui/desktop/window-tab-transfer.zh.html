@@ -47,7 +47,7 @@
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">令牌</th><td>不透明、一次性；15 秒内未完成即过期</td></tr>
-<tr><th scope="row">准备</th><td>拖拽离开标签栏时同步申请</td></tr>
+<tr><th scope="row">准备</th><td>拖拽离开标签栏时由源页面生成令牌并直接发出，不等待；准备被拒绝时拖拽取消</td></tr>
 <tr><th scope="row">检视</th><td>只有指针下方的窗口；源窗口和第二个窗口都不行</td></tr>
 <tr><th scope="row">拒绝</th><td><code translate="no">duplicate</code>（目标聚焦自己那份）或 <code translate="no">group-full</code>：通知源，什么都不变。目标无法校验的负载不接受，其令牌到期失效。</td></tr>
 <tr><th scope="row">提交</th><td>报告成功前，用原子替换把 <code translate="no">committed</code> 写入应用数据目录的 <code translate="no">tab-transfers.json</code>。持久性不确定：以 100 ms 到 5 s 的退避重写同一决议。写不进去：回滚。</td></tr>

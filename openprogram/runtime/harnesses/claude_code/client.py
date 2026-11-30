@@ -162,6 +162,10 @@ class ClaudeProcess:
         self.exited = threading.Event()
         self.withdrawn: set[str] = set()  # requests Claude Code took back (``control_cancel_request``)
 
+    @property
+    def pid(self) -> Optional[int]:
+        return self._process.pid if self._process is not None else None
+
     def start(self) -> None:
         from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
         self._process = subprocess.Popen(
@@ -383,6 +387,12 @@ class Pool:
         thread = threading.Thread(target=run, name="claude-process-close", daemon=True)
         self._closing.setdefault(key, set()).add(thread)
         thread.start()
+
+    def pids(self) -> set[int]:
+        """The process ids of every Claude Code this Worker runs."""
+        with self._lock:
+            lives = [*self._entries.values(), *self._loose]
+        return {pid for pid in (live.process.pid for live in lives) if pid}
 
     def wait_closed(self, key: str, cancel: Optional[threading.Event] = None) -> None:
         """Wait for the conversation's previous processes to finish closing: a session

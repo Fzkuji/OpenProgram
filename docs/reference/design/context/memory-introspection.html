@@ -9,7 +9,7 @@
 <tbody>
 <tr><th scope="row">Do I have long-term memory?</th><td>Implied</td><td><code translate="no">memory_search</code>, <code translate="no">memory_get</code>, <code translate="no">memory_update</code> in the deferred catalog; no sentence says so</td></tr>
 <tr><th scope="row">Where is it on disk?</th><td>Unknown</td><td><code translate="no">&lt;environment&gt;</code> states OS, shell, working directory and repository only</td></tr>
-<tr><th scope="row">Is this block memory?</th><td>Partly</td><td><code translate="no">fence_memory</code> says recalled content; no owner or source</td></tr>
+<tr><th scope="row">Is this block memory?</th><td>Partly</td><td><code translate="no">fence_memory</code> says recalled content; no owner. Each recalled paragraph names its Topic source</td></tr>
 <tr><th scope="row">Complete or summary?</th><td>Unknown</td><td>Rendered under a token budget; not stated</td></tr>
 <tr><th scope="row">How do I see the rest?</th><td>Yes</td><td><code translate="no">tool_search</code> loads the three tools</td></tr>
 <tr><th scope="row">Empty or broken?</th><td>Unknown</td><td>See below</td></tr>
@@ -22,7 +22,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Path</th><th scope="col">Content</th><th scope="col">Lands in</th></tr></thead>
 <tbody>
-<tr><th scope="row">Resident</th><td>Each layer's <code translate="no">MEMORY.md</code>: map, then core, general to specific (<code translate="no">LocalMemoryBackend.system_prompt</code>)</td><td>System prompt, L1 order 30</td></tr>
+<tr><th scope="row">Resident</th><td>Each layer's <code translate="no">MEMORY.md</code>: map, then core; in a project the project's first, then the personal one, each labelled (<code translate="no">LocalMemoryBackend.system_prompt</code>)</td><td>System prompt, L1 order 30</td></tr>
 <tr><th scope="row">Per-turn recall</th><td>Search results for the turn (<code translate="no">search</code>)</td><td>Prefix inside the current user message</td></tr>
 </tbody>
 </table>

@@ -1,0 +1,63 @@
+<title>客户端 SDK</title>
+<meta name="description" content="Python SDK 如何通过公开协议驱动正在运行的 Worker，以及每个选择跟随了哪个同类框架。">
+<meta name="covers" content="openprogram/interfaces/sdk/">
+<h1>客户端 SDK</h1>
+
+<table class="stack">
+<thead><tr><th scope="col"></th><th scope="col">SDK</th></tr></thead>
+<tbody>
+<tr><th scope="row">服务对象</th><td>驱动 OpenProgram 的 Python 程序：对话、流式的一轮、审批、停止、运行 Program</td></tr>
+<tr><th scope="row">接口</th><td><code translate="no">OpenProgram</code> 和 <code translate="no">AsyncOpenProgram</code>；<code translate="no">session()</code>、<code translate="no">send()</code>、<code translate="no">run()</code>、<code translate="no">cancel()</code>、<code translate="no">sessions()</code>、<code translate="no">agents()</code>、<code translate="no">models()</code>、<code translate="no">run_program()</code></td></tr>
+<tr><th scope="row">代码</th><td><code translate="no">openprogram/interfaces/sdk/</code>：<code translate="no">connection.py</code>（端点、socket、HTTP）、<code translate="no">client.py</code>（轮次、等待、Program 运行）、<code translate="no">events.py</code>、<code translate="no">errors.py</code>、<code translate="no">sync.py</code></td></tr>
+<tr><th scope="row">用户文档</th><td><a href="../../../interfaces/sdk.zh.html">Python SDK</a></td></tr>
+<tr><th scope="row">测试</th><td><code translate="no">tests/component/sdk/</code>，跑在 <code translate="no">tests/support/live_worker.py</code> 上：回环端口上带所有者认证的正式 <code translate="no">create_app</code>，只有模型是脚本化的。覆盖完整一轮、流式、工具调用、跨审批暂停的用量、批准、拒绝、无人值守时的拒绝、两种客户端的停止、错误令牌、没有 Worker、一次 Program 运行</td></tr>
+</tbody>
+</table>
+
+<h2 id="peers">同类框架</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">框架</th><th scope="col">它的 SDK</th></tr></thead>
+<tbody>
+<tr><th scope="row">Codex</th><td>Python 的 <code translate="no">openai-codex</code> 和一个 TypeScript SDK。启动 <code translate="no">codex app-server</code> 二进制，讲它的 JSON-RPC；<code translate="no">Codex</code> 和 <code translate="no">AsyncCodex</code>，<code translate="no">thread_start</code>/<code translate="no">thread_resume</code>，<code translate="no">thread.run()</code> 返回带用量的 <code translate="no">TurnResult</code>，轮次句柄有 <code translate="no">stream()</code>、<code translate="no">steer()</code>、<code translate="no">interrupt()</code>。类型从协议的 JSON schema 生成；单独发布，版本绑定二进制。审批靠模式，不靠回调。</td></tr>
+<tr><th scope="row">Claude Agent SDK</th><td>单独的包，以 stream-json 运行 CLI；<code translate="no">query()</code> 做单次调用，一个客户端对象做对话，审批用 <code translate="no">can_use_tool</code> 回调。</td></tr>
+<tr><th scope="row">OpenCode</th><td><code translate="no">@opencode/sdk</code> 在进程内托管服务器的路由；<code translate="no">@opencode/client</code> 从它的 OpenAPI 生成，连接正在运行的服务器。</td></tr>
+<tr><th scope="row">KimiCode</th><td><code translate="no">@moonshot-ai/klient</code>：基于契约的门面，包住 agent core，走 IPC 或内存。</td></tr>
+<tr><th scope="row">Pi</th><td>进程内 SDK，外加一个经子进程的 RPC 客户端。</td></tr>
+</tbody></table>
+<p>这些框架分两类：自己启动智能体进程的 SDK（Codex、Claude、Pi 的 RPC 客户端），和连接已运行服务器的客户端（OpenCode 的 client、KimiCode 走 IPC）。OpenProgram 每个 profile 已经有一个所有窗口共用的 Worker，所以 SDK 做成它的客户端：接口形状学 Codex，连接方式学 OpenCode。</p>
+
+<h2 id="decisions">决定</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">问题</th><th scope="col">选择和理由</th></tr></thead>
+<tbody>
+<tr><th scope="row">连接什么</th><td>正在运行的 Worker，用 Web UI 和 TUI 用的协议：<code translate="no">chat</code> 命令和它的帧、<code translate="no">execution.command</code>、<code translate="no">question.asked</code>、<code translate="no">list_sessions</code>、<code translate="no">load_session</code>、<code translate="no">list_agents</code>，以及 <code translate="no">/api/models/enabled</code>、<code translate="no">/api/model</code>、<code translate="no">/api/function/&lt;name&gt;</code>。在这里开始的一轮和在 App 里输入的一样，是存下来、看得见的对话，审批在两边都能回答。进程内使用仍是 <code translate="no">from openprogram import Agent</code>。</td></tr>
+<tr><th scope="row">放在哪里</th><td><code translate="no">openprogram.interfaces.sdk</code>。结构规则把程序与 OpenProgram 交互的所有入口都放在 <code translate="no">interfaces</code> 下，不允许新的顶层包，并且只发一个 wheel。这个包不导入服务器代码：只用 <code translate="no">host.security.backend_endpoint</code> 找本机 Worker，用 <code translate="no">operations.worker.spawn_detached</code> 启动 Worker，都在更低的层。</td></tr>
+<tr><th scope="row">一个 wheel</th><td>Codex 和 Claude 单独发包并绑定二进制，因为二进制才是产品。这里 SDK 和 Worker 是同一次安装，协议版本不会错开；<code translate="no">worker_capabilities</code> 帧仍说明另一台电脑上的 Worker 支持什么，客户端从中读取 <code translate="no">cancel_by_request</code>。</td></tr>
+<tr><th scope="row">找到 Worker</th><td>和 CLI 一样：profile 的访问快照、nonce/HMAC 质询，然后是所有者令牌；没有在运行就启动一个（<code translate="no">start=False</code> 时只连接）。<code translate="no">url=</code> 和 <code translate="no">token=</code> 指定另一个。401 或 403 是 <code translate="no">AuthenticationError</code>，连不上是 <code translate="no">WorkerNotFound</code>。</td></tr>
+<tr><th scope="row">事件</th><td>由帧构造的冻结 dataclass，各带 <code translate="no">raw</code>。每个调用 id 只出一个 <code translate="no">ToolCall</code>，尽管等待恢复时 Worker 会重发 <code translate="no">tool_use</code>。同一对话里子智能体的帧带别的 <code translate="no">msg_id</code>，不放进来。<code translate="no">ApprovalRequest</code> 和 <code translate="no">Question</code> 自带 <code translate="no">approve</code>/<code translate="no">deny</code> 和 <code translate="no">answer</code>/<code translate="no">decline</code>，以等待自己的 <code translate="no">expected_version</code> 发送 <code translate="no">execution.wait.answer</code>/<code translate="no">decline</code>，和 TUI 一样。</td></tr>
+<tr><th scope="row">审批</th><td>在事件流里，以及 <code translate="no">run()</code> 里仿 Claude <code translate="no">can_use_tool</code> 的 <code translate="no">on_approval</code>，返回 <code translate="no">True</code>、<code translate="no">False</code> 或一个范围。没有回调时 <code translate="no">run()</code> 以非交互方式发送，审批立刻被拒，而不是让没人看着的脚本停住；<code translate="no">send()</code> 保持交互。</td></tr>
+<tr><th scope="row">一轮怎么结束</th><td><code translate="no">result</code> 帧或 <code translate="no">cancelled</code>；执行状态为 <code translate="no">cancelled</code> 或 <code translate="no">failed</code> 时，在短暂宽限后结束，用于后面不再有帧的停止。失败是带帧里 <code translate="no">retryable</code> 和 <code translate="no">kind</code> 的 <code translate="no">TurnFailed</code>；确认之前的拒绝是 <code translate="no">TurnRefused</code>。</td></tr>
+<tr><th scope="row">停止</th><td>按执行 id 发 <code translate="no">execution.cancel</code>；确认还没给出执行 id 时，若 Worker 支持 <code translate="no">cancel_by_request</code>，按 <code translate="no">client_request_id</code> 发。结果保留停止前写出的文本。</td></tr>
+<tr><th scope="row">同步和异步</th><td><code translate="no">AsyncOpenProgram</code> 是实现；<code translate="no">OpenProgram</code> 在守护线程里的私有事件循环上运行它，和 Codex 的 <code translate="no">Codex</code>/<code translate="no">AsyncCodex</code> 一样成对。它的等待以阻塞方式回答，<code translate="no">run()</code> 的回调在调用方线程里运行，可以提示用户输入。</td></tr>
+<tr><th scope="row">没有 TypeScript SDK</th><td>Codex 和 OpenCode 都从 schema 生成。Worker 的帧没有 schema；最接近的是 TUI 在 <code translate="no">apps/cli/src/ws/client.ts</code> 里手写的类型。手写第二个 SDK 会走样，所以 TypeScript 等有了帧 schema 再做。</td></tr>
+</tbody>
+</table>
+
+<h2 id="protocol">协议新增</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">新增</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">POST /api/function/&lt;name&gt;</code> 响应里的 <code translate="no">node_id</code></th><td>Program 运行的输出在它代码节点的 <code translate="no">tree_update</code> 帧里，帧的 <code translate="no">msg_id</code> 就是节点 id。Web UI 自己画这张卡片；没画卡片的客户端找不到结果。</td></tr>
+<tr><th scope="row">这一轮 <code translate="no">result</code> 帧里的 <code translate="no">usage</code></th><td>运行中的 <code translate="no">context_usage</code> 报告留在 Worker 内部（汇入对话累计的 <code translate="no">context_stats</code>），没有哪个帧说明一轮用了多少。现在 result 帧带上这一轮的统计：输入、输出和缓存 token 以及请求数，审批暂停之前的请求也算在内。</td></tr>
+</tbody></table>
+
+<h2 id="status">实现状态</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">项目</th><th scope="col">状态</th></tr></thead>
+<tbody>
+<tr><th scope="row">对话、流式、审批、提问、停止、列表、选择模型和 Agent、Program 运行、同步和异步</th><td>已实现</td></tr>
+<tr><th scope="row">socket 或 Worker 重启后重新接上正在运行的一轮</th><td>未完成：<code translate="no">ConnectionLost</code> 结束轮次句柄；存下来的结果用 <code translate="no">messages()</code> 读取</td></tr>
+<tr><th scope="row">让 <code translate="no">openprogram --print</code> 基于 SDK</th><td>未完成：<code translate="no">interfaces/cli/print_mode/worker_turn.py</code> 用自己的代码转发同样的帧</td></tr>
+<tr><th scope="row">引导正在运行的一轮、分叉、附件</th><td>未做</td></tr>
+<tr><th scope="row">TypeScript</th><td>等有机器可读的帧 schema</td></tr>
+</tbody></table>

@@ -96,6 +96,17 @@
   white-space: nowrap;
 }
 
+/* Vim mode's NORMAL / INSERT label, at the end of the first line. Present
+   only while the editor.vim_mode setting is on. */
+.vimMode {
+  align-self: flex-start;
+  margin-top: 1px;
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  user-select: none;
+}
+
 /* Atomic chips for paste tokens and finished @file mentions. */
 .chatInput :global(.cm-md-chip) {
   display: inline-flex;

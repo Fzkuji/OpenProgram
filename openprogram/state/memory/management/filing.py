@@ -2,17 +2,17 @@
 
 The rule (``docs/reference/design/memory/overview.html``, "Filing"):
 
-- a real-world thing with more than one note is a folder named after it,
-  holding ``overview.md`` and one file per aspect;
-- things of one kind sit under a folder named for the kind, grouped again
-  where the notes group them;
-- no directory holds more than ``FLAT_RUN_LIMIT`` notes directly;
-- a note never sits beside a folder of the same name.
+- each note is a file named for what it holds;
+- notes of one kind, or about one subject, share a folder named for it;
+- a folder holds at least two notes: one holding a single note is folded
+  into its parent;
+- no directory holds more than ``FLAT_RUN_LIMIT`` notes directly.
 
 Which note is about which thing, and what kind of thing that is, is a
 judgment the memory agents make. Everything else is here and needs no
-model: finding what breaks the rule, moving files, and telling the commit
-what moved so links, the map and the ownership record follow.
+model: finding what breaks the rule, folding single-note folders, moving
+files, and telling the commit what moved so links, the map and the
+ownership record follow.
 """
 from __future__ import annotations
 
@@ -30,6 +30,8 @@ from openprogram.host._platform.filesystem import replace_file
 
 from ..workspace_layout import FLAT_RUN_LIMIT, TEMPORARY_PREFIX
 
+#: A single note by this name, or by its folder's name, takes the folder's
+#: name when the folder is folded: ``acme/overview.md`` is ``acme.md``.
 OVERVIEW = "overview.md"
 _TOPICS = "topics/"
 
@@ -45,30 +47,24 @@ def _notes(directory: Path) -> list[Path]:
         return []
 
 
-def _holds_notes(folder: Path) -> bool:
-    """Whether ``folder`` is a directory with a Topic file somewhere in it."""
-    return folder.is_dir() and any(
-        path.is_file() for path in folder.rglob("*.md")
-    )
-
-
 def _directories(topics: Path) -> list[Path]:
     if not topics.is_dir():
         return []
     return [topics, *sorted(path for path in topics.rglob("*") if path.is_dir())]
 
 
+def _counted(topics: Path, directory: Path) -> list[Path]:
+    """The notes a flat run counts: all but ``topics/core.md``."""
+    return [path for path in _notes(directory) if path != topics / "core.md"]
+
+
 def flat_runs(topics: Path) -> list[tuple[str, int]]:
     """Directories (workspace-relative) holding more than the limit of
-    notes directly, with the count. ``overview.md`` and ``topics/core.md``
-    describe the directory itself and do not count."""
+    notes directly, with the count. ``topics/core.md`` does not count."""
     topics = Path(topics)
     found: list[tuple[str, int]] = []
     for directory in _directories(topics):
-        count = sum(
-            1 for path in _notes(directory)
-            if path.name != OVERVIEW and path != topics / "core.md"
-        )
+        count = len(_counted(topics, directory))
         if count > FLAT_RUN_LIMIT:
             found.append((_relative(topics, directory), count))
     return found
@@ -77,24 +73,75 @@ def flat_runs(topics: Path) -> list[tuple[str, int]]:
 def run_notes(topics: Path, directory: str) -> list[str]:
     """The notes (workspace-relative) directly in a flat-run directory."""
     topics = Path(topics)
-    target = topics.parent / directory
     return [
-        _relative(topics, path) for path in _notes(target)
-        if path.name != OVERVIEW and path != topics / "core.md"
+        _relative(topics, path)
+        for path in _counted(topics, topics.parent / directory)
     ]
 
 
-def shadowed_notes(topics: Path) -> dict[str, str]:
-    """``x.md`` beside ``x/``, mapped to ``x/overview.md``: the moves that
-    end it. A folder that already has an overview is left for an agent to
-    merge, and is reported by ``problems``."""
+def _single_note(folder: Path) -> Path | None:
+    """The one Topic file ``folder`` holds, when it holds nothing else: no
+    other file and no subfolder (hidden entries such as ``.DS_Store``
+    aside)."""
+    try:
+        entries = [entry for entry in folder.iterdir() if not entry.name.startswith(".")]
+    except OSError:
+        return None
+    if len(entries) != 1:
+        return None
+    note = entries[0]
+    return note if note.is_file() and note.suffix.lower() == ".md" else None
+
+
+def _outside_of(topics: Path, outside: set[str] | None) -> set[str]:
+    """``outside`` as given, or read from the workspace ``topics`` sits in."""
+    if outside is not None:
+        return outside
+    from . import ownership
+
+    try:
+        return ownership.outside_paths(topics.parent)
+    except OSError:
+        return set()
+
+
+def single_note_folders(
+    topics: Path, outside: set[str] | None = None,
+) -> dict[str, str]:
+    """Each folder holding one note and nothing else, as the move that
+    folds it into its parent (workspace-relative): ``x/overview.md`` and
+    ``x/x.md`` become ``x.md``, any other ``x/y.md`` becomes ``y.md``.
+
+    A file written outside OpenProgram stays where it is (``outside``
+    lists them, paths under ``topics/``; without it they are read from
+    the workspace), and so does a note whose new place is taken.
+    """
+    from . import ownership
+
     topics = Path(topics)
+    found = [
+        (folder, note) for folder in _directories(topics)[1:]
+        if (note := _single_note(folder)) is not None
+    ]
+    if not found:
+        return {}
+    outside = _outside_of(topics, outside)
     moves: dict[str, str] = {}
-    for directory in _directories(topics):
-        for note in _notes(directory):
-            folder = note.with_suffix("")
-            if _holds_notes(folder) and not (folder / OVERVIEW).exists():
-                moves[_relative(topics, note)] = _relative(topics, folder / OVERVIEW)
+    taken: set[Path] = set()
+    for folder, note in found:
+        if note.name in (OVERVIEW, folder.name + ".md"):
+            target = folder.with_suffix(".md")
+        else:
+            target = folder.parent / note.name
+        if (
+            ownership.contains(outside, note.relative_to(topics).as_posix())
+            or target == topics / "core.md"
+            or target in taken
+            or os.path.lexists(target)
+        ):
+            continue
+        taken.add(target)
+        moves[_relative(topics, note)] = _relative(topics, target)
     return moves
 
 
@@ -102,32 +149,21 @@ def _relative(topics: Path, path: Path) -> str:
     return (Path("topics") / path.relative_to(topics)).as_posix()
 
 
-def problems(topics: Path) -> list[str]:
+def problems(topics: Path, outside: set[str] | None = None) -> list[str]:
     """What breaks the filing rule, one line each, as the workspace
-    structure shows it to a memory agent."""
+    structure shows it to a memory agent. ``outside`` is as for
+    ``single_note_folders``."""
     topics = Path(topics)
     lines: list[str] = []
     for directory, count in flat_runs(topics):
         lines.append(
             f"{directory}/ holds {count} notes directly (limit "
-            f"{FLAT_RUN_LIMIT}): give each thing its own folder, and put "
-            "folders of one kind under a folder named for the kind"
+            f"{FLAT_RUN_LIMIT}): group them into folders by kind or by "
+            "what they share"
         )
-    for directory in _directories(topics):
-        for note in _notes(directory):
-            folder = note.with_suffix("")
-            if not _holds_notes(folder):
-                continue
-            target = _relative(topics, folder / OVERVIEW)
-            lines.append(
-                f"{_relative(topics, note)} sits beside the folder "
-                f"{_relative(topics, folder)}/: "
-                + (
-                    f"merge it into {target}"
-                    if (folder / OVERVIEW).exists()
-                    else f"move it to {target}"
-                )
-            )
+    for source, target in single_note_folders(topics, outside).items():
+        folder = source.rsplit("/", 1)[0]
+        lines.append(f"{folder}/ holds a single note: move it to {target}")
     return lines
 
 
@@ -139,26 +175,14 @@ def advice(topics: Path, relative: str) -> str:
     path = topics / relative
     if not path.is_file() or path == topics / "core.md":
         return ""
-    folder = path.with_suffix("")
-    if _holds_notes(folder):
-        return (
-            f"topics/{relative} now sits beside the folder "
-            f"{_relative(topics, folder)}/. A note and a folder of the same "
-            f"name never coexist: move the note to "
-            f"{_relative(topics, folder / OVERVIEW)} with the Move tool."
-        )
-    if path.name == OVERVIEW:
-        return ""
-    count = len([note for note in _notes(path.parent) if note.name != OVERVIEW])
+    count = len(_counted(topics, path.parent))
     if count > FLAT_RUN_LIMIT:
         return (
             f"{_relative(topics, path.parent)}/ now holds {count} notes "
-            f"directly (limit {FLAT_RUN_LIMIT}). File this note inside the "
-            "folder of the thing it is about, under a folder named for "
-            "that kind of thing, with the Move tool."
+            f"directly (limit {FLAT_RUN_LIMIT}). File this note in a folder "
+            "with the notes of its kind, with the Move tool."
         )
     return ""
-
 
 def _topic_path(raw: Any) -> str:
     """A move endpoint as a path under ``topics/``."""
@@ -212,14 +236,6 @@ def stage_moves(topics: Path, moves: Any) -> list[tuple[str, str]]:
         taken = topics / target
         if os.path.lexists(taken) and target not in sources:
             raise ValueError(f"topics/{target} already exists")
-        for parent in Path(target).parents:
-            note = parent.as_posix() + ".md"
-            if parent.parts and (topics / note).is_file() and note not in sources:
-                raise ValueError(
-                    f"topics/{note} is a note beside the folder "
-                    f"topics/{parent.as_posix()}/: move it to "
-                    f"topics/{parent.as_posix()}/{OVERVIEW} in the same call"
-                )
     if not pairs:
         return []
     # Two steps, so one move may take the path another leaves.
@@ -322,8 +338,10 @@ def regroup(
 ) -> dict[str, Any]:
     """File a workspace's notes by the rule, as far as code alone can.
 
-    Without ``plan``, every note beside a same-named folder becomes that
-    folder's overview. With one (a ``{from: to}`` map or a list of
+    Without ``plan``, every folder holding a single note is folded into
+    its parent, as often as that leaves another such folder
+    (``single_note_folders``); files written outside OpenProgram stay
+    where they are. With one (a ``{from: to}`` map or a list of
     ``{"from", "to"}``), those moves are applied too; a move whose source
     is gone or whose target is taken is skipped and reported, so a plan
     drawn up earlier still applies to a workspace that has moved on.
@@ -353,12 +371,20 @@ def regroup(
         else:
             copy.mkdir()
         stage_moves(copy, {_TOPICS + s: _TOPICS + t for s, t in moves.items()})
-        after = {
-            source[len(_TOPICS):]: target[len(_TOPICS):]
-            for source, target in shadowed_notes(copy).items()
-        }
-    moves = {source: after.pop(target, target) for source, target in moves.items()}
-    moves.update(after)
+        outside: set[str] | None = None
+        # Folding a folder can leave its parent holding a single note, so
+        # this repeats; each round folds at least one folder.
+        while any(_single_note(folder) for folder in _directories(copy)[1:]):
+            if outside is None:
+                outside = _outside_of(topics, None)
+            # Which files are outside follows the moves made so far.
+            folds = single_note_folders(
+                copy, {moves.get(path, path) for path in outside},
+            )
+            if not folds:
+                break
+            moves = _compose(moves, folds)
+            stage_moves(copy, folds)
     pairs = [{"from": _TOPICS + s, "to": _TOPICS + t} for s, t in sorted(moves.items())]
     report: dict[str, Any] = {
         "moved": pairs, "skipped": skipped, "problems_before": problems(topics),
@@ -367,10 +393,23 @@ def regroup(
         report["applied"] = False
         report["problems_after"] = report["problems_before"]
         return report
-    apply_moves(root, pairs)
+    apply_moves(root, pairs, message="memory: file notes")
     report["applied"] = True
     report["problems_after"] = problems(topics)
     return report
+
+
+def _compose(first: dict[str, str], then: dict[str, str]) -> dict[str, str]:
+    """``first`` (paths under ``topics/``, bare) followed by ``then``
+    (workspace-relative, as ``single_note_folders`` gives them), as one map
+    from where each file is now to where it ends up."""
+    after = {
+        source[len(_TOPICS):]: target[len(_TOPICS):]
+        for source, target in then.items()
+    }
+    moves = {source: after.pop(target, target) for source, target in first.items()}
+    moves.update(after)
+    return moves
 
 
 def load_plan(path: str | Path) -> Any:
@@ -385,5 +424,5 @@ def load_plan(path: str | Path) -> Any:
 __all__ = [
     "FLAT_RUN_LIMIT", "OVERVIEW", "advice", "apply_moves", "directory_renames",
     "flat_runs", "load_plan", "problems", "regroup", "rewrite_paths",
-    "run_notes", "shadowed_notes", "stage_moves",
+    "run_notes", "single_note_folders", "stage_moves",
 ]

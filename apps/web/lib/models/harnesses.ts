@@ -54,12 +54,15 @@ export const GATEWAY_PREFIX = "openprogram:";
 /** The provider id of each harness's models. */
 const PROVIDERS: Record<string, string> = {
   codex: "codex-harness", "claude-code": "claude-code-harness", "deepseek-harness": "deepseek-harness",
-  "gemini-cli": "gemini-cli-harness",
+  "gemini-cli": "gemini-cli-harness", antigravity: "antigravity-harness",
+  hermes: "hermes-harness", cursor: "cursor-harness",
 };
 /** The provider whose logo a harness shows. */
 const MARKS: Record<string, string> = {
   "codex-harness": "openai", codex: "openai", "claude-code-harness": "anthropic", "claude-code": "anthropic",
   "deepseek-harness": "deepseek", "gemini-cli-harness": "google", "gemini-cli": "google",
+  antigravity: "google", "antigravity-harness": "google", cursor: "cursor", hermes: "hermes",
+  "hermes-harness": "hermes", "cursor-harness": "cursor",
 };
 
 export function isHarnessProvider(provider: string | null | undefined): boolean {
@@ -84,17 +87,20 @@ const AGENT_LOGOS: Record<string, string> = {
   // OpenProgram's own engine: its small mark, not the App's icon, which blurs at 16 px.
   [OPENPROGRAM_HARNESS]: "openprogram",
   "deepseek-harness": "deepseek", "gemini-cli-harness": "google", "gemini-cli": "google",
+  antigravity: "google", "antigravity-harness": "google", cursor: "cursor", hermes: "hermes",
+  "hermes-harness": "hermes", "cursor-harness": "cursor",
 };
 /** Agent names as people know them, for marks, hover cards and the
  *  History page's Source filter. */
 const AGENT_NAMES: Record<string, string> = {
   codex: "Codex", "claude-code": "Claude Code", "deepseek-harness": "DeepSeek Harness",
-  "gemini-cli": "Gemini CLI",
+  "gemini-cli": "Gemini CLI", antigravity: "Antigravity",
+  cursor: "Cursor", hermes: "Hermes",
 };
 
 /** The agents whose own apps' conversations are synced here, by the
  *  `source` their conversations carry. */
-export const SYNCED_SOURCES = ["codex", "claude-code", "deepseek-harness"];
+export const SYNCED_SOURCES = ["codex", "claude-code", "deepseek-harness", "antigravity", "cursor", "hermes"];
 
 export function agentLogo(id: string | null | undefined): string | undefined {
   return id ? AGENT_LOGOS[id] : undefined;

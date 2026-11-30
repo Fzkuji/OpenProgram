@@ -109,6 +109,11 @@ def test_idle_writer_composes_real_runtime_and_installs_topic(
 
     db = _configure_runtime(tmp_path, monkeypatch)
     scripted = ScriptedProvider()
+    # Phase one lists what is worth keeping; phase two writes it.
+    scripted.add_response(ScriptedText(
+        '{"facts": [{"fact": "B prefers exact answers.", '
+        f'"refs": ["/s/{SESSION_ID}#u1"]}}]}}'
+    ))
     scripted.add_response(ScriptedToolCall(
         "Write",
         {
@@ -178,18 +183,22 @@ def test_idle_writer_composes_real_runtime_and_installs_topic(
             SESSION_ID: updated_at,
         }
 
-        first_call = scripted.calls[0]
+        extract_call = scripted.calls[0]
+        assert not extract_call.context.tools
+        assert f'"ref":"/s/{SESSION_ID}#u1"' in _prompt_text(extract_call)
+        first_call = scripted.calls[1]
         assert (
             first_call.model.provider,
             first_call.model.id,
             first_call.model.api,
         ) == (PROVIDER_ID, MODEL_ID, API_ID)
         assert {tool.name for tool in first_call.context.tools} >= {
-            "Read", "Write", "Edit", "Grep", "Glob", "shell",
+            "Read", "Write", "Edit", "Move", "Delete", "Grep", "Glob",
         }
         prompt = _prompt_text(first_call)
         assert f'"ref":"/s/{SESSION_ID}#u1"' in prompt
         assert '"speaker":"B (telegram-user-42)"' in prompt
+        assert "- B prefers exact answers." in prompt
     finally:
         from openprogram.state.memory import set_backend
 
@@ -246,22 +255,22 @@ def test_permanent_writer_startup_failure_is_not_offered_next_poll(
     )
 
     try:
-        updated_at = _append_paired_turn(db)
+        _append_paired_turn(db)
         assert type(get_backend()) is LocalMemoryBackend
 
         assert session_watcher._scan(idle_minutes=0) == 0
         processed = session_watcher._load_processed()
-        if failure == "lazy-credential":
-            # A missing key is the writer's sign-in, the same for every
-            # conversation: it is recorded once, nothing is given up on,
-            # and the conversation is written once a sign-in changes.
-            assert processed == {}
-            state = session_watcher.load_state()
-            assert state["credentials"]["writer"]["reason_code"] == (
-                "MODEL_AUTHENTICATION"
-            )
-        else:
-            assert processed == {SESSION_ID: updated_at}
+        # A missing key is the writer's sign-in, and no model at all is the
+        # writer's configuration: both the same for every conversation.
+        # Each is recorded once, nothing is given up on, and the
+        # conversation is written once a sign-in or the configuration
+        # changes (picking a model records it as the last used one).
+        assert processed == {}
+        state = session_watcher.load_state()
+        assert state["credentials"]["writer"]["reason_code"] == (
+            "MODEL_AUTHENTICATION" if failure == "lazy-credential"
+            else "MEMORY_PROVIDER_RESOLUTION_FAILED"
+        )
         ended = [
             payload for name, payload in events
             if name == "memory.ingest_ended"

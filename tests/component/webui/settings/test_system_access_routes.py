@@ -91,6 +91,7 @@ def test_system_access_waits_are_scoped_and_not_questions(monkeypatch, tmp_path)
         kind="system_access", request={
             "required_capabilities": ["screen_recording"],
             "capabilities": [{"id": "screen_recording", "status": "not_granted"}],
+            "request_metadata": {"tool": "computer_use", "args": {"action": "list_windows", "app": "Microsoft Outlook"}},
         }, policy_snapshot={"version": 1, "kind": "system_access", "on_grant": "continue"},
         expires_at=0,
     )
@@ -121,6 +122,7 @@ def test_system_access_waits_are_scoped_and_not_questions(monkeypatch, tmp_path)
             "required_capabilities": ["screen_recording"],
             "capabilities": [{"id": "screen_recording", "status": "not_granted"}],
             "expires_at": 0.0, "reason_code": "system_access_required",
+            "target_app": "Microsoft Outlook",
         }]
 
 

@@ -105,10 +105,11 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    programs        list, run, check, install and enable Programs\n"
             "    skills          manage the SKILL.md registry\n"
             "    plugins         manage installed plugins\n"
+            "    references      name folders and repositories for @name in messages\n"
             "    channels        chat-channel bots (Telegram, Discord, Slack, WeChat)\n"
             "    machines        computers OpenProgram reaches; where conversations run\n"
             "    memory          inspect / manage persistent memory\n"
-            "    trash           list / restore recoverable local deletions\n"
+            "    trash           list / restore / clean recoverable deletions\n"
             "    backup          snapshot / restore your profile state\n"
             "\n"
             "  maintenance\n"
@@ -465,6 +466,32 @@ def _add_skills_and_plugins_commands(sub):
         help="Delete an installed skill (project/user/remote-cache only)")
     p_sk_remove.add_argument("name", help="Skill name")
 
+    # ---- references -------------------------------------------------------
+    p_references = sub.add_parser("references",
+        help="Name folders and repositories that @name in a message refers to")
+    references_sub = p_references.add_subparsers(dest="references_verb", metavar="verb")
+    p_ref_list = references_sub.add_parser("list", help="List the registered references")
+    p_ref_list.add_argument("--json", action="store_true", help="Emit JSON")
+    p_ref_add = references_sub.add_parser("add",
+        help="Register a folder or a repository URL under a name (replaces that name)")
+    p_ref_add.add_argument("name", help="The name @name refers to: letters, digits, '.', '_', '-'")
+    p_ref_add.add_argument("target",
+        help="A folder (relative to the current directory, or absolute), or an https://, "
+             "ssh:// or git@host:path repository URL, cloned into the profile's references folder")
+    p_ref_add.add_argument("--writable", action="store_true",
+        help="Let the agent write in the folder (references are read-only otherwise; "
+             "a cloned repository is always read-only)")
+    p_ref_add.add_argument("--branch", default=None, help="Branch of a repository to clone")
+    p_ref_add.add_argument("--description", default=None,
+        help="When the reference is useful; shown to the model next to its name")
+    p_ref_remove = references_sub.add_parser("remove",
+        help="Unregister a reference (a clone no other reference uses is deleted)")
+    p_ref_remove.add_argument("name", help="Reference name")
+    p_ref_refresh = references_sub.add_parser("refresh",
+        help="Update a cloned repository to its remote branch")
+    p_ref_refresh.add_argument("name", help="Reference name")
+    p_references.set_defaults(_cmd_parser=p_references)
+
     # ---- plugins ----------------------------------------------------------
     p_plugins = sub.add_parser("plugins", help="Manage installed plugins")
     plugins_sub = p_plugins.add_subparsers(dest="plugins_verb", metavar="verb")
@@ -499,7 +526,7 @@ def _add_skills_and_plugins_commands(sub):
 
 
 def _add_diagnostic_commands(sub):
-    """Add permissions, doctor, diagnostics and acp."""
+    """Add permissions, doctor, diagnostics, performance and acp."""
     # ---- permission rule diagnostics --------------------------------------
     p_permissions = sub.add_parser("permissions", help="Explain and test permission rules without executing tools")
     permission_sub = p_permissions.add_subparsers(dest="permission_action", required=True)
@@ -521,6 +548,18 @@ def _add_diagnostic_commands(sub):
         "topic", nargs="?", choices=["credentials"],
         help="credentials: report disabled credential filesystem checks")
 
+    # ---- terminal-setup ---------------------------------------------------
+    p_terminal = sub.add_parser("terminal-setup",
+        help="Set up this terminal so Shift+Enter adds a new line in the terminal UI",
+        description="Detects the terminal and lists the configuration it would change; "
+                    "--apply backs each file up and makes the change.")
+    p_terminal.add_argument("--apply", action="store_true",
+        help="Make the listed changes (without it, only list them)")
+    p_terminal.add_argument("--terminal", default=None, metavar="NAME",
+        help="Set up this terminal instead of the detected one "
+             "(vscode, cursor, windsurf, vscode-insiders, windows-terminal, alacritty, apple-terminal, "
+             "iterm2, ghostty, wezterm, kitty)")
+
     # ---- diagnostics ------------------------------------------------------
     p_diagnostics = sub.add_parser(
         "diagnostics",
@@ -530,6 +569,21 @@ def _add_diagnostic_commands(sub):
         "--output", metavar="PATH",
         help="Write the zip here (default: ./openprogram-diagnostics-<date>.zip)",
     )
+
+    # ---- performance ------------------------------------------------------
+    p_performance = sub.add_parser(
+        "performance",
+        help="Summarize the local performance log (long frames, Worker lag, slow replies)",
+    )
+    performance_sub = p_performance.add_subparsers(dest="performance_verb", metavar="verb")
+    p_performance_report = performance_sub.add_parser(
+        "report",
+        help="Print the worst long frames, event-loop lags and slow replies of the last days",
+    )
+    p_performance_report.add_argument("--days", type=float, default=7.0,
+        help="How many days back to read (default: 7)")
+    p_performance_report.add_argument("--top", type=int, default=10,
+        help="Groups listed per table (default: 10)")
 
     p_acp = sub.add_parser("acp",
         help="Serve the Agent Client Protocol on stdio, for editors like Zed")
@@ -545,14 +599,20 @@ def _add_trash_and_backup_commands(sub):
     # ---- recoverable local deletions -------------------------------------
     p_trash = sub.add_parser(
         "trash",
-        help="List or restore local deletions captured during agent turns",
+        help="List or restore what agent commands deleted",
     )
     trash_sub = p_trash.add_subparsers(dest="trash_verb", metavar="verb")
-    trash_sub.add_parser("list", help="List recorded deletions and their status")
+    p_trash_list = trash_sub.add_parser("list", help="List recorded deletions and their status")
     p_trash_restore = trash_sub.add_parser(
         "restore", help="Restore one recorded deletion without overwriting"
     )
     p_trash_restore.add_argument("entry_id", help="Deletion id from `trash list`")
+    for p in (p_trash_list, p_trash_restore):
+        p.add_argument("--machine", metavar="ID", default=None,
+                       help="An SSH machine, whose trash is kept on that host")
+    trash_sub.add_parser(
+        "clean", help="Remove deleted files past the retention settings now"
+    )
 
     # ---- backup -----------------------------------------------------------
     p_backup = sub.add_parser(

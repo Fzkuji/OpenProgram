@@ -1,21 +1,26 @@
 import { defineConfig, globalIgnores } from "eslint/config";
 import nextVitals from "eslint-config-next/core-web-vitals";
 import nextTs from "eslint-config-next/typescript";
+import perf, { SHELL_FILES } from "./scripts/lint/plugin.mjs";
 
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
   {
-    // eslint-config-next 16 enables React Compiler diagnostics that were not
-    // part of the React 18 lint contract. Keep the existing React 18 source
-    // checks while those rules are migrated with the affected components.
+    // The React Compiler diagnostics and the performance rules are errors.
+    // Their existing violations are recorded per file in
+    // scripts/lint/baseline.json; scripts/lint/ratchet.mjs fails a change
+    // that adds one (docs/reference/design/ui/performance-architecture.html).
+    plugins: { perf },
     rules: {
-      "react-hooks/immutability": "off",
-      "react-hooks/purity": "off",
-      "react-hooks/refs": "off",
-      "react-hooks/set-state-in-effect": "off",
-      // Only says the (not enabled) React Compiler would skip a component.
-      "react-hooks/preserve-manual-memoization": "off",
+      "react-hooks/immutability": "error",
+      "react-hooks/purity": "error",
+      "react-hooks/refs": "error",
+      "react-hooks/set-state-in-effect": "error",
+      "react-hooks/preserve-manual-memoization": "error",
+      "perf/no-intl-in-render": "error",
+      "perf/no-layout-read-in-layout-effect": "error",
+      "perf/no-local-storage-write": "error",
       // Introduced by eslint-config-next 16; this rejects a pre-existing
       // browser-compatible CommonJS adapter in file-drafts.ts.
       "@next/next/no-assign-module-variable": "off",
@@ -40,6 +45,16 @@ const eslintConfig = defineConfig([
     // clearTimeout(timer); timer = setTimeout(finish)`) cannot be const.
     files: ["**/*.ts", "**/*.tsx"],
     rules: { "prefer-const": ["error", { ignoreReadBeforeAssign: true }] },
+  },
+  {
+    // Parts that stay mounted across routes do not follow the route.
+    files: SHELL_FILES,
+    rules: { "perf/no-shell-route-subscription": "error" },
+  },
+  {
+    // The one module that writes localStorage.
+    files: ["lib/storage/local-storage.ts"],
+    rules: { "perf/no-local-storage-write": "off" },
   },
   {
     // Unit tests drive hooks directly against a stubbed React to assert

@@ -26,6 +26,9 @@ class MemoryConfig:
     # After a write, check that one fact from it can be recalled, and
     # repair the Topics when it cannot.
     writer_verify: bool = False
+    # Tokens each memory's organizing may spend per local day
+    # (budget.py); 0 is no cap.
+    organize_daily_tokens: int = 3_000_000
     core_inject: bool = True
 
     def __post_init__(self) -> None:
@@ -139,6 +142,10 @@ def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
         project_layer=_flag(layers, "project", True),
         project_writes=_flag(layers, "project_writes", True),
         writer_verify=_flag(writer, "verify", False),
+        organize_daily_tokens=_integer(
+            _section(memory, "organize").get("daily_tokens"), 3_000_000,
+            minimum=0, maximum=1_000_000_000,
+        ),
         core_inject=(
             core.get("inject")
             if isinstance(core.get("inject"), bool)

@@ -1,0 +1,61 @@
+<title>目录引用</title>
+<meta name="description" content="按名字登记的文件夹和仓库，每个对话都能用 @名字 访问，未标为可写时只读。">
+<meta name="covers" content="openprogram/state/directory_references.py">
+<h1>目录引用</h1>
+<p>引用是工作目录之外某个文件夹的名字。用户登记一次，之后每个对话都能用 <code translate="no">@name</code> 或 <code translate="no">@name/sub/path</code> 访问它。用户页：<a href="../../../../capabilities/references.zh.html">引用</a>。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
+<tbody>
+<tr><th scope="row">登记表</th><td>当前 profile 的 <code translate="no">config.json</code> 里的 <code translate="no">references</code>：<code translate="no">{name: {path, writable?, description?}}</code> 或 <code translate="no">{name: {repository, branch?, description?}}</code>，经 <code translate="no">update_config</code> 写入</td></tr>
+<tr><th scope="row">告诉模型</th><td><code translate="no">&lt;environment&gt;</code> 里一行：每个引用的名字、路径、读写权限和说明</td></tr>
+<tr><th scope="row">提及</th><td>输入框已有的 <code translate="no">@</code> 文件提及。第一段是引用名时在引用里解析</td></tr>
+<tr><th scope="row">读取</th><td>和工作目录之外的任何文件夹一样开放，仍受沙箱的读取禁止约束</td></tr>
+<tr><th scope="row">写入</th><td>只读引用在任何模式下都拒绝写入；可写引用算作工作目录</td></tr>
+<tr><th scope="row">仓库</th><td>浅克隆一次到 <code translate="no">&lt;state&gt;/references/&lt;host&gt;/&lt;path&gt;[@&lt;branch&gt;]</code>；始终只读；由 <code translate="no">refresh</code> 更新</td></tr>
+<tr><th scope="row">管理</th><td><code translate="no">openprogram references list|add|remove|refresh</code>，以及共享命令表里的 <code translate="no">/references</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="decisions">决定</h2>
+<table class="stack">
+<thead><tr><th scope="col">问题</th><th scope="col">选择</th><th scope="col">依据</th></tr></thead>
+<tbody>
+<tr><th scope="row">命名还是普通附加目录</th><td>命名、持久、按 profile</td><td>唯一有名字的 OpenCode 在配置里按别名记 <code translate="no">references</code>。Oh My Pi 持久保存 <code translate="no">workspace.additionalDirectories</code>，但没有名字；Claude Code、Codex、KimiCode、Copilot CLI 和 Antigravity 每次会话用 <code translate="no">--add-dir</code>。有了名字，消息才能指向那个文件夹。</td></tr>
+<tr><th scope="row">用词</th><td>“references”</td><td>沿用 OpenCode 的叫法。<code translate="no">/context</code> 已经用来显示 token 分布，叫 “contexts” 会在斜杠菜单里只差一个字母。</td></tr>
+<tr><th scope="row">提及写法</th><td>已有的 <code translate="no">@path</code>：<code translate="no">@name</code>、<code translate="no">@name/path</code>；<code translate="no">@./name</code> 指工作目录里的同名文件夹</td><td>网页菜单和解析器不用改，TUI 本来就按原文发送 <code translate="no">@path</code>。登记的名字优先占第一段，因为名字是用户自己选的。</td></tr>
+<tr><th scope="row">提及发出什么</th><td>文件变成常规的路径附件；文件夹保持原文</td><td>所有附件都以路径交给模型，按需读取。OpenCode 附上根目录的列表；这里系统那一行已经把名字对应到路径。</td></tr>
+<tr><th scope="row">模型看到哪些引用</th><td>全部，按名字排序</td><td>OpenCode 只列有说明的，因为它的客户端会附上别名。TUI、频道和 <code translate="no">--print</code> 按原文发送，模型要知道每个名字才能读懂 <code translate="no">@name</code>。</td></tr>
+<tr><th scope="row">提示词缓存</th><td>那一行只由登记表生成</td><td>每轮逐字节相同，只在增删引用时变化。</td></tr>
+<tr><th scope="row">默认权限</th><td>只读；本地文件夹可用 <code translate="no">--writable</code></td><td>OpenCode 的引用本身不授予权限。Claude Code 的附加目录和 Codex 的 <code translate="no">--add-dir</code> 是可写根目录。读取工作目录之外本来就开放，真正改变行为的是写入标记。</td></tr>
+<tr><th scope="row">只读在哪里执行</th><td><code translate="no">permission_decision</code>，在身份之后、用户规则之前</td><td>和 Plan 的只读承诺一样，Bypass 下也成立，并压过 allow 规则。写入目标取自调用参数或工具 profile 的 <code translate="no">written_paths</code>，所以 <code translate="no">write</code>、<code translate="no">edit</code>、<code translate="no">apply_patch</code> 都覆盖。</td></tr>
+<tr><th scope="row">嵌套</th><td>由包含目标的最近一层文件夹决定</td><td>只读引用里的项目仍可写；项目里的只读 <code translate="no">vendor</code> 仍受保护。</td></tr>
+<tr><th scope="row">沙箱</th><td>可写引用加入 <code translate="no">writable_roots</code>；只读引用不是根目录</td><td>沙箱本来就拒绝根目录之外的写入，所以只读不需要额外规则。读取禁止（凭据）不放开。</td></tr>
+<tr><th scope="row">仓库</th><td><code translate="no">https://</code>、<code translate="no">ssh://</code>、<code translate="no">git://</code>、<code translate="no">git@host:path</code>；只在要求时更新</td><td>OpenCode 克隆到按远端分的缓存，每天在后台更新。这里不经要求不联网；克隆是浅克隆、单分支。</td></tr>
+<tr><th scope="row">克隆安全</th><td>URL 前加 <code translate="no">--</code>，关闭 <code translate="no">file</code> 和 <code translate="no">ext</code> 传输，不弹终端提示，检查分支名，主机和路径段变成文件夹前先检查</td><td>URL 是交给 Git 的用户文本，它的各段会变成 profile 下的文件夹名。</td></tr>
+<tr><th scope="row">删除</th><td>删掉名字；没有其他引用使用的克隆一并删除</td><td>克隆在 OpenProgram 的缓存里，可以重新克隆；用户自己的文件夹从不动。</td></tr>
+</tbody>
+</table>
+
+<h2 id="data-path">数据路径</h2>
+<table class="stack">
+<thead><tr><th scope="col">阶段</th><th scope="col">代码</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">登记</th><td><code translate="no">state/directory_references.py</code>、<code translate="no">interfaces/cli/commands/capabilities/references.py</code>、<code translate="no">runtime/commands/directory_references.py</code></td><td>检查名字和文件夹，或者克隆；相对路径从 CLI 所在目录或对话的工作目录算起</td></tr>
+<tr><th scope="row">建议</th><td><code translate="no">interfaces/server/routes/files/file_search.py</code> 的 <code translate="no">/api/file-search</code></td><td>匹配的名字作为文件夹排在最前；<code translate="no">name/partial</code> 在引用里遍历</td></tr>
+<tr><th scope="row">附加</th><td><code translate="no">/api/file-resolve</code></td><td><code translate="no">name/path</code> 在引用里解析；经 <code translate="no">..</code> 或符号链接离开引用返回 400。引用文件夹是附件根目录，卡片能打开</td></tr>
+<tr><th scope="row">提示词</th><td><code translate="no">runtime/context/prompt_assembly/components.py</code> 的 <code translate="no">environment_block</code></td><td>加上那一行；文件工具作用于另一台机器时不加</td></tr>
+<tr><th scope="row">读取</th><td><code translate="no">state/worktree/path_resolve.py</code></td><td>引用里的路径不再带“在 worktree 之外”的提示</td></tr>
+<tr><th scope="row">写入</th><td><code translate="no">runtime/permissions/file_safety.py</code>、<code translate="no">policy.py</code>、<code translate="no">identity.path_is_safe</code>、<code translate="no">host/sandbox</code></td><td><code translate="no">READ_ONLY_REFERENCE</code> 拒绝；可写引用进入 Accept edits 的围栏和沙箱根目录</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">实现状态</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">项</th><th scope="col">状态</th></tr></thead>
+<tbody>
+<tr><th scope="row">TUI 的 <code translate="no">@</code> 菜单</th><td>自己遍历本地磁盘，还不列出引用；在那里手写 <code translate="no">@name/path</code> 通过系统那一行生效</td></tr>
+<tr><th scope="row">Shell 命令</th><td>只由沙箱检查。沙箱可写根目录里的只读引用只对文件工具受保护</td></tr>
+<tr><th scope="row">自动更新</th><td>没有；<code translate="no">refresh</code> 需要手动执行</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="additional-working-directories.zh.html">附加工作目录</a></p>

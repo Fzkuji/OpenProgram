@@ -387,7 +387,7 @@ export function PipFrame({
   kind = "web",
   children,
 }: {
-  frameRef: React.RefObject<HTMLDivElement>;
+  frameRef: React.RefObject<HTMLDivElement | null>;
   dragRef: React.MutableRefObject<PipDrag | null>;
   presentedRef: React.MutableRefObject<WebTabPipRect | null>;
   live: boolean;
@@ -955,7 +955,7 @@ export function usePipGestures({
   onGestureStart,
   onGestureEnd,
 }: {
-  rootRef: React.RefObject<HTMLDivElement>;
+  rootRef: React.RefObject<HTMLDivElement | null>;
   presentedRef: React.MutableRefObject<WebTabPipRect | null>;
   live: boolean;
   expanded: boolean;

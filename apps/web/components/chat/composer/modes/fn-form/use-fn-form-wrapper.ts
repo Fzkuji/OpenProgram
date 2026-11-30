@@ -46,7 +46,7 @@ interface UseFnFormWrapperArgs {
   fnFormFunction: AgenticFunction | null;
   fnFormClosing: boolean;
   onCloseComplete: () => void;
-  wrapperRef: RefObject<HTMLDivElement>;
+  wrapperRef: RefObject<HTMLDivElement | null>;
 
 }
 

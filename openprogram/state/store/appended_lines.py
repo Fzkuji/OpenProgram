@@ -1,4 +1,4 @@
-"""Read only what an agent appended to a session file since the last scan.
+"""Read only what was appended to a file since the last read: an agent's session file.
 
 A plain file resumes at the byte after its last complete line when it did
 not shrink and the 64 bytes before that offset still hash the same;

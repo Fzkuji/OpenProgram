@@ -235,7 +235,9 @@ def _policy_from_section(sb: dict) -> SandboxPolicy:
     deny_w = sb.get("deny_write")
     allow_r = sb.get("allow_read")
     return SandboxPolicy(
-        writable_roots=tuple(sb.get("writable_roots") or ()),
+        # Folders the user registered as writable references join the
+        # configured roots (``state.directory_references``).
+        writable_roots=tuple(sb.get("writable_roots") or ()) + _writable_reference_roots(),
         deny_read=tuple(deny_r) if isinstance(deny_r, list) else DEFAULT_DENY_READ,
         deny_write=(tuple(deny_w) if isinstance(deny_w, list)
                     else DEFAULT_DENY_WRITE),
@@ -246,8 +248,16 @@ def _policy_from_section(sb: dict) -> SandboxPolicy:
     )
 
 
+def _writable_reference_roots() -> tuple[str, ...]:
+    try:
+        from openprogram.state.directory_references import writable_roots
+        return writable_roots()
+    except Exception:  # noqa: BLE001 — a broken config must not break bash
+        return ()
+
+
 def _resolve_configured_policy(
-    session_enabled: bool | None, *, required: bool,
+    session_enabled: bool | None,
 ) -> SandboxPolicy | None:
     """Session override → project/global ``sandbox.mode`` → system default.
 
@@ -257,17 +267,17 @@ def _resolve_configured_policy(
     This path ignores turn/process snapshots so a UI read during a turn
     still describes the next turn, not the frozen one.
     """
-    if session_enabled is False and not required:
+    if session_enabled is False:
         return None
     sb = _config_section()
-    if session_enabled is not True and not _config_mode_on(sb) and not required:
+    if session_enabled is not True and not _config_mode_on(sb):
         if not (sb.get("mode") == MODE_AUTO and sb.get("network_domains") is not None):
             return None
     return _policy_from_section(sb)
 
 
 def resolve_policy(
-    *, required: bool = False, session_enabled: bool | None = None,
+    *, session_enabled: bool | None = None,
 ) -> SandboxPolicy | None:
     """The policy in force right now, or None when the sandbox is off.
 
@@ -277,14 +287,10 @@ def resolve_policy(
     """
     execution_override = _execution_policy_override.get()
     if execution_override is not _NO_PROCESS_POLICY:
-        if execution_override is None:
-            return SandboxPolicy() if required else None
         return execution_override  # type: ignore[return-value]
     if _process_policy_override is not _NO_PROCESS_POLICY:
-        if _process_policy_override is None:
-            return SandboxPolicy() if required else None
         return _process_policy_override  # type: ignore[return-value]
-    return _resolve_configured_policy(session_enabled, required=required)
+    return _resolve_configured_policy(session_enabled)
 
 
 def bind_turn_policy(session_enabled: bool | None = None):
@@ -316,22 +322,10 @@ def ui_state(session_enabled: bool | None = None) -> dict:
     reason = unavailable_reason()
     return {
         "sandbox_enabled": session_enabled,
-        "sandbox": _resolve_configured_policy(
-            session_enabled, required=False,
-        ) is not None,
+        "sandbox": _resolve_configured_policy(session_enabled) is not None,
         "sandbox_available": reason is None,
         "sandbox_unavailable_reason": reason,
     }
-
-
-@contextmanager
-def without_policy():
-    """Run a block with no sandbox, for work that uses one only where it can."""
-    token = _execution_policy_override.set(None)
-    try:
-        yield
-    finally:
-        _execution_policy_override.reset(token)
 
 
 @contextmanager

@@ -131,6 +131,9 @@ function readLegacySettings(): Record<string, ComposerSettings> {
 
 export function readSessionDraftState(): PersistedSessionDraftState {
   if (typeof window === "undefined") return emptyState();
+  // A coalesced keystroke write is still in memory: land it first, so every
+  // read (and the read-modify-write in updateSessionDraftState) sees it.
+  flushSessionDraftState();
   const key = sessionDraftStorageKey();
   let stored: string | null;
   try {
@@ -184,8 +187,19 @@ export function replaceSessionDraftState(
   state: PersistedSessionDraftState,
 ): boolean {
   if (typeof window === "undefined") return false;
+  const key = sessionDraftStorageKey();
+  // This value replaces the whole state, so a queued older one for the same
+  // window must not land after it.
+  cancelSessionDraftWrite(key);
+  flushSessionDraftState();
+  return writeSessionDraftState(key, state);
+}
+
+function writeSessionDraftState(
+  key: string,
+  state: PersistedSessionDraftState,
+): boolean {
   try {
-    const key = sessionDraftStorageKey();
     const projected = committedSessionProjection(state);
     const serialized = JSON.stringify({
       version: 1,
@@ -194,6 +208,10 @@ export function replaceSessionDraftState(
       pendingProjectsByChat: projected.pendingProjectsByChat,
       draftChannelChoices: projected.draftChannelChoices,
     } satisfies PersistedSessionDraftState);
+    // Unchanged drafts are not rewritten (each write also wakes every other
+    // window's storage listeners). A changed one is read back: tab transfers
+    // treat a write that did not land as a failed step.
+    if (localStorage.getItem(key) === serialized) return true;
     localStorage.setItem(key, serialized);
     return localStorage.getItem(key) === serialized;
   } catch {
@@ -206,5 +224,89 @@ export function updateSessionDraftState(
 ): PersistedSessionDraftState {
   const next = update(readSessionDraftState());
   replaceSessionDraftState(next);
+  return next;
+}
+
+/*
+ * Typing coalesces. A keystroke updates the in-memory draft at once, but the
+ * per-window state is written once the composer has been quiet for
+ * DRAFT_WRITE_QUIET_MS, and at least every DRAFT_WRITE_MAX_WAIT_MS while
+ * typing goes on. Any read of the state, any other write, page hide,
+ * visibility hidden and beforeunload write it at once, so the most a crash
+ * (not a quit) can lose is the last DRAFT_WRITE_MAX_WAIT_MS of typing.
+ */
+export const DRAFT_WRITE_QUIET_MS = 300;
+export const DRAFT_WRITE_MAX_WAIT_MS = 1000;
+
+const queuedWrites = new Map<string, PersistedSessionDraftState>();
+let quietTimer: ReturnType<typeof setTimeout> | null = null;
+let maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+let flushOnHideInstalled = false;
+
+function clearTimers(): void {
+  if (quietTimer !== null) clearTimeout(quietTimer);
+  if (maxWaitTimer !== null) clearTimeout(maxWaitTimer);
+  quietTimer = null;
+  maxWaitTimer = null;
+}
+
+function installFlushOnHide(): void {
+  if (flushOnHideInstalled || typeof window === "undefined") return;
+  flushOnHideInstalled = true;
+  const flush = () => {
+    flushSessionDraftState();
+  };
+  window.addEventListener("pagehide", flush);
+  window.addEventListener("beforeunload", flush);
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flush();
+    });
+  }
+}
+
+/** Write every queued draft state now. False when one did not land. */
+export function flushSessionDraftState(): boolean {
+  clearTimers();
+  if (queuedWrites.size === 0) return true;
+  const writes = [...queuedWrites];
+  queuedWrites.clear();
+  let landed = true;
+  for (const [key, state] of writes) {
+    if (!writeSessionDraftState(key, state)) landed = false;
+  }
+  return landed;
+}
+
+/** Drop a queued write for this window's key (its storage is being discarded). */
+export function cancelSessionDraftWrite(key: string): void {
+  queuedWrites.delete(key);
+  if (queuedWrites.size === 0) clearTimers();
+}
+
+/**
+ * The keystroke path: apply the update to the newest state (queued or
+ * stored) and write it after the composer goes quiet.
+ */
+export function queueSessionDraftState(
+  update: (state: PersistedSessionDraftState) => PersistedSessionDraftState,
+): PersistedSessionDraftState {
+  if (typeof window === "undefined") return update(emptyState());
+  const key = sessionDraftStorageKey();
+  const queued = queuedWrites.get(key);
+  let base: PersistedSessionDraftState;
+  if (queued) {
+    base = queued;
+  } else {
+    base = readSessionDraftState();
+  }
+  const next = update(base);
+  queuedWrites.set(key, next);
+  installFlushOnHide();
+  if (quietTimer !== null) clearTimeout(quietTimer);
+  quietTimer = setTimeout(flushSessionDraftState, DRAFT_WRITE_QUIET_MS);
+  if (maxWaitTimer === null) {
+    maxWaitTimer = setTimeout(flushSessionDraftState, DRAFT_WRITE_MAX_WAIT_MS);
+  }
   return next;
 }

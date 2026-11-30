@@ -51,12 +51,12 @@ def _replace_in_ssrf_row(text: str, *pairs: tuple[str, str]) -> str:
         (
             (
                 ("<b>OpenProgram</b> ◐", "<b>OpenProgram</b> ●"),
-                ("</details></th><td>◐</td>", "</details></th><td>●</td>"),
+                ('</details></th><td class="part" title="OpenProgram">◐</td>', '</details></th><td class="full" title="OpenProgram">●</td>'),
             ),
             "SSRF status",
         ),
         (
-            (("</details></th><td>◐</td>", "</details></th><td>●</td>"),),
+            (('</details></th><td class="part" title="OpenProgram">◐</td>', '</details></th><td class="full" title="OpenProgram">●</td>'),),
             "disagrees with the OpenProgram mark",
         ),
     ],

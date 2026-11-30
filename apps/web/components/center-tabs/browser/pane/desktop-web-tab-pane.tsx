@@ -16,6 +16,7 @@ import { regionFile } from "@/lib/browser/capture/region-shot";
 import { queueComposerFiles } from "@/lib/chat/composer-inbox";
 import { targetChat as targetChatFor } from "@/lib/chat/resources/target-chat";
 import { browserPageShortcut } from "@/lib/browser/browser-layout";
+import { getKeybindings } from "@/lib/keybindings/registry";
 import { normalizeWebUrl, useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { collapseWebTabToPip } from "@/lib/browser/web-tab/web-tab-pip-store";
 import { browserTakeoverKind, presentedControlState, revealPendingApproval, setControlNotice, toggleShowActions } from "@/lib/browser/control/browser-control";
@@ -473,7 +474,7 @@ export function DesktopWebTabPane({
   }
 
   function handleRendererShortcut(event: KeyboardEvent<HTMLDivElement>) {
-    const action = browserPageShortcut(event);
+    const action = browserPageShortcut(event, getKeybindings().resolved);
     if (!action) return;
     if (action === "find" && !canFind) return;
     if ((action === "zoom-in" || action === "zoom-out" || action === "reset-zoom") && !canZoom) return;
@@ -499,7 +500,7 @@ export function DesktopWebTabPane({
     >
       <div className={`${styles.webChrome} relative flex flex-col shrink-0`}>
       <div className={styles.webToolbar}>
-        <ToolbarTip label={text("Back", "后退")} shortcut={{ key: "[" }}>
+        <ToolbarTip label={text("Back", "后退")} action="webpage.back">
           <button
             type="button"
             className={webToolbarButton()}
@@ -512,7 +513,7 @@ export function DesktopWebTabPane({
             <ArrowLeft size={14} />
           </button>
         </ToolbarTip>
-        <ToolbarTip label={text("Forward", "前进")} shortcut={{ key: "]" }}>
+        <ToolbarTip label={text("Forward", "前进")} action="webpage.forward">
           <button
             type="button"
             className={webToolbarButton(styles.webToolbarForward)}
@@ -527,7 +528,7 @@ export function DesktopWebTabPane({
         </ToolbarTip>
         <ToolbarTip
           label={loading ? text("Stop loading", "停止加载") : text("Reload", "重新加载")}
-          shortcut={loading ? undefined : { key: "R" }}
+          action={loading ? undefined : "webpage.reload"}
         >
           <button
             type="button"

@@ -375,7 +375,8 @@ def register(app):
         """Non-secret provider settings (base_url, label, …). Credentials go
         through the credentials endpoints, never here — a key-shaped field would
         land in provider config, which has no rotation or masking contract."""
-        error = check_request_body(body, allowed={"base_url", "use_responses_api"})
+        error = check_request_body(
+            body, allowed={"base_url", "use_responses_api", "server_autostart", "server_command"})
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
         # ``base_url: null`` is how the UI clears an override — storage reads a
@@ -383,7 +384,7 @@ def register(app):
         base_url = body.get("base_url", "")
         if not isinstance(base_url, (str, type(None))) or not isinstance(
             body.get("use_responses_api", False), bool
-        ):
+        ) or not isinstance(body.get("server_autostart", False), bool):
             return JSONResponse(
                 content={"error": "invalid provider config body"}, status_code=400
             )

@@ -179,7 +179,8 @@ def path_is_safe(tool_name: str, args: dict, req: Any) -> bool:
     # dispatcher 每 turn 把真实 cwd（worktree / 项目路径）绑进
     # current_worktree_path，进程 getcwd 只是无绑定时的回落。
     worktree = current_worktree_path() or os.getcwd()
-    work_dirs = [worktree, *getattr(req, "additional_working_dirs", [])]
+    from openprogram.state.directory_references import writable_roots
+    work_dirs = [worktree, *getattr(req, "additional_working_dirs", []), *writable_roots()]
     target = path if os.path.isabs(path) else os.path.join(worktree, path)
     return check_path_safety(target, work_dirs)["safe"]
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type {
   ForwardRefExoticComponent,
   ReactNode,
@@ -91,9 +91,26 @@ function SidebarNavLink({
   );
 }
 
+/** Which of the fixed links a route belongs to ("" for none). */
+type NavSection = "tasks" | "agents" | "ability" | "applications" | "history" | "";
+
+export function navSectionFor(pathname: string): NavSection {
+  if (pathname.startsWith("/tasks")) return "tasks";
+  if (pathname.startsWith("/agents")) return "agents";
+  if (pathname.startsWith("/skills") || pathname.startsWith("/plugins")
+    || pathname.startsWith("/mcp") || pathname.startsWith("/programs")) return "ability";
+  if (pathname.startsWith("/applications")) return "applications";
+  if (pathname.startsWith("/chats") || pathname.startsWith("/projects")
+    || pathname.startsWith("/memory") || pathname.startsWith("/history")) return "history";
+  return "";
+}
+
+/** Follows the route and passes on only what the links draw from it: which
+ *  one is active and where the Ability link goes. A navigation that changes
+ *  neither (Settings, one chat to another) leaves the links as they are. */
 export function SidebarPrimaryNav() {
+  // shell-route: the active link is drawn from the route; this leaf is all that renders on a navigation.
   const pathname = usePathname();
-  const { t, text } = useTranslation();
   const [abilityHref, setAbilityHref] = useState("/programs");
   useEffect(() => {
     try {
@@ -102,6 +119,11 @@ export function SidebarPrimaryNav() {
       else if (kind === "plugins" || kind === "skills" || kind === "programs") setAbilityHref(`/${kind}`);
     } catch { /* ignore */ }
   }, [pathname]);
+  return <PrimaryNavLinks active={navSectionFor(pathname)} abilityHref={abilityHref} />;
+}
+
+const PrimaryNavLinks = memo(function PrimaryNavLinks({ active, abilityHref }: { active: NavSection; abilityHref: string }) {
+  const { t, text } = useTranslation();
   // What always-on Agents and scheduled tasks left for the user (the Tasks page's Inbox).
   const { items: inbox } = usePendingInbox();
   const [refreshing, setRefreshing] = useState(false);
@@ -151,7 +173,7 @@ export function SidebarPrimaryNav() {
     {
       href: "/tasks",
       id: "navTasks",
-      active: pathname.startsWith("/tasks"),
+      active: active === "tasks",
       label: t("nav.tasks"),
       icon: CalendarDaysIcon,
       prefetch: "tasks",
@@ -159,7 +181,7 @@ export function SidebarPrimaryNav() {
     {
       href: "/agents",
       id: "navAgents",
-      active: pathname.startsWith("/agents"),
+      active: active === "agents",
       label: t("nav.agents"),
       icon: BotIcon,
       prefetch: "agents",
@@ -167,11 +189,7 @@ export function SidebarPrimaryNav() {
     {
       href: abilityHref,
       id: "navAbility",
-      active:
-        pathname.startsWith("/skills")
-        || pathname.startsWith("/plugins")
-        || pathname.startsWith("/mcp")
-        || pathname.startsWith("/programs"),
+      active: active === "ability",
       label: t("nav.ability"),
       icon: CpuIcon,
       prefetch: abilityHref.slice(1) as PrefetchPage,
@@ -179,7 +197,7 @@ export function SidebarPrimaryNav() {
     {
       href: "/applications",
       id: "navApplications",
-      active: pathname.startsWith("/applications"),
+      active: active === "applications",
       label: text("Applications", "应用"),
       icon: BlocksIcon,
       prefetch: "applications",
@@ -187,11 +205,7 @@ export function SidebarPrimaryNav() {
     {
       href: "/chats",
       id: "navHistory",
-      active:
-        pathname.startsWith("/chats")
-        || pathname.startsWith("/projects")
-        || pathname.startsWith("/memory")
-        || pathname.startsWith("/history"),
+      active: active === "history",
       label: t("nav.history"),
       icon: HistoryIcon,
       prefetch: "history",
@@ -248,4 +262,4 @@ export function SidebarPrimaryNav() {
       ))}
     </div>
   );
-}
+});

@@ -1,6 +1,6 @@
 <title>Local model providers</title>
 <meta name="description" content="Presets for Ollama, LM Studio, vLLM and llama.cpp, through the shared OpenAI Chat Completions transport.">
-<meta name="covers" content="openprogram/models/providers/adapters/ollama/ openprogram/models/providers/adapters/lmstudio/ openprogram/models/providers/adapters/vllm/">
+<meta name="covers" content="openprogram/models/providers/adapters/ollama/ openprogram/models/providers/adapters/lmstudio/ openprogram/models/providers/adapters/vllm/ openprogram/models/providers/streaming/local_server.py">
 <h1>Local model providers</h1>
 
 <table class="stack">
@@ -13,7 +13,7 @@
 </tbody>
 </table>
 
-<p class="note">All go through the Chat Completions transport cloud providers use: streaming, tool calls, cancellation, retries and structured output. The user starts the server; OpenProgram does not install models, allocate GPUs or start inference servers.</p>
+<p class="note">All go through the Chat Completions transport cloud providers use: streaming, tool calls, cancellation, retries and structured output. The user starts the server, or a call starts it with the user's command when autostart is on; OpenProgram does not install models, allocate GPUs or stop servers.</p>
 
 <h2>Contract</h2>
 
@@ -36,6 +36,44 @@
 <p>Without a key: an explicit SDK placeholder prevents environment fallback, and each Chat Completions request omits the Authorization header. The omission must be per request, because the SDK authentication validator ignores removal of a default header alone. With a key: the configured server key. Cloud requests still need their own credential.</p>
 </details>
 
+<h2 id="server-start">Starting the server on demand</h2>
+
+<ol class="flow fig-narrow">
+  <li><strong>Request to a local provider</strong><small><code translate="no">stream_simple_with_provider</code>, before the adapter</small></li>
+  <li class="via"><code translate="no">providers.&lt;id&gt;.server.autostart</code> is true and the loopback address does not answer</li>
+  <li><strong>Start command</strong><small>own session, output to <code translate="no">logs/local-server-&lt;id&gt;.log</code></small></li>
+  <li class="via">poll the model list every 0.25 s, up to 45 s</li>
+  <li class="flow-end"><strong>The request goes on</strong><small>or the turn ends with the reason</small></li>
+</ol>
+<p class="note">Code: <code translate="no">models/providers/streaming/local_server.py</code>; the hook in <code translate="no">models/providers/streaming/stream.py</code>; settings in <code translate="no">models/providers/settings/storage.py</code> and the Worker's provider config route; CLI <code translate="no">interfaces/cli/commands/providers/local_server.py</code>. Tests: <code translate="no">tests/component/providers/test_local_server_autostart.py</code>, with a fake server program that answers <code translate="no">/v1/models</code>. User page: <a href="../../../../models/local-models.html">Local models</a>.</p>
+
+<h3 id="server-rules">Rules</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Setting</th><td><code translate="no">providers.&lt;id&gt;.server</code>: <code translate="no">autostart</code> (bool, default off) and <code translate="no">command</code> (an argument list, or one string split like a shell). Only local providers accept it. Changing it clears a remembered failure</td></tr>
+<tr><th scope="row">Default command</th><td>Ollama <code translate="no">ollama serve</code>, LM Studio <code translate="no">lms server start</code>, when <code translate="no">shutil.which</code> finds the program. vLLM, llama.cpp and custom servers have none: their command names the model</td></tr>
+<tr><th scope="row">When it runs</th><td>Only with autostart on, only for a loopback address, only when the cached probe (at most 2 s old) says down. A remote address is never started. The cheap check reads the provider config before anything else, so a provider without the setting pays nothing</td></tr>
+<tr><th scope="row">Concurrency</th><td>One lock per base URL; a call that waited probes again before starting, so parallel calls start the server once</td></tr>
+<tr><th scope="row">Ready</th><td>The server lists its models. A launcher that exits 0 (<code translate="no">lms server start</code>) is waited for; a non-zero exit ends the wait at once with the log's last five lines</td></tr>
+<tr><th scope="row">Failure</th><td><code translate="no">LocalServerStartError</code> with the provider, address, command and the log path. It is remembered for 60 s, so a turn's retries do not each wait out the 45 s</td></tr>
+<tr><th scope="row">Stopping</th><td>Never. A server that already answers is left alone; one started here runs in its own session and outlives the Worker, as if the person had started it from a terminal. The Worker only collects its exit</td></tr>
+<tr><th scope="row">Approval</th><td>None. Turning the setting on is the consent; the command is the person's own</td></tr>
+</tbody>
+</table>
+
+<h3 id="server-peers">Why this shape</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Peer</th><th scope="col">What it does, and what we take</th></tr></thead>
+<tbody>
+<tr><th scope="row">Hermes</th><td><code translate="no">hermes_cli/local_runtime/supervisor.py</code> owns a llama-server: picks a port, downloads binaries, waits up to 120 s for <code translate="no">/health</code>, stops it and its children. That is a model runtime; OpenProgram connects to the server the person chose, so it takes only the bounded readiness wait and the log file</td></tr>
+<tr><th scope="row">Pi</th><td>The llama.cpp router loads models on demand but the person starts the server (docs/llama-cpp.md). Autostart closes that gap without taking over the lifecycle</td></tr>
+<tr><th scope="row">Copilot CLI</th><td>Discovers a running Ollama and does not start it. Discovery stays as it is; starting is opt-in per provider</td></tr>
+</tbody>
+</table>
+
 <h2 id="status">Implementation status</h2>
 
 <p>Inference against a real locally deployed model has not been exercised end to end; it needs an operator-provided server.</p>
+
+<p>The setting is set from the CLI (<code translate="no">openprogram providers local-server</code>) and the provider config route (<code translate="no">server_autostart</code>, <code translate="no">server_command</code>). The Web provider panel has no control for it yet.</p>

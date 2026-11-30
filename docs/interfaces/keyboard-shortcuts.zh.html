@@ -1,0 +1,64 @@
+<title>键盘快捷键</title>
+<meta name="description" content="在设置里、用 /keybindings 或在一个 keybindings.json 文件里修改网页、桌面 App 和 TUI 的任意快捷键。">
+<meta name="covers" content="apps/web/lib/keybindings/ apps/web/components/settings/sections/keyboard-settings.tsx openprogram/state/keybinding_actions.json openprogram/state/keybindings.py openprogram/runtime/commands/keybindings.py apps/cli/src/keybindings/ apps/cli/src/components/KeyRecorder.tsx">
+<h1>键盘快捷键</h1>
+<svg class="fig-wide" viewBox="0 0 680 170" role="img" aria-label="设置里的快捷键页。一行写着打开命令面板，按键是 Command K。点按键后变成按下快捷键；这时按 Command J，旁边显示已被「新对话」使用，以及替换和取消。">
+<rect class="tile" x="0" y="10" width="680" height="44" rx="8"/>
+<text x="16" y="37">打开命令面板</text>
+<rect class="tone-plain" x="520" y="20" width="96" height="24" rx="6"/>
+<text class="mid" x="568" y="37">⌘K</text>
+<text class="t-soft" x="640" y="37">⋯</text>
+<rect class="tile" x="0" y="66" width="680" height="44" rx="8"/>
+<text x="16" y="93">打开命令面板</text>
+<rect class="tone-purple" x="520" y="76" width="96" height="24" rx="6"/>
+<text class="mid" x="568" y="93">按下快捷键…</text>
+<rect class="tile" x="0" y="122" width="680" height="44" rx="8"/>
+<text x="16" y="149">打开命令面板</text>
+<rect class="tone-coral" x="520" y="132" width="96" height="24" rx="6"/>
+<text class="mid" x="568" y="149">⌘J</text>
+<text class="t-soft" x="250" y="149">已被「新对话」使用</text>
+<text x="380" y="149">替换 · 取消</text>
+</svg>
+<p class="note">设置 → 快捷键。点按键，按下新的；Esc 取消。</p>
+
+<h2>改一个键</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">做法</th></tr></thead>
+<tbody>
+<tr><th scope="row">网页和 App</th><td>设置 → 快捷键，或在输入框里输入 <code translate="no">/keybindings</code>。可按名称或按键搜索。⋯ 菜单可加第二个键、去掉按键或恢复这一项；顶部的全部恢复默认撤销所有改动。</td></tr>
+<tr><th scope="row">TUI</th><td><code translate="no">/keybindings</code>，或输入框为空时按 <code translate="no">?</code>，列出每个动作和当前的键。在某一项上按 Enter 录新键。</td></tr>
+<tr><th scope="row">任意对话</th><td><code translate="no">/keybindings set ACTION KEYS</code>、<code translate="no">add ACTION KEYS</code>、<code translate="no">remove ACTION</code>、<code translate="no">reset ACTION</code>、<code translate="no">reset all</code>；只输入 <code translate="no">/keybindings</code> 列出改过的项</td></tr>
+<tr><th scope="row">手动</th><td><code translate="no">~/.openprogram/keybindings.json</code>，见下。打开着的窗口会跟着更新。</td></tr>
+</tbody>
+</table>
+
+<h2>键已被占用</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">内置的键</th><td>这一行写出谁在用。点替换拿过来；那个动作保留它的其他键。</td></tr>
+<tr><th scope="row">你自己的两项</th><td>文件里写重了，两项都保留这个键，两行都显示冲突，直到改掉一项</td></tr>
+<tr><th scope="row">不同的地方</th><td>不算冲突：F 可以在对话里查找，在运行图里照样聚焦智能体</td></tr>
+</tbody>
+</table>
+
+<h2>文件</h2>
+<pre translate="no" tabindex="0">{
+  "app.commandPalette": "mod+p",
+  "chat.find": ["mod+f", "ctrl+s"],
+  "tabs.reopen": "mod+k mod+t",
+  "app.toolsExpand": "ctrl+t",
+  "input.queue": "none"
+}</pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">写法</th><th scope="col">含义</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">mod</code></th><td>macOS 上是 ⌘，Windows、Linux 和所有终端里是 Ctrl，一个文件在哪台电脑上都能用</td></tr>
+<tr><th scope="row">修饰键</th><td><code translate="no">ctrl</code>、<code translate="no">alt</code>（<code translate="no">option</code>）、<code translate="no">shift</code>、<code translate="no">cmd</code>（macOS 以外是 Windows 键或 Super 键）</td></tr>
+<tr><th scope="row">两个键</th><td><code translate="no">"mod+k mod+t"</code>：先按一个，再按另一个。第一个要带修饰键。菜单项和按住说话只接受一个键。</td></tr>
+<tr><th scope="row"><code translate="no">"none"</code></th><td>这个动作没有键</td></tr>
+<tr><th scope="row">一个文件</th><td>网页、App 和 TUI 都读它；只有其中一个才有的动作留给那一个</td></tr>
+</tbody>
+</table>
+<p class="note">文件里用不了的一行（未知动作、读不懂的键）会被跳过，其余照常生效；TUI 会在对话记录里报出来。TUI 里的 Ctrl+C 不能改。</p>
+<p class="next"><a href="tui.zh.html">TUI 按键和命令</a></p>

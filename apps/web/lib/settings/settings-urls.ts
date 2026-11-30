@@ -1,6 +1,6 @@
 /**
  * What each Settings page reads, named once so Settings opening can read
- * every page ahead (`prefetchSettingsPages`) and the page finds its answer
+ * every page ahead (`settingsPrefetchReads`) and the page finds its answer
  * already kept when it is clicked. This module holds no page code: the
  * Settings shell imports it without pulling in any page.
  */
@@ -44,16 +44,17 @@ export function usageUrls(now = Date.now()) {
 /** Third-Party Harnesses: Claude Code and Codex on this computer, 30 days. */
 export const HARNESSES_URL = `/api/usage/harnesses?days=${USAGE_DAYS}`;
 
-/** Every page's reads, started as Settings opens. Import is left out: it
- *  scans the disk for other agents' conversations, so it reads on its own
- *  page only. */
-export function prefetchSettingsPages(): void {
-  for (const url of [
+/** Every page's reads, started as Settings opens: one task per address, for
+ *  the opening to run at idle (lib/settings/idle-slices.ts) after the page is
+ *  drawn. Import is left out: it scans the disk for other agents'
+ *  conversations, so it reads on its own page only. */
+export function settingsPrefetchReads(now = Date.now()): Array<() => void> {
+  return [
     PROVIDER_STATUS_URL, PROVIDERS_DETECTED_URL, PROVIDERS_CATALOGUE_URL,
     MEMORY_SETTINGS_URL, MEMORY_STATUS_URL,
     SEARCH_PROVIDERS_URL, VOICE_STATUS_URL,
     CHANNEL_ACCOUNTS_URL, CHANNEL_BINDINGS_URL, CHANNEL_ACCESS_URL,
     SYSTEM_VERSION_URL,
-    ...Object.values(usageUrls()), HARNESSES_URL,
-  ]) prefetchSettings(url);
+    ...Object.values(usageUrls(now)), HARNESSES_URL,
+  ].map((url) => () => prefetchSettings(url));
 }

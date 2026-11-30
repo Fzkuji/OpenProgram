@@ -29,7 +29,7 @@ const SEARCH_LIMIT = 12;
 interface UseFileMentionArgs {
   input: string;
   setInput: (s: string) => void;
-  textareaRef: React.RefObject<HTMLTextAreaElement>;
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   /** Open tabs and running apps listed above the files. */
   sources?: MentionSources;
   /** The chat whose working directory files are searched in. */

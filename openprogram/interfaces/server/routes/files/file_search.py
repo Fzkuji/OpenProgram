@@ -8,7 +8,10 @@ Two endpoints:
   the TUI's ``apps/cli/src/utils/fileCompletions.ts`` algorithm so both
   frontends present the same ranking. With ``session_id`` (and, for a
   chat not created yet, ``project_id``) instead of ``root`` it searches
-  the chat's working directory, the folder its agent runs in.
+  the chat's working directory, the folder its agent runs in. A
+  ``q`` of ``name/partial`` searches the directory reference ``name``
+  instead, and the references whose name matches a plain ``q`` lead
+  the results as folders (``state.directory_references``).
 
 * ``GET /api/file-read?path=...&root=...`` — read a single file as text.
   Used by the web composer to expand ``@path`` tokens into the outgoing
@@ -93,8 +96,15 @@ def register(app) -> None:
         # Only finding the folder needs the conversation's lane; the walk
         # itself runs outside it, so typing an @-mention never queues a
         # Send or Stop of this chat behind a slow folder.
+        # ``name/partial`` searches inside the reference ``name``.
+        inside = None if root else await asyncio.to_thread(_reference_matches, q, int(limit), int(max_scan))
+        if inside is not None:
+            return JSONResponse(content=inside)
         cwd = await _off_loop(session_id, lambda: _resolve_root(root, session_id, project_id))
         matches = await asyncio.to_thread(_walk, cwd, q, int(limit), int(max_scan))
+        if not root:
+            # The references whose name matches come first, as folders.
+            matches = (_reference_names(q) + matches)[:int(limit)]
         return JSONResponse(content={
             "root": str(cwd),
             "matches": matches,
@@ -280,6 +290,9 @@ def register(app) -> None:
         working directory, as ``/api/file-search`` found it.
         """
         def resolve() -> dict:
+            referenced = None if root else _reference_file(path)
+            if referenced is not None:
+                return referenced
             cwd = _resolve_root(root, session_id, project_id)
             target = (cwd / path).resolve()
             try:
@@ -297,6 +310,61 @@ def register(app) -> None:
             return {"path": str(target), "size": size}
 
         return JSONResponse(content=await _off_loop(session_id, resolve))
+
+
+def _named_reference(text: str):
+    """The reference the first segment of ``text`` names, or ``None``."""
+    from openprogram.state.directory_references import get_reference
+    head = text.replace("\\", "/").split("/", 1)[0]
+    return get_reference(head) if head else None
+
+
+def _reference_names(needle: str) -> list[dict[str, Any]]:
+    """References whose name holds ``needle``, as folder matches (``@name/``)."""
+    if "/" in needle or "\\" in needle:
+        return []
+    from openprogram.state.directory_references import list_references
+    lowered = needle.lower()
+    return [{"path": item.name, "is_dir": True} for item in list_references()
+            if lowered in item.name.lower()]
+
+
+def _reference_matches(needle: str, limit: int, max_scan: int) -> dict[str, Any] | None:
+    """``/api/file-search`` inside a reference when ``needle`` is ``name/partial``.
+
+    A registered name wins over a same-named folder of the working
+    directory, which ``@./name/...`` still reaches."""
+    if "/" not in needle.replace("\\", "/"):
+        return None
+    found = _named_reference(needle)
+    if found is None:
+        return None
+    root = Path(found.path)
+    if not root.is_dir():
+        return {"root": str(root), "matches": []}
+    rest = needle.replace("\\", "/").split("/", 1)[1]
+    matches = _walk(root, rest, limit, max_scan)
+    return {"root": str(root), "matches": [
+        {"path": f"{found.name}/{match['path']}", "is_dir": match["is_dir"]} for match in matches]}
+
+
+def _reference_file(path: str) -> dict | None:
+    """``/api/file-resolve`` of ``name/sub/file`` inside a reference, or
+    ``None`` when the first segment names none."""
+    if _named_reference(path) is None:
+        return None
+    from openprogram.state.directory_references import resolve_mention
+    resolved = resolve_mention(path)
+    if resolved is None:
+        raise HTTPException(status_code=400, detail="path escapes the reference")
+    target = resolved[1]
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="not a file")
+    try:
+        size = target.stat().st_size
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"path": str(target), "size": size}
 
 
 async def _off_loop(session_id: str, fn):

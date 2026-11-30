@@ -79,10 +79,12 @@ TRANSIENT_REASON_CODES = frozenset({
     MemoryWriteFailureCode.CONCURRENT_UPDATE,
     MemoryWriteFailureCode.EMBEDDING_UNAVAILABLE,
 })
-# Causes in the writer's sign-in, the same for every conversation.
+# Causes in the writer's sign-in or model, the same for every
+# conversation: a rejected credential, or no model to write on at all.
 CREDENTIAL_REASON_CODES = frozenset({
     MemoryWriteFailureCode.MODEL_AUTHENTICATION,
     MemoryWriteFailureCode.MODEL_AUTHORIZATION,
+    MemoryWriteFailureCode.MEMORY_PROVIDER_RESOLUTION_FAILED,
 })
 # Causes in the memory being written to, the same for every conversation
 # that writes there: committed files the writer cannot start from, a Git
@@ -482,11 +484,35 @@ def start_idle_session_watcher(
                 _scan(idle_minutes)
             except Exception as e:  # noqa: BLE001
                 logger.debug("session-end scan failed: %s", e)
+            organize_after_scan()
             time.sleep(_wait_after_scan(poll_interval))
 
     t = threading.Thread(target=_loop, name="memory-session-end", daemon=True)
     t.start()
     return t
+
+
+def organize_after_scan() -> None:
+    """Organize the memories whose writes have reached the thresholds.
+
+    Writing never organizes, so a write costs the same however large the
+    memory is. This pass, after each scan, is where the writes the scan and
+    the per-turn path made are organized once enough have gathered; most
+    passes find none due and make no model call. Never raises.
+    """
+    try:
+        from .scheduler import organize_due_spaces
+
+        report = organize_due_spaces()
+    except Exception as exc:  # noqa: BLE001 - organizing never stops the watcher
+        logger.warning("memory organize after scan failed: %s", exc)
+        return
+    ran = {
+        name: entry for name, entry in report.items()
+        if isinstance(entry, dict) and entry.get("status") not in ("not_due", "disabled", "capped")
+    }
+    if ran:
+        logger.info("memory organize after scan: %s", ran)
 
 
 # The record of Topic files a repair agent could not fix. There is no

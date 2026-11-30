@@ -4,15 +4,13 @@ State sits below ``openprogram.host`` (machines, sandbox, backends) and never
 imports it. A few state readers still need something only the host has:
 the machine a project's folder lives on and whether that machine keeps its
 own files (the project registry), whether the sandbox lets a path be read
-(reading a conversation's files back) and how to run a command in the
-sandbox wherever the platform has one (the memory workspace's shell). The
-host layer registers one provider per fact here when it loads
-(``openprogram.host.lower_layers``, installed by the root package); the
-functions below ask for it.
+(reading a conversation's files back). The host layer registers one
+provider per fact here when it loads (``openprogram.host.lower_layers``,
+installed by the root package); the functions below ask for it.
 
 Without a registered provider each answer is what it is in a process where
 the host layer never loaded: no machine but this computer, nothing the
-sandbox refuses, and no way to run a command.
+sandbox refuses.
 """
 from __future__ import annotations
 
@@ -27,7 +25,6 @@ FACTS = frozenset({
     "environment_refusal",
     "remote_folder",
     "read_violation",
-    "sandbox_preferred_invocation",
 })
 
 
@@ -74,18 +71,6 @@ def read_violation(path: str) -> str | None:
     return provider(path) if provider else None
 
 
-def sandbox_preferred_invocation(command: str, cwd: str, *, refusal: str | None = None):
-    """``(args, use_shell, env)`` to run ``command`` in ``cwd`` inside the
-    sandbox wherever the platform has one, whatever the interactive sandbox
-    setting says. Where it has none the command runs outside it with the
-    sandbox's filtered environment, unless ``refusal`` is given: then it is
-    refused with that message (``{reason}`` names why there is no sandbox)."""
-    provider = _providers.get("sandbox_preferred_invocation")
-    if provider is None:
-        raise RuntimeError("commands run through the host layer, which is not loaded")
-    return provider(command, cwd, refusal=refusal)
-
-
 __all__ = [
     "FACTS",
     "environment_refusal",
@@ -94,5 +79,4 @@ __all__ = [
     "read_violation",
     "register",
     "remote_folder",
-    "sandbox_preferred_invocation",
 ]

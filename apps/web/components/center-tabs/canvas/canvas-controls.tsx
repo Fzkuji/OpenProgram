@@ -1,5 +1,8 @@
 "use client";
 import { isMacPlatform } from "@/lib/shortcut-keys";
+import { formatSequence } from "@/lib/keybindings/core";
+import { registerShortcut } from "@/lib/keybindings/registry";
+import { useKeybindings } from "@/lib/keybindings/use-keybindings";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Equal, FileText, Globe, LayoutGrid, Maximize2, MessageSquare, Minus, SquareDashed, Undo2, X, Save } from "lucide-react";
 import { useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
@@ -23,10 +26,10 @@ const HALF_L: Cells = [[0, 0, .5, 1]], HALF_R: Cells = [[.5, 0, .5, 1]];
 type MoveItem = { id: CanvasTile | "fill"; en: string; zh: string; keys?: string; cells: Cells };
 /** macOS green button ▸ Move & Resize: the four halves; Option swaps in the quarters. */
 const MOVE: ReadonlyArray<MoveItem> = [
-  { id: "left", en: "Left half", zh: "左半边", keys: "⌃⌥←", cells: HALF_L },
-  { id: "right", en: "Right half", zh: "右半边", keys: "⌃⌥→", cells: HALF_R },
-  { id: "top", en: "Top half", zh: "上半边", keys: "⌃⌥↑", cells: [[0, 0, 1, .5]] },
-  { id: "bottom", en: "Bottom half", zh: "下半边", keys: "⌃⌥↓", cells: [[0, .5, 1, .5]] },
+  { id: "left", en: "Left half", zh: "左半边", keys: "split.tileLeft", cells: HALF_L },
+  { id: "right", en: "Right half", zh: "右半边", keys: "split.tileRight", cells: HALF_R },
+  { id: "top", en: "Top half", zh: "上半边", keys: "split.tileUp", cells: [[0, 0, 1, .5]] },
+  { id: "bottom", en: "Bottom half", zh: "下半边", keys: "split.tileDown", cells: [[0, .5, 1, .5]] },
 ];
 const QUARTERS: ReadonlyArray<MoveItem> = [
   { id: "top-left", en: "Top-left quarter", zh: "左上四分之一", cells: [[0, 0, .5, .5]] },
@@ -35,10 +38,10 @@ const QUARTERS: ReadonlyArray<MoveItem> = [
   { id: "bottom-right", en: "Bottom-right quarter", zh: "右下四分之一", cells: [[.5, .5, .5, .5]] },
 ];
 /** Fill & Arrange starts with Fill (zoom), then whole-canvas arrangements. */
-const FILL: MoveItem = { id: "fill", en: "Fill", zh: "填满", keys: "⌃⌥F", cells: [[0, 0, 1, 1]] };
+const FILL: MoveItem = { id: "fill", en: "Fill", zh: "填满", keys: "split.fill", cells: [[0, 0, 1, 1]] };
 /** macOS green button ▸ Fill & Arrange: the whole canvas, this pane in the first slot. */
 const ARRANGE: ReadonlyArray<{ id: CanvasPreset; en: string; zh: string; keys?: string; cells: Cells }> = [
-  { id: "1x2", en: "Left and right", zh: "左右", keys: "⌃⌥⇧←", cells: [...HALF_L, ...HALF_R] },
+  { id: "1x2", en: "Left and right", zh: "左右", keys: "split.arrangeLeft", cells: [...HALF_L, ...HALF_R] },
   { id: "main+2", en: "Left and stacked right", zh: "左 + 右侧上下", cells: [[0, 0, .58, 1], [.58, 0, .42, .5], [.58, .5, .42, .5]] },
   { id: "2x2", en: "Quarters", zh: "四宫格", cells: [[0, 0, .5, .5], [.5, 0, .5, .5], [0, .5, .5, .5], [.5, .5, .5, .5]] },
 ];
@@ -50,7 +53,6 @@ const MORE: ReadonlyArray<{ id: CanvasPreset; en: string; zh: string; cells: Cel
   { id: "3x3", en: "9", zh: "九宫格", cells: grid(3) },
   { id: "4x4", en: "16", zh: "十六宫格", cells: grid(4) },
 ];
-const ARROW_TILE: Partial<Record<string, "left" | "right" | "top" | "bottom">> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "top", ArrowDown: "bottom" };
 const SNAP_LABEL = (point: number) => point < .4 ? "1/3" : point < .6 ? "1/2" : "2/3";
 
 function Glyph({ cells }: { cells: Cells }) {
@@ -85,6 +87,7 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
   const [quarters, setQuarters] = useState(false);
   const [more, setMore] = useState(false);
   const [hint, setHint] = useState("");
+  const bindings = useKeybindings().resolved;
   const [saveName, setSaveName] = useState<string | null>(null);
   const [activeDivider, setActiveDivider] = useState<{ key: string; snap: number | null } | null>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
@@ -186,34 +189,36 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
     const s = useCenterTabs.getState();
     s.ungroupTab(tabId); s.setActive(tabId);
   };
+  // Split-view keys (split.* in the shortcut table). Capture: they apply
+  // whichever pane has the keyboard.
   useEffect(() => {
-    const mac = isMacPlatform();
-    const key = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
-      // ⌃⌥ + arrows / F / R: macOS tiling shortcuts (Fn⌃ belongs to the system).
-      if (mac && e.ctrlKey && e.altKey && !e.metaKey) {
-        const dir = ARROW_TILE[e.key];
-        if (dir && e.shiftKey) { e.preventDefault(); arrange(dir === "left" || dir === "right" ? "1x2" : "2x1", layout.focusedPaneId, dir === "right" || dir === "bottom"); return; }
-        if (dir) { e.preventDefault(); tile(layout.focusedPaneId, dir); return; }
-        if (e.code === "KeyF" && all.length > 1) { e.preventDefault(); zoom(layout.focusedPaneId); return; }
-        if (e.code === "KeyR") { e.preventDefault(); restore(); return; }
-        return;
-      }
-      if (e.code === "Backslash") { e.preventDefault(); split(e.shiftKey ? "bottom" : "right"); }
-      else if (e.shiftKey && e.key === "Enter") { e.preventDefault(); zoom(layout.focusedPaneId); }
-      else if (e.key.toLowerCase() === "w" && all.length > 1) { e.preventDefault(); e.stopImmediatePropagation(); close(layout.focusedPaneId); }
-      else if (e.altKey && e.key.startsWith("Arrow")) {
-        const geometry = measure(), current = geometry.panes.get(layout.focusedPaneId); if (!current) return;
-        const axis = e.key === "ArrowLeft" || e.key === "ArrowRight" ? "x" : "y";
-        const sign = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
-        const candidates = all.filter(p => p.id !== layout.focusedPaneId).map(p => {
-          const r = geometry.panes.get(p.id)!; const dx = r.left+r.width/2-current.left-current.width/2, dy = r.top+r.height/2-current.top-current.height/2;
-          return { id:p.id, along: (axis === "x" ? dx : dy)*sign, score: Math.hypot(dx,dy)+Math.abs(axis === "x" ? dy : dx)*2 };
-        }).filter(p => p.along > 1).sort((a,b) => a.score-b.score);
-        if (candidates[0]) { e.preventDefault(); focus(candidates[0].id); }
-      }
+    const focusToward = (dir: "left" | "right" | "top" | "bottom") => {
+      const geometry = measure(), current = geometry.panes.get(layout.focusedPaneId); if (!current) return false;
+      const axis = dir === "left" || dir === "right" ? "x" : "y";
+      const sign = dir === "left" || dir === "top" ? -1 : 1;
+      const candidates = all.filter(p => p.id !== layout.focusedPaneId).map(p => {
+        const r = geometry.panes.get(p.id)!; const dx = r.left+r.width/2-current.left-current.width/2, dy = r.top+r.height/2-current.top-current.height/2;
+        return { id:p.id, along: (axis === "x" ? dx : dy)*sign, score: Math.hypot(dx,dy)+Math.abs(axis === "x" ? dy : dx)*2 };
+      }).filter(p => p.along > 1).sort((a,b) => a.score-b.score);
+      if (!candidates[0]) return false;
+      focus(candidates[0].id);
     };
-    window.addEventListener("keydown", key, true); return () => window.removeEventListener("keydown", key, true);
+    const DIRS = { Left: "left", Right: "right", Up: "top", Down: "bottom" } as const;
+    const entries: Array<[string, (e: KeyboardEvent) => boolean | void]> = [
+      ["split.right", () => { split("right"); }],
+      ["split.down", () => { split("bottom"); }],
+      ["split.zoom", () => { zoom(layout.focusedPaneId); }],
+      ["split.close", (e) => { if (all.length <= 1) return false; e.stopImmediatePropagation(); close(layout.focusedPaneId); }],
+      ["split.fill", () => { if (all.length <= 1) return false; zoom(layout.focusedPaneId); }],
+      ["split.restore", () => { restore(); }],
+      ...Object.entries(DIRS).flatMap(([name, dir]): Array<[string, () => boolean | void]> => [
+        [`split.focus${name}`, () => focusToward(dir)],
+        [`split.tile${name}`, () => { tile(layout.focusedPaneId, dir); }],
+        [`split.arrange${name}`, () => { arrange(dir === "left" || dir === "right" ? "1x2" : "2x1", layout.focusedPaneId, dir === "right" || dir === "bottom"); }],
+      ]),
+    ];
+    const offs = entries.map(([id, run]) => registerShortcut(id, run, { capture: true }));
+    return () => { for (const off of offs) off(); };
   });
   const dockable = tabs.filter(t => !t.canvasAnchor && !findCenterTabGroup(groups, t.id));
   const single = all.length === 1 && !!all[0].content;
@@ -221,13 +226,17 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
   const titleOf = (tab: CenterTab | undefined) => tab ? labelOf(tab, t, text) || text("Untitled","未命名") : text("Empty pane","空格");
   const menuPane = menu ? all.find(p => p.id === menu.paneId) : undefined;
   const menuZoomed = !!menuPane && layout.zoomedPaneId === menuPane.id;
-  // The ⌃⌥ tiling keys exist on macOS only (the key handler below), so the
-  // hint names them only there.
-  const tilingKeys = isMacPlatform();
-  const describe = (en: string, zh: string, keys?: string) => ({
+  // A hint names an action's key only when it has one (the ⌃⌥ tiling keys
+  // are macOS defaults; elsewhere they start unbound).
+  const mac = isMacPlatform();
+  const keysOf = (id?: string) => {
+    const sequence = id ? bindings.byAction[id]?.[0] : undefined;
+    return sequence ? formatSequence(sequence, bindings.platform) : "";
+  };
+  const describe = (en: string, zh: string, action?: string) => ({
     "aria-label": text(en, zh),
-    onPointerEnter: () => setHint(keys && tilingKeys ? `${text(en, zh)}  ${keys}` : text(en, zh)),
-    onFocus: () => setHint(keys && tilingKeys ? `${text(en, zh)}  ${keys}` : text(en, zh)),
+    onPointerEnter: () => setHint(keysOf(action) ? `${text(en, zh)}  ${keysOf(action)}` : text(en, zh)),
+    onFocus: () => setHint(keysOf(action) ? `${text(en, zh)}  ${keysOf(action)}` : text(en, zh)),
   });
   /** The tiling menu, unfolded from the grip it belongs to (macOS green button). */
   const drawer = (paneId: string, closing: boolean) => <div className={styles.drawerWrap} data-folding={closing || undefined} aria-hidden={closing || undefined}><div role="menu" className={styles.drawer} data-native-view-occluder="true"
@@ -247,9 +256,9 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
       {ARRANGE.map(a => <button key={a.id} type="button" role="menuitem" className={styles.tile} {...describe(a.en, a.zh, a.keys)}
         onClick={() => { arrange(a.id, paneId); closeMenu(); }}><Glyph cells={a.cells} /></button>)}
     </div>
-    <div className={styles.hint} aria-live="polite">{hint || (all.length > 1 ? text(`Hold ${tilingKeys ? "Option" : "Alt"} for quarters`, `按住 ${tilingKeys ? "Option" : "Alt"} 显示四分之一`) : "")}</div>
+    <div className={styles.hint} aria-live="polite">{hint || (all.length > 1 ? text(`Hold ${mac ? "Option" : "Alt"} for quarters`, `按住 ${mac ? "Option" : "Alt"} 显示四分之一`) : "")}</div>
     <div className={cn(MENU_SEPARATOR, "-mx-[5px]")} />
-    <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => { if (!restore()) setHint(text("No earlier layout", "没有更早的布局")); else closeMenu(); }}><Undo2 aria-hidden />{text("Return to previous layout", "还原上次布局")}{tilingKeys ? <span className={cn(SHORTCUT, "ms-auto ps-3")}>⌃⌥R</span> : null}</button>
+    <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => { if (!restore()) setHint(text("No earlier layout", "没有更早的布局")); else closeMenu(); }}><Undo2 aria-hidden />{text("Return to previous layout", "还原上次布局")}{keysOf("split.restore") ? <span className={cn(SHORTCUT, "ms-auto ps-3")}>{keysOf("split.restore")}</span> : null}</button>
     <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => { captureCanvasTransition(); remember(); update({ ...layout, root: equalize(layout.root) }); closeMenu(); }}><Equal aria-hidden />{text("Equalize sizes", "均分大小")}</button>
     <button type="button" role="menuitem" className={MENU_ITEM} aria-expanded={more} onClick={() => setMore(!more)}><LayoutGrid aria-hidden />{text("More layouts", "更多布局")}<span className={cn(SHORTCUT, "ms-auto inline-flex items-center ps-3 [&>svg]:size-[14px]")}>{more ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}</span></button>
     {more && <div className="p-[2px_0_2px_8px]">

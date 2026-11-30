@@ -55,6 +55,8 @@ class CapabilitySpec:
     request_style: str = 'none'
     settings_pane: str | None = None
     settings_label: str = 'Privacy & Security'
+    # The pane's name in a Chinese System Settings.
+    settings_label_zh: str = '隐私与安全性'
     # macOS grants it by a switch in a System Settings list of applications,
     # not by a dialog: the explicit flows open the pane with the drag guide.
     settings_list: bool = False
@@ -78,7 +80,7 @@ _CAPABILITY_SPECS = (
         check_method='CGPreflightScreenCaptureAccess',
         request_method='CGRequestScreenCaptureAccess',
         settings_pane='Privacy_ScreenCapture',
-        settings_label='Screen & System Audio Recording', settings_list=True,
+        settings_label='Screen & System Audio Recording', settings_label_zh='录屏与系统录音', settings_list=True,
         # Applications record the computer's sound through the same grant
         # (``audio.record``): the worker's ScreenCaptureKit audio stream
         # needs no other declaration.
@@ -92,7 +94,7 @@ _CAPABILITY_SPECS = (
         check_method='AXIsProcessTrusted',
         request_method='AXIsProcessTrustedWithOptions',
         request_style='accessibility_prompt',
-        settings_pane='Privacy_Accessibility', settings_label='Accessibility',
+        settings_pane='Privacy_Accessibility', settings_label='Accessibility', settings_label_zh='辅助功能',
         settings_list=True,
         identity_role='runtime',
         identity_application='/Applications/OpenProgram.app/Contents/Resources/runtime/OpenProgram.app',
@@ -101,7 +103,7 @@ _CAPABILITY_SPECS = (
     CapabilitySpec(
         'apple_events', 'Automation', '自动化', 'integrations', 'target_app', 'targeted',
         operations=('apple_events:*',), settings_pane='Privacy_Automation',
-        settings_label='Automation', usage_key='NSAppleEventsUsageDescription',
+        settings_label='Automation', settings_label_zh='自动化', usage_key='NSAppleEventsUsageDescription',
         entitlement='com.apple.security.automation.apple-events',
         package_declarations=('NSAppleEventsUsageDescription', 'com.apple.security.automation.apple-events'),
         usage_descriptions=(('NSAppleEventsUsageDescription', 'OpenProgram controls applications on your Mac to carry out tasks you request.'),),
@@ -115,7 +117,7 @@ _CAPABILITY_SPECS = (
         check_method='authorizationStatusForEntityType_',
         request_method='requestFullAccessToEventsWithCompletion_',
         request_style='eventkit_events', settings_pane='Privacy_Calendars',
-        settings_label='Calendars', usage_key='NSCalendarsUsageDescription',
+        settings_label='Calendars', settings_label_zh='日历', usage_key='NSCalendarsUsageDescription',
         tcc_service='Calendar',
         package_declarations=(
             'NSCalendarsUsageDescription', 'NSCalendarsFullAccessUsageDescription',
@@ -135,7 +137,7 @@ _CAPABILITY_SPECS = (
         check_method='authorizationStatusForEntityType_',
         request_method='requestFullAccessToRemindersWithCompletion_',
         request_style='eventkit_reminders', settings_pane='Privacy_Reminders',
-        settings_label='Reminders', usage_key='NSRemindersUsageDescription',
+        settings_label='Reminders', settings_label_zh='提醒事项', usage_key='NSRemindersUsageDescription',
         tcc_service='Reminders',
         package_declarations=('NSRemindersUsageDescription', 'NSRemindersFullAccessUsageDescription'),
         usage_descriptions=(
@@ -149,12 +151,12 @@ _CAPABILITY_SPECS = (
     CapabilitySpec(
         'file_read', 'File read', '文件读取', 'storage', 'user_selected_path', 'operation',
         platforms=('Darwin', 'Linux', 'Windows'), operations=('file:read',),
-        settings_label='Files and Folders',
+        settings_label='Files and Folders', settings_label_zh='文件与文件夹',
     ),
     CapabilitySpec(
         'file_write', 'File write', '文件写入', 'storage', 'user_selected_path', 'operation',
         platforms=('Darwin', 'Linux', 'Windows'), operations=('file:write',),
-        settings_label='Files and Folders',
+        settings_label='Files and Folders', settings_label_zh='文件与文件夹',
     ),
     CapabilitySpec(
         'microphone', 'Microphone', '麦克风', 'media', 'runtime', 'native',
@@ -162,7 +164,7 @@ _CAPABILITY_SPECS = (
         check_method='authorizationStatusForMediaType_',
         request_method='requestAccessForMediaType_completionHandler_',
         request_style='avfoundation_audio', settings_pane='Privacy_Microphone',
-        settings_label='Microphone', tcc_service='Microphone',
+        settings_label='Microphone', settings_label_zh='麦克风', tcc_service='Microphone',
         package_declarations=('NSMicrophoneUsageDescription',),
         usage_descriptions=(('NSMicrophoneUsageDescription', 'OpenProgram accesses the microphone when you request audio tasks.'),),
         identity_role='runtime',
@@ -175,7 +177,7 @@ _CAPABILITY_SPECS = (
         check_method='authorizationStatusForMediaType_',
         request_method='requestAccessForMediaType_completionHandler_',
         request_style='avfoundation_video', settings_pane='Privacy_Camera',
-        settings_label='Camera', tcc_service='Camera',
+        settings_label='Camera', settings_label_zh='摄像头', tcc_service='Camera',
         package_declarations=('NSCameraUsageDescription', 'com.apple.security.device.camera'),
         usage_descriptions=(('NSCameraUsageDescription', 'OpenProgram accesses the camera when you request camera tasks.'),),
         identity_role='runtime',
@@ -347,6 +349,9 @@ def _capability_row(spec: CapabilitySpec, *, status: str, detail: str) -> dict:
         'settings_pane': spec.settings_pane,
         'settings_url': settings_url,
         'settings_guide': spec.settings_list,
+        # The pane as System Settings names it, which is what the user looks for.
+        'settings_label': spec.settings_label,
+        'settings_label_zh': spec.settings_label_zh,
         'operations': list(spec.operations),
         'required_operations': list(spec.operations),
         'instruction': instruction,

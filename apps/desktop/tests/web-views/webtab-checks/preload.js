@@ -185,12 +185,13 @@ function checkPreloadLocalFilePath() {
 }
 
 function checkPreloadTabTransfer() {
-  const sentSync = [];
+  const sent = [];
   const invoked = [];
   const listeners = new Map();
   const exposedByName = new Map();
   const preloadSandbox = {
     CustomEvent: class CustomEvent {},
+    crypto: testContext.require("node:crypto").webcrypto,
     process: { argv: ["electron", "--openprogram-window-id=transfer-window"] },
     window: { dispatchEvent() {} },
     require(id) {
@@ -200,9 +201,12 @@ function checkPreloadTabTransfer() {
           exposeInMainWorld(name, value) { exposedByName.set(name, value); },
         },
         ipcRenderer: {
-          send() {},
-          sendSync(...args) { sentSync.push(args); return "token-sync"; },
-          invoke(...args) { invoked.push(args); return Promise.resolve(true); },
+          send(...args) { sent.push(args); },
+          sendSync() { throw new Error("the preload never blocks on the main process"); },
+          invoke(...args) {
+            if (args[0] !== "theme:system-dark") invoked.push(args);
+            return Promise.resolve(true);
+          },
           on(channel, listener) {
             listeners.set(channel, [...(listeners.get(channel) ?? []), listener]);
           },
@@ -223,8 +227,11 @@ function checkPreloadTabTransfer() {
   const transfer = exposed.tabTransfer;
   testContext.assert.ok(transfer, "preload must expose tabTransfer");
   const payload = { tabs: [], source: {}, fileDrafts: [], chats: [] };
-  testContext.assert.equal(transfer.prepare(payload), "token-sync");
-  testContext.assert.deepEqual(sentSync, [["tab-transfer:prepare", payload]]);
+  const token = transfer.prepare(payload);
+  testContext.assert.match(token, /^[0-9a-f]{32}$/, "the page mints the token at once");
+  testContext.assert.notEqual(transfer.prepare(payload), token, "each prepare has its own token");
+  testContext.assert.deepEqual(sent.slice(0, 1), [["tab-transfer:prepare", token, payload]],
+    "the prepare is sent, not waited on");
 
   transfer.inspect("tok");
   transfer.accept("tok", { kind: "strip-end" });

@@ -16,7 +16,7 @@
 <tr><th scope="row"><a href="#profile">单次运行配置</a></th><td>Cline CLI、Maka、Hermes Agent、MiniMax Code</td><td><code translate="no">-p</code> 跑聊天组合</td><td>保持一套组合</td></tr>
 <tr><th scope="row"><a href="#critic">评审智能体和审批裁判</a></th><td>GitHub Copilot CLI、Codex CLI、Antigravity CLI</td><td>有裁判，没有评审</td><td>不加评审</td></tr>
 <tr><th scope="row"><a href="#edit">宽容的编辑</a></th><td>Hermes Agent、Maka、ZCode、Oh My Pi、Antigravity CLI</td><td>先精确，再四种确定性归一化</td><td>已做</td></tr>
-<tr><th scope="row"><a href="#import">会话导入的来源</a></th><td>Maka、Cline CLI</td><td>Claude Code 和 Codex</td><td>够用</td></tr>
+<tr><th scope="row"><a href="#import">会话导入的来源</a></th><td>Maka、Cline CLI</td><td>Claude Code、Codex、DeepSeek Harness、Antigravity、Cursor、Hermes</td><td>够用</td></tr>
 <tr><th scope="row"><a href="#snapshots">固定的提示快照</a></th><td>DeepSeek Harness</td><td>默认前缀的快照测试</td><td>已做</td></tr>
 <tr><th scope="row"><a href="#swarm">群体和团队</a></th><td>KimiCode、Antigravity CLI、Cline CLI、Oh My Pi</td><td>深度 1，同时 6 个</td><td>不做</td></tr>
 <tr><th scope="row"><a href="#reach">渠道和 IDE 覆盖</a></th><td>Hermes Agent、Maka、Cline CLI、KimiCode</td><td>四个渠道，没有 IDE 扩展</td><td>缺口不变</td></tr>
@@ -129,8 +129,8 @@
 <tbody>
 <tr><th scope="row">机制</th><td>Maka 从 Claude Code、Codex、Cursor、OpenCode 导入；Cline CLI 从 Claude Code、Codex、OpenCode；Hermes Agent 和 Oh My Pi 从 Claude Code 和 Codex</td></tr>
 <tr><th scope="row">来源</th><td>Maka <code translate="no">packages/storage/src/*-session-adapter.ts</code>；Cline CLI <code translate="no">core/src/services/session-import/</code></td></tr>
-<tr><th scope="row">OpenProgram</th><td><code translate="no">sessions import --from claude-code|codex</code>。<code translate="no">state/store/session/external_import/</code></td></tr>
-<tr><th scope="row">判断</th><td>两个最常用的来源已覆盖；其他按需要再加</td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">sessions import --from claude-code|codex</code>；Claude App、DeepSeek Harness、Antigravity、Cursor、Hermes Agent 边写边同步，不用导入。<code translate="no">state/store/session/external_import/</code></td></tr>
+<tr><th scope="row">判断</th><td>Maka 的来源除 OpenCode 外都有，另加边写边同步的几个 App</td></tr>
 </tbody>
 </table>
 </details>

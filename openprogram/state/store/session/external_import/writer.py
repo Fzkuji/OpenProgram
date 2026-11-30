@@ -137,6 +137,7 @@ def write_turns(
     predecessor: str = _ROOT_ID,
     indices: Optional[list[int]] = None,
     offset: int = 0,
+    open_turn: Optional[int] = None,
 ) -> Optional[str]:
     """Write ``session.turns[start:]`` (or the turns at ``indices``, in
     order, each after the one before); return the last reply's id.
@@ -147,9 +148,13 @@ def write_turns(
 
     Turns already in the session are refreshed in place (same ids), so
     a turn that was still running when first imported gets completed.
+    The turn at ``open_turn`` is still being answered in its app: its reply
+    is written running, and so is each call that has no result yet.
     """
     from openprogram.state.store import SessionNodeWriter
+    from .tool_names import name_tools
 
+    name_tools(session)  # each call as OpenProgram's own tool, where it has one
     writer = SessionNodeWriter(store, session_id, advance_head=False)
     if not store.message_exists(session_id, _ROOT_ID):
         writer.append(Call(id=_ROOT_ID, created_at=session.started_at or time.time(),
@@ -170,12 +175,13 @@ def write_turns(
                       "import_fingerprint": turn.fingerprint(), **({"media": media} if media else {})},
         ))
         blocks, calls = _blocks(turn)
+        running = index == open_turn
         reply_meta: dict[str, Any] = {
-            "status": "completed" if turn.blocks else "cancelled",
+            "status": "running" if running else "completed" if turn.blocks else "cancelled",
             "source": "import",
             "imported_from": stamp,
             "started_at": started,
-            "completed_at": turn.ended_at or started,
+            "completed_at": None if running else turn.ended_at or started,
         }
         if turn.model:
             reply_meta["model"] = reply_meta["token_model"] = turn.model
@@ -194,7 +200,8 @@ def write_turns(
                 name=tool.name, input=tool.arguments, output=tool.result,
                 caller=rid,
                 metadata={"tool_call_id": tool.call_id, "is_error": tool.is_error,
-                          "imported_from": stamp},
+                          "imported_from": stamp,
+                          "status": "running" if running and tool.result is None else "completed"},
             ))
         previous = last = rid
     return last

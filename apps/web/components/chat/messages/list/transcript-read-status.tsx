@@ -57,6 +57,9 @@ export function useTranscriptReadSettled(sessionId: string | null): boolean {
   return useSyncExternalStore(subscribe, () => !!sessionId && settled.has(sessionId), () => false);
 }
 
+/** The start of an `operation_error` or `action_error` frame. */
+const ERROR_FRAME_HEAD = /^\{\s*"type"\s*:\s*"(?:operation|action)_error"/;
+
 /** Each connection is watched once for permanent load failures. */
 const watched = new WeakSet<WebSocket>();
 function watchSocket(socket: WebSocket | undefined) {
@@ -64,7 +67,9 @@ function watchSocket(socket: WebSocket | undefined) {
   watched.add(socket);
   socket.addEventListener('message', (event: MessageEvent) => {
     const raw = event.data;
-    if (typeof raw !== 'string' || !raw.includes('load_session') || !raw.includes('_error')) return;
+    // Every frame passes here, a whole transcript read among them: only
+    // the type at the head of the frame is looked at before parsing.
+    if (typeof raw !== 'string' || !ERROR_FRAME_HEAD.test(raw.slice(0, 64)) || !raw.includes('load_session')) return;
     let frame: unknown;
     try { frame = JSON.parse(raw); } catch { return; }
     const id = permanentLoadFailure(frame);

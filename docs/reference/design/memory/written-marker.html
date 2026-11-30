@@ -65,7 +65,8 @@
 <thead><tr><th scope="col">Writer result</th><th scope="col">Audit test</th><th scope="col">Batch</th></tr></thead>
 <tbody>
 <tr><th scope="row">Changed a topic file</th><td><code translate="no">_changed_files</code>: a <code translate="no">commit</code> entry with <code translate="no">status == "ok"</code></td><td>Marked</td></tr>
-<tr><th scope="row">Judged nothing worth keeping</th><td><code translate="no">_declined</code>: closing <code translate="no">agent</code> entry, and no failed <code translate="no">Write</code>, <code translate="no">Edit</code>, <code translate="no">shell</code> or <code translate="no">commit</code></td><td>Marked. Unmarked it would return forever and read as <code translate="no">WRITER_NO_PROGRESS</code>.</td></tr>
+<tr><th scope="row">Extraction found nothing</th><td><code translate="no">extract_facts</code> returned an empty list; the writer run never starts</td><td>Marked, as a declined batch</td></tr>
+<tr><th scope="row">Judged nothing worth keeping</th><td><code translate="no">_declined</code>: closing <code translate="no">agent</code> entry, and no failed <code translate="no">Write</code>, <code translate="no">Edit</code>, <code translate="no">Delete</code> or <code translate="no">commit</code></td><td>Marked. Unmarked it would return forever and read as <code translate="no">WRITER_NO_PROGRESS</code>.</td></tr>
 <tr><th scope="row">Anything else</th><td>Closure returns <code translate="no">None</code></td><td>Not marked, retried</td></tr>
 </tbody>
 </table>

@@ -88,6 +88,7 @@ import {
   hasPendingUserText,
 } from "@/lib/chat/send/pending-user-text";
 import { frameNamesPendingSend, markSendNotSent, settleSendsOnDisconnect } from "@/lib/net/ws/unacked-sends";
+import { handleAppActivity, useAppActivity } from "@/lib/chat/run/app-activity";
 
 /** Release only a chat turn rejected before chat_ack. The composer owns the
  * draft and attachments, so this intentionally never invokes ACK cleanup. */
@@ -848,6 +849,10 @@ export function useWS(): void {
         }
         case "sessions_list":
           handleSessionsList((d ?? []) as never);
+          if (Array.isArray(d)) useAppActivity.getState().seed(d);
+          return true;
+        case "app_activity":
+          handleAppActivity(d);
           return true;
         case "always_on_report": {
           const report = d?.report as { id?: unknown; session_id?: unknown; title?: unknown } | undefined;
@@ -1085,12 +1090,9 @@ export function useWS(): void {
         // session load so badges + transcript reflect the right conv.
         loadAgentSettings();
         // Changes told while the socket was down were lost: every topic
-        // a window listens to reads again.
+        // a window listens to reads again, and every active query (the
+        // model catalogue among them) once (lib/query-client.ts).
         dispatchReconnected();
-        // A catalogue change may have happened while this window was
-        // disconnected. Re-read active model queries on every reconnect.
-        getQueryClient()?.invalidateQueries({ queryKey: ["models-enabled"] });
-        getQueryClient()?.invalidateQueries({ queryKey: ["providers"] });
         window.dispatchEvent(new CustomEvent("op:provider-models-changed", {
           detail: { provider: "" },
         }));

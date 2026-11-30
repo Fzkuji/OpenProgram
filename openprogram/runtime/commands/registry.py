@@ -245,6 +245,37 @@ def register_shared_builtins() -> None:
             description="generate a commit message from the current Git diff",
         )
 
+    from .directory_references import references_builtin_handler
+    from .keybindings import keybindings_builtin_handler
+    from .terminal_setup import terminal_setup_handler
+    from .usage_report import usage_builtin_handler
+    from .vim_mode import vim_builtin_handler
+    from .workflow_prompts import commit_push_pr_handler, security_review_handler
+
+    for name, handler, description, hint in (
+        ("terminal-setup", terminal_setup_handler,
+         "set up this terminal so Shift+Enter adds a new line", "[apply] [TERMINAL]"),
+        ("security-review", security_review_handler,
+         "review the current changes for security vulnerabilities", "[focus]"),
+        ("commit-push-pr", commit_push_pr_handler,
+         "commit the current changes, push them and open a pull request", "[notes]"),
+        ("usage", usage_builtin_handler,
+         "report token use and cost over the last days", "[DAYS]"),
+        ("references", references_builtin_handler,
+         "list, add or remove the folders @name mentions refer to",
+         "[add NAME FOLDER [--writable] | remove NAME | refresh NAME]"),
+        ("vim", vim_builtin_handler,
+         "turn Vim keybindings for the message input on or off", "[on|off]"),
+        ("keybindings", keybindings_builtin_handler,
+         "show or change keyboard shortcuts",
+         "[set ACTION KEYS | add ACTION KEYS | remove ACTION | reset ACTION|all]"),
+    ):
+        with _lock:
+            existing = _buckets.get("builtin", {}).get(name)
+        if existing is None:
+            register_builtin(name, handler=handler, description=description,
+                             argument_hint=hint)
+
     # The Programs' shared built-ins (``/goal``) register when they load.
     runtime_facts.load_programs()
     for name, (handler, description, argument_hint) in list(_shared_builtins.items()):

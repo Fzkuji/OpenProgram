@@ -45,3 +45,23 @@ test('byte eviction keeps indivisible oversized turns readable',()=>{
  place(window,turnsFrom(4,1,'x'.repeat(HISTORY_WINDOW_BYTES+1)),'newer');
  assert.equal(window.pageCount,1);assert.equal(window.rowIds[0],'t4');
 });
+test('a whole read of the newest page keeps the older turns held before it',()=>{
+ const window=new HistoryWindow();place(window,turnsFrom(total-25),'latest');place(window,turnsFrom(total-50),'older');
+ const fresh=turnsFrom(total-25);fresh.window.revision=12;
+ assert.equal(window.renewLatest(fresh.turns,fresh.window),true);
+ assert.equal(window.history.start,total-50);assert.equal(window.history.before,`t${total-50}`);
+ assert.equal(window.history.revision,12);assert.equal(window.rowIds.length,50);assert.equal(new Set(window.rowIds).size,50);
+});
+test('a newest page that starts inside a held page keeps only that page\'s older turns',()=>{
+ const window=new HistoryWindow();place(window,turnsFrom(total-25),'latest');place(window,turnsFrom(total-50),'older');
+ const fresh=turnsFrom(total-30,30);
+ assert.equal(window.renewLatest(fresh.turns,fresh.window),true);
+ assert.equal(window.history.start,total-50);assert.equal(window.rowIds.length,50);
+ assert.equal(window.rowIds[19],`t${total-31}`);assert.equal(window.rowIds[20],`t${total-30}`);
+});
+test('a newest page of another branch, or one with nothing older held, does not renew',()=>{
+ const window=new HistoryWindow();place(window,turnsFrom(total-25),'latest');place(window,turnsFrom(total-50),'older');
+ const other=turnsFrom(total-25);other.turns=other.turns.map(t=>({...t,id:`b${t.id}`}));
+ assert.equal(window.renewLatest(other.turns,other.window),false);assert.equal(window.history.start,total-50);
+ const all=turnsFrom(total-60,60);assert.equal(window.renewLatest(all.turns,all.window),false);
+});

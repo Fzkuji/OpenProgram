@@ -18,6 +18,7 @@ const STABLE = Object.freeze({
   runtimeRoot: null,
 });
 
+// Read synchronously once at module init, before any window: one tiny file.
 function loadInstance(resourcesPath, isPackaged) {
   if (!isPackaged || typeof resourcesPath !== "string") return STABLE;
   let raw;

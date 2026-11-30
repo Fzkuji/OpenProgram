@@ -107,7 +107,7 @@ export function MainMenu() {
       </HoverTip>
       <DropdownMenuContent className={MENU_PANEL}>
         <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={() => openNewTabPage()}>
-          <MenuRow glyph="add-square" label={text("New tab", "新标签页")} keys={{ key: "T", mod: true }} />
+          <MenuRow glyph="add-square" label={text("New tab", "新标签页")} keys="tabs.new" />
         </DropdownMenuItem>
         {canOpenWindow ? (
           <DropdownMenuItem
@@ -122,7 +122,7 @@ export function MainMenu() {
           className={cn(itemCls(false), MENU_ITEM_STATES)}
           onSelect={() => router.push("/settings/general")}
         >
-          <MenuRow glyph="settings" label={text("Settings", "设置")} keys={{ key: ",", mod: true }} />
+          <MenuRow glyph="settings" label={text("Settings", "设置")} keys="app.openSettings" />
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

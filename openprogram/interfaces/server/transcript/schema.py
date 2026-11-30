@@ -37,6 +37,10 @@ class Block(TypedDict, total=False):
     # (``state/task_blocks.py``); absent when it belongs to none.
     task: str
     step: str
+    # A tool call's MCP App view (``extensions/mcp/apps.py``): the server and
+    # tool it belongs to, its HTML, declared content policy and the call's
+    # raw MCP result. The Web chat draws it in the call's card.
+    mcp_app: dict[str, Any]
 
 
 class Row(TypedDict, total=False):

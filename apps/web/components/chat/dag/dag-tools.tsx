@@ -12,7 +12,7 @@
  * belongs to the pane's perspective controls.
  */
 
-import { platformKeyCaps, useIsMacPlatform } from "@/lib/shortcut-keys";
+import { capsOf, useKeybindings } from "@/lib/keybindings/use-keybindings";
 import { useSyncExternalStore } from "react";
 import {
   Copy,
@@ -43,7 +43,8 @@ function useSelectionVersion(): number {
 
 function DagSelectionBar() {
   const { text } = useTranslation();
-  const mac = useIsMacPlatform();
+  const bindings = useKeybindings().resolved;
+  const caps = (id: string) => capsOf(bindings, id);
   useSelectionVersion();
   const ids = selectedIds();
   const pending = deletionPending();
@@ -58,7 +59,7 @@ function DagSelectionBar() {
         </span>
         <span className="dag-select-sep" aria-hidden="true" />
         <button type="button" className="dag-select-act" disabled={pending}
-          onClick={() => undoDeletion()} data-tip={text("Undo", "撤销")} data-tip-keys={platformKeyCaps("⌘ Z", mac)}>
+          onClick={() => undoDeletion()} data-tip={text("Undo", "撤销")} data-tip-keys={caps("graph.undoDelete")}>
           <Undo2 size={14} strokeWidth={2} />
           <span>{text("Undo", "撤销")}</span>
         </button>
@@ -74,7 +75,7 @@ function DagSelectionBar() {
       <span className="dag-select-sep" aria-hidden="true" />
       <button type="button" className="dag-select-act dag-select-icon"
         aria-label={text("Fit the selection", "缩放到所选")}
-        data-tip={text("Fit the selection", "缩放到所选")} data-tip-keys="⇧ 2"
+        data-tip={text("Fit the selection", "缩放到所选")} data-tip-keys={caps("graph.frameSelection")}
         onClick={() => frameSelection(ids)}>
         <Scan size={14} strokeWidth={2} />
       </button>
@@ -87,14 +88,14 @@ function DagSelectionBar() {
       <button type="button" className="dag-select-act dag-select-danger"
         disabled={pending}
         data-tip={text("Delete\nWhat follows joins the node before", "删除\n后续接到前一个节点")}
-        data-tip-keys="⌫"
+        data-tip-keys={caps("graph.delete")}
         onClick={() => deleteSelection()}>
         <Trash2 size={14} strokeWidth={2} />
         <span>{text("Delete", "删除")}</span>
       </button>
       <button type="button" className="dag-select-act dag-select-icon"
         aria-label={text("Clear selection", "取消选择")}
-        data-tip={text("Clear selection", "取消选择")} data-tip-keys="Esc"
+        data-tip={text("Clear selection", "取消选择")} data-tip-keys={caps("graph.clearSelection")}
         onClick={() => clearSelection()}>
         <X size={14} strokeWidth={2} />
       </button>

@@ -110,6 +110,10 @@ async def stream_simple_with_provider(
     if provider is None:
         raise ValueError(f"No stream function registered for API: {model.api!r}")
 
+    # A local server the person lets OpenProgram start (local_server.py).
+    from .local_server import ensure_running
+    await ensure_running(model)
+
     # Reserve budget BEFORE credentials or network: a denied call must never
     # resolve a key or open a socket. Returns None for unbudgeted callers.
     budget = BudgetedRequest.begin(model, context, opts, provider)
@@ -183,6 +187,9 @@ async def _stream_on(model: Model, context: Context, options: StreamOptions | No
         provider = get_api_provider(model.api)
         if provider is None:
             raise ValueError(f"No stream function registered for API: {model.api!r}")
+
+        from .local_server import ensure_running
+        await ensure_running(model)
 
         budget = BudgetedRequest.begin(model, context, opts, provider)
         receipt = None

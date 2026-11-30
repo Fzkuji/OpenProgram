@@ -48,6 +48,10 @@ from openprogram.runtime.agent.loop.tool_loop_guard import ToolLoopGuard
 
 #: Compactions one turn may run to recover from a context overflow.
 OVERFLOW_COMPACTIONS_PER_TURN = 2
+#: How the error a run stopped at its iteration cap begins. A caller whose
+#: work is saved as it goes (the memory writer) keeps that work instead of
+#: treating the stop as a failure.
+ITERATION_LIMIT_MESSAGE = "Agent iteration limit"
 
 
 async def _run_loop(current_context, new_messages, config, cancel_event, ev_stream, stream_fn):
@@ -245,7 +249,7 @@ async def _run_loop_with_recovery(
                         code="missing_submission",
                     )
                 error = RuntimeError(
-                    f"Agent iteration limit ({iteration_cap}) reached with pending work"
+                    f"{ITERATION_LIMIT_MESSAGE} ({iteration_cap}) reached with pending work"
                 )
                 error.retryable = False
                 raise error

@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
+import { registerShortcut } from "@/lib/keybindings/registry";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionStore } from "@/lib/session-store";
 import { captureHistoryAnchor } from "@/lib/chat/history/history-viewport";
@@ -146,26 +147,24 @@ export function ConversationFind({ sessionId, onTarget }: {
     clearHighlights();
   }, [onTarget]);
 
-  // Cmd/Ctrl+F opens (or refocuses) the bar; Cmd/Ctrl+G steps while open.
+  // Cmd/Ctrl+F opens (or refocuses) the bar; Cmd/Ctrl+G steps while open
+  // (the defaults of chat.find / chat.findNext / chat.findPrevious).
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey) return;
-      const key = event.key.toLowerCase();
-      if (key === "f" && !event.shiftKey) {
-        if (!sessionId || !chatOwnsFind(document.activeElement, document.getElementById("chatArea"))) return;
-        event.preventDefault();
-        setOpen(true);
-        requestAnimationFrame(() => {
-          inputRef.current?.focus();
-          inputRef.current?.select();
-        });
-      } else if (key === "g" && open && total > 0) {
-        event.preventDefault();
-        setIndex((i) => step(i, total, !event.shiftKey));
-      }
+    const offFind = registerShortcut("chat.find", () => {
+      if (!sessionId || !chatOwnsFind(document.activeElement, document.getElementById("chatArea"))) return false;
+      setOpen(true);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      });
+    });
+    const stepper = (forward: boolean) => () => {
+      if (!open || total <= 0) return false;
+      setIndex((i) => step(i, total, forward));
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const offNext = registerShortcut("chat.findNext", stepper(true));
+    const offPrevious = registerShortcut("chat.findPrevious", stepper(false));
+    return () => { offFind(); offNext(); offPrevious(); };
   }, [sessionId, open, total]);
 
   // A new conversation starts with the bar closed.

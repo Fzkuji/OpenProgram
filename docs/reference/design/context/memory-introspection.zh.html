@@ -9,7 +9,7 @@
 <tbody>
 <tr><th scope="row">我有长期记忆吗？</th><td>暗示</td><td>延迟目录里的 <code translate="no">memory_search</code>、<code translate="no">memory_get</code>、<code translate="no">memory_update</code>；没有句子明说</td></tr>
 <tr><th scope="row">它在磁盘哪里？</th><td>未知</td><td><code translate="no">&lt;environment&gt;</code> 只写系统、shell、工作目录和仓库</td></tr>
-<tr><th scope="row">这块是记忆吗？</th><td>部分</td><td><code translate="no">fence_memory</code> 说是召回内容，没有归属和来源</td></tr>
+<tr><th scope="row">这块是记忆吗？</th><td>部分</td><td><code translate="no">fence_memory</code> 说是召回内容，没有归属；每段召回内容标出它的 Topic 来源</td></tr>
 <tr><th scope="row">完整还是摘要？</th><td>未知</td><td>按令牌预算渲染，但没有说明</td></tr>
 <tr><th scope="row">怎么看其余内容？</th><td>知道</td><td><code translate="no">tool_search</code> 加载这三个工具</td></tr>
 <tr><th scope="row">是空还是坏了？</th><td>未知</td><td>见下文</td></tr>
@@ -22,7 +22,7 @@
 <table class="stack">
 <thead><tr><th scope="col">路径</th><th scope="col">内容</th><th scope="col">位置</th></tr></thead>
 <tbody>
-<tr><th scope="row">常驻</th><td>各层 <code translate="no">MEMORY.md</code>：先导航后核心，由通用到具体（<code translate="no">LocalMemoryBackend.system_prompt</code>）</td><td>系统提示，L1 order 30</td></tr>
+<tr><th scope="row">常驻</th><td>各层 <code translate="no">MEMORY.md</code>：先导航后核心；项目内先项目后个人，各带标签（<code translate="no">LocalMemoryBackend.system_prompt</code>）</td><td>系统提示，L1 order 30</td></tr>
 <tr><th scope="row">每轮召回</th><td>本轮搜索结果（<code translate="no">search</code>）</td><td>当前用户消息内的前缀</td></tr>
 </tbody>
 </table>

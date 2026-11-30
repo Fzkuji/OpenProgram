@@ -2,7 +2,11 @@
 // that position, Cmd+9 the last one, Cmd+Shift+[ / ] the previous / next one
 // (wrapping), Cmd+Shift+T reopens the last closed tab, Cmd+, opens Settings. A split is one strip
 // entry and lands on its focused pane. Cmd+Option+U switches the sidebar list
-// to Activity and back, as Codex's sidebar bell does.
+// to Activity and back, as Codex's sidebar bell does. Those are the defaults:
+// the keys come from the shortcut table (lib/keybindings), and the person can
+// change them.
+import { actionFires, type ResolvedBindings } from "../../keybindings/core.ts";
+import { strokeMatches, type KeyEventLike } from "../../keybindings/keyboard-event.ts";
 import { topLevelTabs } from "../../browser/web-tab/web-page-management";
 import { centerTabStripEntries, findCenterTabGroup, type CenterTabStripEntry } from "../center-tab-groups";
 import type { CenterTabsState } from "../store/types";
@@ -50,20 +54,23 @@ export function tabForShortcut(s: Strip, shortcut: TabShortcut): string | null {
   return id === s.activeId ? null : id;
 }
 
-/** Map a key press to a shortcut (Cmd on macOS, Ctrl elsewhere). */
-export function shortcutForKey(event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">, mac: boolean): TabShortcut | null {
-  const primary = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-  if (!primary) return null;
-  // Option+U types a dead key on macOS: the key's place says which it is.
-  if (event.altKey) return !event.shiftKey && event.code === "KeyU" ? { action: "toggle-activity" } : null;
-  if (event.shiftKey) {
-    if (event.code === "BracketRight" || event.key === "}") return { action: "next-tab" };
-    if (event.code === "BracketLeft" || event.key === "{") return { action: "previous-tab" };
-    if (event.code === "KeyT" || event.key.toLowerCase() === "t") return { action: "reopen-tab" };
-    return null;
+/** The shared table's action for each tab shortcut. */
+export const TAB_SHORTCUT_ACTIONS: Readonly<Record<string, TabShortcut>> = {
+  "app.newChat": { action: "new-chat" },
+  "tabs.reopen": { action: "reopen-tab" },
+  "app.openSettings": { action: "open-settings" },
+  "app.toggleActivity": { action: "toggle-activity" },
+  "tabs.next": { action: "next-tab" },
+  "tabs.previous": { action: "previous-tab" },
+  ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`tabs.select${i + 1}`, { action: "select-tab", index: i + 1 }])),
+  "tabs.selectLast": { action: "select-tab", index: 9 },
+};
+
+/** The tab shortcut a key press fires with `resolved`'s keys, or null. */
+export function shortcutForKey(event: KeyEventLike, resolved: ResolvedBindings): TabShortcut | null {
+  const test = (stroke: Parameters<typeof strokeMatches>[0]) => strokeMatches(stroke, event);
+  for (const [id, shortcut] of Object.entries(TAB_SHORTCUT_ACTIONS)) {
+    if (actionFires(resolved, id, test, null)) return shortcut;
   }
-  if (event.key.toLowerCase() === "n") return { action: "new-chat" };
-  if (event.key === "," || event.code === "Comma") return { action: "open-settings" };
-  if (/^[1-9]$/.test(event.key)) return { action: "select-tab", index: Number(event.key) };
   return null;
 }

@@ -616,13 +616,17 @@ def run_foreground() -> int:
 
     # Warm the provider cache in a background thread so the first HTTP
     # request (e.g. /api/providers/list when the user opens /programs)
-    # doesn't have to do the 3-5s probe itself.
+    # doesn't have to do the 3-5s probe itself; then what the first turn
+    # would import once (prewarm.py).
     def _warm_providers() -> None:
         try:
             from openprogram.interfaces.server import runtime_management as rm
             rm._init_providers()
         except Exception as exc:  # noqa: BLE001
             worker_print(f"provider warm-up failed: {exc}")
+            return
+        from openprogram.interfaces.server import prewarm
+        prewarm.run()
 
     threading.Thread(target=_warm_providers, daemon=True, name="provider-warmup").start()
 
@@ -736,6 +740,15 @@ def run_foreground() -> int:
     except Exception as exc:  # noqa: BLE001
         worker_print(f"event bridges failed to install: {exc}")
 
+    # OpenTelemetry export (off by default): spans and metrics from the bus
+    # and the usage ledger, sent to the configured OTLP collector.
+    try:
+        from openprogram.operations.telemetry import install_telemetry
+        if install_telemetry():
+            worker_print("OpenTelemetry export running")
+    except Exception as exc:  # noqa: BLE001
+        worker_print(f"OpenTelemetry export failed to start: {exc}")
+
     # 用户 shell 订阅者 — config.json 顶层 "hooks" 注册到总线（gate 型
     # 事件挂同步闸门，notify 型挂后台命令）。改配置重启生效。
     if not trial:
@@ -815,6 +828,8 @@ def run_foreground() -> int:
         from openprogram.interfaces.server.server import stop_server
         stop_server()
         shutdown_job_runner()
+        from openprogram.operations.telemetry import shutdown_telemetry
+        shutdown_telemetry()
         _clear_boot_attempts()
         lock.release()
         clear_pid_file()

@@ -1,0 +1,634 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>OpenProgram tour</title>
+<style>
+@font-face{font-family:Inter;src:url(inter-latin-wght-normal.woff2);font-weight:100 900}
+:root{--bg:#f5f5f7;--ink:#131317;--ink2:#3a3a40;--muted:#6b6b74;--accent:#2563eb;--panel:#ffffff;
+  --brand:linear-gradient(90deg,#3b82f6,#8b5cf6)}
+*{box-sizing:border-box}
+html,body{margin:0;width:1920px;height:1080px;overflow:hidden;background:var(--bg);font-family:Inter,sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
+#bg{position:absolute;inset:0;overflow:hidden}
+#dots{position:absolute;inset:-60px;background-image:radial-gradient(circle,rgba(10,10,15,.085) 1.2px,transparent 1.6px);background-size:30px 30px}
+.glow{position:absolute;border-radius:50%;filter:blur(90px);opacity:.55}
+#g1{width:900px;height:700px;background:radial-gradient(circle,rgba(59,130,246,.45),transparent 65%)}
+#g2{width:900px;height:800px;background:radial-gradient(circle,rgba(139,92,246,.38),transparent 65%)}
+.scene{position:absolute;inset:0;opacity:0;will-change:transform,opacity,filter}
+.kicker{font-size:19px;font-weight:650;color:var(--accent);letter-spacing:.01em;display:flex;gap:12px;align-items:center}
+.kicker b{font-weight:700;color:#fff;background:var(--accent);border-radius:7px;padding:3px 8px;font-size:15px;font-variant-numeric:tabular-nums}
+h1,h2{margin:0;font-weight:720;letter-spacing:-.04em;color:var(--ink)}
+h2{font-size:78px;line-height:1.02}
+.sub{font-size:25px;line-height:1.5;color:var(--muted);margin:0}
+.g{background:var(--brand);-webkit-background-clip:text;background-clip:text;color:transparent;background-size:220% 100%;padding-bottom:.2em;margin-bottom:-.2em}
+.abs{position:absolute}
+
+/* title + outro */
+.center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;text-align:center}
+.logo{width:118px;height:118px;border-radius:28px;box-shadow:0 30px 60px -20px rgba(59,72,180,.55)}
+.brand{font-size:34px;font-weight:700;letter-spacing:-.01em}
+.title{font-size:112px;line-height:1.02;letter-spacing:-.045em;font-weight:740}
+.title .w{display:inline-block;margin:0 .12em}
+.pill{display:inline-flex;align-items:center;gap:12px;height:58px;padding:0 28px;border-radius:16px;font-size:22px;font-weight:650}
+.pill.dark{background:var(--accent);color:#fff;box-shadow:0 18px 40px -14px rgba(37,99,235,.7)}
+.url{font-size:22px;color:var(--muted)}
+
+/* desktop window */
+.win{position:absolute;border-radius:16px;background:#fff;overflow:hidden;
+  box-shadow:0 2px 6px rgba(10,10,15,.06),0 50px 100px -30px rgba(20,24,60,.38),0 0 0 1px rgba(10,10,15,.06)}
+.chrome{height:36px;display:flex;align-items:center;gap:8px;padding:0 16px;background:#ececf0;border-bottom:1px solid rgba(10,10,15,.06)}
+.chrome i{width:12px;height:12px;border-radius:50%;display:block}
+.screen{position:relative;overflow:hidden;background:#fff}
+.screen img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;opacity:0}
+.cap{position:absolute;left:0;top:0;width:560px}
+.cap .t{font-size:60px;line-height:1.04;font-weight:720;letter-spacing:-.04em}
+.cap .d{font-size:25px;color:var(--muted);margin-top:18px;line-height:1.45}
+.bars{display:flex;gap:8px}
+.bars i{display:block;height:5px;width:56px;border-radius:3px;background:rgba(10,10,15,.1);overflow:hidden;position:relative}
+.bars i s{position:absolute;inset:0;background:var(--accent);transform-origin:left;transform:scaleX(0)}
+
+/* phone */
+.phone{position:absolute;border-radius:62px;background:#0e0e12;padding:13px;
+  box-shadow:0 0 0 2px #2a2a30 inset,0 60px 110px -30px rgba(20,24,60,.55),0 0 0 1px rgba(255,255,255,.04)}
+.phone .ps{position:relative;width:100%;height:100%;border-radius:49px;overflow:hidden;background:#fff}
+.phone .ps img.f{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.island{position:absolute;left:50%;top:12px;width:112px;height:32px;margin-left:-56px;border-radius:20px;background:#0e0e12;z-index:5}
+.notif{position:absolute;left:10px;right:10px;top:52px;border-radius:24px;padding:14px 16px;display:flex;gap:12px;align-items:center;
+  background:rgba(245,245,247,.92);backdrop-filter:blur(20px);box-shadow:0 18px 40px -12px rgba(0,0,0,.35);z-index:6}
+.notif img{width:40px;height:40px;border-radius:10px}
+.notif .nt{font-size:15px;font-weight:650;display:flex;justify-content:space-between}
+.notif .nt span{font-weight:500;color:var(--muted);font-size:13px}
+.notif .nb{font-size:15px;color:var(--ink2);line-height:1.3;margin-top:2px}
+
+/* always-on */
+.bot{position:absolute;width:100px;height:100px;margin:-50px 0 0 -50px}
+.bot svg{width:100%;height:100%;overflow:visible;filter:drop-shadow(0 14px 14px rgba(20,24,60,.18))}
+.card{position:absolute;width:590px;border-radius:22px;background:#fff;padding:20px 22px;display:flex;gap:16px;
+  box-shadow:0 1px 2px rgba(10,10,15,.05),0 24px 50px -20px rgba(20,24,60,.28),0 0 0 1px rgba(10,10,15,.05)}
+.card .av{width:58px;height:58px;flex:none}
+.card .av svg{width:100%;height:100%;overflow:visible}
+.card .who{font-size:19px;font-weight:680;display:flex;gap:10px;align-items:baseline}
+.card .who span{font-size:15px;color:var(--muted);font-weight:500}
+.card .msg{font-size:20px;line-height:1.4;color:var(--ink2);margin-top:4px}
+.card .acts{display:flex;gap:8px;margin-top:12px}
+.card .acts u{text-decoration:none;font-size:15px;font-weight:620;padding:7px 14px;border-radius:9px;background:#f0f0f3;color:var(--ink2)}
+.card .acts u.p{background:var(--accent);color:#fff}
+.chip{display:inline-flex;align-items:center;gap:10px;height:46px;padding:0 18px;border-radius:13px;background:#fff;font-size:18px;font-weight:600;color:var(--ink2);
+  box-shadow:0 1px 3px rgba(0,0,0,.08),0 0 0 1px rgba(10,10,15,.05)}
+.chip svg{width:22px;height:22px}
+.chip em{font-style:normal;color:var(--muted);font-weight:500}
+
+/* devices */
+.laptop .lid{border-radius:22px 22px 10px 10px;background:#0e0e12;padding:14px 14px 18px}
+.laptop .lid .screen{border-radius:8px}
+.laptop .base{height:22px;margin:0 -60px;border-radius:0 0 22px 22px;background:linear-gradient(#d9d9de,#b9b9c0);box-shadow:0 30px 60px -20px rgba(20,24,60,.45)}
+.laptop .base:before{content:"";display:block;width:160px;height:8px;margin:0 auto;border-radius:0 0 8px 8px;background:#a8a8b0}
+.qr{position:absolute;width:330px;border-radius:26px;background:#fff;padding:24px;text-align:center;
+  box-shadow:0 40px 80px -24px rgba(20,24,60,.45),0 0 0 1px rgba(10,10,15,.05)}
+.qr .qh{font-size:21px;font-weight:680;margin-bottom:14px}
+.qr .qf{font-size:16px;color:var(--muted);margin-top:14px}
+.qr .grid{position:relative;width:250px;height:250px;margin:0 auto}
+.qr .scan{position:absolute;left:-10px;right:-10px;height:3px;border-radius:2px;background:var(--accent);box-shadow:0 0 18px 4px rgba(37,99,235,.45)}
+svg.links{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+
+/* apps */
+.core{position:absolute;width:190px;height:190px;margin:-95px 0 0 -95px;border-radius:46px;display:grid;place-items:center;
+  background:#fff;box-shadow:0 40px 80px -20px rgba(59,72,180,.5),0 0 0 1px rgba(10,10,15,.05)}
+.core img{width:150px;height:150px;border-radius:36px}
+.app{position:absolute;width:112px;margin-left:-56px;margin-top:-56px;text-align:center}
+.app img{width:112px;height:112px;border-radius:26px;box-shadow:0 22px 40px -16px rgba(20,24,60,.45);display:block}
+.app .ask{margin:10px auto 0;width:124px;height:30px;border-radius:15px;background:#fff;display:flex;align-items:center;gap:6px;padding:0 10px;
+  font-size:14px;color:var(--muted);box-shadow:0 6px 16px -6px rgba(0,0,0,.2),0 0 0 1px rgba(10,10,15,.06);margin-left:-6px}
+.app .ask b{color:var(--accent);font-size:15px}
+.newapp{position:absolute;width:112px;height:112px;margin:-56px 0 0 -56px;border-radius:26px;border:2.5px dashed rgba(37,99,235,.55);background:rgba(255,255,255,.7);padding:18px 14px;overflow:hidden}
+.newapp i{display:block;height:8px;border-radius:4px;background:rgba(37,99,235,.35);margin-bottom:9px;transform-origin:left}
+.newapp .fill{position:absolute;inset:0;background:linear-gradient(135deg,#3b82f6,#8b5cf6);display:grid;place-items:center;color:#fff;font-weight:700;font-size:19px;letter-spacing:-.01em;text-align:center;line-height:1.1}
+.tag{display:inline-flex;align-items:center;gap:10px;height:42px;padding:0 16px;border-radius:12px;font-size:18px;font-weight:620;color:#6d28d9;background:rgba(139,92,246,.1);box-shadow:0 0 0 1px rgba(139,92,246,.25) inset}
+.tag i{width:8px;height:8px;border-radius:50%;background:#8b5cf6;display:block}
+
+/* mosaic */
+.tile{position:absolute;width:520px}
+.tile .fr{width:520px;height:325px;border-radius:18px;overflow:hidden;background:#fff;
+  box-shadow:0 1px 2px rgba(10,10,15,.05),0 30px 60px -24px rgba(20,24,60,.35),0 0 0 1px rgba(10,10,15,.06)}
+.tile img{width:100%;height:100%;object-fit:cover;display:block}
+.tile .lb{font-size:22px;font-weight:660;margin-top:16px;letter-spacing:-.01em}
+
+/* loop scene */
+.node{position:absolute;width:250px;height:214px;margin:-107px 0 0 -125px;border-radius:30px;background:var(--panel);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  box-shadow:0 1px 2px rgba(10,10,15,.05),0 34px 70px -26px rgba(20,24,60,.38),0 0 0 1px rgba(10,10,15,.06)}
+.node .nl{font-size:23px;font-weight:690;letter-spacing:-.01em}
+.nbot{width:118px;height:118px}.nbot svg{width:100%;height:100%;overflow:visible}
+.apps3{position:relative;width:180px;height:112px}
+.apps3 img{position:absolute;top:10px;width:88px;height:88px;border-radius:21px;box-shadow:0 12px 24px -10px rgba(20,24,60,.5)}
+.apps3 .badge{position:absolute;right:-8px;top:-16px;width:58px;height:58px}
+.apps3 .badge svg{width:100%;height:100%;overflow:visible}
+.elab{position:absolute;transform:translate(-50%,-50%);font-size:21px;font-weight:650;padding:8px 15px;border-radius:11px;background:var(--panel);white-space:nowrap;
+  box-shadow:0 8px 20px -8px rgba(20,24,60,.3),0 0 0 1px rgba(10,10,15,.06)}
+#city{position:absolute;left:0;top:0;width:1920px;height:1080px}
+.title .gg{position:relative;display:inline-block}
+/* dark stage */
+html.dark{--bg:#0b0b0f;--ink:#f3f3f6;--ink2:#cfcfd8;--muted:#9a9aa6;--accent:#4c8dff;--panel:#18181e}
+html.dark #dots{background-image:radial-gradient(circle,rgba(255,255,255,.075) 1.2px,transparent 1.6px)}
+html.dark .glow{opacity:.5}
+html.dark #g1{background:radial-gradient(circle,rgba(59,130,246,.42),transparent 65%)}
+html.dark #g2{background:radial-gradient(circle,rgba(139,92,246,.38),transparent 65%)}
+html.dark .win,html.dark .card,html.dark .chip,html.dark .node,html.dark .tile .fr,html.dark .elab{box-shadow:0 0 0 1px rgba(255,255,255,.09),0 40px 80px -30px rgba(0,0,0,.8)}
+html.dark .chrome{background:#24242b;border-bottom-color:rgba(255,255,255,.06)}
+html.dark .card .acts u{background:#2a2a32;color:var(--ink2)}
+html.dark .card .acts u.p{background:var(--accent);color:#fff}
+html.dark .chip{color:var(--ink2)!important}
+html.dark .phone{box-shadow:0 0 0 2px #34343c inset,0 0 0 1px rgba(255,255,255,.12),0 60px 110px -30px rgba(0,0,0,.9)}
+html.dark .laptop .base{background:linear-gradient(#55555e,#3a3a42)}
+html.dark .laptop .base:before{background:#2c2c33}
+html.dark .laptop .lid{box-shadow:0 0 0 1px rgba(255,255,255,.12)}
+html.dark .qr{box-shadow:0 0 0 1px rgba(255,255,255,.1),0 40px 80px -24px rgba(0,0,0,.8)}
+html.dark .qr .qh{color:#131317}
+html.dark .tag{color:#c4b5fd}
+html.dark .card,html.dark .chip{background:var(--panel)}
+html.dark .notif{background:rgba(32,32,38,.94)}
+html.dark .nt,html.dark .nb{color:var(--ink)}
+html.dark .logo{box-shadow:0 30px 60px -20px rgba(0,0,0,.8),0 0 0 1px rgba(255,255,255,.08)}
+</style></head>
+<body>
+<div id="bg"><div id="dots"></div><div class="glow" id="g1"></div><div class="glow" id="g2"></div></div>
+
+<!-- S1 title -->
+<div class="scene" id="s1"><div class="center">
+  <img class="logo" id="s1logo" src="openprogram-app-icon.svg">
+  <div class="brand" id="s1brand">Open<span class="g">Program</span></div>
+  <div class="title" id="s1title"><span class="w">Agents</span><span class="w g">program</span><span class="w">anything.</span></div>
+  <p class="sub" id="s1sub">Workflows, apps with AI inside, and the agents themselves.</p>
+</div></div>
+
+<!-- S2 one task -->
+<div class="scene" id="s2">
+  <div class="abs" style="left:110px;top:250px;width:570px">
+    <div class="kicker" id="s2k"><b>01</b>One task, start to finish</div>
+    <div style="position:relative;height:330px;margin-top:34px" id="s2caps"></div>
+    <div class="bars" id="s2bars"></div>
+  </div>
+  <div class="win" id="s2win" style="left:740px;top:170px;width:1080px">
+    <div class="chrome"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+    <div class="screen" id="s2screen" style="width:1080px;height:675px"></div>
+  </div>
+</div>
+
+<!-- S3 always-on -->
+<div class="scene" id="s3">
+  <div class="abs" style="left:110px;top:250px;width:520px">
+    <div class="kicker" id="s3k"><b>02</b>Always-on agents</div>
+    <h2 id="s3h" style="margin-top:28px">Bots that work<br>while you're away.</h2>
+    <p class="sub" id="s3s" style="margin-top:26px;width:500px">Give each one a job. It wakes on a schedule or a trigger, does the work and reports back. Anything it drafts waits for your OK.</p>
+  </div>
+  <div id="s3ring"></div>
+  <div class="phone" id="s3phone" style="left:790px;top:150px;width:370px;height:790px">
+    <div class="ps"><div class="island"></div><img class="f" id="s3pimg">
+      <div class="notif" id="s3notif"><img src="openprogram-app-icon.svg"><div style="flex:1"><div class="nt">Butler<span>now</span></div><div class="nb">Your Kyoto flight dropped to $612.</div></div></div>
+    </div>
+  </div>
+  <div id="s3cards"></div>
+</div>
+
+<!-- S4 devices -->
+<div class="scene" id="s4">
+  <div class="abs" style="left:0;right:0;top:92px;text-align:center" id="s4head">
+    <div class="kicker" style="justify-content:center"><b>03</b>Every device</div>
+    <h2 style="margin-top:22px;font-size:72px">Your agents, on every device.</h2>
+  </div>
+  <svg class="links" id="s4links"></svg>
+  <div class="laptop abs" id="s4lap" style="left:250px;top:330px;width:1030px">
+    <div class="lid"><div class="screen" style="width:1002px;height:626px"><img id="s4lapimg" src="fx/desk_spending.jpg" style="opacity:1"></div></div>
+    <div class="base"></div>
+  </div>
+  <div class="phone" id="s4phone" style="left:1390px;top:330px;width:300px;height:640px;border-radius:52px;padding:11px">
+    <div class="ps" style="border-radius:42px"><div class="island" style="width:92px;margin-left:-46px;height:27px;top:10px"></div><img class="f" id="s4pimg">
+      <div class="notif" id="s4notif" style="top:46px;padding:11px 12px;border-radius:20px"><img src="openprogram-app-icon.svg" style="width:34px;height:34px"><div style="flex:1"><div class="nt" style="font-size:13px">OpenProgram<span>now</span></div><div class="nb" style="font-size:13px">Reply ready: monthly spending.</div></div></div>
+    </div>
+  </div>
+  <div class="qr" id="s4qr" style="left:795px;top:380px"><div class="qh">Add device</div><div class="grid" id="s4grid"><div class="scan" id="s4scan"></div></div><div class="qf">Scan with your phone</div></div>
+  <div class="abs" id="s4chips" style="left:0;right:0;top:1000px;display:flex;justify-content:center;gap:14px"></div>
+</div>
+
+<!-- S5 loop -->
+<div class="scene" id="s5">
+  <div class="abs" id="s5text" style="left:110px;top:270px;width:560px">
+    <div class="kicker" id="s5k"><b>05</b>Program anything</div>
+    <h2 id="s5h" style="margin-top:28px">Everything<br>is a program.</h2>
+    <p class="sub" id="s5s" style="margin-top:26px;width:520px">Workflows, apps with AI inside, and the agents themselves. Agents write and rewrite all of them, their own code included.</p>
+  </div>
+  <div id="s5world" class="abs" style="left:0;top:0;width:1920px;height:1080px;transform-origin:1310px 600px">
+    <svg class="links" id="s5links"></svg>
+    <div class="node" id="nAgent"><div class="nbot" id="nAgentBot"></div><div class="nl">Agent</div></div>
+    <div class="node" id="nFlow"><svg id="nFlowSvg" width="170" height="112" viewBox="0 0 170 112"></svg><div class="nl">Workflow</div></div>
+    <div class="node" id="nApp"><div class="apps3"><img src="icons/meetings.png" style="left:0;transform:rotate(-9deg)"><img src="icons/pdf.png" style="left:92px;transform:rotate(9deg)"><img src="icons/research.png" style="left:46px;top:4px;z-index:2"><div class="badge" id="nBadge" style="z-index:3"></div></div><div class="nl">App</div></div>
+    <div id="s5labels"></div>
+  </div>
+</div>
+
+<!-- S6 mosaic -->
+<div class="scene" id="s6">
+  <div class="abs" style="left:150px;top:96px" id="s6head">
+    <div class="kicker"><b>04</b>And everything else</div>
+  </div>
+  <div id="s6grid" class="abs" style="left:0;top:0;width:1920px;height:1080px"></div>
+</div>
+
+<!-- S7 outro -->
+<div class="scene" id="s7">
+  <canvas id="city" width="1920" height="1080"></canvas>
+  <div class="center">
+  <img class="logo" id="s7logo" src="openprogram-app-icon.svg">
+  <div class="title" id="s7title" style="font-size:112px"><span class="w" id="s7a">Agents</span><span class="w gg" id="s7pw"><span class="g" id="s7prog">program</span></span><span class="w" id="s7b">anything.</span></div>
+  <p class="sub" id="s7sub">Workflows, apps with AI inside, and the agents themselves.</p>
+  <div id="s7cta" style="display:flex;gap:16px;align-items:center;margin-top:10px"><span class="pill dark">Download for macOS, Windows and Linux</span></div>
+  <div class="url" id="s7url">fzkuji.github.io/OpenProgram</div>
+  </div>
+</div>
+
+<script type="module">
+import { renderAvatarSvg, examples } from "./lib/index.js";
+import { GALLERY_DEFINITIONS } from "./gallery.js";
+import { QR } from "./qr.js";
+
+const DEF = new Map([...examples, ...GALLERY_DEFINITIONS].map(d => [d.id, d]));
+const $ = (s) => document.querySelector(s);
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, x) => a + (b - a) * x;
+const p = (t, a, b) => clamp((t - a) / (b - a));
+const outExpo = (x) => (x >= 1 ? 1 : 1 - Math.pow(2, -10 * x));
+const outCubic = (x) => 1 - Math.pow(1 - x, 3);
+const inOutCubic = (x) => (x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const spring = (x) => (x <= 0 ? 0 : x >= 1.6 ? 1 : 1 - Math.exp(-6.5 * x) * Math.cos(10.5 * x));
+const pending = [];
+function frame(img, dir, n, local, opts = {}) {
+  const i = clamp(Math.floor(local * 30), 0, n - 1) + 1;
+  const src = `fx/${dir}/${String(i).padStart(4, "0")}.jpg`;
+  if (img.dataset.src !== src) { img.dataset.src = src; img.src = src; pending.push(img.decode().catch(() => {})); }
+}
+function bot(el, shape, color, time, size) {
+  const svg = renderAvatarSvg(DEF.get(shape), { color, eyeColor: "#ffffff", time, size });
+  el.innerHTML = svg;
+}
+function scene(el, t, a, b, fi = .55, fo = .45, drift = 1) {
+  const vin = outCubic(p(t, a, a + fi)), vout = inOutCubic(p(t, b - fo, b));
+  const on = t >= a - .01 && t <= b + .01;
+  el.style.display = on ? "block" : "none";
+  if (!on) return false;
+  el.style.opacity = vin * (1 - vout);
+  const s = lerp(1.035, 1, vin) * lerp(1, .965, vout);
+  el.style.transform = `scale(${s}) translateY(${(1 - vin) * 18 * drift - vout * 24 * drift}px)`;
+  el.style.filter = (vin < 1 || vout > 0) ? `blur(${(1 - vin) * 10 + vout * 10}px)` : "none";
+  return true;
+}
+function rise(el, t, a, dur = .8, dy = 46, blur = 10) {
+  const x = outExpo(p(t, a, a + dur));
+  el.style.opacity = x; el.style.transform = `translateY(${(1 - x) * dy}px)`;
+  el.style.filter = x < 1 ? `blur(${(1 - x) * blur}px)` : "none";
+}
+
+/* ---------- build DOM ---------- */
+// S2
+const CAPS = [
+  ["Ask in plain words.", "One message is enough to start."],
+  ["It plans its own steps.", "A checklist it keeps up to date as it works."],
+  ["Sub-agents split the work.", "Two agents on one dataset, side by side."],
+  ["Every step, on a context graph.", "Open, rewind or branch from any step."],
+  ["It opens what it built.", "In the App's own browser."],
+];
+const SEG = [[.25, 2.25, "d1", 60, "62% 100%", 1.35, 1.6], [2.25, 4.15, "d2", 57, "55% 20%", 1.45, 1.7], [4.15, 6.05, "d3", 58, "55% 38%", 1.35, 1.55], [6.05, 7.95, "d4", 57, "60% 50%", 1.6, 1.95], [7.95, 9.6, "d5", 60, "60% 30%", 1.1, 1.25]];
+const caps = $("#s2caps"), bars = $("#s2bars"), scr = $("#s2screen");
+CAPS.forEach(([t, d]) => { const c = document.createElement("div"); c.className = "cap"; c.innerHTML = `<div class="t">${t}</div><div class="d">${d}</div>`; caps.appendChild(c);
+  const b = document.createElement("i"); b.innerHTML = "<s></s>"; bars.appendChild(b);
+  const im = document.createElement("img"); scr.appendChild(im); });
+// S3
+const RING = [["cat", "#14b8a6"], ["chat", "#1a7cff"], ["book", "#8b5cf6"], ["magnifier", "#ff6a1a"], ["rocket", "#f0384a"], ["shield", "#14b8a6"], ["brain", "#f0409c"], ["mug", "#f6a117"], ["camera", "#1fbf68"], ["sprout", "#1fbf68"], ["paint-brush", "#1a7cff"]];
+const ringEl = $("#s3ring"); const ringBots = RING.map(() => { const d = document.createElement("div"); d.className = "bot"; ringEl.appendChild(d); return d; });
+const CARDS = [
+  [0, "Butler", "7:02", "Your Kyoto flight dropped to $612. Hold a seat?", ["Hold it", "Later"]],
+  [7, "Inbox Triage", "8:15", "Three replies drafted. Nothing is sent until you approve.", ["Review", ""]],
+  [6, "Research Desk", "9:00", "This week's brief: five new papers on agent memory.", null],
+  [5, "PR Verifier", "10:41", "The fix passes its tests and its spec. Ready to ship.", ["Ship", "Details"]],
+];
+const cardsEl = $("#s3cards"); const cardEls = CARDS.map(([bi, who, time, msg, acts], i) => {
+  const c = document.createElement("div"); c.className = "card"; c.style.left = "1250px"; c.style.top = (178 + i * 186) + "px";
+  c.innerHTML = `<div class="av"></div><div style="flex:1"><div class="who">${who}<span>${time}</span></div><div class="msg">${msg}</div>${acts ? `<div class="acts">${acts.filter(Boolean).map((a, k) => `<u class="${k ? "" : "p"}">${a}</u>`).join("")}</div>` : ""}</div>`;
+  cardsEl.appendChild(c); return c; });
+// S4
+(function () { const g = $("#s4grid"); const n = QR.length, cell = 250 / n;
+  let svg = `<svg width="250" height="250" viewBox="0 0 250 250">`;
+  QR.forEach((row, y) => [...row].forEach((v, x) => { if (v === "1") svg += `<rect x="${(x * cell).toFixed(2)}" y="${(y * cell).toFixed(2)}" width="${(cell + .3).toFixed(2)}" height="${(cell + .3).toFixed(2)}" rx="${(cell * .18).toFixed(2)}" fill="#131317"/>`; }));
+  g.insertAdjacentHTML("afterbegin", svg + "</svg>"); })();
+const ICON = {
+  laptop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 19h20"/></svg>',
+  phone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>',
+  server: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>',
+  term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>',
+};
+const CHIPS = [["laptop", "MacBook", "this computer"], ["phone", "iPhone", "paired"], ["server", "Studio Mac", "can operate"], ["term", "Linux box", "over SSH"]];
+const chipEls = CHIPS.map(([ic, a, b]) => { const c = document.createElement("span"); c.className = "chip"; c.innerHTML = `${ICON[ic]}${a}<em>${b}</em>`; c.style.color = "#3a3a40"; $("#s4chips").appendChild(c); return c; });
+// S5
+const NODES = { A: [1310, 360], F: [990, 800], P: [1630, 800] };
+["A", "F", "P"].forEach(k => { const el = $({ A: "#nAgent", F: "#nFlow", P: "#nApp" }[k]); el.style.left = NODES[k][0] + "px"; el.style.top = NODES[k][1] + "px"; });
+const EDGES = [["A", "F", "writes", "#8b5cf6", 1.7], ["F", "A", "runs agents", "#3b82f6", 2.4], ["A", "P", "builds", "#8b5cf6", 3.1], ["P", "A", "has an agent inside", "#3b82f6", 3.8]];
+const SELF = { at: 4.7, label: "rewrites itself" };
+const labEls = [...EDGES.map(e => e[2]), SELF.label].map((txt, i) => { const d = document.createElement("div"); d.className = "elab"; d.textContent = txt; d.style.color = i === 4 ? "#7c3aed" : (EDGES[i][3] === "#8b5cf6" ? "#7c3aed" : "#2563eb"); $("#s5labels").appendChild(d); return d; });
+function edgeGeom(a, b) {
+  const [ax, ay] = NODES[a], [bx, by] = NODES[b]; const dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy); const ux = dx / L, uy = dy / L, nx = -uy, ny = ux;
+  const r = 150, off = 30, bul = 40;
+  const S = [ax + ux * r + nx * off, ay + uy * r + ny * off], E = [bx - ux * r + nx * off, by - uy * r + ny * off];
+  const C = [(S[0] + E[0]) / 2 + nx * bul, (S[1] + E[1]) / 2 + ny * bul];
+  return { S, C, E, n: [nx, ny] };
+}
+const qpt = (g, u) => [(1 - u) * (1 - u) * g.S[0] + 2 * (1 - u) * u * g.C[0] + u * u * g.E[0], (1 - u) * (1 - u) * g.S[1] + 2 * (1 - u) * u * g.C[1] + u * u * g.E[1]];
+const FLOW_N = [[22, 22], [85, 22], [148, 22], [54, 90], [116, 90]], FLOW_E = [[0, 1], [1, 2], [0, 3], [1, 3], [1, 4], [2, 4], [3, 4]];
+// city
+const rnd = (() => { let x = 1234567; return () => ((x = (x * 1103515245 + 12345) % 2147483648) / 2147483648); })();
+const CITY = []; const CN = 13;
+for (let i = -CN; i <= CN; i++) for (let j = -CN; j <= CN; j++) {
+  const d = Math.hypot(i, j); if (d > CN + .5) continue;
+  const tall = rnd() < .12 ? 2.6 : 1;
+  CITY.push({ i, j, h: (18 + rnd() * 70 + Math.max(0, 9 - d) * 9) * tall, d, ph: rnd() * 6.28, hue: rnd(), lines: Array.from({ length: 14 }, () => [rnd(), .25 + rnd() * .7, rnd()]) });
+}
+CITY.sort((a, b) => (a.i + a.j) - (b.i + b.j));
+const RAIN = Array.from({ length: 90 }, () => ({ x: rnd() * 1920, sp: 160 + rnd() * 340, off: rnd() * 2000, n: 10 + Math.floor(rnd() * 16), seed: Math.floor(rnd() * 999) }));
+const GLY = "01{}()<>=;:/*+-#$&agentprogramdefclassselfreturn";
+const city = $("#city"), cctx = city.getContext("2d");
+const off1 = document.createElement("canvas"); off1.width = 1920; off1.height = 1080; const octx = off1.getContext("2d");
+let WORD = null; // final geometry of the word "program"
+function measureWord() {
+  const s7 = $("#s7"); const prev = [s7.style.display, s7.style.transform, s7.style.opacity];
+  s7.style.display = "block"; s7.style.transform = "none"; s7.style.opacity = 0;
+  const el = $("#s7prog"); el.style.transform = "none"; const r = el.getBoundingClientRect();
+  const cs = getComputedStyle(el); const font = `${cs.fontWeight} ${cs.fontSize} Inter`;
+  const m = document.createElement("canvas").getContext("2d"); m.font = font; m.letterSpacing = cs.letterSpacing;
+  const mt = m.measureText("program");
+  const base = r.top + (r.height - parseFloat(cs.paddingBottom) - (mt.fontBoundingBoxAscent + mt.fontBoundingBoxDescent)) / 2 + mt.fontBoundingBoxAscent;
+  WORD = { x: r.left, y: base, font, ls: cs.letterSpacing, w: r.width };
+  // anchor: middle of the stem of "p", at x-height middle
+  const t = document.createElement("canvas"); t.width = 1920; t.height = 1080; const tc = t.getContext("2d");
+  tc.textAlign = "left"; tc.font = font; tc.letterSpacing = cs.letterSpacing; tc.fillText("program", WORD.x, WORD.y);
+  const yy = Math.round(WORD.y - parseFloat(cs.fontSize) * .26);
+  const row = tc.getImageData(0, yy, 1920, 1).data; let a = -1, b = -1;
+  for (let x = Math.floor(WORD.x); x < 1920; x++) { const on = row[x * 4 + 3] > 128; if (on && a < 0) a = x; if (!on && a >= 0) { b = x; break; } }
+  WORD.ax = (a + b) / 2; WORD.ay = yy;
+  [s7.style.display, s7.style.transform, s7.style.opacity] = prev; window.WORD = WORD;
+}
+function drawCity(ctx, l, zoom, alphaRain) {
+  const dark = document.documentElement.classList.contains("dark");
+  const g = ctx.createRadialGradient(960, 560, 50, 960, 560, 1200);
+  g.addColorStop(0, "#0d1840"); g.addColorStop(1, "#04060f");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 1920, 1080);
+  const s = 34 * zoom, cx = 960, cy = 600;
+  for (const b of CITY) {
+    const grow = outCubic(clamp((l - .1 - b.d * .055) / .9));
+    if (grow <= 0) continue;
+    const h = b.h * grow * zoom * (1 + Math.sin(l * 1.3 + b.ph) * .02);
+    const x = cx + (b.i - b.j) * s * .866, y = cy + (b.i + b.j) * s * .5;
+    const w = s * .78; const hw = w * .866, hh = w * .5;
+    if (x < -200 || x > 2120 || y - h > 1300 || y < -200) continue;
+    // left face
+    ctx.fillStyle = `rgba(${18 + b.hue * 20},${34 + b.hue * 20},${92 + b.hue * 40},1)`;
+    ctx.beginPath(); ctx.moveTo(x - hw, y - h); ctx.lineTo(x, y + hh - h); ctx.lineTo(x, y + hh); ctx.lineTo(x - hw, y); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = `rgba(${28 + b.hue * 24},${50 + b.hue * 24},${128 + b.hue * 50},1)`;
+    ctx.beginPath(); ctx.moveTo(x + hw, y - h); ctx.lineTo(x, y + hh - h); ctx.lineTo(x, y + hh); ctx.lineTo(x + hw, y); ctx.closePath(); ctx.fill();
+    // code lines on the faces
+    const step = Math.max(3, 5.5 * zoom); const nl = Math.min(14, Math.floor(h / step) - 1);
+    ctx.lineWidth = Math.max(.8, 1.5 * zoom);
+    for (let k = 0; k < nl; k++) {
+      const [c, len, ind] = b.lines[k]; const yy = -h + (k + 1) * step;
+      ctx.strokeStyle = c < .5 ? `rgba(110,170,255,${.35 + .5 * ((Math.sin(l * 4 + k + b.ph) + 1) / 2)})` : `rgba(180,150,255,${.3 + .4 * c})`;
+      const t0 = .12 + ind * .3, t1 = Math.min(.95, t0 + len * .6);
+      ctx.beginPath(); ctx.moveTo(x - hw + hw * t0, y + yy + hh * t0); ctx.lineTo(x - hw + hw * t1, y + yy + hh * t1); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x + hw * (1 - t0), y + yy + hh * t0); ctx.lineTo(x + hw * (1 - t1), y + yy + hh * t1); ctx.stroke();
+    }
+    // top
+    const glow = .55 + .45 * Math.sin(l * 2 + b.ph);
+    ctx.fillStyle = `rgba(${70 + glow * 60},${120 + glow * 60},255,1)`;
+    ctx.beginPath(); ctx.moveTo(x, y - hh - h); ctx.lineTo(x + hw, y - h); ctx.lineTo(x, y + hh - h); ctx.lineTo(x - hw, y - h); ctx.closePath(); ctx.fill();
+  }
+  // rain
+  if (alphaRain > 0) {
+    ctx.font = "600 17px ui-monospace, Menlo, monospace"; ctx.textAlign = "center";
+    for (const r of RAIN) {
+      const head = ((l * r.sp + r.off) % 1500) - 200;
+      for (let k = 0; k < r.n; k++) {
+        const y = head - k * 21; if (y < -20 || y > 1100) continue;
+        const ch = GLY[(r.seed + k * 7 + Math.floor(l * 9 + k)) % GLY.length];
+        ctx.fillStyle = k === 0 ? `rgba(220,235,255,${alphaRain})` : `rgba(90,150,255,${alphaRain * (1 - k / r.n) * .8})`;
+        ctx.fillText(ch, r.x, y);
+      }
+    }
+  }
+}
+// S6
+const TILES = [["m_tasks", 78, "Scheduled tasks"], ["m_skills", 84, "Skills and MCP"], ["m_models", 117, "337 model providers"], ["m_graph", 126, "Context graph"], ["m_browser", 108, "Built-in browser"], ["m_agents", 105, "Agents for every job"]];
+const tileEls = TILES.map(([dir, n, lb], i) => { const d = document.createElement("div"); d.className = "tile"; d.style.left = (150 + (i % 3) * 572) + "px"; d.style.top = (190 + Math.floor(i / 3) * 418) + "px";
+  d.innerHTML = `<div class="fr"><img></div><div class="lb">${lb}</div>`; $("#s6grid").appendChild(d); return d; });
+
+const FIN = 41.4;
+const T = { s1: [0, 3.4], s2: [3.2, 13.2], s3: [13.0, 21.0], s4: [20.8, 28.6], s6: [28.4, 33.4], s5: [33.2, FIN + 1.7], s7: [FIN, FIN + 7.6] };
+window.DURATION = FIN + 7.6;
+window.THEME = new URLSearchParams(location.search).get("theme") || "light";
+if (window.THEME === "dark") document.documentElement.classList.add("dark");
+
+window.renderAt = async function (t) {
+  pending.length = 0;
+  // background drift
+  $("#dots").style.transform = `translate(${(t * 7) % 30}px, ${(t * 4) % 30}px)`;
+  $("#g1").style.transform = `translate(${-200 + Math.sin(t * .23) * 160}px, ${-180 + Math.cos(t * .19) * 120}px)`;
+  $("#g2").style.transform = `translate(${1250 + Math.cos(t * .17) * 180}px, ${500 + Math.sin(t * .21) * 140}px)`;
+
+  /* S1 */
+  if (scene($("#s1"), t, ...T.s1, .01, .45)) {
+    const l = t - T.s1[0]; const x = spring(p(l, .1, 1.1) * 1.6);
+    $("#s1logo").style.transform = `scale(${lerp(.4, 1, x)}) rotate(${(1 - x) * -12}deg)`; $("#s1logo").style.opacity = outCubic(p(l, .1, .5));
+    $("#s1logo").style.filter = `blur(${(1 - outCubic(p(l, .1, .7))) * 14}px)`;
+    rise($("#s1brand"), l, .45, .7, 20, 6);
+    [...$("#s1title").children].forEach((w, i) => rise(w, l, .7 + i * .12, .9, 70, 14));
+    $("#s1title .g").style.backgroundPosition = `${lerp(100, 0, inOutCubic(p(l, 1.1, 2.4)))}% 0`;
+    rise($("#s1sub"), l, 1.6, .8, 24, 6);
+  }
+
+  /* S2 */
+  if (scene($("#s2"), t, ...T.s2)) {
+    const l = t - T.s2[0];
+    rise($("#s2k"), l, .1, .7, 20, 4);
+    const w = outExpo(p(l, 0, 1.1));
+    $("#s2win").style.transform = `perspective(2200px) translateX(${(1 - w) * 160}px) rotateY(${lerp(-13, -4, w) + p(l, 1.1, 10) * 3}deg) scale(${lerp(.94, 1, w) * lerp(1, 1.025, p(l, 1, 10))})`;
+    $("#s2win").style.opacity = outCubic(p(l, 0, .6));
+    const imgs = [...scr.children], capEls = [...caps.children], barEls = [...bars.children];
+    SEG.forEach(([a, b, dir, n, origin, z0, z1], i) => {
+      const fadeIn = i === 0 ? 1 : outCubic(p(l, a - .12, a + .18));
+      const fadeOut = i === SEG.length - 1 ? 0 : p(l, b - .12, b + .18);
+      const vis = l >= a - .15 && l <= b + .2;
+      imgs[i].style.opacity = vis ? fadeIn : 0; imgs[i].style.zIndex = i;
+      if (vis) { frame(imgs[i], dir, n, l - a); const z = lerp(z0, z1, inOutCubic(p(l, a, b + .2))); imgs[i].style.transformOrigin = origin; imgs[i].style.transform = `scale(${z})`; }
+      // captions
+      const ci = outExpo(p(l, a, a + .55)), co = inOutCubic(p(l, b - .05, b + .3));
+      const last = i === SEG.length - 1;
+      const c = capEls[i]; const cOut = last ? 0 : co;
+      c.style.opacity = (l >= a ? ci : 0) * (1 - cOut);
+      c.style.transform = `translateY(${(1 - ci) * 50 - cOut * 40}px)`;
+      c.style.filter = (ci < 1 || cOut > 0) ? `blur(${(1 - ci) * 8 + cOut * 8}px)` : "none";
+      barEls[i].firstChild.style.transform = `scaleX(${p(l, a, b)})`;
+    });
+  }
+
+  /* S3 */
+  if (scene($("#s3"), t, ...T.s3)) {
+    const l = t - T.s3[0];
+    rise($("#s3k"), l, .05, .7, 20, 4); rise($("#s3h"), l, .15, .9, 50, 10); rise($("#s3s"), l, .35, .9, 30, 6);
+    const ph = spring(p(l, .1, 1.2) * 1.6);
+    $("#s3phone").style.transform = `translateY(${(1 - ph) * 140}px) rotate(${(1 - ph) * 4}deg)`; $("#s3phone").style.opacity = outCubic(p(l, .1, .5));
+    frame($("#s3pimg"), "p1", 90, l - .5);
+    const nb = spring(p(l, 4.3, 5.3) * 1.6) * (1 - inOutCubic(p(l, 6.9, 7.3)));
+    $("#s3notif").style.transform = `translateY(${(1 - nb) * -130}px) scale(${lerp(.92, 1, nb)})`; $("#s3notif").style.opacity = clamp(nb * 1.4);
+    // ring of bots around the phone
+    const cx = 975, cy = 560, rx = 290, ry = 110;
+    const hopFor = new Map(CARDS.map(([bi], k) => [bi, 2.0 + k * 1.15]));
+    ringBots.forEach((el, i) => {
+      const ang = (i / RING.length) * Math.PI * 2 + l * .42 - .6;
+      const depth = Math.sin(ang); // 1 = front
+      const appear = spring(p(l, .6 + i * .09, 1.6 + i * .09) * 1.6);
+      const hopAt = hopFor.get(i); const hop = hopAt ? Math.sin(Math.PI * p(l, hopAt - .35, hopAt + .25)) : 0;
+      const bob = Math.sin(l * 2.2 + i * 1.7) * 6;
+      const x = cx + Math.cos(ang) * rx, y = cy + depth * ry + bob - hop * 46 - 0;
+      const sc = lerp(.55, 1.05, (depth + 1) / 2) * appear * (1 + hop * .18);
+      el.style.left = x + "px"; el.style.top = y + "px"; el.style.transform = `scale(${sc})`;
+      el.style.zIndex = depth > 0 ? 20 : 1; el.style.opacity = clamp(appear) * lerp(.55, 1, (depth + 1) / 2);
+      bot(el, RING[i][0], RING[i][1], l + i * .7, 100);
+    });
+    $("#s3phone").style.zIndex = 10;
+    cardEls.forEach((c, k) => {
+      const a = 2.0 + k * 1.15; const x = spring(p(l, a, a + 1) * 1.6);
+      c.style.opacity = clamp(x * 1.6); c.style.transform = `translateX(${(1 - x) * -140}px) scale(${lerp(.9, 1, x)})`; c.style.zIndex = 30;
+      bot(c.querySelector(".av"), RING[CARDS[k][0]][0], RING[CARDS[k][0]][1], l + k, 58);
+    });
+  }
+
+  /* S4 */
+  if (scene($("#s4"), t, ...T.s4)) {
+    const l = t - T.s4[0];
+    rise($("#s4head"), l, .05, .8, 36, 8);
+    const lp = outExpo(p(l, .3, 1.3));
+    $("#s4lap").style.transform = `perspective(2400px) translateY(${(1 - lp) * 120}px) rotateX(${(1 - lp) * 14}deg)`; $("#s4lap").style.opacity = outCubic(p(l, .3, .8));
+    // QR pairing card
+    const q = spring(p(l, 1.1, 2.1) * 1.6), qout = inOutCubic(p(l, 2.7, 3.35));
+    const qx = lerp(0, 640, qout), qy = lerp(0, 120, qout), qs = lerp(lerp(.6, 1, q), .3, qout);
+    $("#s4qr").style.transform = `translate(${qx}px, ${qy}px) scale(${qs})`; $("#s4qr").style.opacity = clamp(q * 1.5) * (1 - p(l, 3.1, 3.35));
+    $("#s4scan").style.top = (125 + Math.sin(l * 3.4) * 120) + "px";
+    const ph = spring(p(l, 2.9, 3.9) * 1.6);
+    $("#s4phone").style.transform = `translateX(${(1 - ph) * 220}px) rotate(${(1 - ph) * 6}deg)`; $("#s4phone").style.opacity = outCubic(p(l, 2.9, 3.3));
+    frame($("#s4pimg"), "p2", 136, l - 3.1);
+    const nb = spring(p(l, 5.0, 6.0) * 1.6);
+    $("#s4notif").style.transform = `translateY(${(1 - nb) * -110}px)`; $("#s4notif").style.opacity = clamp(nb * 1.4);
+    // link between laptop and phone
+    const lk = p(l, 3.4, 4.2);
+    const x1 = 1270, y1 = 560, x2 = 1400, y2 = 560;
+    let s = "";
+    if (lk > 0) {
+      const path = `M${x1} ${y1} C ${x1 + 60} ${y1 - 120}, ${x2 - 60} ${y2 - 120}, ${x2} ${y2}`;
+      s += `<path d="${path}" fill="none" stroke="rgba(37,99,235,.55)" stroke-width="3" stroke-dasharray="7 9" stroke-dashoffset="${-l * 40}" opacity="${lk}"/>`;
+      for (let k = 0; k < 3; k++) { const u = ((l * .7 + k / 3) % 1); const b = (u2) => [Math.pow(1 - u2, 3) * x1 + 3 * Math.pow(1 - u2, 2) * u2 * (x1 + 60) + 3 * (1 - u2) * u2 * u2 * (x2 - 60) + u2 * u2 * u2 * x2, Math.pow(1 - u2, 3) * y1 + 3 * Math.pow(1 - u2, 2) * u2 * (y1 - 120) + 3 * (1 - u2) * u2 * u2 * (y2 - 120) + u2 * u2 * u2 * y2];
+        const [px, py] = b(u); s += `<circle cx="${px}" cy="${py}" r="6" fill="#3b82f6" opacity="${lk}"/>`; }
+    }
+    $("#s4links").innerHTML = s;
+    chipEls.forEach((c, i) => rise(c, l, 5.2 + i * .12, .7, 30, 6));
+  }
+
+  /* S5 */
+  if (scene($("#s5"), t, T.s5[0], T.s5[1], .55, .01)) {
+    const l = t - T.s5[0];
+    rise($("#s5k"), l, .05, .7, 20, 4); rise($("#s5h"), l, .15, .9, 50, 10); rise($("#s5s"), l, .35, .9, 30, 6);
+    const ids = { A: "#nAgent", F: "#nFlow", P: "#nApp" };
+    [["A", .4], ["F", .7], ["P", 1.0]].forEach(([k, a]) => { const x = spring(p(l, a, a + 1) * 1.6); const el = $(ids[k]); el.style.opacity = clamp(x * 1.6); el.style.transform = `scale(${lerp(.5, 1, x)}) translateY(${Math.sin(l * 1.8 + a * 5) * 4}px)`; });
+    const hop = Math.sin(Math.PI * p(l, SELF.at + .3, SELF.at + 1.0));
+    $("#nAgentBot").style.transform = `translateY(${-hop * 16}px) rotate(${hop * 8}deg)`;
+    bot($("#nAgentBot"), "chat", "#1a7cff", l, 118);
+    const bd = spring(p(l, 4.25, 5.0) * 1.6); const be = $("#nBadge"); be.style.opacity = clamp(bd * 1.6); be.style.transform = `scale(${lerp(.2, 1, bd)})`;
+    bot(be, "sprout", "#1fbf68", l + 2, 58);
+    // workflow mini graph
+    let fs = ""; const act = Math.floor(l * 2.2) % FLOW_N.length;
+    FLOW_E.forEach(([a, b]) => fs += `<line x1="${FLOW_N[a][0]}" y1="${FLOW_N[a][1]}" x2="${FLOW_N[b][0]}" y2="${FLOW_N[b][1]}" stroke="rgba(37,99,235,.35)" stroke-width="3"/>`);
+    FLOW_N.forEach(([x, y], k) => fs += `<circle cx="${x}" cy="${y}" r="${k === act ? 13 : 11}" fill="${k === act ? "#3b82f6" : "#fff"}" stroke="#3b82f6" stroke-width="3"/>`);
+    $("#nFlowSvg").innerHTML = fs;
+    // edges
+    let sv = `<defs><marker id="ahv" viewBox="0 0 10 10" refX="6" refY="5" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8b5cf6"/></marker><marker id="ahb" viewBox="0 0 10 10" refX="6" refY="5" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" orient="auto"><path d="M0 0L10 5L0 10z" fill="#3b82f6"/></marker></defs>`;
+    EDGES.forEach(([a, b, , col, at], i) => {
+      const g = edgeGeom(a, b); const x = inOutCubic(p(l, at, at + .65)); if (x <= 0) { labEls[i].style.opacity = 0; return; }
+      const mk = col === "#8b5cf6" ? "ahv" : "ahb";
+      sv += `<path d="M${g.S[0]} ${g.S[1]} Q ${g.C[0]} ${g.C[1]} ${g.E[0]} ${g.E[1]}" pathLength="1" fill="none" stroke="${col}" stroke-width="4" stroke-linecap="round" stroke-dasharray="1 1" stroke-dashoffset="${1 - x}"${x > .97 ? ` marker-end="url(#${mk})"` : ""}/>`;
+      if (x >= 1) for (let k = 0; k < 2; k++) { const [px, py] = qpt(g, ((l - at) * .55 + k / 2) % 1); sv += `<circle cx="${px}" cy="${py}" r="6" fill="${col}"/>`; }
+      const m = qpt(g, .5); const lb = labEls[i]; const lx = outExpo(p(l, at + .35, at + 1.0));
+      lb.style.left = (m[0] + g.n[0] * 62) + "px"; lb.style.top = (m[1] + g.n[1] * 44) + "px"; lb.style.opacity = lx; lb.style.transform = `translate(-50%,-50%) scale(${lerp(.7, 1, lx)})`;
+    });
+    { const [ax, ay] = NODES.A; const x = inOutCubic(p(l, SELF.at, SELF.at + .8));
+      const d = `M${ax - 62} ${ay - 112} C ${ax - 175} ${ay - 300}, ${ax + 175} ${ay - 300}, ${ax + 62} ${ay - 112}`;
+      if (x > 0) sv += `<path d="${d}" pathLength="1" fill="none" stroke="#8b5cf6" stroke-width="4" stroke-linecap="round" stroke-dasharray="1 1" stroke-dashoffset="${1 - x}"${x > .97 ? ' marker-end="url(#ahv)"' : ""}/>`;
+      const lb = labEls[4]; const lx = outExpo(p(l, SELF.at + .5, SELF.at + 1.1)); lb.style.left = ax + "px"; lb.style.top = (ay - 262) + "px"; lb.style.opacity = lx; lb.style.transform = `translate(-50%,-50%) scale(${lerp(.7, 1, lx)})`; }
+    $("#s5links").innerHTML = sv;
+    // finale: the camera pulls back; everything shrinks into the city
+    const f = inOutCubic(p(t, FIN - .2, FIN + 1.5));
+    $("#s5world").style.transform = `scale(${lerp(1, .16, f)})`;
+    $("#s5world").style.filter = f > 0 ? `blur(${f * 3}px)` : "none";
+    $("#s5text").style.opacity = 1 - p(t, FIN - .3, FIN + .4);
+    $("#s5text").style.transform = `translateX(${-p(t, FIN - .3, FIN + .6) * 60}px)`;
+  }
+
+  /* S6 */
+  if (scene($("#s6", ), t, ...T.s6)) {
+    const l = t - T.s6[0];
+    rise($("#s6head"), l, .05, .6, 20, 4);
+    $("#s6grid").style.transform = `scale(${lerp(1.04, 1, outCubic(p(l, 0, 4.5)))})`;
+    tileEls.forEach((d, i) => {
+      const a = .15 + i * .1; const x = outExpo(p(l, a, a + 1));
+      d.style.opacity = x; d.style.transform = `perspective(1600px) translateY(${(1 - x) * 80}px) rotateX(${(1 - x) * 28}deg)`;
+      frame(d.querySelector("img"), TILES[i][0], TILES[i][1], l - a);
+    });
+  }
+
+  /* S7 */
+  if (scene($("#s7"), t, T.s7[0], T.s7[1] + 1, .01, .01)) {
+    if (!WORD) measureWord();
+    const l = t - T.s7[0];
+    $("#s7").style.transform = "none"; $("#s7").style.filter = "none";
+    // phase A (0-1.7): the city fades in around the shrinking scene and grows, camera rising
+    // phase B (1.7-3.9): the whole view shrinks into the letters of "program"
+    const zoomE = inOutCubic(p(l, 0, 4.2));
+    const zoom = Math.exp(lerp(Math.log(2.3), Math.log(.62), zoomE));
+    const cityA = 1;
+    const mB = inOutCubic(p(l, 1.7, 3.9));
+    const ctx = cctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = "source-over"; ctx.clearRect(0, 0, 1920, 1080);
+    const fillFade = p(l, 3.7, 4.6); // the word turns into the brand gradient
+    if (cityA > 0 && fillFade < 1) {
+      octx.setTransform(1, 0, 0, 1, 0, 0); octx.globalCompositeOperation = "source-over";
+      drawCity(octx, l, zoom, (1 - mB) * .9);
+      const iris = outCubic(p(l, 0, 1.5));
+      if (iris < 1) {
+        const R = lerp(1250, 0, iris), soft = 220;
+        const gr = octx.createRadialGradient(960, 560, Math.max(0, R - soft), 960, 560, R + 1);
+        gr.addColorStop(0, "rgba(0,0,0,1)"); gr.addColorStop(1, "rgba(0,0,0,0)");
+        octx.globalCompositeOperation = "destination-out"; octx.fillStyle = gr; octx.fillRect(0, 0, 1920, 1080); octx.globalCompositeOperation = "source-over";
+      }
+      if (mB > 0) {
+        octx.globalCompositeOperation = "destination-in";
+        const S0 = 190; const S = Math.exp(lerp(Math.log(S0), 0, mB));
+        const k = (S - 1) / (S0 - 1);
+        const px = WORD.ax + (960 - WORD.ax) * k, py = WORD.ay + (540 - WORD.ay) * k;
+        octx.setTransform(S, 0, 0, S, px - S * WORD.ax, py - S * WORD.ay);
+        octx.textAlign = "left"; octx.font = WORD.font; octx.letterSpacing = WORD.ls; octx.fillStyle = "#000"; octx.fillText("program", WORD.x, WORD.y);
+        octx.setTransform(1, 0, 0, 1, 0, 0); octx.globalCompositeOperation = "source-over";
+      }
+      ctx.globalAlpha = cityA * (1 - fillFade); ctx.drawImage(off1, 0, 0); ctx.globalAlpha = 1;
+    }
+    $("#s7prog").style.opacity = fillFade;
+    $("#s7prog").style.backgroundPosition = `${lerp(100, 0, inOutCubic(p(l, 3.8, 5.0)))}% 0`;
+    rise($("#s7a"), l, 3.3, .9, 40, 10); rise($("#s7b"), l, 3.45, .9, 40, 10);
+    const lg = spring(p(l, 3.9, 4.9) * 1.6); $("#s7logo").style.transform = `scale(${lerp(.5, 1, lg)})`; $("#s7logo").style.opacity = clamp(lg * 1.5);
+    rise($("#s7sub"), l, 4.2, .8, 24, 6); rise($("#s7cta"), l, 4.4, .8, 24, 6); rise($("#s7url"), l, 4.6, .8, 20, 4);
+    // fade to the empty stage at the very end so the loop is seamless
+    $("#s7").style.opacity = 1 - p(l, 7.1, 7.6);
+  }
+  await Promise.all(pending);
+};
+window.ready = true;
+</script>
+</body></html>

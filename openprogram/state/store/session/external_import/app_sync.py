@@ -1,4 +1,4 @@
-"""Keep the Claude app's and DeepSeek Harness's conversations in OpenProgram.
+"""Keep the Claude app's, DeepSeek Harness's, Antigravity's, Cursor's and Hermes's conversations in OpenProgram.
 
 The conversations of the Claude app's Code tab (its session list,
 ``claude-code-sessions/**/local_*.json``, each naming a Claude Code
@@ -10,7 +10,13 @@ or Claude conversation goes on in its own session, on that agent's engine
 (``runtime.harnesses.deepseek``, ``runtime.harnesses.claude_code``),
 whose record of the session is written here; the turns the engine ran are
 known by their ids (``own_turns``) and not written twice. Conversations
-started with ``claude`` in a terminal come in too. Codex has its own
+started with ``claude`` in a terminal come in too. Antigravity's (the app's
+and ``agy``'s, ``antigravity``), ``cursor-agent``'s (``cursor``) and Hermes
+Agent's (``hermes``) go on in their agent too (``runtime.harnesses.antigravity``,
+``.cursor``, ``.hermes``); the Cursor editor's agent chats come in and go on in
+OpenProgram's own, since ``cursor-agent`` cannot resume them. Cursor and
+Hermes keep many conversations in one
+database, listed again only when it changed (``_listed``). Codex has its own
 two-way sync (``codex_sync``).
 
 A conversation is read again only when the app records newer activity;
@@ -28,10 +34,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import claude_code, deepseek_harness
-from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _picture_once, _place_once, _project_of, _unwrap_once, _tip, _write_records, thread_records
+from . import antigravity, claude_code, cursor, deepseek_harness, hermes
+from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _name_once, _picture_once, _place_once, _project_of, _unwrap_once, _tip, _write_records, thread_records
 from .ledger import locked
-from .model import AGENT_LABELS, CLAUDE_CODE, DEEPSEEK_HARNESS, ExternalSession
+from .model import AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CURSOR, DEEPSEEK_HARNESS, HERMES, Activity, ExternalSession
 from .sanitize import remove_secret_values, remove_secrets
 from .writer import node_prefix, reply_id, user_id, write_turns
 
@@ -41,7 +47,14 @@ _log = logging.getLogger(__name__)
 ENGINES = {
     DEEPSEEK_HARNESS: ("deepseek-harness", "deepseek-harness"),
     CLAUDE_CODE: ("claude-code-harness", "claude-code"),
+    ANTIGRAVITY: ("antigravity-harness", "antigravity"),
+    HERMES: ("hermes-harness", "hermes"),
+    CURSOR: ("cursor-harness", "cursor"),
 }
+#: The agents whose conversation an engine started here is followed here: the turns made in
+#: its app later come to the conversation that started it (Claude Code's forks start with
+#: copies of their parent's turns, so a conversation one started is not read).
+FOLLOWED = (DEEPSEEK_HARNESS, ANTIGRAVITY, HERMES, CURSOR)
 
 
 @dataclass
@@ -53,6 +66,19 @@ class Item:
     cwd: Optional[str]
     updated_at: float
     read: Callable[[], ExternalSession]
+    #: The Claude Code transcript, read as it grows (``claude_live``); None for another app.
+    transcript: Optional[Path] = None
+    #: The file the app writes as a turn goes, looked at often while it is written.
+    log: Optional[Path] = None
+    #: What the conversation is doing in its app now, for an app other than Claude.
+    activity: Optional[Callable[[], Optional[Activity]]] = None
+    #: Whether it can go on in its agent's engine here (a Cursor editor chat cannot).
+    engine: bool = True
+
+
+def _provider(item: Item) -> Optional[str]:
+    """The engine provider a conversation goes on in here; None when it has none."""
+    return ENGINES[item.agent][0] if item.agent in ENGINES and item.engine else None
 
 
 def claude_app_dir() -> Path:
@@ -101,14 +127,72 @@ def _claude_items(app_dir: Path, transcripts: dict[str, Path], archived: set[str
             session.model = session.model or model
             return session
 
-        updated = float(meta.get("lastActivityAt") or 0) / 1000 or transcript.stat().st_mtime
-        items.append(Item(CLAUDE_CODE, cli_id, title, meta.get("cwd"), updated, read))
+        # The app moves ``lastActivityAt`` when a turn starts; the transcript is written all through it.
+        updated = max(float(meta.get("lastActivityAt") or 0) / 1000, _mtime(transcript))
+        items.append(Item(CLAUDE_CODE, cli_id, title, meta.get("cwd"), updated, read, transcript, transcript))
     return items
 
 
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def _deepseek_items(home: Path) -> list[Item]:
-    return [Item(DEEPSEEK_HARNESS, c.id, "", c.cwd, c.updated_at, lambda c=c: deepseek_harness.parse(c))
+    return [Item(DEEPSEEK_HARNESS, c.id, "", c.cwd, c.updated_at, lambda c=c: deepseek_harness.parse(c),
+                 log=c.path, activity=lambda c=c: deepseek_harness.activity(c.path))
             for c in deepseek_harness.conversations(home)]
+
+
+def _antigravity_items(homes: Optional[list[Path]]) -> list[Item]:
+    return [Item(ANTIGRAVITY, c.id, c.title, c.cwd, c.updated_at, lambda c=c: antigravity.parse(c),
+                 log=c.path, activity=lambda c=c: antigravity.activity(c))
+            for c in antigravity.conversations(homes)]
+
+
+def _wal(path: Path) -> Path:
+    """The file a write to an SQLite store moves: its write-ahead log, when it keeps one."""
+    wal = Path(f"{path}-wal")
+    return wal if wal.exists() else path
+
+
+#: Each store-backed app's list when last read, by what its stores' files said then.
+_lists: dict[str, tuple[tuple, list]] = {}
+
+
+def _listed(name: str, homes: list[Path], stores: list[Path], read: Callable[[], list]) -> list:
+    """``read()``, unless none of ``stores`` (and their logs) changed since it last ran."""
+    def stat(p: Path):
+        try:
+            st = p.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+    stamp = (tuple(map(str, homes)), tuple((stat(p), stat(Path(f"{p}-wal"))) for p in stores))
+    known = _lists.get(name)
+    if known is None or known[0] != stamp:
+        known = (stamp, read())
+        _lists[name] = known
+    return known[1]
+
+
+def _cursor_items(homes: Optional[list[Path]]) -> list[Item]:
+    homes = [Path(h) for h in (cursor.default_homes() if homes is None else homes)]
+    stores = [h / cursor.EDITOR_DB for h in homes] + [p for h in homes for p in (h / "chats").glob(f"*/*/{cursor.STORE}")]
+    found = _listed("cursor", homes, stores, lambda: cursor.conversations(homes))
+    return [Item(CURSOR, c.id, c.title, c.cwd, c.updated_at, lambda c=c: cursor.parse(c),
+                 log=_wal(c.path), activity=lambda c=c: cursor.activity(c), engine=not c.in_editor)
+            for c in found]
+
+
+def _hermes_items(homes: Optional[list[Path]]) -> list[Item]:
+    homes = [Path(h) for h in (hermes.default_homes() if homes is None else homes)]
+    found = _listed("hermes", homes, [h / "state.db" for h in homes], lambda: hermes.conversations(homes))
+    return [Item(HERMES, c.id, c.title, c.cwd, c.updated_at, lambda c=c: hermes.parse(c),
+                 log=_wal(c.path), activity=lambda c=c: hermes.activity(c))
+            for c in found]
 
 
 #: A transcript's ``entrypoint``, by path: once written it never changes.
@@ -153,22 +237,31 @@ def _claude_cli_items(transcripts: dict[str, Path], listed: set[str]) -> list[It
             updated = path.stat().st_mtime
         except OSError:
             continue
-        found.append(Item(CLAUDE_CODE, path.stem, "", None, updated, lambda path=path: claude_code.parse(path)))
+        found.append(Item(CLAUDE_CODE, path.stem, "", None, updated, lambda path=path: claude_code.parse(path), path, path))
     return found
+
+
+#: The Claude app's archived conversations as the last listing (``items``) found them.
+claude_archived: set[str] = set()
 
 
 def items(*, claude_app: Optional[Path] = None, claude_home: Optional[Path] = None,
-          dsh_home: Optional[Path] = None) -> list[Item]:
+          dsh_home: Optional[Path] = None, antigravity_homes: Optional[list[Path]] = None,
+          cursor_homes: Optional[list[Path]] = None, hermes_homes: Optional[list[Path]] = None) -> list[Item]:
     home = Path(claude_home or claude_code.default_home())
     transcripts = _transcripts(home)
-    archived: set[str] = set()
+    archived = claude_archived
+    archived.clear()
     found = _claude_items(Path(claude_app or claude_app_dir()), transcripts, archived)
     found += _claude_cli_items(transcripts, {item.id for item in found} | archived)
     found += _deepseek_items(Path(dsh_home or deepseek_harness.default_home()))
+    found += _antigravity_items(antigravity_homes)
+    found += _cursor_items(cursor_homes)
+    found += _hermes_items(hermes_homes)
     return found
 
 
-def _create(store, item: Item, session: ExternalSession, agent_id: str) -> str:
+def _create(store, item: Item, session: ExternalSession, agent_id: str, open_turn: bool = False) -> str:
     import uuid
     session_id = f"local_{uuid.uuid4()}"
     fields: dict[str, Any] = {"imported_from": {
@@ -181,10 +274,12 @@ def _create(store, item: Item, session: ExternalSession, agent_id: str) -> str:
         fields["project_id"] = project_id
     store.create_session(session_id, agent_id, title=session.title or AGENT_LABELS[item.agent],
                          source=item.agent, created_at=session.started_at or time.time(), **fields)
-    last = write_turns(store, session_id, session)
+    last = write_turns(store, session_id, session,
+                       open_turn=len(session.turns) - 1 if open_turn else None)
     if last:
         store.set_head(session_id, last)
-        _link(store, session_id, item, session, last)
+        if _provider(item):
+            _link(store, session_id, item, session, last)
     store.update_session(session_id, updated_at=item.updated_at or session.updated_at or time.time())
     store.commit_turn(session_id, f"sync from {AGENT_LABELS[item.agent]}")
     return session_id
@@ -208,8 +303,8 @@ def _link(store, session_id: str, item: Item, session: ExternalSession, tip: str
 
 
 def _unlinked(row: dict, item: Item) -> bool:
-    provider = ENGINES[item.agent][0]
-    return not ((row.get("harness_threads") or {}).get(provider))
+    provider = _provider(item)
+    return provider is not None and not ((row.get("harness_threads") or {}).get(provider))
 
 
 #: The branch settings a switch back to OpenProgram puts back (as the Harness chip keeps them).
@@ -255,10 +350,15 @@ def _last_written(store, session_id: str, item: Item, session: ExternalSession,
 from .engine_turns import Busy as _Busy  # noqa: E402 - an engine turn started after the reading
 
 
+class _Whole(Exception):
+    """A turn to write was read as a stub (``Turn.stub``): the transcript is read whole."""
+
+
 def _append(store, session_id: str, item: Item, session: ExternalSession, entry: dict,
-            since: int = 0) -> int:
+            since: int = 0, open_turn: bool = False) -> int:
     """Write the turns the app added since the last sync; how many. ``since`` is how many
-    engine turns had started in the agent session when it was read (``engine_turns.started``)."""
+    engine turns had started in the agent session when it was read (``engine_turns.started``).
+    ``open_turn``: the last turn is still being answered in the app, and is written running."""
     done = int(entry.get("turns") or 0)
     offset = int(entry.get("offset") or 0)
     if done and (done > len(session.turns)
@@ -281,8 +381,8 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
     row = store.get_session(session_id) or {}
     _retitle(store, session_id, row, session)
     tip = entry.get("last_node_id")
-    provider = ENGINES[item.agent][0]
-    records = thread_records(row, item.id, provider=provider)
+    provider = _provider(item)
+    records = thread_records(row, item.id, provider=provider) if provider else []
     tip = _tip(records, tip)
     own = {t for r in records for t in (r.get("own_turns") or [])}
     # After what the conversation shows now: when it went on here, the app's new turns
@@ -316,23 +416,28 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
     # The last turn written may still have been running in the app then.
     # When another branch is shown, the thread's tip is its own last turn: rewritten in place.
     if rerun and done and tip == reply_id(prefix, done - 1 + offset) and (row.get("head_id") in (tip, None) or not on_head):
-        if session.turns[done - 1].digest() != entry.get("last_digest"):
+        if (session.turns[done - 1].digest() != entry.get("last_digest")
+                or bool(entry.get("open")) != (open_turn and done == len(session.turns))):
             indices.insert(0, done - 1)
     if not indices:
         return 0
+    if any(session.turns[i].stub for i in indices):
+        raise _Whole()
     # A turn written before keeps its place.
     from .engine_turns import unchanged
     # Written only if no engine turn started since the reading: one that did may be in it,
     # its ids not yet kept. No turn starts while this writes.
-    with unchanged((provider, item.id), since) as still:
+    from contextlib import nullcontext
+    with (unchanged((provider, item.id), since) if provider else nullcontext(True)) as still:
         if not still:
             raise _Busy()
-        last = write_turns(store, session_id, session, indices=indices, predecessor=after, offset=offset)
+        last = write_turns(store, session_id, session, indices=indices, predecessor=after, offset=offset,
+                           open_turn=len(session.turns) - 1 if open_turn else None)
         if not last:
             return 0
         if on_head:
             store.set_head(session_id, last)
-        if last != tip:
+        if last != tip and provider:
             # The session has these turns: the engine hands it only what follows.
             _write_records(store, session_id, item.id, tip, last, provider=provider)
         store.update_session(session_id, updated_at=item.updated_at or time.time())
@@ -355,7 +460,8 @@ def _retitle(store, session_id: str, row: dict, session: ExternalSession) -> Non
 def _running(item: Item) -> bool:
     """An engine turn is running in the conversation's agent session right now."""
     from .engine_turns import is_running
-    return is_running((ENGINES[item.agent][0], item.id))
+    provider = _provider(item)
+    return provider is not None and is_running((provider, item.id))
 
 
 def _engine_threads(store, agent: str) -> dict[str, str]:
@@ -376,9 +482,24 @@ def _engine_threads(store, agent: str) -> dict[str, str]:
     return threads
 
 
+def _read(item: Item, entry: dict, alive: bool) -> ExternalSession:
+    """The conversation as written so far: a Claude Code transcript already here is read
+    only as it grew (``claude_live``), anything else whole."""
+    if alive and item.transcript is not None and entry.get("turns"):
+        from .claude_live import transcripts
+        session = transcripts.read(item.transcript)
+        if session is not None:
+            return session
+    return item.read()
+
+
 def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[str] = None,
-         found: Optional[list[Item]] = None, settle: float = 0.0) -> list[dict[str, Any]]:
-    """Bring every changed conversation in; one row per conversation that changed."""
+         found: Optional[list[Item]] = None, settle: float = 0.0,
+         live: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    """Bring every changed conversation in; one row per conversation that changed.
+
+    ``live`` names the conversations being answered in their app now (by source id):
+    the last turn of each is written running, and written again once it ends."""
     from .service import _default_agent_id, _default_store
     store = store or _default_store()
     found = items() if found is None else found
@@ -386,7 +507,7 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
     if not found:
         return results
     engine_threads: dict[str, dict[str, str]] = {}
-    unwraps, pictures = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
+    unwraps, pictures, names = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
     with locked(ledger_root) as ledger:
         for item in found:
             entry = ledger.get(item.agent, item.id) or {}
@@ -394,13 +515,13 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
             session_id = entry.get("session_id")
             row = store.get_session(session_id) if session_id else None
             alive = row is not None
-            if not alive and (not entry or (entry.get("engine") and not session_id and item.agent == DEEPSEEK_HARNESS)):
+            if _provider(item) and not alive and (not entry or (entry.get("engine") and not session_id and item.agent in FOLLOWED)):
                 # A session an engine started or forked here is that conversation's, not a new one:
                 # turns made in the app later go to it, past those the engine ran.
                 if item.agent not in engine_threads:
                     engine_threads[item.agent] = _engine_threads(store, item.agent)
                 owner = engine_threads[item.agent].get(item.id)
-                if owner and item.agent != DEEPSEEK_HARNESS:
+                if owner and item.agent not in FOLLOWED:
                     # A Claude Code fork starts with copies of its parent's records, turns already
                     # here: its later turns are not read (its own app does not list it either).
                     ledger.put(item.agent, item.id, {"engine": True})
@@ -419,12 +540,16 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                 _unwrap_once(store, session_id, unwraps)
                 _picture_once(store, session_id, entry, item.agent, item.id,
                               lambda item=item: remove_secrets(item.read()), pictures)
+                _name_once(store, session_id, entry, item.agent, item.id,
+                           lambda item=item: remove_secrets(item.read()), names)
             if alive and _unlinked(row, item):
                 try:
                     _link_existing(store, session_id, item, row, entry)  # synced before its engine existed
                 except Exception:  # noqa: BLE001 - tried again next time
                     _log.warning("%s conversation %s not put on its engine", item.agent, item.id, exc_info=True)
-            if (alive or entry.get("empty")) and item.updated_at <= seen_at + 0.5:
+            open_now = bool(live and item.id in live)
+            if ((alive or entry.get("empty")) and item.updated_at <= seen_at
+                    and bool(entry.get("open")) == open_now):
                 continue
             if alive and _running(item):
                 continue  # its turn is still being written by an engine here: read it once that ends
@@ -433,13 +558,14 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                 results.append({"agent": item.agent, "source_id": item.id, "status": "deferred"})
                 continue
             from .engine_turns import started
-            since = started((ENGINES[item.agent][0], item.id))
+            provider = _provider(item)
+            since = started((provider, item.id)) if provider else 0
             try:
-                session = remove_secrets(item.read())
+                session = remove_secrets(_read(item, entry, alive))
                 # A last message with no answer and no id yet is read once it has one; one
                 # left like that is a message stopped before any answer, written as such.
                 waiting = False
-                if time.time() - item.updated_at < UNANSWERED_SECONDS:
+                if not open_now and time.time() - item.updated_at < UNANSWERED_SECONDS:
                     written = int(entry.get("turns") or 0) if alive else 0
                     while (len(session.turns) > written and not session.turns[-1].blocks
                            and not session.turns[-1].turn_id):
@@ -453,7 +579,15 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                     continue
                 if alive:
                     try:
-                        added = _append(store, session_id, item, session, entry, since)
+                        # ``_append`` moves the entry's numbering on: a second try starts from the first's.
+                        attempt = dict(entry)
+                        try:
+                            added = _append(store, session_id, item, session, attempt, since, open_now)
+                        except _Whole:
+                            session = remove_secrets(item.read())
+                            attempt = dict(entry)
+                            added = _append(store, session_id, item, session, attempt, since, open_now)
+                        entry = attempt
                     except _Busy:
                         # An engine turn started there since it was read: read it again after.
                         results.append({"agent": item.agent, "source_id": item.id, "status": "deferred"})
@@ -465,11 +599,15 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                         continue
                     status = "appended" if added else "unchanged"
                 else:
-                    session_id = _create(store, item, session, agent_id or _default_agent_id())
+                    session_id = _create(store, item, session, agent_id or _default_agent_id(), open_now)
                     status, added = "created", len(session.turns)
                 now = store.get_session(session_id) or {}
                 # The thread's last turn here (not the head, when another branch is shown).
-                head = _tip(thread_records(now, item.id, provider=ENGINES[item.agent][0]), now.get("head_id"))
+                if provider:
+                    head = _tip(thread_records(now, item.id, provider=provider), now.get("head_id"))
+                else:  # the reply of the conversation's last turn written here
+                    head = reply_id(node_prefix(item.agent, item.id),
+                                    len(session.turns) - 1 + int(entry.get("offset") or 0))
                 ledger.put(item.agent, item.id, {
                     **engine, "session_id": session_id, "path": str(session.path),
                     "turns": len(session.turns), "last_node_id": head,
@@ -479,6 +617,7 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                     "last_message_at": item.updated_at - 1 if waiting else item.updated_at,
                     "imported_at": time.time(),
                     "offset": int(entry.get("offset") or 0) if alive else 0,
+                    **({"open": True} if open_now else {}),
                 })
                 results.append({"agent": item.agent, "source_id": item.id, "session_id": session_id,
                                 "status": status, "turns_added": added, "waiting": waiting,
@@ -489,41 +628,5 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
     return results
 
 
-#: How often the apps' lists are checked for a change.
-POLL_SECONDS = 10.0
-#: How long a conversation's file rests before it is read: a session that is
-#: streaming is parsed once it pauses, not on every poll.
-SETTLE_SECONDS = 4.0
 #: How long a last message with no answer and no id waits for one before it is written as stopped.
 UNANSWERED_SECONDS = 60.0
-
-
-def _stamp(found: list[Item]) -> tuple:
-    return tuple(sorted((item.agent, item.id, round(item.updated_at, 3)) for item in found))
-
-
-async def run_sync(stop, notify) -> None:
-    """Sync at start, then whenever an app's list moves on, until ``stop``.
-
-    ``notify`` is called after a sync that changed a session."""
-    import asyncio
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return  # a test's Worker never reads the person's own apps
-    seen: tuple = ()
-    while not stop.is_set():
-        try:
-            found = await asyncio.to_thread(items)
-            stamp = _stamp(found)
-            if stamp != seen:
-                seen = stamp
-                results = await asyncio.to_thread(sync, found=found, settle=SETTLE_SECONDS)
-                if any(r.get("status") in ("created", "appended") for r in results):
-                    notify()
-                if any(r.get("status") == "deferred" or r.get("waiting") for r in results):
-                    seen = ()  # what was left until it rests is read on the next poll
-        except Exception:  # noqa: BLE001 - the next change tries again
-            _log.warning("app conversations not synced", exc_info=True)
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)
-        except asyncio.TimeoutError:
-            pass

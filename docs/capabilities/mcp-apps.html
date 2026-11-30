@@ -1,0 +1,47 @@
+<title>MCP Apps</title>
+<meta name="description" content="Interactive views that MCP servers attach to their tools, shown inside the tool card in chat.">
+<meta name="covers" content="openprogram/extensions/mcp/apps.py apps/web/components/chat/messages/execution/mcp-app-view.tsx apps/web/lib/chat/mcp-apps/">
+<h1>MCP Apps</h1>
+<p>An MCP server can attach an interactive view to a tool (the MCP Apps extension).</p>
+<figure>
+<svg viewBox="0 0 640 150" role="img" aria-label="A tool card titled counter__show_counter. Inside it, the server's view shows the number 5 and a +1 button. Clicking +1 calls the server's increment tool, and the view shows the new number.">
+  <defs><marker id="apps-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="ln" x="1" y="1" width="420" height="140" rx="10" fill="none"/>
+  <text class="t-big" x="20" y="32">counter__show_counter</text>
+  <rect class="ln-faint" x="20" y="50" width="380" height="72" rx="8" fill="none"/>
+  <text class="t-big" x="44" y="96">5</text>
+  <text class="t-soft" x="66" y="96">count</text>
+  <rect class="ln" x="320" y="74" width="56" height="28" rx="6" fill="none"/>
+  <text class="t-soft" x="336" y="93">+1</text>
+  <line class="ln" x1="384" y1="88" x2="470" y2="88" marker-end="url(#apps-a)"/>
+  <text class="t-big" x="482" y="84">increment</text>
+  <text class="t-soft" x="482" y="106">same server only</text>
+</svg>
+</figure>
+<p>Nothing to switch on: servers that ship views send them, and the view's buttons call that server's tools.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
+<tbody>
+<tr><th scope="row">Where it shows</th><td>Web and desktop chat, inside the tool card; the card opens by default and you can fold it. The terminal UI shows the text result only.</td></tr>
+<tr><th scope="row">Size</th><td>The card grows with the view, up to 800 px tall</td></tr>
+<tr><th scope="row">Theme</th><td>The view receives the App's colors, fonts and light or dark mode</td></tr>
+<tr><th scope="row">What its buttons can call</th><td>Only tools of the server that sent the view, and only those the server marks for the view</td></tr>
+<tr><th scope="row">Approval</th><td>The conversation's <a href="permissions.html">permission mode and rules</a> apply. In Ask or Auto mode a call that needs asking shows the conversation's usual approval card; it runs once you allow it.</td></tr>
+<tr><th scope="row">Messages</th><td>A view can send a message into the conversation as you would. If the agent is still answering, the message waits in the queue like one you type.</td></tr>
+<tr><th scope="row">What the model sees</th><td>A view can tell the model what it shows. The next turn receives it, up to 16 KB with secrets removed; nothing new appears in chat.</td></tr>
+<tr><th scope="row">Server files</th><td>A view can read its own server's resources, not another server's</td></tr>
+<tr><th scope="row">Links</th><td>A view may open <code translate="no">http</code> and <code translate="no">https</code> links in a new tab</td></tr>
+<tr><th scope="row">Tools only for the view</th><td>Never offered to the model</td></tr>
+</tbody>
+</table>
+<h2 id="what-a-view-cannot-do">What a view cannot do</h2>
+<p>Each view runs in its own sandbox with no access to the App:</p>
+<ul>
+<li>Read the App's storage, cookies or sign-in, or the page around it</li>
+<li>Navigate the App's window, or open pop-ups</li>
+<li>Contact any site the server did not declare for the view</li>
+<li>Call or read from another server, or call OpenProgram's own tools</li>
+<li>Use the camera, microphone, location or clipboard</li>
+</ul>
+<p class="note">The view appears as soon as the tool starts and shows the result when it lands. It always stays inside the card.</p>
+<p class="next"><a href="mcp.html">MCP</a></p>

@@ -20,7 +20,7 @@
 <ul>
 <li>不从附加目录加载 CLAUDE.md 和项目设置，权限规则只跟主项目。</li>
 <li>不分只读和读写：进入列表就是可写安全区。</li>
-<li>没有全局附加目录，跨 session 的需求用项目解决。</li>
+<li>没有全局附加目录，跨 session 的需求用项目解决；每个对话按名字读取的文件夹用<a href="directory-references.zh.html">目录引用</a>，未标为可写时只读。</li>
 <li>条目要带属性时，只改 <code translate="no">_as_str_list</code> 和 <code translate="no">check_path_safety</code>；无 schema 存储不需要迁移。</li>
 <li>接入 MCP roots 或多根 IDE 工作区时，用同一字段作唯一来源。</li>
 </ul>

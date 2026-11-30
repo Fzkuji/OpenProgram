@@ -48,10 +48,17 @@ function attachControlledRecord(ctx, controlled, bounds, visible = true) {
   return record;
 }
 
+// The page mints the token (main/preload.js); a refused prepare answers
+// tab-transfer:rejected for it, which the page treats as a cancelled drag.
+let preparedTokens = 0;
 function prepareThroughIpc(win, payload) {
   const event = eventFor(win);
-  testContext.ipcListeners.get("tab-transfer:prepare")(event, payload);
-  return event.returnValue;
+  const token = (++preparedTokens).toString(16).padStart(32, "0");
+  const sentBefore = win.sent.length;
+  testContext.ipcListeners.get("tab-transfer:prepare")(event, token, payload);
+  const rejected = win.sent.slice(sentBefore).some(([channel, detail]) =>
+    channel === "tab-transfer:rejected" && detail?.token === token && detail.reason === "invalid");
+  return rejected ? null : token;
 }
 
 function transferDecisionFile() {

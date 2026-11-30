@@ -77,7 +77,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Cache</th><th scope="col">Fresh until</th></tr></thead>
 <tbody>
-<tr><th scope="row">React Query (<code translate="no">query-client.ts</code>)</th><td><code translate="no">settings</code>, <code translate="no">routing</code>, <code translate="no">agents</code> or <code translate="no">applications</code> for the keys read from it; a reconnect invalidates everything</td></tr>
+<tr><th scope="row">React Query (<code translate="no">query-client.ts</code>)</th><td><code translate="no">settings</code>, <code translate="no">routing</code>, <code translate="no">agents</code>, <code translate="no">applications</code> or <code translate="no">inbox</code> for the keys read from it; a reconnect invalidates everything. The notices of one moment are applied together, so each query on screen is read once</td></tr>
 <tr><th scope="row">Settings reads (<code translate="no">settings-cache.ts</code>)</th><td><code translate="no">settings</code>, <code translate="no">routing</code> or <code translate="no">channels</code>, or a reconnect; an unchanged answer redraws nothing</td></tr>
 <tr><th scope="row">Activity reads (<code translate="no">activity-reads.ts</code>)</th><td><code translate="no">op:execution-update</code>, <code translate="no">op:job-status</code>, <code translate="no">processes</code>, or the socket opening again</td></tr>
 <tr><th scope="row">Project lists (<code translate="no">list-projects.ts</code>)</th><td><code translate="no">project-changed</code> or <code translate="no">op:browser-connection</code></td></tr>

@@ -6,12 +6,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Setting</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>Writer model</strong></th><td>Writes and organizes Memory. <strong>Automatic</strong>: the default Agent's model, or the last used model when it has none.</td></tr>
+<tr><th scope="row"><strong>Writer model</strong></th><td>Writes and organizes Memory. <strong>Automatic</strong>: each conversation is written on the model it chatted with; organizing uses the last used model, then the default Agent's.</td></tr>
 <tr><th scope="row"><strong>Automatic writing</strong></th><td>Turns finished conversation into Topic records</td></tr>
 <tr><th scope="row"><strong>Write frequency</strong></th><td>About 8K, 16K or 32K tokens gather before a write</td></tr>
 <tr><th scope="row"><strong>Verify after writing</strong></th><td>Asks about one fact just recorded, looks it up in a copy of Memory, repairs Topics if not found. Off by default: at least three more model calls per write, three more per repair.</td></tr>
 </tbody>
 </table>
+<p id="daily-token-cap">Each memory (your personal one, each project's, each Agent's) spends at most 3,000,000 tokens a day organizing. A memory that reaches it waits for the next day and picks up where it stopped; the others carry on, and writing is never limited. Change it with <code translate="no">openprogram config set memory.organize.daily_tokens &lt;tokens&gt;</code>; 0 turns the cap off.</p>
 <p class="note"><code translate="no">openprogram memory status</code> reports these under <code translate="no">verification</code>: passed, repaired, unrepaired, errors and the latest.</p>
 <h2 id="recall">Recall</h2>
 <table class="stack fixed">
@@ -31,7 +32,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Setting</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>Project memory</strong></th><td>A project conversation also reads <code translate="no">~/.openprogram/projects/&lt;project&gt;/memory</code>. Recall, Memory tools and Core Memory cover both, project first. On by default.</td></tr>
+<tr><th scope="row"><strong>Project memory</strong></th><td>A project conversation also reads <code translate="no">~/.openprogram/projects/&lt;project&gt;/memory</code>. Recall, Memory tools and Core Memory cover both, project first, so your own preferences and rules still apply there. On by default.</td></tr>
 <tr><th scope="row"><strong>Write to project memory</strong></th><td>Writes a project's conversations there instead of your personal Memory. Needs Project memory. On by default.</td></tr>
 </tbody>
 </table>

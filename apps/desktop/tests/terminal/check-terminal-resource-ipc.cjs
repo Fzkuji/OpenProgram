@@ -75,6 +75,8 @@ test("raw renderer plans cannot reach Agent dispatch", async t => {
 test("host navigation during redemption cannot dispatch", async t => {
   let release; const f = setup(t, { redeem: () => new Promise(resolve => { release = resolve; }) });
   const pending = f.handlers.get("terminal:agent-ticket")(f.event, "a".repeat(64));
+  // The owner token is read asynchronously (it can mean starting Python).
+  while (!release) await new Promise(resolve => setImmediate(resolve));
   f.sender.mainFrame = { url: "http://127.0.0.1:18100/chat" };
   release({ action: "open", terminal_id: "terminal-resource:" + "b".repeat(32), window_id: "main", owner_id: "a", session_id: "a", deadline: Date.now() + 1000 });
   assert.equal((await pending).ok, false); assert.equal(f.pties.length, 0);
@@ -190,4 +192,33 @@ test("closing a root process also terminates descendants that ignore SIGTERM", {
   while (running() && Date.now() < deadline) await delay(20);
   assert.equal(running(), false, "root exit must not abandon the captured descendant");
   assert.equal(handlers.get("terminal:resource")(event, "list").items[0].status, "closed");
+});
+test("closing reads the process table without blocking, then signals the whole tree", async t => {
+  const signals = []; let reads = 0, answer;
+  const f = setup(t, {
+    kill(pid, signal) { signals.push([pid, signal]); },
+    listProcesses: () => { reads += 1; return new Promise(resolve => { answer = resolve; }); },
+  });
+  const first = await f.start();
+  const pid = f.pties[0].pid;
+  f.handlers.get("terminal:resource")(f.event, "close", { terminal_id: first.terminal_id, generation: first.generation });
+  assert.deepEqual(signals, [], "nothing is signalled before the tree is known");
+  answer(`${pid + 1} ${pid}\n${pid + 2} ${pid + 1}\n7 1\n`);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(signals, [[-pid, "SIGTERM"], [pid + 1, "SIGTERM"], [pid + 2, "SIGTERM"]]);
+  f.pties[0].emit("exit", { exitCode: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(signals.slice(3), [[pid + 1, "SIGKILL"], [pid + 2, "SIGKILL"]], "descendants that ignored TERM are killed");
+  assert.equal(reads, 1, "the table is read once per close");
+});
+test("the production process table is read asynchronously", async () => {
+  const { listProcessTable } = require("../../main/terminal/terminal-resource-ipc");
+  let called;
+  const pending = listProcessTable((file, args, options, callback) => {
+    called = [file, args, options]; setImmediate(() => callback(null, "1 0\n"));
+  });
+  assert.deepEqual(called, ["/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }]);
+  assert.equal(await pending, "1 0\n");
+  const source = require("node:fs").readFileSync(require.resolve("../../main/terminal/terminal-resource-ipc"), "utf8");
+  assert.doesNotMatch(source, /execFileSync/);
 });

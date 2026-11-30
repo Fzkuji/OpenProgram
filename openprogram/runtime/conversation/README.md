@@ -43,6 +43,7 @@ reached through ``openprogram.runtime.program_host``.
 - **`topics.py`** — Sort a conversation's messages into topics, for Activity's time chart
 - **`turn_endings.py`** — Whether a turn's result ends its run
 - **`turn_hooks.py`** — The moments of a conversation turn that Programs react to
+- **`view_context.py`** — What a view shown in a conversation asks the model to know on its next turn
 
 ## Sub-packages
 

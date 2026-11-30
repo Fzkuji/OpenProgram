@@ -19,7 +19,7 @@
 <tr><th scope="row"><code translate="no">Enter</code></th><td>Send</td></tr>
 <tr><th scope="row"><code translate="no">Enter</code> while generating</th><td>Queue the message above the input; queued messages are sent one per turn when the turn ends or is stopped</td></tr>
 <tr><th scope="row"><code translate="no">↑</code> on an empty prompt with messages queued</th><td>Select one: <code translate="no">Enter</code> or <code translate="no">e</code> edits it, <code translate="no">x</code> removes it, <code translate="no">Esc</code> goes back</td></tr>
-<tr><th scope="row"><code translate="no">Alt+Enter</code></th><td>Newline</td></tr>
+<tr><th scope="row"><code translate="no">Shift+Enter</code> <code translate="no">Alt+Enter</code></th><td>Newline. If Shift+Enter sends instead, run <code translate="no">/terminal-setup</code></td></tr>
 <tr><th scope="row"><code translate="no">?</code> on an empty prompt</th><td>Keyboard shortcut reference</td></tr>
 <tr><th scope="row"><code translate="no">Esc</code></th><td>Clear the input; while generating, abort the turn</td></tr>
 <tr><th scope="row"><code translate="no">Ctrl-C</code> while generating</th><td>First warns, second stops gracefully, third forces</td></tr>
@@ -37,15 +37,16 @@
 <tr><th scope="row"><code translate="no">Home</code> <code translate="no">End</code></th><td>Top, bottom</td></tr>
 </tbody>
 </table>
-<p class="note">Change keys in <code translate="no">~/.openprogram/keybindings.json</code>, for example <code translate="no">{"app.toolsExpand": "ctrl+t", "app.commandPalette": "none"}</code>; action names and the keys in force are listed under <code translate="no">?</code>. A mistake in the file is reported in the transcript at start and the rest still applies.</p>
+<p class="note">Change a key from <code translate="no">/keybindings</code>: Enter on an action records its new key. The keys live in <code translate="no">~/.openprogram/keybindings.json</code>, the file the Web UI and the App use too; see <a href="keyboard-shortcuts.html">Keyboard shortcuts</a>. A mistake in the file is reported in the transcript and the rest still applies.</p>
 <h2>Slash commands</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Action</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">/help</code> <code translate="no">/keybindings</code></th><td>Command list, shortcut reference</td></tr>
+<tr><th scope="row"><code translate="no">/help</code> <code translate="no">/keybindings</code></th><td>Command list; shortcut list, where Enter changes a key</td></tr>
 <tr><th scope="row"><code translate="no">/model</code> <code translate="no">/fetch-models</code></th><td>Switch model, re-fetch the model list</td></tr>
 <tr><th scope="row"><code translate="no">/effort</code></th><td><a href="../models/thinking-effort.html">Thinking effort</a></td></tr>
 <tr><th scope="row"><code translate="no">/style</code></th><td>Output style</td></tr>
+<tr><th scope="row"><code translate="no">/vim [on|off]</code></th><td><a href="vim-mode.html">Vim keys in the input</a>, here and in the Web composer</td></tr>
 <tr><th scope="row"><code translate="no">/new</code> <code translate="no">/resume</code> <code translate="no">/sessions</code> <code translate="no">/session</code></th><td>New, resume, list, current session</td></tr>
 <tr><th scope="row"><code translate="no">/compact</code> <code translate="no">/context</code> <code translate="no">/clear</code></th><td>Compact context, view context, clear screen</td></tr>
 <tr><th scope="row"><code translate="no">/permissions</code> <code translate="no">/sandbox</code></th><td>Permission profiles, sandbox</td></tr>
@@ -56,15 +57,34 @@
 <tr><th scope="row"><code translate="no">/fork</code> <code translate="no">/retry</code></th><td>Branch or retry an execution from a checkpoint</td></tr>
 <tr><th scope="row"><code translate="no">/mcp</code> <code translate="no">/memory</code></th><td>Same data as the Web UI pages</td></tr>
 <tr><th scope="row"><code translate="no">/cost</code></th><td>Token usage for this session</td></tr>
+<tr><th scope="row"><code translate="no">/usage [DAYS]</code></th><td>Tokens and cost over the last 30 days (or DAYS): models, programs, busiest days</td></tr>
+<tr><th scope="row"><code translate="no">/references</code></th><td>List, add or remove the folders <code translate="no">@name</code> refers to (<a href="../capabilities/references.html">References</a>)</td></tr>
+<tr><th scope="row"><code translate="no">/security-review</code> <code translate="no">/commit-push-pr</code></th><td>Have the agent review the changes for vulnerabilities, or commit, push and open a pull request</td></tr>
 <tr><th scope="row"><code translate="no">/export</code> <code translate="no">/copy</code></th><td>Export the session, copy a reply</td></tr>
 <tr><th scope="row"><code translate="no">/config</code> <code translate="no">/theme</code> <code translate="no">/bell</code></th><td>Settings, theme, notification sound</td></tr>
 <tr><th scope="row"><code translate="no">/doctor</code></th><td>Health check</td></tr>
+<tr><th scope="row"><code translate="no">/terminal-setup [apply]</code></th><td>List what Shift+Enter needs in this terminal; with <code translate="no">apply</code>, make the change</td></tr>
 <tr><th scope="row"><code translate="no">/channel</code> <code translate="no">/attach</code> <code translate="no">/detach</code> <code translate="no">/connections</code></th><td>Chat-channel hookup and session routing</td></tr>
 <tr><th scope="row"><code translate="no">/search</code> <code translate="no">/review</code> <code translate="no">/diff</code> <code translate="no">/init</code> <code translate="no">/welcome</code></th><td>Also available</td></tr>
 <tr><th scope="row"><code translate="no">/quit</code></th><td>Exit</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">/help</code> is the authoritative list. Completion also lists the shared command registry, as in the Web composer: skills, MCP prompts, plugin commands and Markdown files (optional YAML frontmatter) in <code translate="no">~/.openprogram/commands/</code> or <code translate="no">&lt;project&gt;/.openprogram/commands/</code>. Running one sends its expanded body as the message.</p>
+<details>
+<summary>Shift+Enter in your terminal</summary>
+<table class="stack fixed">
+<thead><tr><th scope="col">Terminal</th><th scope="col"><code translate="no">/terminal-setup apply</code> changes</th></tr></thead>
+<tbody>
+<tr><th scope="row">iTerm2, Ghostty, WezTerm, Kitty</th><td>Nothing: they report Shift+Enter themselves</td></tr>
+<tr><th scope="row">VS Code, Cursor, Windsurf</th><td>Adds a Shift+Enter binding for the integrated terminal to the user <code translate="no">keybindings.json</code></td></tr>
+<tr><th scope="row">Windows Terminal</th><td>Adds a Shift+Enter <code translate="no">sendInput</code> action to <code translate="no">settings.json</code>; reopen it</td></tr>
+<tr><th scope="row">Alacritty</th><td>Adds a Shift+Enter binding to <code translate="no">alacritty.toml</code></td></tr>
+<tr><th scope="row">Terminal.app</th><td>It cannot report Shift+Enter. Turns on “Use Option as Meta key”, so Option+Enter is the newline key; Option then no longer types characters such as é</td></tr>
+<tr><th scope="row">tmux</th><td>Nothing; names the two <code translate="no">~/.tmux.conf</code> lines that pass Shift+Enter through</td></tr>
+</tbody>
+</table>
+<p class="note">Without <code translate="no">apply</code> it only lists the changes. Each file is backed up beside itself first, and the result says how to restore it. A file that already binds Shift+Enter to something else, or does not parse, is left alone. Outside the TUI: <code translate="no">openprogram terminal-setup [--apply] [--terminal NAME]</code>.</p>
+</details>
 <details>
 <summary>Clipboard for <code translate="no">/copy</code></summary>
 <table class="stack">

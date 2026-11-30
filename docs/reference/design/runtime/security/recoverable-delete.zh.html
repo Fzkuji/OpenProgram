@@ -1,0 +1,99 @@
+<title>可恢复删除</title>
+<meta name="description" content="agent 命令删掉的内容如何进入每次运行自己的回收站：本机、Docker 容器和 SSH 主机，哪些拦不住，回收站保留多久。">
+<h1>可恢复删除</h1>
+
+<svg class="fig-wide" viewBox="0 0 680 200" aria-label="对话轮次、定时任务或后台运行里的删除命令经过拦截层，文件被移进这次运行在文件所在机器上的回收站；openprogram trash list 和 restore 再把它读回来。">
+<rect class="tile" x="10" y="20" width="150" height="40" rx="6"/><text class="mid" x="85" y="45">对话轮次</text>
+<rect class="tile" x="10" y="80" width="150" height="40" rx="6"/><text class="mid" x="85" y="105">定时任务</text>
+<rect class="tile" x="10" y="140" width="150" height="40" rx="6"/><text class="mid" x="85" y="165">后台运行</text>
+<path class="ln" d="M160 40 L240 95"/><path class="ln" d="M160 100 L240 100"/><path class="ln" d="M160 160 L240 105"/>
+<rect class="gate" x="240" y="75" width="170" height="50" rx="6"/><text class="mid" x="325" y="97">拦截层</text><text class="mid t-soft" x="325" y="114">rm、find、git、Python、Node</text>
+<path class="ln ln-acc" d="M410 100 L470 40"/><path class="ln ln-acc" d="M410 100 L470 100"/><path class="ln ln-acc" d="M410 100 L470 160"/>
+<rect class="tile" x="470" y="20" width="200" height="40" rx="6"/><text class="mid" x="570" y="45">本机</text>
+<rect class="tile" x="470" y="80" width="200" height="40" rx="6"/><text class="mid" x="570" y="105">容器，存在宿主机</text>
+<rect class="tile" x="470" y="140" width="200" height="40" rx="6"/><text class="mid" x="570" y="165">SSH 主机</text>
+</svg>
+<ol class="flow fig-narrow">
+<li>对话轮次、定时任务或后台运行执行删除</li>
+<li class="via">拦截层（rm、find、git、Python、Node）移走文件</li>
+<li class="flow-end">进入这次运行在文件所在机器上的回收站</li>
+</ol>
+
+<h2 id="scope">删除归到哪次运行</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">工作</th><th scope="col">回收站文件夹</th></tr></thead>
+<tbody>
+<tr><th scope="row">显式绑定</th><td><code translate="no">bind_trash_scope(owner, run, …)</code> 优先于下面所有情况</td></tr>
+<tr><th scope="row">对话轮次</th><td><code translate="no">trash/&lt;session&gt;/&lt;turn&gt;</code></td></tr>
+<tr><th scope="row">后台执行</th><td>做这件事的那次运行的 execution id</td></tr>
+<tr><th scope="row">定时任务</th><td><code translate="no">trash/task-&lt;id&gt;/run-&lt;time&gt;-&lt;n&gt;</code>；监视检查用 <code translate="no">watch-&lt;time&gt;</code>。在 <code translate="no">runtime/scheduler/worker.py</code> 里绑定。</td></tr>
+<tr><th scope="row">领取的作业</th><td><code translate="no">trash/job-&lt;id&gt;/…</code></td></tr>
+<tr><th scope="row">SSH 项目的文件面板</th><td>那台主机上的 <code translate="no">trash/files/&lt;project key&gt;</code></td></tr>
+<tr><th scope="row">什么都没绑定</th><td>不装拦截层，命令照原样执行</td></tr>
+</tbody>
+</table>
+<p class="note">每个运行文件夹里有 <code translate="no">manifest.jsonl</code>、<code translate="no">items/</code> 和 <code translate="no">origin.json</code>（类型、任务 id、标题、机器、容器）。每台机器上格式相同。</p>
+
+<h2 id="paths">拦截层在哪里运行</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">机器</th><th scope="col">方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">本机</th><td>PATH 上的一个文件夹：<code translate="no">rm</code>、<code translate="no">rmdir</code>、<code translate="no">unlink</code>（Python），<code translate="no">find</code> 和 <code translate="no">git</code>（shell，只在 <code translate="no">-delete</code> 和 <code translate="no">clean</code> 时才启动 Python）；Python 用 <code translate="no">sitecustomize</code>；Node 用预加载脚本，同时更新 ES 模块的导出</td></tr>
+<tr><th scope="row">Docker 容器</th><td>命令前加一段 POSIX shell 前导，每个版本只安装一次 <code translate="no">remote_delete.sh</code>。回收站是本机的一个文件夹，按原路径挂进容器，所以容器重建后还在，并和本机回收站一起列出。</td></tr>
+<tr><th scope="row">SSH 主机</th><td>同一段前导；回收站在主机的 <code translate="no">$HOME/.openprogram/trash</code>。<code translate="no">openprogram trash list --machine</code> 和 <code translate="no">restore --machine</code> 通过 SSH 后端执行。</td></tr>
+</tbody>
+</table>
+<p class="note">前导需要 <code translate="no">sh</code>、<code translate="no">cat</code>、<code translate="no">mv</code>、<code translate="no">od</code> 和 <code translate="no">awk</code>。远端的 Python 和 Node 调用拦截层的 <code translate="no">rm</code> 和 <code translate="no">rmdir</code>。</p>
+
+<h2 id="measured">实测过的 shell 和镜像</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">环境</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">dash、bash、zsh、ksh、sh</th><td>rm、rmdir、unlink、find -delete 和 git clean 都进回收站并能恢复</td></tr>
+<tr><th scope="row"><code translate="no">alpine:latest</code></th><td>BusyBox ash 按 PATH 查找命令，所以它的小程序也被拦截；嵌套的 <code translate="no">sh -c</code> 也一样</td></tr>
+<tr><th scope="row"><code translate="no">ubuntu:24.04</code></th><td>dash；在容器里拦下并恢复，包括 <code translate="no">/tmp</code></td></tr>
+<tr><th scope="row"><code translate="no">python:3.12-slim</code></th><td><code translate="no">os.remove</code> 和 <code translate="no">shutil.rmtree</code> 经远端 <code translate="no">sitecustomize</code> 拦下</td></tr>
+</tbody>
+</table>
+
+<h2 id="not-caught">拦不住的</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">绕过方式</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">/bin/rm</code>、<code translate="no">busybox rm</code></th><td>绝对路径或多合一程序不经过 PATH。改写命令文本会弄坏正常脚本。</td></tr>
+<tr><th scope="row"><code translate="no">rsync --delete</code></th><td>rsync 在自己进程里删除。<code translate="no">--backup-dir</code> 能留副本，但没有逐个文件的记录可供恢复。</td></tr>
+<tr><th scope="row">覆盖写入</th><td><code translate="no">&gt;</code>、<code translate="no">truncate</code> 和 <code translate="no">mv</code> 到已有文件改的是内容，不是文件在不在。文件工具的编辑有自己的文件历史。</td></tr>
+<tr><th scope="row">直接系统调用</th><td>编译好的程序、<code translate="no">python -I</code> 或 <code translate="no">-S</code>、不带预加载的 Node 自己调用 <code translate="no">unlink</code></td></tr>
+<tr><th scope="row">git clean 的别名</th><td>只识别 <code translate="no">clean</code> 子命令</td></tr>
+<tr><th scope="row">远端 git clean 的带引号路径</th><td>shell 拦截层直接拒绝，不去猜；本机会解码</td></tr>
+<tr><th scope="row">SSH 登录 shell 是 fish 或 csh</th><td>前导是 POSIX shell</td></tr>
+<tr><th scope="row">一次性的 <code translate="no">docker run</code></th><td>只有对话容器挂了回收站</td></tr>
+</tbody>
+</table>
+<p class="note">Sandbox 补不上这些缺口。Seatbelt 和 bubblewrap 只能按路径允许或禁止 <code translate="no">unlink</code>；禁止会弄坏 git 锁、编辑器和构建工具，允许则什么也留不下。seccomp 看不到路径。</p>
+
+<h2 id="retention">保留期限和关闭</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">设置</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">execution.trash_retention_days</code></th><td>30。运行文件夹这么久没有写入就删掉；0 表示一直保留。</td></tr>
+<tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>5120。回收站超过这个大小时先删最早的运行；0 表示不限。正在开始的运行不会被删。</td></tr>
+<tr><th scope="row"><code translate="no">execution.native_delete</code></th><td>false。打开后命令直接删除。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram trash clean</code></th><td>立即按两个限制清理</td></tr>
+</tbody>
+</table>
+<p class="note">准备一次运行的回收站时清理，最多一小时一次。SSH 主机在前导里按天数清理，一天一次。</p>
+
+<h2 id="peers">选择和依据</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">依据</th></tr></thead>
+<tbody>
+<tr><th scope="row">默认开启，一个开关关闭</th><td>MiniMax Agent：<code translate="no" data-claim="example">permission.nativeDelete</code> 默认 false，删除进系统回收站</td></tr>
+<tr><th scope="row">按天数保留 30 天</th><td>Claude Code 的检查点保留 <code translate="no" data-claim="example">cleanupPeriodDays</code>，默认 30</td></tr>
+<tr><th scope="row">大小上限</th><td>操作系统的回收站满了先清最早的</td></tr>
+<tr><th scope="row">自己的回收站，不用系统的</th><td>容器和 SSH 主机没有系统回收站，而每次运行一份清单，能按运行列出和恢复</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">实现状态</h2>
+<p>上面全部已实现：<code translate="no">openprogram/host/sandbox/recoverable_delete.py</code>、<code translate="no">remote_delete.py</code>、<code translate="no">trash_retention.py</code> 和 <code translate="no">shims/remote_delete.sh</code>。用户页是<a href="../../../../capabilities/permissions.zh.html#deleted-files">删掉的文件</a>。</p>

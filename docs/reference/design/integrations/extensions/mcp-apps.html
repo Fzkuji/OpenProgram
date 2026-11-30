@@ -1,0 +1,125 @@
+<title>MCP Apps</title>
+<meta name="description" content="How OpenProgram hosts MCP Apps views: capability, resource fetch, the tool-block payload, the two sandboxed frames, the postMessage bridge and the call-back path.">
+<h1>MCP Apps</h1>
+<p>OpenProgram hosts the MCP Apps extension (<code translate="no">io.modelcontextprotocol/ui</code>, SEP-1865): a tool whose <code translate="no">_meta.ui.resourceUri</code> names a <code translate="no">ui://</code> resource gets that HTML view drawn in its tool card in Web chat. The client side is in <a href="mcp-integration.html">MCP client integration</a>; the user page is <a href="../../../../capabilities/mcp-apps.html">MCP Apps</a>.</p>
+
+<h2 id="flow">From tool call to view</h2>
+<ol class="flow">
+  <li><strong>Initialize</strong><small>client advertises the extension</small></li>
+  <li><strong>Tool call</strong><small>model calls a tool with a view</small></li>
+  <li><strong>resources/read</strong><small>adapter fetches the view while the call runs</small></li>
+  <li><strong>Tool block</strong><small><code translate="no">mcp_app</code> as progress, then on the result</small></li>
+  <li><strong>Tool card</strong><small>two sandboxed frames</small></li>
+  <li class="flow-end"><strong>Call back</strong><small>tools, resources, messages, model context</small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Step</th><th scope="col">Where and how</th></tr></thead>
+<tbody>
+<tr><th scope="row">Capability</th><td><code translate="no">AppsClientSession</code> (<code translate="no">extensions/mcp/client.py</code>) adds <code translate="no">capabilities.extensions["io.modelcontextprotocol/ui"] = {"mimeTypes": ["text/html;profile=mcp-app"]}</code> to <code translate="no">initialize</code>.</td></tr>
+<tr><th scope="row">Tool list</th><td>Tools whose <code translate="no">_meta.ui.visibility</code> lacks <code translate="no">"model"</code> are not registered as Agent tools. <code translate="no">ui://</code> resources are left out of <code translate="no">list_resources</code> and stay readable by URI.</td></tr>
+<tr><th scope="row">Fetch</th><td>When a tool with a view is called, the adapter (<code translate="no">extensions/mcp/adapter.py</code>) reads the resource with <code translate="no">app_view</code> (<code translate="no">extensions/mcp/apps.py</code>) beside the call. If the view arrives first it goes out as a progress update, <code translate="no">{server, tool, resource_uri, html, csp, prefers_border}</code> on <code translate="no">details["mcp_app"]</code>; at the end <code translate="no">with_result</code> adds <code translate="no">tool_result</code>. HTML is capped at 2 MiB and the raw result at 512 KiB; a failed read leaves the plain result.</td></tr>
+<tr><th scope="row">Transport</th><td>While the call runs, <code translate="no">event_parsing</code> turns the progress update into a <code translate="no">tool_view</code> stream event, and <code translate="no">stream_tap</code> puts the view on the running tool block. At the end it rides the <code translate="no">tool_execution_end</code> event onto the live block and the call the turn tallies (<code translate="no">turn_tally</code>), so the reply's final write (<code translate="no">turn_runtime/persistence.py</code>) keeps it on the stored block; the transcript projection copies it onto the drawn block (one optional field, <code translate="no">Block.mcp_app</code>). A reload draws the view again.</td></tr>
+<tr><th scope="row">Card</th><td><code translate="no">McpAppView</code> replaces the step body; the card opens by default and folds like any step.</td></tr>
+<tr><th scope="row">Bridge</th><td><code translate="no">apps/web/lib/chat/mcp-apps/bridge.ts</code> speaks the spec's JSON-RPC: <code translate="no">ui/initialize</code>, then the tool input at once and the result (or <code translate="no">tool-cancelled</code>) when the call ends, then theme and width changes as <code translate="no">host-context-changed</code>.</td></tr>
+<tr><th scope="row">Call back</th><td>A view's <code translate="no">tools/call</code> goes to <code translate="no">POST /api/mcp/apps/call</code> and <code translate="no">call_from_app</code>; the answer returns to the view as the JSON-RPC result.</td></tr>
+<tr><th scope="row">Resources</th><td><code translate="no">resources/read</code> goes to <code translate="no">POST /api/mcp/apps/resource</code> and <code translate="no">read_for_app</code>, always on the view's own server.</td></tr>
+<tr><th scope="row">Messages</th><td><code translate="no">ui/message</code> text goes through the conversation's own send path (<code translate="no">sendFromTranscript</code>): sent now when idle, queued like the composer while a turn runs.</td></tr>
+<tr><th scope="row">Model context</th><td><code translate="no">ui/update-model-context</code> goes to <code translate="no">POST /api/mcp/apps/context</code>. <code translate="no">update_model_context</code> stores the latest text per view on the session (<code translate="no">runtime/conversation/view_context.py</code>); the next turn takes it once as the <code translate="no">view_context</code> attachment of its turn context.</td></tr>
+</tbody>
+</table>
+
+<h2 id="decisions">Decisions</h2>
+<table class="stack">
+<thead><tr><th scope="col">Decision</th><th scope="col">Choice</th><th scope="col">Basis</th></tr></thead>
+<tbody>
+<tr><th scope="row">Where the view sits</th><td>Inside the tool card, sized to content, fallback 150 px, maximum 800 px</td><td>Antigravity draws an inline card with the same bounds; a view belongs to one call.</td></tr>
+<tr><th scope="row">Advertising support</th><td>The spec's client extension entry</td><td>Codex advertises the same entry and reads <code translate="no">_meta.ui.resourceUri</code>; servers send views only to hosts that declare it.</td></tr>
+<tr><th scope="row">Network policy</th><td>Deny everything; add only the origins the resource declares in <code translate="no">_meta.ui.csp</code></td><td>ZCode builds its policy from the declared origins (<code translate="no">csp.ts</code>); Antigravity's default is deny.</td></tr>
+<tr><th scope="row">What a view may call</th><td>Tools of its own server marked <code translate="no">"app"</code> in <code translate="no">visibility</code>, 4 at a time</td><td>ZCode limits calls to the owning server's app-visible tools; Antigravity scopes them to the server and allows 4 concurrent.</td></tr>
+<tr><th scope="row">Approval</th><td>The conversation's existing permission decision. A call that needs asking opens a live wait on its own execution in the conversation's session, so the conversation shows the same approval card a turn shows and answers it through the same command; Auto mode asks too.</td><td>ZCode sends app calls through its existing permission chain. Auto's reviewer judges a call against the turn that made it, and a view's call has no turn.</td></tr>
+<tr><th scope="row">Showing while running</th><td>Send the view and the tool input as soon as the view is read; the result when it lands</td><td>The spec sends <code translate="no">tool-input</code> before <code translate="no">tool-result</code>; Antigravity mounts the view at the call.</td></tr>
+<tr><th scope="row">Messages</th><td>The ordinary send path, text blocks only, 32 KiB; one waiting message per view</td><td>ZCode turns <code translate="no">ui/message</code> into a composer follow-up (<code translate="no">pluginUiFollowUp.ts</code>).</td></tr>
+<tr><th scope="row">Model context</th><td>Latest text per tool call, redacted, 16 KiB, handed to the next turn once</td><td>ZCode keeps one context per tool call with the same 16 KiB cap (<code translate="no">pluginUiModelContext.ts</code>).</td></tr>
+<tr><th scope="row">Display modes</th><td>Inline only</td><td>ZCode's fullscreen is its own side pane, which would need a new layout here; Antigravity draws inline.</td></tr>
+<tr><th scope="row"><code translate="no">ui://</code> in resource lists</th><td>Hidden, still readable</td><td>Claude Code skips <code translate="no">ui://</code> resources in its lists and reads them by URI.</td></tr>
+<tr><th scope="row">Terminal UI</th><td>Nothing; the text result is shown</td><td>Codex's TUI and the Antigravity CLI render nothing either.</td></tr>
+<tr><th scope="row">Where the HTML loads</th><td>A server route, <code translate="no">/mcp-app-frame</code>, that relays to an inner <code translate="no">srcdoc</code> frame</td><td>A <code translate="no">srcdoc</code> frame in the App page would inherit the App's script policy; the route sets the view's own policy as a header, like <code translate="no">/visual-frame</code>, and follows the spec's sandbox-proxy messages.</td></tr>
+</tbody>
+</table>
+
+<h2 id="security">Security model</h2>
+<h3 id="frames">Two frames</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Frame</th><th scope="col">Settings</th></tr></thead>
+<tbody>
+<tr><th scope="row">Proxy (<code translate="no">/mcp-app-frame</code>)</th><td><code translate="no">sandbox="allow-scripts"</code>, <code translate="no">referrerpolicy="no-referrer"</code>. No <code translate="no">allow-same-origin</code>, so it runs in an opaque origin though served by the App. Response headers: the view's CSP (with its own <code translate="no">sandbox allow-scripts</code>), <code translate="no">Permissions-Policy</code> denying camera, microphone, geolocation, display capture, payment, USB and clipboard, <code translate="no">nosniff</code>, <code translate="no">no-referrer</code>, <code translate="no">no-store</code>. The opaque-origin request carries no owner cookie, so owner auth lets this one GET through (<code translate="no">owner_auth.MCP_APP_FRAME_PATH</code>) without the App shell's headers: the page holds no data and the view arrives by <code translate="no">postMessage</code>.</td></tr>
+<tr><th scope="row">View (inner <code translate="no">srcdoc</code>)</th><td><code translate="no">sandbox="allow-scripts"</code>, created once on the first <code translate="no">sandbox-resource-ready</code>; inherits the proxy's CSP. No forms, pop-ups, top navigation, downloads or modals. If it navigates itself, the proxy removes it.</td></tr>
+</tbody>
+</table>
+<h3 id="csp">Content Security Policy</h3>
+<pre translate="no" tabindex="0"><code>sandbox allow-scripts; default-src 'none';
+script-src 'unsafe-inline' blob: data: &lt;resourceDomains&gt;;
+style-src 'unsafe-inline' &lt;resourceDomains&gt;;
+img-src / media-src data: blob: &lt;resourceDomains&gt;; font-src data: &lt;resourceDomains&gt;;
+connect-src &lt;connectDomains&gt; | 'none'; frame-src &lt;frameDomains&gt; | 'none';
+base-uri &lt;baseUriDomains&gt; | 'none'; worker-src blob:;
+object-src 'none'; form-action 'none'; frame-ancestors 'self'</code></pre>
+<ul>
+<li>Declared origins must be <code translate="no">https</code> or <code translate="no">wss</code> with an optional <code translate="no">*.</code> prefix and port; <code translate="no">http</code> and <code translate="no">ws</code> only for <code translate="no">localhost</code>, <code translate="no">127.0.0.1</code> and <code translate="no">[::1]</code>. Anything else is dropped.</li>
+<li><code translate="no">'self'</code> never appears, so a view cannot reach the App's API. <code translate="no">frame-src 'none'</code> also blocks the view from navigating its own frame to the App.</li>
+</ul>
+<h3 id="messages">Message validation</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Check</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Sender</th><td>The card accepts a message only when <code translate="no">event.source</code> is its own proxy window; the proxy relays only between its parent and its inner frame.</td></tr>
+<tr><th scope="row">Shape</th><td>JSON-RPC 2.0 objects only; anything else is ignored.</td></tr>
+<tr><th scope="row">Order</th><td>The resource is sent once; requests before <code translate="no">ui/initialize</code> get <code translate="no">-32002</code>.</td></tr>
+<tr><th scope="row"><code translate="no">tools/call</code></th><td>Name must be a string and arguments an object (<code translate="no">-32602</code>); a fifth concurrent call is refused. The view names only the tool; the card adds the server from the payload.</td></tr>
+<tr><th scope="row"><code translate="no">resources/read</code></th><td>The URI must be a non-empty string (<code translate="no">-32602</code>); the server comes from the payload, and a failed read is <code translate="no">-32603</code>.</td></tr>
+<tr><th scope="row">Messages and context</th><td>A message needs role <code translate="no">user</code> and text (<code translate="no">-32602</code>); while the view's last message still waits, the next gets <code translate="no">isError</code>. Context needs an array or object (<code translate="no">-32602</code>).</td></tr>
+<tr><th scope="row">Other requests</th><td><code translate="no">ui/open-link</code> accepts <code translate="no">http</code> and <code translate="no">https</code> and opens with <code translate="no">noopener</code>; <code translate="no">ui/request-display-mode</code> always answers <code translate="no">inline</code>; size changes are clamped; every other method gets <code translate="no">-32601</code>.</td></tr>
+</tbody>
+</table>
+<h3 id="call-back">Call-back checks</h3>
+<p><code translate="no">call_from_app</code> refuses, in order:</p>
+<ol>
+<li>an unknown conversation (404 at the route)</li>
+<li>a server that is not connected</li>
+<li>a tool not on that server</li>
+<li>a tool without <code translate="no">"app"</code> visibility</li>
+<li>a <code translate="no">deny</code> verdict</li>
+<li>an <code translate="no">ask</code> or <code translate="no">auto</code> verdict the user declines, or leaves for 5 minutes</li>
+</ol>
+<p>The verdict comes from <code translate="no">permission_decision</code> with the conversation's mode and merged rules, the same function model calls use; a session or always answer is saved as a rule the same way. A refusal returns an <code translate="no">isError</code> result naming the reason. <code translate="no">read_for_app</code> reads only from the view's server and refuses an empty or over-long URI and contents over 2 MiB.</p>
+<h3 id="verified">Verified in Chrome</h3>
+<p><code translate="no">tests/support/mcp_apps/hostile.html</code>, served by the fixture server with <code translate="no">--hostile</code>, tries each escape. In Chrome all fail:</p>
+<ul>
+<li><code translate="no">localStorage</code>, cookies, <code translate="no">top.document</code> and <code translate="no">parent.document</code> raise <code translate="no">SecurityError</code>; top navigation is refused.</li>
+<li><code translate="no">fetch</code> of another site and of <code translate="no">/api/mcp/servers</code> is blocked by <code translate="no">connect-src</code>.</li>
+<li>Calls to <code translate="no">filesystem__read_file</code> and <code translate="no">read_file</code> are refused as not on the server; reads of <code translate="no">file:///etc/hosts</code> and <code translate="no">filesystem://etc/hosts</code> fail on the view's server; a direct <code translate="no">top.postMessage</code> gets no answer.</li>
+</ul>
+
+<h2 id="tests">Tests</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">File</th><th scope="col">Covers</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">tests/unit/programs/mcp/test_mcp_apps.py</code></th><td>URI and visibility parsing, origin filtering, CSP, frame route headers, payload and caps, event and block transport, the view during the call, call-back gating, ask and auto outcomes, reads limited to the server, bounded redacted context taken once by the next turn</td></tr>
+<tr><th scope="row"><code translate="no">tests/integration/programs/test_mcp_apps.py</code></th><td>Against <code translate="no">tests/support/mcp_apps/counter_server.py</code>: capability negotiation, app-only tools unregistered, view payload, <code translate="no">ui://</code> hidden but readable, a call and a read back, the view before a slow result, a real approval card answered through the wait command</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/agent/turns/test_mcp_app_turn.py</code></th><td>A real turn that loads the deferred tool with <code translate="no">tool_search</code> and calls it inside a task step: the view on the live result, on the stored block beside the task stamps, and on the block a reload draws</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/tests/chat/mcp-apps/bridge.test.mjs</code></th><td>Handshake, call gating, malformed messages, concurrency, links, resources, messages and the queue, model context, result after a running start, unsupported methods, height clamping, context changes</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">Implementation status</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Item</th><th scope="col">State</th></tr></thead>
+<tbody>
+<tr><th scope="row">Inline views while running, tool input and result, theme, sizing, links, call back, resources, messages, model context, approval</th><td>Implemented in Web and desktop chat</td></tr>
+<tr><th scope="row">Fullscreen and picture-in-picture</th><td>Not offered; the host always answers <code translate="no">inline</code> (see Decisions)</td></tr>
+<tr><th scope="row">Partial tool input</th><td>The view gets the whole input once the call starts, not argument deltas while the model writes it</td></tr>
+<tr><th scope="row">View permissions</th><td>Camera, microphone and the like stay denied; <code translate="no">_meta.ui.permissions</code> is ignored</td></tr>
+<tr><th scope="row">Terminal UI</th><td>Shows nothing</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="mcp-integration.html">MCP client integration</a></p>

@@ -1,12 +1,13 @@
 import { applyReadToView } from "@/lib/chat/transcript/apply-read";
 import { flushSync } from 'react-dom';
 import { rowsOfTurns } from '@/lib/chat/transcript/turn-rows';
-import { useSessionHistory, updateSessionHistory } from '@/lib/chat/history/session-history';
+import { holdsHistoryWindow, registerSessionHistory, useSessionHistory, updateSessionHistory } from '@/lib/chat/history/session-history';
 import { HistoryWindow, type HistoryDirection, type TurnWindow, type WireTurn } from '@/lib/chat/history/history-window';
 import { captureHistoryAnchor, captureAreaRestoreState, historyAreaStillOwned, isFollowLocked, restoreAreaWindow } from '@/lib/chat/history/history-viewport';
 import { noteTakeLatest } from '@/lib/chat/history/chat-scroll';
 import { clearHeights, retainRowHeights } from '@/lib/chat/history/message-window';
 import { useSessionStore, type ChatMsg } from '@/lib/session-store';
+import { useCenterTabs } from '@/lib/tabs/center-tabs-store';
 import { flushTextFrames } from '@/lib/net/ws/text-frames';
 import { exclusiveSessionRead, requestSessionLoad } from './session-load';
 import { wsRequest } from '@/lib/net/ws/ws-request';
@@ -15,9 +16,21 @@ import { isLive } from "../../chat/transcript/row-status.ts";
 
 const windows = new Map<string, HistoryWindow>();
 const viewports = new Map<string, Map<HTMLElement, string>>();
-// Fewer than the views the server keeps (MAX_VIEWS, transcript/turn_index.py),
-// so every retained window can keep paging.
+// Fewer than the views the server keeps for a socket (MAX_SOCKET_VIEWS,
+// transcript/publisher.py), so every retained window can keep paging. A
+// conversation open in a tab is the one a reader comes back to: up to
+// MAX_TAB_SESSIONS of those keep their window, so going back to one draws
+// what was read and asks only for what is new. Others keep MAX_CACHED_SESSIONS.
 const MAX_CACHED_SESSIONS = 4;
+const MAX_TAB_SESSIONS = 10;
+
+function sessionsInTabs(): Set<string> {
+  const ids = new Set<string>();
+  for (const tab of useCenterTabs.getState().tabs) {
+    if (tab.kind === 'session' && tab.sessionId && !tab.draft) ids.add(tab.sessionId);
+  }
+  return ids;
+}
 
 export function registerHistoryViewport(id: string, area: HTMLElement, chatKey: string): () => void {
   const areas = viewports.get(id) ?? new Map<HTMLElement, string>();
@@ -34,8 +47,13 @@ export function peerPresentsSession(id: string): boolean {
 }
 
 function trimHistoryWindows(protectedId?: string): void {
-  for (const id of windows.keys()) {
-    if (windows.size <= MAX_CACHED_SESSIONS) break;
+  if (windows.size <= MAX_CACHED_SESSIONS) return;
+  const inTabs = sessionsInTabs();
+  // Least recently read first; a conversation in no tab gives way before one in a tab.
+  const order = [...windows.keys()];
+  const candidates = [...order.filter(id => !inTabs.has(id)), ...order.filter(id => inTabs.has(id))];
+  for (const id of candidates) {
+    if (windows.size <= (inTabs.has(id) ? MAX_TAB_SESSIONS : MAX_CACHED_SESSIONS)) continue;
     if (id===protectedId || viewports.has(id) || id===useSessionStore.getState().currentSessionId
         || useSessionHistory.getState().pages[id]?.loading) continue;
     windows.delete(id);
@@ -78,12 +96,39 @@ export function dropHistoryWindow(id: string): void {
   useSessionHistory.setState(s=>{const pages={...s.pages};delete pages[id];return {pages};});
 }
 
-export function seedTurnWindow(id: string, turns: WireTurn[], window: TurnWindow): void {
+/** A whole read of a view's newest page. A view this client still holds
+ *  keeps the older pages it read before (HistoryWindow.renewLatest), so
+ *  opening a conversation again does not page them in again; true then,
+ *  and the view's rows are the window's, not only the page's. */
+export function seedTurnWindow(id: string, turns: WireTurn[], window: TurnWindow): boolean {
+  const held = windows.get(id);
   windows.delete(id);
-  const historyWindow = new HistoryWindow();
-  historyWindow.addTurns(turns, window, 'latest');
+  const renewed = !!held && holdsHistoryWindow(useSessionHistory.getState().pages[id]) && held.renewLatest(turns, window);
+  const historyWindow = renewed ? held! : new HistoryWindow();
+  if (!renewed) historyWindow.addTurns(turns, window, 'latest');
   windows.set(id, historyWindow);
   trimHistoryWindows(id);
+  return renewed;
+}
+
+/** Seed a view from a whole read of its newest page and register its
+ *  history; returns the rows the view shows: the read's own, and on a
+ *  renewed window also the held rows of its older pages. */
+export function seedWholeRead(id: string, turns: WireTurn[], window: TurnWindow): ChatMsg[] {
+  const served = rowsOfTurns(turns);
+  if (!seedTurnWindow(id, turns, window)) {
+    registerSessionHistory(id, window);
+    return served;
+  }
+  const historyWindow = windows.get(id)!;
+  const held = historyWindow.history;
+  registerSessionHistory(id, { ...window, start: held?.start, before: held?.before ?? null });
+  const incoming = new Map(served.map(row => [row.id, row]));
+  const current = useSessionStore.getState().rowsByView[id] ?? {};
+  return historyWindow.rowIds.flatMap(rowId => {
+    const row = incoming.get(rowId) ?? current[rowId];
+    return row ? [row] : [];
+  });
 }
 export async function loadOlderSessionHistory(id: string): Promise<void> {
   await loadSessionHistoryWindow(id, 'older');

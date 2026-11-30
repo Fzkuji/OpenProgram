@@ -196,9 +196,11 @@ def remember_options(harness_id: str, options: list) -> None:
     _seen_options[harness_id] = options
     with _cache_lock:
         cached = _cache.get(harness_id)
-    if cached and harness_id in ("deepseek-harness", "gemini-cli"):
+    if cached and harness_id in ("deepseek-harness", "gemini-cli", "hermes"):
         if harness_id == "gemini-cli":
             from openprogram.runtime.harnesses.gemini_cli.client import read_options
+        elif harness_id == "hermes":
+            from openprogram.runtime.harnesses.hermes.client import read_options
         else:
             from openprogram.runtime.harnesses.deepseek.client import read_options
         entry = {**cached[1], "models": read_options(options)[0]}
@@ -273,8 +275,56 @@ def read_claude_code() -> dict:
     return entry
 
 
+def read_antigravity() -> dict:
+    """What the Antigravity app on this computer is: installed, version and models.
+
+    Read from the app bundle, without starting it; signed in is the app's own
+    sign-in, which a turn here uses as it is."""
+    from openprogram.runtime.harnesses.antigravity import client
+
+    entry: dict[str, Any] = {
+        "id": "antigravity", "provider": "antigravity-harness", "label": "Antigravity",
+        "installed": client.installed(), "version": "", "signedIn": False, "models": [],
+        "agents": [{"id": "default", "label": "Default", "kind": "default", "default": True}],
+    }
+    if not entry["installed"]:
+        return entry
+    entry["version"] = client.app_version()
+    entry["signedIn"] = True
+    entry["models"] = [dict(model) for model in client.MODELS]
+    return entry
+
+
+def read_hermes() -> dict:
+    """What Hermes Agent on this computer is: installed, version, set up and models (read without a session)."""
+    from openprogram.runtime.harnesses.hermes import client
+    return client.read_hermes(_seen_options.get("hermes"))
+
+
+def read_cursor() -> dict:
+    """What ``cursor-agent`` on this computer is: installed, version, sign-in and models.
+
+    Read without starting a turn: the version from ``--version``, the sign-in from what
+    it keeps (no credential's value is read), and a short list of its models."""
+    from openprogram.runtime.harnesses.cursor import client
+
+    entry: dict[str, Any] = {
+        "id": "cursor", "provider": "cursor-harness", "label": "Cursor",
+        "installed": False, "version": "", "signedIn": False, "models": [],
+        "agents": [{"id": "default", "label": "Default", "kind": "default", "default": True}],
+    }
+    binary = client.binary_path()
+    if binary is None:
+        return entry
+    entry["installed"] = True
+    entry["version"] = client.binary_version(binary)
+    entry["signedIn"] = client.signed_in()
+    entry["models"] = [dict(model) for model in client.MODELS]
+    return entry
+
+
 _READERS = {"codex": read_codex, "claude-code": read_claude_code, "deepseek-harness": read_deepseek,
-            "gemini-cli": read_gemini_cli}
+            "gemini-cli": read_gemini_cli, "antigravity": read_antigravity, "hermes": read_hermes, "cursor": read_cursor}
 
 
 def list_harnesses(*, refresh: bool = False) -> list[dict]:
@@ -290,6 +340,10 @@ def read_harness(harness_id: str, *, refresh: bool = False) -> dict:
         from openprogram.runtime.harnesses.claude_code import client
         signed_in, key = client.sign_in_now(bool(entry["otherSignIn"]))
         entry = {**entry, "signedIn": signed_in, "usesSettingsKey": key is not None}
+    elif harness_id == "cursor" and entry.get("installed"):
+        # A `cursor-agent login` since shows at once.
+        from openprogram.runtime.harnesses.cursor import client
+        entry = {**entry, "signedIn": client.signed_in()}
     elif harness_id == "gemini-cli" and entry.get("installed"):
         from openprogram.runtime.harnesses.gemini_cli import client
         signed_in, key = client.sign_in_now()

@@ -292,14 +292,22 @@ class AuthStore:
     def find(self, provider_id: str, credential_id: str) -> Optional[Credential]:
         return self.get(provider_id).find(credential_id)
 
+    def stored_providers(self) -> list[str]:
+        """Every provider with a stored list on disk (no environment keys).
+
+        Telling environment keys needs each provider's variable names, which
+        for most providers come from the model catalogue; a question this
+        answers, such as whether anything is configured at all, does not
+        load it."""
+        base = self.base_dir()
+        if not base.exists():
+            return []
+        return sorted(d.name for d in base.iterdir() if d.is_dir() and (d / FILE_NAME).exists())
+
     def providers(self) -> list[str]:
         """Every provider with a stored list or a set environment key."""
-        out: set[str] = set()
+        out: set[str] = set(self.stored_providers())
         base = self.base_dir()
-        if base.exists():
-            for d in base.iterdir():
-                if d.is_dir() and (d / FILE_NAME).exists():
-                    out.add(d.name)
         from openprogram.models.auth.login.login_method_registry import env_vars, listed_providers
 
         for provider in listed_providers():

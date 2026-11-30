@@ -63,6 +63,16 @@
 <li><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 替换为插件目录。命令在 worker 的工作目录运行，事件以 JSON 从 stdin 传入。</li>
 <li>门控事件（<code translate="no">tool.before</code>、<code translate="no">turn.stop</code>）退出码 2 表示拒绝，stderr 是原因；其他退出码放行。</li>
 </ul>
+<p>hook 也可以发到一个网址或让模型判断，这里和 <code translate="no">config.json</code> 里都能用：</p>
+<pre translate="no" tabindex="0"><code>{"type": "http", "url": "https://hooks.example/check", "headers": {"Authorization": "Bearer $TOKEN"}}
+{"type": "prompt", "prompt": "Block any command that deletes files outside the project. $ARGUMENTS"}</code></pre>
+<table class="stack fixed">
+<thead><tr><th scope="col">类型</th><th scope="col">门控事件什么时候拒绝</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">http</code></th><td>回复是 <code translate="no">{"decision": "block", "reason": …}</code>、Claude Code 的 <code translate="no">permissionDecision: "deny"</code>，或状态码 403。其他事件在后台发送。</td></tr>
+<tr><th scope="row"><code translate="no">prompt</code></th><td>上次用的模型回答 <code translate="no">{"ok": false, "reason": …}</code>。<code translate="no">$ARGUMENTS</code> 是事件的 JSON。只用于门控事件。</td></tr>
+</tbody></table>
+<p class="note">hook 出错、超时或回答看不懂时，操作照常进行。</p>
 <h3 id="what-is-refused">拒绝的内容</h3>
 <p><code translate="no">install</code> 拒绝声明代码的清单，并删除 git 克隆或 npm 包；手放进目录的会列出错误且永不加载。拒绝信息点名键，并让你添加 <code translate="no">application.json</code> 后运行 <code translate="no">openprogram programs install &lt;dir&gt;</code>。</p>
 <ul>

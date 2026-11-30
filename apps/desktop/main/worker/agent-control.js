@@ -15,6 +15,7 @@
 // the agent cursor, which stays in the window between steps and glides to
 // the next one. Every App window forwards the same events, so steps are
 // deduplicated by identity and window reports are simply idempotent.
+const { systemDarkArgument } = require("../windows/system-appearance");
 
 // The worker leaves windows with this title out of the windows that cover
 // the controlled one (window_watch.OVERLAY_TITLE).
@@ -56,6 +57,7 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
         additionalArguments: [
           `--openprogram-window-id=agent-control-${sessionId}`,
           "--openprogram-surface=agent-control",
+          systemDarkArgument(),
         ],
       },
     });

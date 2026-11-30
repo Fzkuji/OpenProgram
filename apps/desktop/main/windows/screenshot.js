@@ -12,6 +12,7 @@
 // appears at once. A pin is a small window of its own
 // (/menu-overlay/screenshot-pin) that the main process moves, zooms and
 // fades as the page asks.
+const { systemDarkArgument } = require("./system-appearance");
 
 const SHORTCUT = "CommandOrControl+Shift+2";
 const PIN_MIN_SCALE = 0.1;
@@ -125,7 +126,7 @@ function createScreenshot({
         contextIsolation: true,
         nodeIntegration: false,
         backgroundThrottling: false,
-        additionalArguments: ["--openprogram-window-id=screenshot", "--openprogram-surface=screenshot"],
+        additionalArguments: ["--openprogram-window-id=screenshot", "--openprogram-surface=screenshot", systemDarkArgument()],
       },
     });
     win.setAlwaysOnTop(true, "screen-saver");
@@ -257,7 +258,7 @@ function createScreenshot({
         preload,
         contextIsolation: true,
         nodeIntegration: false,
-        additionalArguments: ["--openprogram-window-id=screenshot-pin", "--openprogram-surface=screenshot-pin"],
+        additionalArguments: ["--openprogram-window-id=screenshot-pin", "--openprogram-surface=screenshot-pin", systemDarkArgument()],
       },
     });
     win.setAlwaysOnTop(true, "floating");
@@ -434,9 +435,21 @@ function createScreenshot({
     ]).popup({ window: record.win });
   });
 
-  function registerShortcut() {
-    try { globalShortcut.register(SHORTCUT, () => { void start(); }); } catch (_error) { /* taken by another app */ }
-    app.on("will-quit", () => { try { globalShortcut.unregister(SHORTCUT); } catch (_error) { /* quitting */ } });
+  // The system-wide key: the `app.screenshot` shortcut, which Settings →
+  // Keyboard shortcuts can change or switch off (no accelerator).
+  let registered = null;
+  let quitHooked = false;
+  function registerShortcut(accelerator = SHORTCUT) {
+    if (registered === (accelerator || null)) return;
+    if (registered) { try { globalShortcut.unregister(registered); } catch (_error) { /* already gone */ } }
+    registered = null;
+    if (accelerator) {
+      try { if (globalShortcut.register(accelerator, () => { void start(); })) registered = accelerator; } catch (_error) { /* taken by another app */ }
+    }
+    if (!quitHooked) {
+      quitHooked = true;
+      app.on("will-quit", () => { if (registered) { try { globalShortcut.unregister(registered); } catch (_error) { /* quitting */ } } });
+    }
   }
 
   return { start, end, registerShortcut, shortcut: SHORTCUT };

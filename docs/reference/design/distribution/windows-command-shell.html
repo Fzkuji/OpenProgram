@@ -13,7 +13,7 @@
 <tr><th scope="row">PowerShell 7</th><td>Windows without bash, <code translate="no">pwsh.exe</code> in an absolute PATH folder</td><td>Recoverable delete; rule parsing is partial</td></tr>
 <tr><th scope="row">Windows PowerShell 5.1</th><td>Windows without either</td><td>Recoverable delete; UTF-8 file output is partial (<code translate="no">&gt;</code> writes UTF-8 with a byte order mark); rule parsing is partial</td></tr>
 <tr><th scope="row">bash in WSL</th><td>Windows with the sandbox in force and able to run</td><td>Recoverable delete; stopping reaches the tree only in part</td></tr>
-<tr><th scope="row">Remote</th><td>An SSH host or a Docker container</td><td>Recoverable delete; stopping reaches the tree only in part</td></tr>
+<tr><th scope="row">Remote</th><td>An SSH host or a Docker container</td><td>Stopping reaches the tree only in part</td></tr>
 </tbody>
 </table>
 <p>The promises are recoverable delete, UTF-8 file output, the command's own exit code, stopping the whole process tree, and permission rules that can read the command. Each profile states all five as supported, partial or unsupported.</p>

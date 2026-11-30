@@ -26,8 +26,8 @@
  */
 
 import { copyText } from "@/lib/clipboard";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { useRouter, usePathname } from "next/navigation";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useCurrentSessionId } from "../use-window-globals";
 import { useSessionStore } from "@/lib/session-store";
@@ -56,9 +56,11 @@ import { type LegacyConv, wsSend, labelFor } from "./helpers";
 import { recentsConversationsEqual, runningIdSetEqual } from "./recents-select";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { sessionsWithBranchRun, useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
+import { useAppActivity } from "@/lib/chat/run/app-activity";
 import { buildSections } from "./sections";
 import { ProjectGroupHeader } from "./project-group-header";
 import { ConvRow, type ConvRowActivity, type ConvRowSource } from "./conv-item";
+import { ConvRowHolder, useRowWindow, WINDOW_MIN_ROWS } from "./use-row-window";
 import { ActivityBell, ActivityMenu } from "./activity-header";
 import { activitySections, unreadIds, type ActivityState } from "./activity";
 import { markSessionReadLocally } from "@/lib/runtime-bridge/session/chat-handlers";
@@ -103,7 +105,6 @@ const sameSet = (a: Set<string>, b: Set<string>) =>
 
 export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewChat: (options?: { fresh?: boolean }) => string }) {
   const router = useRouter();
-  const pathname = usePathname();
   const { t, text, locale } = useTranslation();
   // Recents only cares about list fields + which ids are running. Other
   // summary writes (workspace_alignment, running-task payloads) must not
@@ -118,7 +119,10 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   // conversation too: its row shows running whichever branch is selected.
   const branchRuns = useStoreWithEqualityFn(
     useOtherBranchRuns, (s) => sessionsWithBranchRun(s.runs), runningIdSetEqual);
-  const isRunning = (id: string) => !!runningTasks[id] || !!branchRuns[id];
+  // A conversation being answered in its own app (the Claude app, Codex) is running too.
+  const appActive = useStoreWithEqualityFn(useAppActivity, (s) => s.bySession, runningIdSetEqual);
+  const isRunning = useCallback((id: string) => !!runningTasks[id] || !!branchRuns[id] || !!appActive[id],
+    [runningTasks, branchRuns, appActive]);
   const view = useRecentsView();
 
   /* ---- project mode (Group-by → Project): registry-backed tree ---- */
@@ -140,7 +144,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     return () => window.removeEventListener("keydown", onKey);
   }, [selection.ids.length]);
   const { draggingProject, projectOffset, headerProps } = useProjectDrag(projectMode, reorderProject);
-  const { dropProject, dropGrow, rowProps, headerOffset: chatHeaderOffset } = useChatDrag(projectMode, view.sort === "recency",
+  const { draggingChat, dropProject, dropGrow, rowProps, headerOffset: chatHeaderOffset } = useChatDrag(projectMode, view.sort === "recency",
     (sessionId, projectId, prevId, nextId) => void dropChat(sessionId, projectId, prevId, nextId));
   // In project lists a chat dragged to a place sorts by that place's time
   // until it has activity of its own again (sort_at / sort_since).
@@ -278,7 +282,10 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     const activeRunning = active?.kind === "session" && !!active.sessionId
       && !active.navigationRoute && !!useSessionStore.getState().runningTasks[active.sessionId];
     tabs.openSessionTab(id, title, { newTab: newTab || activeRunning });
-    if (id === currentId && pathname === "/s/" + id) return;
+    // Read at the click, not subscribed to: the list draws nothing from the
+    // route, so a navigation elsewhere (Settings, another page) must not
+    // render it again.
+    if (id === currentId && window.location.pathname === "/s/" + id) return;
     pushPath("/s/" + id);
   }
 
@@ -378,19 +385,23 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   /* ---- filter / sort / group ------------------------------------ */
 
   // `conversations` is the React store map: every write replaces the
-  // object (immutable updates), so the component re-renders on any change
-  // and there's no in-place-mutation hazard. The list is small, so just
-  // recompute the filtered/sorted view each render.
+  // object (immutable updates), so the derived views below are memoized on
+  // it and on the view settings. Time windows and date buckets move with
+  // the clock, so they also key on the current minute: a render within the
+  // same minute reuses them, a later one recomputes.
   const nowTs = Date.now() / 1000;
-  const convArr = Object.values(conversations) as LegacyConv[];
+  const nowMinute = Math.floor(nowTs / 60);
+  const convArr = useMemo(() => Object.values(conversations) as LegacyConv[], [conversations]);
 
-  const allGroups = (() => {
+  const allGroups = useMemo(() => {
     const s = new Set<string>();
     for (const c of convArr) if (c.group) s.add(c.group);
     return Array.from(s).sort((a, b) => a.localeCompare(b));
-  })();
+  }, [convArr]);
 
-  const visible = (() => {
+  const visible = useMemo(() => {
+    // Read the clock here: the memo keys on the minute, not on every render.
+    const nowTs = Date.now() / 1000;
     let arr = convArr;
     // All sessions are shown — no filtering of empty/placeholder rows.
     if (projectMode || view.status === "active") arr = arr.filter((c) => !c.archived);
@@ -421,7 +432,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       return (placedAt(b) - placedAt(a)) * (view.sortDirection === "asc" ? -1 : 1);
     };
     return [...arr].sort(cmp);
-  })();
+    // placedAt reads only projectMode.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [convArr, projectMode, view.status, view.lastActivity, view.project, view.sort, view.sortDirection, projects, nowMinute]);
 
   function toggleGroupCollapse(name: string) {
     setCollapsedGroups((prev) => {
@@ -455,11 +468,14 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   // "Ungrouped" bucket in this mode. Manual project order does not alter
   // membership or the session order from `visible`.
   const defaultProjectId = projects.find((p) => p.is_default)?.id;
-  const pinnedIds = pinnedProjectIds(view, defaultProjectId);
+  const pinnedIds = useMemo(() => pinnedProjectIds(view, defaultProjectId), [view, defaultProjectId]);
   const projectSection = (id: string) => pinnedIds.includes(id) ? "__pinned__" : (view.projectSectionNames.includes(view.projectSections[id]) ? view.projectSections[id] : "");
   const sectionOrder = ["__pinned__", ...view.projectSectionNames, ""];
-  const groupedProjects = projectMode ? projectGroups(projects, visible, view.projectOrder, { sort: view.projectSort, pinned: pinnedIds, activityItems: convArr })
-    .sort((a,b) => sectionOrder.indexOf(projectSection(a.key)) - sectionOrder.indexOf(projectSection(b.key))) : [];
+  const groupedProjects = useMemo(() => projectMode ? projectGroups(projects, visible, view.projectOrder, { sort: view.projectSort, pinned: pinnedIds, activityItems: convArr })
+    .sort((a,b) => sectionOrder.indexOf(projectSection(a.key)) - sectionOrder.indexOf(projectSection(b.key))) : [],
+    // projectSection and sectionOrder read only view and pinnedIds.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectMode, projects, visible, view, pinnedIds, convArr]);
   function reorderProject(source: string, target: string, side: "before" | "after") {
     // Include hidden/empty projects so filtering cannot discard their position.
     const displayed = projectGroups(projects, convArr, view.projectOrder, { sort: view.projectSort, pinned: pinnedIds, includeEmpty: true, includeHidden: true }).map(g => g.key);
@@ -538,9 +554,26 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     y ? { ...props, style: { ...props.style, transform: `translateY(${y}px)` } } : props;
   // The project a chat sits in, by the registry; unclaimed chats are the
   // home project's.
+  const projectOwners = useMemo(() => {
+    const owners = new Map<string, string>();
+    // The first project that lists a chat owns it, as a search in order would find.
+    for (const p of projects) for (const id of p.session_ids || []) if (!owners.has(id)) owners.set(id, p.id);
+    return owners;
+  }, [projects]);
   const projectOf = (sessionId: string) =>
-    projects.find((p) => (p.session_ids || []).includes(sessionId))?.id
-      ?? projects.find((p) => p.is_default)?.id ?? "";
+    projectOwners.get(sessionId) ?? defaultProjectId ?? "";
+  // What each row's menus list, computed once per render, not per row.
+  const visibleProjects = useMemo(
+    () => projects.filter((p) => !p.hidden).map((p) => ({ id: p.id, name: p.name })), [projects]);
+  const moveTargets = new Map<string, { id: string; name: string }[]>();
+  const moveTargetsFor = (home: string) => {
+    let list = moveTargets.get(home);
+    if (!list) {
+      list = visibleProjects.filter((p) => p.id !== home);
+      moveTargets.set(home, list);
+    }
+    return list;
+  };
 
   // What each row was last given: a row that is drawn the same does not
   // render again (ConvRow), and runs these handlers when one is used.
@@ -550,10 +583,15 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   function renderConvRow(c: LegacyConv, activity?: ConvRowActivity) {
     const label = labelFor(c, t("sidebar.untitled"));
     const home = projectOf(c.id);
+    const index = rowOrder.length;
     rowOrder.push(c.id);
+    // Out of the window: a box of the row's height, still in the drag.
+    if (rowWindow.held(c.id, index)) {
+      return <ConvRowHolder key={c.id} id={c.id} height={rowWindow.heightOf(c.id)}
+        dragProps={projectMode ? rowProps(c.id, home) : undefined} />;
+    }
     const inSelection = selection.ids.includes(c.id);
     const bulkIds = inSelection && selection.ids.length > 1 ? selection.ids : null;
-    const visibleProjects = projects.filter((p) => !p.hidden).map((p) => ({ id: p.id, name: p.name }));
     const row = (
       <ConvRow
         key={c.id}
@@ -572,7 +610,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         } : undefined}
         running={isRunning(c.id)}
         groups={allGroups}
-        projects={projects.length > 1 ? projects.filter((p) => p.id !== home && !p.hidden).map((p) => ({ id: p.id, name: p.name })) : undefined}
+        projects={projects.length > 1 ? moveTargetsFor(home) : undefined}
         onMoveToProject={(projectId) => void moveChat(c.id, projectId)}
         dragProps={projectMode ? rowProps(c.id, home) : undefined}
         activity={activity}
@@ -605,16 +643,15 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   // Claude's rich Recents logic — date buckets by default, Working /
   // Completed when grouping by state. (Group-by → Project bypasses
   // this entirely — the registry-backed tree above renders instead.)
-  const isWorking = isRunning;
-  const sections = projectMode
+  const sections = useMemo(() => projectMode
     ? []
     : buildSections(visible, {
         groupBy: view.groupBy,
         sort: view.sort,
         sortDirection: view.sortDirection,
-        nowTs,
+        nowTs: Date.now() / 1000,
         locale,
-        isWorking,
+        isWorking: isRunning,
         labels: {
           pinned: t("sidebar.pinned"),
           recents: t("sidebar.recents"),
@@ -623,7 +660,10 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           working: t("sidebar.working"),
           completed: t("sidebar.completed"),
         },
-      });
+      }),
+    // The clock is read inside; the minute keys it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectMode, visible, view.groupBy, view.sort, view.sortDirection, nowMinute, locale, isRunning, t]);
 
   // The filter button rides on the FIRST section header's right (Claude
   // layout — no separate "Recents" bar). When the list is flat (title
@@ -655,12 +695,15 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     working: text("Running", "运行中"),
     unread: "",
   };
-  const activityList = activityMode
+  const activityList = useMemo(() => activityMode
     ? activitySections(convArr, {
-        nowTs, locale, isRunning,
+        nowTs: Date.now() / 1000, locale, isRunning,
         labels: { today: t("sidebar.today"), yesterday: t("sidebar.yesterday") },
       })
-    : [];
+    : [],
+    // The clock is read inside; the minute keys it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activityMode, convArr, nowMinute, locale, isRunning, t]);
   const activityRow = (conv: LegacyConv, state: ActivityState) => {
     const project = projects.find((p) => p.id === projectOf(conv.id));
     return renderConvRow(conv, {
@@ -669,6 +712,10 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       time: formatRelativeTime(conv.updated_at || conv.created_at || 0, locale === "zh" ? "zh" : "en", nowTs),
     });
   };
+  // Past about a hundred rows only those near the view render (use-row-window.tsx).
+  const rowCount = activityMode
+    ? activityList.reduce((total, section) => total + section.items.length, 0) : visible.length;
+  const rowWindow = useRowWindow(rowCount > WINDOW_MIN_ROWS, [currentId, ...selection.ids, draggingChat?.id]);
   const toMarkRead = activityMode ? unreadIds(convArr) : [];
   const body = activityMode ? (
     // The list in place: Activity's own header, then its days.
@@ -842,7 +889,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
 
   return (
     <>
-      {body}
+      {/* display: contents — the rows lay out in #convList as before; the
+          window finds them under this element. */}
+      <div ref={rowWindow.scopeRef} className="contents">{body}</div>
 
       <span className="sr-only" role="status" aria-live="polite">{orderNotice}</span>
       {/* Hide Clear all when every project list is folded. */}

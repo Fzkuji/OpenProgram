@@ -58,6 +58,7 @@
 <tr><th scope="row"><code translate="no">CLAUDE_EVENTS</code></th><td><code translate="no">PreToolUse</code> → <code translate="no">tool.before</code>, <code translate="no">PostToolUse</code> → <code translate="no">tool.after</code>, <code translate="no">UserPromptSubmit</code> → <code translate="no">chat.before_send</code>, <code translate="no">Stop</code> → <code translate="no">turn.stop</code>, <code translate="no">SessionStart</code> → <code translate="no">session.start</code></td></tr>
 <tr><th scope="row">Substitution</th><td><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> is the plugin directory; <code translate="no">matcher</code> is a regular expression over the event's <code translate="no">tool</code></td></tr>
 <tr><th scope="row">Execution (<code translate="no">runtime/events/shell_hooks.py</code>)</th><td>Event as JSON on stdin. On a gate event, exit 2 denies with stderr as the reason; any other exit allows</td></tr>
+<tr><th scope="row">Other types (<code translate="no">runtime/events/hook_handlers.py</code>)</th><td><code translate="no">type: "http"</code> posts the event to <code translate="no">url</code>; a block decision or 403 denies. <code translate="no">type: "prompt"</code> has the background model answer <code translate="no">{ok, reason}</code> on gate events. Both fail open, as Claude Code's do</td></tr>
 <tr><th scope="row">Skipped</th><td>Unknown events, non-command hook types, transform events</td></tr>
 </tbody>
 </table>

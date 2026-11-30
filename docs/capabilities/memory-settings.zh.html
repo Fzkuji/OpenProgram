@@ -6,12 +6,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>写入模型</strong></th><td>写入并整理 Memory。<strong>自动</strong>：默认 Agent 的模型，没有时用最近使用的模型。</td></tr>
+<tr><th scope="row"><strong>写入模型</strong></th><td>写入并整理 Memory。<strong>自动</strong>：每个对话用它聊天的模型写入；整理用最近使用的模型，再默认 Agent 的。</td></tr>
 <tr><th scope="row"><strong>自动写入</strong></th><td>把已结束的对话变成 Topic 记录</td></tr>
 <tr><th scope="row"><strong>写入频率</strong></th><td>累积约 8K、16K 或 32K token 后写入</td></tr>
 <tr><th scope="row"><strong>写入后校验</strong></th><td>针对刚记录的一条事实提问，在 Memory 副本中查找，找不到就修复 Topic。默认关闭：每次写入至少多三次模型调用，每次修复再多三次。</td></tr>
 </tbody>
 </table>
+<p id="daily-token-cap">每份记忆（个人的、每个项目的、每个 Agent 的）每天整理最多用 3,000,000 个 Token。用完的那份等到第二天从停下的地方继续，其他记忆照常，写入始终不受限制。用 <code translate="no">openprogram config set memory.organize.daily_tokens &lt;数量&gt;</code> 修改，设为 0 不设上限。</p>
 <p class="note"><code translate="no">openprogram memory status</code> 在 <code translate="no">verification</code> 下报告：通过、已修复、未修复、出错的数量和最近一次。</p>
 <h2 id="recall">检索</h2>
 <table class="stack fixed">
@@ -31,7 +32,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>项目记忆</strong></th><td>项目内的会话同时读取 <code translate="no">~/.openprogram/projects/&lt;project&gt;/memory</code>。检索、Memory 工具和核心记忆覆盖两层，项目优先。默认开启。</td></tr>
+<tr><th scope="row"><strong>项目记忆</strong></th><td>项目内的会话同时读取 <code translate="no">~/.openprogram/projects/&lt;project&gt;/memory</code>。检索、Memory 工具和核心记忆覆盖两层，项目优先，你自己的偏好和规则在项目里照样生效。默认开启。</td></tr>
 <tr><th scope="row"><strong>写入项目记忆</strong></th><td>项目会话写入项目 Memory 而非个人 Memory。需要开启项目记忆。默认开启。</td></tr>
 </tbody>
 </table>

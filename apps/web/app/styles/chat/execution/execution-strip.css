@@ -509,3 +509,15 @@
   border-left: 2px solid var(--border);
 }
 .detail-body .llm-nc { padding: 0; }
+/* An MCP tool's own view in its call's card (mcp-app-view.tsx): the view's
+   HTML is the content, so the card keeps only its border, and a view that
+   asks for none (prefersBorder: false) gets none. Its height is what it reports. */
+.tl-step-body:has(> .tl-mcp-app) { padding: 0; overflow: hidden; background: transparent; }
+.tl-step-body:has(> .tl-mcp-app.is-borderless) { border-color: transparent; border-radius: 0; }
+.tl-mcp-app {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color-scheme: normal;
+}

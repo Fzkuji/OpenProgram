@@ -184,7 +184,8 @@ GET_SPEC: dict[str, Any] = {
             "path": {
                 "type": "string",
                 "description": (
-                    "e.g. topics/people/dave.md, or a citation /s/<session>#<message>"
+                    "e.g. topics/people/dave.md, a recalled Source such as "
+                    "project:topics/api.md#^<id>, or a citation /s/<session>#<message>"
                 ),
             },
             "heading": {"type": "string"},
@@ -212,6 +213,9 @@ def memory_get(
         cited = chat_references.from_target(target)
         if cited is not None:
             return _cited_chat(cited)
+        if "#^" in target and not (heading or block_id):
+            # A recall label or Topic link: ``[layer:]topics/<path>#^<id>``.
+            target, _, block_id = target.partition("#^")
         found = _memory().read_file(
             target, heading=heading or None, block_id=(block_id or None),
         )

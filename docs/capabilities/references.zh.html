@@ -1,0 +1,40 @@
+<title>引用</title>
+<meta name="description" content="给文件夹或仓库起一次名字，之后在任何对话里写 @名字，智能体就去那里看。">
+<meta name="covers" content="openprogram/state/directory_references.py">
+<h1>引用</h1>
+<pre translate="no" tabindex="0"><code>openprogram references add docs ~/work/product-docs --description "product behaviour and terms"
+openprogram references add sdk https://github.com/example/sdk --branch main
+openprogram references list</code></pre>
+<p>之后在任何对话里：<code translate="no">Compare @docs/api/auth.md with how we log in.</code></p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">写法</th><th scope="col">含义</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">@docs</code></th><td>整个文件夹，智能体按需搜索和阅读</td></tr>
+<tr><th scope="row"><code translate="no">@docs/api/auth.md</code></th><td>这个文件。在网页输入框里它和其他 <code translate="no">@</code> 文件一样变成附件卡片</td></tr>
+<tr><th scope="row"><code translate="no">@./docs/api/auth.md</code></th><td>工作目录自己的同名 <code translate="no">docs</code> 文件夹</td></tr>
+</tbody>
+</table>
+<p class="note">在网页输入框里打 <code translate="no">@</code>，匹配的名字作为文件夹排在最前；接着写 <code translate="no">@docs/</code> 就在 <code translate="no">docs</code> 里搜索。每个对话的系统上下文都列出每个引用和它的路径，所以 TUI、频道和 <code translate="no">--print</code> 也一样能用。</p>
+<h2>智能体在那里能做什么</h2>
+<table class="stack">
+<thead><tr><th scope="col">引用</th><th scope="col">读取和搜索</th><th scope="col">写入、编辑、打补丁</th></tr></thead>
+<tbody>
+<tr><th scope="row">文件夹（默认）</th><td>可以</td><td>任何权限模式下都拒绝，Bypass 也一样</td></tr>
+<tr><th scope="row">加了 <code translate="no">--writable</code> 的文件夹</th><td>可以</td><td>和工作目录一样：Accept edits 生效，沙箱里的命令也能写</td></tr>
+<tr><th scope="row">仓库</th><td>可以</td><td>拒绝，仓库始终只读</td></tr>
+</tbody>
+</table>
+<p class="note">由最近的一层文件夹决定：放在只读引用里的项目仍能写自己的文件。沙箱禁止读取的文件仍然读不到。没开沙箱时，拒绝只管文件工具，不检查 shell 命令。</p>
+<h2>管理</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">openprogram references add NAME FOLDER</code><span class="arg"><code translate="no">--writable</code>、<code translate="no">--description TEXT</code></span></th><td>登记文件夹（绝对路径、<code translate="no">~</code>，或相对于运行命令的位置）。同名再加一次就替换</td></tr>
+<tr><th scope="row"><code translate="no">openprogram references add NAME URL</code><span class="arg"><code translate="no">--branch BRANCH</code></span></th><td>把 <code translate="no">https://</code>、<code translate="no">ssh://</code> 或 <code translate="no">git@host:path</code> 仓库克隆到 <code translate="no">~/.openprogram/references/</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram references refresh NAME</code></th><td>把克隆的仓库更新到远端分支。不会自动更新</td></tr>
+<tr><th scope="row"><code translate="no">openprogram references remove NAME</code></th><td>删掉这个名字。克隆会被删除，文件夹原样保留</td></tr>
+<tr><th scope="row"><code translate="no">openprogram references list</code><span class="arg"><code translate="no">--json</code></span></th><td>每个名字、路径和读写权限</td></tr>
+</tbody>
+</table>
+<p class="note">在网页输入框和 TUI 里，<code translate="no">/references</code> 用同样的动词，例如 <code translate="no">/references add docs ~/work/product-docs</code>；那里的相对路径从对话的工作目录算起。名字只能用字母、数字、<code translate="no">.</code>、<code translate="no">_</code> 和 <code translate="no">-</code>。引用属于当前 profile，存在它的 <code translate="no">config.json</code> 的 <code translate="no">references</code> 下。</p>
+<p class="next"><a href="permissions.zh.html">权限</a></p>

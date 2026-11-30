@@ -13,7 +13,12 @@ const {
   shell,
   nativeTheme,
 } = require("electron");
-const { execFile, execFileSync, spawn } = require("child_process");
+// Process start to first frame, by step (main/startup-timing.js).
+const startupTiming = require("./main/startup-timing").createStartupTiming({
+  userDataPath: () => app.getPath("userData"),
+});
+startupTiming.mark("main-loading");
+const { execFile, spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
@@ -27,6 +32,8 @@ const { registerUiVerificationIpc } = require("./main/self-update/self-update-ui
 const { createUiVerificationGuard } = require("./main/self-update/self-update-ui-guard");
 const uiVerificationGuard = createUiVerificationGuard(nativeIpcMain);
 const { ipcMain } = uiVerificationGuard;
+// The keys in force (Settings → Keyboard shortcuts), sent by the App windows.
+const keybindings = require("./main/keybindings").createKeybindings();
 const { resolvePackagedWorker } = require("./main/self-update/packaged-runtime");
 const { loadInstance, resolveInstanceWorker } = require("./main/instance");
 const { useBrowserUserAgent, forgetClearanceOnChange } = require("./main/web-views/webtab-user-agent");
@@ -46,7 +53,6 @@ const {
   resolveTerminalCommand,
   waitForTerminalPid,
 } = require("./main/terminal/terminal-command");
-const { readWindowsUpdateLine, verifyWindowsAuthenticode } = require("./main/self-update/windows-signature");
 const {
   loadTransferDecisions,
   saveTransferDecisionsAtomic,
@@ -59,11 +65,12 @@ const {
   importHistoryEntries,
   deleteHistoryEntry,
   clearHistory,
+  flushHistorySync,
 } = require("./main/web-views/browsing-history-store");
-const {
-  listBrowserSources,
-  runBrowserImport,
-} = require("./main/web-views/browser-profile-import");
+// Loaded when first used, not before the first window (the Electron
+// performance checklist): importing from another browser, Windows signatures.
+const browserProfileImport = () => require("./main/web-views/browser-profile-import");
+const windowsSignature = () => require("./main/self-update/windows-signature");
 const {
   contextMenuRequestedX,
   clampContextMenuPanel,
@@ -94,6 +101,7 @@ const {
 const trialSandbox = require("./main/self-update/trial-sandbox");
 const sessionWindows = require("./main/windows/session-windows");
 const themeChrome = require("./main/windows/theme-chrome");
+const systemAppearance = require("./main/windows/system-appearance");
 const {
   browserWindowChromeOptions,
   applyNativeTitleBarChrome,
@@ -240,7 +248,7 @@ function initializeDesktopUpdates() {
   const versionStore = Boolean(shellContext?.versionId);
   let windowsLine = null;
   const readLine = () => {
-    windowsLine ||= readWindowsUpdateLine();
+    windowsLine ||= windowsSignature().readWindowsUpdateLine();
     return windowsLine;
   };
   desktopUpdates = new DesktopUpdateService({
@@ -274,7 +282,7 @@ function initializeDesktopUpdates() {
       });
       return result.canceled ? null : result.filePath;
     },
-    verifyArtifact: async (filePath) => verifyWindowsAuthenticode(filePath, {
+    verifyArtifact: async (filePath) => windowsSignature().verifyWindowsAuthenticode(filePath, {
       line: process.platform === "win32" ? await readLine() : null,
     }),
     openPath: async (filePath) => {
@@ -289,14 +297,14 @@ function initializeDesktopUpdates() {
 }
 
 function registerOwnerAuthIpc() {
-  ipcMain.handle("owner-auth:refresh", (event) => {
+  ipcMain.handle("owner-auth:refresh", async (event) => {
     const senderUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || "";
     try {
       if (new URL(senderUrl).origin !== UI_ORIGIN) return null;
     } catch (_error) {
       return null;
     }
-    const startUrl = resolveWorkerStartUrl();
+    const startUrl = await resolveWorkerStartUrl();
     return startUrl ? ownerAuthTokenFromStartUrl(startUrl) : null;
   });
 }
@@ -400,6 +408,8 @@ function updateSnapshotPath() {
 }
 
 let updateSnapshot;
+// Read once, for the first wait page after an update, when it must be there
+// as that page appears; it is one small picture.
 function readUpdateSnapshot() {
   if (updateSnapshot !== undefined) return updateSnapshot;
   updateSnapshot = null;
@@ -428,7 +438,7 @@ async function captureUpdateSnapshot() {
     const image = await win.webContents.capturePage();
     const { width } = win.getContentBounds();
     const picture = image.getSize().width > width ? image.resize({ width, quality: "good" }) : image;
-    fs.writeFileSync(updateSnapshotPath(), picture.toJPEG(85));
+    await fs.promises.writeFile(updateSnapshotPath(), picture.toJPEG(85));
   } catch (error) {
     console.error(`[desktop] could not picture the window before the update: ${error.message}`);
   }
@@ -474,12 +484,7 @@ function themePrefsPath() {
 
 /** The OS appearance; the App's pages read it through the preload (theme.systemDark). */
 function systemPrefersDark() {
-  try {
-    return require("electron").nativeTheme.shouldUseDarkColors !== false;
-  } catch {
-    /* older Electron or tests without nativeTheme */
-    return true;
-  }
+  return systemAppearance.systemPrefersDark(nativeTheme);
 }
 
 function resolveStartupChrome(source = "startup") {
@@ -630,13 +635,22 @@ function spawnWorker(action = "start") {
 // `web auth-url` named it; null while the port is free or ours. Such a
 // listener is never given this account's token.
 let portHeldBy = null;
-function notePortHeld(holder) {
-  portHeldBy = holder || "another program or account";
-}
 
+// Asking means starting Python (`web auth-url`), so it never blocks the main
+// process, and callers that ask at the same time share one run.
+let workerStartUrlTask = null;
 function resolveWorkerStartUrl() {
-  portHeldBy = null;
-  return authenticatedStartUrl();
+  if (!workerStartUrlTask) {
+    workerStartUrlTask = (async () => {
+      let heldBy = null;
+      const url = await authenticatedStartUrl((holder) => {
+        heldBy = holder || "another program or account";
+      });
+      portHeldBy = heldBy;
+      return url;
+    })().finally(() => { workerStartUrlTask = null; });
+  }
+  return workerStartUrlTask;
 }
 
 // The worker moved this account's port because another program or account
@@ -659,7 +673,7 @@ function followMovedWebPort() {
 // they quit it; ask far less often than the startup probe.
 const PORT_HELD_INTERVAL_MS = 5_000;
 
-function authenticatedStartUrl() {
+function authenticatedStartUrl(notePortHeld) {
   if (shellContext) {
     let launch;
     try {
@@ -752,7 +766,7 @@ async function resolveStartUrl() {
   for (let i = 0; i < 3; i++) {
     const healthy = await probe(HEALTH_URL, 1000);
     if (!healthy && !await webPort.portListening(WEB_PORT)) continue;
-    const authenticated = resolveWorkerStartUrl();
+    const authenticated = await resolveWorkerStartUrl();
     if (authenticated) {
       workerWasReachable = true;
       recoveryCoordinator.workerSpawned = false;
@@ -812,7 +826,7 @@ async function runWindowRecoveryProbe(ctx) {
   const listening = healthy || await webPort.portListening(WEB_PORT);
   // A port nobody listens on any more is no longer held by anyone.
   if (!listening) portHeldBy = null;
-  const authenticated = listening ? resolveWorkerStartUrl() : null;
+  const authenticated = listening ? await resolveWorkerStartUrl() : null;
   const heldByOther = !authenticated && portHeldBy !== null;
   if (heldByOther && webPort.portIsFixed(WEB_PORT_CHOICE)) {
     // Starting a worker cannot help: it would refuse the held port too. Say
@@ -1211,6 +1225,8 @@ const {
   safeRecordVisit: (...args) => safeRecordVisit(...args),
   withDebugger: (...args) => withDebugger(...args),
   tabTransfers,
+  onViewCreated: (ctx) => scheduleLivePageBudget(ctx),
+  keybindings,
 });
 
 // Annotate mode runs in the pickers' isolated world (PICKER_WORLD in
@@ -1273,6 +1289,23 @@ const idleSweepTimer = setInterval(() => {
   }
 }, 60 * 1000);
 idleSweepTimer?.unref?.();
+
+// A new Page past the window's budget puts the least recently used idle
+// Page to sleep right away (idle-discard.js), once the creating call
+// (a visible-tab sync, an activation) has finished marking what it shows.
+const livePageBudgetPending = new Set();
+function scheduleLivePageBudget(ctx) {
+  if (!ctx || livePageBudgetPending.has(ctx)) return;
+  livePageBudgetPending.add(ctx);
+  queueMicrotask(() => {
+    livePageBudgetPending.delete(ctx);
+    try {
+      idleDiscard.enforceCap(ctx);
+    } catch (_error) {
+      /* a Page that will not close stays as it is */
+    }
+  });
+}
 
 function cleanupWindowContext(ctx) {
   if (
@@ -1599,6 +1632,10 @@ function registerWebTabIpc() {
     if (!contextForSender(event)) return;
     agentControl.showAction(cue);
   });
+  ipcMain.on("keybindings:set", (event, payload) => {
+    if (!contextForSender(event)) return;
+    keybindings.set(payload);
+  });
   ipcMain.on("native:control", (event, data) => {
     if (!contextForSender(event)) return;
     agentControl.showControl(data);
@@ -1681,7 +1718,7 @@ function registerWebTabIpc() {
   ipcMain.handle("browser-import:list-sources", (event) => {
     if (!contextForSender(event)) return [];
     try {
-      return listBrowserSources();
+      return browserProfileImport().listBrowserSources();
     } catch (_error) {
       return [];
     }
@@ -1709,7 +1746,7 @@ function registerWebTabIpc() {
     activeBrowserImport = task;
     task.promise = (async () => {
       try {
-        const result = await runBrowserImport(request || {}, {
+        const result = await browserProfileImport().runBrowserImport(request || {}, {
           targetSession: session.fromPartition("persist:webtabs"),
           signal: task.controller.signal,
         });
@@ -1766,13 +1803,14 @@ function registerWebTabIpc() {
 
   // One native terminal resource, shared by manual views and Agent bindings.
   // The existing guarded IPC dispatcher continues to enforce UI verification.
-  require("./main/terminal/terminal-resource-ipc").registerTerminalResourceIpc({
+  const terminalResourceIpc = require("./main/terminal/terminal-resource-ipc");
+  terminalResourceIpc.registerTerminalResourceIpc({
     ipcMain, app, contextForSender, origin: UI_ORIGIN,
-    getOwnerToken: () => ownerAuthTokenFromStartUrl(resolveWorkerStartUrl()),
+    getOwnerToken: async () => ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl()),
     spawn: (...args) => require("node-pty").spawn(...args),
     platform: process.platform, env: process.env, fileSystem: fs,
     kill: (pid, signal) => process.kill(pid, signal),
-    listProcesses: () => execFileSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }),
+    listProcesses: () => terminalResourceIpc.listProcessTable(execFile),
     windowsKill: killWindowsProcessTree, waitForPid: waitForTerminalPid,
     timers: { setTimeout, clearTimeout, setInterval, clearInterval },
   });
@@ -1826,9 +1864,16 @@ function registerWebTabIpc() {
 }
 
 function registerTabTransferIpc() {
-  ipcMain.on("tab-transfer:prepare", (event, payload) => {
+  // Asynchronous: the page minted the token and already started its drag.
+  // A refused prepare cancels that drag (bridge-transfer.ts handleTransferRejected).
+  ipcMain.on("tab-transfer:prepare", (event, token, payload) => {
     const ctx = contextForSender(event);
-    event.returnValue = ctx ? tabTransfers.prepare(ctx, payload) : null;
+    if (ctx && tabTransfers.prepare(ctx, payload, token)) return;
+    try {
+      if (typeof token === "string" && !event.sender.isDestroyed?.()) {
+        event.sender.send("tab-transfer:rejected", { token, reason: "invalid" });
+      }
+    } catch (_error) { /* the page is gone */ }
   });
   ipcMain.handle("tab-transfer:inspect", (event, token) => {
     const ctx = contextForSender(event);
@@ -2001,22 +2046,24 @@ function buildMenu() {
     const script = `window.dispatchEvent(new CustomEvent("op-tab-shortcut", { detail: ${JSON.stringify(detail)} }))`;
     ctx.win.webContents.executeJavaScript(script).catch(() => {});
   };
+  // The person's keys (main/keybindings.js); an action switched off has none.
+  const keys = (id) => keybindings.accelerator(id);
   const selectTabItems = Array.from({ length: 9 }, (_, i) => ({
     label: i === 8 ? "Last Tab" : `Tab ${i + 1}`,
-    accelerator: `CmdOrCtrl+${i + 1}`,
+    accelerator: keys(i === 8 ? "tabs.selectLast" : `tabs.select${i + 1}`),
     click: shortcut({ action: "select-tab", index: i + 1 }),
   }));
-  const settingsItem = { label: isMac ? "Settings…" : "Settings", accelerator: "CmdOrCtrl+,", click: shortcut({ action: "open-settings" }) };
+  const settingsItem = { label: isMac ? "Settings…" : "Settings", accelerator: keys("app.openSettings"), click: shortcut({ action: "open-settings" }) };
   const template = [
     ...(isMac ? [applicationMenu(settingsItem)] : []),
     {
       label: "File",
       submenu: [
-        { label: "New Chat", accelerator: "CmdOrCtrl+N", click: shortcut({ action: "new-chat" }) },
-        { label: "New Tab", accelerator: "CmdOrCtrl+T", click: send("menu:new-tab") },
-        // Cmd+W goes to the renderer (close tab); window close is Cmd+Shift+W.
-        { label: "Close Tab", accelerator: "CmdOrCtrl+W", click: send("menu:close-tab") },
-        { label: "Reopen Closed Tab", accelerator: "Shift+CmdOrCtrl+T", click: shortcut({ action: "reopen-tab" }) },
+        { label: "New Chat", accelerator: keys("app.newChat"), click: shortcut({ action: "new-chat" }) },
+        { label: "New Tab", accelerator: keys("tabs.new"), click: send("menu:new-tab") },
+        // Close Tab goes to the renderer; window close is Cmd+Shift+W.
+        { label: "Close Tab", accelerator: keys("tabs.close"), click: send("menu:close-tab") },
+        { label: "Reopen Closed Tab", accelerator: keys("tabs.reopen"), click: shortcut({ action: "reopen-tab" }) },
         { type: "separator" },
         { role: "close", accelerator: "Shift+CmdOrCtrl+W" },
         // Windows and Linux have no application menu: Settings sits here.
@@ -2031,10 +2078,10 @@ function buildMenu() {
       label: "View",
       submenu: [
         // The sidebar's bell: the list switches to Activity and back.
-        { label: "Activity", accelerator: "Alt+CmdOrCtrl+U", click: shortcut({ action: "toggle-activity" }) },
+        { label: "Activity", accelerator: keys("app.toggleActivity"), click: shortcut({ action: "toggle-activity" }) },
         { type: "separator" },
-        { label: "Reload", accelerator: "CmdOrCtrl+R", click: send("menu:reload") },
-        { label: "Force Reload", accelerator: "Shift+CmdOrCtrl+R", click: send("menu:force-reload") },
+        { label: "Reload", accelerator: keys("app.reload"), click: send("menu:reload") },
+        { label: "Force Reload", accelerator: keys("app.forceReload"), click: send("menu:force-reload") },
         { role: "toggleDevTools" },
         { type: "separator" },
         { role: "resetZoom" },
@@ -2047,8 +2094,8 @@ function buildMenu() {
     {
       label: "Tab",
       submenu: [
-        { label: "Next Tab", accelerator: "CmdOrCtrl+Shift+]", click: shortcut({ action: "next-tab" }) },
-        { label: "Previous Tab", accelerator: "CmdOrCtrl+Shift+[", click: shortcut({ action: "previous-tab" }) },
+        { label: "Next Tab", accelerator: keys("tabs.next"), click: shortcut({ action: "next-tab" }) },
+        { label: "Previous Tab", accelerator: keys("tabs.previous"), click: shortcut({ action: "previous-tab" }) },
         { type: "separator" },
         ...selectTabItems,
       ],
@@ -2158,9 +2205,10 @@ async function createWindow(options = {}) {
       preload: path.join(__dirname, "main", "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      additionalArguments: [`--openprogram-window-id=${windowId}`],
+      additionalArguments: [`--openprogram-window-id=${windowId}`, systemAppearance.systemDarkArgument(nativeTheme)],
     },
   });
+  if (windowId === "main") startupTiming.mark("window-created");
   applyNativeTitleBarChrome(win, process.platform, currentChrome);
   win.webContents.on("did-finish-load", () => {
     applyNativeTitleBarChrome(win, process.platform, currentChrome);
@@ -2176,7 +2224,12 @@ async function createWindow(options = {}) {
     applyRestoredChrome(win, state);
   }
   const ctx = makeWindowContext(windowId, win);
-  if (windowId === "main") win.webContents.once("did-finish-load", () => firstWindowLoaded?.());
+  if (windowId === "main") {
+    win.webContents.once("did-finish-load", () => {
+      startupTiming.mark("first-load");
+      firstWindowLoaded?.();
+    });
+  }
   windows.set(windowId, ctx);
   contextsByBrowserWindowId.set(win.id, ctx);
   win.on("focus", () => { lastFocusedWindowId = ctx.id; });
@@ -2199,6 +2252,7 @@ async function createWindow(options = {}) {
   // is already maximized, not a small rect zooming from the top-left.
   ctx.readyToShow = false;
   win.once("ready-to-show", () => {
+    if (windowId === "main") startupTiming.mark("first-frame");
     ctx.readyToShow = true;
     if (revealOnReady && !win.isDestroyed()) win.show();
   });
@@ -2247,6 +2301,7 @@ async function createWindow(options = {}) {
     if (isMainFrame) selfUpdateReopen.observeNavigation(ctx, url);
   });
   const startUrl = await selfUpdateReopen.resolveStartUrl(ctx, await resolveStartUrl());
+  if (windowId === "main") startupTiming.mark("start-url");
   void win.loadURL(startUrl).catch(() => {});
   if (isErrorPageUrl(startUrl)) {
     startWindowRecovery(ctx, false);
@@ -2275,28 +2330,29 @@ function registerFileDirectoryListing() {
   // webtab 的 BrowserView 走 persist:webtabs 分区，默认 session 的
   // protocol.handle 对它不生效——必须在该分区的 session 上注册。
   // 默认 session 也注册一份，覆盖将来不带分区的视图。
-  const handler = (request) => {
+  // Asynchronous: a large folder or a network drive never stalls the App.
+  const handler = async (request) => {
     try {
       const dirPath = url.fileURLToPath(request.url);
-      if (!fs.statSync(dirPath).isDirectory()) return passthrough(request);
-      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      if (!(await fs.promises.stat(dirPath)).isDirectory()) return passthrough(request);
+      const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
       const byName = (a, b) => a.name.localeCompare(b.name);
       // ponytail: hidden files listed in place, sorted with the rest
       const dirs = entries.filter((e) => e.isDirectory()).sort(byName);
       const files = entries.filter((e) => !e.isDirectory()).sort(byName);
+      const sizes = new Map(await Promise.all(files.map(async (entry) => {
+        try {
+          return [entry, formatSize((await fs.promises.stat(path.join(dirPath, entry.name))).size)];
+        } catch (_e) {
+          return [entry, ""]; /* unreadable entry — show without size */
+        }
+      })));
       const row = (entry) => {
         const isDir = entry.isDirectory();
         const href = encodeURI(
           url.pathToFileURL(path.join(dirPath, entry.name)).href + (isDir ? "/" : ""),
         );
-        let size = "";
-        if (!isDir) {
-          try {
-            size = formatSize(fs.statSync(path.join(dirPath, entry.name)).size);
-          } catch (_e) {
-            /* unreadable entry — show without size */
-          }
-        }
+        const size = isDir ? "" : sizes.get(entry) || "";
         return `<li><a href="${href}">${escapeHtml(entry.name)}${isDir ? "/" : ""}</a><span class="size">${size}</span></li>`;
       };
       const parent = path.dirname(dirPath);
@@ -2328,6 +2384,8 @@ ${themeChrome.directoryListingCss(currentChrome)}
 const sessionWindowsFile = () => path.join(app.getPath("userData"), sessionWindows.FILE_NAME);
 app.on("before-quit", () => {
   appQuitting = true;
+  // Browsing history is written asynchronously; what is pending goes now.
+  flushHistorySync();
   try {
     sessionWindows.recordOpenWindows(sessionWindowsFile(), [...windows.values()]
       .filter((ctx) => ctx.id !== "main" && !ctx.pendingTransferToken && !ctx.win.isDestroyed())
@@ -2411,6 +2469,7 @@ const registerMainWindow = () => registerSingleMainWindow({
   recoverErroredWindows,
   singleInstance: !trialSandbox.inTrial(),
   async onReady() {
+    startupTiming.mark("app-ready");
     resolveStartupChrome();
     registerFileDirectoryListing();
     const webTabUserAgent = useBrowserUserAgent(session.fromPartition("persist:webtabs"));
@@ -2443,14 +2502,20 @@ const registerMainWindow = () => registerSingleMainWindow({
       nativeImage: require("electron").nativeImage,
       uiOrigin: overlayUiOrigin,
       fetchJson: async (route) => {
-        const token = ownerAuthTokenFromStartUrl(resolveWorkerStartUrl());
+        const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
         return readLocalJson(new URL(route, START_URL).toString(), token ? { Authorization: `Bearer ${token}` } : {}, 4000);
       },
       // The App window the user was last in gets a screenshot sent to its conversation.
       targetWindow: () => focusedContext()?.win
         || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
     });
-    screenshots.registerShortcut();
+    screenshots.registerShortcut(keybindings.accelerator("app.screenshot"));
+    // A changed shortcut rebuilds the menu and moves the system-wide key.
+    keybindings.onChange(() => {
+      buildMenu();
+      screenshots?.registerShortcut(keybindings.accelerator("app.screenshot"));
+      workerTray?.render?.();
+    });
     embeddedWindows = require("./main/windows/embedded-windows").createEmbeddedWindows({
       ipcMain, desktopCapturer: require("electron").desktopCapturer, screen: require("electron").screen,
       contextForSender, platform: process.platform, pid: process.pid, setTimeout, clearTimeout,
@@ -2472,9 +2537,9 @@ const registerMainWindow = () => registerSingleMainWindow({
     ipcMain.on("theme:set-chrome", (_event, payload) => {
       applyWindowChrome(payload || {});
     });
-    ipcMain.on("theme:system-dark", (event) => {
-      event.returnValue = systemPrefersDark();
-    });
+    // Pages get the value at creation (main/windows/system-appearance.js);
+    // a reloaded page confirms it here without blocking.
+    ipcMain.handle("theme:system-dark", () => systemPrefersDark());
     try {
       let announcedDark = systemPrefersDark();
       require("electron").nativeTheme.on("updated", () => {
@@ -2505,6 +2570,7 @@ const registerMainWindow = () => registerSingleMainWindow({
     if (!INSTANCE.development) initializeDesktopUpdates();
     buildMenu();
     createBackgroundTray();
+    startupTiming.mark("services-ready");
   },
 });
 
@@ -2523,6 +2589,7 @@ function createBackgroundTray() {
     probe: async () => ({ running: await probe(HEALTH_URL, 1000) }),
     open: () => { void ensureMainWindow(); },
     screenshot: () => { void screenshots?.start(); },
+    screenshotAccelerator: () => keybindings.accelerator("app.screenshot"),
     stop: async () => {
       if (shellContext) await shellContext.stopWorker();
       else spawnWorker("stop");
@@ -2552,6 +2619,7 @@ function start(context = null) {
   return started;
 }
 
+startupTiming.mark("main-loaded");
 if (typeof module !== "undefined") module.exports = { start };
 if (!globalThis.__OPENPROGRAM_SHELL_LOADER__) void start();
 

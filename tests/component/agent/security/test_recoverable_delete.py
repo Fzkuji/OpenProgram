@@ -777,6 +777,7 @@ def test_wheel_contains_both_runtime_shims(tmp_path):
         names = set(archive.namelist())
     assert "openprogram/host/sandbox/shims/sitecustomize.py" in names
     assert "openprogram/host/sandbox/shims/node_preload.cjs" in names
+    assert "openprogram/host/sandbox/shims/remote_delete.sh" in names
     assert (
         "openprogram/programs/applications/browser/playwright_background_tabs.cjs"
     ) in names

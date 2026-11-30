@@ -4,7 +4,7 @@
 <h1>Harness 引擎</h1>
 
 <p>对话可以交给外部编码智能体运行，而不用 OpenProgram 自己的智能体循环。它自己调用模型、在自己的沙箱里运行自己的工具；OpenProgram 显示它做了什么，把它的审批交给用户，并保存记录。</p>
-<p>现有引擎是 Codex、Claude Code，以及（通过 ACP 的）DeepSeek Harness 和 Gemini CLI；其他 ACP 智能体沿用同样的结构。</p>
+<p>现有引擎是 Codex、Claude Code、（通过 ACP 的）DeepSeek Harness、Gemini CLI 和 Hermes、Cursor 的 <code translate="no">cursor-agent</code>，以及 Antigravity App；其他 ACP 智能体沿用同样的结构。</p>
 <p>用户本人的消息按原文交给智能体。经频道来的消息（包括主人在频道里发的）保留 OpenProgram 的说话人信封，让智能体分得清是谁说的，也没人能冒充主人；智能体自己的 App 里看到的就是信封。</p>
 
 <figure>
@@ -174,6 +174,34 @@
 </tbody>
 </table>
 
+<h2 id="antigravity">Antigravity App</h2>
+<p>选了 Antigravity 的对话由用户自己的 Antigravity App 回答（<code translate="no">runtime/harnesses/antigravity/</code>），经由 App 给它自己的智能体开的本机服务。App 自己登录、自己调用模型；OpenProgram 不读它的任何凭据。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">App 的服务</th><td>地址和令牌取自 <code translate="no">~/.gemini/antigravity/daemon/hub_&lt;port&gt;.json</code>（只认进程还活着的）；Connect JSON 请求，令牌放在 <code translate="no">x-antigravity-csrf-token</code>。App 没开就在后台打开</td></tr>
+<tr><th scope="row">发送</th><td>新对话：<code translate="no">ConversationService/CreateConversation</code> 建一个空对话，它的 prompt 不收图片。每条消息（第一条带上交接）都用 <code translate="no">SendUserCascadeMessage</code>，记成用户自己发的；<code translate="no">agentapi send-message</code> 命令写的是系统提示，所以不用</td></tr>
+<tr><th scope="row">图片</th><td>存进对话的 <code translate="no">.user_uploaded</code> 文件夹，在消息的 <code translate="no">media</code> 里写明路径，和 App 自己的做法一样；直接带数据虽然收下，但到不了模型</td></tr>
+<tr><th scope="row">回复</th><td>App 写对话记录时一步一步读：思考和文字成为帧，调用成为卡片，用 OpenProgram 的工具名，结果按顺序配对。不带调用的回复结束这一轮；App 的错误消息让这一轮失败</td></tr>
+<tr><th scope="row">停止</th><td><code translate="no">CancelCascadeInvocation</code>；没结束的卡片记为已停止</td></tr>
+<tr><th scope="row">分开记</th><td>这里跑的每一轮按用户消息所在的步骤记下（<code translate="no">step:&lt;n&gt;</code>），同步不会再写一遍；之后在 App 里聊的回合进到开启它的那个对话</td></tr>
+<tr><th scope="row">模型</th><td>新对话从 Flash、Pro 或 Flash Lite 开始；同步来的对话沿用 App 里的模型</td></tr>
+<tr><th scope="row">权限</th><td>每个对话都用 App 自己的设置（<code translate="no">GetPermissionSettings</code>）：试过消息里的 <code translate="no">permissionsConfig</code> 和预设覆盖，都不生效。菜单只有一项：按 Antigravity 的设置</td></tr>
+</tbody>
+</table>
+
+<h2 id="cursor">Cursor 和 Hermes</h2>
+<p>两者都在用户自己装的程序里、用它自己的登录运行，和 magpie 续聊的方式一样。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">Cursor</th><td>一轮就是在对话的文件夹里运行 <code translate="no">cursor-agent -p --output-format stream-json --resume &lt;chat&gt;</code>（<code translate="no">runtime/harnesses/cursor/</code>）；新对话先用 <code translate="no">create-chat</code> 建一个。它输出的每一行变成帧和卡片，用 OpenProgram 的工具名。只接它自己的对话：编辑器里的它接不上</td></tr>
+<tr><th scope="row">Cursor 的权限和登录</th><td>完全访问时加 <code translate="no">--force</code>；否则不允许的命令会被拒，卡片里写明。没登录（没有 <code translate="no">CURSOR_API_KEY</code>、钥匙串条目或保存的登录，都不读取值）时，这一轮提示在终端运行 <code translate="no">cursor-agent login</code>。停止就结束它的进程。图片不传，消息里写明</td></tr>
+<tr><th scope="row">Hermes</th><td><code translate="no">hermes acp</code>（<code translate="no">runtime/harnesses/hermes/</code>），用 DeepSeek Harness 的 ACP 一轮。保存的对话用 <code translate="no">session/load</code> 重新打开，重启后也能从 <code translate="no">state.db</code> 恢复；<code translate="no">session/resume</code> 遇到不认识的 id 会悄悄新建一个，所以不用。它的权限请求按 DeepSeek Harness 的方式回答。它的 <code translate="no">initialize</code> 说能读图片时才传图片</td></tr>
+<tr><th scope="row">分开记</th><td>Cursor 的回合按对话 <code translate="no">store.db</code> 里用户消息的 id 记，Hermes 的按 <code translate="no">state.db</code> 里那一行记，同步都不会写两遍</td></tr>
+</tbody>
+</table>
+
 <h2 id="claude-code">Claude Code</h2>
 <p>由用户自己的 Claude Code 跑这一轮（<code translate="no">runtime/harnesses/claude_code/</code>）：stream-JSON 模式的 <code translate="no">claude -p</code>，也就是 Anthropic 的 Agent SDK 和它说话用的协议。Claude Code 自己登录、自己调用模型；OpenProgram 不读它的凭据，也不替它调用 Anthropic。</p>
 <p>它自己没有登录时，启动时交给它模型服务里设置的 Anthropic API 密钥，按那个 API 账户计费。每一轮都重新检查：运行 <code translate="no">claude auth login</code> 之后，或者密钥变了，这个对话的 Claude Code 会重新启动，不再带密钥或换成新密钥。</p>
@@ -223,12 +251,15 @@
 <tr><th scope="row">App 的历史</th><td>Codex 只按线程保存时的 provider 列出和恢复线程，所以打开“也在终端里”时把 App 的线程移到 OpenProgram provider，关掉时移回去；单个线程跟着它这一轮的模型走</td><td>magpie 的 provider 迁移</td></tr>
 <tr><th scope="row">侧边栏</th><td>状态点和频道 logo 不变；行尾是智能体自己的 logo（Codex 用 ChatGPT 的，它现在在 ChatGPT App 里），表示这个对话现在在那个智能体里跑，悬停时让位给 ⋯ 按钮。悬停卡片写模型和智能体、项目、时间，以及同步来的对话也在哪个 App 里。OpenProgram 自己的对话没有标</td><td>T3 Code 的 provider 标</td></tr>
 <tr><th scope="row">Claude App 和 DeepSeek Harness</th><td>它们的对话也同样进来（<code translate="no">app_sync.py</code>）：Claude App Code 标签页的列表（<code translate="no">claude-code-sessions/**/local_*.json</code>，每条指向一份 Claude Code 记录）和 DeepSeek Harness 的工作区（<code translate="no">~/.dsh</code>，每个对话一份 zstd 事件日志），归档的不算。终端里用 <code translate="no">claude</code> 开的对话也进来；通过 SDK 或 <code translate="no">claude -p</code> 跑的不进来，和 Codex 的 <code translate="no">exec</code> 线程一样。每个对话都在它那个智能体的引擎上接着原会话聊</td><td>Paseo 的导入</td></tr>
+<tr><th scope="row">Antigravity</th><td>Antigravity App 和它的 <code translate="no">agy</code> 命令里的对话也进来（<code translate="no">antigravity.py</code>，按 magpie 的读法）。每个都在 App 里它自己的对话中接着聊（<a href="#antigravity">Antigravity</a>）</td><td>magpie</td></tr>
+<tr><th scope="row">Cursor 和 Hermes</th><td>Cursor 的智能体对话（编辑器里的和 <code translate="no">cursor-agent</code> 的，<code translate="no">cursor.py</code>）和 Hermes Agent 的（<code translate="no">hermes.py</code>）也这样进来，按 magpie 的读法。<code translate="no">cursor-agent</code> 的对话和 Hermes 的对话在它们的智能体里接着聊（<a href="#cursor">Cursor 和 Hermes</a>）；编辑器里的对话 <code translate="no">cursor-agent</code> 接不上，用 OpenProgram 自己的引擎</td><td>magpie</td></tr>
 <tr><th scope="row">互不重复</th><td>引擎在这里新建或分叉的会话不会再作为另一个对话导入。引擎正在跑一轮的会话，等这一轮结束再读；还在写入的，停几秒后再读。App 里回退时，这里已有的内容不变。App 后来生成的标题会替换最初的标题，除非这里改过名</td><td>Codex 的自有轮次 id</td></tr>
-<tr><th scope="row">App 轮次的去处</th><td>DeepSeek Harness 引擎在这里新建的会话里，App 之后的轮次接到持有它的对话里；Claude Code 的分叉开头复制了这里已有的轮次，不读。显示的是另一个分支时，接在这个线程自己的分支上，显示的分支不变</td><td>Codex 在这里开的线程</td></tr>
+<tr><th scope="row">App 轮次的去处</th><td>DeepSeek Harness、Antigravity、Hermes 或 <code translate="no">cursor-agent</code> 的引擎在这里新建的会话里，App 之后的轮次接到持有它的对话里；Claude Code 的分叉开头复制了这里已有的轮次，不读。显示的是另一个分支时，接在这个线程自己的分支上，显示的分支不变</td><td>Codex 在这里开的线程</td></tr>
 <tr><th scope="row">历史页</th><td>和 OpenProgram 的对话混在一起，每行同样的标；有别的智能体的对话时出现“来源”筛选</td><td>T3 Code</td></tr>
 </tbody>
 </table>
 
 <h2 id="status">实现状态</h2>
 <p>Codex 已能运行对话，用它自己的模型或 OpenProgram 的模型；Codex App 的对话双向同步。DeepSeek Harness 通过 ACP 运行对话，它 App 里的对话接着各自的会话聊。Gemini CLI 通过 ACP 运行对话，用它自己的登录或模型服务里的密钥；已用模拟的 ACP 服务验证，还没在登录了的 Gemini CLI 上验证。</p>
-<p>Claude Code 用用户自己的登录运行对话，Claude App 和终端里的对话接着各自的会话聊。下一步，引擎结构相同：其他 ACP 智能体（OpenCode）。</p>
+<p>Claude Code 用用户自己的登录运行对话，Claude App 和终端里的对话接着各自的会话聊。</p>
+<p>Antigravity 在用户自己的 App 里运行对话，已在登录了的 App 上验证。Cursor 的 CLI 和 Hermes 能运行对话，用模拟程序验证过：测试电脑上 <code translate="no">cursor-agent</code> 没登录，Hermes 没装。下一步，引擎结构相同：其他 ACP 智能体（OpenCode）。</p>

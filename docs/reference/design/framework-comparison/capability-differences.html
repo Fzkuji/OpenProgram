@@ -16,7 +16,7 @@
 <tr><th scope="row"><a href="#profile">One-shot profile</a></th><td>Cline CLI, Maka, Hermes Agent, MiniMax Code</td><td><code translate="no">-p</code> runs the chat composition</td><td>Keep one composition</td></tr>
 <tr><th scope="row"><a href="#critic">Critic agent and approval judge</a></th><td>GitHub Copilot CLI, Codex CLI, Antigravity CLI</td><td>Judge yes, critic no</td><td>No critic</td></tr>
 <tr><th scope="row"><a href="#edit">Forgiving edits</a></th><td>Hermes Agent, Maka, ZCode, Oh My Pi, Antigravity CLI</td><td>Exact, then four deterministic normalizations</td><td>Done</td></tr>
-<tr><th scope="row"><a href="#import">Session import breadth</a></th><td>Maka, Cline CLI</td><td>Claude Code and Codex</td><td>Enough</td></tr>
+<tr><th scope="row"><a href="#import">Session import breadth</a></th><td>Maka, Cline CLI</td><td>Claude Code, Codex, DeepSeek Harness, Antigravity, Cursor, Hermes</td><td>Enough</td></tr>
 <tr><th scope="row"><a href="#snapshots">Pinned prompt snapshots</a></th><td>DeepSeek Harness</td><td>Snapshot test of the default prefix</td><td>Done</td></tr>
 <tr><th scope="row"><a href="#swarm">Swarms and teams</a></th><td>KimiCode, Antigravity CLI, Cline CLI, Oh My Pi</td><td>Depth 1, six running</td><td>No</td></tr>
 <tr><th scope="row"><a href="#reach">Channel and IDE reach</a></th><td>Hermes Agent, Maka, Cline CLI, KimiCode</td><td>Four channels, no IDE extension</td><td>Unchanged gap</td></tr>
@@ -129,8 +129,8 @@
 <tbody>
 <tr><th scope="row">Mechanism</th><td>Maka imports from Claude Code, Codex, Cursor and OpenCode; Cline CLI from Claude Code, Codex and OpenCode; Hermes Agent and Oh My Pi from Claude Code and Codex</td></tr>
 <tr><th scope="row">Source</th><td>Maka <code translate="no">packages/storage/src/*-session-adapter.ts</code>; Cline CLI <code translate="no">core/src/services/session-import/</code></td></tr>
-<tr><th scope="row">OpenProgram</th><td><code translate="no">sessions import --from claude-code|codex</code>. <code translate="no">state/store/session/external_import/</code></td></tr>
-<tr><th scope="row">Assessment</th><td>The two most used sources are covered; add others on demand</td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">sessions import --from claude-code|codex</code>; the Claude app, DeepSeek Harness, Antigravity, Cursor and Hermes Agent are synced as they are written, with no import. <code translate="no">state/store/session/external_import/</code></td></tr>
+<tr><th scope="row">Assessment</th><td>Covers Maka's sources but OpenCode, and adds the apps synced live</td></tr>
 </tbody>
 </table>
 </details>

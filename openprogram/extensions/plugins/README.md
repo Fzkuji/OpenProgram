@@ -20,7 +20,7 @@ persisted state.
 
 - **`autoupdate.py`** — Plugin auto-update
 - **`commands.py`** — Bridge the existing plugin loader's ``contrib._commands`` list into
-- **`hooks.py`** — A plugin's hooks: shell commands subscribed to bus events
+- **`hooks.py`** — A plugin's hooks: shell commands, HTTP endpoints or model judgments
 - **`inspect.py`** — What a plugin can contain, and how entries are exposed, read from the live registries
 - **`installer.py`** — Plugin installer
 - **`loader.py`** — Plugin discovery and loading

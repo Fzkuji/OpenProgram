@@ -58,6 +58,7 @@ import { openSession, reopenActiveSessionRoute } from "@/lib/tabs/navigation/ope
 import { enterExclusiveCoverageMode, renderHistoryGraph } from "@/lib/runtime-bridge/dag";
 import { initOverlayScrollbars } from "@/lib/runtime-bridge/dom/scrollbar";
 import { hostPaintsRows } from "@/lib/chat/history/message-window";
+import { profiled } from "@/lib/perf/profiled";
 
 /** A tab pane whose chunk is still on its way: the empty pane, no text.
  *  `preloadDeferredPanes` fetches every pane chunk once the shell has
@@ -128,6 +129,7 @@ const WARM_ROUTES = [
   "/projects",
   "/settings/machines",
   "/settings/voice",
+  "/settings/keyboard",
   "/settings/appearance",
   "/settings/channels",
   "/settings/search",
@@ -665,11 +667,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <span className="desktop-resize-edge desktop-resize-n" aria-hidden="true" />
           <span className="desktop-resize-edge desktop-resize-w" aria-hidden="true" />
           <span className="desktop-resize-edge desktop-resize-e" aria-hidden="true" />
-          <CenterTabStrip />
+          {profiled("CenterTabStrip", <CenterTabStrip />)}
         </div>
       ) : null}
       <div className="app">
-      <Sidebar />
+      {profiled("Sidebar", <Sidebar />)}
       <ControlTips />
       {/* Center column: browser-style tab strip over the active tab's
          pane. `order: 2` slots it where `.app .main` used to sit (the
@@ -687,7 +689,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           order: 2,
         }}
       >
-        {!isDesktop ? <CenterTabStrip /> : null}
+        {!isDesktop ? profiled("CenterTabStrip", <CenterTabStrip />) : null}
         <div
           ref={centerBodyRef}
           className="center-body"
@@ -763,13 +765,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Right sidebar — persistent across conversations. Hidden (not
          unmounted) on non-chat routes so its state survives. */}
       <div style={{ display: showChat && !applicationHoldsChat ? "contents" : "none" }}>
-        <RightSidebar />
+        {profiled("RightSidebar", <RightSidebar />)}
       </div>
       {/* Phone only: the drawer's scrim, edge swipe and keyboard-aware height. */}
       <PhoneShell />
-      {composerMount && createPortal(<FocusedComposer />, composerMount)}
+      {composerMount && createPortal(profiled("Composer", <FocusedComposer />), composerMount)}
       {welcomeMount && createPortal(<WelcomeScreen />, welcomeMount)}
-      {messagesMount && createPortal(<MessageList paintRows={paintRows} />, messagesMount)}
+      {messagesMount && createPortal(profiled("MessageList", <MessageList paintRows={paintRows} />), messagesMount)}
       {messagesMount && <CodeRainArrivals mount={messagesMount} />}
       {/* Headless — keeps the legacy topbar-updater wrappers installed
          (status / branch / agent state → zustand store) now that the

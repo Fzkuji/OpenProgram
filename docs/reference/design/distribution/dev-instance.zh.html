@@ -26,7 +26,9 @@
 <li>拒绝未提交或未跟踪的文件。同一时间只跑一次部署，第二次等待。</li>
 <li>同步 Git hooks，报告上次部署以来的文档问题，但不中止。构建 Web 资源和 OpenProgram wheel；违反格式的页面变成可见的错误页。</li>
 <li>只有 Python、文档和测试以外的已跟踪文件自上次部署后变了，才重新构建 Web 导出；否则再次使用上次的导出。</li>
+<li>对这次构建运行<a href="../ui/performance-architecture.zh.html#scenarios">交互场景和包体预算</a>，约三分钟；失败就在这里停下，什么都不切换。沿用的导出如果连同场景和预算已经通过，就不再跑。</li>
 <li>在运行时里安装一次完整的 CPython 3.12（<code translate="no">uv python install --install-dir</code>），同步到发布版使用的锁定依赖，重装 wheel。</li>
+<li>把 Web 包的隐藏 source map（<code translate="no">apps/web/out-maps/</code>）复制到 <code translate="no">runtime/source-maps/</code>，供 <code translate="no">openprogram performance report</code> 使用；超过 30 天的文件删除。发布包不带。</li>
 <li>macOS：构建 helper <code translate="no">OpenProgram Dev.app</code>（<code translate="no">ai.openprogram.runtime.dev</code>），让 <code translate="no">runtime-manifest.json</code> 指向它。worker 有自己的身份，屏幕录制、辅助功能等权限与稳定版分开授予。</li>
 <li>设置 <code translate="no">dev</code> profile 的端口，绑定 Program 目录。</li>
 <li>只安装或重启 <code translate="no">dev</code> worker，作为登录服务（launchd 或 systemd；其他系统直接停止再启动）。最多等 300 秒 <code translate="no">/healthz</code>，再把提交记入 <code translate="no">runtime/source-revision</code>。</li>

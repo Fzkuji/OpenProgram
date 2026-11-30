@@ -11,7 +11,9 @@ One storage form: the user node's ``turn_context`` list, each entry
   (``goal``) and its todo reminder (``todo_reminder``), the memory it
   recalled (``memory_prefetch``), a scheduled run's note (``run_note``), what
   the application window the message was typed in says it is about
-  (``application``). Whether the date, the plan-mode note, the Goal note and the todo reminder
+  (``application``), what an MCP App view in the conversation last said it
+  shows (``view_context``, ``conversation.view_context``). Whether the
+  date, the plan-mode note, the Goal note and the todo reminder
   go is decided from what the request's rendered history shows of earlier
   ones (:func:`turn_view`), so a compaction that drops them brings them
   back in full.
@@ -91,7 +93,7 @@ LISTS = (CATALOG, DEVICES)
 # This is the order the old keys were sent in, so an old node renders the
 # same bytes.
 _ATTACHMENT_RANK = {"date": 0, "interrupted": 5, "rewind": 10, "plan_mode": 60, "goal": 65,
-                   "todo_reminder": 70, "application": 75, "memory_prefetch": 80,
+                   "todo_reminder": 70, "application": 75, "view_context": 77, "memory_prefetch": 80,
                    "run_note": 90}
 _SECTION_RANK = 50
 _SECTION_ORDER = (*MOVABLE_SECTIONS, *BESIDE_ONLY_SECTIONS)

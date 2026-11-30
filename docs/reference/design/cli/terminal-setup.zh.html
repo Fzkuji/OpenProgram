@@ -1,0 +1,51 @@
+<title>终端设置</title>
+<meta name="description" content="/terminal-setup 和 openprogram terminal-setup 怎样识别终端、展示让 Shift+Enter 换行的改动、备份并写入文件，以及说明怎样撤销。">
+<h1>终端设置</h1>
+
+<ol class="flow fig-narrow">
+  <li><strong>识别</strong><small><code translate="no">TERM_PROGRAM</code>、<code translate="no">WT_SESSION</code>、编辑器变量，或 <code translate="no">--terminal</code></small></li>
+  <li><strong>计划</strong><small>只读；列出每个文件和要加的条目</small></li>
+  <li class="via">用户带 <code translate="no">apply</code> 再运行一次</li>
+  <li><strong>备份并写入</strong><small>文件旁边的 <code translate="no">&lt;file&gt;.openprogram-backup-&lt;time&gt;</code></small></li>
+  <li class="flow-end"><strong>撤销说明</strong><small>恢复原文件的复制命令</small></li>
+</ol>
+<p class="note">代码：<code translate="no">host/terminal_setup.py</code>；CLI <code translate="no">interfaces/cli/commands/maintenance/terminal_setup.py</code>；共享命令 <code translate="no">runtime/commands/terminal_setup.py</code>，在 <code translate="no">runtime/commands/registry.py</code> 注册；TUI 分支在 <code translate="no">apps/cli/src/commands/handler.ts</code>；默认按键在 <code translate="no">apps/cli/src/keybindings/table.ts</code>。测试：<code translate="no">tests/component/platform/test_terminal_setup.py</code>，每个用例用临时 HOME。用户页面：<a href="../../../interfaces/tui.zh.html">TUI</a>。</p>
+
+<h2 id="terminals">各终端</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">终端</th><th scope="col">改什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">iTerm2、Ghostty、WezTerm、Kitty</th><td>不改。TUI 在这些终端里打开 kitty 键盘协议，它们把 Shift+Enter 报告为 <code translate="no">ESC [ 13 ; 2 u</code></td></tr>
+<tr><th scope="row">VS Code、Insiders、Cursor、Windsurf</th><td>用户 <code translate="no">keybindings.json</code> 加一条 <code translate="no">shift+enter</code> → <code translate="no">workbench.action.terminal.sendSequence</code>，发送这个序列，<code translate="no">when: terminalFocus</code>。在 Remote-SSH 终端里文件在另一台机器上，提示在本地运行</td></tr>
+<tr><th scope="row">Windows Terminal</th><td><code translate="no">settings.json</code>（商店版、预览版或非打包版路径）加一个 <code translate="no">sendInput</code> 动作；没有 <code translate="no">actions</code> 数组时补上</td></tr>
+<tr><th scope="row">Alacritty</th><td><code translate="no">alacritty.toml</code> 加一条 <code translate="no">[[keyboard.bindings]]</code>，用 <code translate="no">tomllib</code> 校验。旧的 YAML 配置只报告，不转换</td></tr>
+<tr><th scope="row">Terminal.app</th><td>它分不出 Shift+Enter 和 Enter。通过 <code translate="no">defaults export</code> 和 <code translate="no">import</code>（附备份 plist）在默认描述文件里打开“将 Option 键用作 Meta 键”，让 Option+Enter 换行</td></tr>
+<tr><th scope="row">tmux 里</th><td>附一条说明，给出放行按键的两行 <code translate="no">tmux.conf</code>。不写 tmux 的文件</td></tr>
+</tbody>
+</table>
+
+<h2 id="rules">规则</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">只在用户要求时</th><td>启动时和按键时都不调用。不带 <code translate="no">apply</code> 只读</td></tr>
+<tr><th scope="row">拒绝</th><td>解析不了的文件，或终端里 Shift+Enter 已经绑定别的动作的文件，不动并说明原因。只作用于编辑器的绑定不算冲突</td></tr>
+<tr><th scope="row">保留注释</th><td>JSONC 文件以文本方式在数组开括号后插入条目，再解析校验；从不重新序列化整个文件</td></tr>
+<tr><th scope="row">写入</th><td>经同目录临时文件原子替换；符号链接写到目标文件</td></tr>
+<tr><th scope="row">已经设好</th><td>报告已配置，不写任何东西</td></tr>
+<tr><th scope="row">在哪里运行</th><td>TUI 用自己的环境运行 CLI（<code translate="no">OPENPROGRAM_CLI_PYTHON</code>），识别到的是 TUI 所在的终端。Worker 上的共享命令在 CLI 提供会话终端环境时用它，否则提示在终端里运行</td></tr>
+</tbody>
+</table>
+
+<h2 id="peers">为什么这样做</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">同类项目</th><th scope="col">做法，以及我们取什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">Copilot CLI</th><td><code translate="no">/terminal-setup</code> 写 VS Code 的 <code translate="no">sendSequence</code> 和 Windows Terminal 的 <code translate="no">sendInput</code> 绑定，遇到冲突或无效 JSON 拒绝，保留备份。照搬</td></tr>
+<tr><th scope="row">Claude Code</th><td>先列出改动，在 Terminal.app 设置 Option 作 Meta，说明 tmux 设置，不动原生支持的终端。采用；这里列出是单独一步，写入总在用户看过列表之后</td></tr>
+<tr><th scope="row">Pi</th><td>docs/terminal-setup.md 手动设置用同一个 <code translate="no">\u001b[13;2u</code> 序列。同一个序列让 TUI 只有一条按键路径</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">实现状态</h2>
+<p>未配置：Warp、JetBrains 终端、GNOME Terminal 和 Konsole 识别不出；命令说明 Alt+Enter 在任何终端都能换行，并列出 <code translate="no">--terminal</code> 支持的名称。</p>

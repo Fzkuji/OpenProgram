@@ -483,13 +483,13 @@ def test_a_container_stopped_behind_the_cache_is_started_again(monkeypatch):
             return types.SimpleNamespace(returncode=1, stdout="",
                                          stderr="Error response from daemon: container 3f2a is not running\n")
         if argv[1] == "inspect":
-            return types.SimpleNamespace(returncode=0, stdout=f"false {docker._mount_hash('alpine:3', ())}",
+            return types.SimpleNamespace(returncode=0, stdout=f"false {DockerBackend('alpine:3', container='openprogram-box-s1').mount_key}",
                                          stderr="")
         return types.SimpleNamespace(returncode=0, stdout="ok", stderr="")
 
     monkeypatch.setattr(docker.subprocess, "run", run)
     # Docker Desktop restarted after the container was looked at: it is still there, stopped.
-    monkeypatch.setattr(docker, "_ready", {"openprogram-box-s1": docker._mount_hash("alpine:3", ())})
+    monkeypatch.setattr(docker, "_ready", {"openprogram-box-s1": DockerBackend("alpine:3", container="openprogram-box-s1").mount_key})
     result = DockerBackend("alpine:3", container="openprogram-box-s1").run("ls", 5)
     assert result.exit_code == 0 and result.stdout == "ok"
     assert calls == ["exec", "inspect", "start", "exec"]
@@ -504,7 +504,7 @@ def test_a_command_that_prints_the_daemons_words_is_not_run_twice(monkeypatch):
         return types.SimpleNamespace(returncode=1, stdout="", stderr="docker: No such container: other\n")
 
     monkeypatch.setattr(docker.subprocess, "run", run)
-    monkeypatch.setattr(docker, "_ready", {"openprogram-box-s1": docker._mount_hash("alpine:3", ())})
+    monkeypatch.setattr(docker, "_ready", {"openprogram-box-s1": DockerBackend("alpine:3", container="openprogram-box-s1").mount_key})
     result = DockerBackend("alpine:3", container="openprogram-box-s1").run("docker rm other", 5)
     assert result.exit_code == 1 and calls == ["exec"]
 
@@ -516,13 +516,13 @@ def test_a_spawned_command_looks_at_the_container_again(monkeypatch):
     def run(argv, **kwargs):
         calls.append(argv[1])
         if argv[1] == "inspect":
-            return types.SimpleNamespace(returncode=0, stdout=f"false {docker._mount_hash('alpine:3', ())}",
+            return types.SimpleNamespace(returncode=0, stdout=f"false {DockerBackend('alpine:3', container='openprogram-box-s1').mount_key}",
                                          stderr="")
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(docker.subprocess, "run", run)
     # No exec result comes back to a background command, so a stopped container is not trusted to the cache.
-    monkeypatch.setattr(docker, "_ready", {"openprogram-box-s1": docker._mount_hash("alpine:3", ())})
+    monkeypatch.setattr(docker, "_ready", {"openprogram-box-s1": DockerBackend("alpine:3", container="openprogram-box-s1").mount_key})
     spec = DockerBackend("alpine:3", container="openprogram-box-s1").spawn_spec("sleep 1")
     assert calls == ["inspect", "start"] and spec["args"][:2] == ["docker", "exec"]
 
@@ -559,7 +559,7 @@ def test_a_container_removed_with_its_machine_is_not_started_again(cfg_path, mon
                                      stderr=f"Error response from daemon: No such container: {d.container}\n")
 
     monkeypatch.setattr(docker.subprocess, "run", run)
-    monkeypatch.setattr(docker, "_ready", {d.container: docker._mount_hash(d.image, d.mounts)})
+    monkeypatch.setattr(docker, "_ready", {d.container: d.mount_key})
     result = d.run("ls", 5)
     assert "switched off" in result.stderr and calls == ["exec"]
 
@@ -587,7 +587,7 @@ def test_a_container_removed_behind_the_cache_is_started_again(monkeypatch):
     monkeypatch.setattr(docker.subprocess, "run", run)
     d = DockerBackend("alpine:3", container="openprogram-box-s1")
     # The cache says ready, but the container was removed after it was looked at.
-    monkeypatch.setattr(docker, "_ready", {"openprogram-box-s1": docker._mount_hash("alpine:3", ())})
+    monkeypatch.setattr(docker, "_ready", {"openprogram-box-s1": DockerBackend("alpine:3", container="openprogram-box-s1").mount_key})
     result = d.run("ls", 5)
     assert result.exit_code == 0 and result.stdout == "ok"
     assert calls == ["exec", "inspect", "run", "exec"]

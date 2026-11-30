@@ -12,6 +12,7 @@ assert.ok(
 const { resolveAuthenticatedStartUrl, ownerAuthTokenFromStartUrl } = require(helperPath);
 const token = "A".repeat(43);
 
+(async () => {
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-desktop-auth-"));
 try {
   const fakeBin = path.join(temp, "openprogram");
@@ -34,7 +35,7 @@ try {
     );
   }
 
-  const actual = resolveAuthenticatedStartUrl(
+  const actual = await resolveAuthenticatedStartUrl(
     "http://127.0.0.1:18100/chat?profile=worker",
     { ...process.env, PATH: `${temp}${path.delimiter}${process.env.PATH || ""}` },
     process.platform === "win32"
@@ -72,7 +73,7 @@ try {
       { mode: 0o700 },
     );
   }
-  const packaged = resolveAuthenticatedStartUrl(
+  const packaged = await resolveAuthenticatedStartUrl(
     "http://127.0.0.1:18100/settings/general",
     { ...process.env, PATH: "/usr/bin:/bin" },
     [{
@@ -97,7 +98,7 @@ try {
   const neverHelper = path.join(temp, "never-helper.js");
   fs.writeFileSync(neverHelper, `require("fs").writeFileSync(${JSON.stringify(path.join(temp, "asked"))}, "1");\n`);
   const holders = [];
-  const held = resolveAuthenticatedStartUrl(
+  const held = await resolveAuthenticatedStartUrl(
     "http://127.0.0.1:18100/chat",
     process.env,
     [
@@ -125,4 +126,9 @@ assert.match(preload, /refreshOwnerAuth:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("own
 const main = fs.readFileSync(path.join(__dirname, "..", "..", "main.js"), "utf8");
 assert.match(main, /ipcMain\.handle\("owner-auth:refresh"/);
 
+// Asking starts Python: it must never block the main process.
+const helperSource = fs.readFileSync(helperPath, "utf8");
+assert.doesNotMatch(helperSource, /execFileSync|spawnSync/);
+assert.match(main, /let workerStartUrlTask = null/, "callers asking at once share one run");
 console.log("worker start URL check passed");
+})().catch((error) => { console.error(error); process.exitCode = 1; });

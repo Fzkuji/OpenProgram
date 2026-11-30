@@ -52,10 +52,18 @@ def classify_failure(exc: BaseException) -> tuple[str, bool]:
     return provider(exc) if provider else (UNKNOWN_REASON, False)
 
 
-def usage_scope(*, call_kind: str, session_id: str) -> ContextManager[Any]:
-    """The scope model calls made inside are counted under."""
+def usage_scope(
+    *, call_kind: str, session_id: str | None = None, call_label: str | None = None,
+) -> ContextManager[Any]:
+    """The scope model calls made inside are counted under.
+
+    Fields left None inherit from the enclosing scope; ``call_label`` names
+    the step within the kind (a memory run's stage: write, organize, ...).
+    """
     provider = _providers.get("usage_scope")
-    return provider(call_kind=call_kind, session_id=session_id) if provider else contextlib.nullcontext()
+    if provider is None:
+        return contextlib.nullcontext()
+    return provider(call_kind=call_kind, session_id=session_id, call_label=call_label)
 
 
 __all__ = [

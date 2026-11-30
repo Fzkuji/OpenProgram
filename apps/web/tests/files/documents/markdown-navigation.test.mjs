@@ -8,6 +8,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
+import "../../_support/linkedom-react19.mjs";
 
 const base = new URL("../../../", import.meta.url);
 const mocks = {

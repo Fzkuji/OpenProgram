@@ -106,6 +106,7 @@ def test_success_and_per_turn_failure_are_persisted_without_sensitive_text(
     monkeypatch.setattr(writing, "_counter", lambda: len)
     monkeypatch.setattr(writing, "_agent", lambda *_a, **_kw: object())
     monkeypatch.setattr(writing, "organize_topics", lambda *_a, **_kw: [])
+    monkeypatch.setattr(writing, "extract_facts", lambda *_a, **_kw: None)
     monkeypatch.setattr(writing, "_run_agent", lambda *_a, **_kw: [{
         "tool": "commit", "status": "ok",
         "topic_paths": ["topics/note.md"],

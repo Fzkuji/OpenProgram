@@ -5,6 +5,7 @@ import pytest
 
 from openprogram.models.listing import detected
 from openprogram.models.providers.catalog.consoles import POPULAR, console_url
+from openprogram.models.providers.streaming import local_server
 
 _FAKE = "sk-test-0000000000000000abcd"
 
@@ -53,4 +54,4 @@ def test_popular_lists_the_common_providers_with_how_they_connect(monkeypatch):
 
 
 def test_an_address_off_this_machine_is_not_probed():
-    assert detected.local_server_running("ollama", "http://gpu-box.lan:11434/v1") is None
+    assert local_server.local_server_running("ollama", "http://gpu-box.lan:11434/v1") is None

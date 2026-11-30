@@ -14,7 +14,7 @@ def test_forced_local_mcp_uses_shared_sandbox_invocation(tmp_path, monkeypatch):
 
     captured = {}
     policy = sandbox.SandboxPolicy(pass_env=("MCP_MODE",))
-    monkeypatch.setattr(sandbox, "resolve_policy", lambda required=False: policy)
+    monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kwargs: policy)
 
     def fake_invocation(command, cwd=None, *, policy=None):
         captured.update(command=command, cwd=cwd, policy=policy)

@@ -37,6 +37,9 @@ async function checkWindowEntry() {
     clearOwnedViews: (ctx) => navigations.push(["clear", ctx]), startWindowRecovery: noop,
     resolveStartUrl: async () => "http://127.0.0.1:18100/chat#token=auth",
     isErrorPageUrl: () => false, UI_ORIGIN: "http://127.0.0.1:18100",
+    updateSnapshot: null, forgetUpdateSnapshot: noop,
+    systemAppearance: require("../../main/windows/system-appearance"),
+    nativeTheme: { shouldUseDarkColors: true }, startupTiming: { mark: noop, windowShown: noop },
     selfUpdateReopen: {
       async resolveStartUrl(ctx, url) {
         calls.push(ctx.id);

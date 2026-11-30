@@ -14,8 +14,15 @@
  *   Enter          → submit; during a run Enter adds the message to the
  *                    current turn (steer) and ⌘/Ctrl+Enter queues it for
  *                    the next turn
+ *
+ * Esc, Enter, ⌘/Ctrl+Enter, the newline keys and ↑ / ↓ are the defaults of
+ * app.interrupt, input.submit, input.queue, input.newline and
+ * input.historyPrev / Next in the shortcut table (lib/keybindings); the
+ * menus' own keys are fixed.
  */
 import React from "react";
+
+import { eventFires } from "../../../../lib/keybindings/registry.ts";
 
 import type { SlashCommand } from "../slash/slash-commands";
 import type { useFileMention } from "../attach/mention/use-file-mention";
@@ -109,12 +116,10 @@ export function useComposerKeyDown({
     // when the slash menu isn't holding the arrows and the caret is on
     // the first / last visual line of the textarea, so multi-line
     // editing still works naturally.
-    if (e.key === "ArrowUp" && !slash.visible && !e.shiftKey
-        && !e.metaKey && !e.altKey && !e.ctrlKey) {
+    if (!slash.visible && eventFires("input.historyPrev", e)) {
       if (recallPrevious(e, input, setInput)) return;
     }
-    if (e.key === "ArrowDown" && !slash.visible && historyIndex >= 0
-        && !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey
+    if (!slash.visible && historyIndex >= 0 && eventFires("input.historyNext", e)
         && e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
       e.preventDefault();
       recallNext(setInput);
@@ -159,16 +164,27 @@ export function useComposerKeyDown({
         return;
       }
     }
-    if (e.key === "Escape" && canStop && stop
-        && !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey) {
+    if (canStop && stop && eventFires("app.interrupt", e)) {
       e.preventDefault();
       e.stopPropagation();
       stop();
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (eventFires("input.queue", e)) {
       e.preventDefault();
-      void submit(e.metaKey || e.ctrlKey ? "queue" : "steer");
+      void submit("queue");
+      return;
+    }
+    if (eventFires("input.submit", e)) {
+      e.preventDefault();
+      void submit("steer");
+      return;
+    }
+    // The editor makes Enter and Shift+Enter new lines itself; any other
+    // newline key is inserted here.
+    if (eventFires("input.newline", e) && !(e.key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey)) {
+      e.preventDefault();
+      (e.currentTarget as unknown as { insertNewline?(): void }).insertNewline?.();
     }
   };
 }

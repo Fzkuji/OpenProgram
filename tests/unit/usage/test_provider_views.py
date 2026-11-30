@@ -76,7 +76,7 @@ def test_a_provider_without_a_key_says_so_and_leads_to_connect(store, monkeypatc
 def test_opening_the_picker_probes_a_local_server_again(store, monkeypatch):
     """A local server announces nothing when it starts or stops: background
     readers reuse a recent probe, the picker opening asks it now."""
-    from openprogram.models.listing import detected
+    from openprogram.models.providers.streaming import local_server
     asked: list[float] = []
     running = {"now": False}
 
@@ -84,7 +84,7 @@ def test_opening_the_picker_probes_a_local_server_again(store, monkeypatch):
         asked.append(max_age)
         return running["now"]
 
-    monkeypatch.setattr(detected, "local_server_running", probe)
+    monkeypatch.setattr(local_server, "local_server_running", probe)
     monkeypatch.setattr(provider_views, "keys_of", lambda provider: [])
     assert provider_views.picker_state("ollama", configured=True, now=NOW)["state"] == "not_running"
     running["now"] = True

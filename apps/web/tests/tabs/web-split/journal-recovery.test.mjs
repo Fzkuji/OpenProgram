@@ -36,6 +36,9 @@ export async function run(testContext) {
 
   testContext.secondarySession.getState().setComposerInput("user two edit");
 
+  // Typing is written once the composer goes quiet; land it now.
+  (await import("../../../lib/chat/send/session-draft-persistence.ts")).flushSessionDraftState();
+
   (testContext.concurrentPendingCenter = JSON.parse(testContext.values.get("centerTabs:secondary")));
 
   testContext.assert.deepEqual(

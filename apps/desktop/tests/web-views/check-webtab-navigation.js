@@ -267,6 +267,7 @@ sandboxProcess.kill = (pid, signal) => {
 
 const sandbox = {
   Promise,
+  queueMicrotask,
   AbortController,
   Map,
   Set,
@@ -286,9 +287,13 @@ const sandbox = {
     if (id === "child_process") {
       return {
         spawn: fakeSpawn,
-        execFileSync: () => spawnedPtys
-          .map((child) => `${child.pid + 1_000} ${child.pid}`)
-          .join("\n"),
+        // The process table each PTY's child appears in, read asynchronously.
+        execFile: (_file, _args, _options, callback) => {
+          queueMicrotask(() => callback(null, spawnedPtys
+            .map((child) => `${child.pid + 1_000} ${child.pid}`)
+            .join("\n")));
+          return {};
+        },
       };
     }
     if (id === "node-pty") return { spawn: fakePtySpawn };
@@ -1075,7 +1080,9 @@ function checkBrowserImportCancellation(...args) { return webtabChecks.checkBrow
 assert.match(preloadSource, /onTransferHover/, "preload must expose onTransferHover");
 assert.match(preloadSource, /"tab-transfer:hover-enter"[\s\S]*?"tab-transfer:hover-leave"/,
   "preload onTransferHover must subscribe both hover channels");
-assert.match(source, /event\.returnValue\s*=/);
+// No page waits on the main process: no synchronous IPC either side.
+assert.doesNotMatch(source, /event\.returnValue\s*=/);
+assert.doesNotMatch(preloadSource, /\bsendSync\s*\(/);
 assert.match(source, /TRANSFER_TIMEOUT_MS\s*=\s*15_000/);
 assert.match(source, /status:\s*"destination-staged"/);
 assert.match(source, /transaction\.status\s*=\s*"awaiting-source"/);

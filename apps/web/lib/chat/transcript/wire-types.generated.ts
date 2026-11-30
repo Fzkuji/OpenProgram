@@ -26,6 +26,7 @@ export interface Block {
   timestamp?: number;
   task?: string;
   step?: string;
+  mcp_app?: Record<string, unknown>;
 }
 
 export interface Row {

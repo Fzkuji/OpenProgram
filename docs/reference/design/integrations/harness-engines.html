@@ -1,10 +1,10 @@
 <title>Harness Engines</title>
-<meta name="description" content="How a chat runs on Codex, Claude Code, DeepSeek Harness or Gemini CLI instead of OpenProgram's own agent loop: the Harness chip, where a turn is handed over, how Codex's items become cards, live approvals, Stop and steering, threads per branch and the handoff when the engine changes. Decisions taken from T3 Code and Paseo.">
+<meta name="description" content="How a chat runs on Codex, Claude Code, DeepSeek Harness, Gemini CLI, Hermes, Cursor's CLI or the Antigravity app instead of OpenProgram's own agent loop: the Harness chip, where a turn is handed over, how Codex's items become cards, live approvals, Stop and steering, threads per branch and the handoff when the engine changes. Decisions taken from T3 Code and Paseo.">
 <meta name="covers" content="openprogram/runtime/harnesses/ openprogram/runtime/permissions/approvals/live.py openprogram/interfaces/server/routes/execution/harnesses.py">
 <h1>Harness Engines</h1>
 
 <p>A conversation can be run by an outside coding agent instead of OpenProgram's own agent loop. The agent makes the model calls and runs its own tools in its own sandbox; OpenProgram shows what it does, asks the person its approvals and keeps the record.</p>
-<p>The engines are Codex, Claude Code, and DeepSeek Harness and Gemini CLI (over ACP); other ACP agents follow the same shape.</p>
+<p>The engines are Codex, Claude Code, DeepSeek Harness, Gemini CLI and Hermes (over ACP), Cursor's <code translate="no">cursor-agent</code>, and the Antigravity app; other ACP agents follow the same shape.</p>
 <p>The person's messages reach the agent as typed. Messages that came through a channel, the owner's there included, keep OpenProgram's speaker envelope, so the agent can tell who spoke and no one passes for the owner; the agent's own app shows those as the envelope.</p>
 
 <figure>
@@ -174,6 +174,34 @@
 </tbody>
 </table>
 
+<h2 id="antigravity">The Antigravity app</h2>
+<p>A chat on Antigravity is answered by the person's own Antigravity app (<code translate="no">runtime/harnesses/antigravity/</code>), through the local server the app runs for its own agents. The app signs in and calls its models itself; OpenProgram reads none of its credentials.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Point</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">The app's server</th><td>Its address and token from <code translate="no">~/.gemini/antigravity/daemon/hub_&lt;port&gt;.json</code> (a live process only); Connect JSON posts with the token in <code translate="no">x-antigravity-csrf-token</code>. A closed app is opened in the background</td></tr>
+<tr><th scope="row">Sending</th><td>A new conversation: an empty one from <code translate="no">ConversationService/CreateConversation</code>, whose prompt takes no pictures. Every message, the first with the handoff: <code translate="no">SendUserCascadeMessage</code>, written as the person's own; the <code translate="no">agentapi send-message</code> command writes a system note instead, so it is not used</td></tr>
+<tr><th scope="row">Pictures</th><td>Saved in the conversation's <code translate="no">.user_uploaded</code> folder and named in the message's <code translate="no">media</code>, as the app keeps its own; inline data is accepted and never reaches the model</td></tr>
+<tr><th scope="row">The reply</th><td>Read from the conversation's transcript as the app writes it, step by step: thinking and text as frames, calls as cards under OpenProgram's tool names, each result paired in order. A reply with no call ends the turn; the app's error message fails it</td></tr>
+<tr><th scope="row">Stop</th><td><code translate="no">CancelCascadeInvocation</code>; open cards end as stopped</td></tr>
+<tr><th scope="row">Kept apart</th><td>Each turn run here is kept by the step of the person's message (<code translate="no">step:&lt;n&gt;</code>), so the sync does not write it twice; turns made in the app later come to the conversation that started it</td></tr>
+<tr><th scope="row">Model</th><td>A new conversation starts on Flash, Pro or Flash Lite; a synced one goes on with the model the app has</td></tr>
+<tr><th scope="row">Permission</th><td>The app's own setting (<code translate="no">GetPermissionSettings</code>) applies to every conversation: a message's <code translate="no">permissionsConfig</code> or preset override was tried and is not applied. The menu shows the one choice, As set in Antigravity</td></tr>
+</tbody>
+</table>
+
+<h2 id="cursor">Cursor and Hermes</h2>
+<p>Both run in the person's own install with its own sign-in, as magpie resumes them.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Point</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Cursor</th><td>A turn is <code translate="no">cursor-agent -p --output-format stream-json --resume &lt;chat&gt;</code> in the chat's folder (<code translate="no">runtime/harnesses/cursor/</code>); a new conversation first makes a chat with <code translate="no">create-chat</code>. Its lines become frames and cards under OpenProgram's tool names. Only its own chats: the editor's cannot be resumed by it</td></tr>
+<tr><th scope="row">Cursor's permission and sign-in</th><td>Full access adds <code translate="no">--force</code>; otherwise a command it may not run is refused, and the card says so. Without a sign-in (no <code translate="no">CURSOR_API_KEY</code>, keychain item or saved login, values never read) the turn says to run <code translate="no">cursor-agent login</code>. Stop ends its process. Pictures are not passed on, and the message says so</td></tr>
+<tr><th scope="row">Hermes</th><td><code translate="no">hermes acp</code> (<code translate="no">runtime/harnesses/hermes/</code>), with DeepSeek Harness's ACP turn. A saved conversation reopens with <code translate="no">session/load</code>, which also restores one from <code translate="no">state.db</code> after a restart; <code translate="no">session/resume</code> would start a new one silently for an unknown id. Its permission requests are answered as DeepSeek Harness's. Pictures go when its <code translate="no">initialize</code> says it reads them</td></tr>
+<tr><th scope="row">Kept apart</th><td>Cursor's turns by the id of the person's message in the chat's <code translate="no">store.db</code>, Hermes's by its row in <code translate="no">state.db</code>, so the sync writes neither twice</td></tr>
+</tbody>
+</table>
+
 <h2 id="claude-code">Claude Code</h2>
 <p>The person's own Claude Code runs the turn (<code translate="no">runtime/harnesses/claude_code/</code>): <code translate="no">claude -p</code> in stream-JSON mode, the protocol Anthropic's Agent SDK speaks to it. Claude Code signs in and calls the model itself; OpenProgram never reads its credentials or calls Anthropic for it.</p>
 <p>Without a sign-in of its own, it is started with the Anthropic API key set in Model Services, billed to that API account. This is checked at every turn: after a <code translate="no">claude auth login</code>, or when the key changes, the conversation's Claude Code starts again without it or with the new one.</p>
@@ -222,12 +250,15 @@
 <tr><th scope="row">The app's history</th><td>Codex lists and resumes a thread only on the provider it was saved with, so turning on Also in the Terminal moves the app's threads to the OpenProgram provider and turning it off moves them back; a single thread follows the model of the turn run on it</td><td>magpie's provider move</td></tr>
 <tr><th scope="row">Sidebar</th><td>The status dot and a channel's logo stay as they are; the agent's own logo at the row's end (Codex shows ChatGPT's, the app it now lives in) says the conversation runs in that agent now, and it gives way to the ⋯ button on hover. A hover card names the model and agent, the project, the time and the app a synced conversation is also in. OpenProgram's own conversations have no mark</td><td>T3 Code's provider mark</td></tr>
 <tr><th scope="row">The Claude app and DeepSeek Harness</th><td>Their conversations come in the same way (<code translate="no">app_sync.py</code>): the Claude app's Code tab list (<code translate="no">claude-code-sessions/**/local_*.json</code>, each naming a Claude Code transcript) and DeepSeek Harness's workspaces (<code translate="no">~/.dsh</code>, a zstd event log per conversation), archived ones left out. Conversations started with <code translate="no">claude</code> in a terminal come in too; those run through the SDK or <code translate="no">claude -p</code> stay out, as Codex's <code translate="no">exec</code> threads do. Each continues in its own session on its agent's engine</td><td>Paseo's import</td></tr>
+<tr><th scope="row">Antigravity</th><td>The Antigravity app's and its <code translate="no">agy</code> command's conversations come in too (<code translate="no">antigravity.py</code>, read as magpie reads them). Each continues in its own conversation in the app (<a href="#antigravity">Antigravity</a>)</td><td>magpie</td></tr>
+<tr><th scope="row">Cursor and Hermes</th><td>Cursor's agent chats (the editor's and <code translate="no">cursor-agent</code>'s, <code translate="no">cursor.py</code>) and Hermes Agent's (<code translate="no">hermes.py</code>) come in the same way, read as magpie reads them. A <code translate="no">cursor-agent</code> chat and a Hermes conversation go on in their agent (<a href="#cursor">Cursor and Hermes</a>); an editor chat, which <code translate="no">cursor-agent</code> cannot resume, goes on in OpenProgram's own</td><td>magpie</td></tr>
 <tr><th scope="row">Kept apart</th><td>A session an engine started or forked here is not imported as another conversation. A session with an engine turn running is read once the turn ends, and one still being written once it rests a few seconds. A rewind in the app leaves what is here unchanged. The app's later title replaces the first one unless the conversation was renamed here</td><td>Codex's own-turn ids</td></tr>
-<tr><th scope="row">Where app turns go</th><td>Turns made in the DeepSeek Harness app in a session its engine started here go to the conversation that holds it; a Claude Code fork, which starts with copies of turns already here, is not read. When another branch is shown, they follow the thread's own branch and the shown one stays</td><td>Codex's started-here threads</td></tr>
+<tr><th scope="row">Where app turns go</th><td>Turns made in DeepSeek Harness, Antigravity, Hermes or <code translate="no">cursor-agent</code> in a conversation its engine started here go to the conversation that holds it; a Claude Code fork, which starts with copies of turns already here, is not read. When another branch is shown, they follow the thread's own branch and the shown one stays</td><td>Codex's started-here threads</td></tr>
 <tr><th scope="row">History page</th><td>Mixed with OpenProgram's chats, the same mark on each row, and a Source filter that appears once another agent has conversations here</td><td>T3 Code</td></tr>
 </tbody>
 </table>
 
 <h2 id="status">Implementation status</h2>
 <p>Codex runs chats, natively or through OpenProgram's models, and the Codex app's conversations are synced both ways. DeepSeek Harness runs chats over ACP and its app's conversations continue in their sessions. Gemini CLI runs chats over ACP with its own sign-in or a Model Services key; checked against a stand-in ACP server, not yet against a signed-in Gemini CLI.</p>
-<p>Claude Code runs chats with the person's own sign-in, and the Claude app's and terminal's conversations continue in their sessions. Next, with the same engine shape: other ACP agents (OpenCode).</p>
+<p>Claude Code runs chats with the person's own sign-in, and the Claude app's and terminal's conversations continue in their sessions.</p>
+<p>Antigravity runs chats in the person's own app, checked against the signed-in app. Cursor's CLI and Hermes run chats, checked against stand-ins: <code translate="no">cursor-agent</code> is not signed in on the test computer and Hermes is not installed. Next, with the same engine shape: other ACP agents (OpenCode).</p>

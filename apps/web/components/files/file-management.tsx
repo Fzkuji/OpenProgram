@@ -248,6 +248,14 @@ export function invalidateFolderSizes(projectId: string) {
     publish(job, { ...job.value, token: null, state: job.value.bytes == null ? "unknown" : "cached" });
   }
 }
+/** What a row shows for a folder's size: the bytes, dimmed while a scan refines them. */
+export function folderSizeLabel(value: SizeResult): { text: string; scanning: boolean } {
+  return { text: value.bytes == null ? "" : formatFileBytes(value.bytes), scanning: value.state === "scanning" && value.bytes != null };
+}
+/** The size already known for a folder, without asking for one. */
+export function peekFolderSize(projectId: string, path: string): SizeResult | undefined {
+  return jobs.get(JSON.stringify([projectId, path]))?.value;
+}
 export function useFolderSize(projectId: string, path: string, enabled: boolean, priority = false) {
   const job = getJob(projectId, path);
   const value = useSyncExternalStore(listener => { job.listeners.add(listener); return () => { job.listeners.delete(listener); }; }, () => job.value, () => job.value);

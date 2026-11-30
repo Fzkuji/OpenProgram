@@ -46,7 +46,7 @@
 <li>Terminal status table.</li>
 <li>Stop with no write after the flag clears still settles the row.</li>
 <li>A second message to a running agent while it is expanded reaches the view.</li>
-<li>Four cached conversations: a fifth closes one view on the server.</li>
+<li>Four cached conversations outside the tabs, ten open in tabs: one past either closes one view on the server. A whole read of a held conversation keeps the older pages it read.</li>
 <li>300,000-node real server benchmark: first open, page read, evicted session, foreign-write rebuild, memory per view.</li>
 </ul>
 <p><strong>Process.</strong> Each step is built in its own worktree, rebased, merged once. Commits carry only their own paths. Affected tests and these contract tests only. Each read or live flip was checked against real shapes in the dev instance with a compare tool, and its mismatches were cleared before the flip landed.</p>

@@ -71,32 +71,6 @@ def management_tools(
     workspace: MemoryWorkspace,
     audit: list[dict[str, Any]],
 ) -> list[Any]:
-    def _guidance(command: str, output: str) -> str:
-        """What to do about a failure, appended to the raw error.
-
-        A shell error says what went wrong in the shell's terms. Naming the
-        tool that does the job turns a retry-the-same-thing loop into one
-        corrected call.
-        """
-        if "No such file or directory" in output and ">" in command:
-            return (
-                "Redirecting into a path whose directory does not exist fails. "
-                "Use the Write tool instead: it creates parent directories and "
-                "takes the finished file in one call."
-            )
-        if "Read-only file system" in output or "Permission denied" in output:
-            return (
-                "Write memory into a Topic file under topics/. The "
-                "conversation is already in your prompt."
-            )
-        if "command not found" in output or "syntax error" in output:
-            return (
-                "This argument has to be an executable command. To create or "
-                "change a file's contents, call the Write or Edit tool rather "
-                "than describing the change here."
-            )
-        return ""
-
     def _result(tool_name: str, arguments: dict[str, Any], operation) -> dict[str, Any]:
         record: dict[str, Any] = {
             "round": len(audit), "tool": tool_name, "arguments": arguments,
@@ -138,6 +112,13 @@ def management_tools(
             "in it is discarded if this is still wrong."
         )
 
+    def _writable(relative: Path) -> bool:
+        """The files the writer authors: Topic Markdown and the map."""
+        parts = relative.parts
+        if parts == ("MEMORY.md",):
+            return True
+        return len(parts) > 1 and parts[0] == "topics" and relative.suffix == ".md"
+
     def _path(raw: Any, *, writable: bool = False) -> tuple[Path, Path]:
         if not isinstance(raw, str) or not raw.strip():
             raise ValueError("file_path is required")
@@ -150,53 +131,13 @@ def management_tools(
             relative = resolved.relative_to(stage_root)
         except ValueError as exc:
             raise ValueError("path is outside the managed memory workspace") from exc
+        if writable and not _writable(relative):
+            raise ValueError(
+                f"{relative.as_posix()} is not a file memory writes: write Topic "
+                "files under topics/ and the map MEMORY.md; everything else here "
+                "the Runtime derives"
+            )
         return resolved, relative
-
-    @tool(
-        "shell",
-        (
-            "Run one POSIX shell command in the memory workspace, for things "
-            "the file tools cannot do: listing, moving, or removing files. "
-            "The argument must be an executable command such as `ls topics`, "
-            "never an instruction written in English. To create or change a "
-            "file's contents use the Write and Edit tools instead of this one."
-        ),
-        {
-            "type": "object",
-            "properties": {"command": {"type": "string"}},
-            "required": ["command"],
-            "additionalProperties": False,
-        },
-    )
-    async def shell(arguments: dict[str, Any]) -> dict[str, Any]:
-        command = str(arguments.get("command", ""))
-        record: dict[str, Any] = {
-            "round": len(audit),
-            "tool": "shell",
-            "command": command,
-        }
-        try:
-            result = workspace.shell(command)
-            output = f"{result.stdout}{result.stderr}"
-            record.update({
-                "returncode": result.returncode,
-                "output": output,
-                "count": workspace.last_created_blocks,
-                "topic_paths": workspace.last_changed_topics,
-                "status": "ok" if result.returncode == 0 else "error",
-            })
-        except Exception as exc:  # validation failure becomes an MCP tool error
-            output = f"{type(exc).__name__}: {exc}"
-            record.update({"status": "error", "output": output})
-        audit.append(record)
-        if record["status"] == "error":
-            advice = _guidance(command, output)
-            if advice:
-                output = f"{output}\n\n{advice}" if output else advice
-        return {
-            "content": [{"type": "text", "text": output or "(no output)"}],
-            "is_error": record["status"] == "error",
-        }
 
     @tool(
         "Read",
@@ -303,7 +244,9 @@ def management_tools(
                     f"memory checks as they stand:\n{problem}"
                     + (f"\n\n{advice}" if advice else "")
                 )
-            left = filing.problems(workspace.stage_dir / "topics")
+            left = filing.problems(
+                workspace.stage_dir / "topics", workspace.outside,
+            )
             if left:
                 output += "\n\nFiling problems still open:\n" + "\n".join(
                     f"- {line}" for line in left
@@ -313,8 +256,64 @@ def management_tools(
         return _result("Move", arguments, operation)
 
     @tool(
+        "Delete",
+        (
+            "Delete one Topic file, or an empty folder, under topics/. Folders "
+            "it leaves empty are removed. Git keeps what was deleted. Files "
+            "marked read-only cannot be deleted."
+        ),
+        {
+            "type": "object",
+            "properties": {"file_path": {"type": "string"}},
+            "required": ["file_path"],
+            "additionalProperties": False,
+        },
+    )
+    async def delete_file(arguments: dict[str, Any]) -> dict[str, Any]:
+        def operation() -> str:
+            path, relative = _path(arguments.get("file_path"))
+            shown = relative.as_posix()
+            if len(relative.parts) < 2 or relative.parts[0] != "topics":
+                raise ValueError(
+                    f"{shown} is not under topics/: only Topic files and "
+                    "folders can be deleted; the Runtime keeps the rest"
+                )
+            topics = workspace.stage_dir.resolve() / "topics"
+            inner = Path(*relative.parts[1:]).as_posix()
+            if path.is_dir():
+                if any(path.iterdir()):
+                    raise ValueError(
+                        f"{shown} is a folder that still holds files: "
+                        "delete or Move them first"
+                    )
+                path.rmdir()
+            elif path.is_file():
+                if workspace.is_outside(inner):
+                    raise ValueError(
+                        f"{shown} was written outside OpenProgram and is "
+                        "read-only: leave it, or file it elsewhere with Move"
+                    )
+                path.unlink()
+            else:
+                raise ValueError(f"{shown} does not exist")
+            for parent in path.parents:
+                if parent == topics or topics not in parent.parents:
+                    break
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+            return _checked(relative, f"Deleted {shown}")
+
+        return _result("Delete", arguments, operation)
+
+    @tool(
         "Glob",
-        "List files matching a glob inside the managed memory workspace.",
+        (
+            "List files and folders matching a glob in the memory workspace; "
+            "folders end in `/`. `topics/*` lists a folder's direct children, "
+            "`topics/**/*.md` every Topic file."
+        ),
         {
             "type": "object",
             "properties": {"pattern": {"type": "string"}},
@@ -327,18 +326,23 @@ def management_tools(
             pattern = arguments.get("pattern")
             if not isinstance(pattern, str) or not pattern:
                 raise ValueError("pattern is required")
-            raw = pattern if Path(pattern).is_absolute() else str(
-                workspace.stage_dir.resolve() / pattern
-            )
+            root = workspace.stage_dir.resolve()
+            raw = pattern if Path(pattern).is_absolute() else str(root / pattern)
+            if not _glob.has_magic(raw) and Path(raw).is_dir():
+                # A bare folder lists what it holds, as `ls` would.
+                raw = str(Path(raw) / "*")
             matches: list[str] = []
             for item in _glob.glob(raw, recursive=True):
+                resolved = Path(item).resolve()
                 try:
-                    relative = Path(item).resolve().relative_to(
-                        workspace.stage_dir.resolve()
-                    )
+                    relative = resolved.relative_to(root)
                 except ValueError:
                     continue
-                matches.append(relative.as_posix())
+                if not relative.parts:
+                    continue
+                matches.append(
+                    relative.as_posix() + ("/" if resolved.is_dir() else "")
+                )
                 if len(matches) >= 500:
                     break
             return "\n".join(sorted(set(matches))) or "(no matches)"
@@ -389,11 +393,11 @@ def management_tools(
         return _result("Grep", arguments, operation)
 
     return [
-        shell,
         read_file,
         write_file,
         edit_file,
         move_files,
+        delete_file,
         grep_files,
         glob_files,
     ]
@@ -405,22 +409,6 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "shell",
-            "description": (
-                "Run one POSIX shell command in the memory workspace, for "
-                "things the file tools cannot do: listing, moving, or "
-                "removing files."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {"command": {"type": "string"}},
-                "required": ["command"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "Move",
             "description": MOVE_DESCRIPTION,
             "parameters": MOVE_SCHEMA,
@@ -428,6 +416,6 @@ TOOLS = [
     },
     *[
         {"type": "function", "function": {"name": name}}
-        for name in ("Read", "Write", "Edit", "Grep", "Glob")
+        for name in ("Read", "Write", "Edit", "Delete", "Grep", "Glob")
     ],
 ]

@@ -23,20 +23,34 @@ export function usePageSlide(onLeft: () => void) {
   const stop = useRef<() => void>(() => {});
   const left = useRef(onLeft);
   left.current = onLeft;
+  /** The elements the slide was last put on. */
+  const placed = useRef<{ page: HTMLDivElement | null; list: HTMLElement | null }>({ page: null, list: null });
 
   const apply = useCallback((value: number) => {
     x.current = value;
     const page = layer.current;
     const list = under.current;
+    placed.current = { page, list };
     if (page) page.style.transform = value ? `translate3d(${value}px,0,0)` : "";
     if (!list) return;
+    // Only a page over the overview needs its width; reading it lays the
+    // panel out, so an overview with no page over it is not measured.
+    if (!page) {
+      list.style.transform = "";
+      list.style.opacity = "";
+      return;
+    }
     const width = list.clientWidth || 1;
-    const covered = page ? Math.max(0, 1 - value / width) : 0;
+    const covered = Math.max(0, 1 - value / width);
     list.style.transform = covered ? `translate3d(${-PARALLAX * width * covered}px,0,0)` : "";
     list.style.opacity = covered ? String(1 - DIM * covered) : "";
   }, []);
-  // Either element may have just entered the document: put it where the slide is.
-  useLayoutEffect(() => { apply(x.current); });
+  // Either element may have just entered the document: put it where the
+  // slide is. A render that changed neither leaves them as they are.
+  useLayoutEffect(() => {
+    if (placed.current.page === layer.current && placed.current.list === under.current) return;
+    apply(x.current);
+  });
 
   const width = () => layer.current?.clientWidth || under.current?.clientWidth || 0;
 
@@ -44,8 +58,8 @@ export function usePageSlide(onLeft: () => void) {
   const enter = useCallback(() => {
     stop.current();
     const from = under.current?.clientWidth ?? 0;
-    if (stillMotion() || !from) { x.current = 0; return; }
-    x.current = from;
+    if (stillMotion() || !from) { apply(0); return; }
+    apply(from);
     setBeneath(true);
     stop.current = springTo(from, 0, 0, apply, () => setBeneath(false));
   }, [apply]);
@@ -62,7 +76,7 @@ export function usePageSlide(onLeft: () => void) {
   }, [apply]);
 
   /** Drop any slide under way, with nothing left moving. */
-  const cut = useCallback(() => { stop.current(); x.current = 0; setBeneath(false); }, []);
+  const cut = useCallback(() => { stop.current(); apply(0); setBeneath(false); }, [apply]);
 
   const pull = useMemo<PagePull>(() => ({
     move: distance => {

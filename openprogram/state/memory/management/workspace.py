@@ -6,18 +6,14 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from openprogram.host._platform.processes import process_alive
-from openprogram.state import host_facts
 
-from ..markdown import read_checked_tree, read_topic_tree
+from ..markdown import TopicFormatError, read_checked_tree, read_topic_tree
+from ..runtime import memory_guide
 from .block_views import BlockViewsMixin
 from .config import MemoryConfig
 from .patching import apply_memory_changes
@@ -82,23 +78,6 @@ def _remove_orphaned_stages() -> None:
             shutil.rmtree(stage, ignore_errors=True)
 
 
-_FOREIGN_SOURCE: ContextVar[bool] = ContextVar("memory_foreign_source", default=False)
-
-
-@contextmanager
-def foreign_source(active: bool) -> Iterator[None]:
-    """While ``active``, workspaces opened here refuse shell commands that cannot be sandboxed.
-
-    For a batch holding words from someone other than the owner, which the
-    writer agent reads and could be talked into acting on.
-    """
-    token = _FOREIGN_SOURCE.set(active)
-    try:
-        yield
-    finally:
-        _FOREIGN_SOURCE.reset(token)
-
-
 class MemoryWorkspace(
     TopicNormalizationMixin,
     BlockViewsMixin,
@@ -127,7 +106,6 @@ class MemoryWorkspace(
         )
         self.committed = False
         self._stage_usable = True
-        self._shell_needs_sandbox = _FOREIGN_SOURCE.get()
         # Set for the duration of one structured transaction; see update().
         self._transaction_source_refs: frozenset[str] | None = None
         # The chat message a record edit cites when it names none.
@@ -190,38 +168,6 @@ class MemoryWorkspace(
         # write that ends later can tell what moved underneath it.
         self._base_files = workspace_files(self.memory_dir)
         self._stage_usable = True
-
-    def shell(
-        self, command: str, *, allow_correction: bool = False
-    ) -> subprocess.CompletedProcess[str]:
-        self.last_changed_topics = []
-        self.last_created_blocks = 0
-        before = self._workspace_fingerprint()
-        before_units, before_block_ids, before_topics = self.baseline()
-        # This MCP endpoint is the nested agent's only command path. It runs
-        # in the sandbox wherever the platform has one, even while interactive
-        # shell sandboxing is off, and runs without it elsewhere, unless the
-        # text it is working from came from someone other than the owner.
-        args, use_shell, env = host_facts.sandbox_preferred_invocation(
-            command, str(self.stage_dir),
-            refusal=("this batch holds messages from someone other than the owner and there is no sandbox here "
-                     "({reason}); use the Read, Write and Edit tools") if self._shell_needs_sandbox else None,
-        )
-        result = subprocess.run(
-            args,
-            cwd=self.stage_dir,
-            shell=use_shell,
-            text=True, encoding="utf-8", errors="replace",
-            capture_output=True,
-            timeout=120,
-            env=env,
-        )
-        changed = self._workspace_fingerprint() != before
-        if result.returncode != 0 and changed:
-            self._refresh_stage()
-        elif result.returncode == 0 and changed:
-            self.commit_edits(before_units, before_block_ids, before_topics)
-        return result
 
     def baseline(self) -> tuple[list[Any], set[str], dict[str, str]]:
         """Snapshot the staged tree so an edit can be committed against it."""
@@ -305,11 +251,16 @@ class MemoryWorkspace(
         """The staged tree, each file this write wrote held to the strict
         structure and every other one read as it is."""
         stage = stage or self.stage_dir
-        return read_checked_tree(
-            stage / "topics",
-            checked=self._written_paths(stage),
-            outside=self.outside,
-        )
+        try:
+            return read_checked_tree(
+                stage / "topics",
+                checked=self._written_paths(stage),
+                outside=self.outside,
+            )
+        except TopicFormatError as exc:
+            if "invalid source target" not in str(exc):
+                raise
+            raise TopicFormatError(f"{exc}; {self._citable_hint()}") from exc
 
     def adopt_person_edits(self) -> None:
         """A person saving a file written outside makes it memory's own:
@@ -367,9 +318,8 @@ class MemoryWorkspace(
     ) -> None:
         """Assign IDs, validate, rebuild derived views, and install.
 
-        Called per shell command, and once after an agent turn that edited
-        the stage through the built-in file tools. Any failure discards the
-        staged edits and re-raises.
+        Called once after an agent turn that edited the stage through its
+        file tools. Any failure discards the staged edits and re-raises.
         """
         from ..store import _ensure_git_history
 
@@ -692,28 +642,38 @@ class MemoryWorkspace(
             ).hexdigest()
         return result
 
-    def _workspace_fingerprint(self) -> str:
-        digest = hashlib.sha256()
-        for path in sorted(self.stage_dir.rglob("*")):
-            if path.is_file():
-                digest.update(path.relative_to(self.stage_dir).as_posix().encode())
-                digest.update(path.read_bytes())
-        return digest.hexdigest()
-
-    def structure(self) -> str:
-        """List the workspace, with each Topic file's headings and block IDs.
+    def structure(self, focus: str = "") -> str:
+        """List the workspace, with the paragraphs of the files ``focus`` is about.
 
         A bare path list tells the writer nothing about what a file already
-        holds, so it reads every file before editing any of them. Showing the
-        headings and IDs up front answers that question without a shell call.
+        holds, so it reads every file before editing any of them; listing
+        every paragraph of every file costs as much as the memory is large,
+        and the writer pays it again on each of its steps. So every Topic
+        file is listed with its size, and only the files most like
+        ``focus`` (the conversation being written) show their headings and
+        block IDs, up to :data:`PREVIEW_BUDGET` characters. The rest are a
+        Read or Grep away. The Runtime's derived files (the timeline) are
+        one line: the writer never edits them.
         """
         lines = []
         topics = self.stage_dir / "topics"
+        derived: dict[str, int] = {}
+        files: list[tuple[str, str, str]] = []
         for path in sorted(self.stage_dir.rglob("*")):
             if not path.is_file():
                 continue
             relative = path.relative_to(self.stage_dir)
             if is_internal_path(relative):
+                continue
+            if relative.as_posix() == memory_guide.GUIDE_FILE:
+                # The map's budget, where the agents keeping it look.
+                map_text, _core = memory_guide.split(
+                    path.read_text(encoding="utf-8", errors="replace"))
+                lines.append(relative.as_posix() + memory_guide.map_size_note(
+                    self.memory_dir, len(map_text.encode("utf-8"))))
+                continue
+            if relative.parts[0] in DERIVED_DIRS and len(relative.parts) > 1:
+                derived[relative.parts[0]] = derived.get(relative.parts[0], 0) + 1
                 continue
             if path.suffix != ".md" or topics not in path.parents:
                 lines.append(relative.as_posix())
@@ -728,33 +688,99 @@ class MemoryWorkspace(
                     "tool may file it into the folder it belongs in)"
                 )
                 continue
-            lines.append(relative.as_posix() + _topic_size_note(relative, text))
-            heading = ""
-            for line in text.splitlines():
-                if line.startswith("#"):
-                    heading = line.strip()
-                    continue
-                block = re.search(r"\s\^([A-Za-z0-9-]+)\s*$", line)
-                if not block:
-                    continue
-                summary = re.sub(r"\[\^[^]]+\]", "", line[: block.start()])
-                summary = " ".join(summary.split())
-                if len(summary) > 90:
-                    summary = summary[:87] + "..."
-                lines.append(
-                    f"    ^{block.group(1)}"
-                    + (f"  [{heading.lstrip('# ')}]" if heading else "")
-                    + f"  {summary}"
-                )
-                heading = ""
+            files.append((relative.as_posix(), relative.as_posix() + _topic_size_note(relative, text), text))
+        for name, count in sorted(derived.items()):
+            lines.append(f"{name}/  ({count} files the Runtime derives from Topics; never edit)")
+        shown = _previewed(files, focus)
+        hidden = 0
+        for key, label, text in files:
+            lines.append(label)
+            if key in shown:
+                lines.extend(_paragraph_lines(text))
+            else:
+                hidden += 1
+        if hidden and shown:
+            lines.append("")
+            lines.append(
+                f"Paragraphs are listed for the {len(shown)} Topic files closest to "
+                f"this conversation; Read or Grep the other {hidden} before you "
+                "edit or link to them."
+            )
         from . import filing
 
-        misfiled = filing.problems(topics)
+        misfiled = filing.problems(topics, set(getattr(self, "outside", ())))
         if misfiled:
             lines.append("")
             lines.append("Filing problems (fix each with the Move tool):")
             lines.extend(f"- {line}" for line in misfiled)
         return "\n".join(lines) or "(empty workspace)"
+
+
+#: Workspace folders the Runtime writes from Topics, listed as one line.
+DERIVED_DIRS = frozenset({"timeline"})
+#: How many characters of paragraph previews the structure carries.
+PREVIEW_BUDGET = 16_000
+
+
+def _paragraph_lines(text: str) -> list[str]:
+    """A Topic file's block IDs, each with its heading and opening words."""
+    lines = []
+    heading = ""
+    for line in text.splitlines():
+        if line.startswith("#"):
+            heading = line.strip()
+            continue
+        block = re.search(r"\s\^([A-Za-z0-9-]+)\s*$", line)
+        if not block:
+            continue
+        summary = re.sub(r"\[\^[^]]+\]", "", line[: block.start()])
+        summary = " ".join(summary.split())
+        if len(summary) > 90:
+            summary = summary[:87] + "..."
+        lines.append(
+            f"    ^{block.group(1)}"
+            + (f"  [{heading.lstrip('# ')}]" if heading else "")
+            + f"  {summary}"
+        )
+        heading = ""
+    return lines
+
+
+def _previewed(files: list[tuple[str, str, str]], focus: str) -> set[str]:
+    """The files whose paragraphs fit :data:`PREVIEW_BUDGET`: all of them
+    when they fit, else the files ``focus`` names by path (an organize
+    pass's own files), then the ones it ranks first by BM25 (none without
+    a focus)."""
+    sizes = {key: sum(len(line) + 1 for line in _paragraph_lines(text)) for key, _, text in files}
+    if sum(sizes.values()) <= PREVIEW_BUDGET:
+        return set(sizes)
+    if not focus.strip():
+        return set()
+    from rank_bm25 import BM25Plus
+    from ..retrieval.bm25 import tokenize
+
+    query = tokenize(focus)
+    corpus = [tokenize(key + " " + text) for key, _, text in files]
+    if not query or not any(corpus):
+        return set()
+    scores = BM25Plus(corpus).get_scores(query)
+    # BM25+ scores every file above zero; only a file sharing a word with
+    # the conversation is about it.
+    words = set(query)
+    named = [i for i, (key, _, _) in enumerate(files) if key in focus]
+    order = named + sorted(
+        (i for i in range(len(files)) if i not in named and words & set(corpus[i])),
+        key=lambda i: -scores[i],
+    )
+    shown: set[str] = set()
+    used = 0
+    for index in order:
+        key = files[index][0]
+        if used + sizes[key] > PREVIEW_BUDGET:
+            continue
+        shown.add(key)
+        used += sizes[key]
+    return shown
 
 
 def own_block_ids(units: list[Any]) -> set[str]:

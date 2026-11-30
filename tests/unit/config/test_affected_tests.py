@@ -143,6 +143,20 @@ def test_web_tests_follow_imports_and_source_paths(tmp_path: Path) -> None:
     assert untested.typecheck == ["apps/web/components/d.tsx"]
 
 
+def test_a_change_under_the_app_routes_runs_the_scenario_coverage_check(tmp_path: Path) -> None:
+    files = _write(tmp_path, {
+        "apps/web/app/(shell)/agents/page.tsx": "export default function Page() { return null; }\n",
+        "apps/web/lib/a.ts": "export const a = 1;\n",
+    })
+
+    routed = select(["apps/web/app/(shell)/agents/page.tsx"], tmp_path, files)
+    elsewhere = select(["apps/web/lib/a.ts"], tmp_path, files)
+
+    assert routed.perf_coverage and not elsewhere.perf_coverage
+    assert commands(routed, tmp_path)[-2][1][1:] == ["-m", "scripts.testing.perf", "coverage"]
+    assert not any("scripts.testing.perf" in command for _, command in commands(elsewhere, tmp_path))
+
+
 def test_commands_cover_each_selected_kind(tmp_path: Path) -> None:
     selection = Selection(
         python_tests={"tests/unit/a/test_a.py": "x"},
@@ -222,3 +236,33 @@ def test_a_changed_test_file_runs_whole_and_the_rest_skip_slow_tests(tmp_path: P
     (everything,) = (command for _directory, command in commands(selection, tmp_path, slow=True))
     assert everything[-2:] == ["tests/unit/a/test_a.py", "tests/unit/b/test_b.py"]
     assert "not slow" not in " ".join(everything)
+
+
+def test_performance_gates_check_changed_web_sources_and_worker_modules(tmp_path: Path) -> None:
+    files = _repository(tmp_path, {
+        "apps/web/components/sidebar/sidebar.tsx": "export const A = 1;\n",
+        "apps/web/tests/sidebar.test.mjs": "import '../components/sidebar/sidebar.tsx';\n",
+    })
+    changed = ["apps/web/components/sidebar/sidebar.tsx", "apps/web/tests/sidebar.test.mjs",
+               "openprogram/other.py", "scripts/docs_site/nav.py"]
+    selection = select(changed, tmp_path, files)
+
+    assert selection.lint_ratchet == ["apps/web/components/sidebar/sidebar.tsx"]
+    assert selection.async_blocking == ["openprogram/other.py"]
+    planned = commands(selection, tmp_path)
+    assert ("apps/web", ["node", "scripts/lint/ratchet.mjs", "apps/web/components/sidebar/sidebar.tsx"]) in planned
+    assert any(argv[1:] == ["-m", "scripts.checks.async_blocking", "openprogram/other.py"]
+               for _directory, argv in planned)
+
+
+def test_a_change_to_the_rules_or_baselines_checks_every_file(tmp_path: Path) -> None:
+    files = _repository(tmp_path)
+    selection = select(["apps/web/scripts/lint/baseline.json", "scripts/checks/async_blocking_baseline.json"],
+                       tmp_path, files)
+
+    assert selection.lint_ratchet == ["--all"]
+    assert selection.async_blocking == ["--all"]
+    planned = commands(selection, tmp_path)
+    assert ("apps/web", ["node", "scripts/lint/ratchet.mjs", "--all"]) in planned
+    assert any(argv[1:] == ["-m", "scripts.checks.async_blocking"] for _directory, argv in planned)
+    assert {affected_tests._label(argv) for _directory, argv in planned} >= {"lint ratchet", "async blocking check"}

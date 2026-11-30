@@ -987,6 +987,77 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail=str(e))
         return JSONResponse(content=result)
 
+    @app.post("/api/mcp/apps/call")
+    async def call_from_app_view(body: dict):
+        """A tool call an MCP App view in the chat made (``tools/call``).
+
+        Body: ``{"session_id", "server", "tool", "arguments"}``. The chat
+        names the view's own server; ``tool`` is looked up there only.
+        Returns ``{"result": <CallToolResult>}``; a call the server or the
+        conversation's permissions do not allow comes back as an error
+        result with the reason, and ``refused`` names it.
+        """
+        from openprogram.extensions.mcp.apps import AppCallRefused, call_from_app
+        from openprogram.runtime.context.session_database import default_db
+
+        session_id, server, tool = (body.get(k) for k in ("session_id", "server", "tool"))
+        if not all(isinstance(v, str) and v for v in (session_id, server, tool)):
+            raise HTTPException(status_code=400, detail="session_id, server and tool required")
+        if default_db().get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="unknown conversation")
+        try:
+            result = await call_from_app(session_id, server, tool, body.get("arguments"))
+        except AppCallRefused as refused:
+            return JSONResponse(content={
+                "result": {"content": [{"type": "text", "text": str(refused)}], "isError": True},
+                "refused": refused.code,
+            })
+        return JSONResponse(content={"result": result})
+
+    @app.post("/api/mcp/apps/resource")
+    async def read_for_app_view(body: dict):
+        """A ``resources/read`` an MCP App view in the chat made.
+
+        Body: ``{"session_id", "server", "uri"}``; the chat names the view's
+        own server, so only its resources are read. Returns ``{"result":
+        <ReadResourceResult>}`` or ``{"error", "refused"}``.
+        """
+        from openprogram.extensions.mcp.apps import AppCallRefused, read_for_app
+        from openprogram.runtime.context.session_database import default_db
+
+        session_id, server = body.get("session_id"), body.get("server")
+        if not all(isinstance(v, str) and v for v in (session_id, server)):
+            raise HTTPException(status_code=400, detail="session_id and server required")
+        if default_db().get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="unknown conversation")
+        try:
+            result = await read_for_app(server, body.get("uri"))
+        except AppCallRefused as refused:
+            return JSONResponse(content={"error": str(refused), "refused": refused.code})
+        return JSONResponse(content={"result": result})
+
+    @app.post("/api/mcp/apps/context")
+    async def update_app_view_context(body: dict):
+        """What an MCP App view tells the model (``ui/update-model-context``).
+
+        Body: ``{"session_id", "server", "tool", "view_id", "content",
+        "structuredContent"}``. Kept for the conversation's next turn,
+        replacing that view's earlier context.
+        """
+        import asyncio
+
+        from openprogram.extensions.mcp.apps import update_model_context
+        from openprogram.runtime.context.session_database import default_db
+
+        session_id, server, tool = (body.get(k) for k in ("session_id", "server", "tool"))
+        if not all(isinstance(v, str) and v for v in (session_id, server, tool)):
+            raise HTTPException(status_code=400, detail="session_id, server and tool required")
+        if default_db().get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="unknown conversation")
+        await asyncio.to_thread(update_model_context, session_id, server, tool, body.get("view_id"),
+                                body.get("content"), body.get("structuredContent"))
+        return JSONResponse(content={"ok": True})
+
     @app.get("/api/mcp/logs")
     async def get_logs(server: Optional[str] = None,
                        level: Optional[str] = None,

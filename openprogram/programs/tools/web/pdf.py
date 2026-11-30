@@ -60,11 +60,12 @@ SPEC: dict[str, Any] = {
 
 
 def _tool_check_fn() -> bool:
-    try:
-        import pypdf  # noqa: F401
+    # Every turn asks; finding the package is enough, importing it is 70 ms.
+    import importlib.util
 
-        return True
-    except Exception:
+    try:
+        return importlib.util.find_spec("pypdf") is not None
+    except (ImportError, ValueError):
         return False
 
 

@@ -224,6 +224,20 @@ def _structured_output_fields(req) -> dict:
     }
 
 
+def _usage_fields(usage) -> dict:
+    """The turn's token counts for the result frame: every provider request
+    of the turn summed, a paused turn's requests before the pause included
+    (``_seed_tally_from_continuation``). A client that drives turns (the
+    SDK) reads them here; the in-flight ``context_usage`` reports stay in
+    the Worker."""
+    if not isinstance(usage, dict):
+        return {}
+    counts = {key: int(usage.get(key) or 0) for key in (
+        "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+        "provider_request_count")}
+    return {"usage": counts} if counts["provider_request_count"] else {}
+
+
 @_memory_execution
 def execute_continuation(
     continuation,
@@ -363,6 +377,7 @@ def execute_continuation(
         "content": final_text,
         "blocks": _blocks or list(_on_event_persist.blocks),
         **_structured_output_fields(req),
+        **_usage_fields(usage),
     }})
     if _bound_reply is not None:
         _bound_reply.finish(final_text, attached_files=attached_files)
@@ -749,6 +764,11 @@ def _run_turn_once(
         _drain_send_message_inbox(req.session_id)
         if _bound_reply is not None:
             _bound_reply.abort()
+        _emit_safe("turn.failed", "system",
+                   {"session_id": req.session_id, "user_msg_id": user_msg_id,
+                    "assistant_msg_id": assistant_msg_id,
+                    "error_type": type(e).__name__},
+                   {"session": req.session_id})
         return handle_turn_error(
             db=db, req=req, session=session, exc=e,
             writer=_writer,
@@ -912,7 +932,8 @@ def _run_turn_once(
                        "blocks": blocks or (
                            list(_on_event_persist.blocks)
                            if _placeholder_inserted else []),
-                       **_structured_output_fields(req)}})
+                       **_structured_output_fields(req),
+                       **_usage_fields(usage)}})
     if _bound_reply is not None:
         _bound_reply.finish(final_text, attached_files=attached_files)
 

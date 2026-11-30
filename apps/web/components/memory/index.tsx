@@ -10,9 +10,9 @@
  * Split across:
  *   - types.ts           types + EditorState
  *   - markdown.ts        marked + wikilink expansion
- *   - format.ts          formatSize / formatDate / groupByFolder
+ *   - format.ts          formatSize / formatDate / buildTopicTree
  *   - icons.tsx          TYPE_COLORS, TypeBadge, DocIcon, ClockIcon
- *   - parts.tsx          TabButton, TreeGroup, EditorPanel,
+ *   - parts.tsx          TabButton, TopicTreeFolder, EditorPanel,
  *                        EmptyState, Placeholder
  *   - data/reads.ts      the four reads, kept across visits
  *
@@ -27,7 +27,7 @@ import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 import { renderMarkdown } from "./markdown/markdown";
-import { formatDate, formatSize, groupByFolder, groupTimelineDays } from "./markdown/format";
+import { buildTopicTree, formatDate, formatSize, groupTimelineDays } from "./markdown/format";
 import { ClockIcon, TypeBadge } from "./icons";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -43,7 +43,7 @@ import {
   FolderGlyph,
   Placeholder,
   TabButton,
-  TreeGroup,
+  TopicTreeFolder,
 } from "./parts";
 import type {
   RecentEvent,
@@ -247,7 +247,7 @@ export function MemoryPage({
     );
   }, [topicPages, searchValue]);
 
-  const topicGroups = groupByFolder(filteredTopics);
+  const topicTree = useMemo(() => buildTopicTree(filteredTopics), [filteredTopics]);
   const timelineGroups = useMemo(() => groupTimelineDays(timelineDays, locale), [timelineDays, locale]);
 
   // Wikilink click handler: delegate from the preview container
@@ -319,20 +319,15 @@ export function MemoryPage({
                   />
                 ) : null
               ) : (
-                <>
-                  {Array.from(topicGroups.entries()).map(([folder, pages]) => (
-                    <TreeGroup
-                      key={folder}
-                      folder={folder}
-                      pages={pages}
-                      expanded={expandedFolders}
-                      onToggle={toggleFolder}
-                      selected={selectedTopic}
-                      onSelect={openTopic}
-                      forceOpen={!!searchValue}
-                    />
-                  ))}
-                </>
+                <TopicTreeFolder
+                  folder={topicTree}
+                  depth={0}
+                  expanded={expandedFolders}
+                  onToggle={toggleFolder}
+                  selected={selectedTopic}
+                  onSelect={openTopic}
+                  forceOpen={!!searchValue}
+                />
               )}
             </SecondaryRail>
               <div className={styles.rightPane}>

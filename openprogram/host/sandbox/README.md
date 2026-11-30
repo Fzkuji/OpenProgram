@@ -41,6 +41,8 @@ What the boundary is for every available platform backend:
 - **`network_policy.py`** — Destination policy for managed sandbox HTTP proxies
 - **`network_runner.py`** — Per-command authenticated HTTP proxy with a proxy-only macOS child sandbox
 - **`protected_writes.py`** — Writes a sandboxed command may never make, whatever its writable roots
-- **`recoverable_delete.py`** — Best-effort recoverable deletion for local agent child processes
+- **`recoverable_delete.py`** — Recoverable deletion for agent commands, kept per run
+- **`remote_delete.py`** — Recoverable deletion on a machine reached over SSH or in a Docker container
+- **`trash_retention.py`** — How long recoverable deletions are kept, and how much of them
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

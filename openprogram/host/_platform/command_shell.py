@@ -76,10 +76,10 @@ _PROMISES_BY_KIND: Mapping[str, Mapping[str, str]] = {
     # ending wsl.exe does not reach every process a command left behind.
     "wsl-bash": {**dict.fromkeys(PROMISES, SUPPORTED),
                  "recoverable_delete": UNSUPPORTED, "process_tree": PARTIAL},
-    # A remote machine has no delete shims, and ending the local client does
-    # not reach every process a command started there.
-    "remote": {**dict.fromkeys(PROMISES, SUPPORTED),
-               "recoverable_delete": UNSUPPORTED, "process_tree": PARTIAL},
+    # An SSH host or a container gets POSIX delete shims of its own and keeps
+    # its trash there (host.sandbox.remote_delete); ending the local client
+    # does not reach every process a command started there.
+    "remote": {**dict.fromkeys(PROMISES, SUPPORTED), "process_tree": PARTIAL},
 }
 
 _NAMES = {

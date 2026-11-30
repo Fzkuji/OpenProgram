@@ -218,6 +218,10 @@ def persist_assistant_message(
                     if full_output:
                         # The card's line saying how long the whole output is.
                         tool_block["full_output"] = full_output
+                    mcp_app = _tc.get("mcp_app") or blk.get("mcp_app")
+                    if mcp_app:
+                        # The call's MCP App view (extensions/mcp/apps.py), drawn in its card.
+                        tool_block["mcp_app"] = mcp_app
                     if blk.get("round_start"):
                         # Where a provider response began (context/session_dag/render.py).
                         tool_block["round_start"] = True
@@ -247,13 +251,16 @@ def persist_assistant_message(
                     "result": t.get("result"),
                     "is_error": t.get("is_error"),
                     **({"full_output": t["full_output"]} if t.get("full_output") else {}),
+                    **({"mcp_app": t["mcp_app"]} if t.get("mcp_app") else {}),
                 }
                 for t in tool_calls
             ]
         if cancel_event is not None and cancel_event.is_set():
             _close_stopped_calls(db, req, assistant_msg_id, blocks, _agentic_tool_names)
+        # The view travels once, on its block.
+        slim_calls = [{k: v for k, v in t.items() if k != "mcp_app"} for t in tool_calls]
         assistant_msg["extra"] = json.dumps(
-            {"tool_calls": tool_calls, "blocks": blocks},
+            {"tool_calls": slim_calls, "blocks": blocks},
             default=str,
         )
     if cancel_event is not None and cancel_event.is_set():

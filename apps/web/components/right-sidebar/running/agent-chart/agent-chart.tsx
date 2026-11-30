@@ -925,7 +925,7 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
   // A block's details are built from the pages' rows, which read the panel
   // and the open rows from above them: the chart gives both itself, so it
   // works wherever it is drawn, on a page or on the overview.
-  return <ActivityPanelReact.Provider value={context}><ActivityRowStoreReact.Provider value={store}><div ref={box as RefObject<HTMLDivElement>} className={styles.cols}>
+  return <ActivityPanelReact.Provider value={context}><ActivityRowStoreReact.Provider value={store}><div ref={box as RefObject<HTMLDivElement | null>} className={styles.cols}>
     <div ref={inner} className="relative flex w-max" data-chart-lead="0">
       {nodes.map((column, depth) => <div key={depth} className="relative w-[var(--chart-col,256px)] flex-none" data-chart-column={depth}>
         <div className={styles.ch}>

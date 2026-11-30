@@ -1,59 +1,99 @@
 "use strict";
 
 // Convenience interception only. NODE_OPTIONS and this preload can be bypassed.
+// On this computer a deletion goes to openprogram.host.sandbox.recoverable_delete
+// (OPENPROGRAM_DELETE_PYTHON); on a machine reached over SSH or in a Docker
+// container, where this file is copied, to the shell shim in OPENPROGRAM_DELETE_SHIMS.
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
+const path = require("node:path");
 
 const python = process.env.OPENPROGRAM_DELETE_PYTHON;
-const enabled = python && process.env.OPENPROGRAM_RECOVERABLE_TRASH;
+const shims = process.env.OPENPROGRAM_DELETE_SHIMS;
+const enabled = process.env.OPENPROGRAM_RECOVERABLE_TRASH && (python || shims);
 
-function remove(path, expect, missingOk = false) {
-  if (typeof path !== "string") {
-    const error = new TypeError("recoverable deletion only accepts string paths");
-    error.code = "ERR_INVALID_ARG_TYPE";
-    throw error;
+function asPath(target) {
+  if (typeof target === "string") return target;
+  // A Buffer may hold bytes no string names; neither it nor a URL is deleted.
+  const error = new TypeError("recoverable deletion only accepts string paths");
+  error.code = "ERR_INVALID_ARG_TYPE";
+  throw error;
+}
+
+function failure(message, code) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+function shellArgs(target, expect, missingOk) {
+  if (expect === "empty_directory") return [path.join(shims, "rmdir"), ["--", target]];
+  const flags = [];
+  if (expect !== "file") flags.push("-r");
+  if (missingOk) flags.push("-f");
+  return [path.join(shims, "rm"), [...flags, "--", target]];
+}
+
+function remove(target, expect, missingOk = false) {
+  target = asPath(target);
+  let stat = null;
+  try { stat = fs.lstatSync(target); } catch (caught) {
+    if (caught.code !== "ENOENT") throw caught;
   }
-  const args = [
-    "-m", "openprogram.host.sandbox.recoverable_delete", "delete", path, expect,
-  ];
-  if (missingOk) args.push("missing-ok");
-  const env = { ...process.env, OPENPROGRAM_DELETE_HELPER: "1" };
-  const result = childProcess.spawnSync(python, args, { encoding: "utf8", env });
+  if (stat === null) {
+    if (missingOk) return;
+    throw failure(`ENOENT: no such file or directory, '${target}'`, "ENOENT");
+  }
+  if (expect === "tree" && !stat.isDirectory()) {
+    throw failure(`ENOTDIR: not a directory, '${target}'`, "ENOTDIR");
+  }
+  let command; let args; const env = { ...process.env, OPENPROGRAM_DELETE_HELPER: "1" };
+  if (python) {
+    command = python;
+    args = ["-m", "openprogram.host.sandbox.recoverable_delete", "delete", target, expect];
+    if (missingOk) args.push("missing-ok");
+  } else {
+    [command, args] = shellArgs(target, expect, missingOk);
+  }
+  const result = childProcess.spawnSync(command, args, { encoding: "utf8", env });
   if (result.status !== 0) {
-    const error = new Error((result.stderr || "recoverable deletion failed").trim());
-    error.code = result.status === 2 ? "EINVAL" : "EIO";
-    throw error;
+    const message = (result.stderr || "recoverable deletion failed").trim();
+    if (/not empty/i.test(message)) throw failure(message, "ENOTEMPTY");
+    if (/is a directory/i.test(message)) throw failure(message, "EISDIR");
+    throw failure(message, result.status === 2 ? "EINVAL" : "EIO");
   }
 }
 
-function callbackDelete(path, expect, missingOk, callback) {
+function callbackDelete(target, expect, missingOk, callback) {
   let error = null;
-  try { remove(path, expect, missingOk); } catch (caught) { error = caught; }
+  try { remove(target, expect, missingOk); } catch (caught) { error = caught; }
   process.nextTick(callback, error);
 }
 
 if (enabled) {
-  fs.unlinkSync = (path) => remove(path, "file");
-  fs.unlink = (path, callback) => callbackDelete(path, "file", false, callback);
-  fs.rmSync = (path, options = {}) => remove(path, options.recursive ? "any" : "file", !!options.force);
-  fs.rm = (path, options, callback) => {
+  fs.unlinkSync = (target) => remove(target, "file");
+  fs.unlink = (target, callback) => callbackDelete(target, "file", false, callback);
+  fs.rmSync = (target, options = {}) => remove(target, options.recursive ? "any" : "file", !!options.force);
+  fs.rm = (target, options, callback) => {
     if (typeof options === "function") { callback = options; options = {}; }
     options ||= {};
-    callbackDelete(path, options.recursive ? "any" : "file", !!options.force, callback);
+    callbackDelete(target, options.recursive ? "any" : "file", !!options.force, callback);
   };
-  fs.rmdirSync = (path, options = {}) => remove(path, options.recursive ? "tree" : "empty_directory");
-  fs.rmdir = (path, options, callback) => {
+  fs.rmdirSync = (target, options = {}) => remove(target, options.recursive ? "tree" : "empty_directory");
+  fs.rmdir = (target, options, callback) => {
     if (typeof options === "function") { callback = options; options = {}; }
     options ||= {};
-    callbackDelete(path, options.recursive ? "tree" : "empty_directory", false, callback);
+    callbackDelete(target, options.recursive ? "tree" : "empty_directory", false, callback);
   };
 
   const promiseMethods = {
-    unlink: async (path) => remove(path, "file"),
-    rm: async (path, options = {}) => remove(path, options.recursive ? "any" : "file", !!options.force),
-    rmdir: async (path, options = {}) => remove(path, options.recursive ? "tree" : "empty_directory"),
+    unlink: async (target) => remove(target, "file"),
+    rm: async (target, options = {}) => remove(target, options.recursive ? "any" : "file", !!options.force),
+    rmdir: async (target, options = {}) => remove(target, options.recursive ? "tree" : "empty_directory"),
   };
   Object.assign(fsp, promiseMethods);
   Object.assign(fs.promises, promiseMethods);
+  // ES module imports of node:fs and node:fs/promises read these bindings.
+  require("node:module").syncBuiltinESMExports();
 }

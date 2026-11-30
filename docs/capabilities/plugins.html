@@ -63,6 +63,16 @@
 <li><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> becomes the plugin directory. Commands run in the worker's working directory and receive the event as JSON on stdin.</li>
 <li>On a gate event (<code translate="no">tool.before</code>, <code translate="no">turn.stop</code>), exit code 2 denies with stderr as the reason; any other code allows.</li>
 </ul>
+<p>A hook can also post to a URL or ask the model, here and in <code translate="no">config.json</code>:</p>
+<pre translate="no" tabindex="0"><code>{"type": "http", "url": "https://hooks.example/check", "headers": {"Authorization": "Bearer $TOKEN"}}
+{"type": "prompt", "prompt": "Block any command that deletes files outside the project. $ARGUMENTS"}</code></pre>
+<table class="stack fixed">
+<thead><tr><th scope="col">Type</th><th scope="col">Denies a gate event when</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">http</code></th><td>The reply is <code translate="no">{"decision": "block", "reason": …}</code>, Claude Code's <code translate="no">permissionDecision: "deny"</code>, or status 403. On other events the post runs in the background.</td></tr>
+<tr><th scope="row"><code translate="no">prompt</code></th><td>The last used model answers <code translate="no">{"ok": false, "reason": …}</code>. <code translate="no">$ARGUMENTS</code> is the event as JSON. Gate events only.</td></tr>
+</tbody></table>
+<p class="note">A hook that fails, times out or answers something unreadable lets the action go ahead.</p>
 <h3 id="what-is-refused">Refused</h3>
 <p><code translate="no">install</code> refuses a manifest that names code and removes the git clone or npm package; one placed by hand is listed with the error and never loads. The refusal names the keys and says to add an <code translate="no">application.json</code> and run <code translate="no">openprogram programs install &lt;dir&gt;</code>.</p>
 <ul>

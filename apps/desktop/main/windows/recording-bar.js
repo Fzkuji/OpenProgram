@@ -5,6 +5,7 @@
 // that asked is minimized so the user can work in other apps. When the
 // bar reports the result (stopped or discarded) it closes, the asking
 // window comes back and hears the result on "recording:finished".
+const { systemDarkArgument } = require("./system-appearance");
 
 // The bar's own size, and the transparent room around it for the popover
 // shadow (the menus' GUTTER); the page centres the bar in the window.
@@ -79,6 +80,7 @@ function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin }) 
         additionalArguments: [
           "--openprogram-window-id=recording-bar",
           "--openprogram-surface=recording-bar",
+          systemDarkArgument(),
         ],
       },
     });

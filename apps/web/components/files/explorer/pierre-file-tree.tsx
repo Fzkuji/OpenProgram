@@ -1,9 +1,10 @@
 "use client";
 
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { FileTree, useFileTree } from "@pierre/trees/react";
 import { pierreTreeIcons as icons, pierreTreeCSS as css, fileColumnWidths } from "./pierre-tree-theme";
-import { formatFileBytes, useFolderSize } from "../file-management";
+import { folderSizeLabel, formatFileBytes, peekFolderSize, useFolderSize } from "../file-management";
+import { createDecorationRedraw, isRendered } from "./decoration-redraw";
 import { useTranslation } from "@/lib/i18n";
 import { FileColumnsHeader, fileKind } from "../tree/file-tree-columns";
 import { carriesFiles } from "../tree/file-tree-drop";
@@ -143,7 +144,13 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       if (latest.current.columns === false) return null;
       const entry = metadata.current.get(normalize(item.path));
       if (!entry) return null;
-      const size = sizes.current.get(entry.path);
+      let size = sizes.current.get(entry.path);
+      // A tree mounted again draws the sizes already measured at once, so
+      // its subscriptions find nothing new to redraw.
+      if (!size && entry.type === "dir" && latest.current.projectId) {
+        const known = peekFolderSize(latest.current.projectId, entry.path);
+        if (known) { size = folderSizeLabel(known); sizes.current.set(entry.path, size); }
+      }
       const text = entry.type === "file" ? formatFileBytes(entry.size) : size?.text ?? "";
       const part = { text: `${latest.current.matches?.has(entry.path) ? "• " : ""}${text}`, color: entry.type === "dir" && size?.scanning ? "var(--op-size-scanning, var(--text-secondary))" : undefined };
       const date = entry.mtime == null ? null : new Date(entry.mtime * 1000);
@@ -294,7 +301,31 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model, wantedSelection]);
   useEffect(() => { model.setSearch(props.query || null); }, [model, props.query]);
-  useEffect(() => { model.setIcons(icons); }, [model, props.matches, locale]);
+  // Decorations (sizes, search marks) are drawn by re-rendering Pierre's
+  // rows; setComposition with the current composition does that without
+  // setIcons' sprite-sheet rebuild. Requests in one frame draw once, and a
+  // hidden tree draws when it shows again (the host's size changes then).
+  const redraw = useMemo(() => createDecorationRedraw({
+    redraw: () => model.setComposition(model.getComposition()),
+    visible: () => isRendered(host.current),
+  }), [model]);
+  useEffect(() => {
+    const observer = new ResizeObserver(() => redraw.resume());
+    if (host.current) observer.observe(host.current);
+    return () => { observer.disconnect(); redraw.cancel(); };
+  }, [redraw]);
+  const drawnMarks = useRef({ matches: props.matches, locale });
+  useEffect(() => {
+    if (drawnMarks.current.matches === props.matches && drawnMarks.current.locale === locale) return;
+    drawnMarks.current = { matches: props.matches, locale };
+    redraw.request();
+  }, [redraw, props.matches, locale]);
+  const onFolderSize = useCallback((path: string, text: string, scanning: boolean) => {
+    const previous = sizes.current.get(path);
+    if (previous?.text === text && previous.scanning === scanning) return;
+    sizes.current.set(path, { text, scanning });
+    redraw.request();
+  }, [redraw]);
   useEffect(() => model.subscribe(() => {
     if (syncing.current) return;
     const next = new Set<string>();
@@ -418,20 +449,13 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       }}
       onContextMenu={event => { const entry = fromEvent(event); if (entry) props.onContextMenu?.(event, entry.path, entry.type); }} />
     {externalTarget !== null ? <div className={styles.externalDropHint}>{translate(`Add to ${externalTarget || "the project root"}`, `添加到 ${externalTarget || "项目根目录"}`)}</div> : null}
-    {props.columns === false || !sizeProject ? null : visibleFolders.map(path => <FolderSizeSubscription key={path} projectId={sizeProject} path={path} onValue={(text, scanning) => {
-      const previous = sizes.current.get(path);
-      if (previous?.text === text && previous.scanning === scanning) return;
-      sizes.current.set(path, { text, scanning });
-      // The public setter redraws decorations without resetting focus or scroll.
-      model.setIcons(icons);
-    }} />)}
+    {props.columns === false || !sizeProject ? null : visibleFolders.map(path => <FolderSizeSubscription key={path} projectId={sizeProject} path={path} onValue={onFolderSize} />)}
   </div>;
 });
-function FolderSizeSubscription({ projectId, path, onValue }: { projectId: string; path: string; onValue(value: string, scanning: boolean): void }) {
+function FolderSizeSubscription({ projectId, path, onValue }: { projectId: string; path: string; onValue(path: string, value: string, scanning: boolean): void }) {
   const { value } = useFolderSize(projectId, path, true);
-  const display = value.bytes == null ? "" : formatFileBytes(value.bytes);
-  const scanning = value.state === "scanning" && value.bytes != null;
-  useEffect(() => onValue(display, scanning), [display, scanning, onValue]);
+  const { text, scanning } = folderSizeLabel(value);
+  useEffect(() => onValue(path, text, scanning), [path, text, scanning, onValue]);
   return null;
 }
 

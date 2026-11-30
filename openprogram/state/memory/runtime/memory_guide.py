@@ -23,8 +23,10 @@ the organizer, a save in Settings) and when the Worker starts, so the
 prompt's memory section changes at most once per write however often
 another tool writes.
 
-The prompt shows the map cut to what the list leaves of
-``GUIDE_MAX_BYTES``, then the list, then the core.
+The prompt shows the map within what the list leaves of
+``GUIDE_MAX_BYTES`` (the memory agents are told that budget; a map over it
+loses its least recently active sections whole), then the list, then the
+core without its evidence footnotes.
 """
 from __future__ import annotations
 
@@ -34,6 +36,9 @@ from pathlib import Path
 GUIDE_FILE = "MEMORY.md"
 #: What reaches the prompt; the file itself may be longer.
 GUIDE_MAX_BYTES = 6_000
+#: The least map worth showing when a layer gets only what another layer's
+#: map left of ``GUIDE_MAX_BYTES``: about the generated head and a few lines.
+MAP_MIN_BYTES = 1_500
 #: Directory depth the generated map lists below ``topics/``.
 _MAP_DEPTH = 3
 _RECENT = 6
@@ -42,7 +47,7 @@ _LAYOUT = """\
 ## Layout
 
 - The core section at the end of this file — what every session needs, rendered from `topics/core.md`. Edit `topics/core.md`; the section is replaced on every write.
-- `topics/` — the organised memory, in folders that follow meaning: a person, company, paper, trip or project with more than one note is a folder named after it, with `overview.md` and one file per aspect, and things of one kind sit under a folder named for the kind. Paragraphs end in a `^block-id` and cite footnotes that link the chat message they came from, `/s/<session>#<message>`. Pass that link to `memory_get` to read what was actually said.
+- `topics/` — the organised memory, in folders that follow meaning: a person, company, paper, trip or project with more than one note is a folder named after it, one note is a single file, and things of one kind sit under a folder named for the kind. Paragraphs end in a `^block-id` and cite footnotes that link the chat message they came from, `/s/<session>#<message>`. Pass that link to `memory_get` to read what was actually said.
 - `timeline/` — the same facts by date: a file per year, with month and day files below it, for "what happened when".
 - `relations.json`, `recent_events.jsonl` — links between paragraphs and the latest changes.
 
@@ -99,13 +104,10 @@ def _map_lines(directory: Path, root: Path, depth: int) -> list[str]:
     for entry in entries:
         relative = entry.relative_to(root).as_posix()
         if entry.is_dir():
-            overview = entry / "overview.md"
-            note = _title(overview) if overview.is_file() else ""
-            lines.append(f"{indent}- `{relative}/`" + (f" — {note}" if note else ""))
+            lines.append(f"{indent}- `{relative}/`")
             if depth + 1 < _MAP_DEPTH:
                 lines.extend(_map_lines(entry, root, depth + 1))
-        elif (entry.suffix == ".md" and entry.name != "overview.md"
-              and entry != root / "topics" / "core.md"):
+        elif entry.suffix == ".md" and entry != root / "topics" / "core.md":
             note = _title(entry)
             lines.append(f"{indent}- `{relative}`" + (f" — {note}" if note else ""))
     return lines
@@ -374,24 +376,199 @@ def refresh_outside_map(memory_dir: Path) -> bool:
         return False
 
 
-def prompt_text(memory_dir: Path) -> str:
-    """``MEMORY.md`` as the prompt shows it: the map cut to what the list
-    of files written outside leaves of ``GUIDE_MAX_BYTES``, that list,
-    then the core in full (the render already holds it to its own
-    budget)."""
+def _outside_text(memory_dir: Path) -> str:
+    try:
+        return _outside_map_path(Path(memory_dir)).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def map_budget(memory_dir: Path) -> int:
+    """The bytes of the map the prompt shows: what the list of files
+    written outside leaves of ``GUIDE_MAX_BYTES``."""
+    return GUIDE_MAX_BYTES - len(_outside_text(memory_dir).encode("utf-8"))
+
+
+def map_size_note(memory_dir: Path, map_bytes: int) -> str:
+    """How the map's size stands against its budget, as the memory agents
+    see it beside ``MEMORY.md`` in the workspace structure."""
+    budget = map_budget(memory_dir)
+    if map_bytes <= budget:
+        return f"  (map {map_bytes:,} of {budget:,} bytes)"
+    return (
+        f"  (map {map_bytes:,} bytes, over its {budget:,}-byte budget: "
+        "sessions see the map only within the budget, its least recently "
+        "active sections left out whole. Shorten it to fit)"
+    )
+
+
+#: A section of the map: a second-level heading and what follows it.
+_SECTION_HEADING = re.compile(r"^## ", re.MULTILINE)
+_CODE_SPAN = re.compile(r"`([^`\s]+)`")
+
+
+def _recency(memory_dir: Path) -> list[str]:
+    """Topic paths of the recent changes, most recent first."""
+    import json
+
+    try:
+        lines = (Path(memory_dir) / "recent_events.jsonl").read_text(
+            encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    paths: list[str] = []
+    for raw in reversed(lines):
+        try:
+            path = json.loads(raw).get("topic_path")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(path, str) and path:
+            paths.append(path if path.startswith("topics/") else f"topics/{path}")
+    return paths
+
+
+def _names(section: str, path: str) -> bool:
+    """Whether ``section`` names ``path`` (or a folder holding it), in full
+    or by the end of its path, as a map line under a folder does."""
+    for span in _CODE_SPAN.findall(section):
+        if "/" not in span:
+            continue
+        reference = span.strip("/")
+        if (path == reference or path.startswith(reference + "/")
+                or f"/{reference}/" in f"/{path}" or path.endswith("/" + reference)):
+            return True
+    return False
+
+
+def fit_map(map_text: str, limit: int, memory_dir: Path) -> str:
+    """The map within ``limit`` bytes.
+
+    A map that fits is shown as it is. One that does not loses whole
+    sections (its ``##`` headings and what follows each): sections are
+    kept most recently active first, each while it still fits, so the
+    least recently active are the ones left out. A section's activity is
+    the latest change in ``recent_events.jsonl`` to a file it names; among
+    sections no recent change touches, the earlier one is kept first. What
+    is left out is named
+    in a closing line, so the reader knows to open ``MEMORY.md`` for it.
+    A section too long to keep whole is shown by its heading and opening
+    lines when those fit. Only a map whose head alone is too long is cut
+    at the byte limit.
+    """
+    def size(text: str) -> int:
+        return len(text.encode("utf-8"))
+
+    map_text = map_text.strip()
+    if size(map_text) <= limit:
+        return map_text
+    starts = [m.start() for m in _SECTION_HEADING.finditer(map_text)]
+    head = map_text[: starts[0]].strip() if starts else map_text
+    sections = [
+        map_text[start:end].strip()
+        for start, end in zip(starts, starts[1:] + [len(map_text)])
+    ]
+    recent = _recency(memory_dir)
+
+    def activity(index: int) -> tuple[int, int]:
+        for rank, path in enumerate(recent):
+            if _names(sections[index], path):
+                return (len(recent) - rank, -index)
+        return (0, -index)
+
+    kept: set[int] = set()
+    shown_as: dict[int, str] = {}
+
+    def render() -> str:
+        dropped = [
+            sections[i].splitlines()[0].removeprefix("## ").strip()
+            for i in range(len(sections)) if i not in kept
+        ]
+        parts = [head] + [shown_as.get(i, sections[i]) for i in sorted(kept)]
+        if dropped:
+            parts.append(
+                "… (left out here, read MEMORY.md for them: "
+                + "; ".join(dropped) + ")"
+            )
+        return "\n\n".join(part for part in parts if part)
+
+    # Most recently active first, each kept where it still fits; one too
+    # long for what is left is passed over for the smaller ones after it.
+    for index in sorted(range(len(sections)), key=activity, reverse=True):
+        kept.add(index)
+        if size(render()) > limit:
+            kept.discard(index)
+    # A section still left out keeps its heading and as many of its
+    # opening lines as fit, so a long but important section is shortened
+    # rather than lost.
+    for index in sorted(range(len(sections)), key=activity, reverse=True):
+        if index in kept:
+            continue
+        lines = sections[index].splitlines()
+        kept.add(index)
+        for count in range(len(lines) - 1, 0, -1):
+            if not any(line.strip() for line in lines[1:count]):
+                break
+            shown_as[index] = "\n".join(
+                lines[:count] + ["… (the rest of this section is in MEMORY.md)"])
+            if size(render()) <= limit:
+                break
+        if size(render()) > limit or index not in shown_as:
+            kept.discard(index)
+            shown_as.pop(index, None)
+    shown = render()
+    if size(shown) <= limit:
+        return shown
+    note = "\n… (MEMORY.md continues; read it for the rest)"
+    cut = shown.encode("utf-8")[: max(0, limit - size(note))]
+    return cut.decode("utf-8", errors="ignore").strip() + note
+
+
+#: An evidence footnote's reference, and its definition line.
+_EVIDENCE_REFERENCE = re.compile(r"\[\^e-[A-Za-z0-9_-]*\](?!:)")
+_EVIDENCE_DEFINITION = re.compile(r"^\[\^e-[A-Za-z0-9_-]*\]:.*(?:\n(?: {4}|\t).*)*\n?", re.MULTILINE)
+
+
+def without_evidence(text: str) -> str:
+    """``text`` with its evidence footnotes taken out: the ``[^e-…]``
+    references and their definitions. The prompt needs the facts; the
+    chat messages they rest on stay in the file for ``memory_get``."""
+    text = _EVIDENCE_DEFINITION.sub("", text)
+    text = _EVIDENCE_REFERENCE.sub("", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def map_region(memory_dir: Path, limit: int = GUIDE_MAX_BYTES) -> str:
+    """The map fit to what the list of files written outside leaves of
+    ``limit`` bytes, then that list. Empty when ``limit`` cannot hold the
+    list and ``MAP_MIN_BYTES`` of map beside it: a map cut to its first
+    lines tells the reader less than the pointer to ``MEMORY.md`` that
+    replaces it."""
     try:
         text = (Path(memory_dir) / GUIDE_FILE).read_text(encoding="utf-8")
     except OSError:
         text = ""
-    try:
-        tail = _outside_map_path(Path(memory_dir)).read_text(encoding="utf-8").strip()
-    except OSError:
-        tail = ""
-    map_text, core = split(text)
-    limit = GUIDE_MAX_BYTES - len(tail.encode("utf-8"))
-    data = map_text.encode("utf-8")
-    shown = data[:limit].decode("utf-8", errors="ignore").strip()
-    if len(data) > limit:
-        shown += "\n… (MEMORY.md continues; read it for the rest)"
-    return "\n\n".join(part for part in (shown, tail, core) if part)
+    tail = _outside_text(memory_dir)
+    map_text, _core = split(text)
+    room = limit - len(tail.encode("utf-8"))
+    if limit < GUIDE_MAX_BYTES and room < MAP_MIN_BYTES:
+        return ""
+    shown = fit_map(map_text, room, memory_dir)
+    return "\n\n".join(part for part in (shown, tail) if part)
 
+
+def core_text(memory_dir: Path) -> str:
+    """The core of ``MEMORY.md`` in full (the render already holds it to
+    its own budget), without its evidence footnotes."""
+    try:
+        text = (Path(memory_dir) / GUIDE_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    return without_evidence(split(text)[1])
+
+
+def prompt_text(memory_dir: Path, limit: int = GUIDE_MAX_BYTES) -> str:
+    """``MEMORY.md`` as the prompt shows it: the map and the list of files
+    written outside within ``limit`` bytes (``map_region``), then the
+    core."""
+    return "\n\n".join(
+        part for part in (map_region(memory_dir, limit), core_text(memory_dir)) if part)

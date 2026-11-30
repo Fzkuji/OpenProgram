@@ -5,6 +5,7 @@
 // project, the same fields the History page searches.
 
 import { useEffect, useMemo, useState, type ComponentType } from "react";
+import { useAppActivity } from "@/lib/chat/run/app-activity";
 import { defaultFilter } from "cmdk";
 import {
   Blocks,
@@ -38,7 +39,8 @@ import { navigate } from "@/lib/nav/navigate";
 import { useSessionStore } from "@/lib/session-store";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { openNewChat, openSession } from "@/lib/tabs/navigation/open-session";
-import { isPaletteShortcut, paletteSessions } from "@/lib/command-palette";
+import { paletteOpensFrom, paletteSessions } from "@/lib/command-palette";
+import { registerShortcut } from "@/lib/keybindings/registry";
 
 type Icon = ComponentType<LucideProps>;
 
@@ -52,22 +54,21 @@ export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const conversations = useSessionStore((s) => s.conversations);
   const runningTasks = useSessionStore((s) => s.runningTasks);
+  const appActive = useAppActivity((s) => s.bySession);
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isPaletteShortcut(event)) return;
-      event.preventDefault();
-      setOpen((value) => !value);
-    };
     // Capture, so a focused editor cannot swallow the shortcut first.
-    window.addEventListener("keydown", onKeyDown, true);
+    const offKey = registerShortcut("app.commandPalette", (event) => {
+      if (!paletteOpensFrom(event.target)) return false;
+      setOpen((value) => !value);
+    }, { capture: true });
     // A focused native web tab never delivers the key here; the desktop shell
     // forwards it instead.
     const offWebTab = desktopBridge()?.webTab.onCommand?.((command) => {
       if (command.command === "palette") setOpen((value) => !value);
     });
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+      offKey();
       offWebTab?.();
     };
   }, []);
@@ -141,7 +142,7 @@ export function CommandPalette() {
                       {conv.channel ? <span className="sr-only">{channelBrand(conv.channel)}: </span> : null}
                       {title}
                     </span>
-                    {runningTasks[conv.id] ? (
+                    {runningTasks[conv.id] || appActive[conv.id] ? (
                       <CommandShortcut>{text("Running", "运行中")}</CommandShortcut>
                     ) : (
                       <CommandShortcut>{formatRelativeTime(activityTs(conv), locale)}</CommandShortcut>

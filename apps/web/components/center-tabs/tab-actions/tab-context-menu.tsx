@@ -76,7 +76,7 @@ export function TabContextMenu({
         className={cn(itemCls(false), styles.tabMenuItem)}
         onClick={() => closeMenuTab(tabMenu.tabId)}
       >
-        <MenuRow glyph="close-square" label={text("Close tab", "关闭标签页")} keys={{ key: "W", mod: true }} />
+        <MenuRow glyph="close-square" label={text("Close tab", "关闭标签页")} keys="tabs.close" />
       </button>
       <button
         type="button"

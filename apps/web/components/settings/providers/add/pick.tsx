@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { Plus } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -60,17 +60,19 @@ export function PickProvider({
 }) {
   const { text } = useTranslation();
   const [query, setQuery] = useState("");
+  // The field takes each key at once; the results follow a render behind.
+  const listQuery = useDeferredValue(query);
   const [all, setAll] = useState(false);
   const count = detected?.catalogue_count || catalogue.length;
   const env = (detected?.env ?? []).filter((row) => !row.connected);
   const local = (detected?.local ?? []).filter((row) => row.running);
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = listQuery.trim().toLowerCase();
     if (!q) return all ? [...catalogue].sort((a, b) => a.label.localeCompare(b.label)) : [];
     return catalogue
       .filter((p) => p.label.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))
       .sort((a, b) => Number(b.label.toLowerCase().startsWith(q)) - Number(a.label.toLowerCase().startsWith(q)) || a.label.localeCompare(b.label));
-  }, [all, catalogue, query]);
+  }, [all, catalogue, listQuery]);
   const byId = useMemo(() => new Map(catalogue.map((p) => [p.id, p] as const)), [catalogue]);
 
   return (
@@ -82,7 +84,7 @@ export function PickProvider({
         aria-label={text("Search providers", "搜索服务商")}
         placeholder={count ? text(`Search ${count} providers`, `搜索 ${count} 个服务商`) : text("Search providers", "搜索服务商")}
       />
-      {query.trim() || all ? (
+      {listQuery.trim() || all ? (
         <div className="flex flex-col gap-[1px] max-h-[280px] overflow-y-auto" role="list" aria-label={text("All providers", "全部服务商")}>
           {results.length === 0 ? (
             catalogue.length ? <FieldDescription>{text("No provider matches", "没有匹配的服务商")}</FieldDescription> : null
@@ -94,7 +96,7 @@ export function PickProvider({
               {p.configured ? <Badge variant="secondary">{text("Connected", "已接入")}</Badge> : null}
             </Button>
           ))}
-          {all && !query.trim() ? (
+          {all && !listQuery.trim() ? (
             <Button variant="ghost" size="sm" className="self-start" onClick={() => setAll(false)}>{text("Back to popular", "返回常用")}</Button>
           ) : null}
         </div>

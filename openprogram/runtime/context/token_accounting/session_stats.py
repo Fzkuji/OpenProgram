@@ -753,8 +753,8 @@ def _memory_files(session_id: Optional[str], block: str, count) -> list[dict]:
         from openprogram.state.memory import store
         from openprogram.state.memory.project_layer import read_layers
 
-        # Injected general to specific, the reverse of the read order.
-        layers = list(reversed(read_layers(session_id, personal=store.root()).layers))
+        # Injected in the read order: the project's first.
+        layers = read_layers(session_id, personal=store.root()).layers
     except Exception:
         _log.debug("memory layers unavailable", exc_info=True)
         layers = []

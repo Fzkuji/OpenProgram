@@ -1,0 +1,61 @@
+<title>Directory references</title>
+<meta name="description" content="Folders and repositories registered under a name that every conversation reaches as @name, read-only unless marked writable.">
+<meta name="covers" content="openprogram/state/directory_references.py">
+<h1>Directory references</h1>
+<p>A reference is a name for a folder outside the working directory. The user registers it once; every conversation then reaches it as <code translate="no">@name</code> or <code translate="no">@name/sub/path</code>. User page: <a href="../../../../capabilities/references.html">References</a>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
+<tbody>
+<tr><th scope="row">Registry</th><td><code translate="no">references</code> in the profile's <code translate="no">config.json</code>: <code translate="no">{name: {path, writable?, description?}}</code> or <code translate="no">{name: {repository, branch?, description?}}</code>, written through <code translate="no">update_config</code></td></tr>
+<tr><th scope="row">Told to the model</th><td>One line in <code translate="no">&lt;environment&gt;</code>: every reference by name, with its path, access and description</td></tr>
+<tr><th scope="row">Mention</th><td>The composer's <code translate="no">@</code> file mention. A first segment that names a reference resolves inside it</td></tr>
+<tr><th scope="row">Read</th><td>Open, as any folder outside the working directory, under the sandbox's read denials</td></tr>
+<tr><th scope="row">Write</th><td>Refused into a read-only reference in every mode; a writable one counts as a working directory</td></tr>
+<tr><th scope="row">Repository</th><td>Cloned once, shallow, into <code translate="no">&lt;state&gt;/references/&lt;host&gt;/&lt;path&gt;[@&lt;branch&gt;]</code>; always read-only; updated by <code translate="no">refresh</code></td></tr>
+<tr><th scope="row">Management</th><td><code translate="no">openprogram references list|add|remove|refresh</code> and <code translate="no">/references</code> on the shared command registry</td></tr>
+</tbody>
+</table>
+
+<h2 id="decisions">Decisions</h2>
+<table class="stack">
+<thead><tr><th scope="col">Question</th><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Named or a plain extra directory</th><td>Named, persistent, per profile</td><td>OpenCode, the only harness with names, keys <code translate="no">references</code> by alias in its config. Oh My Pi persists <code translate="no">workspace.additionalDirectories</code> but without names; Claude Code, Codex, KimiCode, Copilot CLI and Antigravity take <code translate="no">--add-dir</code> per session. A name is what lets a message point at the folder.</td></tr>
+<tr><th scope="row">Word</th><td>“references”</td><td>OpenCode's term. <code translate="no">/context</code> already shows the token breakdown, so “contexts” would sit one letter from it in the slash menu.</td></tr>
+<tr><th scope="row">Mention syntax</th><td>The existing <code translate="no">@path</code>: <code translate="no">@name</code>, <code translate="no">@name/path</code>; <code translate="no">@./name</code> reaches a same-named folder of the working directory</td><td>The Web menu and resolver work unchanged, and the TUI already sends <code translate="no">@path</code> as typed. A registered name wins the first segment because the user chose it.</td></tr>
+<tr><th scope="row">What a mention sends</th><td>A file becomes the usual path attachment; a folder stays as typed</td><td>Every attachment reaches the model as a path it reads on demand. OpenCode attaches a listing of the root; here the system line already maps the name to its path.</td></tr>
+<tr><th scope="row">Which references the model sees</th><td>All of them, sorted by name</td><td>OpenCode advertises only described ones, but its clients attach the alias. The TUI, channels and <code translate="no">--print</code> send the text as typed, so the model needs every name to read <code translate="no">@name</code>.</td></tr>
+<tr><th scope="row">Prompt cache</th><td>The line is built from the registry alone</td><td>It stays byte-identical turn to turn and changes only when a reference is added or removed.</td></tr>
+<tr><th scope="row">Default access</th><td>Read-only; <code translate="no">--writable</code> for a local folder</td><td>OpenCode references grant no permission of their own. Claude Code's additional directories and Codex's <code translate="no">--add-dir</code> are writable roots. Reading outside the working directory is already open, so the mark that changes behaviour is the write one.</td></tr>
+<tr><th scope="row">Where read-only is enforced</th><td><code translate="no">permission_decision</code>, after identity and before the owner's rules</td><td>Like Plan's read-only promise, it holds in Bypass and outranks allow rules. Write targets come from the call's arguments or the tool profile's <code translate="no">written_paths</code>, so <code translate="no">write</code>, <code translate="no">edit</code> and <code translate="no">apply_patch</code> are covered.</td></tr>
+<tr><th scope="row">Nesting</th><td>The closest folder holding the target decides</td><td>A project inside a read-only reference stays writable; a read-only <code translate="no">vendor</code> inside the project stays protected.</td></tr>
+<tr><th scope="row">Sandbox</th><td>Writable references join <code translate="no">writable_roots</code>; read-only ones are not roots</td><td>The sandbox already refuses writes outside its roots, so read-only needs no extra rule there. Read denials (credentials) are not lifted.</td></tr>
+<tr><th scope="row">Repositories</th><td><code translate="no">https://</code>, <code translate="no">ssh://</code>, <code translate="no">git://</code>, <code translate="no">git@host:path</code>; refreshed only on request</td><td>OpenCode clones into a per-remote cache and refreshes daily in the background. Here nothing reaches the network unasked; the clone is shallow and single-branch.</td></tr>
+<tr><th scope="row">Clone safety</th><td><code translate="no">--</code> before the URL, <code translate="no">file</code> and <code translate="no">ext</code> transports off, no terminal prompt, branch names checked, host and path segments checked before they become folders</td><td>The URL is user text handed to Git, and its parts become folder names under the profile.</td></tr>
+<tr><th scope="row">Remove</th><td>Forgets the name; deletes a clone no other reference uses</td><td>A clone lives in OpenProgram's cache and can be cloned again; a user's folder is never touched.</td></tr>
+</tbody>
+</table>
+
+<h2 id="data-path">Data path</h2>
+<table class="stack">
+<thead><tr><th scope="col">Stage</th><th scope="col">Code</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Register</th><td><code translate="no">state/directory_references.py</code>, <code translate="no">interfaces/cli/commands/capabilities/references.py</code>, <code translate="no">runtime/commands/directory_references.py</code></td><td>Validates the name and folder, or clones; a relative folder is read from the CLI's directory or the conversation's working directory</td></tr>
+<tr><th scope="row">Suggest</th><td><code translate="no">/api/file-search</code> in <code translate="no">interfaces/server/routes/files/file_search.py</code></td><td>Matching names lead the results as folders; <code translate="no">name/partial</code> walks the reference</td></tr>
+<tr><th scope="row">Attach</th><td><code translate="no">/api/file-resolve</code></td><td><code translate="no">name/path</code> resolves inside the reference; leaving it by <code translate="no">..</code> or a symlink is a 400. Reference folders are attachment roots, so the chip opens</td></tr>
+<tr><th scope="row">Prompt</th><td><code translate="no">environment_block</code> in <code translate="no">runtime/context/prompt_assembly/components.py</code></td><td>Adds the line; left out when the file tools act on another machine</td></tr>
+<tr><th scope="row">Read</th><td><code translate="no">state/worktree/path_resolve.py</code></td><td>No outside-worktree warning for a path inside a reference</td></tr>
+<tr><th scope="row">Write</th><td><code translate="no">runtime/permissions/file_safety.py</code>, <code translate="no">policy.py</code>, <code translate="no">identity.path_is_safe</code>, <code translate="no">host/sandbox</code></td><td><code translate="no">READ_ONLY_REFERENCE</code> refusal; writable references in the Accept edits fence and the sandbox roots</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">Implementation status</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Item</th><th scope="col">Status</th></tr></thead>
+<tbody>
+<tr><th scope="row">TUI <code translate="no">@</code> menu</th><td>Walks the local disk itself and does not list references yet; <code translate="no">@name/path</code> typed there works through the system line</td></tr>
+<tr><th scope="row">Shell commands</th><td>Checked only by the sandbox. A read-only reference inside a sandbox writable root is protected from the file tools only</td></tr>
+<tr><th scope="row">Automatic refresh</th><td>None; <code translate="no">refresh</code> is explicit</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="additional-working-directories.html">Additional working directories</a></p>

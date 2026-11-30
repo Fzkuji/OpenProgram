@@ -1,0 +1,69 @@
+<title>OpenTelemetry 导出</title>
+<meta name="description" content="轮次、模型调用和工具调用如何从事件总线和用量账本变成 OTLP trace 与指标，以及每个决定参照了哪家。">
+<meta name="covers" content="openprogram/operations/telemetry/">
+<h1>OpenTelemetry 导出</h1>
+<p>worker 可以把每一轮作为一条 trace，连同 token、费用和工具指标，发到用户指定的 collector。代码在 <code translate="no">openprogram/operations/telemetry/</code>；用户页面是 <a href="../../../../server/opentelemetry.zh.html">OpenTelemetry 导出</a>。</p>
+
+<h2 id="flow">从事件到 span</h2>
+<svg class="fig-wide" viewBox="0 0 680 210" role="img" aria-label="agent loop 在事件总线上发出轮次、模型回复和工具事件，用量账本对每次模型调用触发钩子。telemetry recorder 订阅两者，生成 span 和指标，由 SDK 经 OTLP 导出。agent loop 里没有任何 OpenTelemetry 调用。">
+  <defs><marker id="oe-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text class="t-big" x="0" y="30">事件总线</text>
+  <text class="t-cmd" x="0" y="52">turn.start / end / failed</text>
+  <text class="t-cmd" x="0" y="72">model.response_*</text>
+  <text class="t-cmd" x="0" y="92">tool.before / after</text>
+  <text class="t-big" x="0" y="150">用量钩子</text>
+  <text class="t-soft" x="0" y="172">每次模型调用一个 UsageEvent：</text>
+  <text class="t-soft" x="0" y="190">token、费用、模型</text>
+  <path class="ln" d="M190 60H260V100H290M190 160H260V120H290" marker-end="url(#oe-a)"/>
+  <rect class="tile" x="300" y="70" width="170" height="80" rx="8"/>
+  <text class="t-big" x="318" y="104">Recorder</text>
+  <text class="t-soft" x="318" y="126">span 和指标</text>
+  <line class="ln" x1="478" y1="110" x2="548" y2="110" marker-end="url(#oe-a)"/>
+  <text class="t-soft" x="490" y="100">OTLP</text>
+  <text class="t-big" x="560" y="114">Collector</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>事件总线和用量钩子</strong><small>轮次、模型回复和工具事件；每次模型调用一个 UsageEvent</small></li>
+  <li><strong>Recorder</strong><small>span 和指标</small></li>
+  <li class="flow-end"><strong>Collector</strong><small>经 OTLP</small></li>
+</ol>
+
+<table class="stack">
+<thead><tr><th scope="col">Span</th><th scope="col">开始于</th><th scope="col">结束于</th><th scope="col">父级</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">invoke_agent openprogram</code></th><td><code translate="no">turn.start</code></td><td><code translate="no">turn.end</code> 或 <code translate="no">turn.failed</code></td><td>根</td></tr>
+<tr><th scope="row"><code translate="no">chat &lt;model&gt;</code></th><td><code translate="no">model.response_started</code>；由用量钩子改名并填值</td><td><code translate="no">model.response_completed</code></td><td>事件 <code translate="no">turn</code> 元数据里的轮次，否则是该会话正在进行的轮次</td></tr>
+<tr><th scope="row"><code translate="no">chat &lt;model&gt;</code>，loop 之外</th><td colspan="2">一个调用类型不属于 loop 的用量事件（标题、压缩、记忆、工具里调用的模型）</td><td>该会话正在进行的轮次，否则为根</td></tr>
+<tr><th scope="row"><code translate="no">execute_tool &lt;tool&gt;</code></th><td><code translate="no">tool.before</code></td><td><code translate="no">tool.after</code></td><td>轮次</td></tr>
+</tbody>
+</table>
+<p class="note">事件时间戳就是 span 时间，所以 span 量的是运行时看到的时长。用量钩子运行在模型请求的上下文里，靠它找到打开的 <code translate="no">chat</code> span：先看当前轮次 ContextVar，再看会话。为此在注册表里新增了 <code translate="no">turn.failed</code>：loop 的出错路径原来没有事件。</p>
+
+<h2 id="decisions">决定</h2>
+<table class="stack">
+<thead><tr><th scope="col">决定</th><th scope="col">参照</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">默认关闭；没有任何默认目的地</th><td>Claude Code（<code translate="no">CLAUDE_CODE_ENABLE_TELEMETRY</code>）、Cline、Hermes（不带默认端点）</td><td>Codex 默认开着一个内置指标目的地；本地单用户工具不该在没被要求时往外发任何东西</td></tr>
+<tr><th scope="row">设置和环境变量都能打开；标准 <code translate="no">OTEL_*</code> 变量照常有效</th><td>Codex（配置里的 <code translate="no">[otel]</code>）、Claude Code（环境变量）</td><td>App 启动 worker 时不带用户 shell 的环境，所以需要设置；collector 的文档都用 <code translate="no">OTEL_*</code> 写，所以这些也必须有效。<code translate="no">OTEL_SDK_DISABLED</code> 优先于两者</td></tr>
+<tr><th scope="row">默认 OTLP HTTP/protobuf；gRPC 是单独的 extra</th><td>Claude Code（默认 <code translate="no">http/protobuf</code>）；Codex 和 Cline 两种都支持</td><td>常见 collector 都监听 4318；grpcio 是五个平台各一份的大型原生 wheel。Python SDK 没有 OTLP JSON 导出器，所以 <code translate="no">http/json</code> 回落到 protobuf</td></tr>
+<tr><th scope="row">trace 和指标；不发 logs 信号</th><td>Codex（trace 和指标导出器）</td><td>Claude Code 把事件作为日志发送。一轮、其中的模型调用和工具调用是一棵树，span 带着同样的属性和父子关系；再发一份日志就是重复</td></tr>
+<tr><th scope="row">span 名和 <code translate="no">gen_ai.*</code> 属性取自 GenAI 语义约定</th><td>OpenTelemetry GenAI 约定；没有参照对象</td><td>各家都用自己的名字；遵循约定后 collector 的 GenAI 视图（Langfuse、Phoenix、Datadog）可以直接读</td></tr>
+<tr><th scope="row"><code translate="no">token.usage</code> 带 <code translate="no">type</code> 标签，<code translate="no">cost.usage</code> 以美元计</th><td>Claude Code（<code translate="no">claude_code.token.usage</code>、<code translate="no">claude_code.cost.usage</code>）</td><td>计数器在仪表盘里直接求和；一个指标加类型标签，缓存 token 和输入输出放在一起。所有指标名都以 <code translate="no">openprogram.</code> 开头</td></tr>
+<tr><th scope="row"><code translate="no">tool.call.count</code> 和 <code translate="no">.duration</code> 按工具和结果分</th><td>Codex（<code translate="no">codex.tool.call</code>、<code translate="no">codex.tool.call.duration_ms</code>）</td><td>对工具问的就是：多常用、多慢、多常失败</td></tr>
+<tr><th scope="row">默认不带内容；提示词一个开关，工具参数和结果一个开关</th><td>Claude Code（<code translate="no">OTEL_LOG_USER_PROMPTS</code>、<code translate="no">OTEL_LOG_TOOL_DETAILS</code>）、Codex（<code translate="no">log_user_prompt</code>）</td><td>不学 Gemini CLI，它默认记录提示词。变量名是 <code translate="no">OPENPROGRAM_OTEL_LOG_*</code>，shell 里给 Claude Code 设的变量不会顺带打开 OpenProgram 的</td></tr>
+<tr><th scope="row">打开后的文本先去密钥，超过 64 KiB 截断</th><td>Codex（导出文本 64 KiB 上限）、Hermes（<code translate="no">redact_bounded</code>）</td><td>复用 <code translate="no">state/secret_removal</code>：字段名、bearer token、<code translate="no">sk-</code> key、URL 里的凭据、私钥、密码赋值</td></tr>
+<tr><th scope="row">订阅总线和用量钩子，不在 loop 里调用</th><td>Hermes（对监控事件做隔离失败的订阅）</td><td>Codex 把 telemetry 对象穿过整个会话；这里总线和账本已经带着所有事实，loop 不碰 OpenTelemetry，recorder 放在 <code translate="no">operations</code>，在它读的所有层之上</td></tr>
+<tr><th scope="row">SDK 在可选的 <code translate="no">telemetry</code> extra 里，只在打开时导入；App 通过 <code translate="no">all</code> 带上</th><td>Hermes（<code translate="no">hermes-agent[otlp]</code>，延迟导入）</td><td>导出关闭的 worker 从不导入；缺包时记一行日志，导出保持关闭</td></tr>
+<tr><th scope="row">用自己的 provider，不用全局的</th><td>Hermes</td><td>调用 <code translate="no">opentelemetry.trace</code> 的库不会借我们的通道往外导出</td></tr>
+<tr><th scope="row">处处失败即放行</th><td>各家都是</td><td>处理函数吞掉所有异常；每类最多 512 个打开的 span，最旧的以 <code translate="no">abandoned</code> 结束；停止时打开的 span 以 <code translate="no">abandoned</code> 结束，刷新最多等 1.5 秒，在 5 秒的停止预算之内</td></tr>
+<tr><th scope="row">本机上的 collector 不经过用户的代理</th><td>Claude Code（修复了发往 <code translate="no">localhost:4318</code> 的导出走代理）</td><td>公司的 <code translate="no">HTTPS_PROXY</code> 连不到用户本机回环地址上的 collector</td></tr>
+<tr><th scope="row">资源：<code translate="no">service.name=openprogram</code> 和版本；不带主机属性</th><td>Claude Code（<code translate="no">OTEL_RESOURCE_INCLUDE_HOST</code> 默认关闭）</td><td><code translate="no">OTEL_SERVICE_NAME</code> 和 <code translate="no">OTEL_RESOURCE_ATTRIBUTES</code> 仍然有效</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">实现状态</h2>
+<ul>
+<li>提示词原文来自 <code translate="no">chat.before_send</code>，只有 OpenProgram 自己的窗口会发；渠道发起的轮次只带提示词长度。</li>
+<li>设置在 worker 下次启动时生效。</li>
+<li>SDK 包会改动运行时层，App 要到下一个功能版本才带上。</li>
+</ul>

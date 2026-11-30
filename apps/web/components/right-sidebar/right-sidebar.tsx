@@ -53,6 +53,7 @@ import { resourceSessionId } from "@/lib/chat/resources/session-resources";
 import { useCurrentProject } from "@/lib/files/files-shared";
 import { activateOnKey } from "@/lib/utils";
 import { useResizableRail } from "../layout/use-resizable-rail";
+import { profiled } from "@/lib/perf/profiled";
 import {
   DetailPanel,
   SessionViewSwitch,
@@ -152,10 +153,19 @@ export const RightSidebar = memo(function RightSidebar() {
   }
   const heldProjectId = treeConversation && shownProject.current.conversation === treeConversation
     ? shownProject.current.projectId : null;
-  const treeProjectId =
+  const routedProjectId =
     activeTab?.kind === "file"
       ? (activeTab.projectId ?? null)
       : currentProject !== undefined ? (currentProject?.id ?? null) : heldProjectId;
+  // Off the chat routes (Settings and other pages) the panel is hidden but
+  // stays mounted, and the route no longer names a conversation, so the
+  // project above falls back to the default one. The tree keeps the project
+  // it last showed instead: switching it would load another project's tree
+  // out of sight and load this one again on the way back.
+  const onChatRoute = pathname === "/chat" || (pathname ?? "").startsWith("/s/");
+  const lastTreeProjectId = useRef<string | null>(null);
+  if (onChatRoute) lastTreeProjectId.current = routedProjectId;
+  const treeProjectId = onChatRoute ? routedProjectId : lastTreeProjectId.current;
 
   function onToggleRail() {
     setRightDockOpen(!open);
@@ -309,7 +319,7 @@ export const RightSidebar = memo(function RightSidebar() {
         {/* Files view — the default: a plain project file tree. */}
         <div className="right-view" data-view={VIEW_FILES}>
           {treeProjectId ? (
-            <FileTree projectId={treeProjectId} />
+            profiled("FileTree", <FileTree projectId={treeProjectId} />)
           ) : (
             <div
               style={{ padding: 16, fontSize: "var(--right-panel-meta-size, var(--fs-sm))", color: "var(--text-secondary)" }}

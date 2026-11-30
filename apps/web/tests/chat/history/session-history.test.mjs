@@ -17,9 +17,10 @@ export {createHistoryFragmentDecoder} from './lib/net/ws/history-fragments';
 export {holdsHistoryWindow,registerSessionHistory,updateSessionHistory,useSessionHistory} from './lib/chat/history/session-history';
 export {peekTakeLatest,lastSettledTakeLatest} from './lib/chat/history/chat-scroll';
 export {setFollowLock} from './lib/chat/history/history-viewport';
+export {useCenterTabs} from './lib/tabs/center-tabs-store';
 `,resolveDir:root},bundle:true,format:'esm',platform:'node',packages:'external',tsconfig:join(root,'tsconfig.json'),outfile:join(dir,'test.mjs')});
 const fragment=(decoder,data)=>decoder.receive(JSON.stringify({type:'history_fragment',data}));
-const {seedTurnWindow,peekTakeLatest,lastSettledTakeLatest,setFollowLock,registerHistoryViewport,retrySessionHistory,loadSessionHistoryWindow,loadOlderSessionHistory,loadSessionData,runtimeState,setSocket,useSessionStore,selectRow,createHistoryFragmentDecoder,registerSessionHistory,updateSessionHistory,useSessionHistory,holdsHistoryWindow}=await import(pathToFileURL(join(dir,'test.mjs')));
+const {seedTurnWindow,peekTakeLatest,lastSettledTakeLatest,setFollowLock,registerHistoryViewport,retrySessionHistory,loadSessionHistoryWindow,loadOlderSessionHistory,loadSessionData,runtimeState,setSocket,useSessionStore,selectRow,createHistoryFragmentDecoder,registerSessionHistory,updateSessionHistory,useSessionHistory,holdsHistoryWindow,useCenterTabs}=await import(pathToFileURL(join(dir,'test.mjs')));
 test('large Unicode response is dispatched only when all ordered fragments arrive',()=>{
  const decoder=createHistoryFragmentDecoder();
  const original=JSON.stringify({type:'session_loaded',data:{id:'s',messages:['中文😀'.repeat(500000)]}});
@@ -224,4 +225,30 @@ test('leftover rows are no window, and trimming a chat forgets its window',t=>{
  for(let i=0;i<10;i++)openTurns(`v3-trim-${i}`,[turn(`row-${i}`)],turnWindow(0,1,1));
  const left=Object.keys(useSessionHistory.getState().pages).filter(id=>id.startsWith('v3-trim-'));
  assert.ok(left.length<=4,'a trimmed chat reads again on its next open');
+});
+
+test('opening a held conversation again keeps the older pages it read and their rows',async()=>{
+ const {ws,reply}=turnSocket();const id='reopen-held';
+ openTurns(id,[turn('t10')],turnWindow(10,11,11,{before:'t10'}));
+ const load=loadOlderSessionHistory(id);
+ reply({id,turns:[turn('t9')],window:turnWindow(9,10,11)});
+ await load;
+ loadSessionData({id,turns:[turn('t10',{content:'t10 again'})],window:turnWindow(10,11,11,{before:'t10',revision:6}),graph:[],head_id:'t10'});
+ assert.deepEqual(useSessionStore.getState().messageOrder[id],['t9','t10']);
+ assert.equal(selectRow(id,'t10')(useSessionStore.getState()).content,'t10 again');
+ const page=useSessionHistory.getState().pages[id];
+ assert.equal(page.before,'t9');assert.equal(page.start,9);assert.equal(page.revision,6);
+ setSocket(null);
+});
+test('conversations open in tabs keep their windows past the four others keep',t=>{
+ const storageDescriptor=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null,setItem:()=>{},removeItem:()=>{}}});
+ t.after(()=>storageDescriptor?Object.defineProperty(globalThis,'localStorage',storageDescriptor):delete globalThis.localStorage);
+ const saved=useCenterTabs.getState().tabs;t.after(()=>useCenterTabs.setState({tabs:saved}));
+ useCenterTabs.setState({tabs:Array.from({length:6},(_,i)=>({id:`tab-${i}`,kind:'session',sessionId:`tabbed-${i}`,title:''}))});
+ for(let i=0;i<6;i++)openTurns(`tabbed-${i}`,[turn(`tabbed-row-${i}`)],turnWindow(0,1,1));
+ for(let i=0;i<6;i++)openTurns(`untabbed-${i}`,[turn(`untabbed-row-${i}`)],turnWindow(0,1,1));
+ const pages=useSessionHistory.getState().pages;
+ for(let i=0;i<6;i++)assert.ok(holdsHistoryWindow(pages[`tabbed-${i}`]),`tabbed-${i} is kept`);
+ assert.ok(Object.keys(pages).filter(id=>id.startsWith('untabbed-')).length<4);
 });

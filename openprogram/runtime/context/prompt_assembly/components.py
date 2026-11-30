@@ -571,6 +571,12 @@ def environment_block(tools: Optional[list] = None,
         lines.extend(_remote_environment_lines(env, tools))
     if additional_working_dirs:
         lines.append("Also writable: " + ", ".join(additional_working_dirs))
+    from openprogram.state.directory_references import prompt_line as _references_line
+    # References are folders on this computer: a conversation whose file
+    # tools act on another machine cannot read them.
+    references = None if env is not None and env.remote_files else _references_line()
+    if references:
+        lines.append(references)
     rules = _PLATFORM_RULES.get(channel or "", "")
     if channel == "web":
         rules = _web_rules()

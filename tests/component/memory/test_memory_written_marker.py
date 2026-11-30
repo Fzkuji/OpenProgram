@@ -76,7 +76,8 @@ def _stub_writer(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
         return _audit()
 
     monkeypatch.setattr(writing, "_counter", lambda: len)
-    monkeypatch.setattr(writing, "_agent", lambda model=None: object())
+    monkeypatch.setattr(writing, "_agent", lambda model=None, **_kw: object())
+    monkeypatch.setattr(writing, "extract_facts", lambda *_a, **_kw: None)
     monkeypatch.setattr(writing, "_run_agent", run)
     monkeypatch.setattr(writing, "organize_topics", lambda *args, **kwargs: [])
 

@@ -147,6 +147,8 @@ def register(app):
                 "capabilities": list(wait.request.get("capabilities", [])),
                 "expires_at": wait.expires_at,
                 "reason_code": "system_access_required",
+                # The application the paused step works in, when it names one.
+                "target_app": _target_app(wait.request),
             })
         return JSONResponse({"waits": visible}, headers={"Cache-Control": "no-store"})
 
@@ -168,6 +170,12 @@ def register(app):
         except ProjectionAccessError:
             return JSONResponse({"error": "System access setup requires the local owner on the execution computer."}, status_code=403)
         return None
+
+    def _target_app(request: dict) -> str | None:
+        metadata = request.get("request_metadata")
+        args = metadata.get("args") if isinstance(metadata, dict) else None
+        app_name = args.get("app") if isinstance(args, dict) else None
+        return app_name.strip() if isinstance(app_name, str) and app_name.strip() else None
 
     @app.post("/api/system/access/guide")
     async def guide_system_access_api(request: Request):

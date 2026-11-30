@@ -103,6 +103,24 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
                      "event": event},
         }
 
+    if t == "tool_execution_update":
+        # Only one kind of progress reaches the chat this way: the MCP App
+        # view of a call still running (extensions/mcp/apps.py), so its card
+        # shows the view with the input before the result lands.
+        app = app_view(getattr(getattr(ev, "partial_result", None), "details", None))
+        if app is None:
+            return None
+        return {
+            "type": "chat_response",
+            "data": {"type": "stream_event",
+                     "session_id": cid,
+                     "msg_id": req.user_msg_id,
+                     "event": {"type": "tool_view",
+                               "tool": getattr(ev, "tool_name", "?"),
+                               "tool_call_id": getattr(ev, "tool_call_id", None),
+                               "mcp_app": app}},
+        }
+
     if t == "tool_execution_end":
         stored = stored_tool_result(getattr(ev, "result", ""))
         raw_details = getattr(getattr(ev, "result", None), "details", None)
@@ -120,6 +138,11 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
         media = _stored_media(req, getattr(getattr(ev, "result", None), "content", None))
         if media:
             event[STORED_MEDIA_KEY] = media
+        app = app_view(raw_details)
+        if app is not None:
+            # The MCP App view of the call (extensions/mcp/apps.py): the
+            # tool block keeps it, and the Web chat draws it in the card.
+            event["mcp_app"] = app
         from openprogram.models.providers.shared.tool_loads import durable_details
         details = durable_details(raw_details)
         if details:
@@ -256,6 +279,12 @@ def extract_usage(msg) -> dict:
         result["service_tiers"] = [actual if actual in ("priority", "fast", "default") else "unreported"]
     return result
 
+
+def app_view(details) -> dict | None:
+    """The MCP App view a tool result or progress update carries
+    (``details["mcp_app"]``, extensions/mcp/apps.py), or None."""
+    app = details.get("mcp_app") if isinstance(details, dict) else None
+    return app if isinstance(app, dict) and app.get("html") else None
 
 
 def card_text(stored: str, details) -> tuple[str, dict | None]:

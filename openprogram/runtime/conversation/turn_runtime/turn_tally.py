@@ -316,10 +316,9 @@ def _record_agent_event(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_
             _tid = getattr(ev, "tool_call_id", None)
             _meta = tally.tool_inputs_by_id.get(_tid, {})
             # The card shows the tool's own output (``event_parsing.card_text``).
-            from openprogram.runtime.conversation.event_parsing import card_text, stored_tool_result
-            _shown, _truncated = card_text(
-                stored_tool_result(getattr(ev, "result", "")),
-                getattr(getattr(ev, "result", None), "details", None))
+            from openprogram.runtime.conversation.event_parsing import app_view, card_text, stored_tool_result
+            _details = getattr(getattr(ev, "result", None), "details", None)
+            _shown, _truncated = card_text(stored_tool_result(getattr(ev, "result", "")), _details)
             _tc = {
                 "id": _tid,
                 "tool_call_id": _tid,
@@ -331,6 +330,11 @@ def _record_agent_event(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_
             }
             if _truncated:
                 _tc["full_output"] = _truncated
+            _app = app_view(_details)
+            if _app is not None:
+                # The call's MCP App view: the reply's final blocks keep it
+                # (``persistence``), so the card still draws it after the turn.
+                _tc["mcp_app"] = _app
             tally.tool_calls.append(_tc)
         if ev.type == "message_update":
             # A request sent again after a transport failure is one more

@@ -29,6 +29,8 @@ import { defaultKeymap, history, historyKeymap, insertNewline } from "@codemirro
 import { composerMarkdown, inlineChips, livePreviewRanges, type PreviewChip } from "@/lib/chat/markdown/markdown-live-preview";
 import { pasteStore } from "../paste/paste-store";
 import { holdMeasureWhilePanesMove, paneMotion } from "./hold-measure";
+import { ComposerVim } from "./vim-keys";
+import type { VimMode } from "@/lib/vim/vim";
 
 /** Marks a dispatch that mirrors the `value` prop, so it isn't echoed back. */
 const External = Annotation.define<boolean>();
@@ -43,6 +45,8 @@ export interface ComposerInputHandle {
   getBoundingClientRect(): DOMRect;
   /** Viewport coordinates of a document offset (for caret-anchored menus). */
   coordsAt(pos: number): { left: number; top: number; bottom: number } | null;
+  /** A new line at the caret, for a newline key other than the editor's own Shift+Enter. */
+  insertNewline?(): void;
   /** Autosize writes land here harmlessly; CSS caps the editor height. */
   style: Record<string, string>;
   scrollHeight: number;
@@ -189,7 +193,7 @@ export interface MarkdownEditorProps {
   onPaste(e: React.ClipboardEvent<HTMLTextAreaElement>): void;
   onFocus(): void;
   onBlur(): void;
-  textareaRef: React.RefObject<HTMLTextAreaElement>;
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   id: string;
   ariaLabel: string;
   autoFocus?: boolean;
@@ -197,6 +201,11 @@ export interface MarkdownEditorProps {
   /** Whose draft this is (the chat key). A different owner starts a fresh
    *  editor state, so undo never brings back another chat's draft. */
   historyKey?: string;
+  /** Vim keybindings (the `editor.vim_mode` setting, lib/vim/vim.ts). */
+  vim?: boolean;
+  /** An open menu takes Escape before vim does (Oh My Pi's rule). */
+  vimEscapeTaken?(): boolean;
+  onVimMode?(mode: VimMode): void;
 }
 
 export function MarkdownEditor(props: MarkdownEditorProps) {
@@ -208,6 +217,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   const pendingSelection = useRef<[number, number] | null>(null);
   const extensionsRef = useRef<Extension[]>([]);
   const historyOwner = useRef(props.historyKey);
+  const vimRef = useRef<ComposerVim | null>(null);
+  vimRef.current ??= new ComposerVim((mode) => live.current.onVimMode?.(mode));
 
   useEffect(() => {
     const host = hostRef.current;
@@ -229,6 +240,20 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       // send, arrows for menus / history); otherwise CodeMirror edits.
       Prec.highest(EditorView.domEventHandlers({
         keydown(e) {
+          if (live.current.vim) {
+            const before = { text: view.state.doc.toString(), cursor: view.state.selection.main.head };
+            const next = vimRef.current!.keydown(e, before, live.current.vimEscapeTaken?.() ?? false);
+            if (next) {
+              e.preventDefault();
+              view.dispatch({
+                ...(next.text !== before.text ? { changes: diff(before.text, next.text) } : {}),
+                selection: EditorSelection.cursor(next.cursor),
+                scrollIntoView: true,
+                userEvent: "input.vim",
+              });
+              return true;
+            }
+          }
           live.current.onKeyDown(keyEvent(e, facade));
           return e.defaultPrevented;
         },
@@ -286,6 +311,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       },
       focus() { view.focus(); },
       blur() { view.contentDOM.blur(); },
+      insertNewline() { insertNewline(view); },
       getBoundingClientRect() { return view.dom.getBoundingClientRect(); },
       coordsAt(pos: number) {
         const rect = view.coordsAtPos(Math.min(pos, view.state.doc.length));
@@ -316,6 +342,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     if (!view || historyOwner.current === props.historyKey) return;
     historyOwner.current = props.historyKey;
     pendingSelection.current = null;
+    vimRef.current?.reset();
     const focused = view.hasFocus;
     view.setState(EditorState.create({
       doc: props.value,
@@ -325,6 +352,9 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     if (focused) view.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.historyKey]);
+
+  // Vim turned on or off: start again in INSERT.
+  useEffect(() => { vimRef.current?.reset(); }, [props.vim]);
 
   // Mirror external value changes (history recall, slash pick, file pick)
   // into the editor as one minimal change.
@@ -343,6 +373,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     }
     const change = diff(current, props.value);
     pendingSelection.current = null;
+    // Sent (or cleared from outside): the next message starts in INSERT.
+    if (props.value === "") vimRef.current?.reset();
     const len = props.value.length;
     // An external edit at the caret (file pick, paste token, recall) leaves
     // the caret after the inserted text, as typing would.

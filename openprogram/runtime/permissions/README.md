@@ -16,7 +16,7 @@ permission policy independently.
 | `modes.py` | Permission modes (`VALID_PERMISSION`, `DEFAULT_PERMISSION`) and `PermissionRules`; session settings re-export them |
 | `session_facts.py` | The session and turn facts permission code reads, registered by the conversation package |
 | `tool_profiles.py` | What a tool says about its own calls (capability, read-only, screen approval and rule key, page scripts, written files, its own card), registered by the tool |
-| `file_safety.py` | Path safety: working directories, dangerous files and directories, Windows name tricks, a check-in's protected reads |
+| `file_safety.py` | Path safety: working directories, dangerous files and directories, Windows name tricks, a check-in's protected reads, writes into read-only directory references |
 
 `authority.py` is the identity core: authority fields and constructors, the
 fixed tier-capability table (`decide_capability`, `has_capability`) and the

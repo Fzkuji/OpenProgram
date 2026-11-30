@@ -43,12 +43,13 @@ import type { ThinkingOption } from "./effort/use-thinking-effort";
 import styles from "../composer.module.css";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { isMacPlatform } from "@/lib/shortcut-keys";
+import { useShortcutLabel } from "@/lib/keybindings/use-keybindings";
 
-/** The screenshot shortcut as this platform writes it (apps/desktop/main/windows/screenshot.js). */
-function screenshotShortcut() {
-  return isMacPlatform() ? "⇧⌘2" : "Ctrl+Shift+2";
+/** An action's key as the person set it (the screenshot key, apps/desktop/main/windows/screenshot.js). */
+function ActionKeyText({ action }: { action: string }) {
+  return <>{useShortcutLabel(action) ?? ""}</>;
 }
+
 
 export interface ControlsClusterProps {
   /** Split-pane composers pass their bound session id so the agent badges
@@ -87,7 +88,7 @@ export interface ControlsClusterProps {
   setThinking(value: string): void;
   thinkingMenuOpen: boolean;
   setThinkingMenuOpen(next: boolean | ((v: boolean) => boolean)): void;
-  thinkingTriggerRef: React.RefObject<HTMLDivElement>;
+  thinkingTriggerRef: React.RefObject<HTMLDivElement | null>;
 }
 
 // Memoized: it redraws when one of its controls changes, not with every
@@ -198,7 +199,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                     active={false}
                     icon={<ScreenshotIcon size={16} />}
                     label={text("Take a screenshot", "截图")}
-                    trailing={<span className="text-fs-xs text-muted-foreground">{screenshotShortcut()}</span>}
+                    trailing={<span className="text-fs-xs text-muted-foreground"><ActionKeyText action="app.screenshot" /></span>}
                     onSelect={() => onScreenshot()}
                   />
                 ) : null}

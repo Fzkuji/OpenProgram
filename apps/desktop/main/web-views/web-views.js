@@ -21,7 +21,49 @@ function createWebViews({
   safeRecordVisit,
   withDebugger,
   tabTransfers,
+  nativeImage = electronNativeImage(),
+  onViewCreated = () => {},
+  keybindings = require("../keybindings").createKeybindings(),
 }) {
+  // Scroll is read and restored in a world of its own, so the page's
+  // scripts never see it (PICKER_WORLD and the annotate world are others).
+  const SCROLL_WORLD = 1211;
+
+  // A hidden Page may be put to sleep (idle-discard.js); where it was
+  // scrolled is what it wakes to.
+  function rememberScroll(record) {
+    const wc = record.view?.webContents;
+    if (!wc || typeof wc.executeJavaScriptInIsolatedWorld !== "function") return;
+    let url;
+    try {
+      if (wc.isDestroyed() || wc.isLoading()) return;
+      url = wc.getURL();
+    } catch (_error) {
+      return;
+    }
+    if (!url) return;
+    Promise.resolve(wc.executeJavaScriptInIsolatedWorld(SCROLL_WORLD, [{ code: "[scrollX, scrollY]" }]))
+      .then((value) => {
+        if (!Array.isArray(value) || !value.every(Number.isFinite)) return;
+        record.scroll = { url, x: value[0], y: value[1] };
+      })
+      .catch(() => {});
+  }
+
+  function restoreScroll(record) {
+    const target = record.restoreScroll;
+    const wc = record.view?.webContents;
+    if (!target || !wc) return;
+    record.restoreScroll = null;
+    try {
+      if (wc.isDestroyed() || wc.getURL() !== target.url || (!target.x && !target.y)) return;
+      const code = `scrollTo(${Math.round(target.x)}, ${Math.round(target.y)})`;
+      Promise.resolve(wc.executeJavaScriptInIsolatedWorld?.(SCROLL_WORLD, [{ code }])).catch(() => {});
+    } catch (_error) {
+      /* a Page that will not scroll stays at the top */
+    }
+  }
+
   function sendState(record, extra) {
     const ctx = ownerOf(record);
     if (!ctx) return;
@@ -44,10 +86,14 @@ function createWebViews({
 
   // Read through the page's session without a public arbitrary-URL IPC. Inline
   // bytes let the renderer inspect alpha without a cross-origin canvas read.
+  // The result is shrunk to the size the tab strip draws (compactFavicon),
+  // because the renderer stores it with every tab it persists.
   async function readFavicon(session, url, signal) {
     const limit = 256 * 1024;
-    if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(url)) {
-      return url.length <= Math.ceil(limit * 4 / 3) + 128 ? url : "";
+    const dataUrl = /^data:(image\/[a-z0-9.+-]+);base64,(.*)$/is.exec(url);
+    if (dataUrl) {
+      if (url.length > Math.ceil(limit * 4 / 3) + 128) return "";
+      return compactFavicon(Buffer.from(dataUrl[2], "base64"), dataUrl[1], nativeImage);
     }
     if (!isWebUrl(url)) return "";
     const response = await session.fetch(url, { signal, credentials: "omit" });
@@ -73,7 +119,8 @@ function createWebViews({
         chunks.push(Buffer.from(value));
       }
     } finally { reader.releaseLock(); }
-    return size ? `data:${mime === "application/octet-stream" ? "image/x-icon" : mime};base64,${Buffer.concat(chunks).toString("base64")}` : "";
+    if (!size) return "";
+    return compactFavicon(Buffer.concat(chunks), mime === "application/octet-stream" ? "image/x-icon" : mime, nativeImage);
   }
 
   function forwardFindResult(record, result) {
@@ -94,60 +141,50 @@ function createWebViews({
     return record.nativeVisible === true && owner.win.isFocused?.() === true;
   }
 
+  // The page actions' keys are the person's (Settings → Keyboard shortcuts;
+  // the App window sends them and main/keybindings.js holds them).
   function handleWebTabShortcut(record, event, input) {
-    if (
-      input?.type !== "keyDown"
-      || (!input.meta && !input.control)
-      || tabTransfers.isLocked(record.id)
-    ) return false;
-    const key = String(input.key || "").toLowerCase();
+    if (input?.type !== "keyDown" || tabTransfers.isLocked(record.id)) return false;
+    const action = keybindings.pageAction(input);
+    if (!action) return false;
     const owner = ownerOf(record);
     if (!owner) return false;
     const wc = record.view.webContents;
     // Keys an Agent sends to a page arrive here too. The ones that focus the
     // App or open its UI are the user's only when they typed them into it.
-    if ((key === "f" || key === "l" || key === "k" || key === "p")
+    if ((action === "webpage.find" || action === "webpage.focusAddress"
+        || action === "app.commandPalette" || action === "webpage.print")
         && !(watched(record, owner) && wc.isFocused?.() === true)) return false;
-    if (key === "f" || key === "l") {
-      event.preventDefault();
+    event.preventDefault();
+    if (action === "webpage.find" || action === "webpage.focusAddress") {
       owner.win.webContents.send("webtab:command", {
         id: record.id,
-        command: key === "f" ? "find" : "focus-address",
+        command: action === "webpage.find" ? "find" : "focus-address",
       });
       owner.win.webContents.focus?.();
-    } else if (key === "k" && !input.shift && !input.alt) {
-      // The App's command palette, not whatever the page binds Cmd+K to.
-      event.preventDefault();
+    } else if (action === "app.commandPalette") {
+      // The App's command palette, not whatever the page binds the key to.
       owner.win.webContents.send("webtab:command", { id: record.id, command: "palette" });
       owner.win.webContents.focus?.();
-    } else if (key === "r") {
-      // Before the menu sees it: Cmd+R here reloads the page, not the App.
-      event.preventDefault();
+    } else if (action === "webpage.reload" || action === "webpage.forceReload") {
+      // Before the menu sees it: the key reloads the page, not the App.
       record.navigation = null;
-      if (input.shift) wc.reloadIgnoringCache();
+      if (action === "webpage.forceReload") wc.reloadIgnoringCache();
       else wc.reload();
-    } else if (key === "[" || key === "]") {
-      event.preventDefault();
+    } else if (action === "webpage.back") {
       record.navigation = null;
-      if (key === "[") {
-        if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
-      } else if (wc.navigationHistory.canGoForward()) {
-        wc.navigationHistory.goForward();
-      }
-    } else if (key === "p") {
-      event.preventDefault();
+      if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+    } else if (action === "webpage.forward") {
+      record.navigation = null;
+      if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+    } else if (action === "webpage.print") {
       void printView(owner, record.id);
-    } else if (key === "+" || key === "=") {
-      event.preventDefault();
+    } else if (action === "webpage.zoomIn") {
       zoomView(owner, record.id, "in");
-    } else if (key === "-") {
-      event.preventDefault();
+    } else if (action === "webpage.zoomOut") {
       zoomView(owner, record.id, "out");
-    } else if (key === "0") {
-      event.preventDefault();
+    } else if (action === "webpage.resetZoom") {
       zoomView(owner, record.id, "reset");
-    } else {
-      return false;
     }
     return true;
   }
@@ -319,12 +356,20 @@ function createWebViews({
         ctx.sleepingViews.delete(id);
         if (!url) url = asleep.url;
       }
+      const wakesAsItWas = asleep && url === asleep.url;
       // A script-opened popup arrives with the WebContents Chromium already
       // made for it (viewOptions.webContents), which keeps window.opener.
       const view = new WebContentsView(viewOptions || {
         webPreferences: { partition: "persist:webtabs" },
       });
       record = { id, view, ownerId: ctx.id, navigation: null, captureNavigationGeneration: 0, findRequestId: null, lastUsedAt: Date.now() };
+      if (wakesAsItWas) {
+        // The tab keeps its icon through the reload, and its scroll position.
+        record.faviconUrl = asleep.faviconUrl || "";
+        record.faviconSourceUrl = asleep.faviconSourceUrl || "";
+        record.keepFaviconFor = asleep.faviconUrl ? asleep.url : "";
+        record.restoreScroll = asleep.scroll ? { url: asleep.url, ...asleep.scroll } : null;
+      }
       const nativeSetBounds = view.setBounds.bind(view);
       const nativeSetVisible = view.setVisible.bind(view);
       view.setBounds = (bounds) => {
@@ -346,8 +391,12 @@ function createWebViews({
       view.setVisible = (visible) => {
         if (lastVisible === visible) return;
         nativeSetVisible(visible);
+        const wasShown = lastVisible === true;
         lastVisible = visible;
         record.nativeVisible = visible;
+        // Shown or hidden is used: the live-Page budget sleeps the least recent.
+        record.lastUsedAt = Date.now();
+        if (!visible && wasShown) rememberScroll(record);
         if (!visible) {
           hideActionCueWindow(record);
           hideControlOverlay(record);
@@ -439,6 +488,14 @@ function createWebViews({
       wc.on("did-frame-navigate", invalidateNavigationCapture);
       wc.on("did-navigate-in-page", invalidateNavigationCapture);
       const clearFavicon = () => {
+        // A woken Page reloading where it slept keeps the icon it had.
+        if (record.keepFaviconFor) {
+          const keep = record.keepFaviconFor;
+          record.keepFaviconFor = "";
+          let current = "";
+          try { current = wc.getURL(); } catch (_error) { current = ""; }
+          if (current === keep) return;
+        }
         record.faviconRequest?.abort();
         record.faviconRequest = null;
         record.faviconSourceUrl = "";
@@ -510,6 +567,7 @@ function createWebViews({
         })().finally(() => clearTimeout(timeout));
       });
       wc.on("found-in-page", (_event, result) => forwardFindResult(record, result));
+      wc.on("did-finish-load", () => restoreScroll(record));
       wc.on("did-navigate", () => clearActionCue(record, true));
       wc.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
         if (isMainFrame) clearActionCue(record, true);
@@ -518,6 +576,7 @@ function createWebViews({
         if (handleWebTabShortcut(record, event, input)) return;
       });
       if (url && isTabUrl(url)) void loadView(record, url).catch(() => {});
+      onViewCreated(ctx, record);
     }
     if (record) sendState(record);
     return record;
@@ -1119,4 +1178,38 @@ function createWebViews({
   return { sendState, forwardFindResult, handleWebTabShortcut, isWebUrl, isTabUrl, sendWebTabPopup, showWebTabContextMenu, loadView, ensureView, navigateView, pipLayoutZoom, rememberUserZoom, setPipZoom, requestPipZoomRestore, restorePendingPipZoom, findView, stopFindView, pickElementInView, pickRegionInView, cancelPickInView, captureView, zoomView, printPdfDefaultName, printView };
 }
 
-module.exports = { createWebViews };
+// Tabs draw their icon on a 32 px canvas (16 px at 2x), so a decodable icon
+// is stored at that size: a few KB instead of up to 256 KB per tab. Formats
+// nativeImage cannot decode (SVG, ICO on macOS) are kept only when small.
+const FAVICON_PIXELS = 32;
+const MAX_UNDECODED_FAVICON_BYTES = 16 * 1024;
+
+function electronNativeImage() {
+  try {
+    const electron = require("electron");
+    return electron && typeof electron === "object" ? electron.nativeImage ?? null : null;
+  } catch { return null; }
+}
+
+function compactFavicon(bytes, mime, nativeImage) {
+  if (!bytes?.length) return "";
+  let image = null;
+  try { image = nativeImage?.createFromBuffer(bytes) ?? null; } catch { image = null; }
+  if (image && !image.isEmpty()) {
+    const { width, height } = image.getSize();
+    if (width > 0 && height > 0) {
+      const scaled = width <= FAVICON_PIXELS && height <= FAVICON_PIXELS
+        ? image
+        : image.resize(width >= height
+          ? { width: FAVICON_PIXELS, quality: "best" }
+          : { height: FAVICON_PIXELS, quality: "best" });
+      const png = scaled.toPNG();
+      if (png?.length) return `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
+    }
+  }
+  return bytes.length <= MAX_UNDECODED_FAVICON_BYTES
+    ? `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`
+    : "";
+}
+
+module.exports = { createWebViews, compactFavicon, MAX_UNDECODED_FAVICON_BYTES };

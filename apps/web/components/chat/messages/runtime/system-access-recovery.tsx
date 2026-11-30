@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Lock } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import { systemAccessRequired } from "@/lib/access/system-access-result";
 import { errorDetailText } from "@/lib/net/error-text";
@@ -8,6 +11,10 @@ import { errorDetailText } from "@/lib/net/error-text";
 type Row = {
   id: string;
   label?: string;
+  label_zh?: string;
+  settings_label?: string;
+  settings_label_zh?: string;
+  settings_guide?: boolean;
   status: string;
   can_request?: boolean;
   request_mode?: string;
@@ -19,7 +26,7 @@ type Row = {
 };
 
 interface AccessReport { capabilities?: unknown; error?: unknown }
-type AccessRequestReply = Row & { error?: unknown };
+interface GuideReply { started?: unknown; error?: unknown }
 
 function isRow(value: unknown): value is Row {
   if (!value || typeof value !== "object") return false;
@@ -34,8 +41,8 @@ function isRow(value: unknown): value is Row {
  * click. Status is checked on mount, when the window shows or gets focus
  * back, and after each setup action.
  */
-export function SystemAccessRecovery({ output, requiredCapabilities, autoOpen, onAutoOpen }: {
-  output?: unknown; requiredCapabilities?: string[]; autoOpen: boolean; onAutoOpen?: () => void;
+export function SystemAccessRecovery({ output, requiredCapabilities, targetApp, autoOpen, onAutoOpen }: {
+  output?: unknown; requiredCapabilities?: string[]; targetApp?: string | null; autoOpen: boolean; onAutoOpen?: () => void;
 }) {
   const required = requiredCapabilities ?? systemAccessRequired(output);
   const { text } = useTranslation();
@@ -107,72 +114,54 @@ export function SystemAccessRecovery({ output, requiredCapabilities, autoOpen, o
     id, status: "unknown", settings_available: false,
   }).filter(row => row.status !== "granted");
 
-  async function setup(row: Row, openSettings = false) {
-    const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || busy.current) return;
-    busy.current = true;
-    setPending(row.id); setError("");
-    try {
-      const response = await fetch(`/api/system/access/${encodeURIComponent(row.id)}?open_settings=${openSettings ? "true" : "false"}`, { method: "POST", signal });
-      const result = await response.json() as AccessRequestReply;
-      if (!response.ok) throw new Error(errorDetailText(result.error, String(response.status)));
-      if (!signal.aborted) {
-        setRows(previous => previous.map(item => item.id === row.id && isRow(result) ? result : item));
-        void refresh.current();
-      }
-    } catch (e) {
-      if (!signal.aborted) setError(e instanceof Error ? e.message : text("Could not open authorization.", "无法打开授权窗口。"));
-    } finally {
-      if (!signal.aborted) { busy.current = false; setPending(""); }
-    }
-  }
+  // One action for everything missing: each pane opens in turn with the
+  // drag guide (a dialog capability gets macOS's own dialog instead).
+  const actionable = missing.filter(row => row.status === "not_granted" || row.status === "unknown")
+    .filter(row => row.request_mode === "native" || row.can_request || row.settings_guide);
 
-  async function setupAll() {
+  async function allow() {
     const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || busy.current) return;
+    if (!signal || signal.aborted || busy.current || !actionable.length) return;
     busy.current = true;
     setPending("all"); setError("");
     try {
-      const response = await fetch("/api/system/access/setup", { method: "POST", signal });
-      const result = await response.json() as AccessReport;
+      const response = await fetch("/api/system/access/guide", {
+        method: "POST", signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ capabilities: actionable.map(row => row.id) }),
+      });
+      const result = await response.json() as GuideReply;
       if (!response.ok) throw new Error(errorDetailText(result.error, String(response.status)));
-      if (!signal.aborted) { setRows(Array.isArray(result.capabilities) ? result.capabilities.filter(isRow) : []); void refresh.current(); }
+      if (!signal.aborted) void refresh.current();
     } catch (e) {
-      if (!signal.aborted) setError(e instanceof Error ? e.message : text("Could not initialize system access.", "无法初始化系统权限。"));
+      if (!signal.aborted) setError(e instanceof Error ? e.message : text("Could not open System Settings.", "无法打开系统设置。"));
     } finally {
       if (!signal.aborted) { busy.current = false; setPending(""); }
     }
   }
 
-  function statusText(status: string) {
-    return ({
-      granted: text("Granted", "已授权"),
-      not_granted: text("Not authorized", "未授权"),
-      unknown: text("Not verified", "未确认"),
-      unavailable: text("Unavailable", "不可用"),
-      unsupported: text("Unsupported", "暂不支持"),
-    } as Record<string, string>)[status] || status;
-  }
+  const names = missing.map(row => text(row.settings_label || row.label || row.id,
+    row.settings_label_zh || row.label_zh || row.label || row.id));
+  const list = names.length < 2 ? names.join("")
+    : text(`${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`, names.join("、"));
+  const app = targetApp?.trim();
+  const message = error
+    || (!local ? text(`Waiting for ${list} on the execution computer`, `等待执行电脑授权${list}`)
+      : app ? text(`Needs ${list} to use ${app}`, `需要${list}权限才能操作 ${app}`)
+      : text(`Needs ${list}`, `需要${list}权限`));
 
+  if (!checked) return null;
+  if (!missing.length) return <div role="status" style={{ color: "var(--text-secondary)" }}>{text("System access is ready.", "系统权限已就绪。")}</div>;
   return <div role="status" aria-label={text("System access", "系统权限")}
-    style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap", color: "var(--text-secondary)", fontSize: "inherit" }}>
-    <span>{error || (!local ? text("Waiting for authorization on the execution computer.", "等待执行电脑完成系统授权。")
-      : !checked ? ""
-      : !missing.length ? text("System access is ready.", "系统权限已就绪。")
-      : text("Waiting for system authorization…", "等待系统授权…"))}</span>
-    {checked && missing.length > 0 && <span style={{ display: "inline-flex", gap: 8, flexWrap: "wrap" }}>
-      {local && missing.some(row => row.request_mode === "native" || row.can_request) && <button type="button" disabled={!!pending}
-        style={{ border: 0, background: "none", padding: 0, color: "var(--text-secondary)", font: "inherit", cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 3 }}
-        onClick={() => void setupAll()}>{pending === "all" ? text("Setting up…", "正在初始化…") : text("Set up all", "初始化全部")}</button>}
-      {missing.map(row => <span key={row.id} style={{ display: "inline-flex", gap: 6, alignItems: "baseline" }}>
-        <span>{row.label || row.id} · {statusText(row.status)}</span>
-        {local && row.status === "not_granted" && row.can_request && <button type="button" disabled={!!pending}
-          style={{ border: 0, background: "none", padding: 0, color: "var(--text-secondary)", font: "inherit", cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 3 }}
-          onClick={() => void setup(row)}>{pending === row.id ? text("Requesting…", "正在申请…") : text("Request", "请求授权")}</button>}
-        {local && row.settings_available !== false && row.status !== "granted" && row.status !== "unsupported" && row.status !== "unavailable" && <button type="button" disabled={!!pending}
-          style={{ border: 0, background: "none", padding: 0, color: "var(--text-secondary)", font: "inherit", cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 3 }}
-          onClick={() => void setup(row, true)}>{text("Open Settings", "打开设置")}</button>}
-      </span>)}
-    </span>}
+    style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", color: "var(--text-secondary)" }}>
+    <Lock size={15} aria-hidden style={{ flex: "none", color: "var(--accent-yellow)" }} />
+    <span>{message}</span>
+    {local && actionable.length > 0 && <HoverTip label={<TipBody
+      title={text("Opens System Settings", "打开系统设置")}
+      detail={text("Drag OpenProgram into the list, or switch it on", "把 OpenProgram 拖进列表，或打开它的开关")} />}>
+      <Button type="button" variant="elevated" size="sm" disabled={!!pending} onClick={() => void allow()}>
+        {text("Allow", "授权")}
+      </Button>
+    </HoverTip>}
   </div>;
 }

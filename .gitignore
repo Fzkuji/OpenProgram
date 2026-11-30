@@ -94,3 +94,7 @@ apps/desktop/build/thin-shell.json
 
 # Written at build time by the evaluation launcher (scripts/benchmarks/frontier_eval.py)
 openprogram/_build_info.py
+
+# Tour video: recorded footage and rendered frames are regenerated (website/tour-video/render.sh)
+website/tour-video/fx/
+website/tour-video/out_*/

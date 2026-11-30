@@ -15,7 +15,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Reorder } from "framer-motion";
 
 import { type AgenticFunction } from "@/lib/session-store";
@@ -64,7 +64,6 @@ async function persistMeta(meta: FunctionsMeta): Promise<void> {
 
 export function FavoritesList(): React.ReactElement | null {
   const { availableFunctions, programsMeta } = useWindowGlobals();
-  const pathname = usePathname();
   const router = useRouter();
 
   // Local copy of the favorites order. Mirror it from programsMeta;
@@ -104,6 +103,9 @@ export function FavoritesList(): React.ReactElement | null {
       (f: AgenticFunction) => f.name === name,
     );
     if (!fn) return;
+    // Read at the click: the list draws nothing from the route, so it does
+    // not follow navigation.
+    const pathname = window.location.pathname;
     const onChat = pathname === "/chat" || pathname.startsWith("/s/");
     if (!onChat) {
       setPendingRunFunction({ name, cat: category || "" });

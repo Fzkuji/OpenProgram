@@ -1,0 +1,48 @@
+<title>输入框的 Vim 模式</title>
+<meta name="description" content="TUI 和网页输入框共用一个纯 Vim 状态机；/vim 背后的 editor.vim_mode 设置、按键归属和模式标签。">
+<meta name="covers" content="apps/web/lib/vim/">
+<h1>输入框的 Vim 模式</h1>
+
+<svg class="fig-wide" viewBox="0 0 680 200" role="img" aria-label="/vim 命令写入 config.json 里的 editor.vim_mode 设置并发出 settings 变化。网页输入框经设置缓存读取，TUI 经 /api/settings 读取。两边把按键交给 apps/web/lib/vim/vim.ts 里的同一个状态机，它返回文字、光标和模式；它不接的按键交回输入框自己的绑定。">
+<rect class="tile" x="0" y="10" width="150" height="50" rx="8"/><text class="mid" x="75" y="40"><tspan class="t-cmd">/vim</tspan></text>
+<line class="ln head" x1="150" y1="35" x2="200" y2="35"/>
+<rect class="tile" x="200" y="10" width="220" height="50" rx="8"/><text class="mid" x="310" y="32"><tspan class="t-cmd">editor.vim_mode</tspan></text><text class="t-soft mid" x="310" y="50">config.json · settings 变化</text>
+<line class="ln head" x1="310" y1="60" x2="160" y2="100"/>
+<line class="ln head" x1="310" y1="60" x2="460" y2="100"/>
+<rect class="tile" x="60" y="100" width="200" height="40" rx="8"/><text class="mid" x="160" y="125">网页输入框</text>
+<rect class="tile" x="360" y="100" width="200" height="40" rx="8"/><text class="mid" x="460" y="125">TUI 输入框</text>
+<line class="ln head" x1="160" y1="140" x2="300" y2="160"/>
+<line class="ln head" x1="460" y1="140" x2="320" y2="160"/>
+<rect class="tile" x="190" y="160" width="240" height="36" rx="8"/><text class="mid" x="310" y="183"><tspan class="t-cmd">apps/web/lib/vim/vim.ts</tspan></text>
+</svg>
+
+<h2>同类框架</h2>
+<table class="stack">
+<thead><tr><th scope="col">框架</th><th scope="col">打开方式</th><th scope="col">起始模式</th><th scope="col">显示</th><th scope="col">形态</th></tr></thead>
+<tbody>
+<tr><th scope="row">Codex CLI</th><td><code translate="no">/vim</code></td><td>INSERT</td><td>页脚 "Vim: Normal" / "Vim: Insert"</td><td>模式、移动、操作符、<code translate="no">.</code> 重复、替换模式、自带撤销</td></tr>
+<tr><th scope="row">Oh My Pi</th><td><code translate="no">tui.vimMode</code> 设置</td><td>INSERT</td><td>状态栏显示 NORMAL / VISUAL / REPLACE；INSERT 不显示</td><td>纯状态机返回编辑；回车、Tab 和组合键交回宿主；弹出菜单先拿 Escape；空闲的 NORMAL 把 Escape 交回</td></tr>
+<tr><th scope="row">Claude Code</th><td><code translate="no">/vim</code>、<code translate="no">editorMode</code> 设置</td><td>INSERT</td><td>提示符下方显示模式</td><td>移动、操作符、文本对象、<code translate="no">.</code></td></tr>
+<tr><th scope="row">Antigravity CLI</th><td><code translate="no">editorMode: "vim"</code></td><td>NORMAL；设 <code translate="no">vimInsertFirst</code> 时为 INSERT</td><td>状态栏的模式徽标</td><td>模式、Visual、移动、操作符；也用于审阅评论输入框</td></tr>
+<tr><th scope="row">Grok Build</th><td><code translate="no">/vim-mode</code></td><td>不适用</td><td>不适用</td><td>用于滚动区的 Vim 按键，不是输入框</td></tr>
+</tbody>
+</table>
+<p class="note">采用 Oh My Pi 的纯状态机和按键规则；采用 Codex 和 Claude Code 的 <code translate="no">/vim</code> 开关、<code translate="no">.</code> 重复和自带撤销；采用 Codex 两种模式都显示标签，一眼能看出 Vim 模式开着。</p>
+
+<h2>设计</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">状态机</th><td><code translate="no">vimKey(state, {text, cursor}, key)</code> 返回新状态、新文字和光标，以及是否接下这个键。没有任何 import，不碰 DOM 和终端。TUI 经 <code translate="no">apps/cli/src/utils/vim.ts</code> 引入这个文件，由 esbuild 打包。</td></tr>
+<tr><th scope="row">INSERT</th><td>输入框自己的编辑：斜杠菜单、文件菜单、粘贴块、历史回调和输入法照常。只接 Escape，菜单开着时也不接。</td></tr>
+<tr><th scope="row">NORMAL</th><td>接下所有可打印键；不认识的键什么也不做，不会输入。回车、方向键、Tab 和除 <code translate="no">Ctrl-r</code> 外的组合键留给输入框，所以和所有同类一样，两种模式下回车都发送。</td></tr>
+<tr><th scope="row">Escape</th><td>从 INSERT 到 NORMAL；NORMAL 里取消未完成的命令，否则交给输入框：网页和 TUI 停止正在运行的这一轮。空闲时 TUI 什么也不做，而不是像普通 Esc 那样清空草稿。</td></tr>
+<tr><th scope="row">撤销</th><td>状态机自己保存快照，没有撤销的 TUI 和网页编辑器表现一致。一段 INSERT 输入算一步。发送或切换草稿后清空历史并回到 INSERT；粘贴寄存器保留。</td></tr>
+<tr><th scope="row"><code translate="no">.</code></th><td>在当前文字上重放上一次修改的按键，加上它那段 INSERT 输入的文字；带次数时替换原来的次数。</td></tr>
+<tr><th scope="row">设置</th><td><code translate="no">editor.vim_mode</code>，即时生效的开关，默认关闭。<code translate="no">/vim</code> 是共享内置命令（<code translate="no">openprogram/runtime/commands/vim_mode.py</code>），写入设置并发出 <code translate="no">settings</code> 变化。网页经设置缓存读 <code translate="no">/api/settings?scope=editor</code>；TUI 在连接时、收到 <code translate="no">settings</code> 的 <code translate="no">changed</code> 帧时和收到 <code translate="no">/vim</code> 回复时读取。</td></tr>
+<tr><th scope="row">标签</th><td>唯一的视觉变化。网页：Nova Badge 放在输入框第一行末尾，NORMAL 用 <code translate="no">accent</code>，INSERT 用 <code translate="no">secondary</code>。TUI：模式显示在输入框右端、其他提示之后，NORMAL 用强调色。关闭时两边都不画。</td></tr>
+</tbody>
+</table>
+
+<h2>实现状态</h2>
+<p>按上述实现。不包括：Visual 和替换模式、命名寄存器、宏、搜索、<code translate="no">:</code> 命令、<code translate="no">iw aw iW aW</code> 以外的文本对象、插入次数（<code translate="no">3ix</code>）、NORMAL 下的块状光标、在首行或末行用 <code translate="no">j</code>/<code translate="no">k</code> 回调历史。</p>

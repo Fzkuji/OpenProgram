@@ -85,6 +85,20 @@ function readPersistedSidebarOpen(): boolean {
  *  leaves a phone's drawer over the page for a second or two. */
 let mountedBefore = false;
 
+/** Runs `onNavigate` when the route changes. It draws nothing, so following
+ *  the route renders only it and not the whole sidebar. */
+function CloseOnNavigate({ onNavigate }: { onNavigate: () => void }) {
+  // shell-route: closing the phone drawer is a reaction to the navigation itself; this leaf draws nothing.
+  const pathname = usePathname();
+  const lastPathname = useRef(pathname);
+  useEffect(() => {
+    if (lastPathname.current === pathname) return;
+    lastPathname.current = pathname;
+    onNavigate();
+  }, [pathname, onNavigate]);
+  return null;
+}
+
 export const Sidebar = memo(function Sidebar() {
   const { t, text } = useTranslation();
 
@@ -161,17 +175,14 @@ export const Sidebar = memo(function Sidebar() {
   }, [open]);
 
   // On narrow screens the expanded sidebar overlays the page; dismiss it
-  // once the user navigates. Not persisted, so the stored choice stands.
-  const pathname = usePathname();
-  const lastPathname = useRef(pathname);
-  useEffect(() => {
-    if (lastPathname.current === pathname) return;
-    lastPathname.current = pathname;
+  // once the user navigates (CloseOnNavigate). Not persisted, so the
+  // stored choice stands.
+  const closeNarrowOverlay = useCallback(() => {
     if (isNarrowViewport()) {
       setOpen(false);
       runtimeState.sidebarOpen = false;
     }
-  }, [pathname]);
+  }, []);
 
   // Crossing into the narrow breakpoint turns the expanded sidebar into an
   // overlay over the chat; collapse it then, and dismiss it on any press
@@ -232,6 +243,8 @@ export const Sidebar = memo(function Sidebar() {
   }, []);
 
   return (
+    <>
+    <CloseOnNavigate onNavigate={closeNarrowOverlay} />
     <SidebarShell
       id="sidebar"
       side="left"
@@ -426,6 +439,7 @@ export const Sidebar = memo(function Sidebar() {
          fade. */}
       <UserMenuFooter />
     </SidebarShell>
+    </>
   );
 });
 

@@ -29,6 +29,76 @@ logger = logging.getLogger(__name__)
 WRITE_TOKEN_THRESHOLD = 16_000
 
 
+#: Recall keeps a hit only when it holds at least this share of the
+#: message's content words (IDF-weighted, ``bm25._coverage``). Measured on
+#: a real 1,500-paragraph memory: hits about the subject asked after sit at
+#: 0.46-1.0, unrelated ones that BM25Plus still ranks in the top five at
+#: 0-0.30.
+RECALL_MIN_COVERAGE = 0.35
+#: ... and a score at least this share of the best hit's.
+RECALL_RELATIVE_FLOOR = 0.6
+#: What one turn's recalled paragraphs may take, labels included.
+RECALL_MAX_BYTES = 2_500
+
+
+def relevant(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The hits worth putting in front of a message, best first.
+
+    A hit is kept when its score is within ``RECALL_RELATIVE_FLOOR`` of the
+    best one and, where the lexical ranking scored it, it covers
+    ``RECALL_MIN_COVERAGE`` of the message's content words. A hit only the
+    embedding ranking found has no coverage and is judged by its score.
+    """
+    def score(hit: dict[str, Any]) -> float:
+        for key in ("final_score", "similarity", "score"):
+            if isinstance(hit.get(key), (int, float)):
+                return float(hit[key])
+        return 0.0
+
+    hits = [hit for hit in hits if hit.get("content")]
+    # Each layer scores with its own statistics, so each has its own best.
+    top: dict[Any, float] = {}
+    for hit in hits:
+        layer = hit.get("layer")
+        top[layer] = max(top.get(layer, 0.0), score(hit))
+    return [
+        hit for hit in hits
+        if score(hit) >= top[hit.get("layer")] * RECALL_RELATIVE_FLOOR
+        and float(hit.get("coverage", 1.0)) >= RECALL_MIN_COVERAGE
+    ]
+
+
+def recall_source(hit: dict[str, Any]) -> str:
+    """Where a hit is, as Topic files link a paragraph:
+    ``topics/<path>#^<block-id>``. An event of one claim of a paragraph is
+    ``<block>:<claim>``; the link names the paragraph."""
+    block, _, claim = str(hit.get("event_id") or "").rpartition(":")
+    if not (block and claim.isdigit()):
+        block = str(hit.get("event_id") or "")
+    path = str(hit.get("path") or "")
+    return f"{path}#^{block}" if block else path
+
+
+def render_recall(hits: list[dict[str, Any]], budget: int = RECALL_MAX_BYTES) -> str:
+    """The hits as labelled paragraphs, in rank order, within ``budget``
+    bytes. A paragraph that does not fit is passed over for the next; the
+    first is cut to fit rather than leaving the turn with nothing."""
+    blocks: list[str] = []
+    used = 0
+    for hit in hits:
+        block = f"Source: {recall_source(hit)}\n{str(hit['content']).strip()}"
+        size = len(block.encode("utf-8")) + (2 if blocks else 0)
+        if used + size > budget:
+            if blocks:
+                continue
+            data = block.encode("utf-8")[: budget - len("…".encode("utf-8"))]
+            block = data.decode("utf-8", errors="ignore").rstrip() + "…"
+            size = len(block.encode("utf-8"))
+        blocks.append(block)
+        used += size
+    return "\n\n".join(blocks)
+
+
 def _core_block(root: Any) -> str:
     """One workspace's ``MEMORY.md`` (its map, then its core), fenced;
     empty when it holds nothing."""
@@ -41,6 +111,56 @@ def _core_block(root: Any) -> str:
         require_or_empty(exc)
         return ""
     return fence_memory(text) if text else ""
+
+
+#: The label each layer's block opens with when a project conversation
+#: reads two: whose memory it is, and how the tools name its paths.
+LAYER_LABELS = {
+    "project": (
+        "Project memory: this project's own notes, read first. The tools "
+        "name its paths `project:<path>` (e.g. `project:topics/api.md`)."
+    ),
+    "personal": (
+        "Personal memory: the user's own preferences, people and standing "
+        "rules, which hold in every project. The tools name its paths "
+        "`personal:<path>`."
+    ),
+}
+
+
+def _layer_blocks(layers: list[Any]) -> list[str]:
+    """Each workspace's ``MEMORY.md`` (its map, then its core), fenced,
+    in the order given (narrowest first).
+
+    One layer is shown as it is. Several, as a project conversation reads
+    them, each open with their label: the maps share ``GUIDE_MAX_BYTES``,
+    the project's fit first and the personal one in what is left, or a
+    pointer to it when too little is; each core is shown whole, held to
+    its own budget by the render. The same files give the same bytes, so
+    the prompt cache holds.
+    """
+    from .runtime import memory_guide
+
+    if len(layers) == 1:
+        block = _core_block(layers[0].root)
+        return [block] if block else []
+    blocks: list[str] = []
+    left = memory_guide.GUIDE_MAX_BYTES
+    for layer in layers:
+        shown = memory_guide.map_region(layer.root, left)
+        left -= len(shown.encode("utf-8"))
+        pointer = (
+            f"(Its map is left out for space; `memory_get` with path "
+            f"`{layer.name}:MEMORY.md` reads it.)"
+            if not shown and (layer.root / memory_guide.GUIDE_FILE).is_file()
+            else ""
+        )
+        core = memory_guide.core_text(layer.root)
+        body = "\n\n".join(part for part in (shown, pointer, core) if part)
+        if body:
+            label = LAYER_LABELS.get(layer.name, f"{layer.name} memory:")
+            blocks.append(fence_memory(f"{label}\n\n{body}"))
+    return blocks
 
 
 class LocalMemoryBackend(MemoryBackend):
@@ -68,10 +188,9 @@ class LocalMemoryBackend(MemoryBackend):
         backend rather than being looked up again here; per-tier
         redaction of the block itself is not yet rendered.
 
-        Layers stack like ``AGENTS.md``: each workspace keeps its own
-        ``MEMORY.md`` and they are joined general to specific, the personal
-        one first and the project's after it, so the narrower layer is
-        read last.
+        A project conversation reads two workspaces, the project's and the
+        personal one, each in its own labelled block, the project's first
+        and given the map budget first (``_layer_blocks``).
         """
         if not load_memory_config().core_inject:
             return ""
@@ -82,16 +201,11 @@ class LocalMemoryBackend(MemoryBackend):
             # ``root`` rather than ``ensure``: building a prompt should not be
             # what initializes a workspace's Git history.
             layers = read_layers(session_id, personal=store.root()).layers
+            return "\n\n".join(_layer_blocks(layers))
         except OSError as exc:
             from .policy import require_or_empty
             require_or_empty(exc)
             return ""
-        blocks = [
-            # ``read_layers`` lists narrowest first for retrieval.
-            block for block in (_core_block(layer.root) for layer in reversed(layers))
-            if block
-        ]
-        return "\n\n".join(blocks)
 
     def search(
         self,
@@ -119,6 +233,11 @@ class LocalMemoryBackend(MemoryBackend):
             tier, frozenset()
         ):
             return ""
+        from .retrieval.bm25 import content_terms
+
+        if not content_terms(query):
+            # "ok 继续" names nothing; whatever it matched would be noise.
+            return ""
         try:
             from .project_layer import read_layers
 
@@ -128,7 +247,9 @@ class LocalMemoryBackend(MemoryBackend):
             found = read_layers(session_id).search(
                 query,
                 method=config.retrieval_method,
-                top_k=config.retrieval_top_k,
+                # A wider pool, so the hits the floor drops leave room for
+                # the next relevant ones.
+                top_k=min(10, config.retrieval_top_k * 2),
             )
         except Exception as exc:  # noqa: BLE001
             # An empty or unindexed workspace is the ordinary case on a
@@ -137,11 +258,8 @@ class LocalMemoryBackend(MemoryBackend):
             require_or_empty(exc)
             logger.debug("memory recall failed: %s", exc)
             return ""
-        rendered = "\n\n".join(
-            hit["content"]
-            for hit in found.get("results", [])
-            if hit.get("content")
-        ).strip()
+        hits = relevant(found.get("results", []))[: config.retrieval_top_k]
+        rendered = render_recall(hits)
         return fence_memory(rendered) if rendered else ""
 
     # -- Writing --------------------------------------------------------

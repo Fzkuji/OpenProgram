@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { parseHTML } from 'linkedom';
+import '../../_support/linkedom-react19.mjs';
 
 import { scratchDir } from '../../scratch-dir.mjs';
 
@@ -79,6 +80,26 @@ test('a row renders again only when what it draws changes, and runs the latest h
     const input = host.querySelector('input');
     assert.ok(input, 'a double-click starts renaming');
     assert.equal(input.value, 'Chat a');
+
+    // Hovering a long title scrolls it after a second, and leaving returns
+    // it, without the row rendering again.
+    const rowB = host.querySelector('[data-chat-row="b"]');
+    const outer = rowB.querySelector('.title-fade');
+    const inner = outer.firstElementChild;
+    Object.defineProperty(outer, 'clientWidth', { value: 100 });
+    Object.defineProperty(inner, 'scrollWidth', { value: 200 });
+    const before = globalThis.rowRenders.length;
+    const MouseEvent = (type) => Object.assign(new window.Event(type, { bubbles: true }), { relatedTarget: null });
+    await act(async () => {
+      rowB.dispatchEvent(MouseEvent('mouseover'));
+      await new Promise((resolve) => setTimeout(resolve, 1050));
+    });
+    assert.equal(inner.style.transform, 'translateX(-136px)', 'the overflow past the 36px reserve scrolls into view');
+    assert.ok(outer.classList.contains('title-fade-scrolling'));
+    await act(async () => rowB.dispatchEvent(MouseEvent('mouseout')));
+    assert.equal(inner.style.transform, 'translateX(0)');
+    assert.equal(outer.classList.contains('title-fade-scrolling'), false);
+    assert.equal(globalThis.rowRenders.length, before, 'hovering renders nothing');
   } finally {
     await act(async () => root.unmount());
     host.remove();

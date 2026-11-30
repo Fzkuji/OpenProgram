@@ -10,8 +10,9 @@ installLoader({
     "@/components/solar-icons": "export const SolarIcon = () => null;",
     "@/components/avatar": "export const Avatar = () => null; export const AvatarPicker = () => null;",
   },
-  // By path: the section reaches it through use-desktop-bridge's relative import.
-  replace: { "/lib/desktop/desktop-bridge.ts": "export const desktopBridge = () => globalThis.__bridge ?? null;" },
+  // By path: the section reaches it through use-desktop-bridge's relative import
+  // (bridge-api) and the full bridge (desktop-bridge).
+  replace: { "/lib/desktop/desktop-bridge.ts": "export const desktopBridge = () => globalThis.__bridge ?? null;", "/lib/desktop/bridge/bridge-api.ts": "export const desktopBridge = () => globalThis.__bridge ?? null;" },
 });
 const window = installDom();
 // The Switch looks for an enclosing form.

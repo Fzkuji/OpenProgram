@@ -9,7 +9,7 @@
  * not yet seen. Archived conversations never do.
  */
 
-import { activityTs, type LegacyConv } from "./helpers";
+import { activityTs, dateFormat, type LegacyConv } from "./helpers";
 
 /** The marker states that put a conversation in Activity. */
 export type ActivityState = "needs_input" | "working" | "failed" | "unread";
@@ -62,7 +62,7 @@ export function activitySections(
   }
   items.sort((a, b) => activityTs(b.conv) - activityTs(a.conv));
   const today = dayStart(o.nowTs);
-  const dateFormat = new Intl.DateTimeFormat(o.locale.startsWith("zh") ? "zh-CN" : "en-US", { month: "short", day: "numeric" });
+  const dayFormat = dateFormat(o.locale, { month: "short", day: "numeric" });
   const sections = new Map<string, ActivitySection>();
   for (const item of items) {
     const ts = activityTs(item.conv) || o.nowTs;
@@ -70,7 +70,7 @@ export function activitySections(
     const ago = Math.round((today - day) / 86_400_000);
     const key = `day-${day}`;
     if (!sections.has(key)) {
-      const label = ago <= 0 ? o.labels.today : ago === 1 ? o.labels.yesterday : dateFormat.format(new Date(day));
+      const label = ago <= 0 ? o.labels.today : ago === 1 ? o.labels.yesterday : dayFormat.format(new Date(day));
       sections.set(key, { key, label, items: [] });
     }
     sections.get(key)!.items.push(item);

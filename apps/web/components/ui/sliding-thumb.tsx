@@ -112,7 +112,12 @@ export function SlidingThumb({ selector, memory, className }: {
       if (moving && from) slide(from, spot)
       else { for (const running of face.getAnimations?.() ?? []) running.cancel(); set(spot) }
     }
-    place(false)
+    // The first placement waits for the ResizeObserver below: its first
+    // report comes after the browser lays the new page out and before it
+    // paints, so the face still lands before anything is drawn, and measuring
+    // here (a layout effect, mid-commit) would lay the whole page out once
+    // more ahead of the frame's own layout. Without the observer, place now.
+    if (typeof ResizeObserver === "undefined") place(false)
 
     // Press anywhere in the groove, as a finger would: the face glides under
     // the pointer at once and follows it while held; the option under it on
@@ -225,7 +230,9 @@ export function SlidingThumb({ selector, memory, className }: {
     groove.addEventListener("pointerup", onUp)
     groove.addEventListener("pointercancel", onCancel)
 
-    // A page without layout (server render, a test DOM) keeps the first placement.
+    // Places the face first (each observed box reports once when observed)
+    // and again whenever the groove or an option changes size. A page
+    // without layout (server render, a test DOM) keeps the first placement.
     const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => place(false))
     sizes?.observe(groove)
     for (const child of options()) sizes?.observe(child)

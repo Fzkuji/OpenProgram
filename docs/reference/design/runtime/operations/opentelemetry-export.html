@@ -1,0 +1,69 @@
+<title>OpenTelemetry export</title>
+<meta name="description" content="How turns, model calls and tool calls become OTLP traces and metrics from the event bus and the usage ledger, and which peer each decision follows.">
+<meta name="covers" content="openprogram/operations/telemetry/">
+<h1>OpenTelemetry export</h1>
+<p>The worker can send one trace per turn, with token, cost and tool metrics, to a collector the user names. The code is <code translate="no">openprogram/operations/telemetry/</code>; the user page is <a href="../../../../server/opentelemetry.html">OpenTelemetry export</a>.</p>
+
+<h2 id="flow">From events to spans</h2>
+<svg class="fig-wide" viewBox="0 0 680 210" role="img" aria-label="The agent loop emits turn, model response and tool events on the event bus, and the usage ledger fires its hook for every model call. The telemetry recorder subscribes to both and builds spans and metrics, which the SDK exports over OTLP. Nothing in the agent loop calls OpenTelemetry.">
+  <defs><marker id="oe-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text class="t-big" x="0" y="30">Event bus</text>
+  <text class="t-cmd" x="0" y="52">turn.start / end / failed</text>
+  <text class="t-cmd" x="0" y="72">model.response_*</text>
+  <text class="t-cmd" x="0" y="92">tool.before / after</text>
+  <text class="t-big" x="0" y="150">Usage hook</text>
+  <text class="t-soft" x="0" y="172">one UsageEvent per model call:</text>
+  <text class="t-soft" x="0" y="190">tokens, cost, model</text>
+  <path class="ln" d="M190 60H260V100H290M190 160H260V120H290" marker-end="url(#oe-a)"/>
+  <rect class="tile" x="300" y="70" width="170" height="80" rx="8"/>
+  <text class="t-big" x="318" y="104">Recorder</text>
+  <text class="t-soft" x="318" y="126">spans and metrics</text>
+  <line class="ln" x1="478" y1="110" x2="548" y2="110" marker-end="url(#oe-a)"/>
+  <text class="t-soft" x="490" y="100">OTLP</text>
+  <text class="t-big" x="560" y="114">Collector</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>Event bus and usage hook</strong><small>turn, model response and tool events; one UsageEvent per model call</small></li>
+  <li><strong>Recorder</strong><small>spans and metrics</small></li>
+  <li class="flow-end"><strong>Collector</strong><small>over OTLP</small></li>
+</ol>
+
+<table class="stack">
+<thead><tr><th scope="col">Span</th><th scope="col">Opens on</th><th scope="col">Closes on</th><th scope="col">Parent</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">invoke_agent openprogram</code></th><td><code translate="no">turn.start</code></td><td><code translate="no">turn.end</code> or <code translate="no">turn.failed</code></td><td>Root</td></tr>
+<tr><th scope="row"><code translate="no">chat &lt;model&gt;</code></th><td><code translate="no">model.response_started</code>; renamed and filled by the usage hook</td><td><code translate="no">model.response_completed</code></td><td>The turn in the event's <code translate="no">turn</code> metadata, else the session's open turn</td></tr>
+<tr><th scope="row"><code translate="no">chat &lt;model&gt;</code>, outside the loop</th><td colspan="2">One usage event whose call kind is not the loop's (title, compaction, memory, a model asked from a tool)</td><td>The session's open turn, else root</td></tr>
+<tr><th scope="row"><code translate="no">execute_tool &lt;tool&gt;</code></th><td><code translate="no">tool.before</code></td><td><code translate="no">tool.after</code></td><td>The turn</td></tr>
+</tbody>
+</table>
+<p class="note">Event timestamps become span times, so a span measures what the runtime saw. The usage hook runs inside the provider request's context, which is how it finds the open <code translate="no">chat</code> span: the current turn ContextVar, then the session. <code translate="no">turn.failed</code> was added to the registry for this: the loop's error path had no event.</p>
+
+<h2 id="decisions">Decisions</h2>
+<table class="stack">
+<thead><tr><th scope="col">Decision</th><th scope="col">Follows</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Off by default; nothing has a default destination</th><td>Claude Code (<code translate="no">CLAUDE_CODE_ENABLE_TELEMETRY</code>), Cline, Hermes (no default endpoint ships)</td><td>Codex ships a built-in metrics destination on by default; a local single-user tool has no business sending anything unasked</td></tr>
+<tr><th scope="row">A setting and an environment variable turn it on; the standard <code translate="no">OTEL_*</code> variables keep working</th><td>Codex (<code translate="no">[otel]</code> in config), Claude Code (environment)</td><td>The App starts the worker without the user's shell environment, so a setting is needed; collectors are documented in <code translate="no">OTEL_*</code> terms, so those must work too. <code translate="no">OTEL_SDK_DISABLED</code> wins over both</td></tr>
+<tr><th scope="row">OTLP over HTTP/protobuf by default; gRPC as a separate extra</th><td>Claude Code (defaults to <code translate="no">http/protobuf</code>); Codex and Cline support both</td><td>Every common collector listens on 4318; grpcio is a large native wheel for five platforms. The Python SDK has no OTLP JSON exporter, so <code translate="no">http/json</code> falls back to protobuf</td></tr>
+<tr><th scope="row">Traces and metrics; no logs signal</th><td>Codex (trace and metrics exporters)</td><td>Claude Code sends its events as logs. A turn, its model calls and its tool calls are a tree, and spans carry the same attributes with the parent link; a logs copy would duplicate them</td></tr>
+<tr><th scope="row">Span names and <code translate="no">gen_ai.*</code> attributes from the GenAI semantic conventions</th><td>OpenTelemetry GenAI conventions; no peer</td><td>Peers use their own names; the conventions make collectors' GenAI views (Langfuse, Phoenix, Datadog) read the trace as it is</td></tr>
+<tr><th scope="row"><code translate="no">token.usage</code> with a <code translate="no">type</code> label, <code translate="no">cost.usage</code> in USD</th><td>Claude Code (<code translate="no">claude_code.token.usage</code>, <code translate="no">claude_code.cost.usage</code>)</td><td>Counters sum directly in dashboards; one metric with a type label keeps cache tokens beside input and output. Every metric name starts with <code translate="no">openprogram.</code></td></tr>
+<tr><th scope="row"><code translate="no">tool.call.count</code> and <code translate="no">.duration</code> by tool and outcome</th><td>Codex (<code translate="no">codex.tool.call</code>, <code translate="no">codex.tool.call.duration_ms</code>)</td><td>The two questions asked of tools: how often, how slow, how often failing</td></tr>
+<tr><th scope="row">No content by default; one opt-in for prompts, one for tool arguments and results</th><td>Claude Code (<code translate="no">OTEL_LOG_USER_PROMPTS</code>, <code translate="no">OTEL_LOG_TOOL_DETAILS</code>), Codex (<code translate="no">log_user_prompt</code>)</td><td>Not Gemini CLI, which logs prompts unless told not to. The variables are <code translate="no">OPENPROGRAM_OTEL_LOG_*</code>, so a Claude Code variable in the shell does not opt OpenProgram in</td></tr>
+<tr><th scope="row">Opted-in text loses secrets and is cut at 64 KiB</th><td>Codex (64 KiB cap on exported text), Hermes (<code translate="no">redact_bounded</code>)</td><td>Reuses <code translate="no">state/secret_removal</code>: field names, bearer tokens, <code translate="no">sk-</code> keys, URL credentials, private keys, password assignments</td></tr>
+<tr><th scope="row">A subscriber on the bus and the usage hook, not calls in the loop</th><td>Hermes (a fail-isolated subscriber on its monitoring events)</td><td>Codex threads a telemetry object through the session; here the bus and the ledger already carry every fact, so the loop stays free of OpenTelemetry and the recorder sits in <code translate="no">operations</code>, above everything it reads</td></tr>
+<tr><th scope="row">SDK in the optional <code translate="no">telemetry</code> extra, imported only when on; the App carries it through <code translate="no">all</code></th><td>Hermes (<code translate="no">hermes-agent[otlp]</code>, lazy import)</td><td>A worker with export off never imports it; a missing package logs one line and export stays off</td></tr>
+<tr><th scope="row">Providers of its own, not the global ones</th><td>Hermes</td><td>A library that calls <code translate="no">opentelemetry.trace</code> does not start exporting through ours</td></tr>
+<tr><th scope="row">Fail open everywhere</th><td>All peers</td><td>Handlers catch everything; at most 512 open spans per kind, the oldest ended as <code translate="no">abandoned</code>; at stop, open spans end as <code translate="no">abandoned</code> and the flush waits at most 1.5 s of the 5 s stop budget</td></tr>
+<tr><th scope="row">A collector on this computer is reached without the user's proxy</th><td>Claude Code (fixed export to <code translate="no">localhost:4318</code> going through a proxy)</td><td>A corporate <code translate="no">HTTPS_PROXY</code> cannot reach the user's loopback collector</td></tr>
+<tr><th scope="row">Resource: <code translate="no">service.name=openprogram</code> and the version; no host attributes</th><td>Claude Code (<code translate="no">OTEL_RESOURCE_INCLUDE_HOST</code> off by default)</td><td><code translate="no">OTEL_SERVICE_NAME</code> and <code translate="no">OTEL_RESOURCE_ATTRIBUTES</code> still apply</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">Implementation status</h2>
+<ul>
+<li>Prompt text comes from <code translate="no">chat.before_send</code>, which only OpenProgram's own windows emit; a channel turn carries its prompt length only.</li>
+<li>Settings apply at the next worker start.</li>
+<li>The App gets the SDK packages with the next feature release, since they change the runtime layer.</li>
+</ul>

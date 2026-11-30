@@ -21,15 +21,14 @@ from .backend import MemoryWriteFailureCode, WriteFailure
 from .project_layer import written_elsewhere
 from .management import load_memory_config, organize_topics
 from .management.agent import _run_agent
-from .management.workspace import foreign_source
-from .management.api import render_writer_task
+from .management.api import extract_facts, render_writer_task
 from .management.transaction import (
     TransactionError,
     git_commit_state,
     workspace_write_lock,
 )
 from .runtime.online import OnlineMemoryRuntime
-from .runtime.state import ChatTurn, RuntimeStateStore
+from .runtime.state import ChatTurn
 from .chat_references import citable, is_runtime_turn, observed_at
 
 if TYPE_CHECKING:
@@ -44,15 +43,37 @@ WRITTEN_NODE_MARKER = "memory_written_scriptorium"
 
 
 
-def _agent(model: str | None = None) -> MemoryWriterAgent:
-    """A detached writer on the configured chat-agent provider stack."""
+def _agent(
+    model: str | None = None, *, session_model: str | None = None,
+) -> MemoryWriterAgent:
+    """A detached writer on the model this write should use.
+
+    ``model`` (an explicit request) and then the ``memory.writer.model``
+    setting win. Otherwise a conversation is written on the model it was
+    chatting with (``session_model``), and an organize pass, which
+    belongs to no conversation, on the last used chat model. The runtime
+    falls back to the default Agent's model, then the last used one, when
+    that model no longer resolves or cannot be used.
+    """
     from openprogram.state.config import read_config
     from .writer_agent import writer_agent
 
     configured = (((read_config().get("memory") or {}).get("writer") or {})
                   .get("model"))
-    override = model or (str(configured).strip() if configured else None)
-    return writer_agent(override)
+    configured = str(configured).strip() if configured else None
+    return writer_agent(model or configured or session_model or None)
+
+
+def chat_model(messages: list[dict[str, Any]]) -> str | None:
+    """``provider/model`` of the newest assistant reply in ``messages``."""
+    for message in reversed(messages):
+        if message.get("role") != "assistant":
+            continue
+        provider = str(message.get("provider") or "").strip()
+        model = str(message.get("model") or "").strip()
+        if provider and model:
+            return model if model.startswith(provider + "/") else f"{provider}/{model}"
+    return None
 
 
 def _counter() -> Callable[[str], int]:
@@ -152,6 +173,48 @@ def _first_batch(
     return records
 
 
+def write_batch(
+    memory_dir: str | Path,
+    *,
+    agent: Any,
+    observation_date: str,
+    turns: list[tuple[str, str]],
+    refs: list[str],
+    config: Any = None,
+) -> list[str] | None:
+    """Write one batch in two phases. The changed topic files, ``[]`` when
+    the batch holds nothing worth keeping, None when it is still owed.
+
+    Phase one reads the conversation alone and lists what is worth
+    keeping, without tools or the workspace (Codex's memory pipeline
+    extracts first and consolidates second). Nothing listed ends the
+    batch there, as a writer that declines it would, for a fraction of
+    the writer's prompt. Otherwise phase two is the writer run, handed
+    those facts and the whole conversation to cite from. A reply phase
+    one cannot read sends the batch to phase two as it is.
+    """
+    sessions = [{
+        "observation_date": observation_date, "turns": turns, "refs": refs,
+    }]
+    facts = extract_facts(memory_dir, agent=agent, sessions=sessions, config=config)
+    if facts == []:
+        return []
+    audit = _run_agent(
+        memory_dir,
+        agent=agent,
+        task=render_writer_task(sessions, memory_dir=memory_dir, facts=facts),
+        config=config,
+        stage="write",
+        allowed_new_source_refs=set(refs),
+    )
+    changed = _changed_files(audit)
+    if not changed:
+        # Nothing installed. A writer that judged the batch not worth
+        # keeping is done with it; one whose edits kept failing is not.
+        return [] if _declined(audit) else None
+    return changed
+
+
 def write_session(
     session_id: str,
     messages: list[dict[str, Any]],
@@ -210,7 +273,7 @@ def _write_session(
     def get_agent():
         nonlocal agent
         if agent is None:
-            agent = _agent(model)
+            agent = _agent(model, session_model=chat_model(messages))
         return agent
 
     def writer(space: Any, batch: tuple[ChatTurn, ...]) -> list[str] | None:
@@ -223,22 +286,12 @@ def _write_session(
         )
         turns = [(r.speaker_label, r.content) for r in batch]
         refs = [r.ref for r in batch]
-        audit = _run_agent(
-            space.memory_dir,
-            agent=get_agent(),
-            task=render_writer_task([{
-                "observation_date": observed,
-                "turns": turns,
-                "refs": refs,
-            }], memory_dir=space.memory_dir),
-            stage="write",
-            allowed_new_source_refs={record.ref for record in batch},
+        changed = write_batch(
+            space.memory_dir, agent=get_agent(), observation_date=observed,
+            turns=turns, refs=refs, config=memory_config,
         )
-        changed = _changed_files(audit)
         if not changed:
-            # Nothing installed. A writer that judged the batch not worth
-            # keeping is done with it; one whose edits kept failing is not.
-            return [] if _declined(audit) else None
+            return changed
         if memory_config.writer_verify:
             from .management.verification import verify_after_write
 
@@ -254,22 +307,17 @@ def _write_session(
             for record in batch
         })
 
-    def organizer(space: Any) -> None:
-        organize_topics(space.memory_dir, agent=get_agent())
-
     # Short wait: a chat session writing right now is ordinary, and the
     # next turn brings this back around. The busy workspace raises
     # rather than becoming a bare False, because a caller that cannot
     # tell "not enough to write yet" from "somebody else holds the
     # lock" has nothing truthful to report about either.
-    with workspace_write_lock(root, timeout_s=1.0), foreign_source(not all(r.from_owner for r in pending)):
+    with workspace_write_lock(root, timeout_s=1.0):
         wrote = runtime.process(
             pending,
             writer,
             marked_ids=marked_ids,
             mark=mark,
-            local_manager=organizer,
-            global_manager=organizer,
             force=force,
             history_message=f"memory: write {_session_label(db, session_id)}",
         )
@@ -496,7 +544,7 @@ def _declined(audit: list[dict[str, Any]]) -> bool:
     finished = any(entry.get("tool") == "agent" for entry in audit)
     return finished and not any(
         entry.get("status") == "error"
-        and entry.get("tool") in ("Write", "Edit", "shell", "commit")
+        and entry.get("tool") in ("Write", "Edit", "Delete", "commit")
         for entry in audit
     )
 
@@ -515,8 +563,8 @@ def oversized_topics(root: Path) -> list[str]:
 def _regroup_workspace(root: Path, agent: Any) -> list[dict[str, Any]]:
     """File one workspace's notes into folders that follow meaning.
 
-    Code does what needs no judgment (a note beside a same-named folder
-    becomes its overview). Each directory that still holds a flat run
+    Code does what needs no judgment (a folder holding a single note is
+    folded into its parent). Each directory that still holds a flat run
     then gets one agent pass of its own, in its own commit. A pass whose
     edits are rejected leaves that run for the next night.
     """
@@ -525,7 +573,11 @@ def _regroup_workspace(root: Path, agent: Any) -> list[dict[str, Any]]:
 
     audit: list[dict[str, Any]] = []
     filing.regroup(root)
+    from .budget import organize_capped
+
     for directory, _count in filing.flat_runs(root / "topics"):
+        if organize_capped(root):
+            break
         try:
             audit += regroup_topics(root, agent=agent, directory=directory)
         except TransactionError as exc:
@@ -588,7 +640,7 @@ def regroup(
 
 
 def reorganize(*, model: str | None = None) -> dict[str, Any]:
-    """Rewrite every topic file. Called by the nightly scheduler.
+    """The nightly pass: filing, oversized files, then what changed.
 
     Writing only ever makes files longer; nothing shortens them. Left
     alone a workspace becomes one enormous file per subject with its
@@ -598,10 +650,12 @@ def reorganize(*, model: str | None = None) -> dict[str, Any]:
     ``changed_files`` is what this pass actually rewrote. What to
     rearrange is the model's judgment, and a model that judges there is
     nothing to do does nothing, silently and correctly under its own
-    criterion. An empty list is what makes that visible, and ``topics``
-    beside it counts the files the pass looked at.
+    criterion. An empty list is what makes that visible; ``topics``
+    counts the workspace's files and ``organized`` the ones the organize
+    step was given (``organizing.organize_scope``).
     """
     from . import is_enabled, store
+    from .organizing import organize_changed
 
     if not is_enabled():
         return {"status": "disabled"}
@@ -622,17 +676,23 @@ def reorganize(*, model: str | None = None) -> dict[str, Any]:
             # its own first, then the whole workspace gets the usual one.
             # Each pass is its own commit, so one bad pass can be undone
             # without losing the others.
+            from .budget import organize_capped
+
             for path in oversized_topics(root):
+                if organize_capped(root):
+                    break
                 audit += organize_topics(root, agent=agent, touched={path})
                 git_commit_state(root, f"memory: split {path}")
-            audit += organize_topics(root, agent=agent)
-            RuntimeStateStore(root).git_commit("memory: reorganize topics")
+            # Then the files changed since the last organize pass, and
+            # those linked to them. Nothing changed, no model call.
+            organized = organize_changed(root, agent=agent, force=True)
     except TransactionError as exc:
         if exc.code == "CONCURRENT_UPDATE":
             return {"status": "busy", "topics": len(topics), "changed_files": []}
         raise
     return {
-        "status": "ok",
+        "status": organized["status"],
         "topics": len(topics),
-        "changed_files": _changed_files(audit),
+        "organized": organized["topics"],
+        "changed_files": sorted({*_changed_files(audit), *organized["changed_files"]}),
     }

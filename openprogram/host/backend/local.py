@@ -80,31 +80,6 @@ def _invocation(command: str, cwd: str | None = None, *,
     return (args, shell, prepared_env, False)
 
 
-def sandbox_preferred_invocation(command: str, cwd: str, *, refusal: str | None = None,
-                                 ) -> tuple[str | list[str], bool, dict | None]:
-    """``(args, shell, env)`` that run ``command`` in ``cwd`` inside the
-    sandbox wherever the platform has one, even while the interactive
-    sandbox setting is off (``resolve_policy(required=True)``).
-
-    Where the platform has no sandbox, ``refusal`` (``{reason}`` names why)
-    refuses the command with ``SandboxUnavailable``; without one the command
-    runs outside the sandbox with the sandbox's filtered environment, so no
-    credential in ours reaches it. The memory workspace's shell runs here.
-    """
-    policy = _sandbox.resolve_policy(required=True)
-    assert policy is not None
-    reason = _sandbox.unavailable_reason()
-    if reason is None:
-        args, shell, env, _sandboxed = _invocation(command, cwd, policy=policy)
-        return args, shell, env
-    if refusal is not None:
-        raise _sandbox.SandboxUnavailable(refusal.format(reason=reason))
-    log.warning("a command that runs in the sandbox where there is one runs without it: %s", reason)
-    with _sandbox.without_policy():
-        args, shell, _env, _sandboxed = _invocation(command, cwd)
-    return args, shell, _sandbox.child_env(policy)
-
-
 def host_shell_invocation(command: str, env: dict | None = None, *,
                           profile: command_shell.ShellProfile | None = None,
                           ) -> tuple[str | list[str], bool, dict | None]:

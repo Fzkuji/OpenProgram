@@ -1,0 +1,40 @@
+<title>References</title>
+<meta name="description" content="Name a folder or repository once, then write @name in any conversation to point the agent at it.">
+<meta name="covers" content="openprogram/state/directory_references.py">
+<h1>References</h1>
+<pre translate="no" tabindex="0"><code>openprogram references add docs ~/work/product-docs --description "product behaviour and terms"
+openprogram references add sdk https://github.com/example/sdk --branch main
+openprogram references list</code></pre>
+<p>Then, in any conversation: <code translate="no">Compare @docs/api/auth.md with how we log in.</code></p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Written</th><th scope="col">Means</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">@docs</code></th><td>The whole folder. The agent searches and reads it as needed</td></tr>
+<tr><th scope="row"><code translate="no">@docs/api/auth.md</code></th><td>That file. In the Web composer it becomes an attachment chip, like any <code translate="no">@</code> file</td></tr>
+<tr><th scope="row"><code translate="no">@./docs/api/auth.md</code></th><td>The working directory's own <code translate="no">docs</code> folder, when it has one with the same name</td></tr>
+</tbody>
+</table>
+<p class="note">Typing <code translate="no">@</code> in the Web composer lists the matching names first, as folders; <code translate="no">@docs/</code> then searches inside <code translate="no">docs</code>. Every conversation's system context names each reference with its path, so the TUI, channels and <code translate="no">--print</code> work the same.</p>
+<h2>What the agent may do there</h2>
+<table class="stack">
+<thead><tr><th scope="col">Reference</th><th scope="col">Read and search</th><th scope="col">Write, edit, patch</th></tr></thead>
+<tbody>
+<tr><th scope="row">A folder (default)</th><td>Yes</td><td>Refused in every permission mode, Bypass included</td></tr>
+<tr><th scope="row">A folder added with <code translate="no">--writable</code></th><td>Yes</td><td>As in the working directory: Accept edits applies, and a sandboxed command may write there</td></tr>
+<tr><th scope="row">A repository</th><td>Yes</td><td>Refused; it is always read-only</td></tr>
+</tbody>
+</table>
+<p class="note">The closest folder decides: a project kept inside a read-only reference still writes its own files. Files the sandbox blocks from reading stay blocked. Without the sandbox, the refusal covers the file tools; shell commands are not checked.</p>
+<h2>Manage them</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Command</th><th scope="col">Does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">openprogram references add NAME FOLDER</code><span class="arg"><code translate="no">--writable</code>, <code translate="no">--description TEXT</code></span></th><td>Registers the folder (absolute, <code translate="no">~</code>, or relative to where you run it). The same name again replaces it</td></tr>
+<tr><th scope="row"><code translate="no">openprogram references add NAME URL</code><span class="arg"><code translate="no">--branch BRANCH</code></span></th><td>Clones an <code translate="no">https://</code>, <code translate="no">ssh://</code> or <code translate="no">git@host:path</code> repository into <code translate="no">~/.openprogram/references/</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram references refresh NAME</code></th><td>Updates a cloned repository to its remote branch. Nothing refreshes on its own</td></tr>
+<tr><th scope="row"><code translate="no">openprogram references remove NAME</code></th><td>Forgets the name. A clone is deleted; a folder is left as it is</td></tr>
+<tr><th scope="row"><code translate="no">openprogram references list</code><span class="arg"><code translate="no">--json</code></span></th><td>Every name, path and access</td></tr>
+</tbody>
+</table>
+<p class="note">In the Web composer and the TUI, <code translate="no">/references</code> takes the same verbs, for example <code translate="no">/references add docs ~/work/product-docs</code>; a relative folder there is read from the conversation's working directory. Names use letters, digits, <code translate="no">.</code>, <code translate="no">_</code> and <code translate="no">-</code>. References belong to the profile and are saved in its <code translate="no">config.json</code> under <code translate="no">references</code>.</p>
+<p class="next"><a href="permissions.html">Permissions</a></p>

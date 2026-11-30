@@ -1,4 +1,5 @@
-"""A plugin's hooks: shell commands subscribed to bus events.
+"""A plugin's hooks: shell commands, HTTP endpoints or model judgments
+subscribed to bus events.
 
 The manifest's ``hooks`` is a mapping, inline or in a JSON file, in either
 of two shapes:
@@ -15,12 +16,14 @@ Each command follows the protocol of ``events/shell_hooks.py`` (the event
 as JSON on stdin; on a gate event exit 2 denies with stderr as the reason)
 and is subscribed through the plugin's ``ProgramContext``, so disabling
 the plugin unsubscribes it. A transform event cannot take a shell hook.
+An entry of ``"type": "http"`` or ``"type": "prompt"`` follows
+``runtime/events/hook_handlers.py``.
 """
 from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from openprogram.runtime.events.registry import EVENTS
@@ -39,10 +42,13 @@ CLAUDE_EVENTS: dict[str, str] = {
 
 @dataclass(frozen=True)
 class CommandHook:
+    """One hook: a shell ``command``, or with ``entry`` an ``http`` or
+    ``prompt`` hook (``runtime/events/hook_handlers.py``)."""
     event: str
     command: str
     timeout: float = 60.0
     matcher: str = ""
+    entry: dict = field(default_factory=dict, compare=False, hash=False)
 
 
 def _timeout(entry: dict) -> float:
@@ -70,7 +76,13 @@ def command_hooks(value: Any, root: str = "") -> list[CommandHook]:
             nested = entry.get("hooks")
             commands = nested if isinstance(nested, list) else [entry]
             for item in commands:
-                if not isinstance(item, dict) or item.get("type", "command") != "command":
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") in ("http", "prompt"):
+                    found.append(CommandHook(bus_event, "", _timeout(item),
+                                             str(entry.get("matcher") or ""), dict(item)))
+                    continue
+                if item.get("type", "command") != "command":
                     continue
                 command = item.get("command")
                 if not isinstance(command, str) or not command.strip():
@@ -96,6 +108,17 @@ def mount(ctx, hook: CommandHook) -> None:
     """Subscribe one command hook through the plugin's context."""
     from openprogram.runtime.events.shell_hooks import make_shell_gate, make_shell_notifier
     kind = EVENTS[hook.event].kind
+    if hook.entry:
+        from openprogram.runtime.events.hook_handlers import subscriber
+        made = subscriber(hook.entry, kind, f"plugin {ctx.name}: {hook.event}")
+        if made is None:
+            return
+        how, function = made
+        if how == "gate":
+            ctx.gate(hook.event, lambda event: function(event) if _matches(hook, event) else None)
+        else:
+            ctx.on(hook.event, lambda event: function(event) if _matches(hook, event) else None)
+        return
     if kind == "transform":
         _log.warning("plugin %s: %s rewrites a value; a shell hook cannot, skipped",
                      ctx.name, hook.event)

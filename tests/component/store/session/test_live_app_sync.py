@@ -1,0 +1,480 @@
+"""Other apps' conversations follow them as they are written: what was added, and what each is doing."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
+from openprogram.state.store import SessionStore
+from openprogram.state.store.session.external_import import claude_code
+from openprogram.state.store.session.external_import.claude_live import LiveTranscripts, registry
+from openprogram.state.store.session.external_import.codex_live import LiveRollouts
+from openprogram.state.store.session.external_import.live import Follower
+
+
+def _record(uuid, parent, kind, content, second, **extra):
+    record = {"type": kind, "uuid": uuid, "parentUuid": parent, "sessionId": "cli-1", "cwd": "/work/repo",
+              "timestamp": f"2026-10-01T10:{second // 60:02d}:{second % 60:02d}Z",
+              "entrypoint": "claude-desktop", "message": {"role": kind, "content": content}}
+    if kind == "assistant":
+        record["message"].update(model="claude-test", stop_reason=extra.pop("stop", "end_turn"))
+    record.update(extra)
+    return record
+
+
+def _turn(index, parent):
+    user, reply = f"u{index}", f"a{index}"
+    return [_record(user, parent, "user", f"question {index}", index * 2),
+            _record(reply, user, "assistant", [{"type": "text", "text": f"answer {index}"}], index * 2 + 1)]
+
+
+def _write(path: Path, records, mode="w"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, mode, encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r) + "\n" for r in records))
+
+
+def _shape(session):
+    return [(t.fingerprint(), t.turn_id) for t in session.turns], session.title
+
+
+def test_a_growing_transcript_reads_as_a_whole_reading_would(tmp_path) -> None:
+    path = tmp_path / "cli-1.jsonl"
+    live = LiveTranscripts()
+    records, parent = [], None
+    for index in range(5):
+        turn = _turn(index, parent)
+        parent = turn[-1]["uuid"]
+        _write(path, turn, "a")
+        records += turn
+        session = live.read(path)
+        assert _shape(session) == _shape(claude_code.parse(path))
+    # Only the last turns are kept whole; the earlier ones are known by their fingerprints.
+    assert [t.stub for t in session.turns] == [True, True, True, False, False]
+    assert session.turns[-1].reply_text() == "answer 4"
+
+
+def test_a_rewind_reads_the_transcript_whole_again(tmp_path) -> None:
+    path = tmp_path / "cli-1.jsonl"
+    _write(path, _turn(0, None) + _turn(1, "a0") + _turn(2, "a1"))
+    live = LiveTranscripts()
+    live.read(path)
+    # The person went back to after the first turn and asked something else.
+    _write(path, [_record("u9", "a0", "user", "another question", 30),
+                  _record("a9", "u9", "assistant", [{"type": "text", "text": "another answer"}], 31)], "a")
+    session = live.read(path)
+    assert _shape(session) == _shape(claude_code.parse(path))
+    assert [t.user_text for t in session.turns] == ["question 0", "another question"]
+
+
+def test_what_a_session_is_doing_follows_its_last_records(tmp_path) -> None:
+    path = tmp_path / "cli-1.jsonl"
+    live = LiveTranscripts()
+    _write(path, [_record("u0", None, "user", "list the files", 0)])
+    assert live.activity(path, {}).state == "thinking"
+    _write(path, [_record("a0", "u0", "assistant", [{"type": "tool_use", "id": "t1", "name": "Bash",
+                                                     "input": {"command": "ls"}}], 1, stop="tool_use")], "a")
+    activity = live.activity(path, {})
+    assert (activity.state, activity.tool) == ("tool", "bash")
+    _write(path, [_record("r0", "a0", "user", [{"type": "tool_result", "tool_use_id": "t1", "content": "a.py"}], 2),
+                  {"type": "api-request", "timestamp": "2026-10-01T10:00:03Z"}], "a")
+    assert live.activity(path, {}).state == "thinking"
+    _write(path, [_record("a1", "r0", "assistant", [{"type": "text", "text": "a.py"}], 4)], "a")
+    assert live.activity(path, {}) is None
+    # Claude Code's own registry says what it does when it lists the session.
+    assert live.activity(path, {"cli-1": {"status": "busy", "statusUpdatedAt": 1000}}).state == "thinking"
+    _write(path, [_record("u1", "a1", "user", "and the tests?", 5)], "a")
+    assert live.activity(path, {"cli-1": {"status": "idle"}}) is None
+    _write(path, [_record("u2", "u1", "user", "[Request interrupted by user]", 6)], "a")
+    assert live.activity(path, {}) is None
+
+
+def test_the_registry_lists_running_sessions_only(tmp_path) -> None:
+    folder = tmp_path / "sessions"
+    folder.mkdir()
+    (folder / f"{os.getpid()}.json").write_text(json.dumps(
+        {"pid": os.getpid(), "sessionId": "cli-1", "status": "busy", "statusUpdatedAt": 5}))
+    (folder / "999999999.json").write_text(json.dumps({"pid": 999_999_999, "sessionId": "gone", "status": "busy"}))
+    (folder / f"{os.getpid()}.abc.key").write_text("not read")
+    assert {k: v["status"] for k, v in registry(tmp_path).items()} == {"cli-1": "busy"}
+
+
+def test_a_codex_rollout_says_when_a_turn_and_a_tool_run(tmp_path) -> None:
+    path = tmp_path / "rollout-1.jsonl"
+    live = LiveRollouts()
+    _write(path, [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t", "started_at": 100}}])
+    assert live.activity(path).state == "thinking"
+    _write(path, [{"type": "response_item", "payload": {"type": "function_call", "call_id": "c1",
+                                                        "name": "exec_command", "arguments": "{}"}}], "a")
+    assert (live.activity(path).state, live.activity(path).tool) == ("tool", "exec_command")
+    _write(path, [{"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "ok"}},
+                  {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t"}}], "a")
+    assert live.activity(path) is None
+
+
+class _App:
+    """The Claude app's files: one conversation's index entry, its transcript and registry entry."""
+
+    def __init__(self, root: Path) -> None:
+        self.claude_home = root / "claude"
+        self.claude_app = root / "Claude"
+        self.transcript = self.claude_home / "projects" / "-work-repo" / "cli-1.jsonl"
+        meta = self.claude_app / "claude-code-sessions" / "acct" / "org" / "local_cli-1.json"
+        meta.parent.mkdir(parents=True)
+        meta.write_text(json.dumps({"cliSessionId": "cli-1", "cwd": "/work/repo", "title": "Fix it",
+                                    "model": "claude-test", "lastActivityAt": 1000}))
+
+    def status(self, status: str) -> None:
+        folder = self.claude_home / "sessions"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{os.getpid()}.json").write_text(json.dumps(
+            {"pid": os.getpid(), "sessionId": "cli-1", "status": status, "statusUpdatedAt": 1}))
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = SessionStore(tmp_path / "sessions")
+    yield s
+    s.close()
+
+
+def _reply(store, session_id):
+    head = store.get_session(session_id)["head_id"]
+    return [m for m in store.get_branch(session_id, head) if m["role"] == "assistant"][-1]
+
+
+def test_a_turn_being_answered_in_the_app_is_written_running_then_done(tmp_path, store, monkeypatch) -> None:
+    from openprogram.state.store.session.external_import import service
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    app = _App(tmp_path)
+    follower = Follower(claude_home=app.claude_home, claude_app=app.claude_app, dsh_home=tmp_path / "dsh", antigravity_homes=[], cursor_homes=[], hermes_homes=[],
+                        codex_home=tmp_path / "codex", store=store, ledger_root=tmp_path / "ledger")
+    _write(app.transcript, _turn(0, None))
+    app.status("idle")
+    changed, _ = follower.wake(everything=True)
+    assert changed
+    # The person asks in the app; Claude Code runs a tool.
+    _write(app.transcript, [_record("u1", "a0", "user", "list the files", 2),
+                            _record("a1", "u1", "assistant", [{"type": "tool_use", "id": "t1", "name": "Bash",
+                                                              "input": {"command": "ls"}}], 3, stop="tool_use")], "a")
+    app.status("busy")
+    changed, activity = follower.wake()
+    [(session_id, doing)] = activity.items()
+    assert (doing["state"], doing["tool"], doing["app"]) == ("tool", "bash", "Claude")
+    reply = _reply(store, session_id)
+    assert reply["status"] == "running"
+    # The turn ends: written done, and nothing is running any more.
+    _write(app.transcript, [_record("r1", "a1", "user", [{"type": "tool_result", "tool_use_id": "t1", "content": "a.py"}], 4),
+                            _record("a2", "r1", "assistant", [{"type": "text", "text": "There is a.py."}], 5)], "a")
+    app.status("idle")
+    changed, activity = follower.wake()
+    assert activity == {}
+    reply = _reply(store, session_id)
+    assert reply["status"] != "running" and reply["content"] == "There is a.py."
+    assert follower.wake() == (False, None)
+
+
+def test_a_turn_sent_here_waits_for_the_apps_own_turn(monkeypatch) -> None:
+    from openprogram.runtime.harnesses.claude_code import engine
+    from openprogram.state.store.session.external_import import claude_live
+
+    turn = engine.ClaudeTurn.__new__(engine.ClaudeTurn)
+    turn.req = type("Req", (), {"session_id": "local_x"})()
+    turn.cancel_event = threading.Event()
+    monkeypatch.setattr(engine.handoff, "read_records", lambda db, sid, provider: {"main": {"thread_id": "cli-1"}})
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: None)
+    monkeypatch.setattr(engine, "APP_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(engine, "APP_SYNCED_SECONDS", 0.0)
+    looks = iter(["busy", "busy", "idle"])
+    monkeypatch.setattr(claude_live, "registry", lambda: {"cli-1": {"status": next(looks), "pid": -1}})
+    turn._wait_for_app()
+    with pytest.raises(StopIteration):
+        next(looks)  # it looked until the app's turn ended
+
+
+def _dsh_log(path: Path, events) -> None:
+    import zstandard
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "session", "cwd": "/work/repo"}] + [
+        {"type": kind, "seq": n, "time": 1_000_000 + n * 1000, "data": data} for n, (kind, data) in enumerate(events)]
+    path.write_bytes(zstandard.ZstdCompressor().compress("".join(json.dumps(r) + "\n" for r in lines).encode()))
+
+
+def test_a_deepseek_harness_turn_runs_from_its_start_to_its_end(tmp_path) -> None:
+    from openprogram.state.store.session.external_import import deepseek_harness
+    path = tmp_path / "s" / deepseek_harness.LOG_NAME
+    call = {"message": {"content": [{"type": "tool-call", "id": "c1", "name": "shell", "arguments": "{}"}]}}
+    result = {"message": {"content": [{"type": "tool-result", "toolCallId": "c1", "content": []}]}}
+    _dsh_log(path, [("turn/start", {"turn": 1})])
+    assert deepseek_harness.activity(path).state == "thinking"
+    _dsh_log(path, [("turn/start", {"turn": 1}), ("assistant/message", call)])
+    doing = deepseek_harness.activity(path)
+    assert (doing.state, doing.tool, doing.since) == ("tool", "shell", 1000.0)
+    _dsh_log(path, [("turn/start", {"turn": 1}), ("assistant/message", call), ("tool/result", result)])
+    assert deepseek_harness.activity(path).state == "thinking"
+    _dsh_log(path, [("turn/start", {"turn": 1}), ("assistant/message", call), ("tool/result", result),
+                    ("turn/end", {"turn": 1, "reason": {"kind": "completed"}})])
+    assert deepseek_harness.activity(path) is None
+
+
+def _step(index, source, kind, second, **fields):
+    return {"step_index": index, "source": source, "type": kind, "status": "DONE",
+            "created_at": f"2026-11-28T21:00:{second:02d}Z", **fields}
+
+
+class _Antigravity:
+    """Antigravity's data folder: one conversation's transcript and its summary row."""
+
+    def __init__(self, root: Path, cid: str = "conv-1") -> None:
+        import sqlite3
+        self.home = root / "antigravity"
+        self.transcript = self.home / "brain" / cid / ".system_generated" / "logs" / "transcript_full.jsonl"
+        self.transcript.parent.mkdir(parents=True)
+        con = sqlite3.connect(self.home / "conversation_summaries.db")
+        con.execute("CREATE TABLE conversation_summaries (conversation_id text, title text, preview text, "
+                    "last_modified_time datetime, workspace_uris text, parent_conversation_id text, agent_name text)")
+        con.execute("INSERT INTO conversation_summaries VALUES (?, 'Check the repo', '', '2026-11-28 21:00:00+00:00', "
+                    "'[\"file:///work/my%20repo\"]', '', '')", (cid,))
+        con.execute("INSERT INTO conversation_summaries VALUES ('sub-1', 'A subagent', '', "
+                    "'2026-11-28 21:00:00+00:00', '[]', ?, 'Researcher')", (cid,))
+        con.commit()
+        con.close()
+
+    def write(self, steps, mode="a") -> None:
+        _write(self.transcript, steps, mode)
+
+    def sub(self, steps, cid: str = "sub-1") -> Path:
+        path = self.home / "brain" / cid / ".system_generated" / "logs" / "transcript_full.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path, steps, "a")
+        return path
+
+
+def test_an_antigravity_conversation_reads_as_its_turns(tmp_path) -> None:
+    from openprogram.state.store.session.external_import import antigravity
+    app = _Antigravity(tmp_path)
+    (app.home / "brain" / "sub-1" / antigravity.TRANSCRIPT).parent.mkdir(parents=True)
+    (app.home / "brain" / "sub-1" / antigravity.TRANSCRIPT).write_text("")
+    app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0,
+                     content="<USER_REQUEST>\nlist the files\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"),
+               _step(1, "MODEL", "PLANNER_RESPONSE", 1, model="gemini-test", thinking="Look first.",
+                     tool_calls=[{"name": "run_command", "args": {"CommandLine": "ls"}}]),
+               _step(2, "MODEL", "GENERIC", 2, content="Created At: x\nCompleted At: y\na.py"),
+               _step(3, "SYSTEM", "SYSTEM_MESSAGE", 3, content="a reminder"),
+               _step(4, "MODEL", "PLANNER_RESPONSE", 4, model="gemini-test", content="There is a.py.")])
+    [conversation] = antigravity.conversations([app.home])
+    assert (conversation.title, conversation.cwd) == ("Check the repo", "/work/my repo")
+    assert [s.id for s in conversation.subagents] == ["sub-1"]
+    session = antigravity.parse(conversation)
+    [turn] = session.turns
+    assert turn.user_text == "list the files" and turn.model == "gemini-test"
+    [tool] = turn.tools()
+    assert (tool.name, tool.arguments, tool.result) == ("run_command", {"CommandLine": "ls"}, "a.py")
+    assert turn.reply_text() == "There is a.py."
+
+
+def test_what_an_antigravity_conversation_is_doing_follows_its_steps(tmp_path) -> None:
+    from openprogram.state.store.session.external_import.antigravity import LiveTranscripts
+    app = _Antigravity(tmp_path)
+    live = LiveTranscripts()
+    app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nls\n</USER_REQUEST>")])
+    assert live.activity(app.transcript).state == "thinking"
+    app.write([_step(1, "MODEL", "PLANNER_RESPONSE", 1, tool_calls=[{"name": "run_command", "args": {}},
+                                                                    {"name": "view_file", "args": {}}])])
+    assert (live.activity(app.transcript).state, live.activity(app.transcript).tool) == ("tool", "run_command")
+    app.write([_step(2, "MODEL", "GENERIC", 2, content="ok")])
+    assert live.activity(app.transcript).tool == "view_file"
+    app.write([_step(3, "MODEL", "GENERIC", 3, content="ok")])
+    assert live.activity(app.transcript).state == "thinking"
+    app.write([_step(4, "MODEL", "PLANNER_RESPONSE", 4, content="Done.")])
+    assert live.activity(app.transcript) is None
+
+
+def test_an_antigravity_turn_is_written_running_then_done(tmp_path, store, monkeypatch) -> None:
+    from openprogram.state.store.session.external_import import service
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    app = _Antigravity(tmp_path)
+    follower = Follower(claude_home=tmp_path / "claude", claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+                        codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[], store=store,
+                        ledger_root=tmp_path / "ledger")
+    app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nls\n</USER_REQUEST>"),
+               _step(1, "MODEL", "PLANNER_RESPONSE", 1, tool_calls=[{"name": "run_command", "args": {}}])])
+    changed, activity = follower.wake(everything=True)
+    [(session_id, doing)] = activity.items()
+    assert (doing["state"], doing["tool"], doing["app"]) == ("tool", "run_command", "Antigravity")
+    row = store.get_session(session_id)
+    assert (row["source"], row["title"]) == ("antigravity", "Check the repo")
+    assert _reply(store, session_id)["status"] == "running"
+    app.write([_step(2, "MODEL", "GENERIC", 2, content="a.py"),
+               _step(3, "MODEL", "PLANNER_RESPONSE", 3, content="There is a.py.")])
+    changed, activity = follower.wake()
+    assert activity == {}
+    reply = _reply(store, session_id)
+    assert reply["status"] != "running" and reply["content"] == "There is a.py."
+    # The next turn goes on in the same conversation.
+    app.write([_step(4, "USER_EXPLICIT", "USER_INPUT", 4, content="<USER_REQUEST>\nthanks\n</USER_REQUEST>"),
+               _step(5, "MODEL", "PLANNER_RESPONSE", 5, content="You're welcome.")])
+    follower.wake()
+    assert _reply(store, session_id)["content"] == "You're welcome."
+    assert len([m for m in store.get_branch(session_id, store.get_session(session_id)["head_id"])
+                if m["role"] == "user"]) == 2
+
+
+def test_a_subagents_work_and_a_document_show_in_their_antigravity_conversation(tmp_path) -> None:
+    from openprogram.state.store.session.external_import import antigravity
+    app = _Antigravity(tmp_path)
+    plan = app.home / "brain" / "conv-1" / "plan.md"
+    app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nresearch it\n</USER_REQUEST>"),
+               _step(1, "MODEL", "PLANNER_RESPONSE", 1,
+                     tool_calls=[{"name": "invoke_subagent", "args": {"Prompt": "find papers"}}]),
+               _step(2, "MODEL", "GENERIC", 2, content="Started subagent, conversation sub-1."),
+               _step(5, "MODEL", "PLANNER_RESPONSE", 5,
+                     tool_calls=[{"name": "write_file", "args": {"Path": str(plan), "Content": "draft"}}]),
+               _step(6, "MODEL", "GENERIC", 6, content="written"),
+               _step(7, "MODEL", "PLANNER_RESPONSE", 7, content="Here is the plan.")])
+    app.sub([_step(0, "MODEL_PARENT", "USER_INPUT", 3, content="find papers"),
+             _step(1, "MODEL", "PLANNER_RESPONSE", 3, tool_calls=[{"name": "search_web", "args": {"query": "agents"}}]),
+             _step(2, "MODEL", "GENERIC", 4, content="results"),
+             _step(3, "MODEL", "PLANNER_RESPONSE", 4, content="Found two papers.")])
+    plan.write_text("# Plan\n\nStep one.")
+    plan.with_name("plan.md.metadata.json").write_text("{}")
+    [conversation] = antigravity.conversations([app.home])
+    [turn] = antigravity.parse(conversation).turns
+    spawn, write = turn.tools()
+    assert spawn.result.startswith("Started subagent, conversation sub-1.")
+    assert "- search_web: agents" in spawn.result and "Found two papers." in spawn.result
+    texts = [b["text"] for b in turn.blocks if isinstance(b, dict) and b["type"] == "text"]
+    assert texts == ["**plan.md**\n\n# Plan\n\nStep one.", "Here is the plan."]
+
+
+def test_an_antigravity_conversation_runs_while_its_subagent_does(tmp_path) -> None:
+    from openprogram.state.store.session.external_import import antigravity
+    app = _Antigravity(tmp_path)
+    app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nresearch it\n</USER_REQUEST>"),
+               _step(1, "MODEL", "PLANNER_RESPONSE", 1, content="A subagent is on it.")])
+    sub = app.sub([_step(0, "MODEL_PARENT", "USER_INPUT", 2, content="find papers")])
+    [conversation] = antigravity.conversations([app.home])
+    doing = antigravity.activity(conversation)
+    assert (doing.state, doing.tool) == ("tool", "Researcher")
+    _write(sub, [_step(1, "MODEL", "PLANNER_RESPONSE", 3, content="Found two papers.")], "a")
+    assert antigravity.activity(conversation) is None
+
+
+def test_a_deepseek_harness_log_is_read_only_as_it_grows(tmp_path) -> None:
+    import zstandard
+    from openprogram.state.store.session.external_import import deepseek_harness
+    path = tmp_path / "s" / deepseek_harness.LOG_NAME
+    path.parent.mkdir(parents=True)
+
+    def frame(*records) -> bytes:
+        return zstandard.ZstdCompressor().compress("".join(json.dumps(r) + "\n" for r in records).encode())
+
+    call = {"message": {"content": [{"type": "tool-call", "id": "c1", "name": "shell", "arguments": "{}"}]}}
+    start = frame({"type": "session"}, {"type": "turn/start", "time": 1_000_000, "data": {}})
+    path.write_bytes(start)
+    assert deepseek_harness.activity(path).state == "thinking"
+    tool = frame({"type": "assistant/message", "time": 1_001_000, "data": call})
+    with open(path, "ab") as fh:
+        fh.write(tool[:5])  # a frame being written is read once it is whole
+    assert deepseek_harness.activity(path).state == "thinking"
+    with open(path, "ab") as fh:
+        fh.write(tool[5:])
+    assert deepseek_harness.activity(path).tool == "shell"
+    with open(path, "ab") as fh:
+        fh.write(frame({"type": "turn/end", "time": 1_002_000, "data": {}}))
+    assert deepseek_harness.activity(path) is None
+    # Written again from the start: read whole again.
+    path.write_bytes(frame({"type": "session", "id": "other"}, {"type": "turn/start", "time": 2_000_000, "data": {}}))
+    assert deepseek_harness.activity(path).since == 2000.0
+
+
+def test_other_apps_calls_are_written_as_openprograms_own_tools() -> None:
+    from openprogram.state.store.session.external_import.model import ExternalSession, ToolBlock, Turn
+    from openprogram.state.store.session.external_import.tool_names import name_tools
+
+    def named(agent, name, args, result=None):
+        turn = Turn(user_text="go", blocks=[ToolBlock("c1", name, args, result)])
+        [block] = name_tools(ExternalSession(agent=agent, source_id="x", path=Path("x"), turns=[turn])).turns[0].blocks
+        return block.name, block.arguments, block.result
+
+    assert named("antigravity", "run_command", {"CommandLine": "ls", "Cwd": "/w"}) == (
+        "bash", {"command": "ls", "workdir": "/w"}, None)
+    assert named("antigravity", "read_file", {"Path": "/a.py", "StartLine": 3, "EndLine": 7})[:2] == (
+        "read", {"file_path": "/a.py", "offset": 3, "limit": 5})
+    assert named("antigravity", "edit_file", {"Path": "/a.py", "Target": "x", "Replacement": "y"})[:2] == (
+        "edit", {"file_path": "/a.py", "old_string": "x", "new_string": "y"})
+    assert named("cursor", "run_terminal_command_v2", {"command": "make", "cwd": "/w"}, '{"output": "ok"}') == (
+        "bash", {"command": "make", "workdir": "/w"}, "ok")
+    assert named("cursor", "todo_write", {"merge": True},
+                 '{"finalTodos": [{"content": "a", "status": "in_progress"}]}')[:2] == (
+        "todo_write", {"todos": [{"content": "a", "status": "in_progress"}]})
+    assert named("cursor", "mcp-codegraph-codegraph_explore",
+                 {"serverIdentifier": "user-codegraph", "toolName": "explore", "args": {"query": "q"}})[:2] == (
+        "mcp__codegraph__explore", {"query": "q"})
+    assert named("hermes", "search_files", {"pattern": "*.py", "target": "files", "path": "."})[:2] == (
+        "glob", {"pattern": "*.py", "path": "."})
+    assert named("hermes", "patch", {"mode": "replace", "path": "/a", "old_string": "x", "new_string": "y"})[0] == "edit"
+    assert named("codex", "exec_command", {"cmd": "ls"})[:2] == ("bash", {"command": "ls"})
+    # A subagent's call, and a tool with no counterpart, keep their app's names.
+    assert named("antigravity", "invoke_subagent", {"Prompt": "p"})[0] == "invoke_subagent"
+    assert named("cursor", "task_v2", {"prompt": "p"})[0] == "task_v2"
+
+
+def test_a_conversation_synced_with_its_apps_tool_names_is_named_again_once(tmp_path, store, monkeypatch) -> None:
+    from openprogram.state.store.session.external_import import service
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    app = _Antigravity(tmp_path)
+    follower = Follower(claude_home=tmp_path / "claude", claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+                        codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
+                        store=store, ledger_root=tmp_path / "ledger")
+    app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nls\n</USER_REQUEST>"),
+               _step(1, "MODEL", "PLANNER_RESPONSE", 1, tool_calls=[{"name": "run_command", "args": {"CommandLine": "ls"}}]),
+               _step(2, "MODEL", "GENERIC", 2, content="a.py"),
+               _step(3, "MODEL", "PLANNER_RESPONSE", 3, content="There is a.py.")])
+    follower.wake(everything=True)
+    [session_id] = [s["id"] for s in store.list_sessions(limit=10)]
+    [tool] = [n for n in store.get_nodes(session_id) if n.metadata and n.metadata.get("tool_call_id")]
+    assert (tool.name, tool.input) == ("bash", {"command": "ls"})
+    # As a sync before the names were written: the app's names, not yet repaired.
+    store.update_node(session_id, tool.id, name="run_command", input={"CommandLine": "ls"})
+    row = store.get_session(session_id)
+    store.update_session(session_id, imported_from={**row["imported_from"], "named": False})
+    follower.wake(everything=True)
+    [tool] = [n for n in store.get_nodes(session_id) if n.metadata and n.metadata.get("tool_call_id")]
+    assert (tool.name, tool.input) == ("bash", {"command": "ls"})
+    assert store.get_session(session_id)["imported_from"]["named"] is True
+
+
+def test_a_conversation_deleted_in_its_app_is_archived_here_and_comes_back_with_it(tmp_path, store, monkeypatch) -> None:
+    import shutil
+    from openprogram.state.store.session.external_import import service
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    app = _Antigravity(tmp_path)
+    other = app.home / "brain" / "conv-2" / ".system_generated" / "logs" / "transcript_full.jsonl"
+    other.parent.mkdir(parents=True)
+    _write(other, [_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nhi\n</USER_REQUEST>"),
+                   _step(1, "MODEL", "PLANNER_RESPONSE", 1, content="Hello.")], "a")
+    app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nls\n</USER_REQUEST>"),
+               _step(1, "MODEL", "PLANNER_RESPONSE", 1, content="Done.")])
+    follower = Follower(claude_home=tmp_path / "claude", claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+                        codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
+                        store=store, ledger_root=tmp_path / "ledger")
+    follower.wake(everything=True)
+    from openprogram.state.store.session.external_import.ledger import Ledger
+    session_id = Ledger(tmp_path / "ledger").load().get("antigravity", "conv-1")["session_id"]
+    kept = shutil.copytree(app.home / "brain" / "conv-1", tmp_path / "kept")
+    shutil.rmtree(app.home / "brain" / "conv-1")
+    follower.wake(everything=True)
+    assert store.get_session(session_id)["archived"]
+    shutil.copytree(kept, app.home / "brain" / "conv-1")
+    follower.wake(everything=True)
+    assert not store.get_session(session_id)["archived"]
+    # Taken out of the archive here while the app has it no more: it stays out.
+    shutil.rmtree(app.home / "brain" / "conv-1")
+    follower.wake(everything=True)
+    store.update_session(session_id, archived=False)
+    follower.wake(everything=True)
+    assert not store.get_session(session_id)["archived"]

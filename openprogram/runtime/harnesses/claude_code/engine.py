@@ -42,6 +42,10 @@ _OWN_TURNS_KEPT = 1000
 _OWN_SAVE_SECONDS = 1.0
 #: How long after a ``result`` a turn waits for the turn a message it sent mid-turn started.
 _STEER_FOLLOW_SECONDS = 120.0
+#: How often a turn waiting for the Claude app's own turn in the session looks again.
+APP_WAIT_SECONDS = 0.5
+#: How long after that turn ends the app sync is given to write it here.
+APP_SYNCED_SECONDS = 1.0
 #: How long after a ``result`` a turn that took steering watches for such a turn to begin, when
 #: Claude Code began a message after the steering (its request may have gone out before it).
 _STEER_QUIET_SECONDS = 3.0
@@ -469,6 +473,32 @@ class ClaudeTurn:
         client.pool().put(key, live)
         return live, note
 
+    def _wait_for_app(self) -> None:
+        """Wait while the Claude app or a terminal is still answering in this conversation's
+        Claude Code session.
+
+        Two processes writing one session would fork it; the message sent here goes
+        in once the other turn ends (Claude Code's registry says ``idle``,
+        ``claude_live.registry``) and the app sync has written that turn here, so
+        the handoff is planned from it. A Stop ends the wait and the turn."""
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.state.store.session.external_import.claude_live import registry
+        records = handoff.read_records(default_db(), self.req.session_id, PROVIDER)
+        sessions = {str(r["thread_id"]) for r in records.values() if isinstance(r, dict) and r.get("thread_id")}
+        if not sessions:
+            return
+        waited = False
+        while not self.cancel_event.is_set():
+            ours = client.pool().pids()
+            found = registry()
+            if not any((found.get(s) or {}).get("status") == "busy" and found[s].get("pid") not in ours
+                       for s in sessions):
+                break
+            waited = True
+            self.cancel_event.wait(APP_WAIT_SECONDS)
+        if waited:
+            self.cancel_event.wait(APP_SYNCED_SECONDS)
+
     def run(self) -> tuple[str, dict, list[dict]]:
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
@@ -478,6 +508,7 @@ class ClaudeTurn:
                            reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
         key = f"{self.req.session_id}:{handoff.branch_key(self.req)}"
         client.pool().wait_closed(key, self.cancel_event)
+        self._wait_for_app()
         if self.cancel_event.is_set():
             return "", self.usage, self.tool_calls  # stopped before it started
         live: Optional[client.Live] = None

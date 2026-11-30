@@ -5,7 +5,7 @@ import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onChanged } from "@/lib/net/ws/changes";
 import { sendRuntimeCommand } from "./session-load";
 import { registerSessionHistory } from "@/lib/chat/history/session-history";
-import { seedTurnWindow } from "./session-history-loader";
+import { seedWholeRead } from "./session-history-loader";
 import type { TurnWindow, WireTurn } from "@/lib/chat/history/history-window";
 export { loadOlderSessionHistory } from "./session-history-loader";
 /**
@@ -501,9 +501,9 @@ export function loadSessionData(data: LegacyConv): void {
   }
   const turns = (data.turns as WireTurn[] | undefined) ?? [];
   const window = data.window as TurnWindow | undefined;
-  const served = rowsOfTurns(turns);
-  if (window) seedTurnWindow(id, turns, window);
-  registerSessionHistory(id, window);
+  // A conversation still held keeps the older pages it read (seedWholeRead).
+  const served = window ? seedWholeRead(id, turns, window) : rowsOfTurns(turns);
+  if (!window) registerSessionHistory(id, window);
   const map = convs();
   // Merge data into existing conv. data 里没有的字段 (例如 created_at)
   // 不该被覆盖为 undefined; 显式 filter 一下 data 里的 undefined 值.

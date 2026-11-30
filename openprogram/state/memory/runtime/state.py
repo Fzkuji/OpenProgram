@@ -57,6 +57,12 @@ class RuntimeState:
     local_batches: int = 0
     local_tokens: int = 0
     last_global_at: str | None = None
+    # The commit the last organize pass ran up to; the next pass organizes
+    # the Topic files changed since. None: no pass has run yet.
+    last_organized_commit: str | None = None
+    # Files in scope of a pass that failed or never reached them: the
+    # next pass starts with them.
+    organize_pending: list[str] = field(default_factory=list)
 
 
 class RuntimeStateStore:

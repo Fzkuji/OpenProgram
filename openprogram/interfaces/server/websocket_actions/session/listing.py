@@ -40,6 +40,7 @@ def build_sessions_list(*, local_only: bool = False) -> list[dict]:
     from openprogram.runtime.context.session_database import default_db
     _proj_map, _default_proj = _project_name_map()
 
+    from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
     rows = default_db().list_sessions(limit=10_000, include_archived=True)
     conv_list: list[dict] = []
     for row in rows:
@@ -72,6 +73,8 @@ def build_sessions_list(*, local_only: bool = False) -> list[dict]:
             "sort_at": row.get("sort_at") or 0,
             "sort_since": row.get("sort_since") or 0,
             "project": _proj_map.get(sid, _default_proj),
+            # Being answered in its own app now (the Claude app, Codex): what it is doing.
+            "app_activity": app_activity(sid),
         })
     if not local_only:
         from openprogram.interfaces.server.remote_machines.links import remote_session_rows

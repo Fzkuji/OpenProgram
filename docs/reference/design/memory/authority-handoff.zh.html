@@ -49,7 +49,8 @@
 </ul>
 
 <h2 id="the-memory-writer">记忆写入器</h2>
-<p>跟随默认聊天 Agent 的 provider、模型和凭据；<code translate="no">memory.writer.model</code> 可在 Web 设置里实时覆盖。默认不用便宜模型，弱模型会误读整理指令。provider 和 session watcher 都把未知异常视为不可重试，只有明确分类的瞬时异常才重试。</p>
+<p>每个对话用它聊天的模型、以用户的凭据写入；整理用最近使用的模型，再默认 Agent 的。<code translate="no">memory.writer.model</code> 可在 Web 设置里实时覆盖。</p>
+<p>默认不另用便宜模型，弱模型会误读整理指令；新模型用 <code translate="no">scripts/benchmarks/memory_models.py</code> 检查。provider 和 session watcher 都把未知异常视为不可重试，只有明确分类的瞬时异常才重试。</p>
 
 <h2 id="read-scoping">读取范围：写时打标，读时过滤</h2>
 <p>已设计，未实现（见<a href="#implementation-status">状态</a>）。可见性在写入时决定一次并存在内容上。读取带请求方档位，不重算权限，也不查配对存储，沿用 LangGraph 的 store 模型。</p>

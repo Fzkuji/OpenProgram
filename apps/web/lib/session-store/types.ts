@@ -5,6 +5,7 @@
 
 import type { RowKind, RowOrigin } from "../chat/transcript/wire-types.generated";
 import type { FailureCause } from "../models/provider-state";
+import type { McpAppPayload } from "../chat/mcp-apps/bridge";
 
 export type MessageStatus =
   | "pending"
@@ -491,6 +492,9 @@ export interface AssistantBlock {
   is_error?: boolean;
   /** Tool block: the provider ran this call itself (provider web search). */
   provider_executed?: boolean;
+  /** Tool block: the MCP tool's interactive view, drawn in the call's card
+   *  (lib/chat/mcp-apps/bridge.ts). */
+  mcp_app?: McpAppPayload;
   /** Text block: sources the provider cited for this text. */
   citations?: Citation[];
   outcome?: "not_started" | "failed" | "cancelled" | "completed" | "unknown" | "waiting" | "recovered";

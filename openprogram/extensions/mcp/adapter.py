@@ -48,6 +48,11 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     """
     namespaced = namespace_tool_name(client.config.name, tool.name)
     description = (tool.description or tool.title or namespaced).strip()
+    from .apps import visibility
+    if "model" not in visibility(tool):
+        # A tool only its view calls (MCP Apps ``visibility: ["app"]``) is not
+        # offered to the model; ``apps.call_from_app`` runs it.
+        return None
 
     parameters = normalize_input_schema(tool.inputSchema)
     if parameters is None:
@@ -62,11 +67,26 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
                         cancel_event,
                         on_update_cb) -> AgentToolResult:
         import asyncio
+        from .apps import app_view, resource_uri, with_result
+        # A tool with a view (MCP Apps): the view is read while the call
+        # runs and shown as its progress, so the card has it, with the
+        # call's input, before the result lands.
+        view_task = asyncio.ensure_future(app_view(client, tool)) if resource_uri(tool) else None
+        call_task = asyncio.ensure_future(client.call_tool(tool.name, args))
         try:
-            result = await client.call_tool(tool.name, args)
+            if view_task is not None:
+                await asyncio.wait({view_task, call_task}, return_when=asyncio.FIRST_COMPLETED)
+                if view_task.done() and not call_task.done() and view_task.result() and on_update_cb:
+                    on_update_cb(AgentToolResult(content=[], details={"mcp_app": view_task.result()}))
+            result = await call_task
         except asyncio.CancelledError:
+            for task in (view_task, call_task):
+                if task is not None:
+                    task.cancel()
             raise
         except Exception as e:  # noqa: BLE001
+            if view_task is not None:
+                view_task.cancel()
             return AgentToolResult(
                 content=[TextContent(text=(
                     f"[mcp error] {client.config.name}__{tool.name}: "
@@ -75,8 +95,12 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
                 details={"mcp_server": client.config.name},
                 is_error=True,
             )
-        return convert_call_result(result, server=client.config.name,
-                                    tool_name=tool.name)
+        converted = convert_call_result(result, server=client.config.name,
+                                        tool_name=tool.name)
+        view = await view_task if view_task is not None else None
+        if view is not None:
+            converted.details["mcp_app"] = with_result(view, result)
+        return converted
 
     # Deferred-loading policy (mirrors claude-code's isDeferredTool):
     #
@@ -89,7 +113,7 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     #      catalog, the LLM fetches the schema via `tool_search` when
     #      it actually wants to use the tool. This is what keeps a
     #      35-tool Linear server from blowing 20k tokens per request.
-    meta = getattr(tool, "_meta", None) or {}
+    meta = tool.meta if isinstance(getattr(tool, "meta", None), dict) else {}
     always_load_tool = (
         client.config.always_load
         or meta.get("anthropic/alwaysLoad") is True

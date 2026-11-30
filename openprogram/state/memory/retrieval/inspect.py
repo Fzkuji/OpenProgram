@@ -553,6 +553,7 @@ def _present(hit: dict[str, Any]) -> dict[str, Any]:
     keep = (
         "event_id", "path", "line", "headings", "date", "dates",
         "content", "refs", "origin", "final_score", "score", "similarity",
+        "coverage",
     )
     result = {key: hit[key] for key in keep if key in hit}
     if "event_id" not in result and hit.get("event"):

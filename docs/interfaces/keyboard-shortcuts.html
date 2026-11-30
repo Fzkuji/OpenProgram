@@ -1,0 +1,64 @@
+<title>Keyboard shortcuts</title>
+<meta name="description" content="Change any shortcut of the Web UI, the desktop App and the TUI in Settings, with /keybindings, or in one keybindings.json file.">
+<meta name="covers" content="apps/web/lib/keybindings/ apps/web/components/settings/sections/keyboard-settings.tsx openprogram/state/keybinding_actions.json openprogram/state/keybindings.py openprogram/runtime/commands/keybindings.py apps/cli/src/keybindings/ apps/cli/src/components/KeyRecorder.tsx">
+<h1>Keyboard shortcuts</h1>
+<svg class="fig-wide" viewBox="0 0 680 170" role="img" aria-label="Settings, Keyboard shortcuts. A row reads Open the command palette with the key Command K. Clicking the key turns it into Press keys; pressing Command J there shows Used by New chat with Replace and Cancel under it.">
+<rect class="tile" x="0" y="10" width="680" height="44" rx="8"/>
+<text x="16" y="37">Open the command palette</text>
+<rect class="tone-plain" x="520" y="20" width="96" height="24" rx="6"/>
+<text class="mid" x="568" y="37">⌘K</text>
+<text class="t-soft" x="640" y="37">⋯</text>
+<rect class="tile" x="0" y="66" width="680" height="44" rx="8"/>
+<text x="16" y="93">Open the command palette</text>
+<rect class="tone-purple" x="520" y="76" width="96" height="24" rx="6"/>
+<text class="mid" x="568" y="93">Press keys…</text>
+<rect class="tile" x="0" y="122" width="680" height="44" rx="8"/>
+<text x="16" y="149">Open the command palette</text>
+<rect class="tone-coral" x="520" y="132" width="96" height="24" rx="6"/>
+<text class="mid" x="568" y="149">⌘J</text>
+<text class="t-soft" x="250" y="149">Used by New chat</text>
+<text x="380" y="149">Replace · Cancel</text>
+</svg>
+<p class="note">Settings → Keyboard shortcuts. Click a key, press the new one; Esc cancels.</p>
+
+<h2>Change a key</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web and App</th><td>Settings → Keyboard shortcuts, or <code translate="no">/keybindings</code> in the message input. Search by name or key. The ⋯ menu adds a second key, removes the key or resets the action; Reset all at the top undoes every change.</td></tr>
+<tr><th scope="row">TUI</th><td><code translate="no">/keybindings</code> or <code translate="no">?</code> on an empty input lists every action with the keys in force. Enter on one records its new key.</td></tr>
+<tr><th scope="row">Any chat</th><td><code translate="no">/keybindings set ACTION KEYS</code>, <code translate="no">add ACTION KEYS</code>, <code translate="no">remove ACTION</code>, <code translate="no">reset ACTION</code>, <code translate="no">reset all</code>; <code translate="no">/keybindings</code> alone lists what is changed</td></tr>
+<tr><th scope="row">By hand</th><td><code translate="no">~/.openprogram/keybindings.json</code>, below. Windows that are open pick up the change.</td></tr>
+</tbody>
+</table>
+
+<h2>A key someone else has</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">A built-in key</th><td>The row says who has it. Replace takes it; that action keeps its other keys.</td></tr>
+<tr><th scope="row">Two of your own</th><td>From the file, both keep the key and both rows show the conflict until one changes</td></tr>
+<tr><th scope="row">Different places</th><td>No conflict: F can find in the conversation and still focus the agent in the run graph</td></tr>
+</tbody>
+</table>
+
+<h2>The file</h2>
+<pre translate="no" tabindex="0">{
+  "app.commandPalette": "mod+p",
+  "chat.find": ["mod+f", "ctrl+s"],
+  "tabs.reopen": "mod+k mod+t",
+  "app.toolsExpand": "ctrl+t",
+  "input.queue": "none"
+}</pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">mod</code></th><td>⌘ on macOS, Ctrl on Windows and Linux and in every terminal, so one file fits every computer</td></tr>
+<tr><th scope="row">Modifiers</th><td><code translate="no">ctrl</code>, <code translate="no">alt</code> (<code translate="no">option</code>), <code translate="no">shift</code>, <code translate="no">cmd</code> (the Windows or Super key off macOS)</td></tr>
+<tr><th scope="row">Two keys</th><td><code translate="no">"mod+k mod+t"</code>: press one, then the other. The first needs a modifier. Menu items and hold-to-talk take one key.</td></tr>
+<tr><th scope="row"><code translate="no">"none"</code></th><td>The action has no key</td></tr>
+<tr><th scope="row">One file</th><td>The Web UI, the App and the TUI read it; an action only one of them has is left to that one</td></tr>
+</tbody>
+</table>
+<p class="note">A line the file cannot use (an unknown action, an unreadable key) is skipped and the rest applies; the TUI reports it in the transcript. Ctrl+C in the TUI cannot be changed.</p>
+<p class="next"><a href="tui.html">TUI keys and commands</a></p>

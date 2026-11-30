@@ -18,7 +18,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { useUserProfile } from "@/lib/prefs/user-profile";
 import { useTranslation } from "@/lib/i18n";
-import { Avatar } from "@/components/avatar";
+import { Avatar } from "@/components/avatar/avatar";
 import {
   type AnimatedNavIconHandle,
   BookTextIcon,

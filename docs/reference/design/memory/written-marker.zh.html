@@ -65,7 +65,8 @@
 <thead><tr><th scope="col">写入器结果</th><th scope="col">审计判断</th><th scope="col">这一批</th></tr></thead>
 <tbody>
 <tr><th scope="row">改了主题文件</th><td><code translate="no">_changed_files</code>：有 <code translate="no">status == "ok"</code> 的 <code translate="no">commit</code> 条目</td><td>标记</td></tr>
-<tr><th scope="row">判定没有值得保留的</th><td><code translate="no">_declined</code>：有收尾的 <code translate="no">agent</code> 条目，且 <code translate="no">Write</code>、<code translate="no">Edit</code>、<code translate="no">shell</code>、<code translate="no">commit</code> 无失败</td><td>标记。不标记会永远返回，并显示成 <code translate="no">WRITER_NO_PROGRESS</code>。</td></tr>
+<tr><th scope="row">提取什么也没找到</th><td><code translate="no">extract_facts</code> 返回空列表；写入运行不启动</td><td>标记，同拒写的批次</td></tr>
+<tr><th scope="row">判定没有值得保留的</th><td><code translate="no">_declined</code>：有收尾的 <code translate="no">agent</code> 条目，且 <code translate="no">Write</code>、<code translate="no">Edit</code>、<code translate="no">Delete</code>、<code translate="no">commit</code> 无失败</td><td>标记。不标记会永远返回，并显示成 <code translate="no">WRITER_NO_PROGRESS</code>。</td></tr>
 <tr><th scope="row">其他</th><td>闭包返回 <code translate="no">None</code></td><td>不标记，重试</td></tr>
 </tbody>
 </table>

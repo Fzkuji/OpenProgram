@@ -2,6 +2,7 @@
 import "@/lib/net/ws/ws-events";
 import type { DesktopAttentionApi, DesktopBrowserDataApi, DesktopBrowserImportApi, DesktopDownloadsApi, DesktopHistoryApi, DesktopMainMenuApi, DesktopNativeMenuApi, DesktopTerminalApi, DesktopThemeApi, DesktopUpdateApi, DesktopWebTabApi } from "@/lib/desktop/desktop-bridge-types";
 import type { DesktopTabTransferApi } from "@/lib/desktop/desktop-transfer-types";
+import type { DesktopKeybindings } from "@/lib/keybindings/desktop";
 
 
 
@@ -94,6 +95,10 @@ export interface DesktopBridge {
    *  over the desktop app window an Agent controls, or take it down.
    *  Absent in shells older than this build. */
   nativeControl?(control: NativeControl): void;
+  /** The keys in force: the main process rebuilds the App menu, moves the
+   *  system-wide screenshot key and matches web page keys with them
+   *  (lib/keybindings/desktop.ts, apps/desktop/main/keybindings.js). */
+  setKeybindings?(keys: DesktopKeybindings): void;
   /** The floating bar of a demonstration recording. Absent in shells older
    *  than this build and on platforms without a recorder. */
   recording?: DesktopRecordingApi;

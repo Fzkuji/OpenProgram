@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
   BlocksIcon,
@@ -44,6 +44,8 @@ export function CapabilitiesPage() {
   const { t, text } = useTranslation();
   const [kind, setKind] = useState(() => kindFromPath(pathname));
   const [query, setQueryState] = useState(persistedQuery);
+  // The field takes each key at once; the lists filter a render behind.
+  const listQuery = useDeferredValue(query);
   const [mcpReloadNonce, setMcpReloadNonce] = useState(0);
   const [programReloadNonce, setProgramReloadNonce] = useState(0);
   if (typeof window !== "undefined") {
@@ -125,26 +127,26 @@ export function CapabilitiesPage() {
         {kind === "programs" && (
           <ProgramsPage
             embedded
-            query={query}
+            query={listQuery}
             reloadNonce={programReloadNonce}
           />
         )}
         {kind === "plugins" && (
           <PluginsPage
             embedded
-            query={query}
+            query={listQuery}
           />
         )}
         {kind === "skills" && (
           <SkillsPage
             embedded
-            query={query}
+            query={listQuery}
           />
         )}
         {kind === "mcp" && (
           <McpPage
             embedded
-            query={query}
+            query={listQuery}
             reloadNonce={mcpReloadNonce}
           />
         )}

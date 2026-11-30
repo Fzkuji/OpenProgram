@@ -78,6 +78,9 @@ def resolve_path(file_path: str) -> tuple[str, Optional[str]]:
         Path(file_path).resolve().relative_to(Path(wt_real).resolve())
         return file_path, None
     except ValueError:
+        if _in_reference(file_path):
+            # A registered reference is meant to be read from here.
+            return file_path, None
         msg = (
             f"[outside worktree] {file_path!r} is outside the active "
             f"worktree {wt!r}; proceeding anyway."
@@ -86,6 +89,16 @@ def resolve_path(file_path: str) -> tuple[str, Optional[str]]:
         return file_path, msg
     except Exception:
         return file_path, None
+
+
+def _in_reference(file_path: str) -> bool:
+    from openprogram.state.directory_references import list_references
+    target = os.path.realpath(file_path)
+    for item in list_references():
+        root = os.path.realpath(item.path)
+        if target == root or target.startswith(root.rstrip(os.sep) + os.sep):
+            return True
+    return False
 
 
 def default_root() -> str:

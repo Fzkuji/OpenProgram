@@ -49,15 +49,21 @@ export function fmtCount(n: number | null | undefined): string {
 
 const CURRENCY: Record<string, string> = { usd: "$", cny: "¥", eur: "€" };
 
+// Made once: `toLocaleString` with options builds a new formatter on every
+// call, and the provider cards format an amount per credential each render.
+const MONEY_WHOLE = new Intl.NumberFormat("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+const MONEY_CENTS = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const CREDITS = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+
 /** An amount in its unit: "$18.42", "-¥0.26", "1,200 credits". */
 export function fmtAmount(amount: number | null | undefined, unit = "usd"): string {
   if (amount == null || !Number.isFinite(amount)) return "—";
   const symbol = CURRENCY[unit.toLowerCase()];
   if (symbol) {
-    const digits = Math.abs(amount) >= 1000 ? 0 : 2;
-    return (amount < 0 ? "-" : "") + symbol + Math.abs(amount).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    const money = Math.abs(amount) >= 1000 ? MONEY_WHOLE : MONEY_CENTS;
+    return (amount < 0 ? "-" : "") + symbol + money.format(Math.abs(amount));
   }
-  if (unit === "credits") return `${amount.toLocaleString("en-US", { maximumFractionDigits: 2 })} credits`;
+  if (unit === "credits") return `${CREDITS.format(amount)} credits`;
   return fmtCount(amount);
 }
 

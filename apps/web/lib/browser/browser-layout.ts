@@ -1,3 +1,6 @@
+import { actionFires, type ResolvedBindings } from "../keybindings/core.ts";
+import { strokeMatches, type KeyEventLike } from "../keybindings/keyboard-event.ts";
+
 export const BROWSER_MEDIUM_MAX_WIDTH = 719;
 export const BROWSER_NARROW_MAX_WIDTH = 519;
 
@@ -26,24 +29,21 @@ export function browserResponsiveMenuItems(
   };
 }
 
-export function browserPageShortcut(input: {
-  key: string;
-  metaKey: boolean;
-  ctrlKey: boolean;
-}): "find" | "zoom-in" | "zoom-out" | "reset-zoom" | "print" | "focus-address" | "back" | "forward" | null {
-  if (!input.metaKey && !input.ctrlKey) return null;
-  switch (input.key.toLowerCase()) {
-    case "f": return "find";
-    case "l": return "focus-address";
-    case "[": return "back";
-    case "]": return "forward";
-    case "+":
-    case "=": return "zoom-in";
-    case "-": return "zoom-out";
-    case "0": return "reset-zoom";
-    case "p": return "print";
-    default: return null;
-  }
+export type BrowserPageAction = "find" | "zoom-in" | "zoom-out" | "reset-zoom" | "print" | "focus-address" | "back" | "forward";
+
+/** The web page tab's keys: the `webpage.*` actions of the shortcut table.
+ *  Reload is left to the App menu, which reloads the active page. */
+const PAGE_ACTIONS: ReadonlyArray<[string, BrowserPageAction]> = [
+  ["webpage.find", "find"], ["webpage.focusAddress", "focus-address"], ["webpage.back", "back"],
+  ["webpage.forward", "forward"], ["webpage.zoomIn", "zoom-in"], ["webpage.zoomOut", "zoom-out"],
+  ["webpage.resetZoom", "reset-zoom"], ["webpage.print", "print"],
+];
+
+/** The page action a key press fires with `resolved`'s keys, or null. */
+export function browserPageShortcut(input: KeyEventLike, resolved: ResolvedBindings): BrowserPageAction | null {
+  const test = (stroke: Parameters<typeof strokeMatches>[0]) => strokeMatches(stroke, input);
+  for (const [id, action] of PAGE_ACTIONS) if (actionFires(resolved, id, test, null)) return action;
+  return null;
 }
 
 /** How a resting address field shows a URL: the host stands out and the
@@ -63,10 +63,4 @@ export function addressDisplayParts(value: string): { secure: boolean; host: str
     host: parsed.host,
     rest: `${path}${parsed.search}${parsed.hash}`,
   };
-}
-
-/** A shortcut as the platform writes it: ⌘[ on macOS, Ctrl+[ elsewhere. */
-export function shortcutHint(key: string, { shift = false, mac }: { shift?: boolean; mac: boolean }): string {
-  if (mac) return `${shift ? "⇧" : ""}⌘${key}`;
-  return `Ctrl+${shift ? "Shift+" : ""}${key}`;
 }

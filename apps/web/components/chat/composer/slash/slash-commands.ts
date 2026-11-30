@@ -9,6 +9,7 @@
 import { translateText } from "@/lib/i18n";
 import { showToast } from "@/lib/format-utils/toast";
 import { openRewindPicker } from "@/lib/chat/rewind/rewind-actions";
+import { navigate } from "@/lib/nav/navigate";
 
 export interface SlashContext {
   sessionId: string | null;
@@ -77,6 +78,16 @@ export const SLASH_COMMANDS: SlashCommand[] = [
         session_id: sessionId,
         ...(Number.isFinite(n) && n > 0 ? { keep_recent_tokens: n } : {}),
       });
+    },
+  },
+  {
+    // The shared registry's /keybindings (runtime/commands/keybindings.py)
+    // shows and edits the file in text; here it opens the Settings page.
+    name: "/keybindings",
+    description: "Show or change keyboard shortcuts (Settings → Keyboard shortcuts)",
+    run() {
+      navigate("/settings/keyboard");
+      return true;
     },
   },
   {

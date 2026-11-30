@@ -32,6 +32,11 @@ export interface ConvRowActivity {
   time: string;
 }
 
+/** The hover marquee's mask while the title scrolls (list-row.css). */
+const MASK_SCROLLING = "title-fade-scrolling";
+/** The title at rest; the marquee returns it here. */
+const TITLE_REST = { transform: "translateX(0)", transition: "transform 200ms ease" } as const;
+
 export function ConvItem({
   conv,
   label,
@@ -116,7 +121,6 @@ export function ConvItem({
   // styles/base/list-row.css 的 .title-fade 里，过渡也在那儿——渐变值本身不可插值，
   // 靠注册过的 --fade-a / --fade-b 百分比属性做动画。
   const maskHover = "title-fade";
-  const maskScrolling = "title-fade title-fade-scrolling";
 
   // running → finishing edge animation (unchanged from before).
   const prevRunning = useRef(running);
@@ -137,7 +141,9 @@ export function ConvItem({
   const labelOuterRef = useRef<HTMLSpanElement | null>(null);
   const labelInnerRef = useRef<HTMLSpanElement | null>(null);
   const marqueeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [marqueeShift, setMarqueeShift] = useState(0);
+  // The scroll is set on the two spans directly, not through React state: a
+  // hover is no reason to re-render the row (and the pointer resting on a
+  // row for a second would otherwise commit the sidebar twice).
   // 悬停 1s 后开滚（延迟放 JS 定时器里，让左缘渐隐罩和滚动同帧切换）。
   function measureMarquee() {
     if (marqueeTimer.current) clearTimeout(marqueeTimer.current);
@@ -154,13 +160,22 @@ export function ConvItem({
       // 渐隐），不再多滚。
       const reserve = 36;
       const shift = sw - (w - reserve);
-      if (shift > 4) setMarqueeShift(shift);
+      if (shift <= 4) return;
+      outer.classList.add(MASK_SCROLLING);
+      // 速度约 40px/s（延迟已在定时器里）。
+      inner.style.transition = `transform ${Math.max(600, shift * 25)}ms linear`;
+      inner.style.transform = `translateX(-${shift}px)`;
     }, 1000);
   }
   function stopMarquee() {
     if (marqueeTimer.current) clearTimeout(marqueeTimer.current);
     marqueeTimer.current = null;
-    setMarqueeShift(0);
+    const outer = labelOuterRef.current;
+    const inner = labelInnerRef.current;
+    if (!outer || !inner || !outer.classList.contains(MASK_SCROLLING)) return;
+    outer.classList.remove(MASK_SCROLLING);
+    inner.style.transition = TITLE_REST.transition;
+    inner.style.transform = TITLE_REST.transform;
   }
   useEffect(() => stopMarquee, []);
   const carried = dragProps?.["data-dragging"] === true;
@@ -213,6 +228,7 @@ export function ConvItem({
         label={agent ? <AgentCard conv={conv} agent={agent} zh={locale === "zh"} /> : null}>
       <div
         ref={rowRef}
+        data-conv-row={conv.id}
         className={`${base} ${colorCls} ${stateCls}`}
         // Two lines: the row grows to fit them.
         style={activity ? { height: "auto", alignItems: "flex-start" } : undefined}
@@ -311,20 +327,12 @@ export function ConvItem({
             {conv.channel ? <ChannelLogo channel={conv.channel} size={14} /> : null}
             <span
               ref={labelOuterRef}
-              className={`min-w-0 flex-1 overflow-hidden whitespace-nowrap text-fs-base leading-[20px] ${marqueeShift > 0 ? maskScrolling : maskHover}`}
+              className={`min-w-0 flex-1 overflow-hidden whitespace-nowrap text-fs-base leading-[20px] ${maskHover}`}
             >
               <span
                 ref={labelInnerRef}
                 className="inline-block whitespace-nowrap"
-                style={
-                  marqueeShift > 0
-                    ? {
-                        transform: `translateX(-${marqueeShift}px)`,
-                        // 速度约 40px/s（延迟已在定时器里）。
-                        transition: `transform ${Math.max(600, marqueeShift * 25)}ms linear`,
-                      }
-                    : { transform: "translateX(0)", transition: "transform 200ms ease" }
-                }
+                style={TITLE_REST}
               >
                 {label}
               </span>

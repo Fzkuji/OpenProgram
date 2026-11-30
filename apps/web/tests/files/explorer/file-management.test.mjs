@@ -29,6 +29,9 @@ let api;
 try {
   const output = join(temporary, "module.cjs"); writeFileSync(output, bundle.outputFiles[0].text); api = require(output);
 } finally { rmSync(temporary, { recursive: true, force: true }); }
+// linkedom has no layout: a connected element counts as rendered (the file
+// tree skips decoration redraws while it has no box).
+parseHTML("").window.Element.prototype.getClientRects ??= function () { return this.isConnected ? [{}] : []; };
 const noop = () => {};
 const props = { rootName: "Project", rootPath: "/project", searchOpen: true, onSearchOpenChange: noop, query: "", onQueryChange: noop, mode: "filter", onModeChange: noop, fuzzy: true, onFuzzyChange: noop, resultCount: 0, resultIndex: 0, onMoveResult: noop };
 
@@ -272,13 +275,18 @@ test("file tree refresh preserves expanded paths and file sizes, and path copy u
     await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
     assert.equal(sizeRequests, 1, "a visible folder asks for its size once");
     const pulse = () => query('[data-item-section="decoration"] span[style*="--op-size-scanning"]');
+    // Folder sizes are drawn on the next frame, all together.
+    const frame = () => act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
     await act(async()=>sizeWaiters.shift()({state:"partial",bytes:1024,token:"scan"}));
+    await frame();
     assert.match(query('[data-item-path="src/"] [data-item-section="decoration"]').textContent, /1.0 KiB/);
     assert.equal(sizeRequests, 1, "a partial answer is not followed by automatic continue requests");
     await act(async () => api.invalidateFolderSizes(projectId));
+    await frame();
     assert.equal(pulse()?.textContent, "1.0 KiB", "the existing number pulses while it is re-measured");
     holdSize = false;
     await act(async()=>sizeWaiters.shift()({state:"complete",bytes:1024,complete:true}));
+    await frame();
     assert.equal(pulse(), null, "completion stops pulse even when byte value does not change");
     assert.doesNotMatch(query('[data-item-path="src/"] [data-item-section="decoration"]').textContent, /计算中|Calculating|—|…/);
 

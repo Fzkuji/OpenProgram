@@ -16,6 +16,7 @@ turns made in the app after it was first seen are appended to it.
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from pathlib import Path
@@ -217,7 +218,7 @@ REPAIRS_PER_SYNC = 20
 #: How often a conversation's repair is tried before it is left as it is.
 _REPAIR_TRIES = 3
 #: What a conversation synced since both repairs existed is marked with when made.
-REPAIRED = {"unwrapped": True, "pictured": True}
+REPAIRED = {"unwrapped": True, "pictured": True, "named": True}
 
 
 def _repair_once(store, session_id: str, flag: str, budget: list[int], repair: Callable[[dict, dict], dict]) -> None:
@@ -303,6 +304,43 @@ def _picture_once(store, session_id: str, entry: dict, agent: str, source_id: st
     _repair_once(store, session_id, "pictured", budget, repair)
 
 
+def _name_once(store, session_id: str, entry: dict, agent: str, source_id: str,
+               read: Callable[[], ExternalSession], budget: list[int]) -> None:
+    """Show the calls of a conversation synced while they kept their app's names as
+    OpenProgram's own tools (``tool_names``), once: each reply this sync wrote, of a turn
+    still as it was read, gets its calls named again and its text as it reads now."""
+    from .tool_names import name_tools
+    from .writer import _blocks, _tool_node_id
+
+    def repair(_row: dict, _imported: dict) -> dict:
+        session = name_tools(read())
+        prefix = node_prefix(agent, source_id)
+        offset = int(entry.get("offset") or 0)
+        for index, turn in enumerate(session.turns):
+            if not turn.blocks:
+                continue
+            found = store.get_messages_by_id(session_id, [user_id(prefix, index + offset)])
+            if not found or found[0].get("import_fingerprint") != turn.fingerprint():
+                continue  # not the message this turn wrote
+            rid = reply_id(prefix, index + offset)
+            if not store.message_exists(session_id, rid):
+                continue
+            blocks, calls = _blocks(turn)
+            extra = json.dumps({"tool_calls": calls, "blocks": blocks}, ensure_ascii=False, default=str)
+            text = turn.reply_text()
+            store.merge_node(session_id, rid, lambda node, extra=extra, text=text:
+                             {"output": text, "metadata": {**(node.metadata or {}), "extra": extra}}
+                             if (node.metadata or {}).get("source") == "import" else None)
+            taken: set[str] = set()
+            for tool in turn.tools():
+                node_id = _tool_node_id(rid, tool.call_id, taken)
+                if store.message_exists(session_id, node_id):
+                    store.update_node(session_id, node_id, name=tool.name, input=tool.arguments, output=tool.result)
+        return {}
+
+    _repair_once(store, session_id, "named", budget, repair)
+
+
 def _chat_folder(cwd: str) -> bool:
     """A folder an app made for one chat, or a temporary one."""
     import tempfile
@@ -316,7 +354,8 @@ def _chat_folder(cwd: str) -> bool:
     return any(target == root or root in target.parents for root in roots)
 
 
-def _create(store, thread: codex_threads.Thread, session: ExternalSession, agent_id: str) -> str:
+def _create(store, thread: codex_threads.Thread, session: ExternalSession, agent_id: str,
+            open_turn: bool = False) -> str:
     import uuid
     session_id = f"local_{uuid.uuid4()}"
     fields: dict[str, Any] = {"imported_from": {
@@ -329,7 +368,8 @@ def _create(store, thread: codex_threads.Thread, session: ExternalSession, agent
         fields["project_id"] = project_id
     store.create_session(session_id, agent_id, title=session.title or "Codex", source=SOURCE,
                          created_at=session.started_at or time.time(), **fields)
-    last = write_turns(store, session_id, session)
+    last = write_turns(store, session_id, session,
+                       open_turn=len(session.turns) - 1 if open_turn else None)
     if last:
         store.set_head(session_id, last)
         _link(store, session_id, thread, last)
@@ -339,8 +379,9 @@ def _create(store, thread: codex_threads.Thread, session: ExternalSession, agent
 
 
 def _append(store, session_id: str, thread: codex_threads.Thread, session: ExternalSession,
-            entry: dict, since: int = 0) -> int:
-    """Write the turns made outside OpenProgram since the last sync; how many."""
+            entry: dict, since: int = 0, open_turn: bool = False) -> int:
+    """Write the turns made outside OpenProgram since the last sync; how many.
+    ``open_turn``: the last turn is still being answered in Codex, and is written running."""
     row = store.get_session(session_id) or {}
     records = thread_records(row, thread.id)
     own = {t for r in records for t in (r.get("own_turns") or [])}
@@ -363,7 +404,8 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
     with unchanged((HARNESS_PROVIDER, thread.id), since) as still:
         if not still:
             raise Busy()
-        last = write_turns(store, session_id, session, indices=indices, predecessor=after)
+        last = write_turns(store, session_id, session, indices=indices, predecessor=after,
+                           open_turn=len(session.turns) - 1 if open_turn else None)
         if not last:
             return 0
         # The head and record move with the turns, so no engine turn starts between them.
@@ -387,9 +429,22 @@ def _sessions_by_thread(store) -> dict[str, str]:
     return found
 
 
+def _written(thread: codex_threads.Thread) -> float:
+    """When the thread last moved: Codex's state, or its rollout, written all through a turn."""
+    try:
+        return max(thread.updated_at, thread.path.stat().st_mtime)
+    except OSError:
+        return thread.updated_at
+
+
 def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path] = None,
-         agent_id: Optional[str] = None) -> list[dict[str, Any]]:
-    """Bring every changed Codex conversation in; one row per thread that changed."""
+         agent_id: Optional[str] = None, live: Optional[dict[str, Any]] = None,
+         only: Optional[set[str]] = None) -> list[dict[str, Any]]:
+    """Bring every changed Codex conversation in; one row per thread that changed.
+
+    ``live`` names the threads being answered in Codex now (by thread id): the last
+    turn of each is written running, and written again once it ends. ``only`` limits
+    the reading to those threads."""
     from .service import _default_agent_id, _default_store
     home = Path(home or codex.default_home())
     store = store or _default_store()
@@ -398,9 +453,13 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
     if not found:
         return results
     started_here: Optional[dict[str, str]] = None
-    unwraps, pictures = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
+    unwraps, pictures, names = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
     with locked(ledger_root) as ledger:
         for thread in found:
+            if only is not None and thread.id not in only:
+                continue
+            thread.updated_at = _written(thread)
+            open_now = bool(live and thread.id in live)
             entry = ledger.get(CODEX, thread.id) or {}
             seen_at = float(entry.get("last_message_at") or 0)
             session_id = entry.get("session_id")
@@ -410,9 +469,11 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                 _place_once(store, session_id, row, thread.cwd)
                 _unwrap_once(store, session_id, unwraps)
                 _picture_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), pictures)
-            if entry.get("linked") and alive and thread.updated_at <= seen_at + 0.5:
+                _name_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), names)
+            if (entry.get("linked") and alive and thread.updated_at <= seen_at
+                    and bool(entry.get("open")) == open_now):
                 continue
-            if entry.get("empty") and thread.updated_at <= seen_at + 0.5:
+            if entry.get("empty") and thread.updated_at <= seen_at:
                 continue
             from .engine_turns import Busy, is_running, started
             since = started((HARNESS_PROVIDER, thread.id))
@@ -439,14 +500,14 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                     entry = {"turns": len(session.turns)}
                     status = "unchanged"
                 elif not alive:
-                    session_id = _create(store, thread, session, agent_id or _default_agent_id())
+                    session_id = _create(store, thread, session, agent_id or _default_agent_id(), open_now)
                     status, added = "created", len(session.turns)
                 else:
                     if not entry.get("linked"):
                         row = store.get_session(session_id) or {}
                         _link(store, session_id, thread, _tip([], entry.get("last_node_id")) or row.get("head_id") or "ROOT")
                     try:
-                        added = _append(store, session_id, thread, session, entry, since)
+                        added = _append(store, session_id, thread, session, entry, since, open_now)
                     except Busy:
                         # An engine turn started in it since it was read: read it again after.
                         results.append({"thread_id": thread.id, "status": "deferred"})
@@ -461,6 +522,7 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                     "last_fingerprint": session.turns[-1].fingerprint(),
                     "last_digest": session.turns[-1].digest(),
                     "last_message_at": thread.updated_at, "imported_at": time.time(),
+                    **({"open": True} if open_now else {}),
                 })
                 results.append({"thread_id": thread.id, "session_id": session_id, "status": status,
                                 "turns_added": added, "title": remove_secret_values(session.title)})
@@ -468,49 +530,3 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                 _log.warning("Codex thread %s not synced", thread.id, exc_info=True)
                 results.append({"thread_id": thread.id, "status": "failed", "error": str(exc)})
     return results
-
-
-#: How often the Codex state database is checked for a change.
-POLL_SECONDS = 10.0
-
-
-def _stamp(home: Path) -> tuple:
-    db = codex_threads.state_db(home)
-    if db is None:
-        return ()
-    stamps = []
-    for path in (db, db.with_name(db.name + "-wal")):
-        try:
-            stat = path.stat()
-            stamps.append((stat.st_mtime_ns, stat.st_size))
-        except OSError:
-            stamps.append(None)
-    return tuple(stamps)
-
-
-async def run_sync(stop, notify, *, home: Optional[Path] = None) -> None:
-    """Sync at start, then whenever Codex writes its state database, until ``stop``.
-
-    ``notify`` is called after a sync that changed a session."""
-    import asyncio
-    import os
-    if home is None and os.environ.get("PYTEST_CURRENT_TEST"):
-        return  # a test's Worker never reads the person's own Codex
-    home = Path(home or codex.default_home())
-    seen: tuple = ()
-    while not stop.is_set():
-        stamp = _stamp(home)
-        if stamp and stamp != seen:
-            seen = stamp
-            try:
-                results = await asyncio.to_thread(sync, home=home)
-                if any(r.get("status") in ("created", "appended") for r in results):
-                    notify()
-                if any(r.get("status") == "deferred" for r in results):
-                    seen = ()  # a thread left while its engine turn ran is read on the next poll
-            except Exception:  # noqa: BLE001 - the next change tries again
-                _log.warning("Codex conversations not synced", exc_info=True)
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)
-        except asyncio.TimeoutError:
-            pass

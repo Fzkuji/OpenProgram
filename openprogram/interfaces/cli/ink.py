@@ -325,6 +325,9 @@ def _tui_child_environment() -> dict[str, str]:
     # path; _run_ink_child replaces it with a fresh path for every launch.
     env.pop(_TUI_READY_ENV, None)
     env["OPENPROGRAM_STATE_DIR"] = str(get_state_dir())
+    # The interpreter of this CLI, for TUI commands that run in the terminal's
+    # own environment (``/terminal-setup`` runs ``-m openprogram terminal-setup``).
+    env["OPENPROGRAM_CLI_PYTHON"] = sys.executable
     return env
 
 

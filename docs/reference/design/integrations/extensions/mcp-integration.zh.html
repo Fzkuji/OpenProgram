@@ -177,6 +177,7 @@
 <tbody>
 <tr><th scope="row">传输</th><td>stdio、Streamable HTTP、SSE。远程认证：静态 bearer、OAuth 2.1 PKCE。</td></tr>
 <tr><th scope="row">工具、资源、prompt、采样</th><td>已实现。资源和 prompt 元工具复用持久客户端；MCP prompt 与斜杠命令注册表同步。没有配置宿主模型时采样返回结构化错误。</td></tr>
+<tr><th scope="row">MCP Apps</th><td><code translate="no">ui://</code> 资源提供的工具视图显示在网页工具卡片里：<a href="mcp-apps.zh.html">MCP Apps</a>。</td></tr>
 <tr><th scope="row">管理</th><td>添加、移除、重启作用于选中的客户端，不必重启 worker。<code translate="no">server_status()</code> 和服务详情给出就绪、错误、认证状态、工具数和掩码凭据。</td></tr>
 <tr><th scope="row">并发限制</th><td><code translate="no">MCPClient._call_lock</code> 把同一服务的调用串行化；一个慢工具会阻塞同服务的其他调用。</td></tr>
 <tr><th scope="row">工具列表限制</th><td>启动时读一次，不处理 <code translate="no">tools/list_changed</code>。</td></tr>

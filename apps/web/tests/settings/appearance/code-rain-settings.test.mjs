@@ -26,6 +26,7 @@ installLoader({
     "/components/avatar/index.tsx": "export const Avatar = () => null; export const AvatarPicker = () => null;",
     "/components/settings/sections/desktop-attention-section.tsx": "export const DesktopAttentionSection = () => null;",
     "/lib/desktop/desktop-bridge.ts": "export const desktopBridge = () => null;",
+    "/lib/desktop/bridge/bridge-api.ts": "export const desktopBridge = () => null;",
   },
 });
 installDom();

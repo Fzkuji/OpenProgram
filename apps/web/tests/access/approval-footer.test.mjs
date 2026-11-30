@@ -5,6 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { parseHTML } from "linkedom";
+import "../_support/linkedom-react19.mjs";
 
 const webRoot = new URL("../../", import.meta.url);
 registerHooks({

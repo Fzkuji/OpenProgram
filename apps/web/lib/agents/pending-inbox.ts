@@ -5,9 +5,8 @@
 // until the user writes in its conversation; news stays until the
 // conversation is opened. The count on the sidebar's Tasks row, the Tasks
 // page's Inbox tab and the top of the Activity panel all read this one query.
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { useChanged } from "@/lib/net/ws/changes";
 import type { AlwaysOnReportKind } from "@/lib/agents/always-on";
 import { openSession } from "@/lib/tabs/navigation/open-session";
 
@@ -49,13 +48,13 @@ export function openPendingItem(item: PendingItem): void {
 
 /** Read on first mount, then when the Worker says the inbox may have
  *  changed (`inbox`: a report written or seen, or a person wrote in a
- *  conversation, which can answer a decision; lib/net/ws/changes.ts). */
+ *  conversation, which can answer a decision). The query client follows that
+ *  topic once for every reader (lib/query-client.ts `QUERY_TOPICS`), so the
+ *  readers on screen share one request. */
 export function usePendingInbox(): { items: PendingItem[]; loaded: boolean } {
-  const client = useQueryClient();
   const query = useQuery({
     queryKey: PENDING_QUERY_KEY,
     queryFn: () => jsonFetch<{ items: PendingItem[] }>("/api/always-on/pending").then(body => body.items ?? []),
   });
-  useChanged("inbox", () => client.invalidateQueries({ queryKey: PENDING_QUERY_KEY }));
   return { items: query.data ?? [], loaded: query.data !== undefined };
 }

@@ -215,35 +215,41 @@ function resolveSource(browserId, profileId, options) {
   return { browser, profile, profilePath };
 }
 
-function copyFileIfPresent(source, destination) {
-  if (!fs.existsSync(source)) return false;
+// A browser's History and Cookies databases run to hundreds of megabytes:
+// they are copied without blocking the main process.
+async function copyFileIfPresent(source, destination) {
+  try {
+    await fs.promises.access(source);
+  } catch {
+    return false;
+  }
   const directoryOptions = { recursive: true };
   if (process.platform !== "win32") directoryOptions.mode = 0o700;
-  fs.mkdirSync(path.dirname(destination), directoryOptions);
-  fs.copyFileSync(source, destination);
-  if (process.platform !== "win32") fs.chmodSync(destination, 0o600);
+  await fs.promises.mkdir(path.dirname(destination), directoryOptions);
+  await fs.promises.copyFile(source, destination);
+  if (process.platform !== "win32") await fs.promises.chmod(destination, 0o600);
   return true;
 }
 
-function withCopiedDatabase(source, fn) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-browser-import-"));
-  if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+async function withCopiedDatabase(source, fn) {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "openprogram-browser-import-"));
+  if (process.platform !== "win32") await fs.promises.chmod(dir, 0o700);
   const copy = path.join(dir, path.basename(source));
   try {
     for (const suffix of ["", "-wal", "-shm"]) {
-      copyFileIfPresent(`${source}${suffix}`, `${copy}${suffix}`);
+      await copyFileIfPresent(`${source}${suffix}`, `${copy}${suffix}`);
     }
     return fn(copy);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true });
   }
 }
 
-function readHistory(profilePath, limit = MAX_HISTORY_IMPORT) {
+async function readHistory(profilePath, limit = MAX_HISTORY_IMPORT) {
   const source = path.join(profilePath, "History");
   if (!fs.existsSync(source)) throw importError("history_missing", "History file disappeared");
   try {
-    return withCopiedDatabase(source, (copy) => {
+    return await withCopiedDatabase(source, (copy) => {
       const { DatabaseSync } = require("node:sqlite");
       const db = new DatabaseSync(copy, { readOnly: true });
       try {
@@ -275,12 +281,12 @@ function readHistory(profilePath, limit = MAX_HISTORY_IMPORT) {
   }
 }
 
-function readBookmarks(profilePath) {
+async function readBookmarks(profilePath) {
   const bookmarkPath = path.join(profilePath, "Bookmarks");
   if (!fs.existsSync(bookmarkPath)) throw importError("bookmarks_missing", "Bookmarks file disappeared");
   let raw;
   try {
-    raw = JSON.parse(fs.readFileSync(bookmarkPath, "utf8"));
+    raw = JSON.parse(await fs.promises.readFile(bookmarkPath, "utf8"));
   } catch (_error) {
     throw importError("bookmarks_invalid", "Bookmarks file is invalid");
   }
@@ -437,16 +443,16 @@ async function readCookies(source, signal) {
   throwIfCancelled(signal);
   const cookieSource = cookieFileForProfile(source.profilePath);
   if (!cookieSource) throw importError("cookies_missing", "Cookies file disappeared");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-cookie-import-"));
-  if (process.platform !== "win32") fs.chmodSync(root, 0o700);
+  const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "openprogram-cookie-import-"));
+  if (process.platform !== "win32") await fs.promises.chmod(root, 0o700);
   const profileCopy = path.join(root, source.profile.id);
   const cookieCopy = path.join(profileCopy, path.relative(source.profilePath, cookieSource));
   let child = null;
   try {
-    copyFileIfPresent(path.join(source.browser.dataRoot, "Local State"), path.join(root, "Local State"));
-    copyFileIfPresent(path.join(source.profilePath, "Preferences"), path.join(profileCopy, "Preferences"));
+    await copyFileIfPresent(path.join(source.browser.dataRoot, "Local State"), path.join(root, "Local State"));
+    await copyFileIfPresent(path.join(source.profilePath, "Preferences"), path.join(profileCopy, "Preferences"));
     for (const suffix of ["", "-wal", "-shm"]) {
-      copyFileIfPresent(`${cookieSource}${suffix}`, `${cookieCopy}${suffix}`);
+      await copyFileIfPresent(`${cookieSource}${suffix}`, `${cookieCopy}${suffix}`);
     }
     if (!fs.existsSync(cookieCopy)) throw importError("cookies_missing", "Cookies file disappeared");
     child = spawn(source.browser.executable, [
@@ -487,7 +493,7 @@ async function readCookies(source, signal) {
     throw importError("cookies_read_failed", "Cookies could not be read");
   } finally {
     await terminateChild(child);
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true });
   }
 }
 
@@ -568,11 +574,11 @@ async function runBrowserImport(
     cookies: { imported: 0, failed: 0 },
   };
   if (selected.has("history")) {
-    result.history = readHistory(source.profilePath);
+    result.history = await readHistory(source.profilePath);
     await cancellationPoint(signal);
   }
   if (selected.has("bookmarks")) {
-    result.bookmarks = readBookmarks(source.profilePath);
+    result.bookmarks = await readBookmarks(source.profilePath);
     await cancellationPoint(signal);
   }
   if (selected.has("cookies")) {

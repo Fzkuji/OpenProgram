@@ -1,5 +1,5 @@
 <title>工具权限</title>
-<meta name="description" content="工具调用的模式、规则、身份限制、审批、Sandbox、macOS 权限和拒绝信息。">
+<meta name="description" content="工具调用的模式、规则、身份限制、审批、Sandbox、删掉的文件、macOS 权限和拒绝信息。">
 <h1>工具权限</h1>
 <p>默认情况下，你发起的工作里每个格式正确的工具调用都直接执行，有人看着与否都一样。</p>
 <h2 id="modes">模式</h2>
@@ -26,6 +26,7 @@
 <h2 id="how-a-call-is-decided">一次调用如何判定</h2>
 <ol>
 <li><strong>谁在说话。</strong> 除所有者之外的人不论什么模式都<a href="#what-identity-limits">受限</a>。对你本人永远不触发。</li>
+<li><strong>只读引用。</strong> 写入没标为可写的<a href="references.zh.html">引用</a>一律拒绝，不论什么模式。</li>
 <li><strong>你的规则。</strong> 默认为空。全局、项目和对话规则合并，<code translate="no">deny</code> 优先于 <code translate="no">ask</code>，再优先于 <code translate="no">allow</code>。deny 在所有模式下生效。Plan 的检查在 deny 之后、ask 和 allow 之前。</li>
 <li><strong>模式。</strong></li>
 </ol>
@@ -145,6 +146,24 @@
 <li>只作用于沙箱命令，不限制宿主的模型请求或其他工具传输。</li>
 </ul>
 </details>
+<h2 id="deleted-files">删掉的文件</h2>
+<p>Agent 的命令删掉的内容进回收站。恢复绝不覆盖。</p>
+<pre translate="no" tabindex="0"><code>$ openprogram trash list
+id  status  kind  from  original_path
+3f2a…  available  directory  sess-1/run-8  /work/app/build
+$ openprogram trash restore 3f2a…
+Restored 3f2a… to /work/app/build</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">能拦住</th><td><code translate="no">rm</code>、<code translate="no">rmdir</code>、<code translate="no">unlink</code>、<code translate="no">find -delete</code>、<code translate="no">git clean</code>；Python 的 <code translate="no">os.remove</code>、<code translate="no">shutil.rmtree</code>、<code translate="no">Path.unlink</code>；Node 的 <code translate="no">fs.rm</code>、<code translate="no">fs.unlink</code>、<code translate="no">fs.rmdir</code></td></tr>
+<tr><th scope="row">本机</th><td>对话轮次、后台任务和定时命令。<code translate="no">from</code> 写对话和运行，或 <code translate="no">task &lt;id&gt;</code>。</td></tr>
+<tr><th scope="row">Docker 机器</th><td>存在本机的一个文件夹里，和其他记录一起列出；恢复时放回容器里</td></tr>
+<tr><th scope="row">SSH 机器</th><td>存在那台主机的 <code translate="no">~/.openprogram/trash</code>：<code translate="no">openprogram trash list --machine &lt;id&gt;</code>、<code translate="no">restore &lt;entry&gt; --machine &lt;id&gt;</code>。在文件面板里删的文件也在这里。</td></tr>
+<tr><th scope="row">保留</th><td>一次运行最后一次删除后 30 天，本机上限 5 GB（<a href="../server/configuration.zh.html"><code translate="no">execution.trash_retention_days</code>、<code translate="no">execution.trash_max_mb</code></a>）。<code translate="no">openprogram trash clean</code> 立即按此清理。</td></tr>
+<tr><th scope="row">拦不住</th><td><code translate="no">/bin/rm</code> 这样的绝对路径、<code translate="no">rsync --delete</code>、覆盖文件（<code translate="no">&gt;</code>、<code translate="no">truncate</code>、<code translate="no">mv</code> 到已有文件上），以及不经这些命令自己删除的程序</td></tr>
+<tr><th scope="row">关闭</th><td>打开 <code translate="no">execution.native_delete</code>：之后的命令直接删除</td></tr>
+</tbody></table>
 <h2 id="auto">Auto 审查</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">值</th></tr></thead>

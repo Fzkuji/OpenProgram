@@ -121,6 +121,44 @@ def turn_dirs(request) -> list[str]:
     return [current_worktree_path() or get_default_workdir(), *getattr(request, "additional_working_dirs", [])]
 
 
+# Write tools whose target is their ``file_path`` / ``path`` argument; other
+# writers (``apply_patch``) list their targets in their tool profile.
+_PATH_WRITE_TOOLS = frozenset({"write", "write_file", "edit", "edit_file"})
+
+
+def written_targets(tool_name: str, args) -> list[str]:
+    """The files a call writes, as its arguments name them; ``[]`` for a call that writes none."""
+    if not isinstance(args, dict):
+        return []
+    if tool_name in _PATH_WRITE_TOOLS:
+        raw = args.get("file_path") or args.get("path")
+        return [raw] if isinstance(raw, str) and raw.strip() else []
+    from openprogram.runtime.permissions import tool_profiles
+    found = tool_profiles.profile(tool_name)
+    if found is None or found.written_paths is None:
+        return []
+    try:
+        return [path for path in found.written_paths(args) if isinstance(path, str) and path]
+    except (KeyError, TypeError, ValueError):
+        return []
+
+
+def read_only_reference_refusal(tool_name: str, args, request) -> str | None:
+    """Why a call may not write where it points: a read-only directory
+    reference (``state.directory_references``). ``None`` lets it continue."""
+    targets = written_targets(tool_name, args)
+    if not targets:
+        return None
+    from openprogram.state.directory_references import read_only_refusal
+    dirs = turn_dirs(request)
+    for raw in targets:
+        target = os.path.expanduser(raw)
+        reason = read_only_refusal(target if os.path.isabs(target) else os.path.join(dirs[0], target), dirs)
+        if reason:
+            return reason
+    return None
+
+
 def check_path_safety(path: str, working_dirs=None) -> dict:
     """返回 {"safe": bool, "message": str}。见模块 docstring 的判定条件。"""
     if not path:

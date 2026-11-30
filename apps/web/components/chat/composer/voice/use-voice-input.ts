@@ -18,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { eventFires, releasesHold } from "../../../../lib/keybindings/registry.ts";
 import { VoiceRecorder } from "@/lib/voice/recorder";
 import { joinPhrase } from "@/lib/voice/segmenter";
 import { errorDetailText } from "@/lib/net/error-text";
@@ -40,7 +41,7 @@ export const VOICE_STRIP_SAMPLES = 22;
 const SILENT: VoiceLevel = { level: 0, speaking: false };
 
 interface Options {
-  textareaRef: React.RefObject<HTMLTextAreaElement>;
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   input: string;
   setInput: (value: string) => void;
   /** The input box; ⌥Space only listens while focus is inside it. */
@@ -260,13 +261,13 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
         cancel();
         return;
       }
-      if (event.code === "Space" && event.altKey && !event.metaKey && !event.ctrlKey && inBox()) {
+      if (inBox() && eventFires("input.voice", event)) {
         event.preventDefault();
         if (!event.repeat && stateRef.current === "idle") void start();
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (!(event.code === "Space" || event.key === "Alt") || !holding.current) return;
+      if (!releasesHold("input.voice", event) || !holding.current) return;
       if (stateRef.current === "recording") {
         holding.current = false;
         stop();
@@ -277,7 +278,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
       }
     };
     const markHold = (event: KeyboardEvent) => {
-      if (event.code === "Space" && event.altKey && inBox()) holding.current = true;
+      if (inBox() && eventFires("input.voice", event)) holding.current = true;
     };
     window.addEventListener("keydown", markHold, true);
     window.addEventListener("keydown", onKeyDown, true);

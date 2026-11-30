@@ -253,6 +253,9 @@ def readable_roots(session_id: str | None = None) -> list[Path]:
     roots.extend(_channel_attachment_dirs())
     roots.extend(_bound_project_dir(session_id))
     roots.extend(_conversation_workdir(session_id))
+    # A file an ``@name/...`` mention attached from a directory reference.
+    from openprogram.state.directory_references import list_references
+    roots.extend(Path(item.path) for item in list_references())
     return roots
 
 

@@ -305,15 +305,24 @@ function createTransfers({
       return beginRollback(transaction, "expired");
     }
 
-    function prepare(ctx, payloadValue) {
+    // The source page mints the token (main/preload.js) so pointer-down
+    // never waits on this process; a token that is malformed or already
+    // known is refused like an invalid payload.
+    function prepare(ctx, payloadValue, requestedToken) {
       if (!isLive(ctx)) return null;
+      if (requestedToken !== undefined && (
+        typeof requestedToken !== "string"
+        || !/^[0-9a-f]{32}$/.test(requestedToken)
+        || activeTransfers.has(requestedToken)
+        || durableDecisions.decisions?.[requestedToken]
+      )) return null;
       let validated;
       try {
         validated = validateTransferPayload(ctx, payloadValue);
       } catch (_error) {
         return null;
       }
-      const token = makeToken();
+      const token = requestedToken ?? makeToken();
       const transaction = {
         token,
         sourceId: ctx.id,

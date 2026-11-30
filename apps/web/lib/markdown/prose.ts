@@ -2,6 +2,7 @@ import type { MarkedExtension } from "marked";
 import { cjkBlocks } from "./cjk-blocks.ts";
 import { cjkEmphasis } from "./cjk-emphasis.ts";
 import { cjkLinks } from "./cjk-links.ts";
+import { codexDirectives } from "./codex-directives.ts";
 import { spacedPathLinks } from "./spaced-path-links.ts";
 
 /**
@@ -16,6 +17,8 @@ import { spacedPathLinks } from "./spaced-path-links.ts";
  *   - cjk-links: bare addresses end at full-width punctuation, and
  *     `[文字]（地址）` is a link;
  *   - spaced-path-links: `[name](/a path/with spaces.pptx)`;
- *   - cjk-blocks: `##标题`, `1.第一项`, `-第一项`.
+ *   - cjk-blocks: `##标题`, `1.第一项`, `-第一项`;
+ *   - codex-directives: the Codex app's `:codex-file-citation{…}` and
+ *     `::code-comment{…}` as file links and text.
  */
-export const proseMarkdown: MarkedExtension[] = [cjkEmphasis, cjkLinks, spacedPathLinks, cjkBlocks];
+export const proseMarkdown: MarkedExtension[] = [cjkEmphasis, cjkLinks, spacedPathLinks, cjkBlocks, codexDirectives];

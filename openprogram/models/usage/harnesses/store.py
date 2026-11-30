@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from .files import FileMark
+from openprogram.state.store.appended_lines import FileMark
 
 RETAIN_S = 92 * 86400
 

@@ -1,0 +1,197 @@
+<title>Performance architecture</title>
+<meta name="description" content="Why the App slowed down after every few weeks of work, the rules a fast path follows, and the gates that fail a change that breaks them: deterministic counts, scenarios at two data scales, lint with a ratchet, and logging from daily use.">
+<meta name="covers" content="apps/web/next.config.mjs apps/web/eslint.config.mjs apps/web/package.json scripts/testing/affected_tests.py apps/web/scripts/runtime/check-static-resource-budget.mjs apps/web/scripts/lint/plugin.mjs apps/web/scripts/lint/ratchet.mjs apps/web/lib/storage/local-storage.ts scripts/checks/async_blocking.py apps/web/lib/performance/frame-watch.ts apps/web/scripts/runtime/move-source-maps.mjs openprogram/operations/diagnostics/performance_log.py openprogram/operations/diagnostics/performance_report.py openprogram/interfaces/server/server_runtime/loop_lag.py openprogram/interfaces/server/server_runtime/slow_replies.py scripts/testing/perf/__main__.py scripts/testing/perf/scenarios.py scripts/testing/perf/budgets.py apps/web/tests/perf/perf-budgets.json scripts/local-instances/refresh-dev-instance.sh">
+<h1>Performance architecture</h1>
+
+<p>The App slowed down after every few weeks of work, was refactored, and slowed down again. Each cost found was a small habit repeated across components, and nothing failed when one was added. This page sets the rules a fast path follows and the gates that fail a change that breaks them.</p>
+
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 196" role="img" aria-label="Three layers. Watch: long frames, event-loop lag and slow replies logged in daily use. Gates: deterministic counts fail a change; time limits and trends are reported. Stack: React 19 features already shipped by Next, adopted where a measurement shows the need. Findings from watching become scenarios or rules.">
+  <defs><marker id="pa-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text class="t-big" x="0" y="28">Watch</text>
+  <text class="t-soft" x="0" y="54">where it is slow</text>
+  <text class="t-soft" x="0" y="74">long frames, loop lag</text>
+  <text class="t-soft" x="0" y="94">both installed Apps</text>
+  <text class="t-big" x="240" y="28">Gates</text>
+  <text class="t-soft" x="240" y="54">counts fail a change</text>
+  <text class="t-soft" x="240" y="74">times are reported</text>
+  <text class="t-soft" x="240" y="94">lint with a ratchet</text>
+  <text class="t-big" x="480" y="28">Stack</text>
+  <text class="t-soft" x="480" y="54">React 19 features</text>
+  <text class="t-soft" x="480" y="74">adopted where measured</text>
+  <text class="t-soft" x="480" y="94">no framework change</text>
+  <line class="ln" x1="150" y1="21" x2="230" y2="21" marker-end="url(#pa-a)"/>
+  <line class="ln" x1="390" y1="21" x2="470" y2="21" marker-end="url(#pa-a)"/>
+  <path class="ln" d="M60 110 V160 H540 V110" marker-end="url(#pa-a)"/>
+  <text class="t-soft" x="190" y="186">a finding becomes a scenario or a rule</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>Watch</strong><small>long frames, event-loop lag, slow replies in both installed Apps</small></li>
+  <li><strong>Gates</strong><small>deterministic counts fail a change; times are reported</small></li>
+  <li class="flow-end"><strong>Stack</strong><small>React 19 features already shipped, adopted where measured</small></li>
+</ol>
+</figure>
+
+<h2 id="why">Why it kept coming back</h2>
+<p>Each habit below was measured while fixing "opening Settings is slow" (4&times; CPU throttle, profiles mapped to source).</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Habit</th><th scope="col">Where it showed</th><th scope="col">Gate</th></tr></thead>
+<tbody>
+<tr><th scope="row">Subscribe to the route for a click handler</th><td>The sidebar list sorted and redrew every conversation on each navigation</td><td>Lint; render count</td></tr>
+<tr><th scope="row">Change what a hidden panel shows</th><td>The file tree was rebuilt for the default project on every Settings visit</td><td>Render count</td></tr>
+<tr><th scope="row">One full redraw per arriving value</th><td>One tree redraw per folder size</td><td>Render count</td></tr>
+<tr><th scope="row">Construct per call</th><td>A new <code translate="no">Intl.DateTimeFormat</code> per row</td><td>Lint</td></tr>
+<tr><th scope="row">Measure inside the commit</th><td>Rect reads in layout effects laid the page out twice</td><td>Lint; forced-layout count</td></tr>
+<tr><th scope="row">Persist everything, synchronously</th><td>2.1 MB of tab favicons rewritten on each tab change</td><td>Storage-bytes count</td></tr>
+<tr><th scope="row">Read again what is held</th><td>A conversation's older pages fetched again on return</td><td>Request count</td></tr>
+</tbody>
+</table>
+<p>Two more causes grow without any code change: data (more conversations, tabs and memory files make every O(n) pass slower) and the Worker under load (a blocking call inside an <code translate="no">async</code> route stalls every reply and socket push while an agent runs).</p>
+
+<h2 id="rules">Rules</h2>
+<p>Thresholds come from <a href="https://web.dev/articles/rail">RAIL</a> (input answered in 100 ms, idle work in 50 ms chunks), <a href="https://web.dev/articles/inp">Interaction to Next Paint</a> (200 ms good, 500 ms poor) and <a href="https://web.dev/articles/optimize-long-tasks">long tasks</a> (over 50 ms).</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><th scope="row">Budget</th><td>A navigation paints its new page with no task over 50 ms at 1&times; and within 200 ms at 4&times; CPU throttle.</td></tr>
+<tr><th scope="row">Shell stays still</th><td>The sidebar, tab strip and right sidebar do not render on a route change unless what they draw depends on it. A handler that needs the path or a store value reads it when it runs (<code translate="no">window.location</code>, <code translate="no">store.getState()</code>).</td></tr>
+<tr><th scope="row">Hidden does nothing</th><td>A panel under a hidden ancestor keeps its props and state and does no drawing; it catches up once when shown.</td></tr>
+<tr><th scope="row">One pass per frame</th><td>Values arriving together are applied once per frame, never one full redraw each.</td></tr>
+<tr><th scope="row">Read, then write</th><td>Layout is read before the DOM is written and once per frame; observers use the sizes they report (<a href="https://web.dev/articles/avoid-large-complex-layouts-and-layout-thrashing">layout thrashing</a>).</td></tr>
+<tr><th scope="row">Small storage</th><td>Persisted UI state holds no full-size images, and an unchanged payload is not written again.</td></tr>
+<tr><th scope="row">Scale</th><td>A list that grows with use is virtualized past about a hundred rows; work per interaction does not grow with the number of conversations or tabs.</td></tr>
+<tr><th scope="row">Worker</th><td>No blocking call in an <code translate="no">async</code> route; repeated reads within a request share one snapshot.</td></tr>
+<tr><th scope="row">Desktop</th><td>The Electron <a href="https://www.electronjs.org/docs/latest/tutorial/performance">performance checklist</a>: no synchronous IPC, no blocking file or process calls in the main process, nothing loaded before it is needed.</td></tr>
+</tbody>
+</table>
+
+<h3 id="desktop">Desktop</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Choice</th></tr></thead>
+<tbody>
+<tr><th scope="row">First frame</th><td>A window is created with the OS appearance (<code translate="no">--openprogram-system-dark</code>), so the preload answers it without a round trip; a reloaded page confirms it asynchronously. A tab drag mints its own transfer token.</td></tr>
+<tr><th scope="row">Main process</th><td><code translate="no">web auth-url</code> (about a second of Python), <code translate="no">ps</code>, folder listings, browser imports and the browsing history run asynchronously. Tiny reads before the first window and the fsynced tab-transfer decision stay synchronous.</td></tr>
+<tr><th scope="row">Loading</th><td>Browser import and Windows signature checks load when first used.</td></tr>
+<tr><th scope="row">Web pages</th><td>A window keeps at most eight web pages running, as many as it shows. Past that the least recently used idle page sleeps and wakes with its address, icon and scroll position. A desktop check opens thirty tabs and counts the live ones.</td></tr>
+<tr><th scope="row">Startup</th><td>Each start logs its steps from process start to the first frame, locally, in <code translate="no">startup-timings.json</code> (last twenty runs).</td></tr>
+</tbody>
+</table>
+
+<h2 id="gates">Gates</h2>
+<p>A gate fails on counts, not times. Times vary with what else the machine is doing (several sessions build and test here at once), so a time is checked only against a generous absolute limit, and its trend is reported.</p>
+<p>Counts are close to fixed. Between runs most move by a few, because React batches replayed frames by when they arrive, so each budget is the largest count of six runs plus a recorded tolerance.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Gate</th><th scope="col">Fails on</th><th scope="col">Runs in</th></tr></thead>
+<tbody>
+<tr><th scope="row">Lint rules</th><td>ESLint (<code translate="no">apps/web/scripts/lint/plugin.mjs</code>): no route hook in a part that stays mounted across routes (sidebar, center tabs, right sidebar, file explorer and tree, <code translate="no">app-shell.tsx</code>) without a <code translate="no">shell-route:</code> reason; no <code translate="no">new Intl.*</code> or option-taking <code translate="no">toLocale*</code> inside components and hooks; no rect or size read in <code translate="no">useLayoutEffect</code> without a <code translate="no">layout-read:</code> reason; no <code translate="no">localStorage</code> write outside <code translate="no">lib/storage/local-storage.ts</code>; the five React Compiler rules. Python (<code translate="no">scripts/checks/async_blocking.py</code>): no blocking call (<code translate="no">time.sleep</code>, <code translate="no">requests.*</code>, <code translate="no">subprocess.run</code>, <code translate="no">webbrowser.open</code>&hellip;) directly in an <code translate="no">async def</code> under <code translate="no">openprogram/</code> without a <code translate="no">blocking-ok:</code> reason.</td><td><code translate="no">affected_tests</code>, on the changed files</td></tr>
+<tr><th scope="row">Interaction scenarios</th><td>Render counts of shell parts, requests sent, storage writes, forced layouts and style recalculations, DOM nodes over budget, or a count that should stay flat growing from N to 10N; time or heap over its absolute limit; a request the replay cannot answer.</td><td>Development deploy, after the build and before switching</td></tr>
+<tr><th scope="row">Bundle budget</th><td>Initial JavaScript or a route's chunk over its size.</td><td>Development deploy, with the scenarios</td></tr>
+<tr><th scope="row">Worker budget</th><td>Expensive operations per request (as the catalog test counts credential enumerations).</td><td><code translate="no">affected_tests</code></td></tr>
+<tr><th scope="row">Coverage</th><td>A route under <code translate="no">apps/web/app/(shell)</code> with no scenario.</td><td><code translate="no">affected_tests</code></td></tr>
+</tbody>
+</table>
+
+<h3 id="scenarios">Scenarios</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Choice</th></tr></thead>
+<tbody>
+<tr><th scope="row">Command</th><td><code translate="no">python -m scripts.testing.perf</code>: the profiling build, the bundle budget, every scenario at both scales in four parallel browsers, the comparison. About three minutes. <code translate="no">--no-build</code> reuses the last build, <code translate="no">--flows chat</code> runs one flow, <code translate="no">--runs 3</code> lists the counts that moved, <code translate="no">--update-budgets</code> writes today's counts.</td></tr>
+<tr><th scope="row">Driver</th><td>Playwright drives the profiling export in headless Chromium at 4&times; CPU throttle, served through request routing from a made-up origin, so no port is opened.</td></tr>
+<tr><th scope="row">Backend</th><td><code translate="no">scripts/testing/perf/replay.py</code> answers <code translate="no">/api</code> and <code translate="no">/ws</code> inside the browser. Lists, transcripts, history pages, file-tree pages and the streamed reply come from a generator; the other replies were recorded once from the development instance (only reads pass, writes are dropped) and stored with every text, path, name and key replaced (<code translate="no">apps/web/tests/perf/fixtures/traffic.json</code>, refused if it holds this computer's user name, home path or host name).</td></tr>
+<tr><th scope="row">Data</th><td>N is 60 conversations in 6 projects, 30 open tabs, a 40-turn transcript and a 2-level tree; 10N is ten times each (a 20-level tree).</td></tr>
+<tr><th scope="row">Paths</th><td>37 scenarios: cold start, type in the composer, scroll a transcript up, a 300-delta reply streaming in, switch chats, open the file tree, expand it to the bottom, open Settings, each of its 13 tabs, back to a chat, each of the 14 other shell routes, and fifty chat switches.</td></tr>
+<tr><th scope="row">Render counts</th><td>A profiling build (<code translate="no">OPENPROGRAM_WEB_PROFILING=1</code>, exported to <code translate="no">apps/web/out-profiling</code>) swaps in <code translate="no">react-dom/profiling</code> and wraps the sidebar, tab strip, transcript, composer, right sidebar and file tree in <a href="https://react.dev/reference/react/Profiler"><code translate="no">&lt;Profiler&gt;</code></a> (<code translate="no">apps/web/lib/perf/profiled.tsx</code>). The production build compiles the wrapper away. Commits and the components each one rendered are counted from React's DevTools hook.</td></tr>
+<tr><th scope="row">Memory</th><td>Heap after fifty chat switches and three garbage collections, limit 400 MB; today 41 MB at N and 49 MB at 10N.</td></tr>
+<tr><th scope="row">Coverage</th><td><code translate="no">python -m scripts.testing.perf coverage</code> lists each <code translate="no">page.tsx</code> under <code translate="no">apps/web/app/(shell)</code> without a scenario; <code translate="no">affected_tests</code> runs it when anything under <code translate="no">apps/web/app/</code> changes. All 29 routes are covered.</td></tr>
+</tbody>
+</table>
+
+<h3 id="budgets">Budgets</h3>
+<p><code translate="no">apps/web/tests/perf/perf-budgets.json</code> holds each count per scenario and scale.</p>
+<ul>
+<li>A count fails above its budget plus the tolerance for its kind: 10% or 2 for counts, 25% or 12 for forced layouts and style recalculations, 25% or 50 for components rendered, 10% or 1 KB for storage bytes, 1% or 5 for DOM nodes, none for requests leaving the origin.</li>
+<li><code translate="no">flat</code> lists the counts that must not grow from N to 10N; <code translate="no">grows</code> names each exception with its reason; <code translate="no">unsteady</code> names counts that are reported and not held.</li>
+<li>A scenario with no budget, or a new part or metric, fails until it is given one.</li>
+</ul>
+<p>Some of today's budgets, at N except the DOM nodes:</p>
+<table class="stack">
+<thead><tr><th scope="col">Scenario</th><th scope="col">Renders</th><th scope="col">Requests</th><th scope="col">Storage writes</th><th scope="col">DOM nodes N / 10N</th></tr></thead>
+<tbody>
+<tr><th scope="row">Cold start</th><td>sidebar 10, tabs 5, transcript 9, composer 14</td><td>36 HTTP, 30 socket</td><td>12</td><td>2,674 / 6,631</td></tr>
+<tr><th scope="row">Open Settings</th><td>sidebar 2, transcript 2, composer 5</td><td>21 HTTP, 2 socket</td><td>1</td><td>2,695 / 6,653</td></tr>
+<tr><th scope="row">Back to a chat</th><td>sidebar 4, transcript 7, composer 7</td><td>7 HTTP, 10 socket</td><td>1</td><td>2,673 / 6,631</td></tr>
+<tr><th scope="row">Switch chats</th><td>sidebar 4, transcript 7, composer 8</td><td>10 HTTP, 13 socket</td><td>2</td><td>2,384 / 6,344</td></tr>
+<tr><th scope="row">Type 48 characters</th><td>composer 48, nothing else</td><td>none</td><td>1 to 3 (under 4 KB)</td><td>2,669 / 6,629</td></tr>
+<tr><th scope="row">Stream 300 deltas</th><td>transcript 107, composer 3</td><td>8 HTTP, 1 socket</td><td>0</td><td>4,782 / 6,695</td></tr>
+<tr><th scope="row">Open the file tree</th><td>sidebar 1, transcript 2</td><td>none</td><td>4</td><td>2,385 / 6,345</td></tr>
+</tbody>
+</table>
+<p>The exceptions are today's known costs:</p>
+<ul>
+<li>The tab strip draws every tab (past its width the strip scrolls), and the windowed sidebar keeps a same-height placeholder for each conversation outside its window, so DOM nodes grow with the data (6,631 nodes at 10N against 2,674 at N), as do the strip's components when it mounts and the sidebar's on each of its commits.</li>
+<li>After the strip mounts, a tab renders again only when its own props change (<code translate="no">TabItem</code> is memoized and the strip hands it stable handlers), so a chat switch renders 73 strip components at both scales.</li>
+<li>Every tab-state write rewrites the whole tab list: 5 KB at N, 47 KB at 10N. Typing writes no tab state.</li>
+<li>Expanding the tree and scrolling the transcript grow because the 10N data has more levels and pages to reach.</li>
+<li>Typing writes the window's draft state (<code translate="no">session-draft-persistence.ts</code>) after 300 ms of quiet, and at least once a second while typing goes on. Reading that state, another draft write, a send, page hide, a hidden window and quit write it at once: a crash loses at most the last second of typing.</li>
+<li>Over fifty switches the sidebar commits 150 times at N and at 10N. A row does not render on hover: the long-title marquee moves the title through the DOM, not React state.</li>
+</ul>
+
+<h3 id="ratchet">Ratchet and budget changes</h3>
+<p>Each rule started with its violations recorded per file, as <code translate="no">scripts/docs_site/governance/baseline.json</code> does for docs; the count may only fall.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">Baselines</th><td><code translate="no">apps/web/scripts/lint/baseline.json</code> for ESLint, <code translate="no">scripts/checks/async_blocking_baseline.json</code> for the Worker.</td></tr>
+<tr><th scope="row">Fails on</th><td>A count above its entry, or a file or rule with no entry.</td></tr>
+<tr><th scope="row">A count fell</th><td>Reported with the command that lowers the entry (<code translate="no">--lower</code>).</td></tr>
+<tr><th scope="row">Scope</th><td>The changed files, under a second for a few. A change to the rules, the ESLint config or a baseline checks every file: about 35 s for ESLint, 4 s for the Worker.</td></tr>
+<tr><th scope="row">New rule</th><td><code translate="no">ratchet.mjs --all --record &lt;rule&gt;</code> records its starting counts.</td></tr>
+</tbody>
+</table>
+<p>A baseline or budget is raised only by editing its file, with the reason in the commit. The weekly summary lists every raise with <code translate="no">npm run lint:raises -- --since "1 week ago"</code> (in <code translate="no">apps/web</code>) and <code translate="no">python -m scripts.checks.async_blocking --raises --since "1 week ago"</code>, which compare each commit of the file with its parent.</p>
+
+<h2 id="watch">Watch</h2>
+<p>Both installed Apps log, locally and never on screen, <a href="https://developer.chrome.com/docs/web-platform/long-animation-frames">long animation frames</a> over 50 ms with their scripts, Worker event-loop lag over 50 ms, and replies over 100 ms, one JSON line each in <code translate="no">logs/performance.jsonl</code> under the profile's data folder (<code translate="no">~/.openprogram</code> or <code translate="no">~/.openprogram-dev</code>).</p>
+<p><code translate="no">openprogram performance report</code> (<code translate="no">--profile dev</code> for the development App) prints the worst of the last seven days; each one becomes a scenario or a rule.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Long frames</th><td>A <code translate="no">PerformanceObserver</code> for <code translate="no">long-animation-frame</code> (<code translate="no">longtask</code> where it is missing) keeps each frame's duration, blocking time, route with ids folded, and its three longest scripts: URL, function name, character position, invoker. At most 30 frames a minute; they go together to <code translate="no">POST /api/performance/frames</code> when the page is idle, at most every 10 s, and at once when it is hidden.</td></tr>
+<tr><th scope="row">Loop lag</th><td>A task on the Worker's loop sleeps 100 ms at a time and logs how late it woke. While it is late, a thread looks at the loop thread's stack at 50 ms, 250 ms and 1 s; a loop found waiting in its selector is logged with the threads that held the interpreter instead.</td></tr>
+<tr><th scope="row">Slow replies</th><td>An ASGI middleware times each HTTP request to its response headers and logs it by route pattern; the WebSocket dispatch logs each action over 100 ms by name.</td></tr>
+<tr><th scope="row">The log</th><td>Lines are queued and written by one thread, so the measured code never waits on the disk. Each kind is capped per minute (frames and lag 60, replies 120) and the next line counts what the cap dropped. The file rotates at 4 MB and keeps three older files, 16 MB at most.</td></tr>
+<tr><th scope="row">Source maps</th><td>The browser bundle is built with hidden source maps (no <code translate="no">sourceMappingURL</code>, so the browser never fetches them). After the export, <code translate="no">apps/web/scripts/runtime/move-source-maps.mjs</code> moves them out of the served <code translate="no">out/</code> into <code translate="no">out-maps/</code> with a copy of each chunk (about 45 MB of maps and 16 MB of chunks), kept 30 days. The development deploy copies them to <code translate="no">~/.openprogram-dev/runtime/source-maps/</code>; a release package carries none, so the official App's frames show minified positions.</td></tr>
+<tr><th scope="row">Summary</th><td>Frames are grouped by their longest script, mapped to <em>function (file:line)</em> when a map is found, and by route; lag by the innermost product call the loop was in; replies by route and by action. Each group has its count, p50, p95 and largest duration, ordered by the total time it cost.</td></tr>
+<tr><th scope="row">Cost</th><td>The loop monitor and its thread use about 3 ms of processor time a second; a long frame costs one entry in memory and a share of one idle request.</td></tr>
+</tbody>
+</table>
+
+<h2 id="stack">Stack</h2>
+<p>No framework change: every cause measured was a habit, and rewriting 1,078 files in another framework would carry the same habits over.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Choice</th></tr></thead>
+<tbody>
+<tr><th scope="row">One React</th><td><code translate="no">react</code> and <code translate="no">react-dom</code> 19.3.1, the release nearest the canary Next 16.4 bundles, and <code translate="no">@types/react</code> 19, pinned in <code translate="no">apps/web/package.json</code> and the workspace root: unit tests and the CLI run the React the App ships. <code translate="no">apps/web/tests/_support/linkedom-react19.mjs</code> gives the test DOM what React 19 uses and linkedom lacks (a textarea's <code translate="no">defaultValue</code>, lowercase attribute names).</td></tr>
+<tr><th scope="row">React Compiler</th><td><code translate="no">reactCompiler: true</code> in <code translate="no">apps/web/next.config.mjs</code> (<code translate="no">babel-plugin-react-compiler</code> 1.0, infer mode): the production build caches calculations and JSX inside every component and hook the compiler can prove safe, and leaves the rest as written. No component is opted out with <code translate="no">&quot;use no memo&quot;</code>. It does not stop a component that subscribes to the route or a store from rendering; that is the lint rule and the render count. 380 compiler diagnostics in 148 files are recorded in the lint baseline; hand-written memoization stays.</td></tr>
+<tr><th scope="row">Transitions</th><td>Route changes are transitions already: Next's router runs <code translate="no">router.push</code> and the <code translate="no">history.pushState</code> the sidebar and tab strip use inside <code translate="no">startTransition</code>. A store update (<code translate="no">useSyncExternalStore</code>) always renders at once, so wrapping one changes nothing. The sidebar window brings rows in ahead of the view as a transition. <code translate="no">scheduler.yield()</code> is for a long loop a scenario finds.</td></tr>
+<tr><th scope="row">Deferred values</th><td><code translate="no">useDeferredValue</code> lets a search field take each key at once while its list filters a render behind: History, Abilities, the harness sessions in Settings and the provider picker. It pays only in a component the compiler caches, where the urgent render reuses the list; the command palette filters inside cmdk's own store.</td></tr>
+<tr><th scope="row"><code translate="no">&lt;Activity&gt;</code></th><td>Only for a surface whose state is expensive to rebuild and whose props stay the same while hidden. Hidden, its effects are cleaned up and run again when shown, so xterm, CodeMirror, fabric and pdf.js panels are checked one by one; its DOM stays in memory, which the memory scenario limits.</td></tr>
+<tr><th scope="row">Windowing</th><td>A long list renders only the rows near its view. The transcript keeps its rows live by measured height (<code translate="no">lib/chat/history/message-window.ts</code>); the sidebar's conversation list does the same past 100 rows (<code translate="no">components/sidebar/sessions/use-row-window.tsx</code>): a row out of view is an empty box of its height in its place, so section headers, gaps, drag offsets and the scroll position stay, and the open chat, the selection, the dragged row and the focused row always render.</td></tr>
+<tr><th scope="row">CSS</th><td><code translate="no">content-visibility: auto</code> with remembered sizes on the transcript's rows while the chat's width settles (<code translate="no">app/styles/chat/pane/transcript.css</code>). Nowhere else: a row never drawn has no remembered height, and its estimate would move the scrollbar and the scroll position; long lists are windowed instead.</td></tr>
+<tr><th scope="row">Storage</th><td>One module owns <code translate="no">localStorage</code> writes. Only large or frequently written keys move to IndexedDB.</td></tr>
+<tr><th scope="row">Web Worker</th><td>Not adopted: no measured cost comes from Markdown, highlighting or parsing. The streaming scenario decides.</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">Implementation status</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Phase</th><th scope="col">Content</th><th scope="col">State</th></tr></thead>
+<tbody>
+<tr><th scope="row">0</th><td>Fix the measured costs (sidebar, file tree, Settings, back to chat, tab storage, startup endpoints)</td><td>Done</td></tr>
+<tr><th scope="row">1</th><td>Watch in both Apps; lint rules with the ratchet in <code translate="no">affected_tests</code>; the existing bundle budget wired into the deploy</td><td>Done. Initial JavaScript is 618,268 bytes against 665,600. The app shell's on-demand code is cut into files of at most 700 KB raw (<code translate="no">splitChunks.maxAsyncSize</code>), fetched in parallel; the largest chunk is 134,718 bytes against the 358,400 cap</td></tr>
+<tr><th scope="row">2</th><td>Replay recorder, scenarios at two scales, profiling build with render counts, route coverage check; today's counts become the budgets</td><td>Done</td></tr>
+<tr><th scope="row">3</th><td>One React version, React Compiler through the ratchet, transitions, virtualized sidebar list</td><td>Done</td></tr>
+<tr><th scope="row">4</th><td>Electron: no synchronous IPC, blocking main-process calls made asynchronous, startup steps to the first frame logged, at most eight live web pages per window (a desktop check opens thirty tabs and counts them)</td><td>Done</td></tr>
+</tbody>
+</table>
+<p class="note">Gates hold only what a scenario or rule covers; the coverage check and the weekly summary are what widen them.</p>

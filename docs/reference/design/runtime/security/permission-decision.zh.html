@@ -14,17 +14,18 @@
 <thead><tr><th scope="col">按顺序检查</th><th scope="col">结果</th></tr></thead>
 <tbody>
 <tr><th scope="row">1. 身份（<code translate="no">identity.py</code>，<code translate="no">decide</code>）。对 Owner 自己的轮次永不触发：能力（<code translate="no">decide_tool_authority</code>）、范围、非 Owner 发起的工作中的页面脚本；常驻检查读危险路径；交接链或自动 Goal 轮次，以及它们启动的子 Agent、嵌套程序和通知轮次中的页面脚本和破坏性删除</th><td>deny：<code translate="no">AUTHORITY_*</code>、<code translate="no">IDENTITY_SCOPE</code>、<code translate="no">IDENTITY_PAGE_SCRIPT</code>、<code translate="no">IDENTITY_CHECK_IN_READ</code>、<code translate="no">IDENTITY_OUTSIDE_TEXT</code></td></tr>
-<tr><th scope="row">2. Owner 的 deny 规则</th><td>deny：<code translate="no">RULE_DENY</code></td></tr>
-<tr><th scope="row">3. 选中 Plan，且工具标记 <code translate="no">unsafe_in</code> plan</th><td>deny：<code translate="no">PLAN_MODE_DENY</code>，保存的 <code translate="no">bash(git:*)</code> 也破不了 Plan 的只读承诺</td></tr>
-<tr><th scope="row">4. Owner 的 ask 规则</th><td>ask：<code translate="no">RULE_ASK</code></td></tr>
-<tr><th scope="row">5. 设置了 <code translate="no">hold_outbound</code> 的 Agent 调用发送工具</th><td>ask：<code translate="no">RULE_OUTBOUND_HOLD</code>，隐式 ask 规则；见<a href="outbound-hold.zh.html">外发暂扣</a></td></tr>
-<tr><th scope="row">6. Owner 的 allow 规则</th><td>allow：<code translate="no">RULE_ALLOW</code></td></tr>
-<tr><th scope="row">7. Bypass permissions</th><td>allow：<code translate="no">MODE_UNRESTRICTED</code></td></tr>
-<tr><th scope="row">8. Plan，工具是 <code translate="no">exit_plan_mode</code></th><td>ask：<code translate="no">PLAN_EXIT</code></td></tr>
-<tr><th scope="row">9. 无需判定的调用</th><td>allow：<code translate="no">SURFACE_GRANT</code>、<code translate="no">SESSION_POLL</code>、<code translate="no">APP_GRANT_FREE</code>、<code translate="no">SCHEDULED_MEMORY</code>、<code translate="no">SAFE_TOOL</code>（读取、计划，以及回复本轮自己的对话；<code translate="no">send_file</code> 属于这一类，在这里附上文件就是回复，所以 Auto 不送它去审查；见<a href="../../ui/chat/chat-attachments.zh.html#approval">聊天附件</a>）</td></tr>
-<tr><th scope="row">10. Accept edits，工作目录内的安全编辑</th><td>allow：<code translate="no">SAFE_EDIT</code></td></tr>
-<tr><th scope="row">11. Auto</th><td>之前的审查已覆盖同一屏幕时 allow：<code translate="no">AUTO_APP_GRANT</code>；否则模型审查：<code translate="no">AUTO_CLASSIFY</code></td></tr>
-<tr><th scope="row">12. 其余</th><td>ask：<code translate="no">MODE_APPROVAL</code></td></tr>
+<tr><th scope="row">2. 写入目标在只读<a href="../session/directory-references.zh.html">目录引用</a>里（<code translate="no">file_safety.read_only_reference_refusal</code>），任何模式</th><td>deny：<code translate="no">READ_ONLY_REFERENCE</code></td></tr>
+<tr><th scope="row">3. Owner 的 deny 规则</th><td>deny：<code translate="no">RULE_DENY</code></td></tr>
+<tr><th scope="row">4. 选中 Plan，且工具标记 <code translate="no">unsafe_in</code> plan</th><td>deny：<code translate="no">PLAN_MODE_DENY</code>，保存的 <code translate="no">bash(git:*)</code> 也破不了 Plan 的只读承诺</td></tr>
+<tr><th scope="row">5. Owner 的 ask 规则</th><td>ask：<code translate="no">RULE_ASK</code></td></tr>
+<tr><th scope="row">6. 设置了 <code translate="no">hold_outbound</code> 的 Agent 调用发送工具</th><td>ask：<code translate="no">RULE_OUTBOUND_HOLD</code>，隐式 ask 规则；见<a href="outbound-hold.zh.html">外发暂扣</a></td></tr>
+<tr><th scope="row">7. Owner 的 allow 规则</th><td>allow：<code translate="no">RULE_ALLOW</code></td></tr>
+<tr><th scope="row">8. Bypass permissions</th><td>allow：<code translate="no">MODE_UNRESTRICTED</code></td></tr>
+<tr><th scope="row">9. Plan，工具是 <code translate="no">exit_plan_mode</code></th><td>ask：<code translate="no">PLAN_EXIT</code></td></tr>
+<tr><th scope="row">10. 无需判定的调用</th><td>allow：<code translate="no">SURFACE_GRANT</code>、<code translate="no">SESSION_POLL</code>、<code translate="no">APP_GRANT_FREE</code>、<code translate="no">SCHEDULED_MEMORY</code>、<code translate="no">SAFE_TOOL</code>（读取、计划，以及回复本轮自己的对话；<code translate="no">send_file</code> 属于这一类，在这里附上文件就是回复，所以 Auto 不送它去审查；见<a href="../../ui/chat/chat-attachments.zh.html#approval">聊天附件</a>）</td></tr>
+<tr><th scope="row">11. Accept edits，工作目录内的安全编辑</th><td>allow：<code translate="no">SAFE_EDIT</code></td></tr>
+<tr><th scope="row">12. Auto</th><td>之前的审查已覆盖同一屏幕时 allow：<code translate="no">AUTO_APP_GRANT</code>；否则模型审查：<code translate="no">AUTO_CLASSIFY</code></td></tr>
+<tr><th scope="row">13. 其余</th><td>ask：<code translate="no">MODE_APPROVAL</code></td></tr>
 </tbody>
 </table>
 <p>会话分支共享当前文件。切换分支不增加工作区对齐权限关卡；只有显式 Rewind 请求恢复文件。</p>
@@ -104,6 +105,7 @@
 <tr><th scope="row"><code translate="no">IDENTITY_PAGE_SCRIPT</code></th><td>identity</td><td><code translate="no">page scripts run only in work the owner started</code></td><td>使用页面操作，或由 Owner 发起</td></tr>
 <tr><th scope="row"><code translate="no">IDENTITY_OUTSIDE_TEXT</code></th><td>identity</td><td><code translate="no">this work came from text the owner did not write</code></td><td>在报告或最终消息里说明想做什么，由 Owner 操作</td></tr>
 <tr><th scope="row"><code translate="no">IDENTITY_FRAMEWORK</code></th><td>identity</td><td><code translate="no">framework operations are the owner's</code></td><td>须由 Owner 发起这项工作</td></tr>
+<tr><th scope="row"><code translate="no">READ_ONLY_REFERENCE</code></th><td>setting</td><td><code translate="no">&lt;path&gt; is in the read-only reference @&lt;name&gt;</code></td><td>用 <code translate="no">openprogram references add &lt;name&gt; &lt;folder&gt; --writable</code> 重新登记</td></tr>
 <tr><th scope="row"><code translate="no">RULE_DENY</code></th><td>rule</td><td><code translate="no">your deny rule "&lt;rule&gt;" matches</code></td><td>全局、项目或对话的权限规则</td></tr>
 <tr><th scope="row"><code translate="no">HELPER_CANNOT_ASK</code></th><td>rule、mode 或 sandbox</td><td><code translate="no">this needs approval (&lt;rule or mode&gt;), and a sub-agent running in the background has no one to ask</code></td><td>助手不做这一步继续，并在最终回复里写明需要什么；由调用方去做或去问</td></tr>
 <tr><th scope="row"><code translate="no">NO_ONE_TO_APPROVE</code></th><td>rule、mode 或 sandbox</td><td><code translate="no">this needs approval (&lt;rule or mode&gt;) and this &lt;source&gt; turn has no one to approve it</code></td><td>取决于是什么要求审批。保留外发：把完整草稿写进最终消息或报告，所有者可在 Agent 的常驻标签页取消勾选。ask 规则：由所有者修改或移除指明的规则。离开沙箱：把底部模式设为 Bypass permissions，或关闭 Sandbox 开关。其他情况：把底部模式设为 Bypass permissions，或添加指明的 allow 规则</td></tr>

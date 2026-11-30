@@ -79,12 +79,17 @@ class OnlineMemoryRuntime:
         *,
         marked_ids: set[str] | frozenset[str] = frozenset(),
         mark=None,
-        local_manager=None,
-        global_manager=None,
         now: datetime | None = None,
         force: bool = False,
         history_message: str = "memory: incremental transaction",
     ) -> bool:
+        """Write one batch: the writer, the source marks, one commit.
+
+        Writing never organizes. The write is counted here, and the
+        organize pass (``writing.organize_changed``) reads those counters
+        from the scheduler and the idle watcher, so a write costs the same
+        however large the memory has grown.
+        """
         now = now or datetime.now(timezone.utc)
         batch = tuple(self.pending(records, marked_ids))
         if not batch:
@@ -117,36 +122,30 @@ class OnlineMemoryRuntime:
             # writer that handled it and found nothing worth keeping.
             if writer(workspace, batch) is None:
                 return False
-
+        try:
             if mark is not None:
                 mark(batch)
-            # The write is one commit and any reorganizing it triggers is
-            # another, so either can be undone on its own.
             self.store.git_commit(f"{history_message} ({len(batch)} turns)")
-
+        finally:
+            # The write installed, so it is counted whatever happens next.
             state = self.store.load()
             state.local_batches += 1
             state.local_tokens += token_count
             state.write_commits_since_global += 1
-            if local_manager and should_local_reorganize(
-                state.local_batches,
-                state.local_tokens,
-                batch_threshold=self.local_batch_threshold,
-                token_threshold=self.local_token_threshold,
-            ):
-                local_manager(workspace)
-                state.local_batches = 0
-                state.local_tokens = 0
-            last_global = _parse(state.last_global_at)
-            if global_manager and should_global_manage(
-                last_global,
-                now,
-                new_write_commits=state.write_commits_since_global,
-            ):
-                global_manager(workspace)
-                state.last_global_at = now.isoformat()
-                state.write_commits_since_global = 0
-        state.creation_order = self.store.load().creation_order
-        self.store.git_commit("memory: reorganize after writing")
-        self.store.save(state)
+            self.store.save(state)
         return True
+
+    def organize_due(self, now: datetime | None = None) -> bool:
+        """Whether enough has been written since the last organize pass."""
+        now = now or datetime.now(timezone.utc)
+        state = self.store.load()
+        return should_local_reorganize(
+            state.local_batches,
+            state.local_tokens,
+            batch_threshold=self.local_batch_threshold,
+            token_threshold=self.local_token_threshold,
+        ) or should_global_manage(
+            _parse(state.last_global_at),
+            now,
+            new_write_commits=state.write_commits_since_global,
+        )

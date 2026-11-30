@@ -121,3 +121,50 @@ def test_a_format_error_names_its_file(tmp_path: Path):
     (topics / "people/dave.md").write_text("Dave cooks.[^e-cccccccccc] ^1234abcd\n")
     with pytest.raises(TopicFormatError, match=r"undefined footnote.*\(in topics/people/dave\.md\)"):
         parse_topic_tree(topics)
+
+
+def test_a_citation_to_another_message_lists_the_ones_this_task_may_cite(writer):
+    from openprogram.state.memory.management.guidance import repair_guidance
+
+    workspace, handlers, ref, earlier = writer
+    reply = _call(handlers["Write"], file_path="topics/owner.md",
+                  content=_paragraph("Owner likes coffee.", "likes coffee", earlier))
+    assert f"not evidence of this transaction: {earlier} in topics/owner.md" in reply
+    assert f"this task may cite {ref}; copy one exactly" in reply
+    assert "remove the footnote" in reply
+    problem = workspace.check_edits(workspace.turn_baseline)
+    assert ref in problem and "the messages the error lists" in repair_guidance(problem)
+
+
+@pytest.mark.parametrize("target", ["/s/checks#nope", "not-a-chat-link"])
+def test_a_citation_to_nothing_lists_the_ones_this_task_may_cite(writer, target):
+    _workspace, handlers, ref, _ = writer
+    reply = _call(handlers["Write"], file_path="topics/owner.md",
+                  content=_paragraph("Owner likes tea.", "likes tea", target))
+    assert "fail the memory checks" in reply
+    assert f"this task may cite {ref}" in reply
+    assert "copied exactly" in reply
+
+
+def test_delete_goes_through_the_checks_and_the_commit(writer):
+    import re
+
+    workspace, handlers, ref, _ = writer
+    _call(handlers["Write"], file_path="topics/owner.md",
+          content=_paragraph("Owner likes tea.", "likes tea", ref))
+    workspace.commit_edits(*workspace.turn_baseline)
+    committed = (workspace.memory_dir / "topics/owner.md").read_text(encoding="utf-8")
+    block = re.search(r"\^([0-9a-f]{8})\s*$", committed, re.M).group(1)
+    workspace.turn_baseline = workspace.baseline()
+    _call(handlers["Write"], file_path="topics/drinks.md",
+          content=_paragraph(f"Owner drinks [tea](owner.md#^{block}).", "drinks tea", ref))
+
+    reply = _call(handlers["Delete"], file_path="topics/owner.md")
+    assert reply.startswith("Deleted topics/owner.md")
+    assert f"dangling block link: {block} in topics/drinks.md" in reply
+    assert "Remove that link" in reply
+
+    _call(handlers["Delete"], file_path="topics/drinks.md")
+    assert workspace.check_edits(workspace.turn_baseline) is None
+    workspace.commit_edits(*workspace.turn_baseline)
+    assert not (workspace.memory_dir / "topics/owner.md").exists()

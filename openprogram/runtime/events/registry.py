@@ -70,6 +70,12 @@ EVENTS: dict[str, EventSpec] = {
         payload_doc="{session_id, user_msg_id, assistant_msg_id, usage: "
                     "dict} — finalize (persistence + bookkeeping) completed",
     ),
+    "turn.failed": EventSpec(
+        kind="notify",
+        payload_doc="{session_id, user_msg_id, assistant_msg_id, error_type: "
+                    "str} — the agent loop raised; the turn ends with an "
+                    "error instead of turn.end",
+    ),
     "session.start": EventSpec(
         kind="notify",
         payload_doc="{session_id, agent_id, channel} — a session object was "

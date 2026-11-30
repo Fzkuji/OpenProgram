@@ -101,6 +101,7 @@ REGENERATED: tuple[str, ...] = (
     "file_operations.jsonl", "file_operations.lock",  # retry receipts, seven days
     "processes.db", "session-resources.db", "session-resources.changed", "active",  # what is running now
     "release-source", "artifacts",
+    "references",  # directory references' clones, cloned again from config.json
     # the installation itself
     "backups", "runtime", "self-updates", "source-repo", "upgrade-state.json",
     "worktrees", "system-access-grant.json", "ssh", "source",

@@ -14,6 +14,7 @@ function createControlOverlays({
   require,
   windows,
 }) {
+  const { systemDarkArgument } = require("./main/windows/system-appearance");
   function controlOverlayOwner(event) {
     const sender = event?.sender;
     if (!sender) return null;
@@ -143,6 +144,7 @@ function createControlOverlays({
           additionalArguments: [
             `--openprogram-window-id=${ctx.id}`,
             "--openprogram-surface=browser-control",
+            systemDarkArgument(),
           ],
         },
       });

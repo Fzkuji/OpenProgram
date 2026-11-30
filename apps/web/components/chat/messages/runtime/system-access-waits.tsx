@@ -115,6 +115,7 @@ export function SystemAccessWaits({ sessionId }: { sessionId: string | null }) {
     <div className="message-content">
       <SystemAccessRecovery
         requiredCapabilities={required}
+        targetApp={waits.map(wait => wait.target_app).find((app): app is string => typeof app === "string" && !!app) ?? null}
         autoOpen={waits.some(wait => !systemAccessWaitHandled(wait) && live.current.has(wait.wait_id)
           && verified.current.has(wait.wait_id))}
         onAutoOpen={() => {

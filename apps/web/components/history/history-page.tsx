@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SettingsIcon } from "@/components/animated-icons";
 
@@ -30,6 +30,8 @@ export function HistoryPage() {
   const { t, text } = useTranslation();
   const [initialTab, setInitialTab] = useState(() => tabFromPath(pathname));
   const [query, setQueryState] = useState(persistedQuery);
+  // The field takes each key at once; the project page filters a render behind.
+  const listQuery = useDeferredValue(query);
 
   useEffect(() => {
     const onPop = () => setInitialTab(tabFromPath(window.location.pathname));
@@ -68,7 +70,7 @@ export function HistoryPage() {
         actions={actions}
       />
       <div className={shared.panel}>
-        <ProjectsPage embedded query={query} initialTab={initialTab} />
+        <ProjectsPage embedded query={listQuery} initialTab={initialTab} />
       </div>
     </ManagePage>
   );

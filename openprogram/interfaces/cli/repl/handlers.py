@@ -134,7 +134,9 @@ def _handle_slash(cmd: str, console, rt,
             # Builtin registered by other host code with a real handler
             # (contract: handler(session_ctx, raw_args) -> result dict).
             out = res.local_handler(
-                {"session_id": session_id, "cwd": os.getcwd()}, res.raw_args,
+                # This REPL runs in the person's terminal (``/terminal-setup``).
+                {"session_id": session_id, "cwd": os.getcwd(), "terminal_env": dict(os.environ)},
+                res.raw_args,
             )
             if isinstance(out, dict) and out.get("text"):
                 console.print(str(out["text"]))

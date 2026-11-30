@@ -7,7 +7,7 @@ interface Options {
   bound: string | null;
   input: string;
   focusTick: number;
-  textareaRef: RefObject<HTMLTextAreaElement>;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
 }
 
 export function useComposerInputEffects({

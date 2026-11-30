@@ -7,8 +7,8 @@
 <table class="stack">
 <thead><tr><th scope="col">指标</th><th scope="col">基准</th><th scope="col">现在</th></tr></thead>
 <tbody>
-<tr><th scope="row">首屏 JavaScript，gzip</th><td>832419 字节，33 个文件</td><td>496156 字节</td></tr>
-<tr><th scope="row">预热目录，五次中位数，同机</th><td>1248.779 ms</td><td>267.607 ms</td></tr>
+<tr><th scope="row">首屏 JavaScript，gzip</th><td>832419 字节，33 个文件</td><td>618268 字节</td></tr>
+<tr><th scope="row">预热目录，五次中位数，同机</th><td>1248.779 ms</td><td>24.012 ms</td></tr>
 <tr><th scope="row">每次目录请求的凭据枚举</th><td>234</td><td>1</td></tr>
 <tr><th scope="row">Provider 选择重绘行数</th><td>239</td><td>2</td></tr>
 </tbody>
@@ -20,12 +20,19 @@
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">头像</th><td>可选样式用显式<a href="https://nextjs.org/docs/app/guides/lazy-loading">动态导入</a>（<a href="https://react.dev/reference/react/lazy">React lazy</a>）；默认 <code translate="no">shapes</code> 样式保持同步。合并进行中的加载，失败后可重试。卸载或配置变化后到达的结果被忽略。</td></tr>
+<tr><th scope="row">首屏导入</th><td>侧边栏先于应用外壳渲染，它经静态导入能到达的模块都进首屏。这些模块只导入单个文件，不导入汇总入口或渲染器：<code translate="no">escHtml</code> 来自 <code translate="no">dom/esc-html</code>，不是 Markdown 渲染器（marked 和 KaTeX，gzip 约 93 KB）；<code translate="no">Avatar</code> 来自 <code translate="no">avatar/avatar</code>，不是带选择器的头像汇总入口；桌面桥接的取值来自 <code translate="no">bridge/bridge-api</code>，不是整个桥接。其余随应用外壳加载。</td></tr>
 <tr><th scope="row">SVG 缓存</th><td>模块级重用，有上限（128 项，51.2 万字符）。上传和字母模式不生成 DiceBear SVG。</td></tr>
 <tr><th scope="row">Provider 行</th><td><a href="https://react.dev/reference/react/memo">React memo</a> 配稳定回调；选择变化不重新生成未变的图标。</td></tr>
-<tr><th scope="row">目录</th><td>每次请求一份凭据存在快照，不跨请求，也不作为认证判断缓存。</td></tr>
+<tr><th scope="row">目录</th><td>每次请求一份快照（<code translate="no">credential_status_snapshot</code>）：哪些 Provider 有凭据、目录里的 Provider 归哪家公司、配置文件的路径，各算一次，不再每个 Provider 算一次。没有任何凭据行、也没有设置密钥变量的 Provider 直接算未配置，不再解析密钥。配置文件每次读取仍会检查。快照不跨请求，也不作为认证判断缓存。</td></tr>
+<tr><th scope="row">变更通知</th><td>查询客户端对每个 Worker 主题只订阅一次，供所有读者共用（收件箱也在内），同一时刻的通知合并处理：连接建立时会通知所有主题再通知全部，屏幕上的每个查询只读一次，不会为了再发同一个请求而取消正在进行的请求。</td></tr>
 <tr><th scope="row">设置读取</th><td>成功的读取只在有效期内初始化 Provider 目录的首屏；配置操作使其失效。</td></tr>
+<tr><th scope="row">打开设置</th><td>当前标签页立即读取；其他标签页的读取在首帧绘制后的空闲时间里执行，每个空闲片段只跑几个（<code translate="no">runInIdleSlices</code>）。原先打开设置的那一个任务里有约二十次 <code translate="no">fetch</code> 调用，在 4&times; CPU 降速下把首帧推迟了 21 ms。</td></tr>
+<tr><th scope="row">布局读取</th><td>挂载时要测量的组件等 <code translate="no">ResizeObserver</code> 的第一次回报（布局之后、绘制之前），不在 layout effect 里读尺寸，否则新页面会在提交中途多排版一次。选项槽的滑动底块就是这样做的。带参数的格式化器在模块里只建一次，不在每次调用时新建。</td></tr>
 </tbody>
 </table>
+
+<h2 id="interaction-budget">交互预算</h2>
+<p>一次点击的预算和守住它的规则见<a href="performance-architecture.zh.html">性能体系</a>。</p>
 
 <h2 id="no-waiting-text">等待不配文字</h2>
 <p>页面、面板和卡片都不说“加载中”“正在重试”“读不到”，App 自己发出的读取没有报错页，也没有重试按钮。等待要靠缩短来解决，不靠文字说明。</p>

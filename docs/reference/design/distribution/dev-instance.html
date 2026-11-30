@@ -26,7 +26,9 @@
 <li>Refuse uncommitted or untracked files. One deploy runs at a time; a second waits.</li>
 <li>Sync the Git hooks and report docs findings since the last deploy, without stopping. Build the Web assets and the OpenProgram wheel; a page that breaks the format becomes a visible error page.</li>
 <li>The Web export is built only when a tracked file other than Python, the documentation and the tests changed since the last deploy; otherwise the last export is staged again.</li>
+<li>Run the <a href="../ui/performance-architecture.html#scenarios">interaction scenarios and the bundle budget</a> against that build, about three minutes; a failure stops the deploy here, before anything is switched. A reused export whose scenarios and budgets already passed is not run again.</li>
 <li>Install a full CPython 3.12 into the runtime once (<code translate="no">uv python install --install-dir</code>), sync the locked dependency set a release installs, reinstall the wheel.</li>
+<li>Copy the Web bundle's hidden source maps (<code translate="no">apps/web/out-maps/</code>) into <code translate="no">runtime/source-maps/</code> for <code translate="no">openprogram performance report</code>; files older than 30 days are removed. A release carries none.</li>
 <li>macOS: build the helper <code translate="no">OpenProgram Dev.app</code> (<code translate="no">ai.openprogram.runtime.dev</code>) and point <code translate="no">runtime-manifest.json</code> at it. The worker gets its own identity, so Screen Recording, Accessibility and similar grants are separate from stable.</li>
 <li>Set the <code translate="no">dev</code> profile's port and bind the Program catalog.</li>
 <li>Install or restart only the <code translate="no">dev</code> worker as a login service (launchd or systemd; a plain stop and start elsewhere). Wait up to 300 seconds for <code translate="no">/healthz</code>, then record the commit in <code translate="no">runtime/source-revision</code>.</li>

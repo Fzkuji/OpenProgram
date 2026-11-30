@@ -725,14 +725,27 @@ def add_manual_model(provider_id: str, model_id: str, name: str | None = None, *
 # Per-provider config (base URL override, use_responses_api toggle)
 # ---------------------------------------------------------------------------
 
-def get_provider_config(provider_id: str) -> dict[str, Any]:
-    """Expose per-provider user config (base_url override, toggles)."""
-    cfg = _read_providers_cfg()
-    pcfg = cfg.get(provider_id, {})
-    return {
+def _config_view(provider_id: str, pcfg: dict[str, Any]) -> dict[str, Any]:
+    view = {
         "base_url": pcfg.get("base_url") or "",
         "use_responses_api": bool(pcfg.get("use_responses_api", False)),
     }
+    from ..catalog.local import is_local_provider
+    if is_local_provider(provider_id):
+        # Starting the local server on demand (streaming/local_server.py).
+        from ..streaming.local_server import default_command
+        server = pcfg.get("server") if isinstance(pcfg.get("server"), dict) else {}
+        default = default_command(provider_id)
+        view["server_autostart"] = server.get("autostart") is True
+        view["server_command"] = server.get("command") or ""
+        view["server_default_command"] = " ".join(default) if default else ""
+    return view
+
+
+def get_provider_config(provider_id: str) -> dict[str, Any]:
+    """Expose per-provider user config (base_url override, toggles)."""
+    cfg = _read_providers_cfg()
+    return _config_view(provider_id, cfg.get(provider_id, {}))
 
 
 def set_provider_config(provider_id: str, patch: dict[str, Any]) -> dict[str, Any]:
@@ -742,6 +755,14 @@ def set_provider_config(provider_id: str, patch: dict[str, Any]) -> dict[str, An
             validate_local_url(patch["base_url"].strip())
         except ValueError as exc:
             return {"error": str(exc)}
+    if ("server_autostart" in patch or "server_command" in patch) and not is_local_provider(provider_id):
+        return {"error": "Only a local provider's server can be started on demand"}
+    command = patch.get("server_command")
+    if command is not None and not (
+        isinstance(command, str)
+        or (isinstance(command, list) and all(isinstance(part, str) and part for part in command))
+    ):
+        return {"error": "server_command must be a command line or a list of arguments"}
     with _cache_lock:
 
         def set_config(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -754,12 +775,24 @@ def set_provider_config(provider_id: str, patch: dict[str, Any]) -> dict[str, An
                     pcfg.pop("base_url", None)
             if "use_responses_api" in patch:
                 pcfg["use_responses_api"] = bool(patch.get("use_responses_api"))
-            return {
-                "base_url": pcfg.get("base_url") or "",
-                "use_responses_api": bool(pcfg.get("use_responses_api", False)),
-            }
+            if "server_autostart" in patch or "server_command" in patch:
+                server = dict(pcfg.get("server") or {})
+                if "server_autostart" in patch:
+                    server["autostart"] = bool(patch.get("server_autostart"))
+                if "server_command" in patch:
+                    command = patch.get("server_command") or ""
+                    if command:
+                        server["command"] = command
+                    else:
+                        server.pop("command", None)
+                pcfg["server"] = server
+            return _config_view(provider_id, pcfg)
 
-        return _update_providers_cfg(set_config)
+        result = _update_providers_cfg(set_config)
+        if "server_autostart" in patch or "server_command" in patch:
+            from ..streaming.local_server import forget_failures
+            forget_failures()
+        return result
 
 
 # ---------------------------------------------------------------------------

@@ -8,6 +8,8 @@ import {
   type ExecutionUpdateOrder,
 } from "@/lib/net/execution/execution-update-order";
 import {
+  flushSessionDraftState,
+  queueSessionDraftState,
   readSessionDraftState,
   replaceSessionDraftState,
   updateSessionDraftState,
@@ -486,6 +488,14 @@ const COMPOSER_NEW_KEY = "__new__";
 
 function persistComposerDrafts(drafts: Record<string, string>) {
   updateSessionDraftState((state) => ({ ...state, composerDrafts: drafts }));
+}
+
+// Keystrokes: the write lands after the composer goes quiet (see
+// queueSessionDraftState). A cleared composer — a send, a discard — lands at
+// once, so a sent message never comes back as a draft.
+function persistTypedDrafts(drafts: Record<string, string>, value: string) {
+  queueSessionDraftState((state) => ({ ...state, composerDrafts: drafts }));
+  if (value === "") flushSessionDraftState();
 }
 
 // Per-session composer settings (tool toggles + thinking effort) — same
@@ -1082,9 +1092,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
     set((state) => {
       const sid = state.activeChatKey ?? state.currentSessionId ?? COMPOSER_NEW_KEY;
       const drafts = { ...state.composerDrafts, [sid]: s };
-      // Persist on every keystroke. Cheap (one JSON.stringify per
-      // session-count) and matches the "right dock" pattern above.
-      persistComposerDrafts(drafts);
+      persistTypedDrafts(drafts, s);
       pushToSessionStore(sid, { draft: s });
       return { composerDrafts: drafts };
     }),
@@ -1092,7 +1100,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
     set((state) => {
       const sid = chatKey ?? COMPOSER_NEW_KEY;
       const drafts = { ...state.composerDrafts, [sid]: s };
-      persistComposerDrafts(drafts);
+      persistTypedDrafts(drafts, s);
       pushToSessionStore(sid, { draft: s });
       return { composerDrafts: drafts };
     }),

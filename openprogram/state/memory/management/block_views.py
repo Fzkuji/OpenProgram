@@ -28,6 +28,8 @@ from .transaction import TransactionError, snapshot_outside_edits
 # Committed memory is owner-only, matching the profile root.
 MEMORY_FILE_MODE = 0o600
 MEMORY_DIR_MODE = 0o700
+#: How many citable refs a citation error lists.
+_HINT_REFS = 12
 
 
 class BlockViewsMixin:
@@ -58,7 +60,42 @@ class BlockViewsMixin:
             or getattr(self, "_allowed_new_source_refs", None) is not None
         )
 
-    def _validate_source_reference(self, ref: str, *, is_new: bool = False) -> None:
+    def _citable_refs(self) -> frozenset[str] | None:
+        """The messages a new citation may name here, or None for any."""
+        refs = getattr(self, "_transaction_source_refs", None)
+        if refs is None:
+            refs = getattr(self, "_allowed_new_source_refs", None)
+        return None if refs is None else frozenset(refs)
+
+    def _citable_hint(self) -> str:
+        """How to fix a citation that names nothing this write may cite:
+        the refs it may cite, in the form a footnote links them."""
+        refs = self._citable_refs()
+        if refs is None:
+            return (
+                "copy a ref printed beside a message exactly, or remove the "
+                "footnote and the sentence it backs"
+            )
+        links = sorted(
+            chat_references.link(ref) for ref in refs
+            if chat_references.split(ref) is not None
+        )
+        if not links:
+            return (
+                "this task has no message to cite: remove the footnote and "
+                "the sentence it backs"
+            )
+        shown = ", ".join(links[:_HINT_REFS])
+        if len(links) > _HINT_REFS:
+            shown += f" and {len(links) - _HINT_REFS} more beside the messages"
+        return (
+            f"this task may cite {shown}; copy one exactly as the footnote's "
+            "link, or remove the footnote and the sentence it backs"
+        )
+
+    def _validate_source_reference(
+        self, ref: str, *, is_new: bool = False, where: str = "",
+    ) -> None:
         """Check one Topic citation against the chat history.
 
         ``is_new`` marks a citation this transaction is adding: it must name
@@ -67,24 +104,30 @@ class BlockViewsMixin:
         chat that was deleted since; re-checking it would make an unrelated
         edit fail on a neighbouring paragraph's history.
         """
+        place = f" in {where}" if where else ""
         if chat_references.split(ref) is None:
-            raise ValueError(f"invalid source reference: {ref}")
+            raise ValueError(
+                f"invalid source reference{place}: {ref}; {self._citable_hint()}"
+            )
         if not is_new:
             return
         lookup = getattr(self, "_chat_lookup", None)
         if lookup is None:
             lookup = self._chat_lookup = chat_references.ChatLookup()
         if lookup.message(ref) is None:
-            raise ValueError(f"missing source reference: {ref}")
+            raise ValueError(
+                f"missing source reference{place}: {chat_references.link(ref)} "
+                f"names no chat message; {self._citable_hint()}"
+            )
         reason = lookup.refusal(ref)
         if reason is not None:
             raise TransactionError(
                 "SOURCE_NOT_ALLOWED",
-                "source reference is not a message memory may cite: "
-                f"{chat_references.link(ref)} "
-                f"({reason}); cite a message a person or the assistant wrote "
-                "in a conversation memory learns from",
-                path=None,
+                f"source reference{place} is not a message memory may cite: "
+                f"{chat_references.link(ref)} ({reason}); cite a message a "
+                "person or the assistant wrote in a conversation memory "
+                f"learns from: {self._citable_hint()}",
+                path=where or None,
             )
 
     def _rewrite_block_links(self, units: list[Any]) -> None:
@@ -194,7 +237,8 @@ class BlockViewsMixin:
             missing_targets = set(unit.relation_targets) - ids
             if missing_targets:
                 raise ValueError(
-                    f"dangling block link: {sorted(missing_targets)[0]}"
+                    f"dangling block link: {sorted(missing_targets)[0]} in "
+                    f"topics/{unit.topic_path} names a paragraph no Topic holds"
                 )
             added_links = set(unit.relation_targets) - (
                 set(previous.relation_targets) if previous is not None else set()
@@ -225,13 +269,15 @@ class BlockViewsMixin:
             already = committed_refs.get(unit.memory_id, set())
             for ref in unit.source_refs:
                 is_new = ref not in already
-                self._validate_source_reference(ref, is_new=is_new)
+                where = f"topics/{unit.topic_path}"
+                self._validate_source_reference(ref, is_new=is_new, where=where)
                 if is_new and local_refs is not None and ref not in local_refs:
                     raise TransactionError(
                         "SOURCE_NOT_ALLOWED",
                         "source reference is not evidence of this "
-                        f"transaction: {ref}",
-                        path=f"topics/{unit.topic_path}",
+                        f"transaction: {chat_references.link(ref)} in "
+                        f"{where}; {self._citable_hint()}",
+                        path=where,
                     )
         return units
 

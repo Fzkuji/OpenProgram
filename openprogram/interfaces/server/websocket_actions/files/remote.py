@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import posixpath
-import secrets
 import shlex
 import time
 from typing import Optional
@@ -267,17 +266,26 @@ def _move(remote: Remote, path: str, new_path: str, verb: str) -> dict:
 
 
 def delete_entry(remote: Remote, path: str) -> dict:
-    """Move an entry into the machine's own OpenProgram trash, so it can be got back there."""
+    """Move an entry into the machine's own OpenProgram trash, so it can be got back there.
+
+    The same trash and record agent commands on the machine use
+    (``host.sandbox.remote_delete``), under ``files/<project>``, which
+    ``openprogram trash list --machine <id>`` lists and restores.
+    """
     rel, error = relative(path)
     if error:
         return {"error": error}
     if not rel:
         return {"error": "refusing to delete project root"}
+    from openprogram.host.sandbox.recoverable_delete import TrashScope
+    from openprogram.host.sandbox.remote_delete import SSH_TRASH_BASE, prelude
+
     full = remote.full(rel)
-    entry = f"{int(time.time())}-{secrets.token_hex(4)}"
-    trash = f"$HOME/.openprogram/trash/{entry}"
-    return _change(remote, f"[ -e {_q(full)} ] || [ -L {_q(full)} ] || {{ echo {_q('does not exist: ' + rel)} >&2; exit 3; }}; "
-                           f"mkdir -p \"{trash}\" && mv -- {_q(full)} \"{trash}/\"")
+    project_key = hashlib.sha256(remote.project.id.encode("utf-8")).hexdigest()[:24]
+    scope = TrashScope("files", project_key, {"kind": "file panel", "project_id": remote.project.id})
+    return _change(remote, prelude(SSH_TRASH_BASE, scope)
+                   + f"[ -e {_q(full)} ] || [ -L {_q(full)} ] || {{ echo {_q('does not exist: ' + rel)} >&2; exit 3; }}; "
+                   f"rm -r -- {_q(full)}")
 
 
 def _change(remote: Remote, command: str) -> dict:

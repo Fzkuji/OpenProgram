@@ -134,18 +134,42 @@ const ASK_OR_RUN_LABELS: typeof MODE_LABELS = [
   },
 ];
 
+// The Antigravity app's: its own permission setting applies to every conversation,
+// and a message from here cannot change it (runtime/harnesses/antigravity/client.py).
+const APP_SETTING_LABELS: typeof MODE_LABELS = [
+  {
+    value: "bypass", en: "As set in Antigravity", zh: "按 Antigravity 的设置", key: "1",
+    enDesc: "Antigravity's own permission setting applies",
+    zhDesc: "使用 Antigravity App 里的权限设置",
+  },
+];
+
 /** The outside agents whose only modes are running every tool or asking before each. */
-const ASK_OR_RUN = new Set(["deepseek-harness", "gemini-cli"]);
+const ASK_OR_RUN = new Set(["deepseek-harness", "gemini-cli", "hermes", "cursor"]);
+
+// cursor-agent's: it cannot ask from a script, so what it may not run is refused
+// (runtime/harnesses/cursor/engine.py).
+const CURSOR_LABELS: typeof MODE_LABELS = [
+  ASK_OR_RUN_LABELS[0],
+  {
+    value: "ask", en: "Allowed commands only", zh: "只运行已允许的命令", key: "2",
+    enDesc: "Refuses commands Cursor has not been allowed to run",
+    zhDesc: "Cursor 没被允许的命令一律拒绝",
+  },
+];
 
 /** The modes a conversation's engine offers, named for what it does with each. */
 function labelsFor(harness: string | null): typeof MODE_LABELS {
   if (harness === "claude-code") return CLAUDE_CODE_LABELS;
+  if (harness === "antigravity") return APP_SETTING_LABELS;
+  if (harness === "cursor") return CURSOR_LABELS;
   if (harness && ASK_OR_RUN.has(harness)) return ASK_OR_RUN_LABELS;
   return harness ? HARNESS_LABELS : MODE_LABELS;
 }
 
 /** A stored mode as the engine's own menu shows it. */
 function shownMode(harness: string | null, stored: PermissionMode): PermissionMode {
+  if (harness === "antigravity") return "bypass";
   if (harness && ASK_OR_RUN.has(harness)) return stored === "bypass" ? "bypass" : "ask";
   if (harness && harness !== "claude-code" && stored === "plan") return "ask";
   return stored;

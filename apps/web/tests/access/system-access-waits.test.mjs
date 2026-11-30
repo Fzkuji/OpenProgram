@@ -85,7 +85,7 @@ const waiting = {wait_id:"os-wait",session_id:"session",execution_id:"execution"
     assert.equal(waitReads(), before + 1, "a change of this conversation's runs reads the waits");
     waits = [waiting];
     await act(async () => window.dispatchEvent(new CustomEvent("op:system-access", {detail:{type:"system_access.waiting",data:{...waiting,live:true}}})));
-    assert.match(host.textContent,/Waiting for system authorization/);
+    assert.match(host.textContent,/Needs /);
     assert.equal(calls.filter(([,method])=>method==="POST").length,0);
     const second = {...waiting, wait_id:"second-wait",execution_id:"second-execution"};
     waits = [waiting, second];
@@ -97,13 +97,13 @@ const waiting = {wait_id:"os-wait",session_id:"session",execution_id:"execution"
     assert.equal(timers.size,0);
     root = createRoot(host);
     await act(async () => root.render(createElement(SystemAccessWaits,{sessionId:"session"})));
-    assert.match(host.textContent,/Waiting for system authorization/);
+    assert.match(host.textContent,/Needs /);
     assert.equal(calls.filter(([,method])=>method==="POST").length,0);
     await act(async () => window.dispatchEvent(new CustomEvent("op:system-access", {detail:{type:"system_access.waiting",data:{...waiting,live:true}}})));
     assert.equal(calls.filter(([,method])=>method==="POST").length,0, "duplicate live wait after remount must not prompt again");
     failRead = true;
     await act(async () => window.dispatchEvent(new Event("focus")));
-    assert.match(host.textContent,/Waiting for system authorization/);
+    assert.match(host.textContent,/Needs /);
     failRead = false;
     granted = true; waits = [];
     await act(async () => window.dispatchEvent(new Event("focus")));
@@ -128,7 +128,7 @@ test("a live wait received before the session pane mounts is adopted once", asyn
   const root = createRoot(host);
   try {
     await act(async () => root.render(createElement(SystemAccessWaits, {sessionId: sid})));
-    assert.match(host.textContent, /Waiting for system authorization/);
+    assert.match(host.textContent, /Needs /);
     assert.equal(calls.filter(([, method]) => method === "POST").length, 0);
     await act(async () => root.unmount());
     assert.equal(calls.filter(([, method]) => method === "POST").length, 0);
@@ -149,7 +149,7 @@ test("replayed waits restore status without opening native setup", async () => {
   const root = createRoot(host);
   try {
     await act(async () => root.render(createElement(SystemAccessWaits, {sessionId: sid})));
-    assert.match(host.textContent, /Waiting for system authorization/);
+    assert.match(host.textContent, /Needs /);
     assert.equal(calls.filter(([, method]) => method === "POST").length, 0);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });

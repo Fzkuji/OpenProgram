@@ -433,7 +433,7 @@ def test_local_backend_uses_live_memory_settings(tmp_path, monkeypatch):
     assert called == {
         "query": "remembered",
         "method": "embedding",
-        "top_k": 3,
+        "top_k": 6,  # twice the setting; the relevance floor then keeps at most 3
     }
     assert backend.write(session_id="s1", force=True) is None
 

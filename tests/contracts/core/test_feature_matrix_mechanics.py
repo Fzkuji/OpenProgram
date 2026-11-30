@@ -47,6 +47,7 @@ def _replace_in_section(text: str, start_marker: str, end_marker: str, old: str,
 
 
 def _replace_in_row(text: str, chinese: str, english: str, *pairs: tuple[str, str]) -> str:
+    """Change the canonical grid row of one feature."""
     start = text.index(f'<tr><th scope="row">{_label(text, chinese, english)} <details>')
     end = text.index("</tr>", start)
     row = text[start:end]
@@ -56,36 +57,64 @@ def _replace_in_row(text: str, chinese: str, english: str, *pairs: tuple[str, st
     return text[:start] + row + text[end:]
 
 
+def _cell(mark: str, subject: str) -> str:
+    kind = {"●": "full", "◐": "part", "○": "gated", "·": "none"}[mark]
+    return f'<td class="{kind}" title="{subject}">{mark}</td>'
+
+
 def _demote_json_schema_row(text: str) -> str:
     return _replace_in_row(
         text,
         "按 JSON schema 约束输出",
         "JSON-schema-constrained output",
         ("<b>OpenProgram</b> ●", "<b>OpenProgram</b> ◐"),
-        ("</details></th><td>●</td>", "</details></th><td>◐</td>"),
+        (_cell("●", "OpenProgram"), _cell("◐", "OpenProgram")),
     )
 
 
-# The last matrix row, "Submit feedback and logs": its marks cell closes the
-# evidence, so the first match is the canonical table, not the gap list.
-FEEDBACK_MARKS = "</details></th><td>·</td><td>● CX PI OMP ZC KC MM DS HA GB GH CC AG<br>◐ AL</td></tr>"
+FEEDBACK = ("提交反馈与日志", "Submit feedback and logs")
 
 
-def _feedback_marks(new: str) -> Callable[[str], str]:
-    return lambda text: text.replace(
-        FEEDBACK_MARKS, f"</details></th><td>·</td><td>{new}</td></tr>", 1
-    )
+def _feedback_cell(old: str, new: str) -> Callable[[str], str]:
+    """Replace one cell of the "Submit feedback and logs" grid row."""
+    return lambda text: _replace_in_row(text, *FEEDBACK, (old, new))
+
+
+def _feedback_who(old_en: str, new_en: str, old_zh: str, new_zh: str) -> Callable[[str], str]:
+    """Edit the harness list of the "Submit feedback and logs" gap row."""
+    def mutate(text: str) -> str:
+        old, new = (old_en, new_en) if _english(text) else (old_zh, new_zh)
+        return _replace_in_section(text, '<h2 id="gaps"', '<h2 id="bycat"', old, new)
+    return mutate
 
 
 def _promote_alma_feedback(text: str) -> str:
     """Change one harness mark consistently in its cell and evidence."""
-    text = _feedback_marks("● CX PI OMP ZC KC MM DS HA GB AL GH CC AG")(text)
     return _replace_in_row(
         text,
-        "提交反馈与日志",
-        "Submit feedback and logs",
-        ("<b>AL</b> ◐", "<b>AL</b> ●"),
+        *FEEDBACK,
+        (_cell("◐", "Alma"), _cell("●", "Alma")),
+        ("<b>Alma</b> ◐", "<b>Alma</b> ●"),
     )
+
+
+def _pi_score(text: str) -> str:
+    """Pi's coverage score, its number and its bar moved together."""
+    return _replace_in_section(
+        text,
+        '<h3 id="cover"',
+        '<h2 id="ours"',
+        'width="47.5" height="1"/></svg>47.5</td>',
+        'width="48.5" height="1"/></svg>48.5</td>',
+    )
+
+
+def _swap_first_gap_rows(text: str) -> str:
+    start = text.index('<h3 id="gaps-assess"')
+    body = text.index("<tbody>\n", start) + len("<tbody>\n")
+    first_end = text.index("</tr>\n", body) + len("</tr>\n")
+    second_end = text.index("</tr>\n", first_end) + len("</tr>\n")
+    return text[:body] + text[first_end:second_end] + text[body:first_end] + text[second_end:]
 
 
 def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path) -> None:
@@ -93,10 +122,13 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
 
     assert result.feature_count == 160
     assert result.harness_count == 18
-    assert result.openprogram_score == 110.0
-    assert result.openprogram_gaps == 38
+    assert result.openprogram_score == 125.0
+    assert result.openprogram_full == 118
+    assert result.openprogram_partial == 14
+    assert result.openprogram_gaps == 24
+    assert result.openprogram_evaluate == 2
     assert result.openprogram_only == 0
-    assert result.openprogram_only_full == 7
+    assert result.openprogram_only_full == 9
     assert result.json_schema_status == "●"
     assert result.ssrf_status == "◐"
 
@@ -104,28 +136,12 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
-        (
-            lambda text: _replace_number(
-                text,
-                '<th scope="row"><b>OpenProgram</b></th><td>110.0</td>',
-                '<th scope="row"><b>OpenProgram</b></th><td>110.0</td>',
-                "110",
-            ),
-            "score",
-        ),
-        (
-            lambda text: _replace_number(
-                text,
-                '<th scope="row">Pi</th><td>47.5</td>',
-                '<th scope="row">Pi</th><td>47.5</td>',
-                "47",
-            ),
-            "score",
-        ),
+        (lambda text: text.replace("</svg>125.0</td>", "</svg>999.0</td>", 1), "score"),
+        (_pi_score, "published score for Pi"),
         (_promote_alma_feedback, "published score for Alma"),
         (
             lambda text: _replace_number(
-                text, "OpenProgram 未确认的 38 项", "38 features unconfirmed in OpenProgram", "38"
+                text, "OpenProgram 未确认的 24 项", "24 features unconfirmed in OpenProgram", "24"
             ),
             "published gaps",
         ),
@@ -141,18 +157,15 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
         (
             lambda text: _replace_number(
                 text,
-                "只有 OpenProgram 完整确认（●）的有 7 项",
-                "7 are fully confirmed (●) only in OpenProgram",
-                "7",
+                "只有 OpenProgram 完整确认（●）的有 9 项",
+                "9 are fully confirmed (●) only in OpenProgram",
+                "9",
             ),
             "OpenProgram-only (●) count",
         ),
         (
-            lambda text: _replace_number(
-                text,
-                '<th scope="row">编辑器集成</th><td>50%</td>',
-                '<th scope="row">Editor integration</th><td>50%</td>',
-                "50",
+            lambda text: _replace_in_section(
+                text, '<h2 id="bycat"', '<h3 id="cover"', "</svg>61%</td>", "</svg>999%</td>"
             ),
             "category point",
         ),
@@ -161,49 +174,104 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
             "category point",
         ),
         (
-            lambda text: text.replace("<td>CC 61%</td>", "<td>CX 61%</td>", 1),
+            lambda text: text.replace("<td>Claude Code 61%</td>", "<td>Codex CLI 61%</td>", 1),
             "category point",
+        ),
+        (
+            lambda text: _replace_in_section(
+                text, '<h2 id="bycat"', '<h3 id="cover"', 'class="s-full" x="0" width="5"', 'class="s-full" x="0" width="6"'
+            ),
+            "bar",
         ),
         (
             lambda text: _replace_number(text, "01 编辑器集成 9 项", "01 Editor integration 9 features", "9"),
             "category heading count",
         ),
-        (_feedback_marks("● CX PI OMP ZC KC MM DS HA GB GH CC AG<br>◐ nobody"), "invalid status"),
-        (_feedback_marks("● CX CX PI OMP ZC KC MM DS HA GB GH CC AG<br>◐ AL"), "twice"),
-        (_feedback_marks("● PI CX OMP ZC KC MM DS HA GB GH CC AG<br>◐ AL"), "out of order"),
-        (_feedback_marks("◐ AL<br>● CX PI OMP ZC KC MM DS HA GB GH CC AG"), "out of order"),
-        (_feedback_marks("● CX PI OMP ZC KC MM DS HA GB GH CC AG"), "disagrees with its marks"),
+        (_feedback_cell(_cell("●", "Pi"), '<td class="full" title="Pi">x</td>'), "invalid status"),
+        (_feedback_cell(_cell("●", "Pi"), '<td class="part" title="Pi">●</td>'), "drawn as"),
+        (_feedback_cell(_cell("●", "Pi"), '<td class="full" title="Codex CLI">●</td>'), "titled"),
+        (_feedback_cell(_cell("●", "Pi"), _cell("◐", "Pi")), "disagrees with its marks"),
+        (_feedback_cell(_cell("●", "Pi"), ""), "framework cells"),
+        (
+            _feedback_who("Full: Codex CLI, Pi,", "Full: Codex CLI, Nobody,", "完整：Codex CLI、Pi、", "完整：Codex CLI、Nobody、"),
+            "invalid status",
+        ),
+        (
+            _feedback_who("Full: Codex CLI, Pi,", "Full: Codex CLI, Codex CLI, Pi,", "完整：Codex CLI、Pi、", "完整：Codex CLI、Codex CLI、Pi、"),
+            "twice",
+        ),
+        (
+            _feedback_who("Full: Codex CLI, Pi,", "Full: Pi, Codex CLI,", "完整：Codex CLI、Pi、", "完整：Pi、Codex CLI、"),
+            "out of order",
+        ),
+        (
+            _feedback_who("Antigravity CLI<br>Partial: Alma", "Antigravity CLI<br>Full: Alma", "Antigravity CLI<br>部分：Alma", "Antigravity CLI<br>完整：Alma"),
+            "out of order",
+        ),
         (
             lambda text: text.replace("<details>\n<summary>01 ", "<details hidden>\n<summary>01 ", 1),
+            "visible",
+        ),
+        (
+            lambda text: text.replace('<div class="heat-scroll">', '<div class="heat-scroll" hidden>', 1),
             "visible",
         ),
         (
             lambda text: _replace_in_section(
                 text,
                 '<h2 id="gaps"',
-                '<h2 id="ours"',
-                _label(text, "终端快捷键自动配置", "Automatic terminal-shortcut configuration"),
+                '<h2 id="bycat"',
+                _label(text, "外部依赖与文档研究 agent", "External dependency/documentation research agent"),
                 "伪造的明细项",
             ),
             "gap detail",
         ),
         (
             lambda text: _replace_in_section(
-                text, '<h2 id="gaps"', '<h2 id="ours"', "<td>● GH CC<br>◐ PI GB</td>", "<td>● GH CC</td>"
+                text,
+                '<h2 id="gaps"',
+                '<h2 id="bycat"',
+                _label(text, "<td>完整：Maka、MiniMax Code、Grok Build、GitHub Copilot CLI<br>部分：Oh My Pi、Claude Code、Antigravity CLI</td>",
+                       "<td>Full: Maka, MiniMax Code, Grok Build, GitHub Copilot CLI<br>Partial: Oh My Pi, Claude Code, Antigravity CLI</td>"),
+                _label(text, "<td>完整：Maka、MiniMax Code、Grok Build、GitHub Copilot CLI</td>",
+                       "<td>Full: Maka, MiniMax Code, Grok Build, GitHub Copilot CLI</td>"),
             ),
             "gap detail",
         ),
         (
-            lambda text: _replace_number(
-                text, "待进一步评估，17", "For further assessment, 17", "17"
-            ),
+            lambda text: _replace_in_section(text, '<h2 id="gaps"', '<h2 id="bycat"', "</svg>14 / 18</td>", "</svg>13 / 18</td>"),
+            "gap detail count",
+        ),
+        (_swap_first_gap_rows, "not sorted"),
+        (
+            lambda text: _replace_number(text, "值得评估，2", "Worth evaluating, 2", "2"),
             "gap detail group count",
+        ),
+        (
+            lambda text: text.replace('<li data-count="full"><b>118</b>', '<li data-count="full"><b>119</b>', 1),
+            "summary tiles",
+        ),
+        (
+            lambda text: text.replace('<li data-count="evaluate"><b>2</b>', '<li data-count="evaluate"><b>3</b>', 1),
+            "summary tiles",
+        ),
+        (
+            lambda text: _replace_in_section(
+                text, '<h2 id="summary"', '<h2 id="gaps"', 'class="s-part" x="118" width="14"', 'class="s-part" x="118" width="15"'
+            ),
+            "summary bar",
+        ),
+        (
+            lambda text: _replace_in_section(
+                text, '<h2 id="summary"', '<h2 id="gaps"', '<span class="sw s-nobody"></span>', '<span class="sw s-out"></span>'
+            ),
+            "summary legend",
         ),
         (
             lambda text: _replace_in_section(
                 text,
                 '<h2 id="ours"',
-                '<h2 id="plan"',
+                '<h2 id="matrix"',
                 _label(text, "语义或向量代码检索", "Semantic or vector code search"),
                 "伪造的明细项",
             ),
@@ -220,10 +288,12 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
             "JSON Schema evidence",
         ),
         (
-            lambda text: text.replace(
+            lambda text: _replace_in_section(
+                text,
+                '<h2 id="matrix"',
+                '<h2 id="plan"',
                 "runtime/conversation/peer_agents/inbox.py",
                 "runtime/conversation/peer_agents/mailbox.py",
-                1,
             ),
             "cites a missing path",
         ),
@@ -243,17 +313,23 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
             "harness count",
         ),
         (
+            lambda text: text.replace('<th scope="col"><span>Pi</span></th>', '<th scope="col"><span>Py</span></th>'),
+            "framework headers",
+        ),
+        (
             lambda text: text.replace(
-                '<tr><th scope="row">CX</th><td>Codex CLI ', '<tr><th scope="row">CX</th><td>Codex ', 1
+                '<tr><th scope="row">Codex CLI</th><td><span class="nb">0.164.0</span>',
+                '<tr><th scope="row">Codex CLI</th><td><span class="nb">latest</span>',
+                1,
             ),
-            "harness table",
+            "harness version for Codex CLI",
         ),
         (
             lambda text: _replace_in_section(
                 text,
                 '<h3 id="current-evidence"',
                 '<h3 id="implementation-status"',
-                '<tr><th scope="row">AG</th>',
+                '<tr><th scope="row">Antigravity CLI</th>',
                 '<tr><th scope="row">XX</th>',
             ),
             "versions examined",

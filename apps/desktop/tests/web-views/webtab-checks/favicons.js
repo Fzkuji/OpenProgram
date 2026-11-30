@@ -1,5 +1,33 @@
+const { compactFavicon, MAX_UNDECODED_FAVICON_BYTES } = require("../../../main/web-views/web-views");
+
+function checkCompactFavicon(assert) {
+  const resized = [];
+  const fakeImage = (width, height) => ({
+    isEmpty: () => false,
+    getSize: () => ({ width, height }),
+    resize(options) { resized.push(options); return fakeImage(options.width ?? 16, options.height ?? 16); },
+    toPNG: () => Buffer.from([9, 9]),
+  });
+  const decoding = { createFromBuffer: () => fakeImage(256, 128) };
+  assert.equal(compactFavicon(Buffer.alloc(100_000), "image/png", decoding), "data:image/png;base64,CQk=",
+    "a decodable icon is re-encoded as a small PNG");
+  assert.deepEqual(resized, [{ width: 32, quality: "best" }], "the long side is scaled to 32 px");
+  resized.length = 0;
+  compactFavicon(Buffer.alloc(10), "image/png", { createFromBuffer: () => fakeImage(16, 16) });
+  assert.deepEqual(resized, [], "an icon already within 32 px is not resized");
+  compactFavicon(Buffer.alloc(10), "image/png", { createFromBuffer: () => fakeImage(20, 64) });
+  assert.deepEqual(resized, [{ height: 32, quality: "best" }]);
+  const empty = { createFromBuffer: () => ({ isEmpty: () => true }) };
+  assert.equal(compactFavicon(Buffer.from("<svg/>"), "image/svg+xml", empty),
+    `data:image/svg+xml;base64,${Buffer.from("<svg/>").toString("base64")}`, "a small undecodable icon is kept");
+  assert.equal(compactFavicon(Buffer.alloc(MAX_UNDECODED_FAVICON_BYTES + 1), "image/x-icon", empty), "",
+    "a large undecodable icon is dropped for the Lucide fallback");
+  assert.equal(compactFavicon(Buffer.alloc(0), "image/png", decoding), "");
+}
+
 module.exports = function createChecks(t) {
   async function checkFaviconLifecycle() {
+    checkCompactFavicon(t.assert);
     const win = t.fakeWindow(950);
     const ctx = t.registerContext("favicon-window", win);
     const record = t.hooks.ensureView(ctx, "favicon-page", "https://site.test/");

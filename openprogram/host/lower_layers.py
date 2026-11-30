@@ -77,12 +77,6 @@ def _read_violation(path: str) -> str | None:
     return sandbox.validate_read_path(path)
 
 
-def _sandbox_preferred_invocation(command: str, cwd: str, *, refusal: str | None = None):
-    from openprogram.host.backend import local
-
-    return local.sandbox_preferred_invocation(command, cwd, refusal=refusal)
-
-
 def _validate_web_bind_host(value: Any) -> str | None:
     from openprogram.host.security.backend_endpoint import OwnerAuthError, canonicalize_bind_host
 
@@ -136,7 +130,6 @@ def register() -> None:
         environment_refusal=_environment_refusal,
         remote_folder=_remote_folder,
         read_violation=_read_violation,
-        sandbox_preferred_invocation=_sandbox_preferred_invocation,
     )
     setting_rules.register("web.host", validate=_validate_web_bind_host)
     setting_rules.register("web.allowed_origins", validate=_validate_web_origins)

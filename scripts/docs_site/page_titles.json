@@ -75,6 +75,10 @@
     "en": "MCP",
     "zh": "MCP"
   },
+  "capabilities/mcp-apps.html": {
+    "en": "MCP Apps",
+    "zh": "MCP Apps"
+  },
   "capabilities/memory.html": {
     "en": "Memory management",
     "zh": "记忆管理"
@@ -90,6 +94,10 @@
   "capabilities/skills.html": {
     "en": "Skills",
     "zh": "技能"
+  },
+  "capabilities/references.html": {
+    "en": "References",
+    "zh": "引用"
   },
   "capabilities/computer-use.html": {
     "en": "Computer use",
@@ -174,6 +182,10 @@
   "interfaces/openai-api.html": {
     "en": "OpenAI-compatible API",
     "zh": "OpenAI 兼容接口"
+  },
+  "interfaces/sdk.html": {
+    "en": "Python SDK",
+    "zh": "Python SDK"
   },
   "interfaces/cli.html": {
     "en": "CLI",
@@ -459,9 +471,17 @@
     "en": "MCP server",
     "zh": "MCP 服务端"
   },
+  "reference/design/integrations/extensions/mcp-apps.html": {
+    "en": "MCP Apps",
+    "zh": "MCP Apps"
+  },
   "reference/design/integrations/openai-compatible-endpoint.html": {
     "en": "OpenAI-compatible endpoint",
     "zh": "OpenAI 兼容端点"
+  },
+  "reference/design/integrations/client-sdk.html": {
+    "en": "Client SDK",
+    "zh": "客户端 SDK"
   },
   "reference/design/integrations/extensions/skills-and-plugins.html": {
     "en": "Skills and plugins",
@@ -739,6 +759,10 @@
     "en": "Working directories",
     "zh": "工作目录"
   },
+  "reference/design/runtime/session/directory-references.html": {
+    "en": "Directory references",
+    "zh": "目录引用"
+  },
   "reference/design/runtime/agent-configuration/agent-capability-configuration-ui.html": {
     "en": "Capability settings",
     "zh": "能力设置"
@@ -887,6 +911,10 @@
     "en": "Files and recovery",
     "zh": "文件与恢复"
   },
+  "reference/design/runtime/operations/opentelemetry-export.html": {
+    "en": "OpenTelemetry export",
+    "zh": "OTel 导出"
+  },
   "reference/design/runtime/operations/streaming-resume.html": {
     "en": "Stream recovery",
     "zh": "流式恢复"
@@ -914,6 +942,10 @@
   "reference/design/runtime/workflows/report-suite.html": {
     "en": "Report workflows",
     "zh": "报告工作流"
+  },
+  "reference/design/runtime/security/recoverable-delete.html": {
+    "en": "Recoverable delete",
+    "zh": "可恢复删除"
   },
   "reference/design/runtime/security/sandbox-architecture.html": {
     "en": "Authority and sandbox",
@@ -1270,6 +1302,10 @@
   "server/configuration.html": {
     "en": "Server configuration",
     "zh": "服务端配置"
+  },
+  "server/opentelemetry.html": {
+    "en": "OpenTelemetry export",
+    "zh": "OTel 导出"
   },
   "server/troubleshooting.html": {
     "en": "Troubleshooting",

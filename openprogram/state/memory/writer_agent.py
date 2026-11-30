@@ -33,13 +33,30 @@ class AgentExecutionError(RuntimeError):
         prompt: str = "",
         retryable: bool | None = None,
         reason: str | None = None,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
     ):
         super().__init__(message)
+        # What the failed run cost, so its history entry (and the daily
+        # organize cap that reads it) counts it.
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
         self.turns = turns or []
         self.system_prompt = system_prompt
         self.prompt = prompt
         self.retryable = retryable
         self.reason = reason
+
+
+class WriterModelUnavailable(RuntimeError):
+    """No model the writer can run on: none is configured or used yet, or
+    every candidate was refused as not offered.
+
+    The cause is the same for every conversation, so it pauses writing for
+    all of them until the configuration or a sign-in changes (picking a
+    model records it as the last used one), rather than counting against
+    each conversation in turn.
+    """
 
 
 @dataclass(frozen=True)
@@ -95,6 +112,7 @@ __all__ = [
     "AgentExecutionError",
     "AgentResult",
     "MemoryWriterAgent",
+    "WriterModelUnavailable",
     "register_writer_agent",
     "writer_agent",
 ]

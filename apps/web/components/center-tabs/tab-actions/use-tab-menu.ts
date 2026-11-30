@@ -176,7 +176,7 @@ export function useTabMenu({
           {
             id: "tabmenu:close",
             glyph: "close-square",
-            keys: { key: "W", mod: true },
+            keys: "tabs.close",
             separatorBefore: true,
             label: text("Close tab", "关闭标签页"),
           },

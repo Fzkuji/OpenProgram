@@ -306,16 +306,24 @@ def spawn_detached(
     log.write(f"\n--- worker starting at {time.ctime()} ---\n")
     log.flush()
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-            creationflags=no_window_creation_flags(),
-            cwd=Path.home(),
-            env=environment,
-        )
+        if sys.platform == "darwin":
+            # Its own responsible process: macOS then checks the worker's
+            # privacy grants against OpenProgram, not against the terminal,
+            # editor or agent that ran this command.
+            from openprogram.host._platform import own_responsibility
+            proc = own_responsibility.spawn(cmd, output=log.fileno(), cwd=str(Path.home()),
+                                            environment=environment)
+        else:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+                creationflags=no_window_creation_flags(),
+                cwd=Path.home(),
+                env=environment,
+            )
     except Exception as e:  # noqa: BLE001
         log.close()
         print(f"failed to spawn worker: {type(e).__name__}: {e}")

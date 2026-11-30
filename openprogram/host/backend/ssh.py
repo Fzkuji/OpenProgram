@@ -67,8 +67,15 @@ class SshBackend(Backend):
             quoted = shlex.quote(start)
         return f"cd {quoted} && {command}"
 
+    def _agent_command(self, command: str, cwd: str | None) -> str:
+        """The remote command line; while agent work is bound, deletions in
+        it go to the host's own trash (``host.sandbox.remote_delete``)."""
+        from openprogram.host.sandbox import remote_delete
+        return remote_delete.wrap(self._remote_command(command, cwd), remote_delete.SSH_TRASH_BASE,
+                                  origin={"machine": self.machine_id or self.target})
+
     def _ssh_argv(self, command: str, cwd: str | None = None) -> list[str]:
-        return ["ssh", *self._options(), self.target, self._remote_command(command, cwd)]
+        return ["ssh", *self._options(), self.target, self._agent_command(command, cwd)]
 
     def run(self, command: str, timeout: float,
             cwd: str | None = None) -> RunResult:
@@ -130,7 +137,7 @@ class SshBackend(Backend):
 
     def spawn_spec(self, command: str, cwd: str | None = None) -> dict:
         return {"args": ["ssh", "-T", *self._options(), self.target,
-                         self._remote_command(command, cwd)],
+                         self._agent_command(command, cwd)],
                 "creationflags": no_window_creation_flags()}
 
     def spawn(self, command: str,

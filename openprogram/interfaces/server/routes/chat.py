@@ -322,8 +322,8 @@ def run_agent_method_call(
     client_request_id: str | None = None,
 ) -> dict:
     """Dispatch an Agent method via the forced tool-call path and
-    return ``{"session_id", "msg_id"}`` (or ``{"error", "status_code",
-    ...}`` on a validation failure).
+    return ``{"session_id", "msg_id", "execution_id", "node_id"}`` (or
+    ``{"error", "status_code", ...}`` on a validation failure).
 
     Shared by ``POST /api/function/{name}`` (fn-form / welcome button)
     and the WS ``retry_function`` action (the Retry button) so both go
@@ -894,8 +894,12 @@ def run_agent_method_call(
         _log.warning(
             "sessions list broadcast failed after fn-form run in %s", session_id, exc_info=True)
 
+    # ``node_id`` names the run's code node: its ``tree_update`` frames
+    # carry it as ``msg_id``, the last with the run's status and output, so
+    # a client that did not draw the card (the SDK) still reads the result.
     return {
         "session_id": session_id,
         "msg_id": msg_id,
         "execution_id": execution_id,
+        "node_id": _forced_node_id,
     }

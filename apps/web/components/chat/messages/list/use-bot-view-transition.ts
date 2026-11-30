@@ -108,7 +108,7 @@ function playTimeStandIns(
 export function useBotViewTransition(
   sessionId: string | null,
   target: boolean,
-): { shown: boolean; markerRef: React.RefObject<HTMLSpanElement>; labelledRows: React.MutableRefObject<ReadonlyMap<string, number>> } {
+): { shown: boolean; markerRef: React.RefObject<HTMLSpanElement | null>; labelledRows: React.MutableRefObject<ReadonlyMap<string, number>> } {
   const labelledRows = useRef<ReadonlyMap<string, number>>(new Map());
   const markerRef = useRef<HTMLSpanElement>(null);
   const [shown, setShown] = useState(target);

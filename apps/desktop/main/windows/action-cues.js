@@ -1,4 +1,5 @@
 // Desktop action cues. State is owned by the main-process composition.
+const { systemDarkArgument } = require("./system-appearance");
 function createActionCues({
   ACTION_CUE_MS,
   ACTION_CUE_MARGIN = 24,
@@ -197,6 +198,7 @@ function createActionCues({
         additionalArguments: [
           `--openprogram-window-id=${ctx.id}`,
           "--openprogram-surface=agent-control",
+          systemDarkArgument(),
         ],
       },
     });

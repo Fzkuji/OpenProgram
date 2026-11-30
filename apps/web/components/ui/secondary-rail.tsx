@@ -360,6 +360,10 @@ export function RailItem({
   const row = href ? (
     <Link
       href={href}
+      // The window never scrolls (each page scrolls its own pane, which
+      // mounts at the top), so Next's scroll-to-segment on navigation only
+      // forced a synchronous layout of the new page mid-commit.
+      scroll={false}
       className={classes}
       style={style}
       aria-current={active ? "page" : undefined}

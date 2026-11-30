@@ -391,7 +391,7 @@ export interface DesktopContextMenuItem {
   /** The row's Solar icon (components/ui/menu/menu-parts.tsx), drawn by the overlay. */
   glyph?: MenuGlyph;
   /** The row's key badge: a menu-local letter or a system shortcut. */
-  keys?: MenuKeys;
+  keys?: MenuKeys | string;
   disabled?: boolean;
   checked?: boolean;
   separatorBefore?: boolean;

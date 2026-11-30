@@ -51,21 +51,40 @@ if (process.platform === "darwin" && !overlaySurface && typeof window !== "undef
 // The OS appearance as the main process reads it. "Auto" follows this, not the
 // page's prefers-color-scheme: a debugger attached to the page can override the
 // media query (Playwright forces "light" on every page it adopts) but not this.
-// Read on first use, then kept current by the main process.
-let systemDark;
+// The window is created with the value (--openprogram-system-dark, from
+// main/windows/system-appearance.js), so the first frame is right without a
+// synchronous IPC, and the main process announces every change. A page
+// reloaded after the OS changed confirms the value once, asynchronously.
+const systemDarkArgument = process.argv.find((argument) =>
+  argument.startsWith("--openprogram-system-dark="),
+);
+let systemDark = systemDarkArgument
+  ? systemDarkArgument.slice("--openprogram-system-dark=".length) === "1"
+  : undefined;
 function readSystemDark() {
-  if (typeof systemDark !== "boolean") {
-    try {
-      systemDark = ipcRenderer.sendSync("theme:system-dark");
-    } catch (_error) {
-      /* The page falls back to its media query. */
-    }
-  }
   return typeof systemDark === "boolean" ? systemDark : undefined;
 }
 ipcRenderer.on("theme:system-changed", (_event, dark) => {
   if (typeof dark === "boolean") systemDark = dark;
 });
+Promise.resolve()
+  .then(() => ipcRenderer.invoke("theme:system-dark"))
+  .then((dark) => {
+    if (typeof dark !== "boolean" || dark === systemDark) return;
+    systemDark = dark;
+    // The page's subscribers hear it as they hear any OS change.
+    fanOuts.get("theme:system-changed")?.listener(null, dark);
+  })
+  .catch(() => { /* The page falls back to its media query. */ });
+
+// A tab-transfer token, minted here so pointer-down needs no synchronous IPC:
+// the token must exist before a same-tick dragstart reads it. The main
+// process registers the transfer under it, or answers tab-transfer:rejected.
+function transferToken() {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 contextBridge.exposeInMainWorld("openprogramDesktop", {
   isDesktop: true,
@@ -75,6 +94,8 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
   refreshOwnerAuth: () => ipcRenderer.invoke("owner-auth:refresh"),
   nativeActionCue: (cue) => ipcRenderer.send("native:action-cue", cue),
   nativeControl: (data) => ipcRenderer.send("native:control", data),
+  // The keys in force, for the App menu, the screenshot key and web pages (main/keybindings.js).
+  setKeybindings: (payload) => ipcRenderer.send("keybindings:set", payload),
   // The floating bar of a demonstration recording (macOS only).
   recording: process.platform === "darwin" ? {
     openBar: (options) => ipcRenderer.invoke("recording:open-bar", options),
@@ -320,9 +341,14 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     },
   },
   tabTransfer: {
-    // Synchronous by contract: called from pointer/mouse down so the
-    // token exists before a same-tick dragstart reads it.
-    prepare: (payload) => ipcRenderer.sendSync("tab-transfer:prepare", payload),
+    // Returns the token at once (pointer/mouse down, before a same-tick
+    // dragstart). Messages from this page arrive in order, so every later
+    // call with the token reaches the main process after the prepare.
+    prepare: (payload) => {
+      const token = transferToken();
+      ipcRenderer.send("tab-transfer:prepare", token, payload);
+      return token;
+    },
     inspect: (token) => ipcRenderer.invoke("tab-transfer:inspect", token),
     accept: (token, placement) =>
       ipcRenderer.invoke("tab-transfer:accept", token, placement),

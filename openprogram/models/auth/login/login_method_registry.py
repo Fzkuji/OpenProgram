@@ -34,6 +34,7 @@ Check styles (``models/listing/credentials.py`` runs them):
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar
 
 from dataclasses import dataclass, field
 from typing import Optional
@@ -475,7 +476,37 @@ def _place(entries: list[dict], own: Optional[dict[str, str]] = None,
     return placed, {way.provider: (company, way) for company in placed for way in company.ways}
 
 
+#: The placement one synchronous catalog read settled on (see
+#: :func:`placement_snapshot`); ``None`` outside one.
+_pinned: ContextVar[list | None] = ContextVar("provider_placement_snapshot", default=None)
+
+
+@contextlib.contextmanager
+def placement_snapshot():
+    """Settle the placement once for one synchronous catalog read.
+
+    Checking whether the placement changed reads the catalogue and the
+    config file; a catalog read asks it once per provider (hundreds of
+    times), and the answer cannot change within that read. Never crosses
+    requests."""
+    token = _pinned.set([])
+    try:
+        yield
+    finally:
+        _pinned.reset(token)
+
+
 def _current() -> tuple[tuple[Company, ...], dict[str, tuple[Company, Way]]]:
+    pinned = _pinned.get()
+    if pinned:
+        return pinned[0]
+    placed = _settled()
+    if pinned is not None:
+        pinned.append(placed)
+    return placed
+
+
+def _settled() -> tuple[tuple[Company, ...], dict[str, tuple[Company, Way]]]:
     global _placed_for, _placed
     entries = _catalogue_entries()
     own = _own_placement()

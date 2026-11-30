@@ -1,4 +1,12 @@
-"""Best-effort recoverable deletion for local agent child processes.
+"""Recoverable deletion for agent commands, kept per run.
+
+A deletion made while agent work is bound (a turn, a background execution, a
+scheduled task, a claimed job, or :func:`bind_trash_scope`) moves the file
+into ``<state>/trash/<owner>/<run>`` with a ``manifest.jsonl`` record, unless
+``execution.native_delete`` is on. Child processes get shims for rm, rmdir,
+unlink, ``find -delete`` and ``git clean`` on PATH, a Python
+``sitecustomize`` and a Node preload. Docker containers and SSH hosts use
+``remote_delete``; ``trash_retention`` bounds the trash by age and size.
 
 This is an interception convenience, not a security boundary. A child can
 bypass it by using an absolute system binary, disabling Python startup hooks,
@@ -6,21 +14,31 @@ or making direct syscalls.
 """
 from __future__ import annotations
 
+import contextvars
 import errno
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from openprogram.host._platform.filesystem import replace_file
 
 
 TRASH_ENV = "OPENPROGRAM_RECOVERABLE_TRASH"
+#: The folder holding the shims, so a shim can find the real command past it.
+SHIMS_ENV = "OPENPROGRAM_DELETE_SHIMS"
+ORIGIN_FILE = "origin.json"
+CONTAINERS_DIR = "containers"
+#: The commands whose deletions the shell shims take over.
+SHIMMED_COMMANDS = ("rm", "rmdir", "unlink", "find", "git")
 _rename = os.rename
 _unlink = os.unlink
 _rmdir = os.rmdir
@@ -51,24 +69,116 @@ def _safe_segment(value: str | None, fallback: str) -> str:
     return (cleaned or fallback)[:80]
 
 
-def current_trash_root() -> Path | None:
-    """Return the current agent run's trash directory, if a turn is bound."""
+@dataclass(frozen=True)
+class TrashScope:
+    """Who a deletion is attributed to.
+
+    ``owner`` and ``run`` name the run's trash folder (``<base>/<owner>/<run>``,
+    on this computer or on the machine the command runs on); ``origin`` is
+    what ``openprogram trash list`` says about it, kept in ``origin.json``.
+    """
+
+    owner: str
+    run: str
+    origin: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def segments(self) -> tuple[str, str]:
+        return (_safe_segment(self.owner, "owner"), _safe_segment(self.run, "run"))
+
+
+_bound_scope: contextvars.ContextVar[TrashScope | None] = contextvars.ContextVar(
+    "openprogram_trash_scope", default=None,
+)
+
+
+@contextmanager
+def bind_trash_scope(owner: str, run: str, **origin: Any) -> Iterator[TrashScope]:
+    """Attribute the deletions of commands started here to ``owner``/``run``.
+
+    For agent work that runs without a conversation turn, such as a
+    scheduled command or a watch check. Inside a turn the turn's scope
+    applies without this.
+    """
+    scope = TrashScope(owner, run, {key: value for key, value in origin.items() if value})
+    token = _bound_scope.set(scope)
+    try:
+        yield scope
+    finally:
+        _bound_scope.reset(token)
+
+
+def native_delete() -> bool:
+    """Whether the user turned recoverable deletion off (``execution.native_delete``)."""
+    from openprogram.state.settings import setting_value
+
+    return bool(setting_value("execution.native_delete"))
+
+
+def current_trash_scope() -> TrashScope | None:
+    """The scope deletions started from this context are attributed to.
+
+    In order: a scope bound with :func:`bind_trash_scope`; the session's
+    foreground turn; an execution bound to this context that is not the
+    foreground turn (a background Job's body); the claimed Job. None when
+    no agent work is bound here, or when ``execution.native_delete`` is on.
+    """
+    if native_delete():
+        return None
+    bound = _bound_scope.get()
+    if bound is not None:
+        return bound
     from openprogram.host import runtime_facts
-    from openprogram.state.execution_facts import current_session_id
+    from openprogram.state import execution_facts
+
+    session_id = execution_facts.current_session_id()
+    if session_id:
+        token = runtime_facts.foreground_turn(session_id)
+        if token is not None:
+            return TrashScope(session_id, token.execution_id,
+                              {"kind": "turn", "session_id": session_id, "run_id": token.execution_id})
+        execution_id = execution_facts.current_execution_id()
+        if execution_id:
+            return TrashScope(session_id, execution_id,
+                              {"kind": "execution", "session_id": session_id, "run_id": execution_id})
+    job_id = getattr(execution_facts.current_job_resource_context(), "job_id", None)
+    if job_id:
+        return TrashScope(session_id or "jobs", f"job-{job_id}",
+                          {"kind": "job", "session_id": session_id, "job_id": job_id})
+    return None
+
+
+def trash_base() -> Path:
+    """This computer's trash: the run folders, the file panel's, and the
+    folders Docker containers keep theirs in (``containers/<name>``)."""
     from openprogram.state.paths import get_state_dir
 
-    session_id = current_session_id()
-    if not session_id:
+    return get_state_dir() / "trash"
+
+
+def container_trash_dir(container: str) -> Path:
+    """The folder on this computer a Docker container's trash lives in.
+
+    Mounted into the container at the same path, like the conversation's
+    folders, so it outlives the container being recreated.
+    """
+    return trash_base() / CONTAINERS_DIR / _safe_segment(container, "container")
+
+
+def current_trash_root() -> Path | None:
+    """The current run's trash directory on this computer, if agent work is bound."""
+    scope = current_trash_scope()
+    if scope is None:
         return None
-    token = runtime_facts.foreground_turn(session_id)
-    if token is None:
-        return None
-    return (
-        get_state_dir()
-        / "trash"
-        / _safe_segment(session_id, "session")
-        / _safe_segment(token.execution_id, "run")
-    )
+    return trash_base().joinpath(*scope.segments)
+
+
+def write_origin(root: Path, scope: TrashScope) -> None:
+    """Record where a run's deletions came from, once, next to its manifest."""
+    path = root / ORIGIN_FILE
+    if not scope.origin or path.exists():
+        return
+    _atomic_write(path, json.dumps(scope.origin, ensure_ascii=True, sort_keys=True), 0o600)
 
 
 def _trash_root(explicit: str | os.PathLike[str] | None = None) -> Path:
@@ -356,7 +466,7 @@ def _latest_manifest_entries(manifest: Path) -> list[dict[str, Any]]:
     # reported from the manifest and an interrupted one is still listed.
     for sidecar in sorted(manifest.parent.glob("pending/*.json")):
         try:
-            candidate = json.loads(sidecar.read_text(encoding="utf-8"))
+            candidate = json.loads(sidecar.read_text(encoding="utf-8"), strict=False)
         except (OSError, json.JSONDecodeError, TypeError):
             continue
         if isinstance(candidate, dict) and isinstance(candidate.get("id"), str):
@@ -367,7 +477,7 @@ def _latest_manifest_entries(manifest: Path) -> list[dict[str, Any]]:
         lines = []
     for line in lines:
         try:
-            candidate = json.loads(line)
+            candidate = json.loads(line, strict=False)
         except (json.JSONDecodeError, TypeError):
             continue
         if not isinstance(candidate, dict) or not isinstance(candidate.get("id"), str):
@@ -376,46 +486,51 @@ def _latest_manifest_entries(manifest: Path) -> list[dict[str, Any]]:
     return list(latest.values())
 
 
+def run_roots(base: Path) -> list[tuple[str, Path]]:
+    """Every run folder under ``base`` as ``(container, folder)``.
+
+    ``container`` is "" for this computer's own runs and the container's
+    name for the runs a Docker container wrote into its mounted folder. A
+    run that crashed mid-deletion has a pending sidecar and no manifest
+    yet, so run folders are collected rather than manifests.
+    """
+    found: set[tuple[str, Path]] = set()
+    for pattern, depth in (("manifest.jsonl", 1), ("pending/*.json", 2)):
+        for path in base.glob(f"*/*/{pattern}"):
+            run = path.parents[depth - 1]
+            if run.parent.name != CONTAINERS_DIR and run.parent.parent == base:
+                found.add(("", run))
+        for path in base.glob(f"{CONTAINERS_DIR}/*/*/*/{pattern}"):
+            run = path.parents[depth - 1]
+            found.add((run.parent.parent.name, run))
+    return sorted(found, key=lambda item: (item[0], str(item[1])))
+
+
 def _run_entries(trash_base: Path):
-    # A run that crashed mid-deletion has a pending sidecar and no manifest
-    # yet, so the run directories are collected rather than the manifests.
-    runs = {p.parent for p in trash_base.glob("*/*/manifest.jsonl")}
-    runs |= {p.parent.parent for p in trash_base.glob("*/*/pending/*.json")}
-    for run in sorted(runs):
+    for container, run in run_roots(trash_base):
         try:
             entries = _latest_manifest_entries(run / "manifest.jsonl")
         except OSError:
             continue
         for entry in entries:
-            yield run, entry
+            yield container, run, entry
 
 
-def list_deleted(
-    *,
-    trash_base: str | os.PathLike[str] | None = None,
-) -> list[dict[str, Any]]:
-    """List the latest record for each deletion captured under local runs."""
-    if trash_base is None:
-        from openprogram.state.paths import get_state_dir
+def read_origin(run: Path) -> dict[str, Any]:
+    try:
+        origin = json.loads((run / ORIGIN_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return origin if isinstance(origin, dict) else {}
 
-        base = get_state_dir() / "trash"
-    else:
-        base = Path(trash_base)
-    records = []
-    for root, entry in _run_entries(base):
-        if entry.get("restore_status") == "complete":
-            status = "restored"
-        elif _exists(str(entry.get("trash_path", ""))):
-            status = "available"
-        else:
-            status = "missing"
-        records.append({
-            **entry,
-            "status": status,
-            "session": root.parent.name,
-            "turn": root.name,
-        })
 
+def entry_status(entry: dict[str, Any], exists: Callable[[str], bool]) -> str:
+    if entry.get("restore_status") == "complete":
+        return "restored"
+    return "available" if exists(str(entry.get("trash_path", ""))) else "missing"
+
+
+def newest_first(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     def updated_at(entry: dict[str, Any]) -> float:
         try:
             return float(entry.get("restored_at") or entry.get("deleted_at") or 0)
@@ -423,6 +538,30 @@ def list_deleted(
             return 0
 
     return sorted(records, key=updated_at, reverse=True)
+
+
+def list_deleted(
+    *,
+    trash_base: str | os.PathLike[str] | None = None,
+) -> list[dict[str, Any]]:
+    """The latest record of each deletion kept on this computer.
+
+    That is this computer's runs and the runs of its Docker containers,
+    whose trash folders are mounted from here; ``where`` says which.
+    """
+    base = _local_trash_base() if trash_base is None else Path(trash_base)
+    records = []
+    for container, root, entry in _run_entries(base):
+        records.append({
+            **entry,
+            "status": entry_status(entry, _exists),
+            "session": root.parent.name,
+            "turn": root.name,
+            "origin": read_origin(root),
+            "where": f"container:{container}" if container else "",
+            "run_root": str(root),
+        })
+    return newest_first(records)
 
 
 def restore_deleted(
@@ -461,19 +600,28 @@ def restore_deleted_anywhere(
     *,
     trash_base: str | os.PathLike[str] | None = None,
 ) -> Path:
-    """Find one deletion across local run manifests and restore it."""
-    if trash_base is None:
-        from openprogram.state.paths import get_state_dir
+    """Find one deletion kept on this computer and restore it.
 
-        base = get_state_dir() / "trash"
-    else:
-        base = Path(trash_base)
-    matches = [root for root, entry in _run_entries(base) if entry["id"] == entry_id]
+    A deletion made inside a Docker container goes back inside that
+    container (``remote_delete.restore_in_container``): the path it came
+    from may exist only there.
+    """
+    base = _local_trash_base() if trash_base is None else Path(trash_base)
+    matches = [(container, root, entry) for container, root, entry in _run_entries(base)
+               if entry["id"] == entry_id]
     if not matches:
         raise KeyError(entry_id)
     if len(matches) > 1:
         raise RuntimeError(f"duplicate trash entry id: {entry_id}")
-    return restore_deleted(entry_id, trash_root=matches[0])
+    container, root, entry = matches[0]
+    if container:
+        from openprogram.host.sandbox.remote_delete import restore_in_container
+
+        return Path(restore_in_container(container, root, entry))
+    return restore_deleted(entry_id, trash_root=root)
+
+
+_local_trash_base = trash_base
 
 
 def _atomic_write(path: Path, content: str, mode: int) -> None:
@@ -494,31 +642,70 @@ def _atomic_write(path: Path, content: str, mode: int) -> None:
             _unlink(temporary)
 
 
+#: ``find`` and ``git`` delete only with ``-delete`` and ``clean``; every
+#: other call goes straight to the real command without starting Python.
+_SHELL_FILTERS = {
+    "find": '*" -delete "*',
+    "git": '*" clean "*',
+}
+
+# The first command of that name on PATH past the shims' own folder.
+_SHELL_REAL = (
+    'real() {\n'
+    '  _op_ifs=$IFS; IFS=:; set -f\n'
+    '  for _op_d in $PATH; do\n'
+    '    [ "$_op_d" = "$OPENPROGRAM_DELETE_SHIMS" ] && continue\n'
+    '    [ "$_op_d/$1" -ef "$0" ] && continue\n'
+    '    if [ -f "$_op_d/$1" ] && [ -x "$_op_d/$1" ]; then IFS=$_op_ifs; set +f; printf "%s\\n" "$_op_d/$1"; return 0; fi\n'
+    '  done\n'
+    '  IFS=$_op_ifs; set +f; return 1\n'
+    '}\n'
+)
+
+
+def _shell_shim(name: str) -> str:
+    helper = (f'exec env OPENPROGRAM_DELETE_HELPER=1 "$OPENPROGRAM_DELETE_PYTHON" '
+              f'-m openprogram.host.sandbox.recoverable_delete shell {name} "$@"\n')
+    pattern = _SHELL_FILTERS.get(name)
+    if pattern is None:
+        return "#!/bin/sh\n" + helper
+    return (
+        "#!/bin/sh\n"
+        f'case " $* " in {pattern}) {helper.strip()};; esac\n'
+        + _SHELL_REAL
+        + f'_op_real=$(real {name}) || {{ echo "{name}: command not found" >&2; exit 127; }}\n'
+        f'exec "$_op_real" "$@"\n'
+    )
+
+
 def _write_shell_shims(root: Path) -> Path:
     bin_dir = root / "shims" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("rm", "rmdir", "unlink"):
+    for name in SHIMMED_COMMANDS:
         path = bin_dir / name
-        content = (
-            "#!/bin/sh\n"
-            f'exec env OPENPROGRAM_DELETE_HELPER=1 "$OPENPROGRAM_DELETE_PYTHON" '
-            f'-m openprogram.host.sandbox.recoverable_delete shell {name} "$@"\n'
-        )
-        _atomic_write(path, content, 0o755)
+        content = _shell_shim(name)
+        if not path.exists() or path.read_text(encoding="utf-8") != content:
+            _atomic_write(path, content, 0o755)
     return bin_dir
 
 
 def prepare_child_env(base: dict[str, str] | None = None) -> dict[str, str] | None:
-    """Inject shims only while an agent session is bound to this process."""
-    root = current_trash_root()
-    if root is None:
+    """Inject shims only while agent work is bound to this context."""
+    scope = current_trash_scope()
+    if scope is None:
         return base
+    root = trash_base().joinpath(*scope.segments)
     env = dict(os.environ if base is None else base)
     root.mkdir(parents=True, exist_ok=True)
+    write_origin(root, scope)
+    from openprogram.host.sandbox import trash_retention
+
+    trash_retention.prune_if_due(trash_base(), keep=root)
     bin_dir = _write_shell_shims(root)
     shim_dir = Path(__file__).with_name("shims")
     package_root = Path(__file__).resolve().parents[3]
     env[TRASH_ENV] = str(root)
+    env[SHIMS_ENV] = str(bin_dir)
     env["OPENPROGRAM_DELETE_PYTHON"] = sys.executable
     env["PATH"] = os.pathsep.join((str(bin_dir), env.get("PATH", "")))
     env["PYTHONPATH"] = os.pathsep.join(
@@ -647,7 +834,10 @@ def _shell_rmdir(args: list[str]) -> int:
         return 1
     failed = False
     for target in targets:
-        current = os.path.abspath(target)
+        # ``-p`` removes the components named in the operand, as rmdir
+        # does (``a/b/c``, then ``a/b``, then ``a``), never the folders
+        # above the one the command runs in.
+        current = target.rstrip("/") or target
         while True:
             try:
                 move_to_trash(current, expect="empty_directory")
@@ -657,8 +847,8 @@ def _shell_rmdir(args: list[str]) -> int:
                 break
             if not parents:
                 break
-            parent = os.path.dirname(current)
-            if parent == current:
+            parent = os.path.dirname(current).rstrip("/")
+            if not parent or parent == current:
                 break
             current = parent
     return int(failed)
@@ -676,12 +866,195 @@ def _shell_unlink(args: list[str]) -> int:
         return 1
 
 
+def _real_command(name: str) -> str | None:
+    """The first ``name`` on PATH that is not one of the shims."""
+    shims = os.environ.get(SHIMS_ENV, "")
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        if not folder or (shims and os.path.normcase(folder) == os.path.normcase(shims)):
+            continue
+        found = shutil.which(name, path=folder)
+        if found and not (shims and os.path.dirname(os.path.abspath(found)) == os.path.abspath(shims)):
+            return found
+    return None
+
+
+def _run_real(name: str, args: list[str]) -> int:
+    real = _real_command(name)
+    if real is None:
+        print(f"{name}: command not found", file=sys.stderr)  # noqa: T201 - command output
+        return 127
+    env = {key: value for key, value in os.environ.items() if key != "OPENPROGRAM_DELETE_HELPER"}
+    return subprocess.run([real, *args], env=env).returncode
+
+
+def find_delete_arguments(args: list[str], rm: str) -> list[str] | None:
+    """``find`` arguments with each ``-delete`` replaced by the trash's ``rm -d``.
+
+    ``-delete`` implies ``-depth`` (children before their folder), so that
+    is added after the starting points. None when nothing is deleted.
+    """
+    if "-delete" not in args:
+        return None
+    index = 0
+    while index < len(args):
+        if args[index] in {"-H", "-L", "-P"} or (args[index].startswith("-O") and len(args[index]) > 2):
+            index += 1
+        elif args[index] == "-D":
+            index += 2
+        else:
+            break
+    while index < len(args) and not (args[index].startswith("-") or args[index] in {"(", "!", ")", ","}):
+        index += 1
+    out = [*args[:index], "-depth"]
+    for arg in args[index:]:
+        out += ["-exec", rm, "-d", "--", "{}", "+"] if arg == "-delete" else [arg]
+    return out
+
+
+def _shell_find(args: list[str]) -> int:
+    rewritten = find_delete_arguments(args, os.path.join(os.environ.get(SHIMS_ENV, ""), "rm"))
+    return _run_real("find", rewritten if rewritten is not None else args)
+
+
+#: ``git`` options that come before the subcommand and take the next argument.
+_GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+                      "--exec-path", "--super-prefix"}
+
+
+def git_clean_plan(args: list[str]) -> tuple[list[str], list[str], list[str], bool] | None:
+    """Split ``git … clean …`` into (``-C`` folders, other global options,
+    clean options without ``-q``, quiet), or None when the call deletes
+    nothing itself: another subcommand, a dry run or interactive clean."""
+    folders: list[str] = []
+    globals_: list[str] = []
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        arg = args[index]
+        if arg == "-C" and index + 1 < len(args):
+            folders.append(args[index + 1])
+            index += 2
+        elif arg in _GIT_VALUE_OPTIONS and index + 1 < len(args):
+            globals_ += [arg, args[index + 1]]
+            index += 2
+        else:
+            globals_.append(arg)
+            index += 1
+    if index >= len(args) or args[index] != "clean":
+        return None
+    options: list[str] = []
+    quiet = False
+    rest = args[index + 1:]
+    position = 0
+    while position < len(rest):
+        arg = rest[position]
+        position += 1
+        if arg == "--":
+            options += [arg, *rest[position:]]
+            break
+        if arg in {"-n", "--dry-run", "-i", "--interactive"}:
+            return None
+        if arg == "--quiet":
+            quiet = True
+            continue
+        if arg in {"-e", "--exclude"}:
+            options += [arg, *rest[position:position + 1]]
+            position += 1
+            continue
+        if arg.startswith("-") and not arg.startswith("--") and len(arg) > 1:
+            flags, kept, pattern = arg[1:], "", None
+            for offset, flag in enumerate(flags):
+                if flag == "e":
+                    pattern = flags[offset + 1:]
+                    break
+                if flag in {"n", "i"}:
+                    return None
+                if flag == "q":
+                    quiet = True
+                else:
+                    kept += flag
+            if kept:
+                options.append(f"-{kept}")
+            if pattern:
+                options.append(f"-e{pattern}")
+            elif pattern == "":
+                options += ["-e", *rest[position:position + 1]]
+                position += 1
+            continue
+        options.append(arg)
+    return folders, globals_, options, quiet
+
+
+def _c_unquote(text: str) -> str:
+    """A path as git prints one it had to quote (``"a\\"b\\303\\251"``)."""
+    body = text[1:-1]
+    raw = bytearray()
+    simple = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+    position = 0
+    while position < len(body):
+        char = body[position]
+        if char != "\\":
+            raw += char.encode("utf-8", "surrogateescape")
+            position += 1
+            continue
+        nxt = body[position + 1:position + 2]
+        if nxt in simple:
+            raw.append(simple[nxt])
+            position += 2
+        else:
+            raw.append(int(body[position + 1:position + 4], 8))
+            position += 4
+    return os.fsdecode(bytes(raw))
+
+
+def _shell_git(args: list[str]) -> int:
+    plan = git_clean_plan(args)
+    if plan is None:
+        return _run_real("git", args)
+    folders, globals_, options, quiet = plan
+    real = _real_command("git")
+    if real is None:
+        print("git: command not found", file=sys.stderr)  # noqa: T201 - command output
+        return 127
+    cwd = os.getcwd()
+    for folder in folders:
+        cwd = os.path.join(cwd, folder)
+    env = {key: value for key, value in os.environ.items() if key != "OPENPROGRAM_DELETE_HELPER"}
+    env["LC_ALL"] = "C"
+    listed = subprocess.run(
+        [real, *globals_, "-c", "core.quotePath=false", "clean", "--dry-run", *options],
+        cwd=cwd, env=env, capture_output=True, text=True, errors="surrogateescape",
+    )
+    if listed.returncode != 0:
+        sys.stderr.write(listed.stderr)
+        sys.stdout.write(listed.stdout)
+        return listed.returncode
+    failed = False
+    for line in listed.stdout.splitlines():
+        if not line.startswith("Would remove "):
+            if line.startswith("Would skip repository "):
+                print(line.replace("Would skip", "Skipping", 1))  # noqa: T201 - command output
+            continue
+        shown = line[len("Would remove "):]
+        path = _c_unquote(shown) if shown.startswith('"') and shown.endswith('"') else shown
+        try:
+            move_to_trash(os.path.join(cwd, path.rstrip("/")), expect="any", missing_ok=True)
+        except OSError as exc:
+            failed = True
+            print(f"warning: failed to remove {shown}: {exc.strerror or exc}", file=sys.stderr)  # noqa: T201 - command output
+            continue
+        if not quiet:
+            print(f"Removing {shown}")  # noqa: T201 - command output
+    return int(failed)
+
+
 def _main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[0] == "shell":
         command, args = argv[1], argv[2:]
         if command == "rm": return _shell_rm(args)
         if command == "rmdir": return _shell_rmdir(args)
         if command == "unlink": return _shell_unlink(args)
+        if command == "find": return _shell_find(args)
+        if command == "git": return _shell_git(args)
     if len(argv) >= 3 and argv[0] == "delete":
         expect = argv[2]
         missing_ok = len(argv) > 3 and argv[3] == "missing-ok"
@@ -691,7 +1064,7 @@ def _main(argv: list[str]) -> int:
         except OSError as exc:
             print(exc, file=sys.stderr)  # noqa: T201 - command output
             return 1
-    print("usage: recoverable_delete shell <rm|rmdir|unlink> ...", file=sys.stderr)  # noqa: T201 - command output
+    print("usage: recoverable_delete shell <rm|rmdir|unlink|find|git> ...", file=sys.stderr)  # noqa: T201 - command output
     return 2
 
 

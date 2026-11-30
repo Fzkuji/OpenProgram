@@ -30,7 +30,7 @@ def _note(title: str, block: str, extra: str = "") -> str:
 
 
 def _career(tmp_path: Path) -> Path:
-    """A flat run: ten company notes, one of them beside its own folder,
+    """A flat run: eleven notes, beside a folder holding a single note,
     one written outside, one linking to another."""
     root = tmp_path / "memory"
     career = root / "topics/career"
@@ -73,31 +73,42 @@ def _origins(root: Path) -> dict[str, str]:
     return {name: entry["origin"] for name, entry in files.items()}
 
 
+def _group(index: int) -> str:
+    return "quant" if index < 4 else "tech"
+
+
 PLAN = {
     **{
         f"topics/career/firm{index}-application.md":
-        f"topics/career/companies/firm{index}/overview.md"
+        f"topics/career/companies/{_group(index)}/firm{index}.md"
         for index in range(8)
     },
-    "topics/career/acme-applications.md": "topics/career/companies/acme/overview.md",
+    "topics/career/acme-applications.md": "topics/career/companies/acme/application.md",
     "topics/career/acme-applications/assessment.md":
         "topics/career/companies/acme/assessment.md",
-    "topics/career/globex-applications.md":
-        "topics/career/companies/globex/overview.md",
+    "topics/career/globex-applications.md": "topics/career/companies/globex.md",
 }
 
 
-def test_a_flat_run_and_a_note_beside_its_folder_are_reported(tmp_path):
+def _single_note_folders(topics: Path) -> list[str]:
+    return sorted(
+        folder.relative_to(topics).as_posix() for folder in topics.rglob("*")
+        if folder.is_dir() and len(list(folder.iterdir())) == 1
+        and next(folder.iterdir()).is_file()
+    )
+
+
+def test_a_flat_run_and_a_single_note_folder_are_reported(tmp_path):
     from openprogram.state.memory.management import MemoryWorkspace, filing
 
     root = _career(tmp_path)
     found = filing.problems(root / "topics")
-    assert any(line.startswith("topics/career/ holds 11 notes directly") for line in found)
-    assert any(
-        "topics/career/acme-applications.md sits beside the folder" in line
-        and "move it to topics/career/acme-applications/overview.md" in line
-        for line in found
-    )
+    assert found == [
+        "topics/career/ holds 11 notes directly (limit 8): group them into "
+        "folders by kind or by what they share",
+        "topics/career/acme-applications/ holds a single note: move it to "
+        "topics/career/assessment.md",
+    ]
     # A memory agent reads them at the end of the workspace structure.
     with closing(MemoryWorkspace(root)) as space:
         structure = space.structure()
@@ -110,36 +121,24 @@ def test_a_well_filed_tree_reports_nothing(tmp_path):
 
     root = tmp_path / "memory"
     for index in range(12):
-        folder = root / f"topics/career/companies/firm{index}"
-        folder.mkdir(parents=True)
-        (folder / "overview.md").write_text(
+        folder = root / f"topics/career/companies/{'quant' if index < 6 else 'tech'}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"firm{index}.md").write_text(
             _note(f"Firm {index}", f"f{index:07d}"), encoding="utf-8")
-    # An empty folder beside a note is not that note's folder.
+    # A note may sit beside a folder of the same name, and an empty
+    # folder holds no note.
+    acme = root / "topics/career/companies/acme"
+    acme.mkdir()
+    (acme / "interview.md").write_text(_note("Interview", "acme0001"), encoding="utf-8")
+    (acme / "offer.md").write_text(_note("Offer", "acme0002"), encoding="utf-8")
+    (root / "topics/career/companies/acme.md").write_text(
+        _note("Acme", "acme0003"), encoding="utf-8")
     (root / "topics/career/resume").mkdir()
     (root / "topics/career/resume.md").write_text(
         _note("Resume", "resume01"), encoding="utf-8")
     assert filing.problems(root / "topics") == []
     with closing(MemoryWorkspace(root)) as space:
         assert "Filing problems" not in space.structure()
-
-
-def test_code_alone_makes_a_note_beside_its_folder_the_overview(tmp_path):
-    from openprogram.state.memory.management import filing
-
-    root = _career(tmp_path)
-    _install(root)
-    report = filing.regroup(root)
-    assert report["moved"] == [{
-        "from": "topics/career/acme-applications.md",
-        "to": "topics/career/acme-applications/overview.md",
-    }]
-    assert not (root / "topics/career/acme-applications.md").exists()
-    assert (root / "topics/career/acme-applications/overview.md").is_file()
-    # The link that pointed at the note follows it.
-    resume = (root / "topics/career/resume.md").read_text(encoding="utf-8")
-    assert "(acme-applications/overview.md#^acme0001)" in resume
-    # Which thing each remaining note is about is not code's to decide.
-    assert any("holds 10 notes directly" in line for line in report["problems_after"])
 
 
 def test_a_plan_regroups_with_links_map_origin_and_ids_following(tmp_path):
@@ -174,9 +173,9 @@ def test_a_plan_regroups_with_links_map_origin_and_ids_following(tmp_path):
         path.relative_to(topics).as_posix() for path in topics.rglob("*.md")
     ) == sorted([
         "core.md", "career/resume.md",
-        "career/companies/acme/overview.md", "career/companies/acme/assessment.md",
-        "career/companies/globex/overview.md",
-        *[f"career/companies/firm{index}/overview.md" for index in range(8)],
+        "career/companies/acme/application.md", "career/companies/acme/assessment.md",
+        "career/companies/globex.md",
+        *[f"career/companies/{_group(index)}/firm{index}.md" for index in range(8)],
     ])
     assert not (topics / "career/acme-applications").exists()
     # No note changed a byte, the outside one included, and it stays outside.
@@ -184,23 +183,23 @@ def test_a_plan_regroups_with_links_map_origin_and_ids_following(tmp_path):
         hashlib.sha256(path.read_bytes()).hexdigest()
         for path in topics.rglob("*.md") if path.name != "resume.md"
     )
-    assert (topics / "career/companies/globex/overview.md").read_text(
+    assert (topics / "career/companies/globex.md").read_text(
         encoding="utf-8") == EXTERNAL
     origins = _origins(root)
-    assert origins["career/companies/globex/overview.md"] == "outside"
-    assert origins["career/companies/acme/overview.md"] == "runtime"
+    assert origins["career/companies/globex.md"] == "outside"
+    assert origins["career/companies/acme/application.md"] == "runtime"
     assert "career/globex-applications.md" not in origins
     # Every block ID survives and the one link follows the move.
     assert ids == {unit.memory_id for unit in read_topic_tree(topics).units
                    if not unit.derived_id}
-    assert "(companies/acme/overview.md#^acme0001)" in (
+    assert "(companies/acme/application.md#^acme0001)" in (
         topics / "career/resume.md").read_text(encoding="utf-8")
     # The map names the new places: full paths, a folder, a short name.
     guide = (root / "MEMORY.md").read_text(encoding="utf-8")
-    assert "(topics/career/companies/acme/overview.md)" in guide
+    assert "(topics/career/companies/acme/application.md)" in guide
     assert "`topics/career/companies/acme/`" in guide
-    assert "`companies/firm3/overview.md`" in guide
-    assert "`topics/career/companies/globex/overview.md`" in guide
+    assert "`companies/quant/firm3.md`" in guide
+    assert "`topics/career/companies/globex.md`" in guide
     assert "acme-applications" not in guide
     # Search reads the files where they are now.
     hits = inspect.search(root, "Acme assessment", top_k=3)["results"]
@@ -216,6 +215,7 @@ def test_a_plan_drawn_up_earlier_skips_what_no_longer_applies(tmp_path):
     _install(root)
     plan = {
         "topics/career/firm0-application.md": "topics/career/companies/firm0/overview.md",
+        "topics/career/firm2-application.md": "topics/career/companies/firm2.md",
         "topics/career/gone.md": "topics/career/companies/gone/overview.md",
         "topics/career/firm1-application.md": "topics/career/resume.md",
     }
@@ -227,7 +227,10 @@ def test_a_plan_drawn_up_earlier_skips_what_no_longer_applies(tmp_path):
         ("topics/career/gone.md", "source is not there"),
         ("topics/career/firm1-application.md", "target already exists"),
     }
-    assert (root / "topics/career/companies/firm0/overview.md").is_file()
+    # A folder the plan leaves holding a single note is folded.
+    assert (root / "topics/career/companies/firm0.md").is_file()
+    assert (root / "topics/career/companies/firm2.md").is_file()
+    assert not (root / "topics/career/companies/firm0").exists()
     assert (root / "topics/career/firm1-application.md").is_file()
 
 
@@ -254,8 +257,7 @@ def test_the_first_seen_day_of_an_uncited_paragraph_moves_with_its_file(tmp_path
     path.write_text(json.dumps(recorded), encoding="utf-8")
     assert days() == ["2025-03-04", "2025-03-04"]
     filing.regroup(root, {
-        "topics/career/globex-applications.md":
-        "topics/career/companies/globex/overview.md",
+        "topics/career/globex-applications.md": "topics/career/companies/globex.md",
     })
     assert days() == ["2025-03-04", "2025-03-04"]
 
@@ -272,8 +274,6 @@ def test_a_move_that_would_overwrite_or_leave_topics_is_refused(tmp_path):
         ({"topics/career/firm0-application.md": "topics/../firm0.md"}, "inside topics/"),
         ({"topics/career/nothing.md": "topics/career/x/overview.md"}, "does not exist"),
         ({"topics/career/firm0-application.md": "topics/career/x.txt"}, "only Topic .md"),
-        ({"topics/career/firm0-application.md": "topics/career/resume/overview.md"},
-         "is a note beside the folder"),
         ({"topics/career/firm0-application.md": "topics/career/x/overview.md",
           "topics/career/firm1-application.md": "topics/career/x/overview.md"},
          "share the to path"),
@@ -315,9 +315,9 @@ def test_the_move_tool_regroups_inside_an_agent_turn(tmp_path):
         ]}))
         assert refused["is_error"]
         assert _commit_turn(space, baseline, audit) is None
-    assert (root / "topics/career/companies/globex/overview.md").read_text(
+    assert (root / "topics/career/companies/globex.md").read_text(
         encoding="utf-8") == EXTERNAL
-    assert _origins(root)["career/companies/globex/overview.md"] == "outside"
+    assert _origins(root)["career/companies/globex.md"] == "outside"
 
 
 def test_a_writer_is_told_when_it_files_a_note_into_a_flat_run(tmp_path, chats):
@@ -339,7 +339,7 @@ def test_a_writer_is_told_when_it_files_a_note_into_a_flat_run(tmp_path, chats):
         }))["content"][0]["text"]
         assert "topics/career/ now holds 12 notes directly" in flat
         filed = asyncio.run(handlers["Write"]({
-            "file_path": "topics/career/companies/initech/overview.md",
+            "file_path": "topics/career/companies/initech.md",
             "content": content,
         }))["content"][0]["text"]
         assert "holds" not in filed
@@ -371,8 +371,7 @@ def test_the_prompts_carry_the_filing_rule():
     )
     from openprogram.state.memory.workspace_layout import FLAT_RUN_LIMIT
 
-    assert f"No directory holds more than {FLAT_RUN_LIMIT} notes directly" in SYSTEM_PROMPT
-    assert "A note never sits beside a folder of the same name" in SYSTEM_PROMPT
+    assert f"more than {FLAT_RUN_LIMIT} notes directly" in SYSTEM_PROMPT
     assert "under a folder named for the kind" in SYSTEM_PROMPT
     assert "{" not in SYSTEM_PROMPT
     assert "Fix every filing problem the workspace structure lists" in ORGANIZE_MEMORY
@@ -382,6 +381,9 @@ def test_the_prompts_carry_the_filing_rule():
     )
     assert f"no directory holds more than {FLAT_RUN_LIMIT}" in task
     assert "only Move" in task and "topics/career/a.md" in task
+    # No file name is fixed: notes are named for what they hold.
+    for prompt in (SYSTEM_PROMPT, ORGANIZE_MEMORY, REGROUP_MEMORY, WRITE_MEMORY):
+        assert "overview" not in prompt
 
 
 def test_the_nightly_pass_regroups_before_it_reorganizes(tmp_path, monkeypatch):
@@ -399,15 +401,148 @@ def test_the_nightly_pass_regroups_before_it_reorganizes(tmp_path, monkeypatch):
             source: target for source, target in PLAN.items()
             if (Path(memory_dir) / source).is_file()
         }
-        plan["topics/career/acme-applications/overview.md"] = (
-            "topics/career/companies/acme/overview.md"
+        plan["topics/career/assessment.md"] = (
+            "topics/career/companies/acme/assessment.md"
         )
         filing.apply_moves(memory_dir, plan)
         return [{"tool": "commit", "status": "ok", "topic_paths": sorted(plan.values())}]
 
     monkeypatch.setattr(api, "regroup_topics", regroup_topics)
     audit = writing._regroup_workspace(root, agent=object())
-    # Code moved the note beside its folder first; the agent got the run.
+    # Code folded the single-note folder first; the agent got the run.
     assert calls == [("regroup", "topics/career")]
+    assert not (root / "topics/career/acme-applications").exists()
     assert audit and filing.problems(root / "topics") == []
     assert (root / "topics/career/companies/acme/assessment.md").is_file()
+
+
+def test_the_structure_lists_paragraphs_only_for_files_the_conversation_is_about(tmp_path, monkeypatch):
+    from openprogram.state.memory.management import workspace as W
+
+    root = tmp_path / "memory"
+    (root / "timeline/2026").mkdir(parents=True)
+    for day in range(5):
+        (root / f"timeline/2026/0{day + 1}.md").write_text("# day\n")
+    topics = root / "topics"
+    topics.mkdir()
+    for index in range(40):
+        name = "kiwi-farm" if index == 7 else f"subject-{index}"
+        words = "kiwi orchard harvest" if index == 7 else f"unrelated topic number {index}"
+        (topics / f"{name}.md").write_text(
+            "# Head\n\n" + "".join(f"{words} paragraph {n} ^b{index:02d}{n:04d}\n\n" for n in range(30)))
+
+    class Space:
+        stage_dir = root
+
+        def is_outside(self, relative):
+            return False
+
+    monkeypatch.setattr(W, "PREVIEW_BUDGET", 3000)
+    text = W.MemoryWorkspace.structure(Space(), "We talked about the kiwi orchard harvest")
+    assert "timeline/  (5 files the Runtime derives from Topics; never edit)" in text
+    assert "timeline/2026/01.md" not in text
+    assert "^b070000" in text and "^b000000" not in text
+    assert "topics/subject-0.md" in text
+    assert "Read or Grep the other" in text
+    assert "^b" not in W.MemoryWorkspace.structure(Space(), "")
+
+
+def _people(tmp_path: Path) -> Path:
+    """Folders holding a single note: dave/ (its overview, linked from a
+    project note), a nest of them under trips/, frank/ whose note's name
+    is taken one level up, and eve/ whose note another tool wrote.
+    carol/ holds two notes."""
+    root = tmp_path / "memory"
+    topics = root / "topics"
+    for folder in ("people/dave", "people/carol", "people/eve", "people/frank",
+                   "projects", "trips/japan/kyoto"):
+        (topics / folder).mkdir(parents=True)
+    (topics / "people/dave/overview.md").write_text(
+        _note("Dave", "dave0001"), encoding="utf-8")
+    (topics / "people/carol/family.md").write_text(
+        _note("Carol", "carol001"), encoding="utf-8")
+    (topics / "people/carol/work.md").write_text(
+        _note("Carol at work", "carol002"), encoding="utf-8")
+    (topics / "people/eve/overview.md").write_text(EXTERNAL, encoding="utf-8")
+    (topics / "people/frank/notes.md").write_text(
+        _note("Frank", "frank001"), encoding="utf-8")
+    (topics / "people/notes.md").write_text(
+        _note("People", "people01"), encoding="utf-8")
+    (topics / "trips/japan/kyoto/temples.md").write_text(
+        _note("Temples", "kyoto001"), encoding="utf-8")
+    (topics / "projects/x.md").write_text(
+        _note(
+            "X", "projx001",
+            " Run by [Dave](../people/dave/overview.md#^dave0001), seen at"
+            " [temples](../trips/japan/kyoto/temples.md#^kyoto001).",
+        ),
+        encoding="utf-8",
+    )
+    (topics / "projects/y.md").write_text(_note("Y", "projy001"), encoding="utf-8")
+    return root
+
+
+def test_a_folder_holding_a_single_note_is_folded_by_code(tmp_path):
+    from openprogram.state.memory.management import filing
+
+    root = _people(tmp_path)
+    _install(root)
+    topics = root / "topics"
+    assert filing.problems(topics) == [
+        "topics/people/dave/ holds a single note: move it to topics/people/dave.md",
+        "topics/trips/japan/kyoto/ holds a single note: move it to "
+        "topics/trips/japan/temples.md",
+    ]
+    body = (topics / "people/dave/overview.md").read_bytes()
+
+    report = filing.regroup(root)
+
+    # Folding kyoto/ leaves japan/ and then trips/ with one note each.
+    assert report["moved"] == [
+        {"from": "topics/people/dave/overview.md", "to": "topics/people/dave.md"},
+        {"from": "topics/trips/japan/kyoto/temples.md", "to": "topics/temples.md"},
+    ]
+    assert report["problems_after"] == []
+    assert (topics / "people/dave.md").read_bytes() == body
+    assert not (topics / "people/dave").exists()
+    assert not (topics / "trips").exists()
+    # The links that pointed into the folders follow the notes.
+    project = (topics / "projects/x.md").read_text(encoding="utf-8")
+    assert "(../people/dave.md#^dave0001)" in project
+    assert "(../temples.md#^kyoto001)" in project
+    # Two notes keep their folder, a taken name keeps its note where it
+    # is, and another tool's file is not moved.
+    assert (topics / "people/carol/family.md").is_file()
+    assert (topics / "people/carol/work.md").is_file()
+    assert (topics / "people/frank/notes.md").is_file()
+    assert (topics / "people/eve/overview.md").read_text(encoding="utf-8") == EXTERNAL
+    assert _origins(root)["people/eve/overview.md"] == "outside"
+    # One commit records it, and a second pass has nothing to do.
+    last = (root / ".git/logs/HEAD").read_text(encoding="utf-8").splitlines()[-1]
+    assert last.split("\t", 1)[1].endswith("memory: file notes")
+    assert filing.regroup(root)["moved"] == []
+
+
+def test_filing_a_flat_run_leaves_no_folder_holding_a_single_note(tmp_path):
+    from openprogram.state.memory.management import filing
+
+    root = _career(tmp_path)
+    _install(root)
+    # An agent that still gives each company a folder of its own.
+    plan = {
+        source: (
+            target[: -len(".md")] + "/overview.md"
+            if "/companies/acme/" not in target else target
+        )
+        for source, target in PLAN.items()
+    }
+    report = filing.regroup(root, plan)
+
+    topics = root / "topics"
+    assert report["applied"]
+    assert _single_note_folders(topics) == ["career/companies/globex"]
+    assert (topics / "career/companies/globex/overview.md").read_text(
+        encoding="utf-8") == EXTERNAL
+    assert (topics / "career/companies/quant/firm0.md").is_file()
+    assert (topics / "career/companies/acme/application.md").is_file()
+    assert filing.flat_runs(topics) == []

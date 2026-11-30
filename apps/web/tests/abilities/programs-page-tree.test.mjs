@@ -24,7 +24,7 @@ await build({
       : a.path.includes('functions-store') ? 'const state={meta:{favorites:[],folders:{},icons:{}},setMeta(m){this.meta=m}};export const useFunctions={getState:()=>state};'
       : a.path.includes('runtime-bridge') ? 'export const runtimeState={};'
       // The Files tree's folder sizes; the Abilities tree shows none.
-      : a.path === '../file-management' ? 'export const formatFileBytes=String; export const useFolderSize=()=>({value:{bytes:null,state:"idle"}});'
+      : a.path === '../file-management' ? 'export const formatFileBytes=String; export const useFolderSize=()=>({value:{bytes:null,state:"idle"}}); export const peekFolderSize=()=>undefined; export const folderSizeLabel=()=>"";'
       : a.path === './file-tree-query' ? 'export const joinPath=(dir,name)=>dir?`${dir}/${name}`:name;'
       : a.path === 'next/link' ? 'import {createElement} from "react"; export default function Link(props){return createElement("a",props);}'
       : 'export const useRouter=()=>({push(){}}); export const usePathname=()=>"/programs";'
@@ -42,6 +42,7 @@ Object.defineProperties(window.HTMLElement.prototype, {
   clientWidth: { configurable: true, get: () => 300 },
 });
 window.HTMLElement.prototype.scrollTo = function(options) { this.scrollTop = options.top ?? this.scrollTop; };
+window.Element.prototype.getClientRects ??= function () { return this.isConnected ? [{}] : []; };
 globalThis.ResizeObserver = class { observe() {} disconnect() {} };
 globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
 globalThis.getComputedStyle=()=>({getPropertyValue:()=>'',display:'block'});

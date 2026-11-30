@@ -15,7 +15,7 @@ import { useSessionStore } from '@/lib/session-store';
  *  conversation, so a fresh read of it (a reconnect, a renewed snapshot)
  *  puts them back on that row. It is not stored and does not outlive the
  *  view. */
-export function useHistoryWindow(sessionId: string | null, enabled: boolean, areaRef?: RefObject<HTMLElement>, chatKey?: string | null): void {
+export function useHistoryWindow(sessionId: string | null, enabled: boolean, areaRef?: RefObject<HTMLElement | null>, chatKey?: string | null): void {
   const generation=useSessionHistory(s=>sessionId?s.pages[sessionId]?.generation:undefined);
   const reading=useRef<{sessionId:string;anchor:HistoryAnchor}|null>(null);
   useEffect(()=>{

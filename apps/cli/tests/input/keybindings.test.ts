@@ -1,13 +1,14 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 
-import { ACTIONS, formatKeySpec, keyMatches, parseKeySpec } from '../../src/keybindings/table.js';
+import { ACTIONS, formatKey, keyMatches, parseKey, strokeOf } from '../../src/keybindings/table.js';
 import {
   bindingLabel,
   bindingMatches,
   defaultBindings,
+  assignKeys,
   helpRows,
   loadBindings,
   resolveBindings,
@@ -24,30 +25,43 @@ const key = (over: Partial<Key> = {}): Key => ({
 
 describe('key specs', () => {
   it('parses modifiers, names and aliases', () => {
-    expect(parseKeySpec('ctrl+o')).toEqual({ name: 'o', ctrl: true, alt: false, shift: false });
-    expect(parseKeySpec('Shift+Tab')).toEqual({ name: 'tab', ctrl: false, alt: false, shift: true });
-    expect(parseKeySpec('meta+return')).toEqual({ name: 'enter', ctrl: false, alt: true, shift: false });
-    expect(parseKeySpec('esc')?.name).toBe('escape');
-    expect(parseKeySpec('?')?.name).toBe('?');
-    expect(parseKeySpec('hyper+x')).toBeNull();
-    expect(parseKeySpec('ctrl+notakey')).toBeNull();
+    expect(parseKey('ctrl+o')).toEqual({ key: 'o', ctrl: true, alt: false, shift: false, cmd: false });
+    expect(parseKey('Shift+Tab')).toEqual({ key: 'tab', ctrl: false, alt: false, shift: true, cmd: false });
+    expect(parseKey('meta+return')).toEqual({ key: 'enter', ctrl: false, alt: true, shift: false, cmd: false });
+    // In a terminal `mod` is Ctrl, so one file serves the Web and the TUI.
+    expect(parseKey('mod+k')).toEqual(parseKey('ctrl+k'));
+    expect(parseKey('esc')?.key).toBe('escape');
+    expect(parseKey('?')?.key).toBe('?');
+    expect(parseKey('hyper+x')).toBeNull();
+    expect(parseKey('ctrl+notakey')).toBeNull();
   });
 
   it('matches input events', () => {
-    expect(keyMatches(parseKeySpec('ctrl+o')!, 'o', key({ ctrl: true }))).toBe(true);
-    expect(keyMatches(parseKeySpec('ctrl+o')!, 'o', key())).toBe(false);
-    expect(keyMatches(parseKeySpec('shift+tab')!, '', key({ tab: true, shift: true }))).toBe(true);
-    expect(keyMatches(parseKeySpec('tab')!, '', key({ tab: true, shift: true }))).toBe(false);
+    expect(keyMatches(parseKey('ctrl+o')!, 'o', key({ ctrl: true }))).toBe(true);
+    expect(keyMatches(parseKey('ctrl+o')!, 'o', key())).toBe(false);
+    expect(keyMatches(parseKey('shift+tab')!, '', key({ tab: true, shift: true }))).toBe(true);
+    expect(keyMatches(parseKey('tab')!, '', key({ tab: true, shift: true }))).toBe(false);
     // Escape always carries meta in this runtime; plain "escape" still matches.
-    expect(keyMatches(parseKeySpec('escape')!, '', key({ escape: true, meta: true }))).toBe(true);
-    expect(keyMatches(parseKeySpec('alt+enter')!, '', key({ return: true, meta: true }))).toBe(true);
-    expect(keyMatches(parseKeySpec('enter')!, '', key({ return: true, meta: true }))).toBe(false);
-    expect(keyMatches(parseKeySpec('?')!, '?', key({ shift: true }))).toBe(true);
+    expect(keyMatches(parseKey('escape')!, '', key({ escape: true, meta: true }))).toBe(true);
+    expect(keyMatches(parseKey('alt+enter')!, '', key({ return: true, meta: true }))).toBe(true);
+    expect(keyMatches(parseKey('enter')!, '', key({ return: true, meta: true }))).toBe(false);
+    expect(keyMatches(parseKey('?')!, '?', key({ shift: true }))).toBe(true);
+    expect(keyMatches(parseKey('cmd+k')!, 'k', key({ super: true }))).toBe(true);
+    expect(keyMatches(parseKey('ctrl+k')!, 'k', key({ ctrl: true, super: true }))).toBe(false);
+  });
+
+  it('reads a key press back as the key to record', () => {
+    expect(formatKey(strokeOf('o', key({ ctrl: true }))!)).toBe('ctrl+o');
+    expect(formatKey(strokeOf('?', key({ shift: true }))!)).toBe('?');
+    expect(formatKey(strokeOf('A', key({ shift: true }))!)).toBe('shift+a');
+    expect(formatKey(strokeOf('', key({ escape: true, meta: true }))!)).toBe('esc');
+    expect(strokeOf('', key({ wheelUp: true }))).toBeNull();
+    expect(strokeOf('hello', key())).toBeNull();
   });
 
   it('formats keys for hints', () => {
-    expect(formatKeySpec(parseKeySpec('up')!)).toBe('↑');
-    expect(formatKeySpec(parseKeySpec('ctrl+shift+p')!)).toBe('ctrl+shift+p');
+    expect(formatKey(parseKey('up')!)).toBe('↑');
+    expect(formatKey(parseKey('ctrl+shift+p')!)).toBe('ctrl+shift+p');
   });
 });
 
@@ -59,7 +73,7 @@ describe('resolved bindings', () => {
   });
 
   it('an override replaces the default and takes the key from other actions', () => {
-    const resolved = resolveBindings({ 'app.toolsExpand': 'ctrl+k' });
+    const resolved = resolveBindings({ 'app.toolsExpand': 'mod+k' });
     expect(resolved.warnings).toEqual([]);
     expect(bindingMatches(resolved, 'app.toolsExpand', 'k', key({ ctrl: true }))).toBe(true);
     expect(bindingMatches(resolved, 'app.toolsExpand', 'o', key({ ctrl: true }))).toBe(false);
@@ -83,6 +97,9 @@ describe('resolved bindings', () => {
       'input.newline': 42,
       'app.commandPalette': 'ctrl+p',
       'app.contextSearch': 'ctrl+p',
+      'app.permissionCycle': 'x ctrl+y',
+      // Another surface's action is left for that surface.
+      'chat.find': 'mod+f',
       $schema: 'ignored',
     });
     expect(resolved.warnings).toEqual([
@@ -91,6 +108,7 @@ describe('resolved bindings', () => {
       'keybindings: "app.help": cannot read key "hyper+h"',
       'keybindings: "app.toolsExpand": ctrl+c is reserved',
       'keybindings: "input.newline" needs a key, a list of keys, or "none"',
+      'keybindings: "app.permissionCycle": "x ctrl+y": a chord starts with a key held with a modifier',
       'keybindings: ctrl+p is bound to both "app.commandPalette" and "app.contextSearch"',
     ]);
     expect(bindingLabel(resolved, 'app.toolsExpand')).toBe('ctrl+o');
@@ -100,6 +118,36 @@ describe('resolved bindings', () => {
   it('a queue key does not take the same key from the input', () => {
     const resolved = resolveBindings({ 'queue.edit': 'up' });
     expect(bindingLabel(resolved, 'input.historyPrev')).toBe('↑');
+  });
+
+  it('a chord fires on its second key and only then', () => {
+    const resolved = resolveBindings({ 'app.toolsExpand': 'ctrl+x ctrl+e' });
+    expect(resolved.warnings).toEqual([]);
+    expect(bindingLabel(resolved, 'app.toolsExpand')).toBe('ctrl+x ctrl+e');
+    const first = key({ ctrl: true });
+    expect(bindingMatches(resolved, 'app.toolsExpand', 'x', first)).toBe(false);
+    // ctrl+e alone still goes to the end of the input; after ctrl+x it is the chord.
+    const second = key({ ctrl: true });
+    expect(bindingMatches(resolved, 'input.lineEnd', 'e', second)).toBe(false);
+    expect(bindingMatches(resolved, 'app.toolsExpand', 'e', second)).toBe(true);
+    expect(bindingMatches(resolved, 'input.lineEnd', 'e', key({ ctrl: true }))).toBe(true);
+  });
+
+  it('records a key into the file, keeping the other entries', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'op-keys-'));
+    try {
+      const path = join(dir, 'keybindings.json');
+      writeFileSync(path, JSON.stringify({ $schema: 'x', 'chat.find': 'mod+f', 'app.contextSearch': 'ctrl+t' }));
+      // ctrl+t moves from the person's own binding to the new action.
+      assignKeys(loadBindings(path), 'app.toolsExpand', [[parseKey('ctrl+t')!]], path);
+      const file = JSON.parse(readFileSync(path, 'utf8'));
+      expect(file).toEqual({ $schema: 'x', 'chat.find': 'mod+f', 'app.contextSearch': 'none', 'app.toolsExpand': 'mod+t' });
+      // Back to the default key is no entry at all.
+      assignKeys(loadBindings(path), 'app.toolsExpand', [[parseKey('ctrl+o')!]], path);
+      expect(JSON.parse(readFileSync(path, 'utf8'))['app.toolsExpand']).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('reads the file from the state dir and reports bad JSON', () => {

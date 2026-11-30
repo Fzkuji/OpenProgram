@@ -41,8 +41,9 @@ def test_restricted_turn_is_never_written_by_idle_writer(runtime, monkeypatch, m
     from openprogram.state.memory import session_watcher, writing
     D, db, profile, state = runtime
     profile['memory']['mode'] = mode
-    monkeypatch.setattr(writing, '_agent', lambda *_: object())
+    monkeypatch.setattr(writing, '_agent', lambda *_, **__: object())
     monkeypatch.setattr(writing, '_counter', lambda: len)
+    monkeypatch.setattr(writing, 'extract_facts', lambda *_a, **_kw: None)
     monkeypatch.setattr(writing, '_run_agent', lambda *_, **__: [{'tool': 'agent'}])
     from openprogram.runtime.permissions.authority import local_owner_authority
     result = D.process_user_turn(agent_turn_request.TurnRequest(session_id='s', user_text='PRIVATE_INPUT', agent_id='private', source='tui', **local_owner_authority()))
@@ -62,8 +63,9 @@ def test_read_write_writes_only_its_own_space(runtime, monkeypatch):
     from openprogram.state.memory import session_watcher, writing
     _, db, profile, state = runtime
     profile['memory']['mode'] = 'read_write'
-    monkeypatch.setattr(writing, '_agent', lambda *_: object())
+    monkeypatch.setattr(writing, '_agent', lambda *_, **__: object())
     monkeypatch.setattr(writing, '_counter', lambda: len)
+    monkeypatch.setattr(writing, 'extract_facts', lambda *_a, **_kw: None)
     monkeypatch.setattr(writing, '_run_agent', lambda *_, **__: [{'tool': 'agent'}])
     req, result = _turn(runtime)
     assert not result.failed, result.error
@@ -86,7 +88,7 @@ def test_disable_reenable_does_not_backfill_old_nodes(runtime, monkeypatch):
     profile['memory_policy_epoch'] = 2
     profile['memory']['mode'] = 'read_write'
     profile['memory_policy_epoch'] = 3
-    monkeypatch.setattr(writing, '_agent', lambda *_: pytest.fail('revoked nodes reached the model'))
+    monkeypatch.setattr(writing, '_agent', lambda *_, **__: pytest.fail('revoked nodes reached the model'))
     session_watcher._process_session('s', db.get_branch('s'))
     assert not list(state.rglob('sources/**/*.md'))
     req, result = _turn(runtime)
@@ -279,8 +281,9 @@ def test_restart_initial_preserves_protected_eligibility(runtime, monkeypatch):
     result = D.process_user_turn(original, execution_context={'restart_initial': True})
     assert not result.failed, result.error
     next(row for row in db.get_messages('s') if row['id'] == original.user_msg_id + '_reply')
-    monkeypatch.setattr(writing, '_agent', lambda *_: object())
+    monkeypatch.setattr(writing, '_agent', lambda *_, **__: object())
     monkeypatch.setattr(writing, '_counter', lambda: len)
+    monkeypatch.setattr(writing, 'extract_facts', lambda *_a, **_kw: None)
     monkeypatch.setattr(writing, '_run_agent', lambda *_, **__: [])
     session_watcher._process_session('s', db.get_branch('s'))
     archives = '\n'.join(path.read_text() for path in state.rglob('sources/**/*.md'))
@@ -399,8 +402,9 @@ def _post_report(db, monkeypatch):
 
 def _writable(monkeypatch, *, counter=len):
     from openprogram.state.memory import writing
-    monkeypatch.setattr(writing, '_agent', lambda *_: object())
+    monkeypatch.setattr(writing, '_agent', lambda *_, **__: object())
     monkeypatch.setattr(writing, '_counter', lambda: counter)
+    monkeypatch.setattr(writing, 'extract_facts', lambda *_a, **_kw: None)
     monkeypatch.setattr(writing, '_run_agent', lambda *_, **__: [{'tool': 'agent'}])
     return writing
 

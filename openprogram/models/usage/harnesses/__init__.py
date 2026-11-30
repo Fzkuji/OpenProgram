@@ -21,7 +21,7 @@ from types import ModuleType
 from typing import Optional
 
 from . import claude_code, codex
-from .files import read_new, unchanged
+from openprogram.state.store.appended_lines import read_new, unchanged
 from .store import RETAIN_S, Batch, Store
 
 _log = logging.getLogger(__name__)

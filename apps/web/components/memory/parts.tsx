@@ -19,6 +19,7 @@ import { useTranslation } from "@/lib/i18n";
 import { type AnimatedNavIconHandle, ClockIcon, FileTextIcon, XIcon } from "@/components/animated-icons";
 import { ManageEmptyState } from "@/components/ui/manage-page";
 import type { EditorState, TopicPage } from "./data/types";
+import type { TopicFolder } from "./markdown/format";
 import styles from "./memory-page.module.css";
 
 /** One Memory section (Topics, Timeline, …) in the rail. */
@@ -36,36 +37,54 @@ export function DocGlyph() {
   return <SolarIcon name="file-text" size={16} motionPreset="none" className="text-text-muted" aria-hidden="true" />;
 }
 
-export function TreeGroup({ folder, pages, expanded, onToggle, selected, onSelect, forceOpen }: {
-  folder: string;
-  pages: TopicPage[];
+/** One folder of the Topic tree and, while it is open, everything in it.
+    The folder row only opens and closes; every file is listed by its own
+    title, at its own depth. */
+export function TopicTreeFolder({ folder, depth, expanded, onToggle, selected, onSelect, forceOpen }: {
+  folder: TopicFolder;
+  depth: number;
   expanded: Set<string>;
-  onToggle: (f: string) => void;
+  onToggle: (path: string) => void;
   selected: TopicPage | null;
   forceOpen?: boolean;
   onSelect: (p: TopicPage) => void;
 }) {
   const { locale } = useTranslation();
-  const isExpanded = !folder || expanded.has(folder) || Boolean(forceOpen);
+  const isRoot = !folder.path;
+  const isExpanded = isRoot || expanded.has(folder.path) || Boolean(forceOpen);
+  const inner = isRoot ? depth : depth + 1;
   return (
     <>
-      {folder && (
+      {!isRoot && (
         <RailItem
           icon={<FolderGlyph open={isExpanded} />}
-          label={folder}
-          trailing={<RailCount>{pages.length}</RailCount>}
+          label={folder.name}
+          depth={depth}
+          trailing={<RailCount>{folder.count}</RailCount>}
           aria-expanded={isExpanded}
-          onClick={() => onToggle(folder)}
+          onClick={() => onToggle(folder.path)}
         />
       )}
-      {isExpanded && pages.map((page) => (
+      {isExpanded && folder.folders.map((child) => (
+        <TopicTreeFolder
+          key={child.path}
+          folder={child}
+          depth={inner}
+          expanded={expanded}
+          onToggle={onToggle}
+          selected={selected}
+          onSelect={onSelect}
+          forceOpen={forceOpen}
+        />
+      ))}
+      {isExpanded && folder.pages.map((page) => (
         <RailItem
           key={page.path}
-          depth={folder ? 1 : 0}
+          depth={inner}
           icon={<DocGlyph />}
           label={page.title || page.path.split("/").pop()}
           // Inside its own type's folder the badge would only repeat the folder name.
-          badge={page.type && page.type !== folder ? <RailBadge>{page.type}</RailBadge> : undefined}
+          badge={page.type && page.type !== folder.name ? <RailBadge>{page.type}</RailBadge> : undefined}
           trailing={<RailCount>{formatDate(page.mtime, locale)}</RailCount>}
           active={selected?.path === page.path}
           onClick={() => onSelect(page)}

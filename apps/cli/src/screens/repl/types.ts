@@ -81,7 +81,7 @@ export type PickerKind =
   | 'branch'
   | 'jobs' | 'job_detail'
   | 'settings'
-  | 'commands' | 'shortcuts'
+  | 'commands' | 'shortcuts' | 'shortcut_record'
   | 'context_search' | 'context_search_results'
   | 'register_account_id' | 'register_token'
   | 'channel_action' | 'channel_peer_input' | 'channel_qr_wait'

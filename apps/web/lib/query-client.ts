@@ -25,15 +25,37 @@ export const QUERY_TOPICS: Readonly<Record<string, readonly QueryKey[]>> = {
   routing: [["models-enabled", "provider-status"], ["provider-credentials"], ["session-credentials"], ["provider-fallback"]],
   agents: [["agents"]],
   applications: [["applications"]],
+  // Reports waiting for the user (lib/agents/pending-inbox.ts).
+  inbox: [["always-on-pending"]],
 };
 
+function hasPrefix(queryKey: QueryKey, prefix: QueryKey): boolean {
+  return prefix.length <= queryKey.length
+    && prefix.every((part, index) => JSON.stringify(part) === JSON.stringify(queryKey[index]));
+}
+
 /** Invalidate cached answers when their topic changes or the socket comes
- *  back. Returns the stop. */
+ *  back. Returns the stop.
+ *
+ *  The notices of one moment are applied together, so each query is read
+ *  once however many of them name it: the socket coming back tells every
+ *  topic and then everything, and an invalidation while a read is out
+ *  cancels that read and sends another. */
 export function followQueryTopics(client: QueryClient): () => void {
-  const offs = Object.entries(QUERY_TOPICS).map(([topic, keys]) => onChanged(topic, () => {
-    for (const queryKey of keys) void client.invalidateQueries({ queryKey });
-  }));
-  offs.push(onReconnected(() => { void client.invalidateQueries(); }));
+  let due: QueryKey[] | "all" | null = null;
+  const flush = () => {
+    const keys = due;
+    due = null;
+    if (keys === "all") void client.invalidateQueries();
+    else if (keys) void client.invalidateQueries({ predicate: (query) => keys.some((key) => hasPrefix(query.queryKey, key)) });
+  };
+  const invalidate = (keys: readonly QueryKey[] | "all") => {
+    if (due === null) queueMicrotask(flush);
+    if (keys === "all") due = "all";
+    else if (due !== "all") due = [...(due ?? []), ...keys];
+  };
+  const offs = Object.entries(QUERY_TOPICS).map(([topic, keys]) => onChanged(topic, () => invalidate(keys)));
+  offs.push(onReconnected(() => invalidate("all")));
   return () => { for (const off of offs) off(); };
 }
 

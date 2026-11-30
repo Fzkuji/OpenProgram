@@ -14,12 +14,16 @@ The worker side (:func:`start`, :func:`start_for_wait`) runs the capabilities
 in order on one background thread: a capability macOS asks about with its own
 dialog gets that dialog (``request_access``); a list capability gets its
 pane opened and the accessory window. The window is a short-lived helper
-process started with the executable the worker runs under, so the icon it
-offers and the identity it checks are the ones macOS grants.
+process the worker starts, so macOS attributes its checks to the worker's
+own application. The helper runs as the plain interpreter (the named
+launcher would count each helper as a start of the version), so the worker
+names its application bundle to it in ``GRANTED_APP_ENV``: that bundle is
+the icon the user drags.
 """
 from __future__ import annotations
 
 import logging
+import os
 import platform
 import subprocess
 import sys
@@ -55,6 +59,9 @@ EXIT_ERROR = 2
 EXIT_DISMISSED = 3
 EXIT_SETTINGS_CLOSED = 4
 EXIT_TIMEOUT = 5
+
+# The application bundle the worker runs as, handed to the helper.
+GRANTED_APP_ENV = 'OPENPROGRAM_GRANTED_APP'
 
 _HELPER_SCRIPT = 'from openprogram.host.system_access.guide import main; main()'
 
@@ -152,15 +159,51 @@ _GUIDED_WAITS: set[str] = set()
 def _launch(capability: str) -> subprocess.Popen | None:
     """Start the accessory window for one capability as the runtime identity."""
     from openprogram.host.system_access import _native_executor
+    bundle = granted_application().get('bundle_path') or ''
+    if not bundle:
+        # A worker outside an application bundle has nothing to drag: the pane is open.
+        return None
     command = [_native_executor(), '-I', '-B', '-c', _HELPER_SCRIPT, capability]
+    environment = {**os.environ, GRANTED_APP_ENV: bundle}
     try:
         return subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True,
+            stderr=subprocess.DEVNULL, start_new_session=True, env=environment,
         )
     except OSError:
         _log.warning('system settings guide could not start', exc_info=True)
         return None
+
+
+def granted_application() -> dict[str, str]:
+    """The application bundle this process runs as: the one macOS grants.
+
+    The worker's process image is the named runtime launcher inside its
+    ``.app``; a bare interpreter has no bundle, and then there is nothing
+    to drag.
+    """
+    from openprogram.host import system_access
+    identity = system_access._native_identity()
+    bundle = identity.get('bundle_path') or ''
+    if not bundle.endswith('.app'):
+        return {}
+    return {'bundle_path': bundle, 'application': identity.get('application') or 'OpenProgram'}
+
+
+def _helper_application() -> tuple[str, str]:
+    """(bundle path, name) the worker handed down, read from the bundle itself."""
+    import plistlib
+    from pathlib import Path
+    bundle = Path(os.environ.get(GRANTED_APP_ENV) or '')
+    if bundle.suffix != '.app':
+        return '', 'OpenProgram'
+    try:
+        with open(bundle / 'Contents' / 'Info.plist', 'rb') as stream:
+            info = plistlib.load(stream)
+    except (OSError, ValueError):
+        return '', 'OpenProgram'
+    name = info.get('CFBundleDisplayName') or info.get('CFBundleName') or bundle.stem
+    return str(bundle), str(name)
 
 
 def _status(capability: str) -> str:
@@ -331,9 +374,7 @@ def _build(capability: str):  # pragma: no cover - drawn by AppKit on a real des
 
     from openprogram.host import system_access
 
-    identity = system_access._native_identity()
-    bundle_path = identity.get('bundle_path') or ''
-    application = identity.get('application') or 'OpenProgram'
+    bundle_path, application = _helper_application()
     title, subtitle = guide_text(capability, application=application, chinese=_chinese())
     icon = AppKit.NSWorkspace.sharedWorkspace().iconForFile_(bundle_path)
 

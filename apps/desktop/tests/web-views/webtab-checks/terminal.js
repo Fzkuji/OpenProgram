@@ -118,6 +118,7 @@ async function checkTerminalProcessIdentity() {
 
   const timersBeforeStop = new Set(testContext.clock.pendingIds());
   stop(event, claudeId);
+  await testContext.flushAsync(); // the process table is read asynchronously
   testContext.assert.deepEqual(first.kills, gracefulKills);
   const firstKillTimer = testContext.clock.pendingIds().find(id => !timersBeforeStop.has(id));
   testContext.assert.notEqual(firstKillTimer, undefined);
@@ -147,6 +148,7 @@ async function checkTerminalProcessIdentity() {
 
   const timersBeforeSecond = new Set(testContext.clock.pendingIds());
   stop(event, claudeId);
+  await testContext.flushAsync(); // the process table is read asynchronously
   testContext.assert.deepEqual(second.kills, gracefulKills);
   const secondKillTimer = testContext.clock.pendingIds().find(id => !timersBeforeSecond.has(id));
   testContext.assert.notEqual(secondKillTimer, undefined);
@@ -162,6 +164,7 @@ async function checkTerminalProcessIdentity() {
   const third = testContext.spawnedPtys.at(-1);
   const timersBeforeDestroy = new Set(testContext.clock.pendingIds());
   sender.emit("destroyed");
+  await testContext.flushAsync();
   testContext.assert.deepEqual(third.kills, gracefulKills, "renderer destruction closes its terminal resources");
   const thirdKillTimer = testContext.clock.pendingIds().find(id => !timersBeforeDestroy.has(id));
   testContext.assert.notEqual(thirdKillTimer, undefined);
@@ -219,13 +222,13 @@ async function checkFocusedRoutingAndCleanup() {
   const winC = ctxC.win;
   testContext.assert.deepEqual(
     Array.from(testContext.browserWindowOptions.at(-1).webPreferences.additionalArguments),
-    ["--openprogram-window-id=cleanup-c"],
+    ["--openprogram-window-id=cleanup-c", "--openprogram-system-dark=1"],
   );
   const mainCtx = await testContext.hooks.createWindow();
   testContext.assert.equal(mainCtx.id, "main");
   testContext.assert.deepEqual(
     Array.from(testContext.browserWindowOptions.at(-1).webPreferences.additionalArguments),
-    ["--openprogram-window-id=main"],
+    ["--openprogram-window-id=main", "--openprogram-system-dark=1"],
   );
   mainCtx.win.listeners.get("closed")();
   const owned = testContext.controlledRecord("owned-c");

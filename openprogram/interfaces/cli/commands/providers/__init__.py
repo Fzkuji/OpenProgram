@@ -58,10 +58,13 @@ def dispatch(args: argparse.Namespace) -> int:
         return _cmd_setup()
     if cmd == "aliases":
         return _cmd_aliases(args.json)
+    if cmd == "local-server":
+        from .local_server import cmd_local_server
+        return cmd_local_server(_resolve_alias(args.provider), args.autostart, args.server_command)
     # No subcommand — print the help hint.
     print("Usage: openprogram providers <verb>\n"
           "Verbs: keys, login, logout, list, available, status, discover, adopt, "
-          "doctor, setup, aliases",
+          "doctor, setup, aliases, local-server",
           file=sys.stderr)
     return 2
 

@@ -13,6 +13,8 @@ through ``openprogram.state.paths.get_config_path``.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from openprogram.state.paths import get_config_path
@@ -24,6 +26,25 @@ from openprogram.state.paths import get_config_path
 _parsed: tuple[tuple[str, int, int, int], dict[str, dict[str, Any]]] | None = None
 
 
+#: The config path one synchronous catalog read resolved (see
+#: :func:`config_path_snapshot`); ``None`` outside one.
+_path_pin: ContextVar[list | None] = ContextVar("providers_config_path", default=None)
+
+
+@contextmanager
+def config_path_snapshot():
+    """Resolve the config file's path once for one synchronous catalog read.
+
+    A catalog read asks for the providers section thousands of times;
+    resolving the profile's path is most of each ask. The file is still
+    checked on every ask, so a write within the read is seen."""
+    token = _path_pin.set([])
+    try:
+        yield
+    finally:
+        _path_pin.reset(token)
+
+
 def read_providers_config() -> dict[str, dict[str, Any]]:
     """The ``providers`` sub-tree of config.json, or ``{}`` if absent/broken.
 
@@ -31,12 +52,20 @@ def read_providers_config() -> dict[str, dict[str, Any]]:
     state (→ empty registry). The result is shared between calls until the
     file changes, so callers read it and do not change it."""
     global _parsed
-    path = get_config_path()
+    pinned = _path_pin.get()
+    if pinned is not None:
+        if not pinned:
+            path = get_config_path()
+            pinned.extend((path, str(path)))
+        path, name = pinned
+    else:
+        path = get_config_path()
+        name = str(path)
     try:
         stat = path.stat()
     except OSError:
         return {}
-    key = (str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    key = (name, stat.st_ino, stat.st_mtime_ns, stat.st_size)
     cached = _parsed
     if cached is not None and cached[0] == key:
         return cached[1]

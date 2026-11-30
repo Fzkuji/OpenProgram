@@ -6,6 +6,7 @@ a shell on this computer in its own folder, so the commands really run.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 
@@ -131,10 +132,14 @@ def test_the_files_panel_reads_and_changes_the_folder_on_the_host(host):
     assert remote.delete_entry(target, "")["error"] == "refusing to delete project root"
     entries, _ = remote.directory(target, "")
     assert [row["name"] for row in entries] == ["docs", "src"]
-    # A deleted entry waits in the host's own trash.
-    trash = os.path.join(host.home, ".openprogram", "trash")
-    [entry] = os.listdir(trash)
-    assert os.listdir(os.path.join(trash, entry)) == ["lib"]
+    # A deleted entry waits in the host's own trash, recorded like any other deletion there.
+    files = os.path.join(host.home, ".openprogram", "trash", "files")
+    [project_trash] = os.listdir(files)
+    with open(os.path.join(files, project_trash, "manifest.jsonl"), encoding="utf-8") as manifest:
+        [entry] = [json.loads(line) for line in manifest]
+    assert entry["original_path"] == os.path.join(os.path.realpath(host.home), "app", "lib")
+    assert entry["kind"] == "directory"
+    assert os.listdir(os.path.join(entry["trash_path"], "")) == ["main.py"]
 
 
 def test_a_local_project_never_goes_through_a_shell(host, tmp_path):

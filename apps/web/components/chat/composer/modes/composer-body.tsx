@@ -31,7 +31,7 @@ export interface ComposerBodyProps {
   handleFnFormClose(): void;
   submitFnForm(): void;
   outgoingFn: FnFormFn | null;
-  textareaRef: React.RefObject<HTMLTextAreaElement>;
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   input: string;
   setInput(next: string): void;
   isRunning: boolean;
@@ -94,6 +94,7 @@ export function ComposerBody({
             inputId={bound ? `composer-chat-input-${bound}` : undefined}
             placeholder={isRunning ? runningPlaceholder : idlePlaceholder}
             historyKey={draftOwner}
+            slashMenuOpen={slash.visible && !slash.closing}
             suggestion={isRunning ? null : suggestion}
             onKeyDown={onKeyDown}
             onPaste={onPaste}

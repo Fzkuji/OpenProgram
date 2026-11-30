@@ -13,7 +13,7 @@ export const WIDTH_SETTLING_ATTR = "data-width-settling";
 const ROW_SELECTOR = ":scope > .msg-slot, :scope > .message, :scope > div[style*=contents] > .message";
 
 /** Measured viewport with extra mounted content for large scroll deltas. */
-export function useMessageViewport(chatKey: string | null, rowCount: number, paintRows: boolean, areaRef?: RefObject<HTMLElement>) {
+export function useMessageViewport(chatKey: string | null, rowCount: number, paintRows: boolean, areaRef?: RefObject<HTMLElement | null>) {
   const [measured, setView] = useState({ key: chatKey, top: 0, h: 800, overscan: 1600 });
   // The first render of a conversation has no measurement of its own, only
   // the one left by the conversation shown before. It opens at the end, so
@@ -21,6 +21,11 @@ export function useMessageViewport(chatKey: string | null, rowCount: number, pai
   const view = measured.key === chatKey ? measured : { ...measured, top: Infinity };
   const measureGate = useRef(false);
   const [, setMeasureGen] = useState(0);
+  // The area's box as its observer last reported it, with the client size
+  // read then. A scroll moves the view and never the size, and an area shown
+  // again (back from Settings) has the size it had: only a box that changed
+  // reads the size again, since reading it lays the page out.
+  const known = useRef<{ area: HTMLElement; boxWidth: number; boxHeight: number; width: number; height: number } | null>(null);
   const notifyMeasured = useCallback(() => {
     if (measureGate.current) return;
     measureGate.current = true;
@@ -42,7 +47,8 @@ export function useMessageViewport(chatKey: string | null, rowCount: number, pai
     if (!area) return;
     let raf = 0;
     let repaintRaf = 0;
-    let lastWidth = area.clientWidth;
+    let size = known.current?.area === area ? known.current : null;
+    let lastWidth = size?.width ?? area.clientWidth;
     let idle: ReturnType<typeof setTimeout> | undefined;
     let widthSettle: ReturnType<typeof setTimeout> | undefined;
     // Chromium can keep a stale raster for one very tall text block (a
@@ -99,31 +105,51 @@ export function useMessageViewport(chatKey: string | null, rowCount: number, pai
     // overscan covers that, so the rows re-render once at rest
     // (settleWidth) rather than on every frame of the move.
     const syncView = () => setView(prev => {
-      const next = {key: chatKey, top: area.scrollTop, h: area.clientHeight,
+      const next = {key: chatKey, top: area.scrollTop, h: size?.height ?? area.clientHeight,
         overscan: prev.key===chatKey ? Math.min(12000, Math.max(1600, Math.abs(area.scrollTop-prev.top)*3)) : 1600};
       if (prev.key===next.key && prev.top===next.top && prev.h===next.h) return prev;
       if (canvasPanesMoving() && Math.abs(next.top-prev.top) < MOVE_SLACK && Math.abs(next.h-prev.h) < MOVE_SLACK) return prev;
       return next;
     });
-    const sync = () => {
-      raf = 0;
-      if (area.clientWidth > 0 && area.clientWidth !== lastWidth) {
-        lastWidth = area.clientWidth;
+    const noteWidth = (width: number) => {
+      if (width > 0 && width !== lastWidth) {
+        lastWidth = width;
         beginSettling();
         clearTimeout(widthSettle);
         widthSettle = setTimeout(settleWidth, WIDTH_SETTLE_MS);
-      } else if (!widthSettle && chatKey && area.clientWidth > 0 && noteChatWidth(chatKey, area.clientWidth)) {
+      } else if (!widthSettle && chatKey && width > 0 && noteChatWidth(chatKey, width)) {
         setMeasureGen((n) => n + 1);
       }
+    };
+    const sync = () => {
+      raf = 0;
       syncView();
     };
+    // Called where the observer reports, after layout, so the reads here
+    // do not lay the page out again.
+    const resized = (boxWidth: number, boxHeight: number) => {
+      const width = area.clientWidth;
+      size = known.current = { area, boxWidth, boxHeight, width, height: area.clientHeight };
+      noteWidth(width);
+      syncView();
+    };
+    // Another conversation in an area of a known size: its heights are
+    // keyed by the width already read.
+    if (size && chatKey && size.width > 0 && noteChatWidth(chatKey, size.width)) setMeasureGen((n) => n + 1);
     const onScroll = () => {
       if (!raf) raf = requestAnimationFrame(sync);
       clearTimeout(idle);
       idle = setTimeout(() => setView(prev => prev.overscan===1600 ? prev : {...prev,overscan:1600}), 180);
     };
     area.addEventListener("scroll", onScroll, { passive: true });
-    const ro = new ResizeObserver(sync);
+    const ro = new ResizeObserver((entries) => {
+      const box = entries[entries.length - 1]?.contentRect;
+      // An area under a hidden ancestor reports no box; it keeps its view.
+      if (!box || (!box.width && !box.height)) return;
+      if (size && size.boxWidth === box.width && size.boxHeight === box.height) return;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      resized(box.width, box.height);
+    });
     ro.observe(area);
     // A canvas drag may resize this pane from its first frame on. Start
     // settling with it rather than one frame late; it ends at rest.

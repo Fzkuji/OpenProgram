@@ -46,7 +46,7 @@ interface Row {
   id: ActionId;
   glyph: MenuGlyph;
   label: string;
-  keys?: MenuKeys;
+  keys?: MenuKeys | string;
 }
 
 function MainMenuOverlayPage() {
@@ -71,8 +71,8 @@ function MainMenuOverlayPage() {
   // desktop overlay never shows it — matches main-menu.tsx's canOpenWindow.
   const separators = new Set([0]); // divider AFTER these indices
   const rows: Row[] = [
-    { id: "new-tab", glyph: "add-square", label: text("New tab", "新标签页"), keys: { key: "T", mod: true } },
-    { id: "settings", glyph: "settings", label: text("Settings", "设置"), keys: { key: ",", mod: true } },
+    { id: "new-tab", glyph: "add-square", label: text("New tab", "新标签页"), keys: "tabs.new" },
+    { id: "settings", glyph: "settings", label: text("Settings", "设置"), keys: "app.openSettings" },
   ];
 
   const choose = (id: ActionId) => {

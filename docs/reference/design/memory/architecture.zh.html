@@ -8,7 +8,8 @@
 <tbody>
 <tr><th scope="row">每轮结束</th><td><code translate="no">runtime/conversation/turn_runtime</code></td><td><code translate="no">write(session_id=…)</code></td><td>一次写入，且累计到 <code translate="no">memory.writer.trigger_tokens</code> 才动手（8000、16000 或 32000，默认 16000）</td></tr>
 <tr><th scope="row">会话空闲</th><td><code translate="no">state/memory/session_watcher</code>：30 分钟算空闲；在已知的下一个对话变空闲或重试到期时扫描，两次最多隔 5 分钟</td><td><code translate="no">write(…, force=True)</code></td><td>一遍遍写到没有剩余。会话结束后不会再有下一批。</td></tr>
-<tr><th scope="row">每天 03:00</th><td><code translate="no">state/memory/scheduler</code>；手动 <code translate="no">openprogram memory sleep</code></td><td><code translate="no">reorganize(model=…)</code></td><td>整理磁盘上的 Topic，不增加内容</td></tr>
+<tr><th scope="row">每次空闲扫描之后</th><td><code translate="no">state/memory/session_watcher</code></td><td><code translate="no">organize_after_scan()</code></td><td>整理写入达到阈值的每份记忆，只看上次整理以来改动的 Topic；不增加内容</td></tr>
+<tr><th scope="row">每天 03:00</th><td><code translate="no">state/memory/scheduler</code>；手动 <code translate="no">openprogram memory sleep</code></td><td><code translate="no">reorganize(model=…)</code></td><td>归档笔记、拆分超限 Topic、整理改动过的内容；不增加内容</td></tr>
 </tbody>
 </table>
 <p class="note">写入通过 <code translate="no">get_branch</code> 重读会话存储，进程里不缓冲，所以重启不丢内容，每条消息的 ID 也稳定。只算用户消息和助手回复：工具调用与结果、运行时调度的轮次（子 Agent 汇报、分支合并通知）和空消息都不进入记忆。</p>
@@ -19,8 +20,8 @@
 <li><strong>选取</strong>分支上没有已写标记的消息，排除工具调用和运行时调度的轮次（<code translate="no">runtime.pending()</code>）。</li>
 <li><strong>分批</strong>：从最早的消息累计到 token 阈值，其余留给下一次。</li>
 <li><strong>编辑</strong>：写入器拿到这批原文和目录结构，在暂存区里改 <code translate="no">topics/</code>。</li>
-<li><strong>整理</strong>：满 5 批或 40000 token 时整理一次；距上次全局整理满一天且有新提交时再整理一次。都不满足则跳过。</li>
 <li><strong>提交</strong>事务，再标记节点。这批内容留在聊天记录里，脚注链接到消息，不复制。</li>
+<li><strong>计数</strong>：这次写入计入整理阈值，满 5 批或 40000 token，或距上次整理满一天且有新写入时到期。写入从不整理；<a href="overview.zh.html#why-the-nightly-reorganize-exists">整理</a>单独运行。</li>
 </ol>
 <details>
 <summary>安装前的校验</summary>
@@ -378,7 +379,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">项目</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>两个写入入口、暂存事务、已写标记、会话边界枚举活分支、渲染式 Core、跟随默认 Agent 的写入器和 <code translate="no">memory.writer.model</code>、工具/CLI/Web 的写入器状态、<code translate="no">memory.backend=none</code> 在创建工作区前拒绝 CLI 动词和 <code translate="no">/api/memory/*</code>、结构化修改和来源标签</td></tr>
+<tr><th scope="row">已实现</th><td>两个写入入口、暂存事务、已写标记、会话边界枚举活分支、渲染式 Core、用每个对话自己模型的写入器和 <code translate="no">memory.writer.model</code>、工具/CLI/Web 的写入器状态、<code translate="no">memory.backend=none</code> 在创建工作区前拒绝 CLI 动词和 <code translate="no">/api/memory/*</code>、结构化修改和来源标签</td></tr>
 <tr><th scope="row">本轮重新设计已实现</th><td>两个索引共用一个宽松读取器，按文件隔离；删除规则按实际执行的写清；写入期间的外部改动取进来；监视器的失败按范围记在 <code translate="no">ingest-state.json</code>，首次加载时取代 <code translate="no">session-end.json</code> 和 <code translate="no">session-end-retries.json</code>；<code translate="no">installed.json</code> 来源记录；<a href="#outside">OpenProgram 之外写的文件</a>一节的全部内容</td></tr>
 <tr><th scope="row">部署后实测</th><td>在开发版上：24 小时内没有 <code translate="no">repair-format</code>（这个阶段已经不存在），写入模型 key 无效时一小时内 <code translate="no">memory.ingest_ended</code> 的次数；用真实模型跑一次写入和一次 03:00 整理，外部文件字节不变。这些要真实的模型请求和运行中的实例</td></tr>
 <tr><th scope="row">上线之前</th><td>编辑器来源标记和两行状态提示的前后对比截图，等批准</td></tr>

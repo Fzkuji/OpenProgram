@@ -77,7 +77,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">缓存</th><th scope="col">什么时候算旧</th></tr></thead>
 <tbody>
-<tr><th scope="row">React Query（<code translate="no">query-client.ts</code>）</th><td>读自它的键遇到 <code translate="no">settings</code>、<code translate="no">routing</code>、<code translate="no">agents</code> 或 <code translate="no">applications</code>；重连作废全部</td></tr>
+<tr><th scope="row">React Query（<code translate="no">query-client.ts</code>）</th><td>读自它的键遇到 <code translate="no">settings</code>、<code translate="no">routing</code>、<code translate="no">agents</code>、<code translate="no">applications</code> 或 <code translate="no">inbox</code>；重连作废全部。同一时刻的通知合并处理，屏幕上的每个查询只读一次</td></tr>
 <tr><th scope="row">设置读取（<code translate="no">settings-cache.ts</code>）</th><td><code translate="no">settings</code>、<code translate="no">routing</code> 或 <code translate="no">channels</code>，或重连；答案没变就不重画</td></tr>
 <tr><th scope="row">活动读取（<code translate="no">activity-reads.ts</code>）</th><td><code translate="no">op:execution-update</code>、<code translate="no">op:job-status</code>、<code translate="no">processes</code>，或连接重新打开</td></tr>
 <tr><th scope="row">项目列表（<code translate="no">list-projects.ts</code>）</th><td><code translate="no">project-changed</code> 或 <code translate="no">op:browser-connection</code></td></tr>

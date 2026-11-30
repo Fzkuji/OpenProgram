@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useAppActivity } from "@/lib/chat/run/app-activity";
 import { Mic, Pin, Settings, SlidersHorizontal } from "lucide-react";
 import {
   Actions,
@@ -115,6 +116,7 @@ function useProjects(): ProjectGroupSource[] {
 function useGroups(): Group[] {
   const conversations = useSessionStore((s) => s.conversations);
   const runningTasks = useSessionStore((s) => s.runningTasks);
+  const appActive = useAppActivity((s) => s.bySession);
   const projects = useProjects();
   const view = useRecentsView();
   return useMemo(() => {
@@ -124,7 +126,7 @@ function useGroups(): Group[] {
     const convs = (Object.values(conversations) as LegacyConv[]).filter((conv) => !conv.archived);
     const rank = (row: Row) => row.state === "needs_input" ? 0 : row.conv.pinned ? 1 : 2;
     const toGroup = (id: string, name: string, items: LegacyConv[], registered: boolean, machine = LOCAL_ID): Group => {
-      const rows = items.map((conv) => ({ conv, state: activityState(conv, !!runningTasks[conv.id]) }));
+      const rows = items.map((conv) => ({ conv, state: activityState(conv, !!runningTasks[conv.id] || !!appActive[conv.id]) }));
       rows.sort((a, b) => rank(a) - rank(b) || time(b.conv) - time(a.conv));
       return {
         id,
@@ -149,7 +151,7 @@ function useGroups(): Group[] {
       groups = [...byName.entries()].map(([name, items]) => toGroup(name, name, items, false));
     }
     return groups.sort((a, b) => Number(b.waiting > 0) - Number(a.waiting > 0) || Number(b.pinned) - Number(a.pinned) || b.latest - a.latest);
-  }, [conversations, runningTasks, projects, view]);
+  }, [conversations, runningTasks, appActive, projects, view]);
 }
 
 function stateWord(state: ActivityState | null, text: (en: string, zh: string) => string): string | null {

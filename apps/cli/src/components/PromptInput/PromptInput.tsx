@@ -25,6 +25,15 @@ import {
   readClipboardImage,
   type PendingAttachment,
 } from '../../utils/attachments.js';
+import {
+  createVimState,
+  resetVimState,
+  terminalVimKeys,
+  vimInsertBaseline,
+  vimKey,
+  vimModeLabel,
+  type VimMode,
+} from '../../utils/vim.js';
 
 export interface PromptInputProps {
   /** Send now; `attachments` are the images and PDFs whose placeholder
@@ -58,6 +67,8 @@ export interface PromptInputProps {
    *  draft typed before a session exists still persists. Match what
    *  the web composer does in ``session-store.ts``. */
   draftKey?: string | null;
+  /** Vim keybindings (the `editor.vim_mode` setting, utils/vim.ts). */
+  vim?: boolean;
 }
 
 export const filterCommands = (filter: string): SlashCommand[] => {
@@ -166,6 +177,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   onRemoveQueued,
   onAttachError,
   readClipboard = readClipboardImage,
+  vim = false,
 }) => {
   const colors = useColors();
   const keys = useKeybindings();
@@ -201,6 +213,17 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     inputCursorRef.current = next;
     setCursor(next);
   };
+  // Vim mode: the shared machine's state, and the mode shown on the input.
+  const vimRef = useRef(createVimState());
+  const [vimMode, setVimMode] = useState<VimMode>('insert');
+  const resetVim = () => {
+    vimRef.current = resetVimState(vimRef.current);
+    setVimMode('insert');
+  };
+  useEffect(() => {
+    vimRef.current = createVimState();
+    setVimMode('insert');
+  }, [vim]);
   const [menuIndex, setMenuIndex] = useState(0);
   // -1 means we're not browsing history. 0..history.length-1 picks an entry.
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
@@ -264,6 +287,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     hydratedRef.current = draftKey;
     replaceInput(loaded);
     setHistoryIndex(-1);
+    resetVim();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey]);
   useEffect(() => {
@@ -284,6 +308,8 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     setAttachments([]);
     setMenuIndex(0);
     setHistoryIndex(-1);
+    // The next message starts in INSERT.
+    if (vim) resetVim();
     // Submitted text leaves the draft slot empty so reopening the
     // session lands on a clean prompt instead of replaying the last
     // message.
@@ -331,6 +357,43 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     });
   };
 
+  /** One keypress through the vim machine; true when it took the key. */
+  const runVim = (input: string, key: Parameters<typeof terminalVimKeys>[1], menuOpen: boolean): boolean => {
+    const names = terminalVimKeys(input, key);
+    if (!names) return false;
+    let state = vimRef.current;
+    let buffer = { text: valueRef.current, cursor: inputCursorRef.current };
+    let took = false;
+    for (const name of names) {
+      if (state.mode === 'insert') {
+        // The INSERT session's starting point, for one-step undo.
+        state = vimInsertBaseline(state, buffer);
+        if (name !== 'Escape' || menuOpen) break;
+      }
+      const result = vimKey(state, buffer, name);
+      state = result.state;
+      // A quiet Escape in NORMAL stops a running turn; idle, it does
+      // nothing, rather than clearing the draft as Esc does without vim.
+      if (!result.handled && name === 'Escape' && !busy) {
+        took = true;
+        break;
+      }
+      if (!result.handled) break;
+      buffer = result.buffer;
+      took = true;
+    }
+    vimRef.current = state;
+    setVimMode(state.mode);
+    if (!took) return false;
+    if (buffer.text !== valueRef.current) {
+      replaceInput(buffer.text, buffer.cursor);
+      setHistoryIndex(-1);
+    } else {
+      moveCursor(buffer.cursor);
+    }
+    return true;
+  };
+
   useInput((input, key, event) => {
     const currentValue = valueRef.current;
     const currentCursor = inputCursorRef.current;
@@ -361,6 +424,13 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       }
       // Anything else types into the input again.
       setQueueIndex(null);
+    }
+
+    // Vim mode: NORMAL mode takes printable keys and Escape leaves INSERT
+    // (an open menu gets that Escape first); a key the machine declines,
+    // Enter or a quiet Escape among them, falls through to the bindings below.
+    if (vim && !event?.keypress?.isPasted && runVim(input, key, inFileMode || (inSlashMode && matches.length > 0))) {
+      return;
     }
 
     // While the agent is busy, esc stops the in-flight turn; typing goes on.
@@ -578,7 +648,10 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     : suggestion ? '→ accept'
     : lineCount > 1 ? `${lineCount} lines`
     : null;
-  const showRightHint = rightHint !== null && width >= 38;
+  // Vim mode's only mark: the mode, at the right end of the input.
+  const vimLabel = vim ? vimModeLabel(vimMode) : null;
+  const rightText = [rightHint, vimLabel].filter(Boolean).join(' · ');
+  const showRightHint = rightText !== '' && width >= 38;
   const placeholder =
     busy ? 'waiting for response'
     : 'message, /command, @file';
@@ -587,7 +660,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     : inFileMode || inSlashMode ? colors.accent
     : colors.primary;
   const innerWidth = Math.max(8, width - 4);
-  const rightHintWidth = showRightHint ? stringWidth(rightHint) + 2 : 0;
+  const rightHintWidth = showRightHint ? stringWidth(rightText) + 2 : 0;
   const inputAreaWidth = Math.max(8, innerWidth - rightHintWidth);
   const valueViewportWidth = Math.max(1, inputAreaWidth - 2);
   const inputViewport = buildInputViewport(value, cursor, valueViewportWidth);
@@ -660,9 +733,15 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         </Box>
         {showRightHint ? (
           <Box flexShrink={0} marginLeft={2}>
-            <Text color={busy ? colors.warning : colors.muted}>
-              {rightHint}
-            </Text>
+            {rightHint ? (
+              <Text color={busy ? colors.warning : colors.muted}>
+                {rightHint}
+              </Text>
+            ) : null}
+            {rightHint && vimLabel ? <Text color={colors.muted}>{' · '}</Text> : null}
+            {vimLabel ? (
+              <Text color={vimMode === 'normal' ? colors.accent : colors.muted}>{vimLabel}</Text>
+            ) : null}
           </Box>
         ) : null}
       </Box>

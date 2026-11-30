@@ -1,0 +1,8 @@
+{
+  "openprogram/extensions/mcp/oauth_flow.py": {
+    "webbrowser.open": 1
+  },
+  "openprogram/interfaces/cli/commands/providers/keys.py": {
+    "webbrowser.open": 1
+  }
+}

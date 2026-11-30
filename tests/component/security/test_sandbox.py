@@ -91,11 +91,6 @@ def test_mode_on_resolves_a_policy(cfg):
     assert pol.network is False
 
 
-def test_required_policy_stays_on_when_config_mode_is_off(cfg):
-    pol = resolve_policy(required=True)
-    assert pol is not None
-
-
 def test_policy_json_roundtrip_keeps_hash_and_hard_floor(cfg):
     original = SandboxPolicy(
         writable_roots=("/workspace/extra",),
@@ -888,7 +883,7 @@ def test_process_info_same_sandbox_by_default_host_wide_when_escalated():
     assert "(allow process-info* (target same-sandbox))" in default_profile
 
     with sandbox.escalated_policy():
-        escalated = sandbox.resolve_policy(required=True)
+        escalated = sandbox.resolve_policy()
     assert escalated.host_process_info is True
     escalated_profile = _seatbelt_profile("/w", escalated)
     assert "(allow process-info*)\n" in escalated_profile + "\n"

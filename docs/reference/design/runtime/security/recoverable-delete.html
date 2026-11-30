@@ -1,0 +1,99 @@
+<title>Recoverable delete</title>
+<meta name="description" content="How deletions by agent commands go to a per-run trash on this computer, in Docker containers and on SSH hosts, what is not caught, and how long the trash is kept.">
+<h1>Recoverable delete</h1>
+
+<svg class="fig-wide" viewBox="0 0 680 200" aria-label="A delete command in a turn, a scheduled task or a background run passes the shim, which moves the file into that run's trash on the machine where the file was; openprogram trash list and restore read it back.">
+<rect class="tile" x="10" y="20" width="150" height="40" rx="6"/><text class="mid" x="85" y="45">Turn</text>
+<rect class="tile" x="10" y="80" width="150" height="40" rx="6"/><text class="mid" x="85" y="105">Scheduled task</text>
+<rect class="tile" x="10" y="140" width="150" height="40" rx="6"/><text class="mid" x="85" y="165">Background run</text>
+<path class="ln" d="M160 40 L240 95"/><path class="ln" d="M160 100 L240 100"/><path class="ln" d="M160 160 L240 105"/>
+<rect class="gate" x="240" y="75" width="170" height="50" rx="6"/><text class="mid" x="325" y="97">Shim</text><text class="mid t-soft" x="325" y="114">rm, find, git, Python, Node</text>
+<path class="ln ln-acc" d="M410 100 L470 40"/><path class="ln ln-acc" d="M410 100 L470 100"/><path class="ln ln-acc" d="M410 100 L470 160"/>
+<rect class="tile" x="470" y="20" width="200" height="40" rx="6"/><text class="mid" x="570" y="45">This computer</text>
+<rect class="tile" x="470" y="80" width="200" height="40" rx="6"/><text class="mid" x="570" y="105">Container, kept on host</text>
+<rect class="tile" x="470" y="140" width="200" height="40" rx="6"/><text class="mid" x="570" y="165">SSH host</text>
+</svg>
+<ol class="flow fig-narrow">
+<li>A turn, a scheduled task or a background run deletes</li>
+<li class="via">The shim (rm, find, git, Python, Node) moves the file</li>
+<li class="flow-end">Into that run's trash on the machine where the file was</li>
+</ol>
+
+<h2 id="scope">Which run a deletion belongs to</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Work</th><th scope="col">Trash folder</th></tr></thead>
+<tbody>
+<tr><th scope="row">Bound explicitly</th><td><code translate="no">bind_trash_scope(owner, run, …)</code> wins over everything below</td></tr>
+<tr><th scope="row">Conversation turn</th><td><code translate="no">trash/&lt;session&gt;/&lt;turn&gt;</code></td></tr>
+<tr><th scope="row">Background execution</th><td>The execution id of the run doing the work</td></tr>
+<tr><th scope="row">Scheduled task</th><td><code translate="no">trash/task-&lt;id&gt;/run-&lt;time&gt;-&lt;n&gt;</code>; a watch check uses <code translate="no">watch-&lt;time&gt;</code>. Bound in <code translate="no">runtime/scheduler/worker.py</code>.</td></tr>
+<tr><th scope="row">Claimed job</th><td><code translate="no">trash/job-&lt;id&gt;/…</code></td></tr>
+<tr><th scope="row">File panel on an SSH project</th><td><code translate="no">trash/files/&lt;project key&gt;</code> on that host</td></tr>
+<tr><th scope="row">Nothing bound</th><td>No shims; the command runs as typed</td></tr>
+</tbody>
+</table>
+<p class="note">Each run folder holds <code translate="no">manifest.jsonl</code>, <code translate="no">items/</code> and <code translate="no">origin.json</code> (kind, task id, title, machine, container). The format is the same on every machine.</p>
+
+<h2 id="paths">Where the shims run</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Machine</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">This computer</th><td>A PATH folder with <code translate="no">rm</code>, <code translate="no">rmdir</code>, <code translate="no">unlink</code> (Python), and <code translate="no">find</code> and <code translate="no">git</code> (shell that only starts Python for <code translate="no">-delete</code> and <code translate="no">clean</code>); <code translate="no">sitecustomize</code> for Python; a Node preload that also updates ES module exports</td></tr>
+<tr><th scope="row">Docker container</th><td>The command is prefixed with a POSIX shell prelude that installs <code translate="no">remote_delete.sh</code> once per version. The trash is a folder of this computer mounted at its own path, so it outlives the container and lists with the local trash.</td></tr>
+<tr><th scope="row">SSH host</th><td>The same prelude; the trash is <code translate="no">$HOME/.openprogram/trash</code> on the host. <code translate="no">openprogram trash list --machine</code> and <code translate="no">restore --machine</code> run through the SSH backend.</td></tr>
+</tbody>
+</table>
+<p class="note">The prelude needs <code translate="no">sh</code>, <code translate="no">cat</code>, <code translate="no">mv</code>, <code translate="no">od</code> and <code translate="no">awk</code>. Python and Node on the remote side call the shim's <code translate="no">rm</code> and <code translate="no">rmdir</code>.</p>
+
+<h2 id="measured">Measured shells and images</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">dash, bash, zsh, ksh, sh</th><td>rm, rmdir, unlink, find -delete and git clean all land in the trash and restore</td></tr>
+<tr><th scope="row"><code translate="no">alpine:latest</code></th><td>BusyBox ash looks commands up on PATH, so its applets are shimmed; a nested <code translate="no">sh -c</code> too</td></tr>
+<tr><th scope="row"><code translate="no">ubuntu:24.04</code></th><td>dash; caught and restored inside the container, <code translate="no">/tmp</code> included</td></tr>
+<tr><th scope="row"><code translate="no">python:3.12-slim</code></th><td><code translate="no">os.remove</code> and <code translate="no">shutil.rmtree</code> caught through the remote <code translate="no">sitecustomize</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="not-caught">Not caught</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Bypass</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">/bin/rm</code>, <code translate="no">busybox rm</code></th><td>An absolute path or a multiplexer skips PATH. Rewriting command text would break legitimate scripts.</td></tr>
+<tr><th scope="row"><code translate="no">rsync --delete</code></th><td>rsync deletes inside its own process. <code translate="no">--backup-dir</code> would keep copies but no per-file record to restore from.</td></tr>
+<tr><th scope="row">Overwriting</th><td><code translate="no">&gt;</code>, <code translate="no">truncate</code> and <code translate="no">mv</code> onto a file change content, not existence. Edits by the file tools keep their own file history.</td></tr>
+<tr><th scope="row">Direct system calls</th><td>Compiled programs, <code translate="no">python -I</code> or <code translate="no">-S</code>, and Node without the preload call <code translate="no">unlink</code> themselves</td></tr>
+<tr><th scope="row">git aliases for clean</th><td>Only the <code translate="no">clean</code> subcommand is read</td></tr>
+<tr><th scope="row">Quoted paths in remote git clean</th><td>The shell shim refuses them instead of guessing; this computer decodes them</td></tr>
+<tr><th scope="row">fish or csh as SSH login shell</th><td>The prelude is POSIX shell</td></tr>
+<tr><th scope="row">One-shot <code translate="no">docker run</code></th><td>Only conversation containers get the trash mount</td></tr>
+</tbody>
+</table>
+<p class="note">The Sandbox cannot close these gaps. Seatbelt and bubblewrap allow or deny <code translate="no">unlink</code> by path; denying it breaks git locks, editors and build tools, and allowing it keeps nothing. seccomp sees no paths.</p>
+
+<h2 id="retention">Retention and opting out</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Setting</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">execution.trash_retention_days</code></th><td>30. A run folder goes once nothing was written to it for that long; 0 keeps it.</td></tr>
+<tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>5120. Oldest runs go first while the trash is larger; 0 is no limit. The run starting now is never removed.</td></tr>
+<tr><th scope="row"><code translate="no">execution.native_delete</code></th><td>false. When on, commands delete for good.</td></tr>
+<tr><th scope="row"><code translate="no">openprogram trash clean</code></th><td>Applies both limits now</td></tr>
+</tbody>
+</table>
+<p class="note">Pruning runs when a run's trash is prepared, at most once an hour. An SSH host prunes by age once a day in the prelude.</p>
+
+<h2 id="peers">Choices and their source</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Source</th></tr></thead>
+<tbody>
+<tr><th scope="row">On by default, one switch to turn off</th><td>MiniMax Agent: <code translate="no" data-claim="example">permission.nativeDelete</code> is false by default and deletions go to the system trash</td></tr>
+<tr><th scope="row">30 days by age</th><td>Claude Code keeps checkpoints for <code translate="no" data-claim="example">cleanupPeriodDays</code>, 30 by default</td></tr>
+<tr><th scope="row">A size bound</th><td>An operating system's trash empties oldest first when it fills</td></tr>
+<tr><th scope="row">Our own trash, not the system's</th><td>Containers and SSH hosts have no system trash, and a per-run manifest lets one run be listed and restored as a unit</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">Implementation status</h2>
+<p>Everything above is implemented: <code translate="no">openprogram/host/sandbox/recoverable_delete.py</code>, <code translate="no">remote_delete.py</code>, <code translate="no">trash_retention.py</code> and <code translate="no">shims/remote_delete.sh</code>. The user page is <a href="../../../../capabilities/permissions.html#deleted-files">Deleted files</a>.</p>

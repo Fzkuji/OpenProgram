@@ -33,7 +33,7 @@ import {
   dropDraftChannelChoice,
 } from "../actions/draft-channel-choice";
 import { runtimeState, getSocket } from "../state";
-import { escHtml } from "../dom/markdown-render";
+import { escHtml } from "../dom/esc-html";
 import { setWelcomeVisible } from "../helpers";
 import {
   setRunning,

@@ -86,11 +86,12 @@ def _looks_like_tui_invocation(argv: list[str]) -> bool:
     fail quickly and ``run_cli_chat`` restores stdio before using Rich.
     """
     bypass_words = {
-        "agents", "sessions", "channels", "machines", "config", "permissions", "programs", "skills", "plugins", "doctor",
+        "agents", "sessions", "channels", "machines", "config", "permissions", "programs", "skills", "plugins", "references", "doctor",
         "providers", "web", "resume", "init",
         "worker", "memory", "mcp", "trash", "backup",
         "recordings", "stop", "status", "restart", "upgrade", "help",
         "execution", "jobs", "scheduler-worker", "cron-worker", "self-update", "dev", "versions",
+        "performance", "terminal-setup",
     }
     bypass_flags = {
         "--print", "-p", "--help", "-h", "--version", "--print-prompt",
@@ -292,8 +293,13 @@ def _needs_first_run_setup() -> bool:
     try:
         from openprogram.models.auth.provider_policy import is_withdrawn
         from openprogram.models.auth.store import get_store
+        store = get_store()
+        # A stored key answers without the environment scan, which loads the
+        # model catalogue to learn each provider's variable names.
+        if any(store.stored(p).credentials and not is_withdrawn(p) for p in store.stored_providers()):
+            return False
         return not any(p.credentials and not is_withdrawn(p.provider_id)
-                       for p in get_store().list_pools())
+                       for p in store.list_pools())
     except Exception:
         return False  # never block startup on a detection hiccup
 
@@ -431,7 +437,10 @@ def _prepare_environment(args) -> None:
 
 
 def _dispatch_maintenance_command(args) -> None:
-    """Run rescue, dev, self-update, logs, completion, doctor, diagnostics, trash and backup."""
+    """Run rescue, dev, self-update, logs, completion, doctor, diagnostics, performance, trash, backup and terminal-setup."""
+    if args.command == "terminal-setup":
+        from openprogram.interfaces.cli.commands.maintenance.terminal_setup import cmd_terminal_setup
+        sys.exit(cmd_terminal_setup(args))
     if args.command == "rescue":
         from openprogram.interfaces.cli.commands.maintenance.rescue import _cmd_rescue
         sys.exit(_cmd_rescue())
@@ -475,14 +484,24 @@ def _dispatch_maintenance_command(args) -> None:
         from openprogram.interfaces.cli.commands.maintenance.diagnostics import _cmd_diagnostics
         sys.exit(_cmd_diagnostics(getattr(args, "output", None)))
 
+    if args.command == "performance":
+        from openprogram.interfaces.cli.commands.maintenance.performance import _cmd_performance
+        sys.exit(_cmd_performance(args))
+
     if args.command == "trash":
-        from openprogram.interfaces.cli.commands.maintenance.trash import _cmd_trash_list, _cmd_trash_restore
+        from openprogram.interfaces.cli.commands.maintenance.trash import (
+            _cmd_trash_clean,
+            _cmd_trash_list,
+            _cmd_trash_restore,
+        )
 
         verb = getattr(args, "trash_verb", None)
         if verb == "list":
-            sys.exit(_cmd_trash_list())
+            sys.exit(_cmd_trash_list(args.machine))
         if verb == "restore":
-            sys.exit(_cmd_trash_restore(args.entry_id))
+            sys.exit(_cmd_trash_restore(args.entry_id, args.machine))
+        if verb == "clean":
+            sys.exit(_cmd_trash_clean())
         _need_subcommand(args._cmd_parser)
 
     if args.command == "backup":
@@ -660,7 +679,7 @@ def _run_interactive_chat(args, tui_enabled) -> None:
 
 
 def _dispatch_catalog_command(args) -> None:
-    """Run the programs, skills, permissions and plugins commands."""
+    """Run the programs, skills, permissions, references and plugins commands."""
     if args.command == "programs":
         verb = getattr(args, "programs_verb", None)
         if verb == "list":
@@ -709,6 +728,10 @@ def _dispatch_catalog_command(args) -> None:
     if args.command == "permissions":
         from openprogram.interfaces.cli.commands.conversations.permissions import run
         sys.exit(run(args))
+
+    if args.command == "references":
+        from openprogram.interfaces.cli.commands.capabilities.references import run as run_references
+        sys.exit(run_references(args))
 
     if args.command == "plugins":
         from openprogram.interfaces.cli.commands.capabilities.plugins import (
@@ -1294,13 +1317,16 @@ _COMMAND_DISPATCH = {
     "logs": _dispatch_maintenance_command,
     "completion": _dispatch_maintenance_command,
     "doctor": _dispatch_maintenance_command,
+    "terminal-setup": _dispatch_maintenance_command,
     "diagnostics": _dispatch_maintenance_command,
+    "performance": _dispatch_maintenance_command,
     "trash": _dispatch_maintenance_command,
     "backup": _dispatch_maintenance_command,
     "programs": _dispatch_catalog_command,
     "skills": _dispatch_catalog_command,
     "permissions": _dispatch_catalog_command,
     "plugins": _dispatch_catalog_command,
+    "references": _dispatch_catalog_command,
     "sessions": _dispatch_sessions_command,
     "execution": _dispatch_execution_command,
     "jobs": _dispatch_execution_command,

@@ -41,6 +41,9 @@ ALLOWED = {
     "tests/component/config/docs_site/test_docs_governance_claims.py",
     # This test.
     "tests/unit/config/test_site_address.py",
+    # The App shell's manifest stays as 1.6.0 released it, so the shell layer users
+    # already have still matches; its homepage moves with the next feature release.
+    "apps/desktop/package.json",
 }
 
 

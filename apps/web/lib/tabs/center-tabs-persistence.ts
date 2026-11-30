@@ -2,6 +2,7 @@ import { holdsLayout, mapNode, leaves, rowLayout } from "./canvas/canvas-layout"
 import { normalizeTabPageHistory } from "./navigation/page-history";
 import { topLevelTabs } from "../browser/web-tab/web-page-management";
 import { normalizeSessionHistory } from "./navigation/session-history";
+import { persistableFaviconUrl } from "./browser/bookmarks";
 /**
  * Center-tab persistence + payload normalization.
  *
@@ -128,8 +129,10 @@ export function normalizeCenterTabsPayload(
       if (next.kind !== "web") return normalizeSessionHistory(next);
       const urlNativeAt = Number(next.urlNativeAt);
       if (Number.isFinite(urlNativeAt) && urlNativeAt > 0) {
-        return { ...next, urlNativeAt };
+        return next.urlNativeAt === urlNativeAt ? next : { ...next, urlNativeAt };
       }
+      // Unchanged tabs keep their identity: the strip's tabs are memoized.
+      if (!("urlNativeAt" in next)) return next;
       const { urlNativeAt: _drop, ...rest } = next;
       return rest;
     });
@@ -368,6 +371,26 @@ export function rebaseCenterTabsPayload(
   });
 }
 
+function withoutOversizedFavicons(payload: CenterTabsPersistedPayload): CenterTabsPersistedPayload {
+  if (!payload.tabs.some((tab) => tab.faviconUrl !== undefined && !persistableFaviconUrl(tab.faviconUrl))) {
+    return payload;
+  }
+  return {
+    ...payload,
+    tabs: payload.tabs.map((tab) => {
+      if (tab.faviconUrl === undefined || persistableFaviconUrl(tab.faviconUrl)) return tab;
+      const { faviconUrl: _drop, ...rest } = tab;
+      return rest;
+    }),
+  };
+}
+
+/** The payload this document last wrote, per key. A changed payload is
+ *  written without reading storage first; an unchanged one is checked
+ *  against storage, since another writer (a transfer, another document)
+ *  may have replaced or removed the key, and written only if it differs. */
+const lastWrittenCenterTabs = new Map<string, string>();
+
 export function persistCenterTabsPayload(
   state: CenterTabsPersistedState,
 ): boolean {
@@ -375,8 +398,8 @@ export function persistCenterTabsPayload(
   // Also cover background title/state updates during the transient native check.
   // Never persist its perspective through an unrelated store write.
   if (typeof document !== "undefined" && document.getElementById("sessionPerspectiveToggle")?.hasAttribute("data-self-update-view")) return false;
+  const key = centerTabsStorageKey();
   try {
-    const key = centerTabsStorageKey();
     let projected = normalizeCenterTabsPayload({
       version: 2,
       tabs: state.tabs,
@@ -388,10 +411,17 @@ export function persistCenterTabsPayload(
     for (const entry of pendingTransfers().reverse()) {
       projected = rebaseCenterTabsPayload(projected, entry, "before");
     }
-    const serialized = JSON.stringify(projected);
+    const serialized = JSON.stringify(withoutOversizedFavicons(projected));
+    if (lastWrittenCenterTabs.get(key) === serialized && localStorage.getItem(key) === serialized) {
+      return true;
+    }
+    // setItem throws when storage is full or unavailable; once it returns,
+    // this document reads the new value back synchronously.
     localStorage.setItem(key, serialized);
-    return localStorage.getItem(key) === serialized;
+    lastWrittenCenterTabs.set(key, serialized);
+    return true;
   } catch {
+    lastWrittenCenterTabs.delete(key);
     return false;
   }
 }

@@ -72,7 +72,7 @@ type Submitter = Pick<SlashContext, "busy" | "sendChat" | "sendCommand">;
 
 interface UseSlashMenuArgs {
   input: string;
-  textareaRef: RefObject<HTMLTextAreaElement>;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
   send: (payload: unknown) => boolean;
   /** /context 命令触发：打开 token breakdown 面板。 */
   openContextPanel?: () => void;
@@ -218,8 +218,11 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   // textarea so the user can review before sending (consistent with
   // how the legacy plugin slash commands behaved).
   const unifiedSlashCommands = useMemo<SlashCommand[]>(() => {
+    // A name the composer runs itself (/keybindings opens Settings) wins,
+    // as the terminal UI's own commands win there.
+    const local = new Set(SLASH_COMMANDS.map((c) => c.name.slice(1)));
     return unifiedCommands
-      .filter((c) => c.user_invocable !== false && !c.hidden)
+      .filter((c) => c.user_invocable !== false && !c.hidden && !local.has(c.name))
       .map<SlashCommand>((c) => ({
         name: c.name.startsWith("/") ? c.name : "/" + c.name,
         source: c.source,

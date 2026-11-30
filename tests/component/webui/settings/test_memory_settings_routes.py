@@ -47,6 +47,21 @@ def test_memory_settings_scope_skips_dynamic_provider_and_tool_rows(monkeypatch)
     )
 
 
+def test_editor_settings_scope_returns_only_the_editor_rows(monkeypatch):
+    from openprogram.interfaces.server.routes.settings.config import register
+
+    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"editor": {"vim_mode": True}})
+    app = FastAPI()
+    register(app)
+
+    response = TestClient(app).get("/api/settings?scope=editor")
+
+    assert response.status_code == 200
+    assert [(row["key"], row["value"]) for row in response.json()["settings"]] == [
+        ("editor.vim_mode", True),
+    ]
+
+
 def test_settings_route_rejects_unavailable_embedding_method(monkeypatch):
     import asyncio
 

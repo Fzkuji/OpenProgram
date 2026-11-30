@@ -17,8 +17,8 @@
 <tbody>
 <tr><th scope="row">Manual edits</th><td>Five-minute checkpoints by the server, tolerance 15 seconds. The deadline survives restart and needs no open editor. The state before the interval is retained.</td></tr>
 <tr><th scope="row">Background write</th><td>Its own, named for the conversation</td></tr>
-<tr><th scope="row">Reorganizing a write triggers</th><td>Its own</td></tr>
-<tr><th scope="row">Nightly reorganization</th><td>One per file it splits and per folder it regroups: a company, person or project with several notes gets a folder of its own, and <code translate="no">openprogram memory regroup</code> does this on demand</td></tr>
+<tr><th scope="row">Organizing</th><td>One per batch of up to 8 Topics, once a few writes have gathered; it only looks at the Topics changed since the last time</td></tr>
+<tr><th scope="row">Nightly pass</th><td>One for filing, one per file it splits and per folder it regroups: notes about one company, person or project share a folder, a folder left with one note goes back up a level, and <code translate="no">openprogram memory regroup</code> does this on demand</td></tr>
 <tr><th scope="row"><code translate="no">memory_update</code> by the agent</th><td>Its own, named for the conversation</td></tr>
 <tr><th scope="row">Edits outside OpenProgram</th><td>Committed alone just before the next write, so restoring a write never takes them along</td></tr>
 </tbody>
@@ -30,7 +30,9 @@
 <thead class="sr"><tr><th scope="col">Problem</th><th scope="col">Automatic repair</th></tr></thead>
 <tbody>
 <tr><th scope="row">Writer model unusable (rejected sign-in, plan without access, unknown model, exhausted plan)</th><td>Switches to the default agent's model, then the last used model</td></tr>
-<tr><th scope="row">Edits fail format checks</th><td>Sent back to fix in place up to three times, then redoes the turn once</td></tr>
+<tr><th scope="row">No model to write on at all</th><td>Writing pauses for every conversation until you sign in or pick a model; nothing is skipped</td></tr>
+<tr><th scope="row">A memory's organizing cap reached</th><td>That memory stops organizing until tomorrow, then resumes; writing goes on. See <a href="memory-settings.html#daily-token-cap">the daily organizing cap</a></td></tr>
+<tr><th scope="row">Edits fail format checks</th><td>Sent back to fix in place, then redoes the turn once, all within the write's one step allowance; a fix that changes nothing is not asked again</td></tr>
 <tr><th scope="row">Topic files written by you or another tool</th><td>Remembered as written: search finds them and recall can bring them in, marked "added by person" or "outside file" instead of a source. Memory never rewrites a file another tool wrote; a file that is not text is named once on the Memory page and the rest of memory goes on</td></tr>
 <tr><th scope="row">Citing a message by hand</th><td>End the paragraph with a footnote whose source is <code translate="no">[keyword](/s/&lt;conversation&gt;#&lt;message&gt;)</code>: the conversation ID ends the link <strong>Copy link</strong> copies (keep only the <code translate="no">/s/…</code> part), the message ID is what <strong>Copy ID</strong> copies for its node in the context graph. A conversation with memory off cannot be cited.</td></tr>
 </tbody>

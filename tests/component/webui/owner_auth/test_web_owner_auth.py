@@ -82,10 +82,15 @@ def _app(state: OwnerAuthState) -> Starlette:
         await ws.send_text(ws.scope["state"]["authority"]["authority_tier"])
         await ws.close()
 
+    async def frame(_request):
+        return HTMLResponse("<!doctype html><p>frame</p>", headers={
+            "content-security-policy": "sandbox allow-scripts; frame-ancestors 'self'"})
+
     app = Starlette(routes=[
         Route("/", shell),
         Route("/future-route", future_route),
         Route("/healthz", health),
+        Route("/mcp-app-frame", frame),
         Route("/api/x", api, methods=["GET", "POST"]),
         Route("/api/events", event_stream),
         WebSocketRoute("/ws", socket),
@@ -310,6 +315,19 @@ def test_public_shell_and_minimal_health_are_host_guarded():
         rejected = client.get("/", headers={"host": "evil.example"})
         assert rejected.status_code == 403
         assert rejected.json() == {"error": "request_origin_rejected"}
+
+
+def test_mcp_app_frame_loads_without_owner_cookie_and_keeps_its_own_policy():
+    """A view's sandboxed iframe has an opaque origin and sends no cookie; the frame page must still load."""
+    state = _state()
+    with TestClient(_app(state), base_url=LOCAL_ORIGIN) as client:
+        page = client.get("/mcp-app-frame")
+        assert page.status_code == 200
+        assert page.headers["content-security-policy"] == "sandbox allow-scripts; frame-ancestors 'self'"
+        assert "x-frame-options" not in page.headers
+        assert page.headers["cache-control"] == "no-store"
+        assert client.post("/mcp-app-frame").status_code == 401
+        assert client.get("/mcp-app-frame", headers={"host": "evil.example"}).status_code == 403
 
 
 def test_tasks_shell_is_public_before_cookie_bootstrap():

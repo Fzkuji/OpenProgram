@@ -50,6 +50,8 @@ _INLINE_SCRIPT_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+#: The MCP App sandbox page (routes/mcp_app_frame.py), served without owner auth.
+MCP_APP_FRAME_PATH = "/mcp-app-frame"
 _PUBLIC_FRONTEND_ROUTES = frozenset(
     {
         "",
@@ -917,6 +919,15 @@ class OwnerAuthMiddleware:
                 await _websocket_response(send, 401, "authentication_required", scope)
             else:
                 await _gateway_refusal(send, path)
+            return
+
+        if (scope["type"] == "http" and path == MCP_APP_FRAME_PATH
+                and scope.get("method") in {"GET", "HEAD"}):
+            # The MCP App frame is fetched by an iframe sandboxed without
+            # allow-same-origin, so the request carries no owner cookie. The
+            # page holds no data (the view arrives by postMessage) and sets
+            # its own CSP, so it passes through untouched by the shell headers.
+            await self.app(scope, receive, _response_sender(send, no_store=True, shell=False))
             return
 
         public = scope["type"] == "http" and (

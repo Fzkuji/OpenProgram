@@ -75,7 +75,8 @@ def written(monkeypatch):
         }]
 
     monkeypatch.setattr(writing, "_counter", lambda: len)
-    monkeypatch.setattr(writing, "_agent", lambda model=None: object())
+    monkeypatch.setattr(writing, "_agent", lambda model=None, **_kw: object())
+    monkeypatch.setattr(writing, "extract_facts", lambda *_a, **_kw: None)
     monkeypatch.setattr(writing, "_run_agent", _write)
     monkeypatch.setattr(writing, "organize_topics", lambda *a, **kw: [])
     return prompts
@@ -742,6 +743,260 @@ def test_a_repaired_commit_is_a_success(tmp_path, no_tools, monkeypatch):
     assert [e for e in audit if e.get("tool") == "agent"][0]["status"] == "ok"
 
 
+# -- 4b. One step budget per write -----------------------------------------
+
+
+class _ScriptedAgent:
+    """Runs no model. Each run spends the steps scripted for it."""
+
+    def __init__(self, steps: list[int | str]) -> None:
+        self.steps = list(steps)
+        self.allowances: list[int] = []
+        self.stages: list[str] = []
+
+    def run(self, *, max_turns, **_kwargs):
+        self.allowances.append(max_turns)
+        step = self.steps.pop(0) if self.steps else 1
+        capped = step == "cap"
+        return SimpleNamespace(
+            turns=[], reply="done", text="done",
+            num_turns=max_turns if capped else step,
+            input_tokens=10, output_tokens=5,
+            stop_reason="max_turns" if capped else "end_turn",
+            anthropic_equivalent_cost_usd=0.0,
+        )
+
+
+@pytest.fixture
+def staged(no_tools, monkeypatch):
+    """A stage that always holds edits whose checks report ``problems`` in
+    turn (None: they pass). Returns the list to fill."""
+    from openprogram.state.memory.management import agent as agent_module
+
+    problems: list[str | None] = []
+    monkeypatch.setattr(agent_module.MemoryWorkspace, "stage_is_dirty", lambda self: True)
+    monkeypatch.setattr(
+        agent_module.MemoryWorkspace, "check_edits",
+        lambda self, baseline: problems.pop(0) if problems else None,
+    )
+    return problems
+
+
+def _config(max_turns: int):
+    from dataclasses import replace
+
+    from openprogram.state.memory.management.config import load_memory_config
+
+    return replace(load_memory_config({}), max_turns=max_turns)
+
+
+def _stages(memory_dir) -> list[str]:
+    from openprogram.state.memory.workspace_layout import runtime_dir
+
+    path = runtime_dir(memory_dir) / "agent-history.jsonl"
+    return [json.loads(line)["stage"] for line in path.read_text().splitlines()]
+
+
+def test_fix_rounds_share_the_writes_step_budget(tmp_path, staged, monkeypatch):
+    """Each fix round runs on what the write left, never below the floor."""
+    from openprogram.state.memory.management import agent as agent_module
+
+    monkeypatch.setattr(agent_module, "_commit_turn", lambda ws, base, audit: None)
+    staged.extend(["missing footnote", "bad heading", None])
+    agent = _ScriptedAgent([6, 3, 1])
+
+    audit = agent_module._run_agent(
+        tmp_path / "mem", agent=agent, task="write it up", stage="write",
+        config=_config(10),
+    )
+
+    assert agent.allowances == [10, 4, agent_module.REPAIR_FLOOR]
+    assert _stages(tmp_path / "mem") == ["write", "write-fix", "write-fix"]
+    assert [e for e in audit if e.get("tool") == "agent"][0]["steps"] == 10
+
+
+def test_a_spent_budget_stops_the_write_unmarked(tmp_path, staged, monkeypatch):
+    """A write that used every step gets no fix and no repair round: the
+    rejection is reported and the turns stay owed to memory."""
+    from openprogram.state.memory.management import agent as agent_module
+    from openprogram.state.memory.management.transaction import TransactionError
+
+    monkeypatch.setattr(
+        agent_module, "_commit_turn", lambda ws, base, audit: "missing footnote",
+    )
+    staged.extend(["missing footnote"] * 5)
+    agent = _ScriptedAgent(["cap"])
+
+    with pytest.raises(TransactionError) as caught:
+        agent_module._run_agent(
+            tmp_path / "mem", agent=agent, task="write it up", stage="write",
+            config=_config(10),
+        )
+
+    assert caught.value.code == "COMMIT_REJECTED"
+    assert "step budget" in caught.value.message
+    assert agent.allowances == [10]
+
+
+def test_a_fix_that_leaves_the_same_problem_is_not_repeated(
+    tmp_path, staged, monkeypatch,
+):
+    """The same error twice in a row means the round made no progress."""
+    from openprogram.state.memory.management import agent as agent_module
+
+    monkeypatch.setattr(agent_module, "_commit_turn", lambda ws, base, audit: None)
+    staged.extend(["missing footnote"] * 5)
+    agent = _ScriptedAgent([1, 1, 1, 1])
+
+    agent_module._run_agent(
+        tmp_path / "mem", agent=agent, task="write it up", stage="write",
+        config=_config(20),
+    )
+
+    assert _stages(tmp_path / "mem") == ["write", "write-fix"]
+
+
+def test_the_repair_runs_on_what_the_budget_left(tmp_path, staged, monkeypatch):
+    from openprogram.state.memory.management import agent as agent_module
+
+    outcomes = ["block ID must not be removed", None]
+    monkeypatch.setattr(
+        agent_module, "_commit_turn", lambda ws, base, audit: outcomes.pop(0),
+    )
+    agent = _ScriptedAgent([15, 2])
+
+    agent_module._run_agent(
+        tmp_path / "mem", agent=agent, task="write it up", stage="write",
+        config=_config(20),
+    )
+
+    assert agent.allowances == [20, 5]
+    assert _stages(tmp_path / "mem") == ["write", "write-repair"]
+
+
+# -- 4c. Two-phase write ---------------------------------------------------
+
+
+class _Extractor:
+    """Answers the extraction call with ``reply``; any other run fails."""
+
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.calls: list[dict] = []
+
+    def run(self, **kwargs):
+        self.calls.append(kwargs)
+        assert kwargs["tools"] == [], "phase one runs without tools"
+        return SimpleNamespace(
+            turns=[], reply=self.reply, text=self.reply, num_turns=1,
+            input_tokens=10, output_tokens=5, stop_reason="end_turn",
+        )
+
+
+@pytest.fixture
+def two_phase(memory_root, monkeypatch):
+    """``write_batch`` with phase two captured. Returns (run, tasks)."""
+    from openprogram.state.memory import writing
+
+    tasks: list[str] = []
+
+    def _write(memory_dir, *, agent, task, stage=None, **_kw):
+        tasks.append(task)
+        return [{"tool": "commit", "status": "ok", "topic_paths": ["topics/note.md"]}]
+
+    monkeypatch.setattr(writing, "_run_agent", _write)
+
+    def run(reply: str):
+        agent = _Extractor(reply)
+        changed = writing.write_batch(
+            memory_root, agent=agent, observation_date="2026-11-29",
+            turns=[("Owner", "use pnpm for every JS project"), ("Assistant", "ok")],
+            refs=["openprogram/s/m0", "openprogram/s/m1"],
+        )
+        return changed, agent
+
+    return run, tasks
+
+
+def test_nothing_worth_keeping_ends_the_write_at_phase_one(memory_root, two_phase, monkeypatch):
+    from openprogram.state.memory.management import api
+
+    labels = []
+    real = api.usage_label
+    monkeypatch.setattr(api, "usage_label", lambda stage: labels.append(stage) or real(stage))
+    run, tasks = two_phase
+
+    changed, agent = run('{"facts": []}')
+
+    assert changed == [] and tasks == [], "no workspace call"
+    assert labels == ["extract"]
+    assert "Current workspace structure" not in agent.calls[0]["prompt"]
+    assert '"ref":"/s/s#m0"' in agent.calls[0]["prompt"]
+    assert _stages(memory_root) == ["extract"]
+
+
+def test_phase_two_is_handed_the_facts(two_phase):
+    run, tasks = two_phase
+
+    changed, _agent = run(
+        'Here you go:\n```json\n{"facts": [{"fact": "Uses pnpm for JS.", '
+        '"refs": ["/s/s#m0"]}]}\n```'
+    )
+
+    assert changed == ["topics/note.md"]
+    assert "- Uses pnpm for JS. (refs: /s/s#m0)" in tasks[0]
+    assert '"ref":"/s/s#m0"' in tasks[0], "the conversation stays to cite from"
+
+
+@pytest.mark.parametrize("reply", ["", "I would keep the pnpm rule.", '{"facts": [42]}'])
+def test_an_unreadable_phase_one_still_writes(two_phase, reply):
+    run, tasks = two_phase
+
+    changed, _agent = run(reply)
+
+    assert changed == ["topics/note.md"]
+    assert len(tasks) == 1 and "first reading" not in tasks[0]
+
+
+def test_a_declined_batch_is_marked_written(tmp_path, memory_root, monkeypatch, request):
+    """Phase one finding nothing finishes the batch like a writer that
+    declines it: the turns are marked and never offered again."""
+    from openprogram.runtime.context.session_database import SessionDB
+    from openprogram.state.memory import store, writing
+
+    db = SessionDB(tmp_path / "sessions")
+    request.addfinalizer(lambda: _close_store(db))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
+    db.append_message("s3", _turn(0, "user", "thanks, that's all"))
+    db.append_message("s3", {**_turn(1, "assistant", "You're welcome!"), "predecessor": "m0"})
+    monkeypatch.setattr(writing, "_counter", lambda: len)
+    monkeypatch.setattr(writing, "_agent", lambda *_a, **_kw: _Extractor('{"facts": []}'))
+    monkeypatch.setattr(
+        writing, "_run_agent", lambda *_a, **_kw: pytest.fail("phase two ran"),
+    )
+
+    assert writing.write("s3", token_threshold=1, force=True) is None
+
+    assert writing._pending("s3", db.get_branch("s3")) == []
+    assert all(
+        row.get(writing.WRITTEN_NODE_MARKER) == store.workspace_id()
+        for row in db.get_branch("s3")
+    )
+
+
+def test_parse_facts_reads_what_weak_models_send():
+    from openprogram.state.memory.management.api import parse_facts
+
+    assert parse_facts('{"facts": []}') == []
+    assert parse_facts("[]") == []
+    assert parse_facts('["uses pnpm"]') == [{"fact": "uses pnpm", "refs": []}]
+    assert parse_facts('Sure! {"memories": [{"text": "a", "sources": "r1"}]} Done.') == [
+        {"fact": "a", "refs": ["r1"]},
+    ]
+    assert parse_facts("nothing here") is None
+    assert parse_facts('{"answer": 1}') is None
+
+
 # -- 5. Internal scheduling is not conversation ----------------------------
 
 
@@ -1364,7 +1619,15 @@ def test_reorganize_gives_each_oversized_topic_its_own_pass(tmp_path, monkeypatc
     monkeypatch.setattr(writing, "_agent", lambda model: object())
     monkeypatch.setattr(writing, "organize_topics",
                         lambda root, *, agent, touched=None: calls.append(touched) or [])
-    monkeypatch.setattr(writing, "RuntimeStateStore",
-                        lambda root: type("S", (), {"git_commit": lambda self, msg: None})())
+    monkeypatch.setattr(writing, "git_commit_state", lambda *a, **k: None)
+    from openprogram.state.memory import organizing
+    organized = []
+    monkeypatch.setattr(
+        organizing, "organize_changed",
+        lambda root, *, agent, force: organized.append(force)
+        or {"status": "ok", "topics": 0, "changed_files": []},
+    )
     assert writing.reorganize()["status"] == "ok"
-    assert calls == [{"topics/projects/bigger.md"}, {"topics/projects/big.md"}, None]
+    # Then the changed files, in their own scoped pass, never every file.
+    assert calls == [{"topics/projects/bigger.md"}, {"topics/projects/big.md"}]
+    assert organized == [True]

@@ -12,8 +12,12 @@
  * Pure presentation — every piece of state (input, caret, paste store,
  * file menu) comes through props, owned by the composer.
  */
+import { Badge } from "@/components/ui/badge";
 import { Kbd } from "@/components/ui/kbd";
+import { useState } from "react";
 import type React from "react";
+import { vimModeLabel, type VimMode } from "@/lib/vim/vim";
+import { useVimSetting } from "@/lib/vim/vim-setting";
 
 import { FileMenu, type FileMatch } from "../attach/mention/file-menu";
 import { useFileMention } from "../attach/mention/use-file-mention";
@@ -22,7 +26,7 @@ import styles from "./chat-input-row.module.css";
 
 interface ChatInputRowProps {
   /* ---- textarea ---------------------------------------------------- */
-  textareaRef: React.RefObject<HTMLTextAreaElement>;
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   input: string;
   setInput: (s: string) => void;
   onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -41,6 +45,8 @@ interface ChatInputRowProps {
   autoFocus?: boolean;
   /** The chat whose draft this is; see MarkdownEditor's historyKey. */
   historyKey?: string;
+  /** The slash menu is open (it takes Escape before Vim mode does). */
+  slashMenuOpen?: boolean;
 
   /* ---- @-mention file popover -------------------------------------- */
   atToken: ReturnType<typeof useFileMention>["atToken"];
@@ -66,6 +72,7 @@ export function ChatInputRow({
   inputId = "composer-chat-input",
   autoFocus,
   historyKey,
+  slashMenuOpen = false,
   atToken,
   fileMatches,
   fileMenuIndex,
@@ -74,6 +81,8 @@ export function ChatInputRow({
   fileMenuPos,
   pickFile,
 }: ChatInputRowProps) {
+  const vim = useVimSetting();
+  const [vimMode, setVimMode] = useState<VimMode>("insert");
   return (
     <>
       <div key="top-half" className={styles.inputTopRow}>
@@ -107,8 +116,22 @@ export function ChatInputRow({
             // useComposerAttachments), so the editor needs no drop handler.
             onFocus={onFocus}
             onBlur={onBlur}
+            vim={vim}
+            vimEscapeTaken={() => slashMenuOpen
+              || (atToken != null && (fileMenuLoading || fileMatches.length > 0 || fileMenuPos != null))}
+            onVimMode={setVimMode}
           />
         </div>
+        {/* Vim mode's only mark: which mode the input is in. */}
+        {vim ? (
+          <Badge
+            variant={vimMode === "normal" ? "accent" : "secondary"}
+            className={styles.vimMode}
+            data-vim-mode={vimMode}
+          >
+            {vimModeLabel(vimMode)}
+          </Badge>
+        ) : null}
         <FileMenu
           items={fileMatches}
           selectedIndex={fileMenuIndex}

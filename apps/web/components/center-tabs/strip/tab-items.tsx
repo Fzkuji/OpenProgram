@@ -11,7 +11,7 @@ import { WindowTabIcon } from "../window/window-tab-icon";
  * tab whose content surface contains a split-view group. Split members are
  * not independently selectable from the strip.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bookmark, CircleDot, CirclePlus, Download, FilePen, FileText, History, TerminalSquare, X } from "lucide-react";
 
 import {
@@ -274,7 +274,33 @@ export function CompoundTabItem({
 
 /** One strip tab. A component (not map-inline JSX) so each session
  *  tab owns the ref that drives its animated icon from row hover. */
-export function TabItem({
+type TabItemProps = Parameters<typeof TabItemView>[0];
+
+/** Same drag subject: the strip builds a new `{ kind: "tab" }` per render. */
+function sameDragSubject(a: TabDragSubject, b: TabDragSubject): boolean {
+  if (a === b) return true;
+  if (a.kind !== "tab" || b.kind !== "tab") return false;
+  return a.tabIds[0] === b.tabIds[0];
+}
+
+function sameTabItemProps(a: TabItemProps, b: TabItemProps): boolean {
+  for (const key of Object.keys(a) as (keyof TabItemProps)[]) {
+    if (key === "dragSubject") continue;
+    if (!Object.is(a[key], b[key])) return false;
+  }
+  return Object.keys(a).length === Object.keys(b).length
+    && sameDragSubject(a.dragSubject, b.dragSubject);
+}
+
+/**
+ * One tab in the strip. Memoized: the strip re-renders on every tab or
+ * focus change, and with hundreds of tabs open only the tabs whose own
+ * props changed (the one activated, the one deactivated) render again. The
+ * strip passes stable handlers, so equal props mean an equal tab.
+ */
+export const TabItem = memo(TabItemView, sameTabItemProps);
+
+function TabItemView({
   tab,
   active,
   tabStop,

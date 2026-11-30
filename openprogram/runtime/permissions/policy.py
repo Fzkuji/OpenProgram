@@ -300,6 +300,11 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
     denied = identity.decide(agent_tool, req, args)
     if denied:
         return denied
+    # A reference the user registered read-only takes no write, in any mode.
+    from openprogram.runtime.permissions.file_safety import read_only_reference_refusal
+    read_only = read_only_reference_refusal(name, args, req)
+    if read_only:
+        return _deny(refusal.read_only_reference(name, args, read_only))
 
     # 2. The owner's rules: deny > ask > allow.
     from openprogram.runtime.permissions.rule import rule_origin

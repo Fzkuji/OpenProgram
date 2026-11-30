@@ -1,14 +1,14 @@
 <title>Local models</title>
 <meta name="description" content="Connect Ollama, LM Studio, vLLM, llama.cpp or another OpenAI-compatible local server.">
-<meta name="covers" content="openprogram/models/providers/adapters/ollama/ openprogram/models/providers/adapters/lmstudio/ openprogram/models/providers/adapters/vllm/">
+<meta name="covers" content="openprogram/models/providers/adapters/ollama/ openprogram/models/providers/adapters/lmstudio/ openprogram/models/providers/adapters/vllm/ openprogram/models/providers/streaming/local_server.py openprogram/interfaces/cli/commands/providers/local_server.py">
 <h1>Local models</h1>
-<p>OpenProgram connects to a server you run. Downloads, GPU allocation and server lifecycle stay with that server.</p>
+<p>OpenProgram connects to a server you run. Downloads, GPU allocation and server lifecycle stay with that server; OpenProgram can only start it when a call needs it, if you turn that on.</p>
 <table class="stack">
 <thead><tr><th scope="col">Preset in Settings → Model Services</th><th scope="col">Default API Base URL</th></tr></thead>
 <tbody>
-<tr><th scope="row">Ollama</th><td><code translate="no">http://localhost:11434/v1</code></td></tr>
-<tr><th scope="row">LM Studio</th><td><code translate="no">http://localhost:1234/v1</code></td></tr>
-<tr><th scope="row">vLLM</th><td><code translate="no">http://localhost:8000/v1</code></td></tr>
+<tr><th scope="row"><a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a></th><td><code translate="no">http://localhost:11434/v1</code></td></tr>
+<tr><th scope="row"><a href="https://lmstudio.ai/docs/developer/core/server">LM Studio</a></th><td><code translate="no">http://localhost:1234/v1</code></td></tr>
+<tr><th scope="row"><a href="https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/">vLLM</a></th><td><code translate="no">http://localhost:8000/v1</code></td></tr>
 <tr><th scope="row">llama.cpp</th><td><code translate="no">http://localhost:8080/v1</code></td></tr>
 <tr><th scope="row">Local OpenAI-compatible server</th><td><code translate="no">http://localhost:8000/v1</code></td></tr>
 </tbody>
@@ -30,5 +30,30 @@
 <tr><th scope="row">Token limits</th><td>Enter limits matching the deployment and its configured context size. Unknown limits default to 4,096 context and 1,024 output. A model's advertised training context does not count.</td></tr>
 </tbody>
 </table>
+<h2>Start the server when a call needs it</h2>
+<ol class="flow fig-narrow">
+<li>A call goes to a local provider</li>
+<li class="via">the server does not answer and autostart is on</li>
+<li>OpenProgram runs the start command</li>
+<li class="via">waits up to 45 s for the model list</li>
+<li class="flow-end">The call goes on</li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">openprogram providers local-server ollama --autostart on</code></th><td>Turn it on. Off by default for every provider</td></tr>
+<tr><th scope="row"><code translate="no">openprogram providers local-server vllm --command "vllm serve Qwen/Qwen3-8B"</code></th><td>Set the start command</td></tr>
+<tr><th scope="row"><code translate="no">openprogram providers local-server ollama</code></th><td>Show the setting and the command in use</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Situation</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">No command set</th><td>Ollama uses <code translate="no">ollama serve</code> and LM Studio <code translate="no">lms server start</code> when the program is on the <code translate="no">PATH</code>. vLLM, llama.cpp and custom servers need one, because it names the model</td></tr>
+<tr><th scope="row">The server already answers</th><td>Nothing is started or stopped</td></tr>
+<tr><th scope="row">After the call</th><td>A server OpenProgram started keeps running, also after OpenProgram stops. Its output is in <code translate="no">~/.openprogram/logs/local-server-&lt;provider&gt;.log</code></td></tr>
+<tr><th scope="row">It fails to start</th><td>The turn ends with the reason and the last lines of that log. The start is not tried again for a minute</td></tr>
+<tr><th scope="row">A remote address</th><td>Never started</td></tr>
+</tbody>
+</table>
 <p>Local models use OpenAI Chat Completions, on the same streaming, cancellation and tool-call transport as other compatible providers. Tools, images, reasoning and strict JSON depend on the model and server. Enablement and limits persist in the standard configuration.</p>
-<p class="next">Server docs: <a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a>, <a href="https://lmstudio.ai/docs/developer/core/server">LM Studio</a>, <a href="https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/">vLLM</a></p>

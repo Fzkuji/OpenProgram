@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import argparse
 
-from .keys import add_key_arguments, build_keys_parser
-
 
 def build_parser(sub: argparse._SubParsersAction) -> None:
     """Register credential-management verbs directly on the parent.
@@ -110,3 +108,82 @@ def build_parser(sub: argparse._SubParsersAction) -> None:
         "aliases", help="List provider short-name aliases",
     )
     p_aliases.add_argument("--json", action="store_true", help="Output JSON")
+
+    # local-server — start a local provider's server when a call needs it
+    p_local = auth_sub.add_parser(
+        "local-server",
+        help="Show or set whether a local provider's server starts when a call needs it",
+        description="With autostart on, a call to this local provider whose server is not "
+                    "running starts it with the start command first. Off by default.")
+    p_local.add_argument("provider", help="Local provider id (ollama, lmstudio, vllm, llamacpp, local, "
+                                          "or a custom local provider)")
+    p_local.add_argument("--autostart", choices=["on", "off"], default=None,
+                         help="Start the server on demand (on) or never (off)")
+    p_local.add_argument("--command", default=None, dest="server_command", metavar="CMD",
+                         help="The command that starts the server, e.g. \"vllm serve Qwen/Qwen3-8B\"; "
+                              "an empty string goes back to the default")
+
+
+# Built here, not beside the handlers in ``keys.py``: every command builds
+# the whole parser, and the handlers import the provider catalog.
+def add_key_arguments(p: argparse.ArgumentParser) -> None:
+    """The options ``keys <p> add`` and ``login <p>`` share."""
+    p.add_argument("--name", default=None, help="A name to tell this key or sign-in apart")
+    p.add_argument("--method", default=None,
+                   help="Way to connect (api_key, import_from_cli); "
+                        "omit it to use the recommended one")
+    p.add_argument("--api-key", default=None, dest="api_key",
+                   help="The API key, without a prompt. It stays in shell history; "
+                        "prefer --api-key-stdin")
+    p.add_argument("--api-key-stdin", action="store_true", dest="api_key_stdin",
+                   help="Read the API key from stdin, e.g. "
+                        "`printf %%s \"$KEY\" | openprogram providers keys deepseek add --api-key-stdin`")
+    p.add_argument("--no-check", action="store_true", dest="no_check",
+                   help="Save the key without checking it with the provider first")
+
+
+def build_keys_parser(sub: argparse._SubParsersAction) -> None:
+    p_keys = sub.add_parser(
+        "keys", help="List and manage a provider's keys and sign-ins",
+        description="A provider's keys and sign-ins form one ordered list. Name one by its "
+                    "name, its id, or its number in `list`.")
+    p_keys.add_argument("provider", help="Provider id (e.g. openai, anthropic, deepseek)")
+    ks = p_keys.add_subparsers(dest="keys_cmd", metavar="verb")
+
+    p_list = ks.add_parser("list", help="Show the provider's keys and sign-ins in order")
+    p_list.add_argument("--json", action="store_true", help="Output the same JSON as the web API")
+
+    add_key_arguments(ks.add_parser("add", help="Add a key or sign in"))
+
+    p_rep = ks.add_parser("replace", help="Put a new key in a stored key's place")
+    p_rep.add_argument("name", help="The key's name, id or number")
+    p_rep.add_argument("--api-key", default=None, dest="api_key",
+                       help="The new key, without a prompt; prefer --api-key-stdin")
+    p_rep.add_argument("--api-key-stdin", action="store_true", dest="api_key_stdin",
+                       help="Read the new key from stdin")
+
+    p_ren = ks.add_parser("rename", help="Give a key or sign-in another name")
+    p_ren.add_argument("name", help="The key's name, id or number")
+    p_ren.add_argument("new_name", help="The new name (empty to show the account or key ending)")
+
+    p_mv = ks.add_parser("move", help="Change where a key sits in the order")
+    p_mv.add_argument("name", help="The key's name, id or number")
+    where = p_mv.add_mutually_exclusive_group(required=True)
+    where.add_argument("--up", action="store_true", help="One place earlier")
+    where.add_argument("--down", action="store_true", help="One place later")
+    where.add_argument("--to", type=int, default=None, metavar="N", help="To place N (1 is first)")
+
+    for verb, text in (("enable", "Use this key again"), ("disable", "Stop using this key, keeping it")):
+        ks.add_parser(verb, help=text).add_argument("name", help="The key's name, id or number")
+
+    p_chk = ks.add_parser("check", help="Check keys with the provider now")
+    p_chk.add_argument("name", nargs="?", default=None, help="The key to check (omit for all)")
+
+    p_rm = ks.add_parser("remove", help="Remove a key or sign-in")
+    p_rm.add_argument("name", help="The key's name, id or number")
+    p_rm.add_argument("--yes", action="store_true", help="Remove without asking")
+
+    p_st = ks.add_parser("strategy", help="Set how the keys take turns")
+    p_st.add_argument("strategy", choices=["in-order", "evenly", "least-used"],
+                      help="in-order: the first usable one; evenly: each in turn; "
+                           "least-used: the one used least")

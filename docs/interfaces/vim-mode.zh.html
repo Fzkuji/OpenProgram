@@ -1,0 +1,47 @@
+<title>Vim 模式</title>
+<meta name="description" content="在 TUI 和网页输入框里用 Vim 按键编辑消息，用 /vim 打开。">
+<meta name="covers" content="apps/web/lib/vim/">
+<h1>Vim 模式</h1>
+<svg class="fig-wide" viewBox="0 0 680 150" role="img" aria-label="两个消息输入框。网页输入框里，模式标签在输入框内第一行末尾、发送按钮之前；TUI 里在输入框右端。打字时显示 INSERT，按 Esc 后显示 NORMAL。">
+<rect class="tile" x="0" y="14" width="420" height="52" rx="12"/>
+<text x="44" y="45">修好失败的测试</text>
+<rect class="tone-purple" x="318" y="30" width="64" height="20" rx="10"/>
+<text class="mid" x="350" y="44">NORMAL</text>
+<text class="t-soft" x="450" y="36">网页输入框</text><text x="450" y="58">标签在输入框内</text>
+<rect class="tile" x="0" y="86" width="420" height="44" rx="6"/>
+<text class="t-cmd" x="16" y="113">&gt; 修好失败的测试</text>
+<text class="t-soft" x="346" y="113">INSERT</text>
+<text class="t-soft" x="450" y="104">TUI</text><text x="450" y="126">在输入框右端</text>
+</svg>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">方式</th><th scope="col">效果</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">/vim</code></th><td>打开 Vim 模式；已打开时关闭</td></tr>
+<tr><th scope="row"><code translate="no">/vim on</code>、<code translate="no">/vim off</code></th><td>直接设为开或关</td></tr>
+<tr><th scope="row"><code translate="no">openprogram config set editor.vim_mode true</code></th><td>在终端里改同一个设置</td></tr>
+</tbody>
+</table>
+<p>默认关闭。设置保存在 <code translate="no">config.json</code>，所有打开的输入框都跟着它：TUI、网页和 App 的输入框，以及编辑已发送消息的输入框。关闭时，输入框的样子和用法与没有这个功能时一样。</p>
+<h2>模式</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">按键</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">打字</th><td>INSERT，按键照常输入。每条新消息都从这里开始。</td></tr>
+<tr><th scope="row">Esc</th><td>从 INSERT 到 NORMAL。命令或文件菜单开着时先关菜单。</td></tr>
+<tr><th scope="row">NORMAL 里按 Esc</th><td>取消敲了一半的命令；没有时停止正在运行的这一轮</td></tr>
+<tr><th scope="row"><code translate="no">i</code> <code translate="no">a</code> <code translate="no">I</code> <code translate="no">A</code> <code translate="no">o</code> <code translate="no">O</code></th><td>回到 INSERT：光标前或后、行首或行尾、下方或上方的新行</td></tr>
+<tr><th scope="row">回车</th><td>发送，两种模式都一样</td></tr>
+</tbody>
+</table>
+<h2>NORMAL 按键</h2>
+<table class="stack">
+<thead><tr><th scope="col">类别</th><th scope="col">按键</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">移动</th><td><code translate="no">h j k l</code> <code translate="no">w b e</code> <code translate="no">W B E</code> <code translate="no">0 ^ $</code> <code translate="no">gg G</code> <code translate="no">f F t T ; ,</code></td><td>按字符、行、词、行首尾、首行或末行、到某个字符</td></tr>
+<tr><th scope="row">操作</th><td><code translate="no">d</code> <code translate="no">c</code> <code translate="no">y</code> 加移动、<code translate="no">iw</code> 或 <code translate="no">aw</code>；<code translate="no">dd cc yy</code></td><td>删除、修改、复制这一段；重复两次是整行</td></tr>
+<tr><th scope="row">编辑</th><td><code translate="no">x X s S D C Y r</code> <code translate="no">p P</code></td><td>删除或修改一个字符或行的其余部分、替换字符、在后或前粘贴</td></tr>
+<tr><th scope="row">历史</th><td><code translate="no">u</code> <code translate="no">Ctrl-r</code> <code translate="no">.</code></td><td>撤销、重做、重复上一次修改</td></tr>
+<tr><th scope="row">次数</th><td><code translate="no">3w</code> <code translate="no">2dd</code> <code translate="no">d2w</code> <code translate="no">3.</code></td><td>先输数字就重复几次</td></tr>
+</tbody>
+</table>
+<p class="note">一段 INSERT 输入算一步撤销。不包括：Visual 模式、命名寄存器、宏、搜索和 <code translate="no">:</code> 命令。方向键、Tab 和快捷键在两种模式下作用不变；TUI 里 INSERT 模式的 <code translate="no">Ctrl-r</code> 仍打开上下文搜索。</p>

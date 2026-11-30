@@ -243,6 +243,15 @@ def prepare_turn(
             earlier = ""
         beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "rewind",
                                    "\n\n".join(t for t in (earlier, take_rewind_note(req.session_id)) if t))
+        # What a view in the conversation last said it shows (MCP Apps'
+        # ``ui/update-model-context``) goes to this turn, taken the same way.
+        from openprogram.runtime.conversation.view_context import take_view_context
+        if req.user_already_persisted:
+            earlier_view = _turn_context.entry_text(_turn_context.entries(stored), "view_context")
+        else:
+            earlier_view = ""
+        beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "view_context",
+                                   "\n\n".join(t for t in (earlier_view, take_view_context(req.session_id)) if t))
     user_msg.update(_turn_context.node_metadata(beside))
     turn_settings = getattr(req, "turn_settings", None)
     if turn_settings:

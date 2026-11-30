@@ -119,10 +119,31 @@ _TRANSACTION_REASON_CODES = frozenset({
 })
 
 
+def _quota_waits(
+    found: MemoryWriteFailureClassification,
+) -> MemoryWriteFailureClassification:
+    """A rate limit is retried later, even one a chat would not wait out.
+
+    An exhausted plan is reported as a rate limit nobody should wait for
+    in a chat. A memory write has no one waiting, and an idle
+    conversation never comes back on its own: giving up loses it for
+    good, while the quota returns by itself.
+    """
+    if found.reason_code is MemoryWriteFailureCode.MODEL_RATE_LIMIT and not found.retryable:
+        return MemoryWriteFailureClassification(found.reason_code, True)
+    return found
+
+
 def classify_memory_write_failure(
     exc: BaseException,
 ) -> MemoryWriteFailureClassification:
     """Map a runtime exception to the closed memory-writer taxonomy."""
+    from .writer_agent import WriterModelUnavailable
+
+    if isinstance(exc, WriterModelUnavailable):
+        return MemoryWriteFailureClassification(
+            MemoryWriteFailureCode.MEMORY_PROVIDER_RESOLUTION_FAILED, False,
+        )
     try:
         from .management.transaction import TransactionError
     except ImportError:  # pragma: no cover - base backend can load alone
@@ -152,19 +173,19 @@ def classify_memory_write_failure(
         verdict = getattr(exc, "retryable", None)
         if not isinstance(verdict, bool):
             _classified, verdict = model_facts.classify_failure(exc.__cause__ or exc)
-        return MemoryWriteFailureClassification(
+        return _quota_waits(MemoryWriteFailureClassification(
             _MODEL_REASON_CODES[explicit_reason], bool(verdict),
-        )
+        ))
 
     classified_reason, classified_retryable = model_facts.classify_failure(
         exc.__cause__ or exc
     )
     if classified_reason != model_facts.UNKNOWN_REASON:
         verdict = getattr(exc, "retryable", None)
-        return MemoryWriteFailureClassification(
+        return _quota_waits(MemoryWriteFailureClassification(
             _MODEL_REASON_CODES[classified_reason],
             classified_retryable if not isinstance(verdict, bool) else verdict,
-        )
+        ))
     if isinstance(exc, ValueError):
         return MemoryWriteFailureClassification(
             MemoryWriteFailureCode.WRITER_PRECONDITION_FAILED, False,

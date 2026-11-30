@@ -85,6 +85,7 @@ const { applyChatWsMessage, appendLocalUserTurn } = await import("../../../lib/n
 const pending = await import("../../../lib/chat/send/pending-user-text.ts");
 const { openNewChat, deleteSessionAndRefocus } = await import("../../../lib/tabs/navigation/open-session.ts");
 const { tabForShortcut, shortcutForKey } = await import("../../../lib/tabs/navigation/tab-shortcuts.ts");
+const { defaultBindings: defaultKeybindings, resolveBindings: resolveKeybindings } = await import("../../../lib/keybindings/core.ts");
 
 const tabs = () => useCenterTabs.getState();
 const activeTab = () => tabs().tabs.find((tab) => tab.id === tabs().activeId);
@@ -311,7 +312,8 @@ test("Cmd+1…9 and Cmd+Shift+[ ] pick strip entries", () => {
   assert.equal(tabForShortcut(tabs(), { action: "select-tab", index: 5 }), null);
   assert.equal(tabForShortcut(tabs(), { action: "previous-tab" }), ids[2]);
   assert.equal(tabForShortcut(tabs(), { action: "next-tab" }), ids[1]);
-  const key = (k, extra = {}) => shortcutForKey({ key: k, code: "", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, ...extra }, true);
+  const mac = defaultKeybindings({ surfaces: ["web"], platform: "mac" });
+  const key = (k, extra = {}, keys = mac) => shortcutForKey({ key: k, code: "", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, ...extra }, keys);
   assert.deepEqual(key("n"), { action: "new-chat" });
   assert.deepEqual(key("3"), { action: "select-tab", index: 3 });
   assert.deepEqual(key("}", { shiftKey: true, code: "BracketRight" }), { action: "next-tab" });
@@ -319,6 +321,10 @@ test("Cmd+1…9 and Cmd+Shift+[ ] pick strip entries", () => {
   assert.deepEqual(key(",", { code: "Comma" }), { action: "open-settings" }, "Cmd+, opens Settings, as the main menu shows");
   assert.equal(key("t"), null, "Cmd+T stays the new-tab menu item");
   assert.equal(key("n", { metaKey: false, ctrlKey: true }), null);
+  // The person's keys (Settings → Keyboard shortcuts) move them.
+  const changed = resolveKeybindings({ "tabs.next": "ctrl+tab" }, { surfaces: ["web"], platform: "mac" });
+  assert.deepEqual(key("Tab", { metaKey: false, ctrlKey: true, code: "Tab" }, changed), { action: "next-tab" });
+  assert.equal(key("}", { shiftKey: true, code: "BracketRight" }, changed), null);
 });
 
 test("New chat reusing a draft leaves the old session at once; Stop then cancels the new execution", async () => {

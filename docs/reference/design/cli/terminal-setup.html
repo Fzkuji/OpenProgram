@@ -1,0 +1,51 @@
+<title>Terminal setup</title>
+<meta name="description" content="How /terminal-setup and openprogram terminal-setup find the terminal, show the change that makes Shift+Enter a new line, back up and write the file, and say how to undo it.">
+<h1>Terminal setup</h1>
+
+<ol class="flow fig-narrow">
+  <li><strong>Detect</strong><small><code translate="no">TERM_PROGRAM</code>, <code translate="no">WT_SESSION</code>, editor variables, or <code translate="no">--terminal</code></small></li>
+  <li><strong>Plan</strong><small>reads only; lists each file and the entry</small></li>
+  <li class="via">the person runs it again with <code translate="no">apply</code></li>
+  <li><strong>Back up and write</strong><small><code translate="no">&lt;file&gt;.openprogram-backup-&lt;time&gt;</code> beside the file</small></li>
+  <li class="flow-end"><strong>Undo line</strong><small>the copy command that restores it</small></li>
+</ol>
+<p class="note">Code: <code translate="no">host/terminal_setup.py</code>; CLI <code translate="no">interfaces/cli/commands/maintenance/terminal_setup.py</code>; shared command <code translate="no">runtime/commands/terminal_setup.py</code>, registered in <code translate="no">runtime/commands/registry.py</code>; the TUI case in <code translate="no">apps/cli/src/commands/handler.ts</code>; the default binding in <code translate="no">apps/cli/src/keybindings/table.ts</code>. Tests: <code translate="no">tests/component/platform/test_terminal_setup.py</code>, each under a temporary HOME. User page: <a href="../../../interfaces/tui.html">TUI</a>.</p>
+
+<h2 id="terminals">Per terminal</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Terminal</th><th scope="col">What changes</th></tr></thead>
+<tbody>
+<tr><th scope="row">iTerm2, Ghostty, WezTerm, Kitty</th><td>Nothing. The TUI turns on the kitty keyboard protocol there, and they report Shift+Enter as <code translate="no">ESC [ 13 ; 2 u</code></td></tr>
+<tr><th scope="row">VS Code, Insiders, Cursor, Windsurf</th><td>The user <code translate="no">keybindings.json</code> gets <code translate="no">shift+enter</code> → <code translate="no">workbench.action.terminal.sendSequence</code> with that sequence, <code translate="no">when: terminalFocus</code>. Inside a Remote-SSH terminal the file is on the other machine, so it says to run it locally</td></tr>
+<tr><th scope="row">Windows Terminal</th><td>A <code translate="no">sendInput</code> action in <code translate="no">settings.json</code> (packaged, preview or unpackaged path); an <code translate="no">actions</code> array is added when there is none</td></tr>
+<tr><th scope="row">Alacritty</th><td>A <code translate="no">[[keyboard.bindings]]</code> entry in <code translate="no">alacritty.toml</code>, checked with <code translate="no">tomllib</code>. A legacy YAML config is reported, not converted</td></tr>
+<tr><th scope="row">Terminal.app</th><td>It cannot tell Shift+Enter from Enter. "Use Option as Meta key" in the default profile, through <code translate="no">defaults export</code> and <code translate="no">import</code> with a backup plist, makes Option+Enter the new-line key</td></tr>
+<tr><th scope="row">Inside tmux</th><td>A note with the two <code translate="no">tmux.conf</code> lines that pass the key through. tmux's file is not written</td></tr>
+</tbody>
+</table>
+
+<h2 id="rules">Rules</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Only on request</th><td>Nothing calls it on start or on a key. Without <code translate="no">apply</code> it only reads</td></tr>
+<tr><th scope="row">Refusal</th><td>A file that does not parse, or already binds Shift+Enter in the terminal to something else, is left untouched with the reason. A binding scoped to the editor only does not count</td></tr>
+<tr><th scope="row">Comments kept</th><td>JSONC files get the entry inserted as text after the array's opening bracket, then reparsed to check; the file is never re-serialized</td></tr>
+<tr><th scope="row">Write</th><td>Atomic replace through a temporary file in the same folder; a symlinked file is written at its target</td></tr>
+<tr><th scope="row">Already set</th><td>Reports it is configured and writes nothing</td></tr>
+<tr><th scope="row">Where it runs</th><td>The TUI runs the CLI with its own environment (<code translate="no">OPENPROGRAM_CLI_PYTHON</code>), so detection sees the terminal the TUI is in. The shared command on the Worker uses the session's terminal environment when the CLI gives one, and otherwise says to run it in the terminal</td></tr>
+</tbody>
+</table>
+
+<h2 id="peers">Why this shape</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Peer</th><th scope="col">What it does, and what we take</th></tr></thead>
+<tbody>
+<tr><th scope="row">Copilot CLI</th><td><code translate="no">/terminal-setup</code> writes the VS Code <code translate="no">sendSequence</code> and Windows Terminal <code translate="no">sendInput</code> bindings, refuses on a conflict or invalid JSON, keeps a backup. Taken as is</td></tr>
+<tr><th scope="row">Claude Code</th><td>Lists the changes first, sets Option as Meta in Terminal.app, names the tmux settings, leaves native terminals alone. Taken; the list is a separate step here, so writing always follows a list the person saw</td></tr>
+<tr><th scope="row">Pi</th><td>docs/terminal-setup.md gives the same <code translate="no">\u001b[13;2u</code> sequence for manual setup. The same sequence keeps one key path in the TUI</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">Implementation status</h2>
+<p>Not configured: Warp, JetBrains terminals, GNOME Terminal and Konsole are not recognised; the command says Alt+Enter adds a new line in any terminal and lists the supported names for <code translate="no">--terminal</code>.</p>

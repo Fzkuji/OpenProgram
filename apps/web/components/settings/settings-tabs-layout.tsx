@@ -8,6 +8,7 @@ import {
   Brain,
   History,
   Import,
+  Keyboard,
   Mic,
   Palette,
   RadioTower,
@@ -20,14 +21,15 @@ import { useQueryClient } from "@tanstack/react-query";
 import styles from "./settings-page.module.css";
 import { useTranslation } from "@/lib/i18n";
 import { ensureMachines } from "@/lib/machines/store";
-import { prefetchSettingsPages } from "@/lib/settings/settings-urls";
+import { runInIdleSlices } from "@/lib/settings/idle-slices";
+import { settingsPrefetchReads } from "@/lib/settings/settings-urls";
 import { prefetchSystemPage } from "@/lib/settings/system-page-queries";
 import { versionsQuery } from "@/lib/settings/versions";
 import { ChromeIcon } from "../animated-icons";
 import { ManagePageHeader } from "../ui/manage-page";
 import { RailGroupLabel, RailItem, RailSplit, RailToggle, SecondaryRail } from "../ui/secondary-rail";
 
-export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "voice" | "memory" | "import" | "general" | "appearance" | "versions";
+export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "voice" | "keyboard" | "memory" | "import" | "general" | "appearance" | "versions";
 
 /** Keeps the pre-rail storage key, `settingsNavOpen`. */
 const SETTINGS_RAIL = "settings";
@@ -50,15 +52,18 @@ export function SettingsTabsLayout({
   const { t, text } = useTranslation();
   const queryClient = useQueryClient();
 
-  // Every tab's data is read as Settings opens (the open tab's own reads
-  // start first: a child's effects run before this one), so clicking a tab
-  // finds its answer already kept and the page appears filled.
-  useEffect(() => {
-    prefetchSettingsPages();
-    prefetchSystemPage(queryClient);
-    void queryClient.prefetchQuery(versionsQuery);
-    void ensureMachines().catch(() => {});
-  }, [queryClient]);
+  // Every tab's data is read as Settings opens, so clicking a tab finds its
+  // answer already kept and the page appears filled. The open tab's own reads
+  // start at once (a child's effects run before this one); the rest wait for
+  // idle time after the page is drawn, a few per slice, since twenty fetch
+  // calls in the opening task held its first paint. The slowest read (this
+  // computer's system access) goes first.
+  useEffect(() => runInIdleSlices([
+    () => prefetchSystemPage(queryClient),
+    ...settingsPrefetchReads(),
+    () => { void queryClient.prefetchQuery(versionsQuery); },
+    () => { void ensureMachines().catch(() => {}); },
+  ]), [queryClient]);
 
   // Derive the active tab from the current URL instead of taking it
   // as a prop. Each page now only renders the section body; the
@@ -72,6 +77,7 @@ export function SettingsTabsLayout({
     if (pathname.startsWith("/settings/channels")) return "channels";
     if (pathname.startsWith("/settings/browser")) return "browser";
     if (pathname.startsWith("/settings/voice")) return "voice";
+    if (pathname.startsWith("/settings/keyboard")) return "keyboard";
     if (pathname.startsWith("/settings/memory")) return "memory";
     if (pathname.startsWith("/settings/import")) return "import";
     if (pathname.startsWith("/settings/general")) return "general";
@@ -90,6 +96,7 @@ export function SettingsTabsLayout({
       tabs: [
         { id: "general" as const, href: "/settings/general", label: t("settings.tab.general"), Icon: SlidersHorizontal },
         { id: "appearance" as const, href: "/settings/appearance", label: t("settings.tab.appearance"), Icon: Palette },
+        { id: "keyboard" as const, href: "/settings/keyboard", label: t("settings.tab.keyboard"), Icon: Keyboard },
       ],
     },
     {

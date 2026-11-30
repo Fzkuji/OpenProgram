@@ -1,4 +1,5 @@
 // Desktop menus. State is owned by the main-process composition.
+const { systemDarkArgument } = require("./system-appearance");
 function createMenus({
   CONTEXT_MENU_CHROME,
   CONTEXT_MENU_ROW_HEIGHT,
@@ -164,7 +165,7 @@ function createMenus({
         contextIsolation: true,
         nodeIntegration: false,
         transparent: true,
-        additionalArguments: [`--openprogram-window-id=${ctx.id}`],
+        additionalArguments: [`--openprogram-window-id=${ctx.id}`, systemDarkArgument()],
       },
     });
     view.webContents.setZoomFactor(menuZoom);

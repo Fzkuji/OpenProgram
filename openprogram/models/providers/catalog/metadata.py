@@ -258,27 +258,69 @@ def default_base_url_for(provider_id: str) -> str | None:
 
 
 _credential_status: ContextVar[frozenset[str] | None] = ContextVar("provider_credential_status", default=None)
+#: Within a snapshot, every provider with any credential in the store
+#: (withdrawn ones included); ``None`` when unknown.
+_credential_rows: ContextVar[frozenset[str] | None] = ContextVar("provider_credential_rows", default=None)
 
 
-def _credential_provider_ids() -> frozenset[str]:
+def _credential_pools() -> tuple[frozenset[str], frozenset[str] | None]:
+    """The providers with a usable credential, and every provider with any
+    credential (``None`` when the store could not be listed)."""
     try:
         from openprogram.models.auth.credential_provider import get_credential_provider
         from openprogram.models.auth.account.aliases import resolve
         from openprogram.models.auth.provider_policy import is_withdrawn
-        return frozenset(resolve(pool.provider_id) for pool in get_credential_provider().store.list_pools()
-                         if pool.credentials and not is_withdrawn(pool.provider_id))
+        pools = [pool for pool in get_credential_provider().store.list_pools() if pool.credentials]
+        return (frozenset(resolve(pool.provider_id) for pool in pools
+                          if not is_withdrawn(pool.provider_id)),
+                frozenset(resolve(pool.provider_id) for pool in pools))
     except Exception:
-        return frozenset()
+        return frozenset(), None
+
+
+def _credential_provider_ids() -> frozenset[str]:
+    return _credential_pools()[0]
 
 
 @contextmanager
 def credential_status_snapshot():
-    """Reuse credential presence only within one synchronous catalog read."""
-    token = _credential_status.set(_credential_provider_ids())
-    try:
-        yield
-    finally:
-        _credential_status.reset(token)
+    """Reuse credential presence only within one synchronous catalog read.
+
+    The read also settles the provider placement and the config path once
+    (both are asked per provider and cannot change within it)."""
+    from openprogram.models.auth.login.login_method_registry import placement_snapshot
+    from ..settings.config_read import config_path_snapshot
+    with placement_snapshot(), config_path_snapshot():
+        usable, rows = _credential_pools()
+        token = _credential_status.set(usable)
+        rows_token = _credential_rows.set(rows)
+        try:
+            yield
+        finally:
+            _credential_rows.reset(rows_token)
+            _credential_status.reset(token)
+
+
+def _no_stored_credential(provider_id: str) -> bool:
+    """True when a snapshot is active and the store can hold no credential
+    of any kind for ``provider_id``, so no key of it can resolve.
+
+    The snapshot lists stored rows, company keys and the set variables of
+    providers with an entry of their own; a set variable of a catalogue
+    provider and a tool service's company keys are not in it, so those are
+    left to the full resolution."""
+    rows = _credential_rows.get()
+    if rows is None:
+        return False
+    import os
+    from openprogram.models.auth.account.aliases import resolve
+    from openprogram.models.auth.env_api_keys import env_vars_for
+    from openprogram.models.auth.services import _BY_ID
+    canonical = resolve(provider_id)
+    if canonical in rows or provider_id in _BY_ID or canonical in _BY_ID:
+        return False
+    names = set(env_vars_for(provider_id)) | set(env_vars_for(canonical))
+    return not any((os.environ.get(name) or "").strip() for name in names)
 
 
 def auth_store_has_credential(provider_id: str) -> bool:
@@ -328,8 +370,12 @@ def is_configured(provider_id: str) -> bool:
     # chain. See docs/design/providers/auth/api-key-resolution-unification.md.
     from openprogram.models.auth.env_api_keys import (
         env_vars_for, is_configured as key_is_configured)
-    if env_vars_for(provider_id) or provider_id in ("amazon-bedrock", "google-vertex"):
+    if provider_id in ("amazon-bedrock", "google-vertex"):
         return key_is_configured(provider_id)
+    if env_vars_for(provider_id):
+        # The key is read from the store's rows; a provider without any is
+        # not configured, which the snapshot already knows.
+        return False if _no_stored_credential(provider_id) else key_is_configured(provider_id)
     # Custom (user-added) provider: no env-var mapping and no key concept in the
     # catalogue, so the community fall-through below would report it configured
     # unconditionally. It's configured only with a real credential — a pool

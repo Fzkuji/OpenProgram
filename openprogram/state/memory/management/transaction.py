@@ -1,9 +1,9 @@
 """Structured write transaction for interactive memory editing.
 
-``MemoryWorkspace.shell()`` runs the same normalize-validate-install
-pipeline but reaches it by executing a shell command in the stage. A tool
-exposed to a chat or an editor drives the identical pipeline from record
-operations and staged hand edits instead.
+The writer agent's file tools edit a staged copy and
+``MemoryWorkspace.commit_edits()`` runs the normalize-validate-install
+pipeline over it once the turn ends. A tool exposed to a chat or an editor
+drives the identical pipeline from record operations and staged hand edits.
 """
 
 from __future__ import annotations
@@ -283,10 +283,9 @@ def staged_edit(
 def committed_baseline(workspace: Any) -> tuple[list[Any], set[str]]:
     """Snapshot committed topic units and block IDs before staging any edit.
 
-    ``shell()`` can read this from the stage because the stage still matches
-    the committed tree at that point. A record edit is applied to the stage
-    first, so the baseline must come from ``memory_dir`` instead — reading
-    the stage afterwards would treat the edit's own text as pre-existing.
+    A record edit is applied to the stage before it is checked, so the
+    baseline comes from ``memory_dir`` — reading the stage afterwards would
+    treat the edit's own text as pre-existing.
 
     The tree is read the way memory is read: a file nobody can parse
     strictly is a baseline all the same, and refuses no edit. The IDs an
@@ -322,7 +321,7 @@ def install_state(
 ) -> None:
     """Validate staged topics and install them over the committed workspace.
 
-    Mirrors the successful branch of ``MemoryWorkspace.shell()``. Every
+    The record-edit counterpart of ``MemoryWorkspace.commit_edits()``. Every
     committed block ID must survive the edit except those ``allow_removed``
     names; ``True`` lets the edit remove any, as a writer's may.
     """

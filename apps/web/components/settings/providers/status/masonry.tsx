@@ -77,7 +77,8 @@ export function Masonry<T>({
   }, []);
 
   const heights = items.map((item) => measured[keyOf(item)] ?? estimate(item));
-  const places = useMemo(() => placeMasonry(heights, columns, GAP), [heights.join(","), columns]); // eslint-disable-line react-hooks/exhaustive-deps
+  const heightsKey = heights.join(",");
+  const places = useMemo(() => placeMasonry(heights, columns, GAP), [heightsKey, columns]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div
       ref={grid}

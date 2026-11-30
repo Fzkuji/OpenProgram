@@ -39,6 +39,7 @@ import { buildProviderAccountsPicker, type AccountKind } from './pickers/provide
 import type { CredentialList, AddStarted } from '../../utils/providerAccounts.js';
 import type { ColorTheme } from '../../theme/themes.js';
 import { defaultBindings, helpRows, type ResolvedBindings } from '../../keybindings/resolve.js';
+import { KeyRecorder } from '../../components/KeyRecorder.js';
 import type {
   AgentInfo,
   BranchRow,
@@ -126,8 +127,11 @@ export interface PickerCtx {
   /** Run a line as if typed at the prompt (used by the command palette). */
   onSubmit: (text: string) => void;
   sessionAliasesRef: React.MutableRefObject<SessionAliasRow[]>;
-  /** The active keys, for the `?` shortcut list. */
+  /** The active keys, for the `?` and /keybindings list. */
   keybindings?: ResolvedBindings;
+  /** The action whose new key is being recorded. */
+  recordingAction?: string | null;
+  setRecordingAction?: (id: string | null) => void;
 }
 
 const localRemaining = (limit: number | null, ...used: Array<number | null>): number | null | undefined => {
@@ -317,21 +321,46 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'shortcuts') {
     // The action table with the keys now in force (defaults plus
     // keybindings.json), so the list is what the keys actually do.
+    // Enter on an action records a new key for it.
+    const rows = helpRows(ctx.keybindings ?? defaultBindings());
+    const changeable = new Set(rows.filter((row) => !row.reserved).map((row) => row.id));
     const shortcuts: PickerItem<string>[] = [
       { label: '/', description: 'commands and completion', value: 'slash' },
       { label: '@', description: 'attach a workspace file · an image or PDF path attaches the file', value: 'file' },
-      ...helpRows(ctx.keybindings ?? defaultBindings()).map((row) => ({
+      ...rows.map((row) => ({
         label: row.keys,
-        description: row.description,
+        description: `${row.description}${row.changed ? ' · changed' : ''}${row.reserved ? ' · fixed' : ''}`,
         value: row.id,
       })),
     ];
     return (
       <Picker
-        title="Keyboard shortcuts"
+        title="Keyboard shortcuts · enter to change"
         items={shortcuts}
-        onSelect={() => setPickerKind(null)}
+        onSelect={(item) => {
+          if (!changeable.has(item.value) || !ctx.setRecordingAction) { setPickerKind(null); return; }
+          ctx.setRecordingAction(item.value);
+          setPickerKind('shortcut_record');
+        }}
         onCancel={() => setPickerKind(null)}
+      />
+    );
+  }
+
+  if (pickerKind === 'shortcut_record' && ctx.recordingAction && ctx.keybindings) {
+    return (
+      <KeyRecorder
+        actionId={ctx.recordingAction}
+        bindings={ctx.keybindings}
+        onDone={(message) => {
+          pushSystem(message);
+          ctx.setRecordingAction?.(null);
+          setPickerKind('shortcuts');
+        }}
+        onCancel={() => {
+          ctx.setRecordingAction?.(null);
+          setPickerKind('shortcuts');
+        }}
       />
     );
   }

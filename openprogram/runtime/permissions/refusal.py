@@ -273,6 +273,12 @@ def plan(name: str, args: Any) -> Refusal:
                    "the conversation is in Plan mode, which only reads", _SELECTOR)
 
 
+def read_only_reference(name: str, args: Any, reason: str) -> Refusal:
+    """A write into a reference the user registered read-only, in any mode."""
+    return Refusal("setting", "READ_ONLY_REFERENCE", describe(name, args), reason,
+                   "register it again with openprogram references add <name> <folder> --writable")
+
+
 def not_in_plan(name: str, args: Any) -> Refusal:
     """``exit_plan_mode`` called outside Plan mode: it stays in the tools
     array whatever the mode, so the call is what is refused."""

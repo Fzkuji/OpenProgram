@@ -171,7 +171,7 @@ export function MemorySettings() {
         </SettingsSection>
 
         <SettingsSection title={text("Background writing", "后台写入")}>
-          <SettingsRow label={text("Writer model", "写入模型")} description={text("Automatic uses the default Agent's model, or the last used model when that Agent has none. You can also select an enabled model.", "自动：使用默认 Agent 的模型；该 Agent 没有设模型时，使用上次使用的模型。也可以选择一个已启用模型。") }>
+          <SettingsRow label={text("Writer model", "写入模型")} description={text("Automatic writes each conversation on the model it chatted with. You can also select an enabled model.", "自动：每段对话用它自己聊天的模型写入。也可以选择一个已启用模型。") }>
             <Status live>{text("Live", "实时")}</Status>
             <SimpleSelect aria-label={text("Writer model", "写入模型")} disabled={controlsDisabled} value={writerModel} onValueChange={(value) => update("memory.writer.model", value)} options={[
               { value: "", label: text("Automatic", "自动") },

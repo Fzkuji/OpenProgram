@@ -1,8 +1,8 @@
 """A new chat's draft context carries its project's MEMORY.md.
 
 Before the first message there is no session to name the project, so the
-draft is built for the project the chat has selected: personal memory
-first, the project's after it, as the chat will inject them.
+draft is built for the project the chat has selected: the project's
+memory first, the personal one after it, as the chat will inject them.
 """
 from __future__ import annotations
 
@@ -44,12 +44,12 @@ def env(tmp_path, monkeypatch):
     return SimpleNamespace(personal=personal, project=project)
 
 
-def test_a_draft_in_a_project_shows_personal_then_project_memory(env):
+def test_a_draft_in_a_project_shows_project_then_personal_memory(env):
     bd = stats.compute_draft_breakdown("main", "p", "m", project_id="p1")
 
     rows = bd["memory_detail"]
-    assert [r["path"] for r in rows] == ["personal/MEMORY.md", "project/MEMORY.md"]
-    assert "tea" in rows[0]["text"] and "build" in rows[1]["text"]
+    assert [r["path"] for r in rows] == ["project/MEMORY.md", "personal/MEMORY.md"]
+    assert "build" in rows[0]["text"] and "tea" in rows[1]["text"]
 
 
 def test_a_draft_in_the_default_project_shows_one_memory(env):

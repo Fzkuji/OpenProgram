@@ -60,7 +60,8 @@ class Apps:
         (self.dsh / "storages" / "workspace.json").write_text(json.dumps(workspace), encoding="utf-8")
 
     def items(self):
-        return app_sync.items(claude_app=self.claude_app, claude_home=self.claude_home, dsh_home=self.dsh)
+        return app_sync.items(claude_app=self.claude_app, claude_home=self.claude_home, dsh_home=self.dsh,
+                              antigravity_homes=[], cursor_homes=[], hermes_homes=[])
 
 
 @pytest.fixture
@@ -346,3 +347,37 @@ def test_a_message_written_as_stopped_stays_while_the_next_one_waits(apps, store
     [again] = _sync(apps, store, tmp_path)
     assert again["status"] == "unchanged" and again["waiting"]
     assert _texts(store, result["session_id"])[:3] == ["one", "first", "stopped"]
+
+
+def _antigravity(home, cid, steps):
+    from openprogram.state.store.session.external_import.antigravity import TRANSCRIPT
+    path = home / "brain" / cid / TRANSCRIPT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [{"step_index": i, "status": "DONE", "created_at": f"2026-11-30T05:06:{i:02d}Z", **s} for i, s in enumerate(steps)]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def _ag_turn(ask, answer):
+    return [{"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": f"<USER_REQUEST>\n{ask}\n</USER_REQUEST>"},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": answer}]
+
+
+def test_an_antigravity_conversation_the_engine_started_gets_the_apps_later_turns(store, tmp_path) -> None:
+    """Its own turn is not written twice; the one made in the app follows it."""
+    home = tmp_path / "antigravity"
+    store.create_session("mine", "main", title="Mine")
+    store.append_message("mine", {"id": "q", "role": "user", "content": "one", "parent_id": None,
+                                  "caller": "ROOT", "predecessor": "ROOT", "created_at": 1000})
+    store.append_message("mine", {"id": "mine_reply", "role": "assistant", "content": "first",
+                                  "parent_id": "q", "caller": "ROOT", "predecessor": "q", "created_at": 1001})
+    store.set_head("mine", "mine_reply")
+    from openprogram.runtime.harnesses import handoff
+    handoff.write_record(store, "mine", "antigravity-harness", "b", {
+        "thread_id": "c1", "seen": "mine_reply", "at": time.time(), "own_turns": ["step:0"]})
+    _antigravity(home, "c1", _ag_turn("one", "first") + _ag_turn("two", "second"))
+    found = app_sync.items(claude_app=tmp_path / "none", claude_home=tmp_path / "none", dsh_home=tmp_path / "none",
+                           antigravity_homes=[home], cursor_homes=[], hermes_homes=[])
+    [result] = app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
+    assert result["session_id"] == "mine" and result["turns_added"] == 1
+    assert _texts(store, "mine") == ["one", "first", "two", "second"]
+    assert [s["id"] for s in store.list_sessions(limit=10)] == ["mine"]

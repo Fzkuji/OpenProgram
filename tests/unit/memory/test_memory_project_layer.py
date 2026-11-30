@@ -6,6 +6,7 @@ test turns on what it exercises.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -159,18 +160,119 @@ def test_recall_reads_the_layers_of_its_own_conversation(setup, monkeypatch):
     assert asked == ["s-project"]
 
 
-def test_layers_join_general_to_specific(setup):
-    """Like ``AGENTS.md``: the personal layer first, the project after."""
-    from openprogram.state.memory.local_backend import LocalMemoryBackend
+def _cores(env):
+    from openprogram.state.memory.runtime.memory_guide import write_core
+
+    write_core(env.personal, "Personal core: the user prefers tea.")
+    write_core(env.project, "Project core: builds run with make.")
+
+
+def test_a_project_conversation_injects_project_then_personal(setup):
+    """Both layers, each labelled, the project's first."""
+    from openprogram.state.memory.local_backend import LAYER_LABELS, LocalMemoryBackend
 
     _seed_project(setup)
-    from openprogram.state.memory.runtime.memory_guide import write_core
-    write_core(setup.personal, "Personal core.")
-    write_core(setup.project, "Project core.")
-    assert "Project core." not in LocalMemoryBackend().system_prompt()
+    _cores(setup)
     _turn_on(setup)
-    prompt = LocalMemoryBackend().system_prompt()
-    assert prompt.index("Personal core.") < prompt.index("Project core.")
+    prompt = LocalMemoryBackend().system_prompt(session_id="s-project")
+    assert prompt.count("<memory-context>") == 2
+    order = [
+        prompt.index(LAYER_LABELS["project"]),
+        prompt.index("Project core: builds run with make."),
+        prompt.index(LAYER_LABELS["personal"]),
+        prompt.index("Personal core: the user prefers tea."),
+    ]
+    assert order == sorted(order)
+    # Same files, same bytes: the prompt cache holds.
+    assert LocalMemoryBackend().system_prompt(session_id="s-project") == prompt
+
+
+def test_outside_a_project_or_switched_off_only_personal_is_injected(setup):
+    from openprogram.state.memory.local_backend import LocalMemoryBackend, _core_block
+
+    _seed_project(setup)
+    _cores(setup)
+    # Switched off: the project's memory is not used at all.
+    prompt = LocalMemoryBackend().system_prompt(session_id="s-project")
+    assert "Project core" not in prompt and "Personal core" in prompt
+    assert prompt == _core_block(setup.personal)
+    _turn_on(setup)
+    # Outside a project: the personal block exactly as before, unlabelled.
+    assert LocalMemoryBackend().system_prompt(session_id="s-adhoc") == prompt
+
+
+def test_the_maps_share_one_budget_and_the_project_fits_first(setup):
+    from openprogram.state.memory.local_backend import LocalMemoryBackend
+    from openprogram.state.memory.runtime import memory_guide
+
+    _seed_project(setup)
+    _cores(setup)
+    _turn_on(setup)
+
+    def big_map(root, word, sections):
+        _, core = memory_guide.split((root / "MEMORY.md").read_text(encoding="utf-8"))
+        body = "\n\n".join(
+            f"## {word} {i}\n\n- `topics/{word}/{i}.md` " + "x" * 400
+            for i in range(sections)
+        )
+        (root / "MEMORY.md").write_text(f"# Memory map\n\n{body}\n", encoding="utf-8")
+        memory_guide.write_core(root, core)
+
+    def map_bytes(prompt):
+        return sum(
+            len(line.encode("utf-8")) + 1 for line in prompt.splitlines()
+            if line.startswith(("## ", "- `topics/", "# Memory map"))
+        )
+
+    # A small project map leaves room for the personal one.
+    big_map(setup.project, "proj", 2)
+    big_map(setup.personal, "pers", 30)
+    prompt = LocalMemoryBackend().system_prompt(session_id="s-project")
+    assert "## proj 0" in prompt and "## proj 1" in prompt and "## pers 0" in prompt
+    assert map_bytes(prompt) <= memory_guide.GUIDE_MAX_BYTES
+    assert "Personal core" in prompt and "Project core" in prompt
+
+    # A project map that takes the budget leaves the personal map out, with
+    # a pointer to it; the personal core is still there.
+    big_map(setup.project, "proj", 30)
+    prompt = LocalMemoryBackend().system_prompt(session_id="s-project")
+    assert "## pers" not in prompt
+    assert "`personal:MEMORY.md`" in prompt
+    assert prompt.index("Project core") < prompt.index("Personal core")
+    assert map_bytes(prompt) <= memory_guide.GUIDE_MAX_BYTES
+    from openprogram.programs.tools.knowledge.memory import memory as tools
+    assert "## pers 29" in tools.memory_get(path="personal:MEMORY.md")
+
+
+def test_recall_returns_both_layers_labelled_and_the_label_reads_back(setup):
+    from openprogram.state.memory.local_backend import LocalMemoryBackend
+    from openprogram.programs.tools.knowledge.memory import memory as tools
+
+    _seed_project(setup)
+    (setup.project / "topics" / "note.md").write_text(
+        _note("Project: the user's tea order is logged with gRPC.", "def22222"),
+        encoding="utf-8",
+    )
+    _turn_on(setup)
+    recalled = LocalMemoryBackend().search(
+        "what tea does the user prefer", session_id="s-project")
+    sources = re.findall(r"^Source: (\S+)$", recalled, re.MULTILINE)
+    assert sources == [
+        "project:topics/note.md#^def22222", "personal:topics/note.md#^abc11111",
+    ], recalled
+    assert "gRPC" in tools.memory_get(path=sources[0])
+    assert "prefers tea" in tools.memory_get(path=sources[1])
+    assert "gRPC" not in tools.memory_get(path=sources[1])
+
+    # Outside a project, or with the project layer off: personal only.
+    alone = LocalMemoryBackend().search(
+        "what tea does the user prefer", session_id="s-adhoc")
+    assert re.findall(r"^Source: (\S+)$", alone, re.MULTILINE) == [
+        "topics/note.md#^abc11111"]
+    setup.settings["memory"]["layers"]["project"] = False
+    off = LocalMemoryBackend().search(
+        "what tea does the user prefer", session_id="s-project")
+    assert "gRPC" not in off and "prefers tea" in off
 
 
 def test_update_names_its_layer_and_status_names_the_default(setup, monkeypatch, chats):

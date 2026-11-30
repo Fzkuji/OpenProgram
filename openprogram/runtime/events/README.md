@@ -26,6 +26,7 @@ bus does not know webui.
 - **`bridges.py`** — B 类系统事件桥：把子系统已有的信号翻译成统一 Event 进总线。
 - **`bus.py`** — Event bus: the framework-wide event layer
 - **`event_log.py`** — Event log
+- **`hook_handlers.py`** — Hooks that are not shell commands: an HTTP endpoint or a model judgment
 - **`registry.py`** — Central event registry
 - **`shell_hooks.py`** — Config-driven shell subscribers (Claude Code hooks exit-code protocol)
 - **`tool_gate.py`** — tool.before gate

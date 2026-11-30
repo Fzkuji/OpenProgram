@@ -22,6 +22,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import shlex
 import subprocess
 import threading
 from typing import Callable
@@ -102,12 +104,27 @@ class DockerBackend(Backend):
         self.mounts = tuple(m for m in mounts if m)
         self.labels = dict(labels or {})
 
+    @property
+    def trash_dir(self) -> str | None:
+        """The folder of this computer the conversation container keeps its
+        trash in, mounted at its own path; a one-shot container has none."""
+        if not self.container:
+            return None
+        from openprogram.host.sandbox.recoverable_delete import container_trash_dir
+        return str(container_trash_dir(self.container))
+
+    @property
+    def mount_key(self) -> str:
+        """What the container is created from: a change recreates it."""
+        return _mount_hash(self.image, (*self.mounts, self.trash_dir or ""))
+
     # ---- session container ------------------------------------------------
 
     def _ensure_container(self) -> str | None:
         """Start (or adopt) the conversation's container. Returns an error text."""
         assert self.container
-        want = _mount_hash(self.image, self.mounts)
+        trash = self.trash_dir
+        want = self.mount_key
         with _ready_lock:
             if _ready.get(self.container) == want:
                 return None
@@ -139,6 +156,10 @@ class DockerBackend(Backend):
                 argv += ["--label", f"{key}={value}"]
             for path in self.mounts:
                 argv += ["-v", f"{path}:{path}"]
+            if trash:
+                # Made here first, so Docker does not create it as root.
+                os.makedirs(trash, exist_ok=True)
+                argv += ["-v", f"{trash}:{trash}"]
             if self.mounts:
                 argv += ["-w", self.mounts[0]]
             argv += [self.image, "tail", "-f", "/dev/null"]
@@ -155,6 +176,12 @@ class DockerBackend(Backend):
 
     def _argv(self, command: str, cwd: str | None = None) -> list[str]:
         if self.container:
+            # While agent work is bound, deletions in the container go to its
+            # trash (``host.sandbox.remote_delete``).
+            from openprogram.host.sandbox import remote_delete
+            command = remote_delete.wrap(command, shlex.quote(self.trash_dir or ""),
+                                         origin={"machine": self.machine_id, "container": self.container,
+                                                 "mounts": list(self.mounts)})
             argv = ["docker", "exec", "-i"]
             if cwd:
                 argv += ["-w", cwd]

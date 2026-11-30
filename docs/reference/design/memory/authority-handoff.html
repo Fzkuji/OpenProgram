@@ -49,7 +49,8 @@
 </ul>
 
 <h2 id="the-memory-writer">The memory writer</h2>
-<p>Follows the default chat Agent's provider, model and credentials; <code translate="no">memory.writer.model</code> overrides it, live, from Web settings. Not a cheap model by default, because weak models misread organizing instructions. Provider and session watcher treat an unknown exception as non-retryable; only classified transient ones retry.</p>
+<p>Writes each conversation on the model it chatted with, under the user's credentials; an organize pass uses the last used model, then the default Agent's. <code translate="no">memory.writer.model</code> overrides it, live, from Web settings.</p>
+<p>Not a separate cheap model by default, because weak models misread organizing instructions; a new model is checked with <code translate="no">scripts/benchmarks/memory_models.py</code>. Provider and session watcher treat an unknown exception as non-retryable; only classified transient ones retry.</p>
 
 <h2 id="read-scoping">Read scoping: stamp on write, filter on read</h2>
 <p>Designed, not built (see <a href="#implementation-status">status</a>). Visibility is decided once at write time and stored on the content. A read carries the requester's tier and never recomputes authority or consults the pairing store, following LangGraph's store model.</p>

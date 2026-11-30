@@ -115,7 +115,7 @@ historyDb.close();
     } finally {
       fs.statSync = originalStatSync;
     }
-    assert.deepStrictEqual(readBookmarks(profile), [
+    assert.deepStrictEqual(await readBookmarks(profile), [
       {
         kind: "folder",
         title: "Bookmarks bar",
@@ -131,7 +131,7 @@ historyDb.close();
         children: [{ kind: "bookmark", title: "Docs", url: "https://docs.example.com/" }],
       },
     ]);
-    assert.strictEqual(readHistory(profile, 1)[0].visitedAt, 1700000000000);
+    assert.strictEqual((await readHistory(profile, 1))[0].visitedAt, 1700000000000);
 
     for (const [input, expected] of [["Strict", "strict"], ["Lax", "lax"], ["None", "no_restriction"], [undefined, "unspecified"]]) {
       assert.strictEqual(electronCookie({ domain: ".example.com", name: "a", value: "b", secure: true, path: "/", sameSite: input }).sameSite, expected);
@@ -213,14 +213,16 @@ historyDb.close();
     assert.deepStrictEqual(cooperativeSignals, ["SIGTERM"]);
 
     fs.writeFileSync(path.join(profile, "Bookmarks"), "{");
-    assert.throws(() => readBookmarks(profile), (error) => error.code === "bookmarks_invalid");
+    await assert.rejects(readBookmarks(profile), (error) => error.code === "bookmarks_invalid");
     fs.writeFileSync(path.join(profile, "History"), "broken");
-    assert.throws(() => readHistory(profile), (error) => error.code === "history_read_failed");
+    await assert.rejects(readHistory(profile), (error) => error.code === "history_read_failed");
     fs.rmSync(path.join(profile, "Cookies"));
     await assert.rejects(
       runBrowserImport({ browserId: "chrome", profileId: "Default", items: ["cookies"] }, { options }),
       (error) => error.code === "cookies_unavailable",
     );
+    // History and Cookies run to hundreds of megabytes: never copied synchronously.
+    assert.doesNotMatch(fs.readFileSync(require.resolve("../../main/web-views/browser-profile-import.js"), "utf8"), /copyFileSync|mkdtempSync|rmSync/);
     console.log("browser profile import self-check passed");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

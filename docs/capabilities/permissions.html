@@ -1,5 +1,5 @@
 <title>Tool permissions</title>
-<meta name="description" content="Modes, rules, identity limits, approvals, Sandbox, macOS access and refusals for tool calls.">
+<meta name="description" content="Modes, rules, identity limits, approvals, Sandbox, deleted files, macOS access and refusals for tool calls.">
 <h1>Tool permissions</h1>
 <p>Out of the box, every well-formed tool call in work you started runs without asking, attended or not.</p>
 <h2 id="modes">Modes</h2>
@@ -26,6 +26,7 @@
 <h2 id="how-a-call-is-decided">How a call is decided</h2>
 <ol>
 <li><strong>Who is speaking.</strong> Anyone but the owner is <a href="#what-identity-limits">limited</a>, whatever the mode. Never fires for you.</li>
+<li><strong>Read-only references.</strong> A write into a <a href="references.html">reference</a> you did not mark writable is refused, whatever the mode.</li>
 <li><strong>Your rules.</strong> Empty by default. Global, project and conversation rules merge; <code translate="no">deny</code> beats <code translate="no">ask</code> beats <code translate="no">allow</code>. Deny applies in every mode. Plan is checked after deny and before ask and allow.</li>
 <li><strong>The mode.</strong></li>
 </ol>
@@ -145,6 +146,24 @@
 <li>Affects sandboxed commands, not the host's model-provider requests or other tool transports.</li>
 </ul>
 </details>
+<h2 id="deleted-files">Deleted files</h2>
+<p>What an Agent's commands delete goes to a trash. Restoring never overwrites.</p>
+<pre translate="no" tabindex="0"><code>$ openprogram trash list
+id  status  kind  from  original_path
+3f2a…  available  directory  sess-1/run-8  /work/app/build
+$ openprogram trash restore 3f2a…
+Restored 3f2a… to /work/app/build</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Caught</th><td><code translate="no">rm</code>, <code translate="no">rmdir</code>, <code translate="no">unlink</code>, <code translate="no">find -delete</code>, <code translate="no">git clean</code>; Python <code translate="no">os.remove</code>, <code translate="no">shutil.rmtree</code>, <code translate="no">Path.unlink</code>; Node <code translate="no">fs.rm</code>, <code translate="no">fs.unlink</code>, <code translate="no">fs.rmdir</code></td></tr>
+<tr><th scope="row">This computer</th><td>Turns, background jobs and scheduled commands. <code translate="no">from</code> names the conversation and run, or <code translate="no">task &lt;id&gt;</code>.</td></tr>
+<tr><th scope="row">Docker machine</th><td>Kept in a folder on this computer, listed with the rest; restored inside the container</td></tr>
+<tr><th scope="row">SSH machine</th><td>Kept on the host in <code translate="no">~/.openprogram/trash</code>: <code translate="no">openprogram trash list --machine &lt;id&gt;</code>, <code translate="no">restore &lt;entry&gt; --machine &lt;id&gt;</code>. Files deleted in the Files panel go there too.</td></tr>
+<tr><th scope="row">Kept</th><td>30 days after a run's last deletion, 5 GB on this computer (<a href="../server/configuration.html"><code translate="no">execution.trash_retention_days</code>, <code translate="no">execution.trash_max_mb</code></a>). <code translate="no">openprogram trash clean</code> applies it now.</td></tr>
+<tr><th scope="row">Not caught</th><td>An absolute path such as <code translate="no">/bin/rm</code>, <code translate="no">rsync --delete</code>, overwriting a file (<code translate="no">&gt;</code>, <code translate="no">truncate</code>, <code translate="no">mv</code> onto it), and programs that delete without these commands</td></tr>
+<tr><th scope="row">Off</th><td><code translate="no">execution.native_delete</code> on: later commands delete for good</td></tr>
+</tbody></table>
 <h2 id="auto">Auto review</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Value</th></tr></thead>

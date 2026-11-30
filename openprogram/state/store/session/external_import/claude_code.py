@@ -239,31 +239,30 @@ def tool_name(name: str) -> str:
 INTERRUPTED = "[Request interrupted by user"
 
 
-def parse(path: Path) -> ExternalSession:
-    records = list(_records(path))
-    titles: dict[str, str] = {}
-    for record in records:
-        _title_from(record, titles)
-    session = ExternalSession(
-        agent=CLAUDE_CODE,
-        source_id=path.stem,
-        path=path,
-        cwd=next((r["cwd"] for r in records if r.get("cwd")), None),
-    )
+class _Fold:
+    """The parse of one transcript as a fold over its active chain, a record at a time.
 
-    turn: Optional[Turn] = None
-    pending: dict[str, ToolBlock] = {}
-    for record in _active_chain(records):
+    ``parse`` feeds it the whole chain; ``LiveTranscripts`` feeds it the
+    records appended since, so a session being written is never read again
+    whole."""
+
+    def __init__(self, path: Path) -> None:
+        self.session = ExternalSession(agent=CLAUDE_CODE, source_id=path.stem, path=path)
+        self.turn: Optional[Turn] = None
+        self.pending: dict[str, ToolBlock] = {}
+
+    def feed(self, record: dict[str, Any]) -> None:
+        session, turn = self.session, self.turn
         ts = parse_timestamp(record.get("timestamp"))
         message = record.get("message") or {}
         content = message.get("content")
         if record.get("type") == "user":
             if not _is_user_turn_record(record):
-                continue
+                return
             if isinstance(content, list):
                 for block in content:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
-                        tool = pending.pop(str(block.get("tool_use_id") or ""), None)
+                        tool = self.pending.pop(str(block.get("tool_use_id") or ""), None)
                         if tool is not None:
                             tool.result = _result_text(block.get("content"))
                             tool.is_error = bool(block.get("is_error"))
@@ -272,22 +271,23 @@ def parse(path: Path) -> ExternalSession:
                 # Claude Code's note that a Stop ended the turn: not a message of the person's.
                 if turn is not None and ts:
                     turn.ended_at = ts
-                continue
+                return
             if text:
                 raw = content if isinstance(content, str) else ""
                 turn = Turn(user_text=text, timestamp=ts, ended_at=ts,
                             command=is_command(raw), images=images)
                 # Known by its message until an answer comes (an engine sends that uuid itself).
                 turn.turn_id = str(record.get("uuid") or "") or None
-                pending.clear()
+                self.pending.clear()
                 session.turns.append(turn)
+                self.turn = turn
             elif turn is not None and ts:
                 turn.ended_at = ts
-            continue
+            return
         if record.get("type") != "assistant" or turn is None:
-            continue
+            return
         if record.get("isApiErrorMessage") or record.get("isSidechain"):
-            continue
+            return
         if record.get("uuid"):
             turn.turn_id = str(record["uuid"])  # the turn's last assistant record: the engine knows it
         model = message.get("model") or ""
@@ -308,15 +308,31 @@ def parse(path: Path) -> ExternalSession:
                     arguments=block.get("input") if block.get("input") is not None else {},
                     timestamp=ts,
                 )
-                pending[tool.call_id] = tool
+                self.pending[tool.call_id] = tool
                 turn.blocks.append(tool)
         if ts:
             turn.ended_at = ts
 
-    # A built-in command (/clear, /model …) with nothing after it is a
-    # control action, not a conversation turn.
-    session.turns = [t for t in session.turns if t.blocks or not t.command]
-    first_user = session.turns[0].user_text if session.turns else ""
-    session.title = _pick_title(titles, first_user)
-    return session
+    def view(self, titles: dict[str, str], cwd: Optional[str]) -> ExternalSession:
+        """The session as read so far, its turns in a list of their own."""
+        folded = self.session
+        session = ExternalSession(agent=folded.agent, source_id=folded.source_id, path=folded.path,
+                                  cwd=cwd, model=folded.model)
+        # A built-in command (/clear, /model …) with nothing after it is a
+        # control action, not a conversation turn.
+        session.turns = [t for t in folded.turns if t.blocks or not t.command]
+        first_user = session.turns[0].user_text if session.turns else ""
+        session.title = _pick_title(titles, first_user)
+        return session
 
+
+def parse(path: Path) -> ExternalSession:
+    """The whole transcript, read from the start."""
+    records = list(_records(path))
+    titles: dict[str, str] = {}
+    for record in records:
+        _title_from(record, titles)
+    fold = _Fold(path)
+    for record in _active_chain(records):
+        fold.feed(record)
+    return fold.view(titles, next((r["cwd"] for r in records if r.get("cwd")), None))

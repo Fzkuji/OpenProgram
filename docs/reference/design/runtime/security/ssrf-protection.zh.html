@@ -107,8 +107,11 @@
 <tr><th scope="row"><code translate="no">cli/commands/capabilities/mcp.py</code></th><td>Owner 控制面；仅认证后端 opener</td></tr>
 <tr><th scope="row"><code translate="no">cli/ink.py</code>、<code translate="no">cli/commands/maintenance/doctor.py</code>、<code translate="no">cli/commands/maintenance/rescue.py</code></th><td>Owner 控制面；仅确切的回环 Worker 存活 socket</td></tr>
 <tr><th scope="row"><code translate="no">models/gateway/agents/local_api.py</code>、<code translate="no">models/gateway/agents/dim.py</code></th><td>Owner 控制面；本机应用自己 API 的 Unix socket（Shelley、Avibe、Dim 守护进程），用来把网关写进它的设置</td></tr>
+<tr><th scope="row"><code translate="no">runtime/harnesses/antigravity/client.py</code></th><td>Owner 控制面；Antigravity App 自己的语言服务，端口取自它的 hub 文件，只连 127.0.0.1，带它的 CSRF 令牌</td></tr>
 <tr><th scope="row"><code translate="no">machines/peer.py</code>、<code translate="no">computer_use/providers/paired.py</code>、<code translate="no">security/remote_access.py</code></th><td>Owner 控制面；与 owner 连接的 OpenProgram 配对、探测，并把 computer_use 调用转发过去（带它的设备凭据），只用它链接里的地址，不走代理、不跟随重定向；一个只读取局域网地址的 UDP socket</td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/web_push.py</code></th><td>Owner 控制面；每次 POST 一条加密通知到白名单里的浏览器推送服务（Apple、Google、Mozilla、Microsoft 的 https 地址），不走代理、不跟随重定向</td></tr>
+<tr><th scope="row"><code translate="no">runtime/events/hook_handlers.py</code></th><td>Owner 控制面；http hook 只发到所有者写在 <code translate="no">config.json</code> 或已启用插件里的网址，从不由模型选择</td></tr>
+<tr><th scope="row"><code translate="no">operations/telemetry/exporters.py</code></th><td>Owner 控制面；OpenTelemetry 导出只发到所有者在设置或 <code translate="no">OTEL_EXPORTER_OTLP_*</code> 里指定的 OTLP collector，默认关闭，从不由模型选择</td></tr>
 </tbody>
 </table>
 <p class="note">发布要求：策略和地址测试、真实同步异步 socket 和 TLS 对端测试、DNS 重绑定防护、重定向和凭据来源测试、响应解压和超时清理、所有消费者已迁移、活跃非托管传输为零、仅限 Owner 的精确例外、doctor、审计和静态强制，以及消费者兼容性契约。</p>

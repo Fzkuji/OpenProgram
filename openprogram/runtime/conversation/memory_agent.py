@@ -17,6 +17,7 @@ from typing import Any
 
 from openprogram.models.usage import usage_scope
 from openprogram.models.usage.event import CALL_KIND_MEMORY
+from openprogram.runtime.agent.loop.loop import ITERATION_LIMIT_MESSAGE
 from openprogram.runtime.agent.loop.session import AgentSession
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import (
@@ -27,12 +28,24 @@ from openprogram.models.providers.types import (
     ToolResultMessage,
 )
 
-from openprogram.state.memory.writer_agent import AgentExecutionError, AgentResult
+from openprogram.state.memory.writer_agent import (
+    AgentExecutionError,
+    AgentResult,
+    WriterModelUnavailable,
+)
 
 logger = logging.getLogger(__name__)
 
 
 def _default_model(override: str | None) -> Model:
+    """The model a writer runs on.
+
+    ``override`` is the model asked for: the ``memory.writer.model``
+    setting, or the model the conversation being written was chatting
+    with. Without one (an organize pass, which belongs to no
+    conversation) it is the last used chat model, and when that does not
+    resolve, the default Agent's own model.
+    """
     from openprogram.runtime.conversation.model_tools import (
         load_agent_profile,
         resolve_model,
@@ -42,13 +55,14 @@ def _default_model(override: str | None) -> Model:
 
     spec = manager.get_default()
     profile = load_agent_profile(spec.id if spec is not None else "main")
-    own = profile.get("model")
-    if isinstance(own, dict):
-        own = own.get("id") or own.get("model")
-    if not override and not own:
-        # No model of the Agent's own: write on the last used model.
+    if not override:
         pair = background_model()
-        override = f"{pair[0]}/{pair[1]}" if pair else None
+        if pair:
+            try:
+                return resolve_model(profile, f"{pair[0]}/{pair[1]}")
+            except Exception as exc:  # noqa: BLE001 - a stale pick: the Agent's own model
+                logger.info("memory writer: last used model %s/%s unavailable (%s)",
+                            pair[0], pair[1], exc)
     return resolve_model(profile, override)
 
 
@@ -100,6 +114,15 @@ def _model_unusable(exc: AgentExecutionError) -> bool:
     # An exhausted usage plan is reported as a rate limit nobody should
     # wait out.
     return reason == "rate_limit" and exc.retryable is False
+
+
+def _not_offered(exc: AgentExecutionError) -> bool:
+    """A model refused as not offered, rather than a credential or a plan:
+    with every candidate refused so, there is no model to write on. A
+    rejected credential keeps its own reason, and an exhausted plan is
+    waited out."""
+    reason = str(getattr(exc.reason, "value", exc.reason) or "").lower()
+    return reason in ("invalid", "invalid_request")
 
 
 def _same(left: Model, right: Model) -> bool:
@@ -211,7 +234,9 @@ def _turn_records(messages: list[Any]) -> list[dict[str, Any]]:
 
 
 class OpenProgramAgent:
-    """Run a detached AgentSession on the default Agent's model, else the last used one."""
+    """Run a detached AgentSession on the model asked for (the setting, or
+    the conversation's own), else the last used one, else the default
+    Agent's; a model that cannot be used falls back along the same line."""
 
     def __init__(
         self,
@@ -221,14 +246,15 @@ class OpenProgramAgent:
     ) -> None:
         try:
             self.model = _default_model(model)
-        except Exception:
-            # A writer model that no longer resolves is a stale setting,
-            # not a reason to stop writing memory.
-            if not model:
-                raise
-            fallback = next(iter(_fallback_models()), None)
+        except Exception as exc:
+            # A writer model that no longer resolves is a stale setting or
+            # a conversation's retired model, not a reason to stop writing
+            # memory.
+            fallback = next(iter(_fallback_models()), None) if model else None
             if fallback is None:
-                raise
+                raise WriterModelUnavailable(
+                    f"no model to write memory on: {exc}"
+                ) from exc
             logger.warning(
                 "memory writer model %s is unavailable; writing on %s/%s",
                 model, fallback.provider, fallback.id,
@@ -255,6 +281,10 @@ class OpenProgramAgent:
                     if not any(_same(candidate, seen) for seen in tried)
                 ), None)
                 if fallback is None:
+                    if _not_offered(exc):
+                        raise WriterModelUnavailable(
+                            f"no model to write memory on: {exc}"
+                        ) from exc
                     raise
                 logger.warning(
                     "memory writer on %s/%s failed (%s); retrying on %s/%s",
@@ -307,7 +337,22 @@ class OpenProgramAgent:
                 "OpenProgram Agent ended without an assistant result",
                 turns, system_prompt=system_prompt, prompt=prompt,
             )
-        if final.stop_reason == "error":
+        stopped_at_limit = (
+            final.stop_reason == "error"
+            and ITERATION_LIMIT_MESSAGE in str(final.error_message or "")
+        )
+        if stopped_at_limit:
+            # Every edit was checked as it landed, so what the run wrote by
+            # its last step is a valid workspace. Keeping it is what any
+            # model needs: one that takes more steps than the cap would
+            # otherwise pay for the whole run and keep nothing, every time.
+            logger.info("memory writer on %s/%s stopped at %d steps; keeping its edits",
+                        self.model.provider, self.model.id, max_turns)
+        assistants = [
+            message for message in messages
+            if isinstance(message, AssistantMessage)
+        ]
+        if not stopped_at_limit and final.stop_reason == "error":
             raise AgentExecutionError(
                 final.error_message or "OpenProgram Agent failed",
                 turns,
@@ -315,12 +360,9 @@ class OpenProgramAgent:
                 prompt=prompt,
                 retryable=final.error_retryable,
                 reason=final.error_reason,
+                input_tokens=sum(m.usage.input for m in assistants),
+                output_tokens=sum(m.usage.output for m in assistants),
             )
-
-        assistants = [
-            message for message in messages
-            if isinstance(message, AssistantMessage)
-        ]
         text = "\n".join(
             block.text for block in final.content
             if isinstance(block, TextContent)
@@ -345,7 +387,7 @@ class OpenProgramAgent:
             anthropic_equivalent_cost_usd=cost or None,
             duration_ms=duration_ms,
             duration_api_ms=duration_ms,
-            stop_reason=final.stop_reason,
+            stop_reason="max_turns" if stopped_at_limit else final.stop_reason,
             session_id="memory-writer",
             turns=turns,
             system_prompt=system_prompt,

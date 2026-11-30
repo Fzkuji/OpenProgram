@@ -1,0 +1,240 @@
+"""Organize the Topic files that changed since the last organize pass.
+
+Writing only adds; organizing merges, splits and relinks. It is its own
+pass, never part of a write: the nightly scheduler runs it, and so does the
+idle watcher once enough writes have gathered (the thresholds in
+``runtime.state``). A pass reads the Git history of the memory, takes the
+Topic files changed since the commit the previous pass ran up to, adds the
+files those link to or are linked from, and organizes that set in chunks
+small enough for one run each. Nothing changed means no model call.
+
+The design follows Codex CLI's memories, whose consolidation phase reads
+only the diff since its last run and does not start when it is empty.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+from collections import Counter
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+from .management import load_memory_config, organize_topics
+from .management.config import MemoryConfig
+from .management.transaction import (
+    TransactionError,
+    git_commit_state,
+    workspace_write_lock,
+)
+from .markdown.syntax import LINK
+from .runtime.online import OnlineMemoryRuntime
+
+logger = logging.getLogger(__name__)
+
+#: With no pass recorded yet, the files changed by this many recent commits.
+FIRST_RUN_COMMITS = 20
+#: The most files one organize run is given.
+CHUNK_FILES = 8
+#: Linked files added to a scope, the most linked first.
+MAX_LINKED = 16
+
+
+def max_turns_for(files: int) -> int:
+    """Steps one organize run gets for ``files`` files."""
+    return min(8 + 3 * files, 60)
+
+
+def _git(root: Path, *args: str) -> str | None:
+    """A git command's output in ``root``, or None when it fails."""
+    try:
+        done = subprocess.run(
+            ["git", *args], cwd=root, capture_output=True,
+            text=True, encoding="utf-8", errors="replace",
+        )
+    except OSError:
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def head(root: Path) -> str | None:
+    value = _git(root, "rev-parse", "--verify", "-q", "HEAD")
+    return value.strip() if value else None
+
+
+def changed_topics(root: Path, since: str | None) -> set[str]:
+    """Topic files changed between ``since`` and HEAD that still exist.
+
+    Without a usable ``since``, the files the last
+    :data:`FIRST_RUN_COMMITS` commits touching Topics changed.
+    """
+    root = Path(root)
+    if since and _git(root, "cat-file", "-e", f"{since}^{{commit}}") is not None:
+        out = _git(root, "diff", "--name-only", since, "HEAD", "--", "topics/")
+    else:
+        out = _git(
+            root, "log", f"-n{FIRST_RUN_COMMITS}", "--name-only", "--format=",
+            "--", "topics/",
+        )
+    return {
+        line.strip() for line in (out or "").splitlines()
+        if line.strip().endswith(".md") and (root / line.strip()).is_file()
+    }
+
+
+def topic_links(root: Path) -> dict[str, set[str]]:
+    """Each Topic file's relative links to other Topic files."""
+    root = Path(root)
+    edges: dict[str, set[str]] = {}
+    for path in sorted((root / "topics").rglob("*.md")):
+        source = path.relative_to(root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for match in LINK.finditer(text):
+            target = match.group(2).strip().split("#", 1)[0]
+            if not target.endswith(".md") or "://" in target or target.startswith("/"):
+                continue
+            joined = os.path.normpath(os.path.join(os.path.dirname(source), target))
+            joined = joined.replace(os.sep, "/")
+            if joined.startswith("topics/") and joined != source:
+                edges.setdefault(source, set()).add(joined)
+    return edges
+
+
+def organize_scope(
+    root: Path, since: str | None, pending: Iterable[str] = (),
+) -> list[str]:
+    """What a pass organizes: the changed files, the files a previous pass
+    left, and up to :data:`MAX_LINKED` files linked to or from them."""
+    root = Path(root)
+    changed = changed_topics(root, since) | {
+        path for path in pending if (root / path).is_file()
+    }
+    if not changed:
+        return []
+    linked: Counter[str] = Counter()
+    for source, targets in topic_links(root).items():
+        for target in targets:
+            if source in changed and target not in changed and (root / target).is_file():
+                linked[target] += 1
+            if target in changed and source not in changed:
+                linked[source] += 1
+    extra = [
+        path for path, _ in sorted(linked.items(), key=lambda kv: (-kv[1], kv[0]))
+    ][:MAX_LINKED]
+    return sorted(changed | set(extra))
+
+
+def chunks(paths: list[str], size: int = CHUNK_FILES) -> list[list[str]]:
+    return [paths[index:index + size] for index in range(0, len(paths), size)]
+
+
+def organize_changed(
+    root: Path,
+    *,
+    agent: Any = None,
+    model: str | None = None,
+    force: bool = False,
+    now: datetime | None = None,
+    config: MemoryConfig | None = None,
+) -> dict[str, Any]:
+    """Organize what changed since the last pass. The caller holds the
+    workspace write lock.
+
+    Unforced, it does nothing until the write counters say a pass is due.
+    The counters, the commit the pass reached and the files it did not
+    finish are saved however the pass ends, so a failed pass waits for the
+    next trigger instead of running again on every write. A run that stops
+    at its step cap keeps its edits and counts as done.
+    """
+    root = Path(root)
+    now = now or datetime.now(timezone.utc)
+    runtime = OnlineMemoryRuntime(root, token_counter=len)
+    if not force and not runtime.organize_due(now):
+        return {"status": "not_due", "topics": 0, "changed_files": []}
+    from .budget import organize_capped
+
+    if organize_capped(root):
+        # This memory used today's organizing budget. Nothing is reset, so
+        # the pass is still due tomorrow and starts where it would have.
+        return {"status": "capped", "topics": 0, "changed_files": []}
+    state = runtime.store.load()
+    scope = organize_scope(root, state.last_organized_commit, state.organize_pending)
+    audit: list[dict[str, Any]] = []
+    left: list[str] = []
+    failure: BaseException | None = None
+    parts = chunks(scope)
+    done = 0
+    for index, part in enumerate(parts):
+        if index and organize_capped(root):
+            # The budget ran out mid-pass: the rest waits for tomorrow,
+            # first in line.
+            left = [path for rest in parts[index:] for path in rest]
+            break
+        try:
+            if agent is None:
+                from .writing import _agent
+
+                agent = _agent(model)
+            base = config or load_memory_config()
+            audit += organize_topics(
+                root, agent=agent, touched=set(part),
+                config=replace(base, max_turns=max_turns_for(len(part))),
+            )
+            git_commit_state(root, f"memory: organize {len(part)} topics")
+            done += 1
+        except Exception as exc:  # noqa: BLE001 - recorded below, retried next trigger
+            failure = exc
+            left = [path for rest in parts[index:] for path in rest]
+            logger.warning(
+                "memory: organizing %d topics failed, %d left for the next pass: %s",
+                len(part), len(left), exc,
+            )
+            break
+    state = runtime.store.load()
+    state.local_batches = 0
+    state.local_tokens = 0
+    state.write_commits_since_global = 0
+    state.last_global_at = now.isoformat()
+    state.last_organized_commit = head(root) or state.last_organized_commit
+    state.organize_pending = left
+    runtime.store.save(state)
+    if isinstance(failure, TransactionError) and failure.code == "CONCURRENT_UPDATE":
+        raise failure
+    from .writing import _changed_files
+
+    return {
+        "status": "failed" if failure is not None else "ok",
+        "topics": len(scope),
+        "runs": done,
+        "changed_files": _changed_files(audit),
+        **({"error": str(failure)} if failure is not None else {}),
+    }
+
+
+def organize_if_due(*, model: str | None = None) -> dict[str, Any]:
+    """The threshold trigger: organize the current memory when enough writes
+    have gathered. Reads one state file and returns when none have."""
+    from . import is_enabled, store
+
+    if not is_enabled():
+        return {"status": "disabled"}
+    root = store.ensure()
+    if not OnlineMemoryRuntime(root, token_counter=len).organize_due():
+        return {"status": "not_due"}
+    from .budget import organize_capped
+
+    if organize_capped(root):
+        return {"status": "capped"}
+    try:
+        with workspace_write_lock(root, timeout_s=5.0):
+            return organize_changed(root, model=model)
+    except TransactionError as exc:
+        if exc.code == "CONCURRENT_UPDATE":
+            return {"status": "busy"}
+        raise

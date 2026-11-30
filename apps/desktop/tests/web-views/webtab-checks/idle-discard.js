@@ -64,4 +64,81 @@ module.exports = async function checkIdleDiscard(t) {
     t.hooks.cleanupWindowContext(ctx);
     t.hooks.windows.delete(ctx.id);
   }
+  await checkLivePageBudget(t);
 };
+
+// Per-window budget: with many tabs open, at most LIVE_PAGE_CAP Pages keep a
+// renderer; the least recently used idle ones sleep at once and wake with
+// their URL, icon and scroll position. Pages in use never sleep for it.
+async function checkLivePageBudget(t) {
+  const win = t.fakeWindow(962);
+  const ctx = t.registerContext("budget-window", win);
+  const bounds = { x: 0, y: 0, width: 800, height: 600 };
+  const cap = t.hooks.idleDiscard.liveCap;
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const live = () => t.hooks.idleDiscard.livePages(ctx).length;
+  let peak = 0;
+  async function open(id) {
+    const record = t.hooks.ensureView(ctx, id, `https://site.test/${id}`);
+    t.generatedNativeRecords.at(-1).controls[0].resolve();
+    await record.navigation?.promise;
+    return record;
+  }
+  async function show(id) {
+    t.hooks.syncVisibleViews(ctx, [{ id, bounds }]);
+    const record = ctx.views.get(id);
+    if (record?.navigation) {
+      t.generatedNativeRecords.at(-1).controls.at(-1).resolve();
+      await record.navigation.promise;
+    }
+    await settle();
+    peak = Math.max(peak, live());
+  }
+  try {
+    t.assert.equal(cap, 8, "the window budget matches the renderer's eight live web panes");
+    const held = await open("tab-held");
+    held.controlPayload = { session_id: "agent" }; // an Agent works in it: never put to sleep
+    held.lastUsedAt = 0;
+    const scrolled = await open("tab-0");
+    // The fake page answers the scroll read the hidden Page makes.
+    const scripts = [];
+    scrolled.view.webContents.executeJavaScriptInIsolatedWorld = (_world, [{ code }]) => {
+      scripts.push(code);
+      return Promise.resolve(code.startsWith("[") ? [0, 1234] : undefined);
+    };
+    scrolled.faviconUrl = "data:image/png;base64,ICON";
+    await show("tab-0");
+    for (let i = 1; i < 30; i += 1) {
+      await open(`tab-${i}`);
+      await show(`tab-${i}`);
+      t.assert.ok(live() <= cap, `${i + 2} tabs open: ${live()} live Pages`);
+    }
+    t.assert.ok(peak <= cap, "the live-Page count never passes the budget");
+    t.assert.ok(ctx.views.has("tab-held"), "a Page in use stays live past the budget");
+    t.assert.ok(ctx.views.has("tab-29"), "the shown Page stays live");
+    t.assert.equal(ctx.sleepingViews.size + live(), 31, "every tab is either live or asleep");
+    const asleep = ctx.sleepingViews.get("tab-0");
+    t.assert.equal(asleep.url, "https://site.test/tab-0");
+    t.assert.equal(asleep.faviconUrl, "data:image/png;base64,ICON", "the icon is kept");
+    t.assert.deepEqual({ ...asleep.scroll }, { x: 0, y: 1234 }, "the scroll position is kept");
+
+    // Back to the first tab: it wakes where it was, and another Page sleeps.
+    await show("tab-0");
+    const woken = ctx.views.get("tab-0");
+    t.assert.ok(woken && woken !== scrolled, "showing a sleeping tab recreates its Page");
+    t.assert.equal(woken.faviconUrl, "data:image/png;base64,ICON");
+    t.assert.ok(live() <= cap);
+    const restored = [];
+    woken.view.webContents.executeJavaScriptInIsolatedWorld = (_world, [{ code }]) => {
+      restored.push(code);
+      return Promise.resolve();
+    };
+    t.generatedNativeRecords.at(-1).emitWebContents("did-navigate");
+    t.assert.equal(woken.faviconUrl, "data:image/png;base64,ICON", "reloading where it slept keeps the icon");
+    t.generatedNativeRecords.at(-1).emitWebContents("did-finish-load");
+    t.assert.deepEqual(restored, ["scrollTo(0, 1234)"], "and its scroll position");
+  } finally {
+    t.hooks.cleanupWindowContext(ctx);
+    t.hooks.windows.delete(ctx.id);
+  }
+}

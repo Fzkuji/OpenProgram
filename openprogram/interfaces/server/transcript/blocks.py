@@ -98,6 +98,9 @@ def project_blocks(row_id: str, stored: list) -> tuple[list[dict], list[dict], s
                 drawn["id"] = f"tool:{index}"
             if block.get("provider_executed") is True:
                 drawn["provider_executed"] = True
+            if isinstance(block.get("mcp_app"), dict):
+                # The call's MCP App view (extensions/mcp/apps.py), drawn in its card.
+                drawn["mcp_app"] = block["mcp_app"]
             blocks.append(drawn)
             if tool in AGENTIC_TOOL_NAMES:
                 continue

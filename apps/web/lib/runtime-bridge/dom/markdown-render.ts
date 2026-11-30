@@ -13,13 +13,6 @@ npmMarked.use(...proseMarkdown, mathMarkdown);
 // works with any marked from 7 on.
 npmMarked.use(markedFootnote() as unknown as MarkedExtension);
 
-export function escHtml(s: unknown): string {
-  if (typeof s !== "string") s = String(s ?? "");
-  const div = document.createElement("div");
-  div.textContent = s as string;
-  return div.innerHTML;
-}
-
 /** Tags dropped whole (contents included) when they appear in rendered
  *  markdown. `<script>` inserted via innerHTML never executes, but the
  *  rest of these do their damage without a parser run. */

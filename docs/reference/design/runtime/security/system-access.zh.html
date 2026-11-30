@@ -65,6 +65,7 @@
 <li>用户选择“Set up all OpenProgram access”，或某行的“Request authorization”/“Open System Settings”。页面挂载、重连、轮询、历史回放和模型输出都不会发请求；唯一的自动动作是工具等待打开时的设置引导。</li>
 <li>后端按执行者串行化原生请求，用指定 runtime 请求后重新检查。macOS 仍可能弹多个对话框，UI 逐项报告结果。</li>
 <li>操作前 Worker 做一次新报告，只为缺失的必需能力创建持久的 <code translate="no">system_access</code> 等待。调用需要哪项操作由工具回答：<code translate="no">computer_use</code> 由目标的 provider 回答，经运行时用 <code translate="no">register_operation_source</code> 装入的来源，所以宿主不点名任何目标。列出应用或显示器、浏览器目标和其他机器都不需要。</li>
+<li>对话里的等待只有一行：按系统设置里的名字写缺哪些面板（<code translate="no">settings_label</code>、<code translate="no">settings_label_zh</code>），写这一步要操作的应用（等待的 <code translate="no">target_app</code>），加一个“授权”按钮，为所有缺失的能力启动引导。在别的电脑上看只有这行字，没有按钮。</li>
 <li>回到应用触发只读刷新。授权后等待经 Worker 对账解除，同一执行从检查点继续：没有伪造回答、重试或新执行。</li>
 </ol>
 <table class="stack fixed">
@@ -102,7 +103,7 @@
 <tr><th scope="row">面板</th><td>打开确切的隐私面板（<code translate="no">Privacy_ScreenCapture</code>、<code translate="no">Privacy_Accessibility</code>）</td></tr>
 <tr><th scope="row">窗口</th><td>无边框、不激活的浮动面板，居中贴在系统设置窗口下方；屏幕下方没有空间时盖在窗口底边上。每 0.2 秒跟随窗口移动，窗口不在屏幕上时隐藏。用 <code translate="no">CGWindowListCopyWindowInfo</code> 按 <code translate="no">com.apple.systempreferences</code> 的 pid 找系统设置窗口</td></tr>
 <tr><th scope="row">图标</th><td>runtime 应用的图标，是一个 <code translate="no">NSDraggingSource</code>，把应用的文件 URL 拖进列表。第二行提示：应用已在列表里就打开开关</td></tr>
-<tr><th scope="row">身份</th><td>一个短命的辅助进程，用 worker 运行的同一个可执行文件启动（<code translate="no">openprogram.host.system_access.guide</code>），所以它给出的图标和它检查的授权都属于 macOS 授权的那个身份</td></tr>
+<tr><th scope="row">身份</th><td>一个由 worker 启动的短命辅助进程（<code translate="no">openprogram.host.system_access.guide</code>），macOS 把它的检查算在 worker 的应用上。辅助进程是普通解释器（runtime 启动器会把每次启动都记成这个版本的一次启动），所以 worker 把自己的应用 bundle 放在 <code translate="no">OPENPROGRAM_GRANTED_APP</code> 里交给它：图标就是这个 bundle。不在应用 bundle 里的 worker 只打开设置面板</td></tr>
 <tr><th scope="row">关闭</th><td>授权后（每 1.5 秒重新检查）、点 ×、系统设置关闭、或 10 分钟后。授权后开始这一批中下一个缺失项；其他方式关闭则结束这一批</td></tr>
 <tr><th scope="row">批次</th><td>同时只有一个引导；新的请求替换正在运行的。对话框类能力（日历、提醒事项、麦克风、摄像头）保留 macOS 自己的对话框，没有引导</td></tr>
 </tbody>
@@ -112,6 +113,8 @@
 
 <h2 id="identity-and-recovery">身份和恢复</h2>
 <ul>
+<li>macOS 把一个进程的隐私检查算在它的“负责进程”上，默认是启动它的那个应用。从终端、编辑器或别的智能体里启动的 worker 会按调用方的授权检查，打开 OpenProgram 的开关也没用。</li>
+<li>所以 worker 不管怎么启动都由自己负责：launchd 本来就这样启动服务；分离启动（<code translate="no">openprogram worker start</code>）会放弃调用方的归属（<code translate="no">responsibility_spawnattrs_setdisclaim</code>）。</li>
 <li>macOS 的检查和请求都经已签名的 runtime bundle <code translate="no">ai.openprogram.runtime</code>。源码检出可回落到开发解释器。已安装的 App 绝不注册裸 <code translate="no">python3</code>；匿名的 <code translate="no">python3</code>、<code translate="no">node</code> 和过期缓存路径都不是身份。</li>
 <li>读取状态、启动对账、重试和重复事件都不运行 <code translate="no">tccutil</code>，也不重置其他应用。</li>
 <li>经验证的过期回执可授权一次针对固定 OpenProgram bundle 身份的显式迁移；系统调用前写入的标记防止循环。其他情况（未验证代码、未知检查、要求未变、辅助功能迁移、其他应用）都走系统设置。</li>

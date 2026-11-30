@@ -177,6 +177,7 @@
 <tbody>
 <tr><th scope="row">Transports</th><td>stdio, Streamable HTTP, SSE. Remote auth: static bearer, OAuth 2.1 PKCE.</td></tr>
 <tr><th scope="row">Tools, resources, prompts, sampling</th><td>Implemented. Resource and prompt meta tools reuse the persistent client; MCP prompts synchronize with the slash-command registry. Sampling returns a structured error without a configured host model.</td></tr>
+<tr><th scope="row">MCP Apps</th><td>Tool views from <code translate="no">ui://</code> resources render in the Web tool card: <a href="mcp-apps.html">MCP Apps</a>.</td></tr>
 <tr><th scope="row">Management</th><td>Add, remove and restart act on the selected client with no worker restart. <code translate="no">server_status()</code> and server details give ready, error and auth status, tool count and masked credentials.</td></tr>
 <tr><th scope="row">Concurrency limit</th><td><code translate="no">MCPClient._call_lock</code> serializes calls to one server; one slow tool blocks the others on it.</td></tr>
 <tr><th scope="row">Tool list limit</th><td>Read once at startup; <code translate="no">tools/list_changed</code> is not handled.</td></tr>

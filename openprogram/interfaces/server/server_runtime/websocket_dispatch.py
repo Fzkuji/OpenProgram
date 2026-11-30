@@ -7,6 +7,7 @@ import time
 import uuid
 
 from .. import server as state
+from .slow_replies import note_ws_action
 
 _log = logging.getLogger(__name__)
 
@@ -447,6 +448,7 @@ async def _handle_ws_command(ws, cmd: dict):
             # chat send included) waited this long. Naming the slow action
             # traces a send acknowledged late to what held the socket.
             elapsed = time.monotonic() - started
+            note_ws_action(action, elapsed, side=action in CONCURRENT_ACTIONS)
             if elapsed >= SLOW_ACTION_SECONDS:
                 _log.warning(
                     "ws action %s took %.1fs (session %s); %s",

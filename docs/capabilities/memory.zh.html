@@ -16,8 +16,8 @@
 <tbody>
 <tr><th scope="row">手动编辑</th><td>服务端按五分钟合并检查点，容差 15 秒。截止时间跨重启保留，不依赖编辑器开着。保留每段编辑之前的状态。</td></tr>
 <tr><th scope="row">后台写入</th><td>单独提交，以来源会话命名</td></tr>
-<tr><th scope="row">写入触发的重新整理</th><td>单独提交</td></tr>
-<tr><th scope="row">夜间整理</th><td>每拆分一个文件、每归档一个文件夹各一次提交：有多篇笔记的公司、人或项目会有自己的文件夹，<code translate="no">openprogram memory regroup</code> 可随时执行</td></tr>
+<tr><th scope="row">整理</th><td>写入积累几次后运行，每批至多 8 个 Topic 一次提交；只看上次以来改动过的 Topic</td></tr>
+<tr><th scope="row">夜间整理</th><td>归档一次提交，每拆分一个文件、每归档一个文件夹各一次提交：同一家公司、同一个人或项目的笔记放进同一个文件夹，只剩一篇笔记的文件夹退回上一级，<code translate="no">openprogram memory regroup</code> 可随时执行</td></tr>
 <tr><th scope="row">agent 的 <code translate="no">memory_update</code></th><td>单独提交，以会话命名</td></tr>
 <tr><th scope="row">OpenProgram 之外的编辑</th><td>在下次写入前单独提交，恢复某次写入不会带上它们</td></tr>
 </tbody>
@@ -29,7 +29,9 @@
 <thead class="sr"><tr><th scope="col">问题</th><th scope="col">自动修复</th></tr></thead>
 <tbody>
 <tr><th scope="row">写入模型不可用（登录被拒、套餐无权限、模型不存在、额度用尽）</th><td>切换到默认 agent 的模型，再到最近使用的模型</td></tr>
-<tr><th scope="row">编辑未通过格式检查</th><td>退回就地修复最多三次，然后整轮重做一次</td></tr>
+<tr><th scope="row">完全没有可写的模型</th><td>所有对话的写入暂停，直到你登录或选好模型；不跳过任何内容</td></tr>
+<tr><th scope="row">某份记忆的整理上限已到</th><td>这份记忆到明天前不再整理，之后继续；写入照常。见<a href="memory-settings.zh.html#daily-token-cap">每日整理上限</a></td></tr>
+<tr><th scope="row">编辑未通过格式检查</th><td>退回就地修复，然后整轮重做一次，全部在这次写入的一份步数额度内；修了没变化的不再重复</td></tr>
 <tr><th scope="row">你或别的工具写的 Topic 文件</th><td>按原样记住：能被搜到，也能被召回，标“added by person”或“outside file”代替来源。记忆从不改写别的工具写的文件；不是文本的文件在记忆页列一次，其余记忆照常</td></tr>
 <tr><th scope="row">手写引用一条消息</th><td>段落末尾加脚注，来源写 <code translate="no">[关键词](/s/&lt;会话&gt;#&lt;消息&gt;)</code>：会话 ID 在<strong>复制链接</strong>得到的链接末尾（只保留 <code translate="no">/s/…</code> 部分），消息 ID 是在上下文图里选中这条消息的节点后<strong>复制 ID</strong> 得到的内容。关闭记忆的对话不能引用。</td></tr>
 </tbody>

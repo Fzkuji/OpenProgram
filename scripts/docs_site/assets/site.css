@@ -777,6 +777,54 @@ main.content:has(> article.doc) { padding-left: var(--s5); padding-right: var(--
 .doc .grid .ask { background: var(--tint); color: var(--acc); font-weight: var(--w-strong); }
 .doc .grid .deny { background: var(--no-tint); color: var(--no); font-weight: var(--w-strong); }
 .doc .grid tbody + tbody tr:first-child > * { border-top: 12px solid var(--bg); }
+/* ---------- counts and shares ----------
+   Count tiles, share bars and the heat grid of a coverage table. A bar is an SVG
+   whose viewBox width is the total, so every rect width is a count; its words sit
+   beside it. Fills, in order: full, partial, worth evaluating, out of scope, none. */
+.doc .tiles { list-style: none; padding: 0; max-width: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s3); margin: 0 0 var(--s4); }
+.doc .tiles > li { margin: 0; padding: var(--s3) var(--s4); border: 1px solid var(--hair); border-radius: var(--radius); font-size: var(--fs-note); color: var(--soft); line-height: 1.4; }
+.doc .tiles b { display: block; font-size: var(--fs-title); line-height: 1.2; font-weight: var(--w-strong); color: var(--tx); margin-bottom: var(--s1); }
+.doc figure:has(> .bar) { margin: 0 0 var(--s3); }
+.doc svg.bar { height: 12px; border-radius: 6px; overflow: hidden; }
+.doc svg.bar-row { display: inline-block; vertical-align: middle; width: 72px; height: 6px; border-radius: 3px; margin-right: var(--s2); }
+.doc .s-full { fill: var(--acc); background: var(--acc); }
+.doc .s-part { fill: color-mix(in srgb, var(--acc) 40%, var(--bg)); background: color-mix(in srgb, var(--acc) 40%, var(--bg)); }
+.doc .s-eval { fill: var(--soft); background: var(--soft); }
+.doc .s-out { fill: var(--line); background: var(--line); }
+.doc .s-nobody, .doc .s-track { fill: var(--hair); background: var(--hair); }
+.doc .legend { list-style: none; padding: 0; max-width: none; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); font-size: var(--fs-note); color: var(--soft); margin: 0 0 var(--s5); }
+.doc .legend > li { margin: 0; display: inline-flex; align-items: center; gap: var(--s2); }
+.doc .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.doc td.count { white-space: nowrap; }
+@container (min-width: 641px) {
+  .doc table.gaps { table-layout: fixed; }
+  .doc .gaps thead th:nth-child(1) { width: 26%; }
+  .doc .gaps thead th:nth-child(2) { width: 16%; }
+  .doc .gaps thead th:nth-child(3) { width: 20%; }
+}
+/* Heat grid: one column per subject, the first one highlighted; each cell keeps
+   its mark as text (copy, Markdown, screen readers) and draws it as a square. */
+.doc .heat-scroll { overflow-x: auto; overscroll-behavior-x: contain; }
+.doc table.heat { table-layout: fixed; min-width: 640px; margin: 0 0 var(--s3); font-size: var(--fs-note); line-height: 1.5; }
+.doc .heat thead th { color: var(--soft); font-weight: var(--w-normal); vertical-align: bottom; }
+.doc .heat thead th + th { width: 24px; padding: var(--s2) 0; text-align: center; }
+.doc .heat thead th + th span { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; }
+.doc .heat thead th:nth-child(2) { color: var(--acc); font-weight: var(--w-strong); }
+.doc .heat :is(th, td):nth-child(2) { background: var(--tint); }
+.doc .heat tbody th { padding-right: var(--s3); }
+.doc .heat tbody th summary { min-height: 24px; }
+.doc .heat td { padding: calc(var(--s2) + 4px) 0 0; text-align: center; font-size: 0; line-height: 0; }
+.doc .heat :is(thead th:first-child, tbody th) { position: sticky; left: 0; z-index: 1; background: var(--bg); }
+.doc :is(.heat td, .mk)::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px; box-sizing: border-box; }
+.doc .mk { font-size: 0; line-height: 0; }
+.doc :is(.heat td, .mk).full::before { background: var(--acc); }
+.doc :is(.heat td, .mk).part::before { background: linear-gradient(135deg, var(--acc) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--acc); }
+.doc :is(.heat td, .mk).gated::before { box-shadow: inset 0 0 0 1.5px var(--acc); }
+.doc :is(.heat td, .mk).none::before { background: color-mix(in srgb, var(--soft) 18%, transparent); }
+@container (max-width: 640px) {
+  .doc .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .doc table.heat { min-width: 600px; }
+}
 /* ---------- folding ---------- */
 .doc details { margin: 0 0 var(--s3); }
 .doc .note + details { margin-top: var(--s6); }

@@ -1,0 +1,141 @@
+import { describe, it } from "node:test";
+import { RuleTester } from "eslint";
+import tsParser from "@typescript-eslint/parser";
+
+import plugin from "../../scripts/lint/plugin.mjs";
+
+RuleTester.describe = describe;
+RuleTester.it = it;
+RuleTester.itOnly = it.only;
+
+const tester = new RuleTester({
+  languageOptions: {
+    parser: tsParser,
+    ecmaVersion: "latest",
+    sourceType: "module",
+    parserOptions: { ecmaFeatures: { jsx: true } },
+  },
+});
+const rule = (name) => plugin.rules[name];
+
+tester.run("no-shell-route-subscription", rule("no-shell-route-subscription"), {
+  valid: [
+    `import { useRouter } from "next/navigation"; function Nav() { const router = useRouter(); return null; }`,
+    `function usePathname() { return "/"; } function Nav() { usePathname(); return null; }`,
+    `import { usePathname } from "next/navigation";
+     function Leaf() {
+       // shell-route: the active link is drawn from the route
+       const pathname = usePathname();
+       return pathname;
+     }`,
+    `import { useSearchParams as q } from "next/navigation"; function A() { q(); /* shell-route: query picks the pane */ }`,
+  ],
+  invalid: [
+    {
+      code: `import { usePathname } from "next/navigation"; function Sidebar() { const p = usePathname(); return p; }`,
+      errors: [{ messageId: "route", data: { name: "usePathname" } }],
+    },
+    {
+      code: `import { useSearchParams as q, useSelectedLayoutSegments } from "next/navigation";
+             function A() { q(); useSelectedLayoutSegments(); }`,
+      errors: [{ messageId: "route" }, { messageId: "route" }],
+    },
+    {
+      code: `import { usePathname } from "next/navigation";
+             // shell-route:
+             function A() { usePathname(); }`,
+      errors: [{ messageId: "route" }],
+    },
+  ],
+});
+
+tester.run("no-intl-in-render", rule("no-intl-in-render"), {
+  valid: [
+    `const format = new Intl.DateTimeFormat("en", { hour: "2-digit" }); function Row({ at }) { return format.format(at); }`,
+    `function formatAt(at) { return new Date(at).toLocaleTimeString([], { hour: "2-digit" }); }`,
+    `function Row({ n }) { return n.toLocaleString(); }`,
+    `const cache = new Map(); export function formatter(locale) { if (!cache.has(locale)) cache.set(locale, new Intl.NumberFormat(locale)); return cache.get(locale); }`,
+  ],
+  invalid: [
+    {
+      code: `function Row({ at }) { return new Intl.DateTimeFormat("en").format(at); }`,
+      errors: [{ messageId: "intl", data: { name: "DateTimeFormat" } }],
+    },
+    {
+      code: `const Row = memo(({ at }) => <span>{new Date(at).toLocaleTimeString([], { hour: "2-digit" })}</span>);`,
+      errors: [{ messageId: "locale", data: { name: "toLocaleTimeString" } }],
+    },
+    {
+      code: `function useWhen(at) { const label = (t) => new Date(t).toLocaleString(undefined, { month: "short" }); return label(at); }`,
+      errors: [{ messageId: "locale" }],
+    },
+    {
+      code: `export default function Page() { const f = useMemo(() => new Intl.RelativeTimeFormat("en"), []); return f; }`,
+      errors: [{ messageId: "intl" }],
+    },
+  ],
+});
+
+tester.run("no-layout-read-in-layout-effect", rule("no-layout-read-in-layout-effect"), {
+  valid: [
+    `function A() { useEffect(() => { el.getBoundingClientRect(); }, []); }`,
+    `function A() { useLayoutEffect(() => { el.style.width = "1px"; el.scrollTop = 0; }, []); }`,
+    `function A() { useLayoutEffect(() => { el.offsetWidth = 3; }, []); }`,
+    `function A() {
+       // layout-read: the popover must open at the anchor before the first paint
+       useLayoutEffect(() => {
+         const rect = anchor.getBoundingClientRect();
+         place(rect, anchor.offsetHeight);
+       }, []);
+     }`,
+    `function A() { React.useLayoutEffect(() => { const w = el.clientWidth; /* layout-read: caret must be placed before paint */ }); }`,
+  ],
+  invalid: [
+    {
+      code: `function A() { useLayoutEffect(() => { setW(el.getBoundingClientRect().width); }, []); }`,
+      errors: [{ messageId: "read", data: { name: "getBoundingClientRect()" } }],
+    },
+    {
+      code: `function A() { React.useLayoutEffect(() => { const s = getComputedStyle(el); const h = el.scrollHeight; }); }`,
+      errors: [{ messageId: "read" }, { messageId: "read" }],
+    },
+    {
+      code: `function A() { useLayoutEffect(() => { const measure = () => el.offsetWidth + el.clientHeight; measure(); }); }`,
+      errors: [{ messageId: "read" }, { messageId: "read" }],
+    },
+    {
+      code: `function A() { useLayoutEffect(() => { window.getComputedStyle(el); el.getClientRects(); /* layout-read: */ }); }`,
+      errors: [{ messageId: "read" }, { messageId: "read" }],
+    },
+  ],
+});
+
+tester.run("no-local-storage-write", rule("no-local-storage-write"), {
+  valid: [
+    `const v = localStorage.getItem("k");`,
+    `const n = window.localStorage.length; const k = localStorage.key(0);`,
+    `if (typeof localStorage !== "undefined") read();`,
+    `function f(localStorage) { localStorage.setItem("k", "v"); }`,
+    `const o = { localStorage: 1 }; o.localStorage = 2;`,
+    `let s: typeof localStorage | null = null;`,
+    `import { writeLocal } from "@/lib/storage/local-storage"; writeLocal("k", "v");`,
+  ],
+  invalid: [
+    {
+      code: `localStorage.setItem("k", "v");`,
+      errors: [{ messageId: "write", data: { name: "setItem" } }],
+    },
+    {
+      code: `window.localStorage.removeItem("k"); globalThis.localStorage.clear();`,
+      errors: [{ messageId: "write", data: { name: "removeItem" } }, { messageId: "write", data: { name: "clear" } }],
+    },
+    {
+      code: `(localStorage as Storage).setItem("k", "v"); localStorage["setItem"]("k", "v");`,
+      errors: [{ messageId: "write" }, { messageId: "write" }],
+    },
+    {
+      code: `let storage; storage = window.localStorage; persist({ storage: createJSONStorage(() => localStorage) });`,
+      errors: [{ messageId: "alias" }, { messageId: "alias" }],
+    },
+  ],
+});
