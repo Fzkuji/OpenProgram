@@ -53,14 +53,24 @@ stop_app() {
   pkill -KILL -f openprogram-desktop 2>/dev/null || true
   wait "$app_process" 2>/dev/null || true
   # The next App checks the same port: a worker of this run still answering
-  # there would pass its health check before its own seed is unpacked.
+  # there would pass its health check before its own seed is unpacked. A worker
+  # that is shutting down can miss one request and answer the next, so the port
+  # must stay silent for five seconds in a row.
+  local silent=0
   for _attempt in $(seq 1 30); do
-    curl -fsS "http://127.0.0.1:$health_port/healthz" >/dev/null 2>&1 || return 0
+    if curl -fsS --max-time 2 "http://127.0.0.1:$health_port/healthz" >/dev/null 2>&1; then
+      silent=0
+    else
+      silent=$((silent + 1))
+      test "$silent" -lt 5 || return 0
+    fi
     sleep 1
   done
+  # Everything this install started runs from under its home.
+  pkill -KILL -f "$home/" 2>/dev/null || true
   pkill -KILL -f 'openprogram worker run' 2>/dev/null || true
   sleep 1
-  if curl -fsS "http://127.0.0.1:$health_port/healthz" >/dev/null 2>&1; then
+  if curl -fsS --max-time 2 "http://127.0.0.1:$health_port/healthz" >/dev/null 2>&1; then
     fail "a worker still answers on port $health_port after the App was stopped"
   fi
 }
