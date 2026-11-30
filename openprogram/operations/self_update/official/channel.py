@@ -78,6 +78,11 @@ def pointer_name() -> str:
     return LATEST if os.environ.get(POINTER_VARIABLE, "").strip().lower() in ("latest", LATEST) else ANNOUNCED
 
 
+def _proxy_status(status: str) -> bool:
+    """A code past 599 is no server's answer: a local proxy invents it when its upstream connection fails."""
+    return status.isdigit() and int(status) >= 600
+
+
 @dataclass(frozen=True)
 class LayerRef:
     manifest: str
@@ -385,7 +390,7 @@ class HttpTransport(Transport):
                 or "it did not finish"
             if status in ("403", "410"):  # The CDN address expired: ask GitHub again.
                 self._final.pop(pack, None)
-            elif status not in ("", "000") and not status.startswith("5"):
+            elif status not in ("", "000", "429") and not status.startswith("5") and not _proxy_status(status):
                 # Not a dropped connection or a server hiccup: asking again gets the same answer.
                 break
         target.unlink(missing_ok=True)

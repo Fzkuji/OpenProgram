@@ -105,6 +105,13 @@ check_desktop_entry() {
 # --- inside a clean container -------------------------------------------------
 inside() {
   export DEBIAN_FRONTEND=noninteractive
+  if test -n "${OPENPROGRAM_APT_MIRROR:-}"; then
+    # GitHub's x86_64 runners reach Ubuntu's own archive only some of the time;
+    # the mirror next to them always answers.
+    sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#$OPENPROGRAM_APT_MIRROR/#g" \
+      /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+  fi
+  printf 'Acquire::Retries "5";\n' >/etc/apt/apt.conf.d/80-retries
   apt-get update
   apt-get install --no-install-recommends --yes ca-certificates curl procps xvfb "/dist/$OPENPROGRAM_DEB"
   # The package may depend on Git; the App must also work on a machine without it.
@@ -156,6 +163,10 @@ if test -z "$appimage"; then
   printf 'No AppImage for %s: checking the deb package alone.\n' "$arch"
 fi
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
+apt_mirror=
+if test "${GITHUB_ACTIONS:-}" = true && test "$arch" = x86_64; then
+  apt_mirror=http://azure.archive.ubuntu.com/ubuntu
+fi
 
 for image in ubuntu:22.04 ubuntu:24.04; do
   printf '=== %s\n' "$image"
@@ -164,5 +175,6 @@ for image in ubuntu:22.04 ubuntu:24.04; do
     --mount "type=bind,src=$script,dst=/smoke-linux-desktop.sh,readonly" \
     --env "OPENPROGRAM_DEB=$deb" \
     --env "OPENPROGRAM_APPIMAGE=$appimage" \
+    --env "OPENPROGRAM_APT_MIRROR=$apt_mirror" \
     "$image" bash /smoke-linux-desktop.sh --inside
 done

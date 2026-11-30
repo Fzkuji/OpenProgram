@@ -101,7 +101,7 @@
 <tr><th scope="row">缺什么</th><td>仓库里没有对应 Git blob 的源文件；运行中版本或 base 里不存在同路径同大小文件的前端和运行时文件，存在的经哈希校验后直接收用；运行中的 App 里不存在同路径同大小文件的外壳文件</td></tr>
 <tr><th scope="row">分片的文件</th><td>只下载本机旧版本（同路径，大小不限）在同一偏移处没有的分片。分片在对象库里拼回整个文件，校验整个文件的 sha256，然后删掉分片</td></tr>
 <tr><th scope="row">下载</th><td>对每个包的下载地址发 HTTP Range 请求。GitHub 重定向到支持 Range 的 CDN；每个包只跟随一次重定向，每一跳都检查主机。相距不到 64 KiB 的范围合并，每个包最多 32 个请求，6 个并行。中断后从 <code translate="no">&lt;runtime&gt;/objects/</code> 里已保存的对象续传</td></tr>
-<tr><th scope="row">上限</th><td>每个响应以该范围的大小为上限；服务器回 206 以外的任何状态就不再请求它，只有连接中断、5xx 和过期的 CDN 地址才重试。每个对象经过以 tree 给出的大小为上限的流解压，不管帧头声称多大，再按 sha256 校验</td></tr>
+<tr><th scope="row">上限</th><td>每个响应以该范围的大小为上限；服务器回 206 以外的任何状态就不再请求它，只有连接中断、429、5xx、本机代理自造的 599 以上状态码和过期的 CDN 地址才重试。每个对象经过以 tree 给出的大小为上限的流解压，不管帧头声称多大，再按 sha256 校验</td></tr>
 <tr><th scope="row">组装</th><td>在更新控制器下进行。用运行时层写出 base（文件系统支持写时复制就克隆，否则复制）。缺的 blob 写进 Git，用临时索引重建 tree，必须等于发布的 tree id，再以固定元数据提交到 <code translate="no">refs/heads/release</code>；<code translate="no">refs/openprogram/official/&lt;github sha&gt;</code> 记下它对应的 GitHub 提交</td></tr>
 <tr><th scope="row">新 App</th><td>试运行之前，在 App 旁边的隐藏文件夹 <code translate="no">.&lt;App 名&gt;.update/</code> 里拼出新 App，和 App 在同一个盘，不管数据在哪个盘：重建链接，文件取自对象库，或从运行中的 App 复制并校验哈希，Windows 卸载程序一并带上</td></tr>
 <tr><th scope="row">它的检查</th><td>macOS <code translate="no">codesign --verify --deep --strict</code>、运行中 App 的团队和版本；Windows 与运行中 App 主体相同的 Authenticode，未签名的 App 要求 <code translate="no">NotSigned</code>；Linux 是可执行的 ELF 文件。之后移到那里的 <code translate="no">staged/</code>，记入 <code translate="no">&lt;runtime&gt;/shell/staged.json</code>；失败不改动任何东西</td></tr>

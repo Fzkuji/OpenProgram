@@ -812,6 +812,22 @@ def test_a_server_that_ignores_the_range_is_not_asked_again(tmp_path):
         httpd.shutdown()
 
 
+
+def test_a_code_a_local_proxy_invents_is_asked_again(tmp_path, monkeypatch):
+    transport = channels.HttpTransport("http://127.0.0.1:1")
+    transport._final["pack-0123456789ab.pack"] = "http://127.0.0.1:1/pack-0123456789ab.pack"
+    answers = iter(["618", "206"])
+
+    def fake_curl(*arguments, timeout):
+        status = next(answers)
+        target = Path(arguments[arguments.index("--output") + 1])
+        target.write_bytes(b"x" * 10 if status == "206" else b"")
+        return subprocess.CompletedProcess(arguments, 0, status.encode(), b"")
+
+    monkeypatch.setattr(transport, "_curl", fake_curl)
+    [piece] = transport.spans("pack-0123456789ab.pack", [objects.Span(0, 10, (("a", 0, 10),))], tmp_path)
+    assert piece.read_bytes() == b"x" * 10
+
 def test_a_pointer_lists_the_older_packs_its_reused_trees_are_in(world):
     first = world.publish()
     world.publish({"openprogram/module.py": "number = 3\n"})
