@@ -1,6 +1,6 @@
 <title>Subscription policy</title>
-<meta name="description" content="A vendor is reached through its official API with a key, through a plan sign-in OpenProgram offers for Codex, Copilot, Gemini and Grok, or through its own program as an outside agent; Anthropic only by API key.">
-<meta name="covers" content="openprogram/models/auth/provider_policy.py openprogram/runtime/harnesses/antigravity/agy.py">
+<meta name="description" content="A vendor is reached through its official API with a key, through a plan sign-in OpenProgram offers for Codex, Copilot, Gemini and Grok, or through its own program as an outside agent; Claude plan sign-in is handled by Claude Code.">
+<meta name="covers" content="openprogram/models/auth/provider_policy.py openprogram/runtime/harnesses/claude_code/sign_in.py openprogram/runtime/harnesses/antigravity/agy.py">
 <h1>Subscription policy</h1>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Way</th><th scope="col">Rule</th></tr></thead>
@@ -8,9 +8,13 @@
 <tr><th scope="row">API</th><td>The vendor's official API with a key the person got from the vendor, billed to their API account</td></tr>
 <tr><th scope="row">Plan sign-in</th><td>OpenProgram signs in to the plan itself for the four providers below and calls the plan's endpoint with that sign-in</td></tr>
 <tr><th scope="row">Vendor program</th><td>The vendor's own program, run as an outside agent: Codex app-server, Claude Code, Gemini CLI over ACP, the Antigravity app and its <code translate="no">agy</code> CLI run headless (<a href="../../../../models/third-party-harnesses.html">Third-Party Harnesses</a>). The program signs in and talks to the vendor; OpenProgram talks to the program</td></tr>
-<tr><th scope="row">Anthropic</th><td>Only the official API with a key; a Claude subscription credential is refused (<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/models/auth/provider_policy.py"><code translate="no">provider_policy.py</code></a>). A Claude plan is used through Claude Code</td></tr>
+<tr><th scope="row">Anthropic</th><td>OpenProgram's direct Anthropic API integration uses an API key (<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/models/auth/provider_policy.py"><code translate="no">provider_policy.py</code></a>). Claude Code signs in to and uses the Claude plan</td></tr>
 </tbody>
 </table>
+
+<h2 id="claude-code-sign-in">Claude Code plan sign-in</h2>
+<p><a href="https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products">Anthropic's Claude Code documentation</a> permits products to run the published CLI with each user's own sign-in and direct billing. Following <a href="https://github.com/yetone/magpie/blob/b5c5bc2a990522f8d6ab2de26b172cf97bf913bb/internal/provider/claude_signin.go">Magpie's sign-in entry</a>, the settings button launches <code translate="no">claude auth login</code>. The CLI handles the browser and callback and keeps credentials in its default configuration or the one named by <code translate="no">CLAUDE_CONFIG_DIR</code>.</p>
+<p>Only the local owner can start sign-in, one attempt at a time. The harness list refreshes after the CLI exits successfully. Settings reports when the command is missing or exits unsuccessfully, or when three minutes elapse. The conversation's Harness menu then offers Claude Code to run whole turns with Claude Code's own models and sign-in.</p>
 
 <h2 id="antigravity">Antigravity's Terms</h2>
 <p>Since 1 December 2026, clause 6 of Google's Antigravity Terms lets another harness run the unmodified official <code translate="no">agy</code> CLI, headless <code translate="no">agy -p</code> included. OpenProgram runs it as a conversation's engine and as a helper of the <code translate="no">agent</code> tool (<a href="../../integrations/harness-engines.html#antigravity-agy">Harness Engines</a>), under the clause's conditions:</p>

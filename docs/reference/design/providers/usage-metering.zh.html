@@ -84,12 +84,18 @@
 <thead class="sr"><tr><th scope="col">表</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">usage_events</code></th><td>只追加事件。索引：时间、模型加时间、会话、类型加时间、job、Goal、预留、预算范围；<code translate="no">request_id</code> 唯一</td></tr>
+<tr><th scope="row"><code translate="no">usage_hourly</code></th><td>每个事件按 UTC 小时，按模型、提供方、类型、标签和凭据累加。<code translate="no">AFTER INSERT</code> 触发器在写入的进程里（包括子进程）加上每个新事件；事件写入后不再改动，所以它始终准确。第一次在写锁下从 <code translate="no">usage_events</code> 填满，记在 <code translate="no">usage_derived</code></td></tr>
 <tr><th scope="row"><code translate="no">usage_requests</code></th><td>Goal 请求回执：<code translate="no">prepared</code>、<code translate="no">started</code>、<code translate="no">settled</code>、<code translate="no">released</code></td></tr>
 <tr><th scope="row"><code translate="no">route_events</code></th><td>故障切换。不是用量，聚合不读</td></tr>
 <tr><th scope="row"><code translate="no">probe_events</code></th><td>OpenProgram 为自身发出的请求：<a href="auth/credential-validation-unification.zh.html">探测日志</a>。不是用量</td></tr>
 <tr><th scope="row"><code translate="no">prefix_baselines</code></th><td>每个提示缓存通道上一次得到回复的请求，下一次请求与它比较。不是用量</td></tr>
 </tbody>
 </table>
+<p>分组和过滤全是 <code translate="no">usage_hourly</code> 列的 <code translate="no">query()</code>，窗口里整小时的部分从这张表读，两头不满一小时的部分从 <code translate="no">usage_events</code> 累加，在同一个快照里完成。</p>
+<ul>
+<li>设置页打开时读的一个月，是约 720 小时的行而不是每一次调用：几毫秒，不再是一秒多。</li>
+<li>按会话分组、按 job 或 execution 过滤的查询读事件表。</li>
+</ul>
 <p class="note">同时改事件和预留的步骤先提交事件，中途停止时敞口仍被占住，并有事件可供识别，绝不会有花费却无记录。</p>
 
 <details>

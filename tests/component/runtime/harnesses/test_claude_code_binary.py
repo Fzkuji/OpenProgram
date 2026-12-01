@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 from openprogram.runtime.harnesses.claude_code import client
@@ -91,3 +92,62 @@ def test_a_version_answer_is_kept_while_the_file_is_the_same(tmp_path, monkeypat
     assert client.version_of(str(binary)) == "2.1.5"
     assert client.version_of(str(binary)) == "2.1.5"
     assert calls == [str(binary)]
+
+
+def _windows(monkeypatch, tmp_path):
+    """A Windows user's folders under ``tmp_path``: the platform says win32 and the
+    environment names APPDATA and LOCALAPPDATA there, with nothing on PATH."""
+    home = tmp_path / "home"
+    roaming, local = home / "AppData" / "Roaming", home / "AppData" / "Local"
+    for folder in (roaming, local):
+        folder.mkdir(parents=True)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APPDATA", str(roaming))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.delenv("CLAUDE_APP_DIR", raising=False)
+    monkeypatch.delenv("OPENPROGRAM_CLAUDE_BINARY", raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(client, "_login_dirs", lambda: [])
+    return home, roaming, local
+
+
+def _program(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("MZ")
+    path.chmod(0o755)
+    return path
+
+
+def test_on_windows_the_claude_apps_builds_and_the_native_installers_exe_are_found(tmp_path, monkeypatch):
+    """claude.exe, not a bare ``claude``: the Claude app keeps its builds in
+    %APPDATA%\\Claude\\claude-code\\<version>, the native installer in ~\\.local\\bin."""
+    home, roaming, _local = _windows(monkeypatch, tmp_path)
+    old = _program(roaming / "Claude" / "claude-code" / "2.1.9" / "claude.exe")
+    new = _program(roaming / "Claude" / "claude-code" / "2.1.330" / "claude.exe")
+    native = _program(home / ".local" / "bin" / "claude.exe")
+    _program(home / ".local" / "bin" / "claude")  # never run on Windows: CreateProcess refuses it
+    assert client.app_dir() == roaming / "Claude"
+    assert client.app_binaries() == [new, old]
+    assert client.installs() == [str(new), str(old), str(native)]
+    assert client.installed_version(str(new)) == "2.1.330"
+
+
+def test_on_windows_npms_install_is_found_and_its_cmd_runs_through_cmd_exe(tmp_path, monkeypatch):
+    _home, roaming, _local = _windows(monkeypatch, tmp_path)
+    npm = roaming / "npm"
+    shim = _program(npm / "claude.cmd")
+    assert client.installs() == [str(shim)]
+    monkeypatch.setenv("COMSPEC", r"C:\Windows\system32\cmd.exe")
+    assert client.stream_args(str(shim))[:4] == [r"C:\Windows\system32\cmd.exe", "/c", str(shim), "-p"]
+    assert client.stream_args(r"C:\x\claude.exe")[:2] == [r"C:\x\claude.exe", "-p"]
+
+
+def test_on_windows_the_program_npms_sh_shim_runs_is_found(tmp_path, monkeypatch):
+    """What a failed npm install left (the sh shim alone) still leads to Claude Code's own exe."""
+    _home, roaming, _local = _windows(monkeypatch, tmp_path)
+    npm = roaming / "npm"
+    exe = _program(npm / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe")
+    (npm / "claude").write_text('#!/bin/sh\nbasedir=$(dirname "$0")\n'
+                                'exec "$basedir/node_modules/@anthropic-ai/claude-code/bin/claude.exe"   "$@"\n')
+    assert [os.path.normpath(p) for p in client.installs()] == [os.path.normpath(str(exe))]

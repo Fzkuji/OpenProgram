@@ -290,7 +290,7 @@ writer=controller</pre>
 <thead><tr><th scope="col">Step</th><th scope="col">Action</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">quiescing</code> 1</th><td>Wait up to 10 minutes for no running task; checkpoint what runs with <code translate="no">delivery/restart.py</code>. Give up at 30 minutes.</td></tr>
-<tr><th scope="row">2</th><td>Probe the old version once; the doctor rows that probe checks and the subsystems are the reference. Only <code translate="no">/healthz</code> or identity failing aborts.</td></tr>
+<tr><th scope="row">2</th><td>Probe the old version once; the doctor rows that probe checks and the subsystems are the reference. Only <code translate="no">/healthz</code> or identity failing aborts. The old version is waited on for up to five minutes rather than cut off at the 20 seconds a candidate request gets: it is often being replaced for being slow, and a slow answer is still one a rollback can return to.</td></tr>
 <tr><th scope="row"><code translate="no">activating</code> 3</th><td>Write <code translate="no">switching</code>, <code translate="no">enter_maintenance</code> with a deadline. Owner messages and scheduled or always-on wakes go to <code translate="no">self-updates/held/</code> (<code translate="no">control/held_turns.py</code>): “Switching versions; this runs as soon as that finishes.” The verifier source stays admitted.</td></tr>
 <tr><th scope="row">4</th><td>Checkpoint anything started since step 1.</td></tr>
 <tr><th scope="row">5</th><td>Journal <code translate="no">{update, from, to, generation}</code>; stop the worker without unloading its service definition.</td></tr>

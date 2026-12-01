@@ -1,6 +1,7 @@
 """Owner-confirmed recovery uses the saved controller without a chat turn."""
 import json
 import os
+import signal
 import sys
 import subprocess
 import threading
@@ -438,6 +439,15 @@ def test_public_repair_waits_for_restarted_worker_web_readiness(recoverable, mon
             children.append(proc)
         return proc
     monkeypatch.setattr(subprocess, "Popen", popen)
+    # macOS starts the worker with posix_spawn, as its own responsible process.
+    from openprogram.host._platform import own_responsibility
+    native_spawn = own_responsibility.spawn
+    def spawn(argv, **kwargs):
+        proc = native_spawn(argv, **kwargs)
+        if child_code in argv:
+            children.append(proc)
+        return proc
+    monkeypatch.setattr(own_responsibility, "spawn", spawn)
     original_command = supervisor._installer_command
     watcher = None
     def command(argument, directory, sha, mode, **kwargs):
@@ -472,7 +482,9 @@ def test_public_repair_waits_for_restarted_worker_web_readiness(recoverable, mon
         assert len(v.v.runner.list_jobs("p1")) == 1
     finally:
         for proc in children:
-            proc.terminate()
-            proc.wait(timeout=5)
+            os.kill(proc.pid, signal.SIGTERM)
+            until = time.monotonic() + 5
+            while proc.poll() is None and time.monotonic() < until:
+                time.sleep(0.02)
         if watcher:
             watcher.join(timeout=10)

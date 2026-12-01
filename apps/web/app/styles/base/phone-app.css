@@ -429,18 +429,56 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   --f7-navbar-title-font-size: 20px;
 }
 
-/* The bar's edge as Telegram's chat list draws it (ChatListNavigationBar:
-   EdgeEffectView, tint 0.85, edge 54pt, 14pt past the bar): the page's own
-   colour at 85% over the whole bar, so nothing shows through under the
-   status bar or the title, then a 54px fade below the buttons. */
+/* The bar's edge as Telegram's (EdgeEffectView, ChatControllerNode): the
+   page's colour at 85% from the top of the screen to the top of the bar's
+   buttons, then its 80pt edge curve (EdgeEffectView.generateEdgeGradient),
+   so it is mostly gone by the buttons' bottom. */
 .ios .phone-app .page { --phone-edge-color: var(--f7-page-bg-color); }
 .ios .phone-app .page:has(> :is(.phone-conversation-body, .phone-details-panel, .phone-route-body)) { --phone-edge-color: var(--bg-primary); }
-.ios .phone-app .navbar .navbar-bg { height: calc(100% + 14px); }
+.ios .phone-app .navbar .navbar-bg { height: calc(100% + 20px); }
 .ios .phone-app .navbar .navbar-bg::before {
-  mask-image: linear-gradient(to bottom, black calc(100% - 54px), transparent 100%);
+  /* VariableBlurView(maxBlurRadius: 1.0), ending 24pt above the edge's end. */
+  bottom: 24px;
+  backdrop-filter: blur(1px);
+  mask-image: linear-gradient(to bottom,
+    rgb(0 0 0 / 1) calc(100% - 80px),
+    rgb(0 0 0 / 0.958) calc(100% - 67.2px),
+    rgb(0 0 0 / 0.917) calc(100% - 61.4px),
+    rgb(0 0 0 / 0.875) calc(100% - 58.0px),
+    rgb(0 0 0 / 0.829) calc(100% - 54.9px),
+    rgb(0 0 0 / 0.736) calc(100% - 49.9px),
+    rgb(0 0 0 / 0.625) calc(100% - 45.4px),
+    rgb(0 0 0 / 0.509) calc(100% - 41.0px),
+    rgb(0 0 0 / 0.389) calc(100% - 36.2px),
+    rgb(0 0 0 / 0.255) calc(100% - 30.6px),
+    rgb(0 0 0 / 0) 100%);
 }
 .ios .phone-app .navbar .navbar-bg::after {
   background-image: linear-gradient(to bottom,
-    color-mix(in srgb, var(--phone-edge-color) 85%, transparent) calc(100% - 54px),
-    transparent 100%);
+    color-mix(in srgb, var(--phone-edge-color) 85%, transparent) calc(100% - 80px),
+    color-mix(in srgb, var(--phone-edge-color) 81.4%, transparent) calc(100% - 67.2px),
+    color-mix(in srgb, var(--phone-edge-color) 77.9%, transparent) calc(100% - 61.4px),
+    color-mix(in srgb, var(--phone-edge-color) 74.4%, transparent) calc(100% - 58.0px),
+    color-mix(in srgb, var(--phone-edge-color) 70.5%, transparent) calc(100% - 54.9px),
+    color-mix(in srgb, var(--phone-edge-color) 62.6%, transparent) calc(100% - 49.9px),
+    color-mix(in srgb, var(--phone-edge-color) 53.1%, transparent) calc(100% - 45.4px),
+    color-mix(in srgb, var(--phone-edge-color) 43.3%, transparent) calc(100% - 41.0px),
+    color-mix(in srgb, var(--phone-edge-color) 33.1%, transparent) calc(100% - 36.2px),
+    color-mix(in srgb, var(--phone-edge-color) 21.7%, transparent) calc(100% - 30.6px),
+    color-mix(in srgb, var(--phone-edge-color) 0%, transparent) 100%);
 }
+
+/* A chat's name sits on the same glass as the bar's buttons, as Telegram's
+   chat header: Back, the name's capsule and Details make one row. */
+.ios .phone-app .phone-conversation .navbar .title {
+  height: 44px;
+  line-height: 44px;
+  min-width: 0;
+  padding: 0 18px;
+  box-sizing: border-box;
+  border-radius: 64px;
+  backdrop-filter: saturate(180%) blur(16px);
+  box-shadow: var(--f7-glass-shadow);
+  background-color: var(--f7-glass-bg-color);
+}
+.ios .phone-app .phone-conversation .navbar .title:has(.subtitle) { line-height: 22px; padding-top: 4px; }

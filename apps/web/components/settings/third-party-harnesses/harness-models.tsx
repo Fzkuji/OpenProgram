@@ -36,7 +36,7 @@ import { SELECT_TRIGGER, SimpleSelect, type SimpleSelectGroup, type SimpleSelect
 import { Switch } from "@/components/ui/switch";
 import { HoverTip } from "@/components/ui/tooltip";
 import { api } from "@/lib/net/api";
-import { jsonFetch } from "@/lib/net/fetch-client";
+import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -254,6 +254,7 @@ export function HarnessModels() {
                     options={options}
                   />
                 </SettingsRow>
+                {row.id === "claude_code" && <ClaudePlanSignIn />}
                 {tierRows}
                 {row.harness && (
                   <SettingsRow label={text("Also in the Terminal", "也用于终端")}>
@@ -272,6 +273,43 @@ export function HarnessModels() {
           );
         })}
       </div>
+    </>
+  );
+}
+
+function ClaudePlanSignIn() {
+  const { text } = useTranslation();
+  const client = useQueryClient();
+  const [waiting, setWaiting] = useState(false);
+  const [result, setResult] = useState("");
+  async function signIn() {
+    setWaiting(true);
+    setResult("");
+    try {
+      await jsonFetch("/api/harnesses/claude-code/sign-in", { method: "POST" });
+      setResult(text("Signed in to Claude Code.", "已登录 Claude Code。"));
+      void client.invalidateQueries({ queryKey: ["harnesses"] });
+    } catch (error) {
+      const code = error instanceof HttpError ? error.code : "";
+      setResult(code === "not_installed" ? text("Install Claude Code first.", "请先安装 Claude Code。")
+        : code === "local_owner_required" ? text("Sign in from OpenProgram on this computer.", "请在本机打开 OpenProgram 登录。")
+        : code === "sign_in_in_progress" ? text("A sign-in is already open.", "已有登录正在进行。")
+        : code === "sign_in_timeout" ? text("Sign-in timed out. Try again or run claude auth login in a terminal.", "登录超时。请重试，或在终端运行 claude auth login。")
+        : text("Claude Code could not finish sign-in. Try again or run claude auth login in a terminal.", "Claude Code 未完成登录。请重试，或在终端运行 claude auth login。"));
+    } finally {
+      setWaiting(false);
+    }
+  }
+  return (
+    <>
+      <SettingsRow label={text("Claude Subscription", "Claude 订阅")}>
+        <Button variant="elevated" size="sm" disabled={waiting} onClick={() => void signIn()}>
+          {waiting ? text("Waiting for browser…", "等待浏览器授权…") : text("Sign In", "登录")}
+        </Button>
+      </SettingsRow>
+      {(waiting || result) && <FieldDescription role="status">{waiting
+        ? text("Finish signing in in the browser Claude Code opens.", "请在 Claude Code 打开的浏览器中完成登录。")
+        : result}</FieldDescription>}
     </>
   );
 }

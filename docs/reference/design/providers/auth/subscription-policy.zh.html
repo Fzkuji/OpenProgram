@@ -1,6 +1,6 @@
 <title>订阅政策</title>
-<meta name="description" content="厂商通过官方 API 加 key、通过 OpenProgram 为 Codex、Copilot、Gemini、Grok 提供的套餐登录，或通过它自己的程序作为外部 Agent 接入；Anthropic 只用 API key。">
-<meta name="covers" content="openprogram/models/auth/provider_policy.py openprogram/runtime/harnesses/antigravity/agy.py">
+<meta name="description" content="厂商通过官方 API 加 key、通过 OpenProgram 为 Codex、Copilot、Gemini、Grok 提供的套餐登录，或通过它自己的程序作为外部 Agent 接入；Claude 套餐由 Claude Code 登录。">
+<meta name="covers" content="openprogram/models/auth/provider_policy.py openprogram/runtime/harnesses/claude_code/sign_in.py openprogram/runtime/harnesses/antigravity/agy.py">
 <h1>订阅政策</h1>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方式</th><th scope="col">规则</th></tr></thead>
@@ -8,9 +8,13 @@
 <tr><th scope="row">API</th><td>厂商的官方 API，用本人从厂商拿到的 key，按 API 账户计费</td></tr>
 <tr><th scope="row">套餐登录</th><td>下面四个 provider 由 OpenProgram 自己登录套餐，并用这个登录调用套餐的端点</td></tr>
 <tr><th scope="row">厂商程序</th><td>厂商自己的程序，作为外部 Agent 运行：Codex app-server、Claude Code、经 ACP 的 Gemini CLI、Antigravity App 和无头运行的 <code translate="no">agy</code> CLI（<a href="../../../../models/third-party-harnesses.zh.html">第三方 Harness</a>）。由程序登录并和厂商通信，OpenProgram 只和程序通信</td></tr>
-<tr><th scope="row">Anthropic</th><td>只用官方 API 加 key；Claude 订阅凭据会被拒绝（<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/models/auth/provider_policy.py"><code translate="no">provider_policy.py</code></a>）。Claude 套餐通过 Claude Code 使用</td></tr>
+<tr><th scope="row">Anthropic</th><td>OpenProgram 自己调用 Anthropic API 时用 API key（<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/models/auth/provider_policy.py"><code translate="no">provider_policy.py</code></a>）。Claude 套餐由 Claude Code 登录和使用</td></tr>
 </tbody>
 </table>
+
+<h2 id="claude-code-sign-in">Claude Code 套餐登录</h2>
+<p><a href="https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products">Anthropic 的 Claude Code 文档</a>允许产品运行原版 Claude Code，由用户本人登录并直接向 Anthropic 结算。参照 <a href="https://github.com/yetone/magpie/blob/b5c5bc2a990522f8d6ab2de26b172cf97bf913bb/internal/provider/claude_signin.go">Magpie 的登录入口</a>，设置里的按钮启动 <code translate="no">claude auth login</code>。浏览器和回调由 CLI 处理，凭据留在 CLI 自己的默认配置目录或 <code translate="no">CLAUDE_CONFIG_DIR</code> 指定的配置中。</p>
+<p>本机所有者才能发起登录，同一时间允许一次。CLI 退出成功后刷新 Harness 列表。命令未安装、登录失败或三分钟内未完成时，设置页显示结果。之后可在对话的 Harness 菜单选择 Claude Code，用它自己的模型和订阅登录运行整轮对话。</p>
 
 <h2 id="antigravity">Antigravity 的条款</h2>
 <p>自 2026 年 12 月 1 日起，Google Antigravity 条款第 6 条允许别的 Harness 运行未经修改的官方 <code translate="no">agy</code> CLI，包括无头的 <code translate="no">agy -p</code>。OpenProgram 把它用作对话的引擎和 <code translate="no">agent</code> 工具的助手（<a href="../../integrations/harness-engines.zh.html#antigravity-agy">Harness 引擎</a>），并遵守这一条的条件：</p>

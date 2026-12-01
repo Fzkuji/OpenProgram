@@ -294,7 +294,8 @@ def _instance_worker_pid(target: ProbeTarget) -> int | None:
 
 def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, observation_entry: str | None = None,
                   observation_bytes: int = _OBSERVATION_BYTES, *, require_loaded: bool = False,
-                  target: ProbeTarget | None = None, through_health: bool = False) -> dict:
+                  target: ProbeTarget | None = None, through_health: bool = False,
+                  patient: bool = False) -> dict:
     """Probe the worker; its identity is the installed revision it serves.
 
     ``require_loaded`` additionally requires the worker's startup revision to
@@ -303,7 +304,9 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
     that is only whether this worker is up and who it is. With an
     ``observation_entry`` the result also carries ``doctor``: each doctor row
     the probe read mapped to whether it was OK, the baseline for the
-    regression rule (empty through health).
+    regression rule (empty through health). Each request may take up to 20
+    seconds or, ``patient``, all that is left of ``timeout``: a worker that
+    answers slowly is still answering.
     """
     import httpx
     from openprogram.host.security.backend_endpoint import read_active_web_access, read_web_token, create_owner_challenge_proof
@@ -325,6 +328,9 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
             raise TimeoutError
         return seconds
 
+    def request_timeout():
+        return remaining() if patient else min(20, remaining())
+
     try:
         remaining()
         if target.state_dir is None and get_active_profile() is not None:
@@ -335,12 +341,12 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
         token = target.token or read_web_token(target.state_dir)
         security = OutboundSecurityConfig(owner_exceptions=(OwnerURLException(consumer="runtime.local_probe", origin=origin),))
         with safe_client("runtime.local_probe", configured_origin=origin, security=security,
-                         timeout=min(20, remaining()), overall_timeout=remaining()) as client:
+                         timeout=request_timeout(), overall_timeout=remaining()) as client:
             headers = {"Authorization": f"Bearer {token}", "Origin": origin}
             def bounded_get(path, *, authenticated=True, params=None, limit=1_048_576):
                 request_headers = headers if authenticated else {}
                 with client.stream("GET", origin + path, headers=request_headers, params=params,
-                                   timeout=min(20, remaining()), follow_redirects=False) as response:
+                                   timeout=request_timeout(), follow_redirects=False) as response:
                     # The managed transport asks for gzip/deflate; the limit
                     # below bounds the decoded body either way.
                     if response.headers.get("content-encoding", "identity").lower() not in {

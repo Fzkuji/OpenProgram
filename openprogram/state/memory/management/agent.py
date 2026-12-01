@@ -356,12 +356,10 @@ def _run_agent(
         error = _commit_turn(workspace, baseline, audit)
         if error is not None and not budget.next():
             # Nothing installed and nothing left to redo it with. The turns
-            # stay unmarked, so the batch is still owed to memory, and a
-            # writer is a model: the next try writes different edits.
+            # stay unmarked, so the batch is still owed to memory.
             raise TransactionError(
                 "COMMIT_REJECTED",
                 f"edits were rejected and the step budget is spent: {error}",
-                retryable=True,
             )
         if error is not None:
             # A rejected turn was rolled back, so the pre-repair stage is the
@@ -391,7 +389,6 @@ def _run_agent(
                 raise TransactionError(
                     "COMMIT_REJECTED",
                     f"repair edits were rejected too: {repair_error}",
-                    retryable=True,
                 )
         if final_output is not None:
             final_output.append(result.text)

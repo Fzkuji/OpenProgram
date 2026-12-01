@@ -82,10 +82,20 @@ def _provider(item: Item) -> Optional[str]:
 
 
 def claude_app_dir() -> Path:
-    """Where the Claude desktop app keeps its data."""
+    """Where the Claude desktop app keeps its data, and its Claude Code builds:
+    ``CLAUDE_APP_DIR``, else ~/Library/Application Support/Claude, %APPDATA%\\Claude on
+    Windows, ~/.config/Claude on Linux."""
+    import sys
     if os.environ.get("CLAUDE_APP_DIR"):
         return Path(os.environ["CLAUDE_APP_DIR"])
-    return Path.home() / "Library" / "Application Support" / "Claude"
+    home = Path.home()
+    if sys.platform == "darwin":
+        return home / "Library" / "Application Support" / "Claude"
+    folder = "APPDATA" if sys.platform == "win32" else "XDG_CONFIG_HOME"
+    value = os.environ.get(folder) or ""
+    if value and os.path.isabs(value):
+        return Path(value) / "Claude"
+    return (home / "AppData" / "Roaming" if sys.platform == "win32" else home / ".config") / "Claude"
 
 
 def _claude_items(app_dir: Path, transcripts: dict[str, Path], archived: set[str]) -> list[Item]:

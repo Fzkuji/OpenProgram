@@ -22,6 +22,7 @@ from __future__ import annotations
 import atexit
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -103,6 +104,52 @@ CREATE INDEX IF NOT EXISTS ix_usage_execution ON usage_events(execution_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_usage_request ON usage_events(request_id) WHERE request_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_usage_reservation ON usage_events(reservation_id);
 CREATE INDEX IF NOT EXISTS ix_usage_budget_scope ON usage_events(budget_scope_id);
+
+-- Every event summed into its UTC hour, by the columns panels group and
+-- filter by. Events are never changed once written, so the trigger keeps it
+-- exact in every process that writes; query() reads whole hours from here
+-- and only the partial hours at a window's edges from usage_events.
+CREATE TABLE IF NOT EXISTS usage_hourly (
+    hour INTEGER NOT NULL,
+    model_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    call_kind TEXT NOT NULL,
+    call_label TEXT,
+    credential_id TEXT,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    total_tokens INTEGER NOT NULL,
+    cost_total REAL NOT NULL,
+    unknown_cost_events INTEGER NOT NULL,
+    events INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_usage_hourly ON usage_hourly(
+    hour, model_id, provider, call_kind, IFNULL(call_label, char(0)), IFNULL(credential_id, char(0)));
+CREATE TRIGGER IF NOT EXISTS usage_hourly_add AFTER INSERT ON usage_events BEGIN
+    INSERT INTO usage_hourly VALUES (
+        CAST(NEW.ts / 3600 AS INTEGER), NEW.model_id, NEW.provider, NEW.call_kind,
+        NEW.call_label, NEW.credential_id,
+        COALESCE(NEW.input_tokens, 0), COALESCE(NEW.output_tokens, 0),
+        COALESCE(NEW.cache_read_tokens, 0), COALESCE(NEW.cache_write_tokens, 0),
+        MAX(COALESCE(NEW.total_tokens, 0), COALESCE(NEW.input_tokens, 0) + COALESCE(NEW.output_tokens, 0)
+            + COALESCE(NEW.cache_read_tokens, 0) + COALESCE(NEW.cache_write_tokens, 0)),
+        COALESCE(NEW.cost_total, 0),
+        CASE WHEN COALESCE(NEW.cost_source, 'unknown') = 'unknown' THEN 1 ELSE 0 END, 1)
+    ON CONFLICT (hour, model_id, provider, call_kind, IFNULL(call_label, char(0)), IFNULL(credential_id, char(0)))
+    DO UPDATE SET
+        input_tokens = input_tokens + excluded.input_tokens,
+        output_tokens = output_tokens + excluded.output_tokens,
+        cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+        cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+        total_tokens = total_tokens + excluded.total_tokens,
+        cost_total = cost_total + excluded.cost_total,
+        unknown_cost_events = unknown_cost_events + excluded.unknown_cost_events,
+        events = events + 1;
+END;
+-- Names the derived tables that have been filled from usage_events.
+CREATE TABLE IF NOT EXISTS usage_derived (name TEXT PRIMARY KEY);
 
 -- The last answered request on each prompt-cache lane (session, kind of
 -- call, label, agent, branch), as models/usage/prefix_fingerprint.py
@@ -220,6 +267,49 @@ _GROUP_EXPR = {
     "day": "CAST(ts / 86400 AS INTEGER)",
     "hour": "CAST(ts / 3600 AS INTEGER)",
 }
+
+# The same tokens over ``usage_hourly``, for the ones it holds.
+_HOURLY_GROUP_EXPR = {
+    "model_id": "model_id",
+    "provider": "provider",
+    "call_kind": "call_kind",
+    "call_label": "call_label",
+    "credential_id": "credential_id",
+    "day": "hour / 24",
+    "hour": "hour",
+}
+
+# One event's sums, as usage_events rows add up: a row written before the
+# recorder counted cached tokens in its total (DeepSeek: cache reads above the
+# "total") reads as the sum of its parts, the larger of the two.
+_EVENT_SUMS = (
+    "SUM(input_tokens) AS input_tokens, "
+    "SUM(output_tokens) AS output_tokens, "
+    "SUM(cache_read_tokens) AS cache_read_tokens, "
+    "SUM(cache_write_tokens) AS cache_write_tokens, "
+    "SUM(MAX(COALESCE(total_tokens, 0), COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) "
+    "+ COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0))) AS total_tokens, "
+    "SUM(cost_total) AS cost_total, "
+    "SUM(CASE WHEN COALESCE(cost_source, 'unknown') = 'unknown' THEN 1 ELSE 0 END) AS unknown_cost_events, "
+    "COUNT(*) AS events"
+)
+_HOURLY_SUMS = (
+    "SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, "
+    "SUM(cache_read_tokens) AS cache_read_tokens, SUM(cache_write_tokens) AS cache_write_tokens, "
+    "SUM(total_tokens) AS total_tokens, SUM(cost_total) AS cost_total, "
+    "SUM(unknown_cost_events) AS unknown_cost_events, SUM(events) AS events"
+)
+_HOURLY_FILL = (
+    "CAST(ts / 3600 AS INTEGER), model_id, provider, call_kind, call_label, credential_id, "
+    "COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), "
+    "COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_write_tokens), 0), "
+    "SUM(MAX(COALESCE(total_tokens, 0), COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) "
+    "+ COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0))), "
+    "COALESCE(SUM(cost_total), 0), "
+    "SUM(CASE WHEN COALESCE(cost_source, 'unknown') = 'unknown' THEN 1 ELSE 0 END), COUNT(*)"
+)
+_METRICS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+            "total_tokens", "cost_total", "unknown_cost_events", "events")
 
 
 MOVED_TABLES = ("budget_scopes", "job_admissions", "job_finalizations", "usage_reservations")
@@ -340,6 +430,7 @@ class UsageLedger:
                 conn.execute("PRAGMA synchronous=NORMAL")
                 self._migrate_usage_columns(conn)
                 conn.executescript(_SCHEMA)
+                self._fill_hourly(conn)
             except sqlite3.Error as exc:
                 try:
                     conn.rollback()
@@ -381,6 +472,26 @@ class UsageLedger:
             baseline_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(prefix_baselines)")}
             if baseline_columns and "family" not in baseline_columns:
                 conn.execute("ALTER TABLE prefix_baselines ADD COLUMN family TEXT")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    @staticmethod
+    def _fill_hourly(conn: sqlite3.Connection) -> None:
+        """Sum the events written before ``usage_hourly`` existed into it, once.
+
+        Under the write lock, so no event lands between the rebuild and the
+        trigger that keeps it from then on."""
+        if conn.execute("SELECT 1 FROM usage_derived WHERE name = 'usage_hourly'").fetchone():
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not conn.execute("SELECT 1 FROM usage_derived WHERE name = 'usage_hourly'").fetchone():
+                conn.execute("DELETE FROM usage_hourly")
+                conn.execute(f"INSERT INTO usage_hourly SELECT {_HOURLY_FILL} FROM usage_events "
+                             "GROUP BY 1, 2, 3, 4, 5, 6")
+                conn.execute("INSERT INTO usage_derived (name) VALUES ('usage_hourly')")
             conn.commit()
         except Exception:
             conn.rollback()
@@ -688,8 +799,81 @@ class UsageLedger:
         ``_GROUP_EXPR`` (``day``/``hour`` are time buckets). ``filters`` maps
         an equality column to a value; ``execution_ids`` keeps the events of
         those executions (none at all for an empty set). Unknown group_by
-        tokens are ignored."""
+        tokens are ignored.
+
+        When every group and filter is one ``usage_hourly`` holds, the whole
+        hours of the window come from it and only the partial hours at its
+        two edges are summed from the events, so a month reads ~720 hours of
+        rows instead of every call."""
         group_by = [g for g in (group_by or []) if g in _GROUP_EXPR]
+        filters = {col: val for col, val in (filters or {}).items() if col in _COLUMNS}
+        hourly = (execution_ids is None and all(g in _HOURLY_GROUP_EXPR for g in group_by)
+                  and all(col in _HOURLY_GROUP_EXPR for col in filters))
+        parts: list[tuple[str, list]] = []
+        if hourly:
+            first = None if since is None else math.ceil(since / 3600)
+            last = None if until is None else math.floor(until / 3600)
+            if first is not None and last is not None and first >= last:
+                parts.append(self._events_sql(group_by, filters, since, until, None))
+            else:
+                parts.append(self._hourly_sql(group_by, filters, first, last))
+                if first is not None:
+                    parts.append(self._events_sql(group_by, filters, since, first * 3600.0, None))
+                if last is not None:
+                    parts.append(self._events_sql(group_by, filters, last * 3600.0, until, None))
+        else:
+            parts.append(self._events_sql(group_by, filters, since, until, execution_ids))
+
+        with self._lock:
+            conn = self._connect()
+            # One snapshot across the parts, so an event written meanwhile
+            # counts in all of them or none.
+            opened = not conn.in_transaction and len(parts) > 1
+            if opened:
+                conn.execute("BEGIN")
+            try:
+                results = [conn.execute(sql, params).fetchall() for sql, params in parts]
+            finally:
+                if opened:
+                    conn.commit()
+
+        sums: dict[tuple, list] = {}
+        if not group_by:
+            sums[()] = [0] * len(_METRICS)
+        for rows in results:
+            for r in rows:
+                if not group_by and not r["events"]:
+                    continue
+                key = tuple(r[f"g{i}"] for i in range(len(group_by)))
+                into = sums.setdefault(key, [0] * len(_METRICS))
+                for i, metric in enumerate(_METRICS):
+                    into[i] += r[metric] or 0
+
+        out: list[AggregateRow] = []
+        for key in sorted(sums, key=lambda k: tuple((v is None, v) for v in k)):
+            m = dict(zip(_METRICS, sums[key]))
+            out.append(AggregateRow(
+                keys=dict(zip(group_by, key)),
+                input_tokens=int(m["input_tokens"]),
+                output_tokens=int(m["output_tokens"]),
+                cache_read_tokens=int(m["cache_read_tokens"]),
+                cache_write_tokens=int(m["cache_write_tokens"]),
+                total_tokens=int(m["total_tokens"]),
+                cost_total=float(m["cost_total"]),
+                events=int(m["events"]),
+                cost_known=int(m["unknown_cost_events"]) == 0,
+                unknown_cost_events=int(m["unknown_cost_events"]),
+            ))
+        return out
+
+    @staticmethod
+    def _grouping(group_by: list[str], exprs: dict[str, str]) -> tuple[str, str]:
+        select = "".join(f"{exprs[g]} AS g{i}, " for i, g in enumerate(group_by))
+        clause = (" GROUP BY " + ", ".join(f"g{i}" for i in range(len(group_by)))) if group_by else ""
+        return select, clause
+
+    @classmethod
+    def _events_sql(cls, group_by, filters, since, until, execution_ids) -> tuple[str, list]:
         where, params = [], []
         if execution_ids is not None:
             ids = tuple(execution_ids)
@@ -701,56 +885,28 @@ class UsageLedger:
         if until is not None:
             where.append("ts < ?")
             params.append(until)
-        for col, val in (filters or {}).items():
-            if col in _COLUMNS:
-                where.append(f"{col} = ?")
-                params.append(val)
+        for col, val in filters.items():
+            where.append(f"{col} = ?")
+            params.append(val)
+        select, clause = cls._grouping(group_by, _GROUP_EXPR)
         where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        return f"SELECT {select}{_EVENT_SUMS} FROM usage_events{where_sql}{clause}", params
 
-        group_exprs = [f"{_GROUP_EXPR[g]} AS g{i}" for i, g in enumerate(group_by)]
-        group_select = (", ".join(group_exprs) + ", ") if group_exprs else ""
-        group_clause = (" GROUP BY " + ", ".join(f"g{i}" for i in range(len(group_by)))) \
-            if group_by else ""
-
-        sql = (
-            f"SELECT {group_select}"
-            "SUM(input_tokens) AS input_tokens, "
-            "SUM(output_tokens) AS output_tokens, "
-            "SUM(cache_read_tokens) AS cache_read_tokens, "
-            "SUM(cache_write_tokens) AS cache_write_tokens, "
-            # A row written before the recorder counted cached tokens in its
-            # total (DeepSeek: cache reads above the "total") reads as the
-            # sum of its parts, the larger of the two, as the recorder now writes.
-            "SUM(MAX(COALESCE(total_tokens, 0), COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) "
-            "+ COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0))) AS total_tokens, "
-            "SUM(cost_total) AS cost_total, "
-            "SUM(CASE WHEN COALESCE(cost_source, 'unknown') = 'unknown' "
-            "THEN 1 ELSE 0 END) AS unknown_cost_events, "
-            "COUNT(*) AS events "
-            "FROM usage_events"
-            f"{where_sql}{group_clause}"
-        )
-        with self._lock:
-            conn = self._connect()
-            cur = conn.execute(sql, params)
-            rows = cur.fetchall()
-
-        out: list[AggregateRow] = []
-        for r in rows:
-            keys = {group_by[i]: r[f"g{i}"] for i in range(len(group_by))}
-            out.append(AggregateRow(
-                keys=keys,
-                input_tokens=int(r["input_tokens"] or 0),
-                output_tokens=int(r["output_tokens"] or 0),
-                cache_read_tokens=int(r["cache_read_tokens"] or 0),
-                cache_write_tokens=int(r["cache_write_tokens"] or 0),
-                total_tokens=int(r["total_tokens"] or 0),
-                cost_total=float(r["cost_total"] or 0.0),
-                events=int(r["events"] or 0),
-                cost_known=int(r["unknown_cost_events"] or 0) == 0,
-                unknown_cost_events=int(r["unknown_cost_events"] or 0),
-            ))
-        return out
+    @classmethod
+    def _hourly_sql(cls, group_by, filters, first, last) -> tuple[str, list]:
+        where, params = [], []
+        if first is not None:
+            where.append("hour >= ?")
+            params.append(first)
+        if last is not None:
+            where.append("hour < ?")
+            params.append(last)
+        for col, val in filters.items():
+            where.append(f"{col} = ?")
+            params.append(val)
+        select, clause = cls._grouping(group_by, _HOURLY_GROUP_EXPR)
+        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        return f"SELECT {select}{_HOURLY_SUMS} FROM usage_hourly{where_sql}{clause}", params
 
     def append_route_event(
         self,

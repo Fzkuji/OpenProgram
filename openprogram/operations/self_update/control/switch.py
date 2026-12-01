@@ -49,6 +49,8 @@ CONTROLLER_START_SECONDS = 30.0
 TURN_RELEASE_SECONDS = 1800
 QUIET_SECONDS = 600
 QUIESCE_LIMIT_SECONDS = 1800
+#: How long the running version gets to answer before it is replaced.
+OLD_PROBE_SECONDS = 300
 MAINTENANCE_SECONDS = 2400
 START_SECONDS = 120
 MIGRATION_LIMIT_SECONDS = 1800
@@ -272,16 +274,21 @@ class LiveHost:
         """The old version's reference. Only health or identity failing stops the update.
 
         One probe reads it all: the doctor rows it checks are the baseline.
+        The old version is waited on, not timed: it is the one being
+        replaced, often for being slow, and a slow answer is still one a
+        rollback can return to.
         """
         from ..verification.system_probe import SystemProbeError, _probe_system
 
         target = self._target()
         try:
-            probe = _probe_system(record, None, 60, "/api/diagnostics", 1_048_576, target=target)
+            probe = _probe_system(record, None, OLD_PROBE_SECONDS, "/api/diagnostics", 1_048_576,
+                                  target=target, patient=True)
         except SystemProbeError as exc:
             if str(exc).rsplit(": ", 1)[-1] in {"owner_auth", "identity", "health"}:
                 raise Failed(f"the running version does not answer, so a rollback would have nothing to return to: {exc}") from exc
-            probe = _probe_system(record, None, 60, "/api/diagnostics", 1_048_576, target=target, through_health=True)
+            probe = _probe_system(record, None, OLD_PROBE_SECONDS, "/api/diagnostics", 1_048_576,
+                                  target=target, through_health=True, patient=True)
         return {"gate": probe["system_gate"], "doctor": probe["doctor"],
                 "subsystems": self._subsystems(probe["observation"])}
 

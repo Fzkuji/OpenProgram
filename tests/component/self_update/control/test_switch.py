@@ -700,7 +700,7 @@ def test_the_old_version_is_probed_once_and_its_doctor_rows_are_the_baseline(mac
     calls = []
 
     def probe(record, revision, timeout, entry=None, limit=0, **options):
-        calls.append((entry, options))
+        calls.append((entry, timeout, options))
         return {"system_gate": {"candidate_sha": BASE_SHA}, "doctor": {"_check_git": True},
                 "observation": {"body": json.dumps({"subsystems": {"scheduler": {"status": "running"}}})}}
 
@@ -708,6 +708,9 @@ def test_the_old_version_is_probed_once_and_its_doctor_rows_are_the_baseline(mac
     monkeypatch.setattr(switch.LiveHost, "_target", lambda self, baseline=None: system_probe.ProbeTarget(port=1))
     reference = switch.LiveHost(machine.store, machine.layout).probe_old(machine.store.load(UPDATE))
     assert len(calls) == 1
+    # A running version whose diagnostics take half a minute still answers:
+    # it is waited on, not cut off at the 20 seconds a candidate gets.
+    assert calls[0][1] == switch.OLD_PROBE_SECONDS and calls[0][2]["patient"] is True
     assert reference == {"gate": {"candidate_sha": BASE_SHA}, "doctor": {"_check_git": True},
                          "subsystems": {"scheduler": {"status": "running"}}}
 

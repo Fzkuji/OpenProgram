@@ -47,8 +47,15 @@ class ClaudeError(Exception):
         self.exited = exited
 
 
-def _app_dir() -> Path:
-    return Path(os.environ.get("CLAUDE_APP_DIR") or Path.home() / "Library" / "Application Support" / "Claude")
+def app_dir() -> Path:
+    """The Claude desktop app's data folder (``external_import.app_sync.claude_app_dir``)."""
+    from openprogram.state.store.session.external_import.app_sync import claude_app_dir
+    return claude_app_dir()
+
+
+def _absolute_env(name: str) -> str:
+    value = os.environ.get(name) or ""
+    return value if value and os.path.isabs(value) else ""
 
 
 def _version_key(text: str) -> tuple:
@@ -56,13 +63,15 @@ def _version_key(text: str) -> tuple:
 
 
 def app_binaries() -> list[Path]:
-    """The Claude Code builds the Claude app installed, newest first."""
-    found = []
-    for path in (_app_dir() / "claude-code").glob("*/*/claude.app/Contents/MacOS/claude"):
-        if path.is_file():
-            found.append(path)
-    found.sort(key=lambda p: _version_key(p.parents[4].name), reverse=True)
-    return found
+    """The Claude Code builds the Claude app installed, newest first: on a Mac
+    ``claude-code/<version>/<build>/claude.app/Contents/MacOS/claude``, on Windows
+    ``claude-code/<version>/claude.exe`` (magpie ``desktopdir``)."""
+    root = app_dir() / "claude-code"
+    found = [(path.parents[4].name, path) for path in root.glob("*/*/claude.app/Contents/MacOS/claude")
+             if path.is_file()]
+    found += [(path.parent.name, path) for path in root.glob("*/claude.exe") if path.is_file()]
+    found.sort(key=lambda item: _version_key(item[0]), reverse=True)
+    return [path for _version, path in found]
 
 
 def binary_path() -> Optional[str]:
@@ -76,7 +85,7 @@ def binary_path() -> Optional[str]:
 
 def binary_version(binary: str) -> str:
     try:
-        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=20).stdout
+        out = subprocess.run([*command(binary), "--version"], capture_output=True, text=True, timeout=20).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     match = re.search(r"\d+\.\d+\.\d+", out or "")
@@ -91,37 +100,118 @@ _login_lock = threading.Lock()
 
 def _login_dirs() -> list[str]:
     """The folders on the login shell's PATH: the Worker started from the desktop app
-    has a short one. Asked of the shell at most once an hour."""
+    has a short one. On Windows, which has no login shell, the PATH the registry has now,
+    the machine's then the user's: what a terminal opened now gets, while a Worker started
+    before Claude Code's installer added ~/.local/bin has the old one (magpie
+    ``proc.LoginPath``). Asked at most once an hour."""
     global _login
     import sys
     with _login_lock:
         at, dirs = _login
         if at and time.monotonic() - at < LOGIN_PATH_SECONDS:
             return dirs
-        dirs = []
-        shell = os.environ.get("SHELL")
-        if sys.platform != "win32" and shell:
-            try:
-                out = subprocess.run([shell, "-lic", 'printf "\\n%s" "$PATH"'], capture_output=True, text=True,
-                                     timeout=10, stdin=subprocess.DEVNULL).stdout
-                lines = (out or "").strip().splitlines()
-                dirs = [d for d in (lines[-1].strip().split(os.pathsep) if lines else []) if d]
-            except (OSError, subprocess.SubprocessError):
-                dirs = []
+        dirs = _registry_path() if sys.platform == "win32" else _shell_path()
         _login = (time.monotonic(), dirs)
         return dirs
+
+
+def _shell_path() -> list[str]:
+    shell = os.environ.get("SHELL")
+    if not shell:
+        return []
+    try:
+        out = subprocess.run([shell, "-lic", 'printf "\\n%s" "$PATH"'], capture_output=True, text=True,
+                             timeout=10, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    lines = (out or "").strip().splitlines()
+    return [d for d in (lines[-1].strip().split(os.pathsep) if lines else []) if d]
+
+
+def _registry_path() -> list[str]:
+    try:
+        import winreg
+    except ImportError:
+        return []
+    dirs: list[str] = []
+    for root, key_path in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                           (winreg.HKEY_CURRENT_USER, "Environment")):
+        try:
+            with winreg.OpenKey(root, key_path) as key:
+                value, _kind = winreg.QueryValueEx(key, "Path")
+        except OSError:
+            continue
+        value = os.path.expandvars(str(value or ""))
+        dirs += [d.strip() for d in value.split(";") if d.strip()]
+    return dirs
+
+
+def _tool_dirs() -> list[str]:
+    """Where a user's command-line tools are installed though PATH may not say so (magpie
+    ``proc.UserBinDirs``): the native installer's ~/.local/bin, npm's, bun's, Volta's,
+    pnpm's and mise's on Windows; ~/.local/bin elsewhere."""
+    import sys
+    home = Path.home()
+    if sys.platform != "win32":
+        return [str(home / ".local" / "bin")]
+    roaming = _absolute_env("APPDATA") or str(home / "AppData" / "Roaming")
+    local = _absolute_env("LOCALAPPDATA") or str(home / "AppData" / "Local")
+    mise = _absolute_env("MISE_DATA_DIR") or os.path.join(_absolute_env("XDG_DATA_HOME") or local, "mise")
+    bun = _absolute_env("BUN_INSTALL")
+    dirs = [os.path.join(roaming, "npm"), str(home / ".local" / "bin"),
+            os.path.join(bun, "bin") if bun else "", str(home / ".bun" / "bin"),
+            os.path.join(local, "Volta", "bin"), os.path.join(local, "pnpm"), os.path.join(mise, "shims")]
+    return [d for d in dirs if d]
+
+
+#: npm's sh shim line that runs a program of its package directly (cmd-shim).
+_NPM_SHIM_EXE = re.compile(r'^\s*exec "\$basedir/([^"$]+\.exe)"\s+"\$@"', re.M)
+
+
+def _npm_shim_exe(path: str) -> str:
+    """The Windows program npm's sh shim at ``path`` runs, where it is (Claude Code's is
+    ``node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe``); "" when ``path`` is no such
+    shim or its program is gone. A file with no extension is never run on Windows itself
+    (magpie ``npmShimExe``)."""
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > 64 * 1024:
+            return ""
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            match = _NPM_SHIM_EXE.search(handle.read())
+    except OSError:
+        return ""
+    if not match:
+        return ""
+    relative = os.path.normpath(match.group(1))
+    if os.path.isabs(relative) or relative.startswith(".."):
+        return ""
+    exe = os.path.join(os.path.dirname(path), relative)
+    return exe if os.path.isfile(exe) else ""
+
+
+def _in_folder(folder: str, windows: bool) -> list[str]:
+    """The Claude Code programs ``folder`` may hold: ``claude``; on Windows ``claude.exe``,
+    npm's ``claude.cmd`` and the program npm's sh shim runs (magpie ``toolIn``)."""
+    if not windows:
+        return [os.path.join(folder, "claude")]
+    found = [os.path.join(folder, "claude.exe"), os.path.join(folder, "claude.cmd")]
+    shim = _npm_shim_exe(os.path.join(folder, "claude"))
+    return [*found, shim] if shim else found
 
 
 def installs() -> list[str]:
     """Every Claude Code found, each once by where its links lead, in the order one is
     taken when none's version is known: the Claude app's builds (newest first), the
-    native installer's, then ``claude`` on PATH and on the login shell's PATH."""
+    native installer's, then ``claude`` on PATH, on the login shell's PATH (the registry's
+    on Windows) and in the folders tools are installed in."""
+    import sys
+    windows = sys.platform == "win32"
     home = Path.home()
-    found = [*map(str, app_binaries()), str(home / ".claude" / "local" / "claude"),
-             str(home / ".local" / "bin" / "claude")]
-    for folder in [*os.environ.get("PATH", "").split(os.pathsep), *_login_dirs()]:
+    found = [*map(str, app_binaries()), str(home / ".claude" / "local" / ("claude.exe" if windows else "claude"))]
+    for folder in [str(home / ".local" / "bin"), *os.environ.get("PATH", "").split(os.pathsep),
+                   *_login_dirs(), *_tool_dirs()]:
         if folder:
-            found.append(os.path.join(folder, "claude"))
+            found += _in_folder(folder, windows)
     out: list[str] = []
     seen: set[str] = set()
     for path in found:
@@ -129,11 +219,20 @@ def installs() -> list[str]:
             real = os.path.realpath(path)
         except OSError:
             continue
-        if real in seen or not os.path.isfile(real) or not os.access(real, os.X_OK):
+        key = os.path.normcase(real)
+        if key in seen or not os.path.isfile(real) or not os.access(real, os.X_OK):
             continue
-        seen.add(real)
+        seen.add(key)
         out.append(path)
     return out
+
+
+def command(binary: str) -> list[str]:
+    """How to start ``binary``: npm's ``claude.cmd`` goes through ``cmd.exe``, which
+    Windows' CreateProcess needs for a batch file."""
+    if binary.lower().endswith((".cmd", ".bat")):
+        return [os.environ.get("COMSPEC") or "cmd.exe", "/c", binary]
+    return [binary]
 
 
 _SEMVER = re.compile(r"(?<![\d.])(\d+\.\d+\.\d+)(?![\d.])")
@@ -443,7 +542,7 @@ class ClaudeProcess:
 def stream_args(binary: str) -> list[str]:
     """Stream-JSON both ways, partial messages, permission prompts sent here, and summarised
     adaptive thinking (as T3 Code and Paseo start it through the Agent SDK)."""
-    return [binary, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    return [*command(binary), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--include-partial-messages", "--permission-prompt-tool", "stdio",
             "--thinking", "adaptive", "--thinking-display", "summarized"]
 

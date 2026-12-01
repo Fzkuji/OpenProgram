@@ -120,8 +120,10 @@ def register(app):
         except ManageError as exc:
             return JSONResponse(content={"error": str(exc)}, status_code=404)
 
+    # Sync: six aggregates over the whole ledger take a second or more, so
+    # FastAPI runs them in its threadpool, never on the event loop.
     @app.get("/api/usage/summary")
-    async def api_usage_summary(
+    def api_usage_summary(
         since: float | None = QParam(None),
         until: float | None = QParam(None),
     ):
@@ -203,8 +205,9 @@ def register(app):
             "by_label": label_rows,
         })
 
+    # Sync, as the summary: a scan of the ledger off the event loop.
     @app.get("/api/usage/trend")
-    async def api_usage_trend(
+    def api_usage_trend(
         bucket: str = QParam("day"),
         days: int = QParam(30),
         group: str = QParam(""),

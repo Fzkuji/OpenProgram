@@ -216,8 +216,8 @@
 <thead><tr><th scope="col">write() 返回</th><th scope="col">情况</th><th scope="col">空闲监视器</th></tr></thead>
 <tbody>
 <tr><th scope="row">无返回</th><td>已写完，或低于阈值</td><td>标记已处理，下次轮询跳过</td></tr>
-<tr><th scope="row">失败，可重试</th><td>锁被占，或本次改过的文件被别处改了；向量后端、模型或写入进程不可用；编辑被拒；写入者的编辑最终被拒（<code translate="no">COMMIT_REJECTED</code>），因为下一次是重新跑模型，写出的编辑不同</td><td>不标记，按原因的范围记（见下）</td></tr>
-<tr><th scope="row">失败，不可重试</th><td>来源不可用或 patch 无效；没有 session ID</td><td>标记已处理并发布 <code translate="no">memory.ingest_ended</code>（<code translate="no">ok: false</code>）。输入相同，结果相同。登录或记忆库的原因按它的范围记。</td></tr>
+<tr><th scope="row">失败，可重试</th><td>锁被占，或本次改过的文件被别处改了；向量后端、模型或写入进程不可用；编辑被拒</td><td>不标记，按原因的范围记（见下）</td></tr>
+<tr><th scope="row">失败，不可重试</th><td>两次编辑都被拒（<code translate="no">COMMIT_REJECTED</code>）；来源不可用或 patch 无效；没有 session ID</td><td>标记已处理并发布 <code translate="no">memory.ingest_ended</code>（<code translate="no">ok: false</code>）。内容相同，结果相同。登录或记忆库的原因按它的范围记。</td></tr>
 </tbody>
 </table>
 <p>空闲监视器的全部记录放在一个文件里：个人记忆运行目录下的 <code translate="no">ingest-state.json</code>，因为对话会在项目之间移动。失败按原因的范围记：</p>

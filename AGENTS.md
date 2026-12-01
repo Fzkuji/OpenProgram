@@ -1,9 +1,5 @@
 # AGENTS.md
 
-## Anthropic 接入与合规要求
-
-本项目要求安全、合法、合规地使用 Anthropic 服务。Anthropic 集成仅使用官方 API 和合法获取的 API key，按 API 账户计费；所有调用必须遵守 Anthropic 的服务条款与使用政策。维护相关代码和文档时，应保持这一接入方式与要求。
-
 ## 本地运行实例
 
 本机有两个实例（开发版的部署见 `openprogram/operations/worker/dev_instance.py`）：

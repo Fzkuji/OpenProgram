@@ -520,23 +520,20 @@ def test_provider_permanent_verdict_stops_the_idle_retry_loop(
     assert left.reason == "not authenticated"
 
 
-def test_a_rejected_batch_is_retried(memory_root, provider, monkeypatch):
-    """The writer's edits were refused for good. The writer is a model, so
-    the next try writes different edits: the conversation comes back, an
-    hour apart and at most three times."""
+def test_a_rejected_batch_is_not_retryable(memory_root, provider, monkeypatch):
+    """The writer produced content the transaction refused. The same
+    content next poll gets the same answer, so it must not come back."""
     from openprogram.state.memory import writing
     from openprogram.state.memory.management.transaction import (
         TransactionError,
     )
 
     def _rejected(*_a, **_kw):
-        raise TransactionError(
-            "COMMIT_REJECTED", "block ID must not be removed", retryable=True,
-        )
+        raise TransactionError("COMMIT_REJECTED", "block ID must not be removed")
 
     monkeypatch.setattr(writing, "write", _rejected)
     left = _watch()
-    assert left is not None and left.retryable
+    assert left is not None and not left.retryable
     assert left.reason_code == "COMMIT_REJECTED"
 
 
@@ -724,7 +721,6 @@ def test_a_second_rejected_commit_is_reported(tmp_path, no_tools, monkeypatch):
         agent_module._run_agent(tmp_path / "mem", agent=agent, task="write it up")
 
     assert caught.value.code == "COMMIT_REJECTED"
-    assert caught.value.retryable, "the next try is a new model run"
     assert agent.runs == 2, "it still gets the one repair attempt"
 
 
@@ -838,7 +834,6 @@ def test_a_spent_budget_stops_the_write_unmarked(tmp_path, staged, monkeypatch):
         )
 
     assert caught.value.code == "COMMIT_REJECTED"
-    assert caught.value.retryable
     assert "step budget" in caught.value.message
     assert agent.allowances == [10]
 

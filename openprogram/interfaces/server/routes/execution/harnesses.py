@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
+from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from openprogram.runtime.events import emit_ws_frame
@@ -138,6 +139,32 @@ def register(app):
     async def update_harness(harness: str):
         from openprogram.runtime.harnesses.models import update_harness as run
         return JSONResponse(content=await asyncio.to_thread(run, harness))
+
+    @app.post("/api/harnesses/claude-code/sign-in")
+    async def sign_in_claude_code(request: Request):
+        from openprogram.host.security.backend_endpoint import is_loopback_host
+        from openprogram.interfaces.server.routes.self_updates import require_owner
+        from openprogram.operations.self_update.control.projection import ProjectionAccessError
+        from openprogram.runtime.harnesses.claude_code.sign_in import sign_in
+        from openprogram.runtime.harnesses.models import read_harness
+
+        origin = request.headers.get("origin")
+        forwarded = any(key == "forwarded" or key.startswith("x-forwarded-") for key in request.headers)
+        try:
+            require_owner(request)
+            if (not request.client or not is_loopback_host(request.client.host)
+                    or not is_loopback_host(request.url.hostname or "") or forwarded
+                    or (origin is not None and origin != str(request.base_url).rstrip("/"))):
+                raise ProjectionAccessError("local owner required")
+        except ProjectionAccessError:
+            return JSONResponse({"code": "local_owner_required"}, status_code=403)
+
+        error = await asyncio.to_thread(sign_in)
+        if error:
+            return JSONResponse({"code": error}, status_code=409)
+        await asyncio.to_thread(read_harness, "claude-code", refresh=True)
+        emit_ws_frame({"type": "agent_settings_changed", "data": {}})
+        return JSONResponse({"ok": True})
 
     @app.post("/api/sessions/{session_id}/harness")
     async def set_session_harness(session_id: str, body: dict | None = None):

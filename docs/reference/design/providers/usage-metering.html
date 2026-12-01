@@ -84,12 +84,18 @@
 <thead class="sr"><tr><th scope="col">Table</th><th scope="col">Holds</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">usage_events</code></th><td>Append-only events. Indexes: time, model and time, session, kind and time, job, Goal, reservation, budget scope; unique on <code translate="no">request_id</code></td></tr>
+<tr><th scope="row"><code translate="no">usage_hourly</code></th><td>Every event summed into its UTC hour by model, provider, kind, label and credential. An <code translate="no">AFTER INSERT</code> trigger adds each new event in the writing process, subprocesses included; events are never changed, so it stays exact. Filled once from <code translate="no">usage_events</code> under the write lock, recorded in <code translate="no">usage_derived</code></td></tr>
 <tr><th scope="row"><code translate="no">usage_requests</code></th><td>Goal request receipts: <code translate="no">prepared</code>, <code translate="no">started</code>, <code translate="no">settled</code>, <code translate="no">released</code></td></tr>
 <tr><th scope="row"><code translate="no">route_events</code></th><td>Failover switches. Not usage; no aggregate reads it</td></tr>
 <tr><th scope="row"><code translate="no">probe_events</code></th><td>Requests sent on OpenProgram's own behalf: <a href="auth/credential-validation-unification.html">the probe log</a>. Not usage</td></tr>
 <tr><th scope="row"><code translate="no">prefix_baselines</code></th><td>The last answered request on each prompt-cache lane, which the next one is compared with. Not usage</td></tr>
 </tbody>
 </table>
+<p>A <code translate="no">query()</code> whose groups and filters are all columns of <code translate="no">usage_hourly</code> reads the whole hours of its window from there and sums only the partial hours at the two edges from <code translate="no">usage_events</code>, in one snapshot.</p>
+<ul>
+<li>A month, which Settings reads as it opens, is about 720 hours of rows rather than every call: a few milliseconds instead of over a second.</li>
+<li>Groups by session and filters by job or execution read the events.</li>
+</ul>
 <p class="note">A step changing both an event and a reservation commits the event first, so a stop in between leaves exposure held and an event to recognise it by, never spend without a record.</p>
 
 <details>
