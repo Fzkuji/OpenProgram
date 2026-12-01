@@ -2,7 +2,7 @@ import type { CenterTabGroup, CenterTabLayout } from "@/lib/tabs/center-tab-grou
 import { findCenterTabGroup } from "@/lib/tabs/center-tab-groups";
 import { topLevelTabs } from "../../browser/web-tab/web-page-management";
 import type { CenterTabsPersistedState } from "@/lib/tabs/center-tabs-persistence";
-import { normalizeCenterTabsPayload, orderTabs, persistCenterTabsPayload, persistedState, replaceGroupTabId } from "@/lib/tabs/center-tabs-persistence";
+import { normalizeCenterTabsPayload, orderTabs, persistedState, replaceGroupTabId, scheduleCenterTabsPersist } from "@/lib/tabs/center-tabs-persistence";
 import { recordTabPage } from "../navigation/page-history";
 import { fileHistoryFor } from "../navigation/selectors";
 import type { CenterTab, CenterTabsState } from "./types";
@@ -17,7 +17,7 @@ export function commitCenterTabsState(
     splitWebTabId: patch.splitWebTabId === undefined ? state.splitWebTabId : patch.splitWebTabId,
     splitRatio: patch.splitRatio ?? state.splitRatio,
   });
-  persistCenterTabsPayload(payload);
+  scheduleCenterTabsPersist(payload);
   const before = state.tabs.find(tab => tab.id === state.activeId);
   const after = payload.tabs.find(tab => tab.id === payload.activeId);
   const changedPage = before?.id !== after?.id || before?.pageHistory?.index !== after?.pageHistory?.index;

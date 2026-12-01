@@ -196,7 +196,7 @@
 <h2 id="computer_use"><code translate="no">computer_use</code></h2>
 
 <h3 id="形态">形态</h3>
-<pre translate="no" tabindex="0"><code>computer_use(device?, type, app?, display?, title?, action?, args?, actions?, code?, timeout?)</code></pre>
+<pre translate="no" tabindex="0"><code>computer_use(device?, type, app?, display?, title?, tab?, action?, args?, actions?, code?, timeout?)</code></pre>
 <table class="stack fixed">
 <thead><tr><th scope="col">参数</th><th scope="col">含义</th></tr></thead>
 <tbody>
@@ -204,7 +204,7 @@
 <tr><th scope="row"><code translate="no">type</code></th><td><code translate="no">window</code>、<code translate="no">screen</code> 或 <code translate="no">browser</code>；<code translate="no">&lt;devices&gt;</code> 没列出的组合，或已停用、未安装的，回答 <code translate="no">UNKNOWN_TARGET:</code> 并列出现有目标，无论哪种模式，都先于任何审批卡片、审查或因无人审批而拒绝</td></tr>
 <tr><th scope="row"><code translate="no">app</code></th><td>窗口：应用，不写就列出正在运行的应用；浏览器：用户自己的写 <code translate="no">chrome</code> 或 <code translate="no">edge</code>，OpenProgram 自己的不写</td></tr>
 <tr><th scope="row"><code translate="no">display</code></th><td>整屏：显示器，不写就是主显示器</td></tr>
-<tr><th scope="row"><code translate="no">title</code></th><td>窗口标题或 <code translate="no">window_id</code>，或标签页 id 或标题；匹配到多个时拒绝并列出候选</td></tr>
+<tr><th scope="row"><code translate="no">title</code></th><td>窗口标题或 <code translate="no">window_id</code>，或标签页 id 或标题；匹配到多个时拒绝并列出候选；浏览器调用也可以写成 <code translate="no">tab</code>，结果里就是这样称呼标签页的</td></tr>
 <tr><th scope="row"><code translate="no">action</code>、<code translate="no">args</code></th><td>一步和它的参数；省略时调用打开目标</td></tr>
 <tr><th scope="row"><code translate="no">actions</code></th><td>同一目标上最多 20 步 <code translate="no">{action, args}</code>，遇到第一个错误就停；状态只返回一次。一步可以写自己的 <code translate="no">tab</code></td></tr>
 <tr><th scope="row"><code translate="no">code</code></th><td>在隔离解释器里运行的 Python（见“代码”）；<code translate="no">&lt;devices&gt;</code> 写明哪里的调用可以发送它（macOS）</td></tr>

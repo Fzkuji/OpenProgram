@@ -171,7 +171,7 @@ def register(app):
     @app.post("/api/providers/{name}/login/start")
     async def login_start(name: str, body: Any = Body(default=None)):
         _reap()
-        # Resolve aliases (e.g. "claude" -> "anthropic") so the driver gets a
+        # Resolve aliases (e.g. "codex" -> "openai-codex") so the driver gets a
         # canonical id, mirroring the CLI. Best-effort.
         try:
             from openprogram.models.auth.account.aliases import resolve as _resolve

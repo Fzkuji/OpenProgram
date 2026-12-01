@@ -245,7 +245,7 @@ writer=controller</pre>
 <tbody>
 <tr><th scope="row">Process</th><td><code translate="no">trial/instance.py</code>. Signed launcher with <code translate="no">--root trials/&lt;update&gt;/fake-root</code>, <code translate="no">HOME</code> and <code translate="no">USERPROFILE</code> = <code translate="no">trials/&lt;update&gt;/home</code>, <code translate="no">OPENPROGRAM_WEB_PORT</code> = free loopback port, <code translate="no">OPENPROGRAM_TRIAL=1</code></td></tr>
 <tr><th scope="row">Started</th><td>Web server, runtime, tools, job runner, startup recovery on the sanitized copy</td></tr>
-<tr><th scope="row">Not started</th><td>Scheduler, cron, always-on ticker, channels, MCP server and clients, release check, service installation, update sweep, idle-session watcher, nightly reorganizer, config hooks, Programs watcher. Decided in <code translate="no">runner.py:trial_mode()</code></td></tr>
+<tr><th scope="row">Not started</th><td>Scheduler, cron, always-on ticker, channels, MCP server and clients, release check, service installation, update sweep, idle-session watcher, nightly reorganizer, config hooks, subscription catalog refresher, Programs watcher. Decided in <code translate="no">runner.py:trial_mode()</code></td></tr>
 <tr><th scope="row">macOS</th><td><code translate="no">sandbox.sb</code>: writes only in the trial directory; live state reads denied except <code translate="no">versions/&lt;id&gt;</code>, <code translate="no">bases/&lt;base&gt;</code>, <code translate="no">trials/&lt;update&gt;</code> and ancestor metadata; network only to the trial's worker port and fake model port</td></tr>
 <tr><th scope="row">Linux</th><td>bubblewrap with the same rules where available</td></tr>
 <tr><th scope="row">Windows</th><td>No OS sandbox: temporary data, a separate port and the sanitized copy are the only isolation. The progress line during the trial and the result both say the test could reach other files on the computer. <code translate="no">PATH</code> is the base's Python plus the Windows system directories. The check that the launcher follows a moved pointer is skipped.</td></tr>
@@ -290,7 +290,7 @@ writer=controller</pre>
 <thead><tr><th scope="col">Step</th><th scope="col">Action</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">quiescing</code> 1</th><td>Wait up to 10 minutes for no running task; checkpoint what runs with <code translate="no">delivery/restart.py</code>. Give up at 30 minutes.</td></tr>
-<tr><th scope="row">2</th><td>Probe the old version; store doctor rows and subsystems as reference. Only <code translate="no">/healthz</code> or identity failing aborts.</td></tr>
+<tr><th scope="row">2</th><td>Probe the old version once; the doctor rows that probe checks and the subsystems are the reference. Only <code translate="no">/healthz</code> or identity failing aborts.</td></tr>
 <tr><th scope="row"><code translate="no">activating</code> 3</th><td>Write <code translate="no">switching</code>, <code translate="no">enter_maintenance</code> with a deadline. Owner messages and scheduled or always-on wakes go to <code translate="no">self-updates/held/</code> (<code translate="no">control/held_turns.py</code>): “Switching versions; this runs as soon as that finishes.” The verifier source stays admitted.</td></tr>
 <tr><th scope="row">4</th><td>Checkpoint anything started since step 1.</td></tr>
 <tr><th scope="row">5</th><td>Journal <code translate="no">{update, from, to, generation}</code>; stop the worker without unloading its service definition.</td></tr>
@@ -300,10 +300,15 @@ writer=controller</pre>
 <tr><th scope="row"><code translate="no">verifying</code> 9</th><td><code translate="no">system_probe</code> under the regression rule; subsystems against step 2.</td></tr>
 <tr><th scope="row">10</th><td>Turn check: a real turn, the owner's default model, one read tool call, the single admitted job. Provider or network error: inconclusive, no rollback. The candidate's own code failing: rollback.</td></tr>
 <tr><th scope="row">11</th><td>Leave maintenance, remove <code translate="no">switching</code>; run held turns, resume tasks, tell the owner. A held turn is deleted only after it ran or its reply exists; three failures move it to <code translate="no">held/failed/</code>.</td></tr>
-<tr><th scope="row">12</th><td>Probation 120 s: same worker pid, no subsystem regression. If <code translate="no">desktop</code> changed, relaunch the shell; main-ready and window-loaded within 30 s.</td></tr>
+<tr><th scope="row">12</th><td>Probation 120 s: same worker pid, no subsystem regression. If <code translate="no">desktop</code> changed, the open shell must run it: one that <code translate="no">shell.json</code> says already runs this version only has to show its own main-ready and window-loaded, any other is relaunched; within 30 s either way.</td></tr>
 <tr><th scope="row">13</th><td>Commit, each step idempotent: pointer with shifted good pairs and empty probation; <code translate="no">git update-ref refs/heads/local &lt;candidate&gt; &lt;base&gt;</code> and <code translate="no">refs/openprogram/version/&lt;id&gt;</code>; deliver. Deletion belongs to retention.</td></tr>
 </tbody>
 </table>
+<ul>
+<li>Probes read <code translate="no">/api/diagnostics</code>, which reports only state the worker holds, and <code translate="no">/api/doctor</code>, which runs on a thread, off the event loop.</li>
+<li>The Runtime HTTP doctor rows read the installed tree's inventory back from <code translate="no">&lt;state&gt;/cache/runtime-http/</code>, keyed by each source's path, size and time; only a changed tree is parsed again.</li>
+<li>A rollback that finds the open shell on the candidate's desktop code asks it to relaunch on the restored version.</li>
+</ul>
 <p class="note"><code translate="no">/api/diagnostics</code> reports <code translate="no">subsystems</code>: scheduler, always-on, each channel, job runner, as running, deferred or failed. Every switch is a worker restart; the hot level exists only for user Programs.</p>
 
 <h2 id="rollback">Failures</h2>

@@ -606,3 +606,69 @@ def test_agent_fork_with_another_agent_starts_fresh_with_a_note(store, fake_disp
                       session_id="p1", turn_id="a1")
     assert fake_dispatcher["predecessor"] is None
     assert "start_from='fork' needs your own Agent" in out
+
+
+def test_agent_antigravity_runs_agy_headless_and_keeps_its_conversation(store, tmp_path, monkeypatch):
+    """agent='antigravity' runs the helper in agy, headless: the prompt in, agy's reply out,
+    and a later message to the helper resumes the same agy conversation."""
+    from tests.component.runtime.harnesses.test_antigravity_agy import install_fake_agy
+    from openprogram.runtime.conversation import turn_runtime as disp
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.harnesses import turn_engine
+    from openprogram.runtime.harnesses.antigravity.engine import AntigravityEngine
+
+    fake = install_fake_agy(tmp_path, monkeypatch)
+    fake.script([{"envelope": {"response": "Found 3 files."}}, {"envelope": {"response": "Renamed them."}}])
+    seen: dict = {}
+
+    class _R:
+        user_msg_id, tool_calls, usage, duration_ms, failed, error = "u", [], {}, 1, False, None
+
+        def __init__(self, text, assistant):
+            self.final_text, self.assistant_msg_id = text, assistant
+
+    def run(req, *, on_event=None, cancel_event=None):
+        engine = turn_engine(req)
+        seen["model"], seen["engine"] = req.model_override, engine
+        req.user_msg_id = req.user_msg_id or "u_agy"
+        s = default_db()
+        s.spawn_branch(req.session_id, req.spawn_caller, source=req.source, node_id=req.user_msg_id,
+                       prompt=req.user_text, created_at=0, register_head=req.advance_head)
+        text, _, _ = engine.run_turn(req=req, history=[], on_event=lambda frame: None, cancel_event=None,
+                                     assistant_msg_id=f"{req.user_msg_id}_reply", ordered_blocks_out=[],
+                                     execution_context=None)
+        s.append_message(req.session_id, {"id": f"{req.user_msg_id}_reply", "role": "assistant", "content": text,
+                                          "timestamp": 0, "predecessor": req.user_msg_id})
+        seen["user_msg_id"] = req.user_msg_id
+        return _R(text, f"{req.user_msg_id}_reply")
+
+    monkeypatch.setattr(disp, "process_user_turn", run)
+    from openprogram.programs.tools.agents.agent.agent.agent import _describe
+    assert "- Antigravity (antigravity) — Google Antigravity's own agent" in _describe()["description"]
+    out = _call_agent(prompt="list the files", description="lister", agent_id="Antigravity",
+                      session_id="p1", turn_id="a1", start_from="fresh")
+    assert "Found 3 files." in out
+    assert seen["model"] == "antigravity-harness/default" and isinstance(seen["engine"], AntigravityEngine)
+    [first] = fake.runs()
+    assert first["argv"][:2] == ["-p", "list the files"] and "-r" not in first["argv"]
+
+    # A message sent to the helper later is its branch's next turn: the same agy conversation.
+    helper = seen["user_msg_id"]
+    history = [{"id": helper, "role": "user", "content": "list the files", "source": "agent_spawn"},
+               {"id": f"{helper}_reply", "role": "assistant", "content": "Found 3 files."}]
+    from types import SimpleNamespace
+    req = SimpleNamespace(session_id="p1", user_msg_id="u_next", user_text="rename them",
+                          model_override="antigravity-harness/default", permission_mode="bypass",
+                          thinking_effort=None, attachments=None, branch_id=None, agent_id="main", source="agent")
+    text, _, _ = AntigravityEngine().run_turn(req=req, history=history, on_event=lambda frame: None,
+                                              cancel_event=None, assistant_msg_id="u_next_reply",
+                                              ordered_blocks_out=[], execution_context=None)
+    second = fake.runs()[1]["argv"]
+    assert text == "Renamed them." and second[second.index("-r") + 1] == "conv-1"
+
+
+def test_agent_antigravity_without_agy_says_how_to_install_it(store, fake_dispatcher, monkeypatch):
+    from openprogram.runtime.harnesses.antigravity import agy
+    monkeypatch.setattr(agy, "binary_path", lambda quick=False: None)
+    out = _call_agent(prompt="x", agent_id="agy", session_id="p1", turn_id="a1", start_from="fresh")
+    assert out.startswith("[agent error]") and "install.sh" in out and "prompt" not in fake_dispatcher

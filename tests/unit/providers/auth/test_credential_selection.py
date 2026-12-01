@@ -541,6 +541,20 @@ def test_a_runtime_is_made_while_the_only_key_cools_down(store, monkeypatch):
         create_runtime(provider="openai")
 
 
+def test_a_sign_in_in_a_quota_hold_still_makes_its_runtime(store):
+    from openprogram.models.providers.adapters.openai_codex import credentials as codex
+    login = store.add_credential(Credential(
+        provider_id="openai-codex", kind="oauth",
+        payload=CredentialData(kind="oauth", auth_value="t", data={"refresh_token": "r"})))
+    selection.mark("openai-codex", login.id, "quota", until_ms=int(time.time() * 1000) + 3600_000)
+    codex.require_sign_in()
+    store.remove_credential("openai-codex", login.id)
+    store.add_credential(Credential(provider_id="openai-codex", kind="api_key",
+                                    payload=CredentialData(kind="api_key", auth_value="sk-plain-0001")))
+    with pytest.raises(AuthConfigError):
+        codex.require_sign_in()
+
+
 def test_a_pin_to_a_key_that_is_gone_says_how_to_get_back_to_auto(store):
     sid = _session(store)
     _key(store, "a")

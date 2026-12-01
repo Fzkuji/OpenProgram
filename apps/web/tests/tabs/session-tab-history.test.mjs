@@ -32,7 +32,7 @@ const storage = new Map();
 globalThis.window = { addEventListener() {}, dispatchEvent() {} };
 globalThis.localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) };
 const { useCenterTabs, sessionAckIsActive } = await import("../../lib/tabs/center-tabs-store.ts");
-const { normalizeCenterTabsPayload, readCenterTabsPayload } = await import("../../lib/tabs/center-tabs-persistence.ts");
+const { flushCenterTabsPersist, normalizeCenterTabsPayload, readCenterTabsPayload } = await import("../../lib/tabs/center-tabs-persistence.ts");
 const { labelOf } = await import("../../components/center-tabs/strip/tab-label.ts");
 const label = tab => labelOf(tab, key => key, (english) => english);
 const state = () => useCenterTabs.getState();
@@ -151,6 +151,7 @@ test("draft history survives a background ACK, rename and reload", () => {
   assert.equal(active().id, id); assert.equal(active().sessionId, draft);
   assert.equal(active().draft, false); assert.equal(active().title, "Sent draft");
   assert.equal(sessionAckIsActive(draft), true);
+  flushCenterTabsPersist(); // the page is closed before it loads again
   const restored = readCenterTabsPayload();
   assert.deepEqual(restored.tabs, state().tabs);
   state().closeTab(id); assert.equal(sessionAckIsActive("ready"), false);
@@ -231,6 +232,7 @@ test("closing the final desktop tab leaves the window open with no tabs", () => 
       assert.equal(closes, 0);
       assert.equal(state().tabs.length, 0);
       assert.equal(state().activeId, null);
+      flushCenterTabsPersist();
       assert.equal(readCenterTabsPayload().tabs.length, 0);
     }
   } finally { delete window.openprogramDesktop; }
@@ -634,4 +636,15 @@ test("opening a built-in tab again after it went on to a management page shows i
   assert.equal(state().navigationRoute, undefined);
   state().navigateHistory(-1);
   assert.equal(active().navigationRoute, "/tasks");
+});
+
+test("opening the shown conversation before its title is known keeps the tab's title", () => {
+  reset();
+  state().openSessionTab("A", "Alpha");
+  const before = active();
+  state().openSessionTab("A", "");
+  assert.equal(active(), before, "nothing is committed");
+  assert.equal(active().title, "Alpha");
+  state().openSessionTab("A", "Alpha renamed");
+  assert.equal(active().title, "Alpha renamed");
 });

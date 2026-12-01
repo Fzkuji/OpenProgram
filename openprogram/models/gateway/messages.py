@@ -89,19 +89,70 @@ def _result_content(value: Any) -> list[Any]:
     return blocks
 
 
-def _messages(model: Model, raw: list[Any]) -> list[Any]:
+class _SystemTurns:
+    """What a conversation's ``role: "system"`` turns carry.
+
+    Claude Code sends system turns between messages: instructions for that
+    point of the conversation (``clear_at`` a later user message), tools
+    added mid-conversation (``tool_addition`` blocks) and a per-turn effort
+    (``output_config``). A model behind the gateway has no system turn, so
+    the instructions reach it where they stand, as a system reminder at the
+    head of the next user message, the added tools join the request's tools,
+    and the latest effort sets the reasoning.
+    """
+
+    def __init__(self) -> None:
+        self.pending: list[str] = []
+        self.tools: list[Tool] = []
+        self.effort: str = ""
+
+    def read(self, entry: dict[str, Any]) -> None:
+        config = entry.get("output_config")
+        if isinstance(config, dict) and isinstance(config.get("effort"), str):
+            self.effort = config["effort"]
+        content = entry.get("content")
+        if isinstance(content, str):
+            if content.strip():
+                self.pending.append(content)
+            return
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind == "text" and str(block.get("text") or "").strip():
+                self.pending.append(block["text"])
+            elif kind == "tool_addition":
+                tool = block.get("tool") if isinstance(block.get("tool"), dict) else {}
+                definition = tool.get("definition") if tool.get("type") == "tool_definition" else None
+                if isinstance(definition, dict):
+                    self.tools.extend(_tools([definition]) or [])
+
+    def reminder(self) -> list[TextContent]:
+        if not self.pending:
+            return []
+        text = "\n\n".join(self.pending)
+        self.pending = []
+        return [TextContent(text=f"<system-reminder>\n{text}\n</system-reminder>")]
+
+
+def _messages(model: Model, raw: list[Any], system: _SystemTurns | None = None) -> list[Any]:
     out: list[Any] = []
     names: dict[str, str] = {}
+    system = system or _SystemTurns()
     for entry in raw:
         if not isinstance(entry, dict):
             raise GatewayError(400, "invalid_request", "each message must be an object")
         role, content = entry.get("role"), entry.get("content")
+        if role == "system":
+            system.read(entry)
+            continue
         if role == "user":
             if isinstance(content, str):
-                out.append(UserMessage(content=content, timestamp=cv.now_ms()))
+                out.append(UserMessage(content=[*system.reminder(), TextContent(text=content)]
+                                       if system.pending else content, timestamp=cv.now_ms()))
                 continue
             results: list[ToolResultMessage] = []
-            blocks: list[Any] = []
+            blocks: list[Any] = [*system.reminder()]
             for block in content or []:
                 if not isinstance(block, dict):
                     continue
@@ -154,6 +205,8 @@ def _messages(model: Model, raw: list[Any]) -> list[Any]:
                 out.append(cv.assistant_message(model, parts))
         else:
             raise GatewayError(400, "invalid_request", f"unknown message role {role!r}")
+    if system.pending:
+        out.append(UserMessage(content=system.reminder(), timestamp=cv.now_ms()))
     return out
 
 
@@ -217,8 +270,13 @@ def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool]
     if not isinstance(body.get("messages"), list):
         raise GatewayError(400, "invalid_request", "messages must be a list")
     model, asked = cv.resolve_model_at(body.get("model"))
-    context = Context(system_prompt=_system(body.get("system")),
-                      messages=_messages(model, body["messages"]), tools=_tools(body.get("tools")))
+    turns = _SystemTurns()
+    messages = _messages(model, body["messages"], turns)
+    tools = [*(_tools(body.get("tools")) or []), *turns.tools]
+    context = Context(system_prompt=_system(body.get("system")), messages=messages, tools=tools or None)
+    if turns.effort and not asked:
+        config = body.get("output_config") if isinstance(body.get("output_config"), dict) else {}
+        body = {**body, "output_config": {**config, "effort": turns.effort}}
     choice, parallel = _tool_choice(body.get("tool_choice"))
     search = server_search(body.get("tools"))
     if search and isinstance(choice, dict) and choice.get("name") == search and not any(

@@ -238,3 +238,34 @@ def test_one_hour_cache_price_is_anthropic_only():
     tokens = dict(input=0, cache_read=0, cache_write=1_000_000, cache_write_1h=1_000_000, output=0)
     assert pricing.Price(base=rates, anthropic=True).cost("", False, *tokens.values()) == pytest.approx(2.0)
     assert pricing.Price(base=rates, anthropic=False).cost("", False, *tokens.values()) == pytest.approx(1.25)
+
+
+def test_claude_codes_other_config_folders_and_coworks_are_read(homes, tmp_path, monkeypatch):
+    """Another Claude account's folder beside the main one counts; so does each Cowork
+    session's Claude Code folder in the Claude app, started from the Claude desktop app."""
+    claude, _ = homes
+    _write(claude / "projects" / "-work-app" / "s1.jsonl", [_assistant("m1", "r1")])
+    work = tmp_path / ".claude-work"
+    _write(work / "projects" / "-work-app" / "w1.jsonl", [_assistant("m2", "r2", sid="w1")])
+    app = tmp_path / "Claude"
+    monkeypatch.setenv("CLAUDE_APP_DIR", str(app))
+    cowork = app / "local-agent-mode-sessions" / "acct" / "org" / "local_abc" / ".claude"
+    _write(cowork / "projects" / "-sessions-x" / "c1.jsonl", [_assistant("m3", "r3", sid="c1", entry="local-agent")])
+
+    r = _report()
+    assert _agent(r, "claude_code")["calls"] == 3
+    sessions = {s["id"]: s for s in r["sessions"]}
+    assert sessions["w1"]["client"] == "cli"
+    assert sessions["c1"]["client"] == "claude-desktop"
+
+
+def test_a_session_moved_with_cd_is_the_folder_it_moved_to(homes):
+    claude, _ = homes
+    path = claude / "projects" / "-new-place" / "s1.jsonl"
+    _write(path, [_assistant("m1", "r1")])
+    _report()
+    _write(path, [{"type": "relocated", "relocatedCwd": "/new/place", "sessionId": "s1", "timestamp": _ts(2)},
+                  {**_assistant("m2", "r2", minute=3), "cwd": "/new/place"}])
+    r = _report()
+    s1 = next(s for s in r["sessions"] if s["id"] == "s1")
+    assert s1["cwd"] == "/new/place"

@@ -21,7 +21,8 @@ same ``CODEX_HOME`` as the CLI, so "Also in the terminal" reaches it through
   next launch.
 * It lists only the threads saved on the provider it uses now: the
   person's threads move to the gateway's provider with the switch, and
-  back when it is turned off (``move_history``).
+  back when it is turned off (``move_history``); as they go back, their
+  rollouts are written so OpenAI takes them (:func:`leave`).
 * A signed-in app (26.1021 on) can't always take the app-server that was
   ended: its own AppServerManager finds the account it cached cleared,
   logs ``fatal_error_broadcasted`` and shows "ChatGPT hit a snag" over the
@@ -117,8 +118,15 @@ def _efforts(levels: Any, default: Any) -> tuple[list[dict[str, str]], Optional[
     return presets, default if default in levels else levels[len(levels) // 2]
 
 
+def _modalities(row: dict[str, Any]) -> list[str]:
+    """What the model takes, from OpenProgram's catalog: an image only when it
+    reads one, so Codex itself says so of a pasted image (magpie ``Modalities``)."""
+    takes = row.get("vision") or "image" in (row.get("input") or [])
+    return ["text", "image"] if takes else ["text"]
+
+
 def _entry(slug: str, name: str, window: Optional[int], priority: int, instructions: str,
-           levels: Any = None, default_level: Any = None) -> dict[str, Any]:
+           levels: Any = None, default_level: Any = None, modalities: Optional[list[str]] = None) -> dict[str, Any]:
     window = int(window) if window else FALLBACK_WINDOW
     presets, default = _efforts(levels, default_level)
     return {
@@ -136,10 +144,22 @@ def _entry(slug: str, name: str, window: Optional[int], priority: int, instructi
         "supports_image_detail_original": False,
         "context_window": window, "max_context_window": window,
         "effective_context_window_percent": 95, "experimental_supported_tools": [],
-        "input_modalities": ["text", "image"], "supports_search_tool": False,
+        "input_modalities": modalities or ["text", "image"],
+        # Codex names its MCP tools in tool_search's description and hands
+        # over those searched for, instead of every schema on every request;
+        # the gateway serves the search to any model (responses.py)
+        "supports_search_tool": True,
         "supports_experimental_context": False, "use_responses_lite": False,
         "supports_reasoning_effort_updates": False,
         "node_repl_auto_review_required": False, "node_repl_disabled": False,
+        # read by Codex before 0.147 (supports_parallel_tool_calls) and before
+        # 0.145 (supports_reasoning_summaries), where a catalog without them
+        # fails to load; later Codex ignore them (magpie codexcat ``Parallel``,
+        # ``Summaries``)
+        "supports_parallel_tool_calls": True, "supports_reasoning_summaries": bool(presets),
+        # Codex's auto-review follows the conversation's model, not
+        # codex-auto-review, which no provider here has (magpie ``AutoReview``)
+        "auto_review_model_override": slug,
     }
 
 
@@ -154,7 +174,8 @@ def catalog_text(chosen: str, versions: list[str], rows: list[dict[str, Any]]) -
     if chosen not in {row["id"] for row in rows}:
         rows.insert(0, {"id": chosen, "name": chosen, "context_window": None})
     models = [_entry(row["id"], str(row.get("name") or row["id"]), row.get("context_window"), index, instructions,
-                     row.get("thinking_levels"), row.get("default_thinking_level"))
+                     row.get("thinking_levels"), row.get("default_thinking_level"),
+                     _modalities(row) if "vision" in row or "input" in row else None)
               for index, row in enumerate(rows)]
     return json.dumps({"models": models}, indent=1)
 
@@ -167,10 +188,35 @@ def move_history(codex_home: Path, to_provider: str, from_provider: str) -> int:
     turning it off every chat made through the gateway; their provider
     moves with the switch (magpie's bring-over and bring-back)."""
     from openprogram.state.store.session.external_import.codex_threads import move_provider
+    if from_provider == _gateway_provider():
+        leave(codex_home)
     moved = move_provider(codex_home, to_provider, from_provider=from_provider)
     if moved:
         _log.info("%d Codex thread(s) moved from %s to %s", moved, from_provider, to_provider)
     return moved
+
+
+def _gateway_provider() -> str:
+    from .agents.codex import PROVIDER_ID
+    return PROVIDER_ID
+
+
+def leave(codex_home: Path, wait: bool = False) -> None:
+    """As Codex leaves the gateway, write its rollouts so their threads go on
+    with OpenAI itself (``codex_portable``, magpie ``PortCodexRolloutsLeft``):
+    in the background, as a first pass reads every rollout."""
+    from openprogram.state.store.session.external_import.codex_portable import port_rollouts
+
+    def run() -> None:
+        try:
+            port_rollouts(codex_home)
+        except Exception:  # noqa: BLE001 - left for the next pass
+            _log.info("Codex rollouts not made portable", exc_info=True)
+
+    if wait:
+        run()
+    else:
+        threading.Thread(target=run, daemon=True, name="codex-portable").start()
 
 
 # The app's own app-server

@@ -140,10 +140,9 @@ def _rank() -> dict[str, int]:
 
 def _stored_providers() -> set[str]:
     try:
-        from openprogram.models.auth.provider_policy import is_withdrawn
         from openprogram.models.auth.store import get_store
         return {pool.provider_id for pool in get_store().list_pools()
-                if pool.credentials and not is_withdrawn(pool.provider_id)}
+                if pool.credentials}
     except Exception:
         return set()
 
@@ -214,6 +213,13 @@ def popular(*, stored: Optional[set[str]] = None, env: Optional[list[DetectedEnv
     for pid in POPULAR:
         row: PopularProvider = {**_choice(pid, stored, env_by_provider),  # type: ignore[typeddict-item]
                                 "variants": [_choice(v, stored, env_by_provider) for v in variants(pid)]}
+        if row["variants"]:
+            # A tile that offers several ways is the company's: "OpenAI",
+            # not its first way's "OpenAI Codex".
+            from openprogram.models.auth.login.login_method_registry import company_of
+            placed = company_of(pid)
+            if placed is not None:
+                row["label"] = placed[0].label
         out.append(row)
     return out
 

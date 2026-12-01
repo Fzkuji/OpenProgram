@@ -64,7 +64,7 @@ export interface CredentialRow {
   /** The server's name (English): the label, else the email, else "Key ····tail".
    *  The page names a row with `credentialName`, in the reader's language. */
   display_label: string;
-  /** What a sign-in of the provider is called ("Qwen"). */
+  /** What a sign-in of the provider is called ("ChatGPT"). */
   signin_name?: string;
   kind: string;
   /** web | cli | import | env */

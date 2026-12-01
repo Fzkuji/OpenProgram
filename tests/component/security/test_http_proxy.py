@@ -82,7 +82,7 @@ def test_managed_provider_client_keeps_managed_transport_with_proxy_snapshot(pro
         asyncio.run(client.aclose())
 
 
-@pytest.mark.parametrize("bypass", ["api.openai.com", "*"])
+@pytest.mark.parametrize("bypass", ["chatgpt.com", "*"])
 def test_no_proxy_bypasses_audited_service(proxy_env, bypass):
     from dataclasses import replace
     from openprogram.host.security.outbound_settings import load_outbound_security_config
@@ -90,9 +90,9 @@ def test_no_proxy_bypasses_audited_service(proxy_env, bypass):
     proxy_env.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")
     proxy_env.setenv("NO_PROXY", bypass)
     security = replace(load_outbound_security_config("provider.configured_api", config={}), resolver=lambda *_: ("93.184.216.34",))
-    transport = ManagedHTTPTransport("provider.configured_api", configured_origin="https://api.openai.com", security=security)
+    transport = ManagedHTTPTransport("provider.configured_api", configured_origin="https://chatgpt.com", security=security)
     try:
-        assert transport._service_proxy(transport._evaluate("GET", "https://api.openai.com/v1/models")) is None
+        assert transport._service_proxy(transport._evaluate("GET", "https://chatgpt.com/backend-api/codex/models")) is None
     finally:
         transport.close()
 
@@ -209,9 +209,9 @@ def test_system_proxy_routes_official_provider(proxy_env):
     from openprogram.host.security.safe_http import ManagedHTTPTransport
     proxy_env.setattr(httpx._utils, "getproxies", lambda: {"https": "http://127.0.0.1:7897"})
     security = replace(load_outbound_security_config("provider.configured_api", config={}), resolver=lambda host, port: ("127.0.0.1",) if host == "127.0.0.1" else ("93.184.216.34",))
-    transport = ManagedHTTPTransport("provider.configured_api", configured_origin="https://api.openai.com", security=security)
+    transport = ManagedHTTPTransport("provider.configured_api", configured_origin="https://chatgpt.com", security=security)
     try:
-        proxy, decision = transport._service_proxy(transport._evaluate("GET", "https://api.openai.com"))
+        proxy, decision = transport._service_proxy(transport._evaluate("GET", "https://chatgpt.com"))
         assert str(proxy.url) == "http://127.0.0.1:7897"
         assert decision.hostname == "127.0.0.1"
     finally:
@@ -223,9 +223,9 @@ def test_shared_client_replaced_when_proxy_route_changes(proxy_env):
     async def exercise():
         try:
             proxy_env.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")
-            first = get_shared_async_client("openai-proxy-test", consumer="provider.configured_api", configured_origin="https://api.openai.com")
+            first = get_shared_async_client("codex-proxy-test", consumer="provider.configured_api", configured_origin="https://chatgpt.com")
             proxy_env.setenv("HTTPS_PROXY", "http://127.0.0.1:7898")
-            second = get_shared_async_client("openai-proxy-test", consumer="provider.configured_api", configured_origin="https://api.openai.com")
+            second = get_shared_async_client("codex-proxy-test", consumer="provider.configured_api", configured_origin="https://chatgpt.com")
             assert first is not second
             assert ("https://", "http://127.0.0.1:7898") in second._transport._security.service_proxy_mounts
             await asyncio.sleep(0)

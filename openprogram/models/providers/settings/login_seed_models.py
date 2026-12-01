@@ -7,7 +7,8 @@ docs/design/providers/models/overview.md
 *enable*, writing spec rows to the same ``providers.<p>.models`` config list
 the settings UI writes. This module is that enable.
 
-It remains only for providers whose account API cannot provide that
+Codex and Grok now learn their model sets from the authenticated account API.
+This module remains only for providers whose account API cannot provide that
 catalogue. It is idempotent and user-respecting.
 """
 from __future__ import annotations
@@ -22,11 +23,17 @@ _DEFAULTS: dict[str, list[dict]] = {}
 
 
 def _has_credentials(provider_id: str) -> bool:
-    """True if this provider's credential pool holds a credential."""
+    """True if any credential pool holds a credential for this provider.
+
+    Subscription credentials may live under a different pool id than the
+    user-facing provider (claude-code shares the ``anthropic`` pool), so we
+    resolve the pool id the same way the login flow does."""
     try:
+        from openprogram.models.auth.login.login_driver import _credential_provider_id
         from openprogram.models.auth.store import get_store
+        pool = _credential_provider_id(provider_id)
         return any(
-            p.provider_id == provider_id and p.credentials
+            p.provider_id == pool and p.credentials
             for p in get_store().list_pools()
         )
     except Exception:
@@ -67,3 +74,16 @@ def enable_default_models_on_login(provider_id: str) -> list[str]:
         _update_providers_cfg(seed)
     return written
 
+
+
+def seed_default_models_if_logged_in(provider_id: str) -> list[str]:
+    """First-run convenience: if credentials for ``provider_id`` already exist
+    (e.g. adopted from a vendor CLI) and the provider has no spec rows yet,
+    enable the default set. No-op otherwise. Best-effort — never raises."""
+    try:
+        if _has_credentials(provider_id):
+            return enable_default_models_on_login(provider_id)
+    except Exception:
+        # First-run convenience only: the user can still enable models by hand.
+        _log.debug("default model seeding skipped for %s", provider_id, exc_info=True)
+    return []

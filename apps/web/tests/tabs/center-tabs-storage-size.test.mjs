@@ -2,7 +2,7 @@
  * Tab storage stays small and is not rewritten for nothing: an oversized
  * favicon data URL is left out of the stored payload (the tab keeps it in
  * memory), an unchanged payload is not written again, and a key another
- * writer removed is written back.
+ * writer removed is written back. The commits of one moment are written once.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -12,14 +12,15 @@ installLoader();
 
 const storage = new Map();
 let writes = 0;
-globalThis.window = { addEventListener() {}, dispatchEvent() {}, openprogramDesktop: { isDesktop: true, windowId: "size-test" } };
+const windowListeners = {};
+globalThis.window = { addEventListener(type, listener) { windowListeners[type] = listener; }, dispatchEvent() {}, openprogramDesktop: { isDesktop: true, windowId: "size-test" } };
 globalThis.localStorage = {
   getItem: (key) => storage.get(key) ?? null,
   setItem: (key, value) => { writes += 1; storage.set(key, String(value)); },
   removeItem: (key) => storage.delete(key),
 };
 
-const { persistCenterTabsPayload } = await import("../../lib/tabs/center-tabs-persistence.ts");
+const { flushCenterTabsPersist, persistCenterTabsPayload, scheduleCenterTabsPersist } = await import("../../lib/tabs/center-tabs-persistence.ts");
 const { MAX_PERSISTED_FAVICON_LENGTH } = await import("../../lib/tabs/browser/bookmarks.ts");
 
 const KEY = "centerTabs:size-test";
@@ -65,4 +66,26 @@ test("a storage failure reports false and the next commit writes again", () => {
   assert.equal(persistCenterTabsPayload({ ...state(small), activeId: "w:2" }), true);
   assert.equal(writes, 1);
   assert.equal(JSON.parse(storage.get(KEY)).activeId, "w:2");
+});
+
+test("the commits of a moment are written once, after them or as the page is hidden", async () => {
+  storage.clear();
+  writes = 0;
+  scheduleCenterTabsPersist({ ...state(small), activeId: "w:1" });
+  scheduleCenterTabsPersist({ ...state(small), activeId: "w:2" });
+  assert.equal(writes, 0);
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal(writes, 1);
+  assert.equal(JSON.parse(storage.get(KEY)).activeId, "w:2");
+
+  scheduleCenterTabsPersist({ ...state(small), activeId: "w:1" });
+  windowListeners.pagehide();
+  assert.equal(writes, 2, "closing the page writes what is pending");
+  assert.equal(JSON.parse(storage.get(KEY)).activeId, "w:1");
+
+  scheduleCenterTabsPersist({ ...state(small), activeId: "w:2" });
+  persistCenterTabsPayload({ ...state(small), activeId: "w:1" });
+  flushCenterTabsPersist();
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal(JSON.parse(storage.get(KEY)).activeId, "w:1", "a direct write replaces the older pending one");
 });

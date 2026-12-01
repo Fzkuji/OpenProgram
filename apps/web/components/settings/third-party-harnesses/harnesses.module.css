@@ -63,6 +63,14 @@
   background: var(--text-bright);
 }
 
+/* The harness tabs, Trash, search and Select take more than a narrow pane:
+   search and Select go to a row of their own, still at the right. */
+.subnav {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  padding-block: 6px;
+}
+
 .search {
   width: 220px;
   max-width: 100%;
@@ -80,19 +88,172 @@
   gap: 12px;
   align-items: center;
   padding: 10px 12px 10px 14px;
-  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--border);
 }
 
-.session:last-child {
-  border-bottom: 0;
+.sessions > .session:first-child {
+  border-top: 0;
+}
+
+/* Select: a checkbox before the mark. */
+.session[data-selecting] {
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto auto;
+}
+
+/* A trashed session: its mark, what it was, Restore. */
+.session[data-trash] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
 }
 
 .session:hover {
   background: var(--bg-hover);
 }
 
+/* The title and its line, a button that opens the row's details. */
 .sessionMain {
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sessionMain:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Holds a control's tip while the control is disabled. */
+.check {
+  display: inline-flex;
+}
+
+/* A folder the sessions ran in: open or folded. */
+.group + .group > .folder,
+.group > .session,
+.group > div > .session {
+  border-top: 1px solid var(--border);
+}
+
+.group:first-child > .folder {
+  border-top: 0;
+}
+
+.folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 10px;
+  background: var(--bg-hover);
+}
+
+.folderToggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.chevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+  transition: transform 120ms ease;
+}
+
+.chevron[data-open] {
+  transform: rotate(90deg);
+}
+
+.folderName {
+  flex: none;
+  font-weight: 500;
+  color: var(--text-bright);
+}
+
+.folderPath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.folderCount {
+  margin-left: auto;
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A row's details: label and value, the values in the code face. */
+.detail {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+  padding: 4px 14px 14px 44px;
+  background: var(--bg-hover);
+  font-size: var(--fs-sm);
+}
+
+.detail dt {
+  color: var(--text-secondary);
+}
+
+.detail dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  word-break: break-all;
+}
+
+/* What Select picked, kept in view at the list's foot. */
+.selectionBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-list-radius);
+  background: var(--popover);
+  box-shadow: var(--shadow-popover);
+}
+
+.selectionCount {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text-bright);
+}
+
+.grow {
+  flex: 1;
 }
 
 .sessionTitle {
@@ -119,6 +280,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* In place of the copy button of a session no command continues. */
+.noResume {
+  width: var(--ui-button-h-sm);
+}
+
 .more {
   align-self: flex-start;
 }
@@ -126,7 +292,17 @@
 /* Phone width: the numbers move under the title. */
 @media (max-width: 560px) {
   .session {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+  .session[data-selecting] {
+    grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  }
+  .folderPath {
+    display: none;
+  }
+  .detail {
+    grid-template-columns: 1fr;
+    padding-left: 14px;
   }
   .sessionTokens {
     display: none;

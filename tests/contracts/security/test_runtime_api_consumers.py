@@ -495,6 +495,28 @@ def test_image_api_4xx_body_hides_credentials_and_signed_url(
     assert "HEADER-SECRET" not in rendered
 
 
+def test_codex_probe_hides_4xx_peer_body(monkeypatch, server):
+    test_provider = importlib.import_module(
+        "openprogram.models.listing.test_provider"
+    )
+    base = f"http://127.0.0.1:{server.port}/echo-error"
+    monkeypatch.setattr(
+        "openprogram.models.auth.env_api_keys.resolve_api_key_with_auth_store",
+        lambda _provider: "HEADER-SECRET",
+    )
+    monkeypatch.setattr(
+        "openprogram.models.providers.settings.storage._resolve_base_url", lambda _provider: base
+    )
+
+    result = test_provider._codex_ping("openai-codex", "gpt-test", 1)
+
+    assert result["ok"] is False
+    assert "HTTP 401" in result["error"]
+    assert "HEADER-SECRET" not in result["error"]
+    assert "QUERY-SECRET" not in result["error"]
+    assert "TOKEN-PATH" not in result["error"]
+
+
 def test_models_dev_public_loader_real_managed_success(
     monkeypatch, server, real_managed_http, _isolated_models_dev_cache
 ):

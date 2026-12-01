@@ -239,7 +239,8 @@ function desktopShellSwap(appImage) {
     appImage,
     appVersion: app.getVersion(),
     isNewer: (version) => compareVersions(version, app.getVersion()) > 0,
-    quit: () => { void captureUpdateSnapshot().finally(() => setTimeout(() => app.quit(), 300)); },
+    // Restart to update pictured the window already (pictureWindow).
+    quit: () => { setTimeout(() => app.quit(), 300); },
   });
 }
 
@@ -264,11 +265,12 @@ function initializeDesktopUpdates() {
     applyVersionUpdate: versionStore ? (channel) => runVersionStoreUpdate([], channel) : null,
     prepareVersionUpdate: versionStore ? (channel) => runVersionStoreUpdate(["--prepare"], channel) : null,
     // After the switch the new version's own App code runs from the next start.
+    pictureWindow: captureUpdateSnapshot,
     relaunchApp: () => {
-      void captureUpdateSnapshot().finally(() => setTimeout(() => {
+      setTimeout(() => {
         app.relaunch(shellContext?.relaunchOptions?.());
         app.exit(0);
-      }, 300));
+      }, 300);
     },
     readRunningBuild: versionStore
       ? () => readRunningBuild(shellContext.runtimeRoot, shellContext.versionId, shellContext.shellCompat || null)

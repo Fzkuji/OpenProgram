@@ -60,7 +60,7 @@ class Apps:
         (self.dsh / "storages" / "workspace.json").write_text(json.dumps(workspace), encoding="utf-8")
 
     def items(self):
-        return app_sync.items(claude_app=self.claude_app, claude_home=self.claude_home, dsh_home=self.dsh,
+        return app_sync.items(claude_app=self.claude_app, claude_homes=[self.claude_home], dsh_home=self.dsh,
                               antigravity_homes=[], cursor_homes=[], hermes_homes=[])
 
 
@@ -375,7 +375,7 @@ def test_an_antigravity_conversation_the_engine_started_gets_the_apps_later_turn
     handoff.write_record(store, "mine", "antigravity-harness", "b", {
         "thread_id": "c1", "seen": "mine_reply", "at": time.time(), "own_turns": ["step:0"]})
     _antigravity(home, "c1", _ag_turn("one", "first") + _ag_turn("two", "second"))
-    found = app_sync.items(claude_app=tmp_path / "none", claude_home=tmp_path / "none", dsh_home=tmp_path / "none",
+    found = app_sync.items(claude_app=tmp_path / "none", claude_homes=[tmp_path / "none"], dsh_home=tmp_path / "none",
                            antigravity_homes=[home], cursor_homes=[], hermes_homes=[])
     [result] = app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
     assert result["session_id"] == "mine" and result["turns_added"] == 1

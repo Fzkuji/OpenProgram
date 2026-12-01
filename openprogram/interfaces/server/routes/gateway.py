@@ -83,6 +83,7 @@ def _anthropic_model(entry: dict[str, Any]) -> dict[str, Any]:
 
 def register(app) -> None:
     from openprogram.models.gateway import (
+        agy_subagent,
         chat_completions,
         claude_subagent,
         compact,
@@ -192,8 +193,10 @@ def register(app) -> None:
         try:
             body = await _body(request)
             parsed = responses.parse_request(body)
-            call = await _open(request, "openai-responses", parsed.model, parsed.context, parsed.options,
-                               level_asked=level_in(body.get("model")))
+            level = level_in(body.get("model"))
+            # a web search the model's provider can't run is OpenProgram's own
+            call = await responses.open_call(parsed, lambda ctx: _open(
+                request, "openai-responses", parsed.model, ctx, parsed.options, level_asked=level))
             if parsed.stream:
                 return StreamingResponse(responses.stream_events(call, parsed), media_type="text/event-stream",
                                          headers=_SSE_HEADERS)
@@ -260,8 +263,11 @@ def register(app) -> None:
             if method == "countTokens":
                 return JSONResponse(gemini.count_tokens(body))
             stream = method == "streamGenerateContent"
-            model, context, options, _ = gemini.parse_request(body, name, stream)
             agent = _agent(request, "gemini")
+            if agent == "agy":
+                # agy's subagents name only its own Gemini models: on the model set for them
+                name = agy_subagent.move(name)
+            model, context, options, _ = gemini.parse_request(body, name, stream)
             upstream = await _open(request, "gemini", model, context, options,
                                    level_asked=(agent == "agy" and gemini.level_asked(body))
                                    or level_in(name))

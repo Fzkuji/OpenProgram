@@ -58,7 +58,7 @@ def arg(name: str):
 
 
 def main() -> None:
-    log({"argv": sys.argv[1:], "cwd": os.getcwd()})
+    log({"argv": sys.argv[1:], "cwd": os.getcwd(), "config": os.environ.get("CLAUDE_CONFIG_DIR")})
     session = arg("--session-id") or arg("--resume")
     if "--fork-session" in sys.argv:
         session = str(uuid.uuid4())

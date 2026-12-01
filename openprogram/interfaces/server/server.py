@@ -239,9 +239,25 @@ def _llm_is_configured(provider_id: str) -> bool:
 
 def _list_providers() -> list[dict]:
     """List available providers and their status."""
+    import shutil
     result = []
+    def _codex_available() -> bool:
+        # The Codex provider needs OAuth credentials, NOT the `codex` CLI
+        # binary itself. The binary is only used once for `codex login`,
+        # after which OpenProgram reads ~/.codex/auth.json (or the
+        # adopted copy in the active OpenProgram profile's auth store)
+        # and talks directly to chatgpt.com/backend-api — no proxy, no
+        # shell-out to `codex`.
+        from pathlib import Path
+        if (Path.home() / ".codex" / "auth.json").exists():
+            return True
+        from openprogram.models.auth.store import get_store
+        return get_store().has_credentials("openai-codex")
+
     checks = [
-        # (name, label, available_check, env_keys)
+        # (name, label, available_check, env_keys_for_config_or_None_if_CLI)
+        ("openai-codex", "OpenAI Codex", _codex_available, None),
+        ("gemini-cli", "Gemini CLI", lambda: shutil.which("gemini") is not None, None),
         ("anthropic", "Anthropic API", lambda: _llm_is_configured("anthropic"), ["ANTHROPIC_API_KEY"]),
         ("openai", "OpenAI API", lambda: _llm_is_configured("openai"), ["OPENAI_API_KEY"]),
         ("gemini", "Gemini API", lambda: _llm_is_configured("google"), ["GOOGLE_API_KEY"]),

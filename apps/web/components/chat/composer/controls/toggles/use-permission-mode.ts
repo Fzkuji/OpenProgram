@@ -134,13 +134,14 @@ const ASK_OR_RUN_LABELS: typeof MODE_LABELS = [
   },
 ];
 
-// The Antigravity app's: its own permission setting applies to every conversation,
-// and a message from here cannot change it (runtime/harnesses/antigravity/client.py).
+// Antigravity's: its own permission setting applies to every conversation (the app's,
+// or agy's settings.json when a turn runs headless in agy), and a message from here
+// cannot change it (runtime/harnesses/antigravity/).
 const APP_SETTING_LABELS: typeof MODE_LABELS = [
   {
     value: "bypass", en: "As set in Antigravity", zh: "按 Antigravity 的设置", key: "1",
     enDesc: "Antigravity's own permission setting applies",
-    zhDesc: "使用 Antigravity App 里的权限设置",
+    zhDesc: "使用 Antigravity 自己的权限设置",
   },
 ];
 

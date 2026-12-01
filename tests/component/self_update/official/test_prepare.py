@@ -41,6 +41,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(switch, "PROBATION_SECONDS", 0)
     monkeypatch.setattr(official_update, "_tell_owner", lambda result: None)
     monkeypatch.setattr("openprogram.operations.self_update.repair.diagnosis.dispatch_pending", lambda: None)
+    # The update's own controller is a launchd job; here the test runs it (switch.run) when it needs to.
+    monkeypatch.setattr(switch, "launch", lambda update_id, store=None: None)
+    monkeypatch.setattr("openprogram.operations.self_update.delivery.controller.retire_controller", lambda update_id: None)
     store = SelfUpdateStore()
     return store, layout, ReleaseHost(layout)
 
@@ -131,9 +134,65 @@ def test_upgrade_switches_to_the_held_update(world, monkeypatch) -> None:
     monkeypatch.setattr(fetch, "discover", lambda **_: _found())
     monkeypatch.setattr(fetch, "update", lambda **_: pytest.fail("the held update is used"))
     result, _ = official_update.apply_update(store=store, host=host, layout=layout)
-    assert result.outcome == replay.ACTIVATED
-    assert store.load(update_id).state.phase is UpdatePhase.SUCCEEDED
+    assert result.outcome == replay.ACTIVATED and result.version == NEW
     assert pointers.read(layout).version == NEW
+
+
+def test_upgrade_returns_once_the_new_worker_answers_and_its_controller_finishes(world, monkeypatch) -> None:
+    """Restart to update starts the App again as soon as the new version runs, not after probation."""
+    store, layout, host = world
+    update_id = _prepare(world)
+    launched, told = [], []
+    monkeypatch.setattr(switch, "launch", lambda update_id, store=None: launched.append(update_id))
+    monkeypatch.setattr(official_update, "_tell_owner", told.append)
+    monkeypatch.setattr(fetch, "discover", lambda **_: _found())
+
+    result, _ = official_update.apply_update(store=store, host=host, layout=layout)
+
+    record = store.load(update_id)
+    assert result.outcome == replay.ACTIVATED
+    assert record.state.phase is UpdatePhase.VERIFYING and pointers.read(layout).version == NEW
+    assert host.calls[-1] == "is_up", "nothing after the new worker answered ran in the foreground"
+    assert switch.controller_process(store, record) is None, "the lock was let go"
+    assert launched == [update_id] and told == []
+
+    # The update's own controller, as launchd starts it, takes the rest and tells the owner.
+    assert switch.run(update_id, store=store, host=host) == 0
+    assert store.load(update_id).state.phase is UpdatePhase.SUCCEEDED
+    assert {"probe_candidate", "turn_check", "probation", "go_back_local"} <= set(host.calls)
+    assert [(item.outcome, item.release) for item in told] == [(replay.ACTIVATED, TARGET)]
+
+
+def test_a_held_update_that_fails_in_the_background_is_rolled_back_and_told(world, monkeypatch) -> None:
+    store, layout, host = world
+    update_id = _prepare(world)
+    told = []
+    monkeypatch.setattr(official_update, "_tell_owner", told.append)
+    monkeypatch.setattr(fetch, "discover", lambda **_: _found())
+    official_update.apply_update(store=store, host=host, layout=layout)
+
+    host.fail["probation"] = switch.Failed("the worker restarted during probation")
+    switch.run(update_id, store=store, host=host)
+
+    assert store.load(update_id).state.phase is UpdatePhase.ROLLED_BACK
+    assert pointers.read(layout).version == OLD and "release_shell" in host.calls
+    assert [item.outcome for item in told] == [replay.ROLLED_BACK]
+
+
+def test_a_held_update_whose_worker_does_not_start_is_rolled_back_before_upgrade_returns(world, monkeypatch) -> None:
+    store, layout, host = world
+    update_id = _prepare(world)
+    launched = []
+    monkeypatch.setattr(switch, "launch", lambda update_id, store=None: launched.append(update_id))
+    monkeypatch.setattr(switch, "START_SECONDS", 0)
+    monkeypatch.setattr(fetch, "discover", lambda **_: _found())
+    host.pid = None
+
+    result, _ = official_update.apply_update(store=store, host=host, layout=layout)
+
+    assert result.outcome == replay.ROLLED_BACK and launched == []
+    assert store.load(update_id).state.phase is UpdatePhase.ROLLED_BACK
+    assert pointers.read(layout).version == OLD
 
 
 def test_offline_the_held_update_is_still_switched_to(world, monkeypatch) -> None:

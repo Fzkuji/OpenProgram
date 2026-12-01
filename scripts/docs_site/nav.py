@@ -654,6 +654,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/providers/reliability/error-taxonomy-propagation.html",
             "reference/design/providers/reliability/llm-fault-tolerance.html",
             "reference/design/providers/reliability/request-repair.html",
+            "reference/design/providers/requests/codex-transport.html",
             "reference/design/providers/provider-quota.html",
             "reference/design/providers/provider-management.html",
             "reference/design/providers/requests/record-replay.html",

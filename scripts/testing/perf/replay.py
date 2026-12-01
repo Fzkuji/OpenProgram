@@ -136,6 +136,9 @@ class Backend:
                 stats["data"]["session_id"] = session
                 frames.append(stats)
             return frames
+        if action == "changes_since":
+            # Nothing changes while a scenario runs: the page reads nothing again.
+            return [{"type": "changes_since", "data": {"complete": True, "changes": []}}]
         if action == "list_branches":
             return [world.branches_list(session)]
         if action == "project_file_tree":
@@ -200,7 +203,10 @@ class Backend:
         context.route_web_socket(re.compile(r"^wss?://perf\.localhost/ws.*"), self.socket)
 
     def counts_since(self, since: float) -> dict[str, int]:
-        api = sum(1 for t, method, _ in self.http_log if t >= since and method != "external")
+        # The page's own slow-frame reports (lib/performance/frame-watch.ts)
+        # follow how fast this machine is, not what the step asked for.
+        api = sum(1 for t, method, path in self.http_log
+                  if t >= since and method != "external" and not path.startswith("/api/performance/"))
         external = sum(1 for t, method, _ in self.http_log if t >= since and method == "external")
         ws = sum(1 for t, _ in self.ws_log if t >= since)
         return {"api": api, "ws": ws, "external": external}

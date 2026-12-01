@@ -307,21 +307,21 @@ def test_official_service_requests_use_ambient_proxy(monkeypatch, asynchronous, 
     monkeypatch.setattr(schema, "load_outbound_security_config", lambda consumer: replace(
         load_outbound_security_config(consumer, config={}), resolver=lambda host, port: ("127.0.0.1",) if host == "127.0.0.1" else ("93.184.216.34",)
     ))
-    origin = "https://api.openai.com"
+    origin = "https://chatgpt.com"
     consumer = "provider.configured_api" if asynchronous else "webui.model_listing.configured"
     if asynchronous:
         async def exercise():
             async with configured_safe_async_client(consumer, origin) as client:
-                return await client.get(origin + "/v1/models", headers={"Authorization": "Bearer service-secret", "Proxy-Authorization": "hostile"})
+                return await client.get(origin + "/backend-api/codex/models", headers={"Authorization": "Bearer service-secret", "Proxy-Authorization": "hostile"})
         response = asyncio.run(exercise())
     else:
         with configured_safe_client(consumer, origin) as client:
-            response = client.get(origin + "/v1/models", headers={"Authorization": "Bearer service-secret", "Proxy-Authorization": "hostile"})
+            response = client.get(origin + "/backend-api/codex/models", headers={"Authorization": "Bearer service-secret", "Proxy-Authorization": "hostile"})
     assert response.content == b"ok"
     assert calls[0]["proxy_url"] == f"{proxy_scheme}://127.0.0.1:7897"
     assert calls[0]["proxy_auth"] == (b"user", b"password")
     assert calls[0]["network_backend"]._decision.resolved_ips == (ipaddress.ip_address("127.0.0.1"),)
-    assert calls[1].url.host == b"api.openai.com"
+    assert calls[1].url.host == b"chatgpt.com"
     assert (b"Authorization", b"Bearer service-secret") in calls[1].headers
     assert not any(name.lower() == b"proxy-authorization" for name, _ in calls[1].headers)
     assert response.extensions["url_decision"].origin == origin
@@ -336,9 +336,9 @@ def test_official_service_proxy_rejects_metadata_peer_before_connect(monkeypatch
         original(consumer, config={}), resolver=lambda host, port: ("169.254.169.254",) if host == "proxy.test" else ("93.184.216.34",)
     ))
     from openprogram.host.security.safe_http import configured_safe_client
-    with configured_safe_client("webui.model_listing.configured", "https://api.openai.com") as client:
+    with configured_safe_client("webui.model_listing.configured", "https://chatgpt.com") as client:
         with pytest.raises(URLPolicyError) as exc:
-            client.get("https://api.openai.com/v1/models")
+            client.get("https://chatgpt.com/backend-api/codex/models")
     assert exc.value.reason == "METADATA_ADDRESS"
 
 
@@ -355,9 +355,9 @@ def test_official_service_proxy_failure_has_no_direct_fallback(monkeypatch):
     monkeypatch.setattr(httpcore, "HTTPProxy", lambda **kwargs: _FailingProxyPool(calls))
     monkeypatch.setattr(httpcore, "ConnectionPool", lambda **kwargs: pytest.fail("unexpected direct fallback"))
     from openprogram.host.security.safe_http import configured_safe_client
-    with configured_safe_client("webui.model_listing.configured", "https://api.openai.com") as client:
+    with configured_safe_client("webui.model_listing.configured", "https://chatgpt.com") as client:
         with pytest.raises(httpx.ProxyError):
-            client.get("https://api.openai.com/v1/models")
+            client.get("https://chatgpt.com/backend-api/codex/models")
     assert calls == ["proxy"]
 
 
@@ -441,7 +441,7 @@ def test_real_proxy_handshake_uses_correct_ports_and_tls_hostnames(monkeypatch, 
         original(consumer, config={}), service_proxy_mounts=(("https://", proxy_url),),
         resolver=lambda host, port: ("127.0.0.1",) if host == "proxy.test" else ("93.184.216.34",),
     ))
-    origin = "https://api.openai.com"
+    origin = "https://chatgpt.com"
     if asynchronous:
         async def exercise():
             async with configured_safe_async_client("provider.configured_api", origin) as client:
@@ -454,7 +454,7 @@ def test_real_proxy_handshake_uses_correct_ports_and_tls_hostnames(monkeypatch, 
             response = client.send(request)
     assert response.text == "ok"
     assert connections == [("127.0.0.1", port)]
-    assert calls == (["api.openai.com"] if proxy_url.startswith("socks5") else ["proxy.test", "api.openai.com"])
+    assert calls == (["chatgpt.com"] if proxy_url.startswith("socks5") else ["proxy.test", "chatgpt.com"])
 
 
 def _ambient_security(monkeypatch, resolver):

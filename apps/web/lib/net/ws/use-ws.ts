@@ -1,7 +1,8 @@
 "use client";
 import { callMobile, mobileBridge } from "@/lib/mobile/bridge";
 import { cachedSessionList } from "@/lib/mobile/session-list-cache";
-import { dispatchChanged, dispatchReconnected } from "@/lib/net/ws/changes";
+import { dispatchChanged } from "@/lib/net/ws/changes";
+import { missedSinceLoad, socketClosed, socketOpened } from "@/lib/net/ws/missed-since-load";
 import { sameSettingsBranch } from "@/lib/session-store/branch-settings";
 import { requestSessionLoad, acceptSessionLoad, failSessionLoad, disposeSessionLoads } from "@/lib/runtime-bridge/session/session-load";
 
@@ -283,6 +284,10 @@ export function useWS(): void {
           if (typeof frame.topic !== "string") return true;
           const keys = Array.isArray(frame.keys) ? frame.keys.filter((k): k is string => typeof k === "string") : null;
           dispatchChanged(frame.topic, keys);
+          return true;
+        }
+        case "changes_since": {
+          missedSinceLoad(d);
           return true;
         }
         case "skills:changed": {
@@ -1089,10 +1094,11 @@ export function useWS(): void {
         // app-shell route effect — send agent_settings + the initial
         // session load so badges + transcript reflect the right conv.
         loadAgentSettings();
-        // Changes told while the socket was down were lost: every topic
-        // a window listens to reads again, and every active query (the
-        // model catalogue among them) once (lib/query-client.ts).
-        dispatchReconnected();
+        // Changes told while the socket was down were lost: after a drop
+        // every topic a window listens to reads again, and every active
+        // query once (lib/query-client.ts); the first open reads again only
+        // what the Worker says changed since the page loaded.
+        socketOpened(frame => socket?.send(JSON.stringify(frame)));
         window.dispatchEvent(new CustomEvent("op:provider-models-changed", {
           detail: { provider: "" },
         }));
@@ -1178,6 +1184,7 @@ export function useWS(): void {
         disposeSessionLoads(connection);
         historyFragments.clear();
         if (socket !== connection || stopped) return;
+        socketClosed();
         flushTextFrames();
         clearSessionByMsgId();
         settleSendsOnDisconnect();

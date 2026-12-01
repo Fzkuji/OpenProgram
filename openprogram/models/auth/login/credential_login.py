@@ -6,18 +6,17 @@ imported.
 """
 from __future__ import annotations
 
+from ..provider_port import sign_in_steps
 from ..types import AuthConfigError, Credential, CredentialData
 
 
 def api_key_credential(provider: str, api_key: str, *, source: str = "cli") -> Credential:
     """An ``api_key`` credential for ``provider``; refuses empty or unsupported keys."""
     from openprogram.models.auth.provider_policy import (
-        UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED, WITHDRAWN_PROVIDERS, require_api_key,
+        UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED, require_api_key,
     )
     if provider in UNSUPPORTED_PROVIDERS:
         raise AuthConfigError(API_KEY_REQUIRED)
-    if provider in WITHDRAWN_PROVIDERS:
-        raise AuthConfigError(f"{provider} is not offered: use the vendor's own program as an outside agent")
     key = (api_key or "").strip()
     if not key:
         raise AuthConfigError("empty API key — nothing to save")
@@ -33,7 +32,36 @@ def api_key_credential(provider: str, api_key: str, *, source: str = "cli") -> C
 def import_from_cli(provider: str) -> Credential:
     """Delegate to the per-provider adapter's ``import_from_*`` helper.
 
-    The import is delegated read-only: the external CLI rotates it."""
+    Adapters produce either writable OAuth (Codex — we rotate) or
+    delegated read-only (Anthropic/Gemini/Qwen — external CLI rotates).
+    The distinction is invisible here; we just hand off."""
+    if provider == "openai-codex":
+        auth_adapter = sign_in_steps("openai-codex")
+        cred = auth_adapter.import_from_codex_file()
+        if cred is None:
+            raise AuthConfigError(
+                f"{auth_adapter.codex_auth_path()} not found. "
+                f"Run `codex login --device-auth` first, then re-run this command."
+            )
+        return cred
+    if provider == "gemini-subscription":
+        auth_adapter = sign_in_steps("gemini-subscription")
+        cred = auth_adapter.import_from_gemini_cli()
+        if cred is None:
+            raise AuthConfigError(
+                f"{auth_adapter.gemini_cli_credentials_path()} not found. "
+                f"Run `gemini auth login` first."
+            )
+        return cred
+    if provider == "xai-subscription":
+        auth_adapter = sign_in_steps("xai-subscription")
+        cred = auth_adapter.import_from_grok_cli()
+        if cred is None:
+            raise AuthConfigError(
+                f"{auth_adapter.grok_cli_auth_path()} not found. "
+                f"Run `grok login` first, or Sign in on the Grok Subscription card."
+            )
+        return cred
     if provider == "qwen":
         from openprogram.models.auth.sources.qwen_cli import QwenCliSource
         from ..store import get_store

@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import antigravity, claude_code, cursor, deepseek_harness, hermes
+from . import antigravity, claude_code, claude_copies, cursor, deepseek_harness, hermes
 from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _name_once, _picture_once, _place_once, _project_of, _unwrap_once, _tip, _write_records, thread_records
 from .ledger import locked
 from .model import AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CURSOR, DEEPSEEK_HARNESS, HERMES, Activity, ExternalSession
@@ -86,19 +86,6 @@ def claude_app_dir() -> Path:
     if os.environ.get("CLAUDE_APP_DIR"):
         return Path(os.environ["CLAUDE_APP_DIR"])
     return Path.home() / "Library" / "Application Support" / "Claude"
-
-
-def _transcripts(claude_home: Path) -> dict[str, Path]:
-    """Every Claude Code transcript by session id; of copies in several project folders, the newest."""
-    found: dict[str, tuple[float, Path]] = {}
-    for path in (claude_home / "projects").glob("*/*.jsonl"):
-        try:
-            mtime = path.stat().st_mtime
-        except OSError:
-            continue
-        if path.stem not in found or mtime > found[path.stem][0]:
-            found[path.stem] = (mtime, path)
-    return {stem: path for stem, (_, path) in found.items()}
 
 
 def _claude_items(app_dir: Path, transcripts: dict[str, Path], archived: set[str]) -> list[Item]:
@@ -223,15 +210,21 @@ def _entrypoint(path: Path) -> Optional[str]:
     return _entrypoints[key]
 
 
-def _claude_cli_items(transcripts: dict[str, Path], listed: set[str]) -> list[Item]:
+def _claude_cli_items(transcripts: dict[str, Path], listed: set[str], archived: set[str] = frozenset()) -> list[Item]:
     """Conversations started in a terminal with ``claude``: their transcripts say ``cli``.
 
     Those run through the Agent SDK or ``claude -p`` (other programs' and this
     engine's own) are left out, as Codex's ``exec`` threads are, and so are the
-    Claude app's own, archived ones too."""
+    Claude app's own (``listed``), archived ones (``archived``) too. A copy of
+    a conversation (``claude_copies``: a fork or a background move that went
+    no further) is left out too: the conversation it copies is listed."""
+    terminal = [path for stem, path in transcripts.items()
+                if stem not in listed and stem not in archived and _entrypoint(path) == "cli"]
+    kept = [transcripts[stem] for stem in listed if stem in transcripts]
+    copies = claude_copies.copies(terminal, kept)
     found = []
-    for path in transcripts.values():
-        if path.stem in listed or _entrypoint(path) != "cli":
+    for path in terminal:
+        if path in copies:
             continue
         try:
             updated = path.stat().st_mtime
@@ -245,15 +238,16 @@ def _claude_cli_items(transcripts: dict[str, Path], listed: set[str]) -> list[It
 claude_archived: set[str] = set()
 
 
-def items(*, claude_app: Optional[Path] = None, claude_home: Optional[Path] = None,
+def items(*, claude_app: Optional[Path] = None, claude_homes: Optional[list[Path]] = None,
           dsh_home: Optional[Path] = None, antigravity_homes: Optional[list[Path]] = None,
           cursor_homes: Optional[list[Path]] = None, hermes_homes: Optional[list[Path]] = None) -> list[Item]:
-    home = Path(claude_home or claude_code.default_home())
-    transcripts = _transcripts(home)
+    """Every conversation the apps list. Claude Code's come from every config folder
+    (``claude_code.default_homes``); a session id in two of them is one, its newest file."""
+    transcripts = claude_code.transcripts(None if claude_homes is None else [Path(h) for h in claude_homes])
     archived = claude_archived
     archived.clear()
     found = _claude_items(Path(claude_app or claude_app_dir()), transcripts, archived)
-    found += _claude_cli_items(transcripts, {item.id for item in found} | archived)
+    found += _claude_cli_items(transcripts, {item.id for item in found}, archived)
     found += _deepseek_items(Path(dsh_home or deepseek_harness.default_home()))
     found += _antigravity_items(antigravity_homes)
     found += _cursor_items(cursor_homes)
@@ -508,8 +502,12 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
         return results
     engine_threads: dict[str, dict[str, str]] = {}
     unwraps, pictures, names = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
+    from .app_removals import in_trash
+    held = in_trash()
     with locked(ledger_root) as ledger:
         for item in found:
+            if f"{item.agent}:{item.id}" in held:
+                continue  # in OpenProgram's trash: neither brought in nor followed until restored
             entry = ledger.get(item.agent, item.id) or {}
             seen_at = float(entry.get("last_message_at") or 0)
             session_id = entry.get("session_id")

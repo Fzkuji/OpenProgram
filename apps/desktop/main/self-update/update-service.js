@@ -886,6 +886,7 @@ class DesktopUpdateService {
     applyVersionUpdate = null,
     prepareVersionUpdate = null,
     relaunchApp = () => {},
+    pictureWindow = async () => {},
     updateSourceKeys = RELEASE_PUBLIC_KEYS,
     shellSwap = null,
     readRunningBuild = null,
@@ -907,6 +908,9 @@ class DesktopUpdateService {
     // Restart to update, which switches and starts the App again.
     this.prepareVersionUpdate = prepareVersionUpdate;
     this.relaunchApp = relaunchApp;
+    // Pictures the window as the person sees it, before the switch stops the
+    // worker behind it; the App shows that picture while it starts again.
+    this.pictureWindow = pictureWindow;
     this.updateSourceKeys = updateSourceKeys;
     // A version-store App's running build: { sequence, shell_compat,
     // shellCompat: { min, max } }, or null when it cannot be read. With it the
@@ -1353,11 +1357,18 @@ class DesktopUpdateService {
    * newer App shell staged, the App is swapped first: it quits, the swap
    * script puts the new App in place and opens it, and the new App switches
    * to the version as it starts (resumeAfterShellSwap), so the new code first
-   * runs under the shell it was tried with.
+   * runs under the shell it was tried with. The updater returns as soon as
+   * the new version's worker answers; its checks go on in the background, so
+   * the App starts again on it within seconds.
    */
   async installVersion(release) {
     this.publish({ status: "installing", error: null, errorKind: null });
     const staged = this.shellSwap?.staged() || null;
+    try {
+      await this.pictureWindow();
+    } catch (_error) {
+      // Without a picture the App still starts again.
+    }
     if (staged) {
       let failure;
       try {

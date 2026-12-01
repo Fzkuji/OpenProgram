@@ -1,7 +1,7 @@
 """
 OpenAI Responses API provider.
 
-Handles reasoning, prompt caching and service tiers.
+Handles reasoning, prompt caching, service tiers, and GitHub Copilot integration.
 
 Mirrors openai-responses.ts
 """
@@ -12,6 +12,7 @@ import asyncio
 import os
 from typing import TYPE_CHECKING, Any
 
+from openprogram.models.providers.shared.github_copilot_headers import build_copilot_dynamic_headers, has_copilot_vision_input
 from openprogram.models.providers.shared.openai_responses import (
     convert_responses_messages,
     convert_responses_tools,
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     from openprogram.models.providers.types import Context, Model, SimpleStreamOptions
 
 #: Providers that refuse a function tool named like their built-in search.
-_ONE_TOOL_PER_NAME = frozenset({"xai"})
+_ONE_TOOL_PER_NAME = frozenset({"xai", "xai-subscription"})
 
 
 def stream_openai_responses(
@@ -50,7 +51,8 @@ def stream_openai_responses(
         from openprogram.models.providers.types import AssistantMessage
 
         # AssistantMessage object, NOT a dict — process_responses_stream
-        # (and every consumer downstream) uses attribute access.
+        # (and every consumer downstream) uses attribute access; the codex
+        # provider is the reference shape.
         output = AssistantMessage.empty(model)
 
         try:
@@ -123,7 +125,7 @@ def stream_openai_responses(
             # stream end. Previously this provider pushed an "error"
             # event then ended cleanly, which made agent_loop see
             # the stream as successful and auto-retry forever (same
-            # bug every Responses adapter once had).
+            # bug openai-codex had — see its provider for context).
             ev_stream.fail(exc)
 
     # Owned by the stream: closing it (a steer, a stop, the idle bound)
@@ -185,11 +187,25 @@ def _create_client(
         **(conn_headers or {}),
     }
 
+    # GitHub Copilot needs dynamic headers
+    messages = context.messages
+    has_images = has_copilot_vision_input(messages)
+    copilot_headers = build_copilot_dynamic_headers(messages, has_images)
+
     # The credential's own base_url wins (e.g. an Aliyun Bailian api-key
     # carries its own endpoint) — else the catalog default.
     base_url = conn_base_url or getattr(model, "base_url", None) or ""
     from ...shared.opencode_headers import opencode_headers
     headers.update(opencode_headers(model.provider, base_url, session_id))
+    if getattr(model, "provider", None) == "xai-subscription":
+        from openprogram.models.providers.adapters.xai_subscription.headers import (
+            CLI_CHAT_PROXY_BASE_URL,
+            grok_cli_headers,
+        )
+        base_url = CLI_CHAT_PROXY_BASE_URL
+        headers.update(grok_cli_headers(model.id))
+    if "copilot" in base_url.lower() or "githubcopilot" in base_url.lower():
+        headers.update(copilot_headers)
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
 
@@ -316,7 +332,8 @@ def _build_params(
         # model always asks for it back encrypted, whatever the effort (as
         # Codex does); otherwise the next tool round loses it. ``include``
         # is a top-level field and never enters the input prefix.
-        params["include"] = ["reasoning.encrypted_content"]
+        if getattr(model, "provider", None) != "xai-subscription":
+            params["include"] = ["reasoning.encrypted_content"]
 
     return params
 

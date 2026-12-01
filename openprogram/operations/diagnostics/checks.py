@@ -7,6 +7,7 @@ HTTP, platform and system-access rows, into JSON-serialisable dicts.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -74,14 +75,13 @@ def _check_providers() -> tuple[bool, str, str]:
     provider registry, which inspects env vars + binary presence (not
     the auth store), and then summed a field that doesn't exist on the
     returned dict (``v.get("ok")`` vs the real key ``"available"``).
-    Both bugs combined into a permanent "0/3 authed: anthropic, gemini,
-    openai" no matter what the user had
+    Both bugs combined into a permanent "0/5 authed: anthropic, gemini,
+    gemini-cli, openai, openai-codex" no matter what the user had
     actually logged into. Query the auth store directly instead.
     """
     try:
-        from openprogram.models.auth.provider_policy import is_withdrawn
         from openprogram.models.auth.store import get_store
-        pools = [p for p in get_store().list_pools() if not is_withdrawn(p.provider_id)]
+        pools = get_store().list_pools()
     except Exception as e:  # noqa: BLE001
         return False, "providers", f"{type(e).__name__}: {e}"
 
@@ -202,7 +202,7 @@ def runtime_http_checks(
     from openprogram.host.security.outbound_settings import parse_outbound_url_settings
     from openprogram.host.security.runtime_http_audit import (
         recent_runtime_http_denials,
-        scan_runtime_http,
+        stored_scan_runtime_http,
     )
 
     if config is None:
@@ -212,7 +212,8 @@ def runtime_http_checks(
 
         # The Server and CLI applications are inside the package, so one root
         # covers the core and both interfaces.
-        inventory = scan_runtime_http(Path(openprogram.__file__).resolve().parent)
+        inventory = stored_scan_runtime_http(Path(openprogram.__file__).resolve().parent,
+                                             state_paths.get_state_dir() / "cache" / "runtime-http")
 
     registry_gaps = (
         len(inventory.unregistered)

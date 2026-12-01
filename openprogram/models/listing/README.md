@@ -66,6 +66,7 @@ The optional touch-points, only when something can't be derived:
 - **`provider_status.py`** — One status per connected provider: health, quota, 30-day spend, keys
 - **`provider_views.py`** — Provider state where the chat and the detail page need it
 - **`setup_hints.py`** — Provider-specific setup instructions surfaced in the web UI's
+- **`subscription_refresh.py`** — Background refresh loop for account-scoped subscription model catalogues
 - **`test_provider.py`** — Connectivity probe
 - **`toggle.py`** — Enable / disable a provider or one of its models
 

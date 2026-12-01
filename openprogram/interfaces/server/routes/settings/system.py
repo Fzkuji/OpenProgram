@@ -82,9 +82,12 @@ def _subsystems() -> dict:
 def register(app):
     _head_sha()  # Freeze before listening, not on the first post-update request.
     @app.get("/api/doctor")
-    async def doctor_api():
+    def doctor_api():
         """Run the same checks as ``openprogram doctor`` and return the
-        results as JSON for the web UI / slash command."""
+        results as JSON for the web UI / slash command.
+
+        The checks start processes and read files, so they run on a thread,
+        never on the event loop every other request waits on."""
         from openprogram.operations.diagnostics.checks import run_checks
         results = run_checks()
         return JSONResponse(content={
@@ -312,11 +315,6 @@ def register(app):
             db = default_db()
             info["database_ok"] = True
             info["has_visible_sessions"] = bool(db.list_sessions(limit=1))
-            # Counting reads each conversation under its lock: off the loop.
-            from openprogram.state.store.session.conversation_work import run_for_conversation
-            info["message_count_24h"] = await run_for_conversation(
-                "diagnostics", db.count_recent_nodes, _time.time() - 24 * 3600,
-            )
         except Exception as exc:  # noqa: BLE001
             info["database_ok"] = False
             info["database_error"] = f"{type(exc).__name__}: {exc}"

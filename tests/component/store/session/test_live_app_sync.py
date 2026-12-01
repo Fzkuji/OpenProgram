@@ -99,7 +99,7 @@ def test_the_registry_lists_running_sessions_only(tmp_path) -> None:
         {"pid": os.getpid(), "sessionId": "cli-1", "status": "busy", "statusUpdatedAt": 5}))
     (folder / "999999999.json").write_text(json.dumps({"pid": 999_999_999, "sessionId": "gone", "status": "busy"}))
     (folder / f"{os.getpid()}.abc.key").write_text("not read")
-    assert {k: v["status"] for k, v in registry(tmp_path).items()} == {"cli-1": "busy"}
+    assert {k: v["status"] for k, v in registry([tmp_path]).items()} == {"cli-1": "busy"}
 
 
 def test_a_codex_rollout_says_when_a_turn_and_a_tool_run(tmp_path) -> None:
@@ -150,7 +150,7 @@ def test_a_turn_being_answered_in_the_app_is_written_running_then_done(tmp_path,
     from openprogram.state.store.session.external_import import service
     monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
     app = _App(tmp_path)
-    follower = Follower(claude_home=app.claude_home, claude_app=app.claude_app, dsh_home=tmp_path / "dsh", antigravity_homes=[], cursor_homes=[], hermes_homes=[],
+    follower = Follower(claude_homes=[app.claude_home], claude_app=app.claude_app, dsh_home=tmp_path / "dsh", antigravity_homes=[], cursor_homes=[], hermes_homes=[],
                         codex_home=tmp_path / "codex", store=store, ledger_root=tmp_path / "ledger")
     _write(app.transcript, _turn(0, None))
     app.status("idle")
@@ -297,7 +297,7 @@ def test_an_antigravity_turn_is_written_running_then_done(tmp_path, store, monke
     from openprogram.state.store.session.external_import import service
     monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
     app = _Antigravity(tmp_path)
-    follower = Follower(claude_home=tmp_path / "claude", claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+    follower = Follower(claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
                         codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[], store=store,
                         ledger_root=tmp_path / "ledger")
     app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nls\n</USER_REQUEST>"),
@@ -427,7 +427,7 @@ def test_a_conversation_synced_with_its_apps_tool_names_is_named_again_once(tmp_
     from openprogram.state.store.session.external_import import service
     monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
     app = _Antigravity(tmp_path)
-    follower = Follower(claude_home=tmp_path / "claude", claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+    follower = Follower(claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
                         codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
                         store=store, ledger_root=tmp_path / "ledger")
     app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nls\n</USER_REQUEST>"),
@@ -459,7 +459,7 @@ def test_a_conversation_deleted_in_its_app_is_archived_here_and_comes_back_with_
                    _step(1, "MODEL", "PLANNER_RESPONSE", 1, content="Hello.")], "a")
     app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nls\n</USER_REQUEST>"),
                _step(1, "MODEL", "PLANNER_RESPONSE", 1, content="Done.")])
-    follower = Follower(claude_home=tmp_path / "claude", claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+    follower = Follower(claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
                         codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
                         store=store, ledger_root=tmp_path / "ledger")
     follower.wake(everything=True)

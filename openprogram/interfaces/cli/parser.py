@@ -13,7 +13,7 @@ def _add_provider_args(parser):
     parser.add_argument(
         "--provider", "-p",
         default=None,
-        help="LLM provider: anthropic, openai, gemini, or any connected provider id. "
+        help="LLM provider: claude-code, openai-codex, gemini-cli, anthropic, openai, gemini. "
              "Auto-detected if not specified.",
     )
     parser.add_argument(
@@ -1310,7 +1310,7 @@ def _add_agents_command(sub):
     p_ag_add.add_argument("--name", default="",
         help="Human-readable name")
     p_ag_add.add_argument("--provider", default="",
-        help="LLM provider (anthropic, openai, deepseek, ...)")
+        help="LLM provider (claude-code, openai-codex, anthropic, ...)")
     p_ag_add.add_argument("--model", default="",
         help="Model id within that provider")
     p_ag_add.add_argument("--effort", default="medium",

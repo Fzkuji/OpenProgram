@@ -350,6 +350,16 @@ async def stream_simple(
     if opts.get("supports_idempotency_key") and opts.get("idempotency_key"):
         extra_headers["Idempotency-Key"] = opts["idempotency_key"]
 
+    # SuperGrok / X Premium+ OAuth is not an api.x.ai key. Force the
+    # official CLI chat proxy + identity headers even if an older
+    # login seeded models at api.x.ai.
+    if model.provider == "xai-subscription":
+        from openprogram.models.providers.adapters.xai_subscription.headers import (
+            CLI_CHAT_PROXY_BASE_URL,
+            grok_cli_headers,
+        )
+        base_url = CLI_CHAT_PROXY_BASE_URL
+        extra_headers.update(grok_cli_headers(model.id))
 
     request_headers = {}
     from ...catalog.local import is_local_provider

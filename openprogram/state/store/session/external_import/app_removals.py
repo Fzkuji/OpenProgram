@@ -18,10 +18,12 @@ app whose listing came back empty is not read as having deleted everything.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Callable, Optional
 
 from .ledger import Ledger
+from .model import ANTIGRAVITY, CLAUDE_CODE, CODEX
 
 _log = logging.getLogger(__name__)
 
@@ -31,6 +33,34 @@ Verdict = Callable[[str, dict], Optional[bool]]
 
 #: The flag a conversation archived here because of its app carries in ``imported_from``.
 FLAG = "archived_in_app"
+
+
+#: The harnesses whose sessions Settings → Third-Party Harnesses moves to OpenProgram's trash
+#: (``models/usage/harnesses/manage``), each with the agent its conversations sync under.
+TRASHED_AGENTS = {"claude_code": CLAUDE_CODE, "codex": CODEX, "agy": ANTIGRAVITY}
+
+
+def trash_root() -> Path:
+    """OpenProgram's session trash: ``<state>/trash/sessions/<harness>/<UTC time>-<id>/``."""
+    from openprogram.state.paths import get_state_dir
+    return get_state_dir() / "trash" / "sessions"
+
+
+def in_trash() -> set[str]:
+    """The ledger keys (``<agent>:<source id>``) of the sessions in OpenProgram's trash, from
+    the folders' names alone."""
+    found: set[str] = set()
+    root = trash_root()
+    for harness, agent in TRASHED_AGENTS.items():
+        try:
+            names = os.listdir(root / harness)
+        except OSError:
+            continue
+        for name in names:
+            _stamp, sep, source_id = name.partition("-")
+            if sep and source_id:
+                found.add(f"{agent}:{source_id}")
+    return found
 
 
 def listed(ids: set[str]) -> Optional[Verdict]:
@@ -60,7 +90,10 @@ def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verd
     if not verdicts:
         return False
     changed = False
+    held = in_trash()
     for key, entry in Ledger(ledger_root).load().entries.items():
+        if key in held:
+            continue  # archived by its move to the trash, taken out by its restore
         agent, _, source_id = key.partition(":")
         verdict = verdicts.get(agent)
         session_id = entry.get("session_id") if isinstance(entry, dict) else None

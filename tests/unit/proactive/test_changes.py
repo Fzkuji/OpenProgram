@@ -77,6 +77,40 @@ def test_published_topics_reach_windows_as_one_frame_per_topic(monkeypatch):
         changes.set_publisher(None)
 
 
+
+def test_a_window_is_told_what_was_sent_since_it_loaded(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(changes.time, "monotonic", lambda: clock[0])
+    scheduled = []
+    changes.publish("conversation.since", "settings.since")
+    changes.set_publisher(lambda delay, callback: scheduled.append(callback), lambda frame: None)
+    try:
+        clock[0] = 1100.0
+        changes.signal("conversation.since", "s1")
+        scheduled.pop()()
+        clock[0] = 1105.0
+        changes.signal("conversation.since", "s2")
+        changes.signal("settings.since")
+        scheduled.pop()()
+        clock[0] = 1110.0
+        # A page loaded 8 s ago missed the second frame of each topic only.
+        assert changes.changed_since(8) == [{"topic": "conversation.since", "keys": ["s2"]},
+                                            {"topic": "settings.since", "keys": None}]
+        assert changes.changed_since(20) == [{"topic": "conversation.since", "keys": ["s1", "s2"]},
+                                             {"topic": "settings.since", "keys": None}]
+        assert changes.changed_since(1) == []
+        # Older than the publisher: this Worker cannot tell.
+        assert changes.changed_since(200) is None
+        # Frames past the kept window are dropped, and with them what they told.
+        clock[0] = 1100.0 + changes._RECENT_SECONDS + 1
+        changes.signal("settings.since")
+        scheduled.pop()()
+        assert changes.changed_since(changes._RECENT_SECONDS + 1) is None
+        assert changes.changed_since(2) == [{"topic": "settings.since", "keys": None}]
+    finally:
+        changes.set_publisher(None)
+    assert changes.changed_since(1) is None
+
 def test_without_a_publisher_nothing_is_queued(monkeypatch):
     frames = []
     changes.publish("conversation.quiet")

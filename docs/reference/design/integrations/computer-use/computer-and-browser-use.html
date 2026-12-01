@@ -196,7 +196,7 @@
 <h2 id="computer_use"><code translate="no">computer_use</code></h2>
 
 <h3 id="shape">Shape</h3>
-<pre translate="no" tabindex="0"><code>computer_use(device?, type, app?, display?, title?, action?, args?, actions?, code?, timeout?)</code></pre>
+<pre translate="no" tabindex="0"><code>computer_use(device?, type, app?, display?, title?, tab?, action?, args?, actions?, code?, timeout?)</code></pre>
 <table class="stack fixed">
 <thead><tr><th scope="col">Parameter</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
@@ -204,7 +204,7 @@
 <tr><th scope="row"><code translate="no">type</code></th><td><code translate="no">window</code>, <code translate="no">screen</code> or <code translate="no">browser</code>; a pair not listed in <code translate="no">&lt;devices&gt;</code>, or one switched off or not installed, answers <code translate="no">UNKNOWN_TARGET:</code> with the targets listed now, before any approval card, review or refusal for want of someone to approve, in every mode</td></tr>
 <tr><th scope="row"><code translate="no">app</code></th><td>a window: the application, left out to list the running ones; a browser: <code translate="no">chrome</code> or <code translate="no">edge</code> for the user's own, left out for OpenProgram's</td></tr>
 <tr><th scope="row"><code translate="no">display</code></th><td>a screen: the display, left out for the main one</td></tr>
-<tr><th scope="row"><code translate="no">title</code></th><td>a window title or <code translate="no">window_id</code>, or a tab id or title; one that matches several is refused with the candidates</td></tr>
+<tr><th scope="row"><code translate="no">title</code></th><td>a window title or <code translate="no">window_id</code>, or a tab id or title; one that matches several is refused with the candidates; a browser call may say <code translate="no">tab</code> for it, as results name tabs</td></tr>
 <tr><th scope="row"><code translate="no">action</code>, <code translate="no">args</code></th><td>one step and its arguments; omitted, the call opens the target</td></tr>
 <tr><th scope="row"><code translate="no">actions</code></th><td>up to 20 steps <code translate="no">{action, args}</code> on one target, stopping at the first error; the state comes back once. A step may name its own <code translate="no">tab</code></td></tr>
 <tr><th scope="row"><code translate="no">code</code></th><td>Python run in the isolated interpreter (see Code); <code translate="no">&lt;devices&gt;</code> says where calls may send it (macOS)</td></tr>

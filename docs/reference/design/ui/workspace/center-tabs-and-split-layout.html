@@ -191,7 +191,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">State</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Tabs, splits, pane sizes, focused tab, Back/Forward</th><td>Per window, saved under <code translate="no">centerTabs:&lt;window id&gt;</code>. A window reads only its own key and no window listens for another's writes, so opening, closing, resizing or changing a split stays in that window.</td></tr>
+<tr><th scope="row">Tabs, splits, pane sizes, focused tab, Back/Forward</th><td>Per window, saved under <code translate="no">centerTabs:&lt;window id&gt;</code>, once 300 ms after the commits of a moment or when the page is hidden or closed; a tab transfer writes at once. A window reads only its own key and no window listens for another's writes, so opening, closing, resizing or changing a split stays in that window.</td></tr>
 <tr><th scope="row">New window</th><td>Starts with the tabs moved into it and no split of its own; it inherits no layout.</td></tr>
 <tr><th scope="row">Restart</th><td>Every window open at quit comes back under the same id (<code translate="no">session-windows.js</code>) and restores its own layout.</td></tr>
 <tr><th scope="row">Unsent input</th><td>Per window, saved under that window's id like its layout.</td></tr>

@@ -122,6 +122,7 @@ _PARAMETERS = {
         "title": {"type": "string", "description": "type=window: a window id (digits) from list_windows or the "
                                                    "window's title. type=browser: a tab id from list_tabs or the "
                                                    "tab's title. Not for type=screen."},
+        "tab": {"type": "string", "description": "type=browser: the same as title, a tab id from list_tabs."},
         "action": {"type": "string", "description": "One action of the target's guide, or \"guide\"."},
         "args": {"type": "object", "description": "Arguments of action; with actions or code, what every step "
                                                   "shares.", "additionalProperties": True},
@@ -153,9 +154,18 @@ def _steps(action: str, args: dict, actions: Any) -> Steps:
                 raise errors.BadArgument(f"step {number} needs action.")
             nested = item.get("args") if isinstance(item.get("args"), dict) else {}
             flat = {key: value for key, value in item.items() if key not in {"action", "args"}}
-            steps.append((str(item["action"]).strip(), {**flat, **nested}))
+            steps.append((str(item["action"]).strip(), _written({**flat, **nested})))
         return steps
-    return [(action, dict(args))] if action else []
+    return [(action, _written(args))] if action else []
+
+
+def _written(args: dict) -> dict:
+    """A step's arguments with text that came as a number (a year, a code) taken as the characters it reads."""
+    args = dict(args)
+    text = args.get("text")
+    if isinstance(text, (int, float)) and not isinstance(text, bool):
+        args["text"] = str(text)
+    return args
 
 
 def _call_args(args: Any) -> dict:
@@ -190,7 +200,8 @@ def _shared(provider: Provider, call: dict) -> dict:
     """``args`` with what the call names at its top level: the application and window of a window target, the
     tab of a browser, the display of a screen, in the names the vocabulary shares across steps."""
     shared = _call_args(call.get("args"))
-    title = _text(call.get("title"))
+    # Results name a tab as "tab t5f7j", so a call may say tab= where it means title=.
+    title = _text(call.get("title")) or _text(call.get("tab"))
     if provider.family == "window":
         app = _text(call.get("app"))
         if app:
@@ -347,6 +358,7 @@ def computer_use(
     app: str = "",
     display: str = "",
     title: str = "",
+    tab: str = "",
     action: str = "",
     args: dict[str, Any] | None = None,
     actions: list[dict[str, Any]] | None = None,
@@ -354,7 +366,7 @@ def computer_use(
     timeout: float = 60,
 ) -> ToolReturn:
     """Operate application windows, a whole screen or web pages: device, type and app say where the call lands."""
-    return run({"device": device, "type": type, "app": app, "display": display, "title": title, "action": action,
+    return run({"device": device, "type": type, "app": app, "display": display, "title": title or tab, "action": action,
                 "args": args, "actions": actions, "code": code, "timeout": timeout}, context._session_id())
 
 

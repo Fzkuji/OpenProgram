@@ -67,18 +67,13 @@ _VALID_ID = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 @dataclass
 class AgentModelRef:
     """Which LLM backs this agent."""
-    provider: str = ""          # "anthropic", "deepseek", ...
+    provider: str = ""          # "anthropic", "openai-codex", ...
     id: str = ""                # "claude-sonnet-4-6", "gpt-4o", ...
 
 
 def _model_ref(model: dict[str, Any]) -> AgentModelRef:
-    """An agent.json ``model``; one on a withdrawn provider reads as none,
-    so the Agent falls back to the last used model like one without."""
-    from openprogram.models.auth.provider_policy import is_withdrawn
-
+    """An agent.json ``model``."""
     provider = str(model.get("provider") or "")
-    if is_withdrawn(provider.strip()):
-        return AgentModelRef()
     return AgentModelRef(provider=provider, id=str(model.get("id") or ""))
 
 

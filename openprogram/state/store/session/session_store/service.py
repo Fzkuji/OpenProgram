@@ -432,20 +432,6 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
                         stack.append((c, depth + 1))
         return deepest_id
 
-
-    def count_recent_nodes(self, since: float) -> int:
-        total = 0
-        for sess in self.list_sessions(limit=10**9, include_archived=True):
-            pair = self._open(sess["id"])
-            if not pair:
-                continue
-            _session_log, idx = pair
-            for n in idx.all_nodes():
-                if (n.created_at or 0) >= since:
-                    total += 1
-        return total
-
-
     def close(self) -> None:
         """Drain registry writes and stop this store's background timers."""
         with self._index_lock:

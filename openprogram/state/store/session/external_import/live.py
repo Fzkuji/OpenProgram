@@ -63,12 +63,13 @@ def _stat(path: Path) -> Optional[tuple[int, int]]:
 class Follower:
     """What the loop knows between wakes; ``wake`` does one pass."""
 
-    def __init__(self, *, claude_home: Optional[Path] = None, claude_app: Optional[Path] = None,
+    def __init__(self, *, claude_homes: Optional[list[Path]] = None, claude_app: Optional[Path] = None,
                  dsh_home: Optional[Path] = None, codex_home: Optional[Path] = None,
                  antigravity_homes: Optional[list[Path]] = None,
                  cursor_homes: Optional[list[Path]] = None, hermes_homes: Optional[list[Path]] = None,
                  store=None, ledger_root: Optional[Path] = None) -> None:
-        self.claude_home = Path(claude_home or claude_code.default_home())
+        self.claude_homes = [Path(p) for p in (claude_code.default_homes() if claude_homes is None
+                                                else claude_homes)]
         self.claude_app = Path(claude_app or app_sync.claude_app_dir())
         self.dsh_home = Path(dsh_home or deepseek_harness.default_home())
         self.codex_home = Path(codex_home or codex.default_home())
@@ -88,7 +89,8 @@ class Follower:
 
     def roots(self) -> list[Path]:
         """The folders whose changes wake the loop, those that exist."""
-        candidates = [self.claude_home / "projects", registry_dir(self.claude_home),
+        candidates = [*(home / "projects" for home in self.claude_homes),
+                      *(registry_dir(home) for home in self.claude_homes),
                       self.claude_app / "claude-code-sessions", self.dsh_home, self.codex_home,
                       *(home / "brain" for home in self.antigravity_homes),
                       # Cursor's and Hermes's stores; not the folders around them, busy with other files.
@@ -138,11 +140,11 @@ class Follower:
         return app_removals.follow(self.store or _default_store(), self.ledger_root, verdicts)
 
     def _claude_apps(self, everything: bool) -> bool:
-        found = app_sync.items(claude_app=self.claude_app, claude_home=self.claude_home, dsh_home=self.dsh_home,
+        found = app_sync.items(claude_app=self.claude_app, claude_homes=self.claude_homes, dsh_home=self.dsh_home,
                                antigravity_homes=self.antigravity_homes, cursor_homes=self.cursor_homes,
                                hermes_homes=self.hermes_homes)
         self._listed = found
-        busy = registry(self.claude_home)
+        busy = registry(self.claude_homes)
         live: dict[str, Activity] = {}
         due: list[app_sync.Item] = []
         cutoff = time.time() - HOT_WINDOW_SECONDS

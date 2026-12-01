@@ -1,6 +1,6 @@
 """DeepSeek model list — ``/v1/models`` (id-only rows, enriched later).
 
-Convention module (see ``anthropic/list_models.py`` for the pattern): the
+Convention module (see ``openai_codex/list_models.py`` for the pattern): the
 dispatcher loads ``fetch(provider_id, timeout)`` by directory name.
 
 DeepSeek's ``/v1/models`` is OpenAI-compatible but returns ``{id, owned_by}``-

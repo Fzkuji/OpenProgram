@@ -24,7 +24,8 @@ DAYS = 30
 
 #: Providers billed by a plan, not per token: their spend reads as included.
 SUBSCRIPTION_PROVIDERS = frozenset({
-    "opencode-go", "kimi-coding", "alibaba-token-plan-cn",
+    "openai-codex", "xai-subscription", "opencode-go", "kimi-coding", "github-copilot",
+    "gemini-subscription", "google-gemini-cli", "alibaba-token-plan-cn",
 })
 
 #: Plan names that bill by plan, not per token, in a provider id.
@@ -116,7 +117,7 @@ class KeyHealth(TypedDict):
     key_tail: str
     #: The variable an environment key is read from; null for a stored one.
     env_var: Optional[str]
-    #: What a sign-in of the provider is called ("Qwen").
+    #: What a sign-in of the provider is called ("ChatGPT").
     signin_name: str
     status: str
     #: False for a credential set to "Not in use": listed and counted, never chosen.
@@ -149,10 +150,10 @@ class FixWire(TypedDict):
 class WayLabel(TypedDict):
     """What a provider is called as one way of connecting its company."""
 
-    #: The section's title on the company's card ("Go · monthly subscription").
+    #: The section's title on the company's card ("ChatGPT subscription").
     title: str
     title_zh: str
-    #: A few words after the company's name ("OpenCode · Go").
+    #: A few words after the company's name ("OpenAI · ChatGPT").
     short: str
     short_zh: str
 
@@ -507,7 +508,7 @@ def family_of(provider_id: str, label: str) -> _Family:
 
 def by_company(providers: list[ProviderStatus]) -> list[ProviderStatus]:
     """The list with each company's ways together, where its first one was,
-    in the company table's order (OpenCode Zen before Go)."""
+    in the company table's order (the ChatGPT subscription before the API)."""
     from openprogram.models.auth.login.login_method_registry import companies
     rank = {w.provider: i for company in companies() for i, w in enumerate(company.ways)}
     groups: dict[str, list[ProviderStatus]] = {}

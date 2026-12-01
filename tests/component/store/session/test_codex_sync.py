@@ -78,7 +78,8 @@ def _texts(store, session_id) -> list[str]:
     return [m["content"] for m in store.get_branch(session_id, head) if m["role"] in ("user", "assistant")]
 
 
-def test_only_conversations_are_listed_and_moved(codex) -> None:
+def test_only_conversations_are_listed_and_moved(codex, monkeypatch) -> None:
+    monkeypatch.setattr(codex_threads, "RECENT_SECONDS", 0)
     codex.thread("app", [_turn("t1", "hi", "hello", 1)])
     codex.thread("cli", [_turn("t1", "hi", "hello", 1)], source="cli", updated=2000)
     codex.thread("exec", [_turn("t1", "hi", "hello", 1)], source="exec")

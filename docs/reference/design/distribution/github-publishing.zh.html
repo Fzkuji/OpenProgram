@@ -64,7 +64,7 @@
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
 <tr><th scope="row">同步<span class="arg"><code translate="no">publish-github.sh -m "summary"</code></span></th><td>大约每天一次，<code translate="no">dev</code> 有新提交时。GitHub 拿到当天的源码，<code translate="no">latest.json</code> 指向它，供开发和测试安装使用。不通知任何人，不运行工作流。运行时输入变了时，在 Release 工作流上传每个平台的运行时层之前一律拒绝（<code translate="no">gh workflow run release.yml -R Fzkuji/OpenProgram --ref main -f runtime_layers_only=true</code>）；之后重新运行就能通过</td></tr>
-<tr><th scope="row">功能发布<span class="arg"><code translate="no">--tag vX.Y.0</code></span></th><td>推送 <code translate="no">main</code> 和标签，启动 Release 工作流；工作流构建安装包、每个平台的运行时层、每个 App 的外壳层以及 GitHub Release。App 外壳的变化只随功能发布出去。工作流结束后，<code translate="no">publish-updates.py announce vX.Y.0</code> 签署 <code translate="no">channel.json</code>，向每个安装宣告它；那个 Release 发布、所有运行时层齐全、它发布的每个能替换自己的 App 都有外壳层之前，它一律拒绝</td></tr>
+<tr><th scope="row">功能发布<span class="arg"><code translate="no">--tag vX.Y.0</code></span></th><td>推送 <code translate="no">main</code> 和标签，启动 Release 工作流；工作流构建安装包、每个平台的运行时层、每个 App 的外壳层以及 GitHub Release。App 外壳的变化只随功能发布出去。脚本留在后台的 <code translate="no">scripts/release/announce-when-built.sh</code> 在运行结束后执行 <code translate="no">publish-updates.py announce vX.Y.0</code>，签署 <code translate="no">channel.json</code>，宣告给每个安装。缺运行时层或外壳层时它等着；重跑只给已发布的 Release 补上缺的文件</td></tr>
 <tr><th scope="row">纯代码发布<span class="arg"><code translate="no">--tag vX.Y.Z</code>、<code translate="no">vX.Y.Z.W</code></span></th><td>同上，但不跑工作流：<code translate="no">publish-updates.py release-page</code> 一次调用创建带发布说明的 GitHub Release。它不标为 latest，Latest 标记留在带安装包的 X.Y.0 发布上，说明里链接那些安装包。运行时或外壳的输入变了就在移动任何东西之前拒绝：那需要功能发布</td></tr>
 </tbody>
 </table>

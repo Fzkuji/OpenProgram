@@ -1,6 +1,6 @@
 """Anthropic model list — ``/v1/models`` (``x-api-key`` header).
 
-Convention module (see ``deepseek/list_models.py`` for the pattern): the
+Convention module (see ``openai_codex/list_models.py`` for the pattern): the
 dispatcher loads ``fetch(provider_id, timeout)`` by directory name.
 
 Differs from the generic OpenAI-compatible fetcher in two ways: auth header

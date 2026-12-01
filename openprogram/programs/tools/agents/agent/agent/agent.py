@@ -16,7 +16,12 @@ A helper is a branch of the caller's conversation DAG. Three start points:
 
 ``agent`` names a saved Agent (id or name) that other agents may use; the
 tool's description lists them (``agent_registry/delegation.py``).
-``agent_id`` is the older parameter name. There is no per-call model:
+``agent="antigravity"`` (or ``agy``), when no saved Agent has that name,
+runs the helper in Google Antigravity's own ``agy`` CLI, headless, on the
+person's own sign-in (``OUTSIDE_HELPERS``): the prompt goes in, agy's reply
+comes back as the result, and its conversation is kept, so a message sent to
+the helper later goes on in it. It is listed with the Agents while agy is
+installed. ``agent_id`` is the older parameter name. There is no per-call model:
 the Agent's own settings decide it (Codex v2 and ZCode removed the
 per-call override).
 
@@ -298,6 +303,59 @@ def _resolve_agent(ref: str, parent_agent: str | None) -> tuple[str, object, str
     return spec.id, spec, None
 
 
+#: Outside agents a helper can be: the names ``agent=`` takes for each (case aside), and
+#: the harness model its turns run on. Antigravity runs as its ``agy`` CLI, headless: one
+#: prompt in, its reply out, and its conversation kept for messages sent to the helper
+#: later (``runtime/harnesses/antigravity``). A saved Agent of the same name wins.
+OUTSIDE_HELPERS = {
+    "antigravity": (("antigravity", "agy", "antigravity cli"), "antigravity-harness/default"),
+}
+OUTSIDE_ABOUT = {
+    "antigravity": ("Google Antigravity's own agent, run as the agy CLI on this computer with the "
+                    "person's own sign-in: give it a self-contained task; it works in this "
+                    "conversation's folder with its own tools and answers once"),
+}
+
+
+def _outside_installed(name: str, *, quick: bool = False) -> bool:
+    if name == "antigravity":
+        from openprogram.runtime.harnesses.antigravity import agy
+        return agy.installed(quick=quick)
+    return False
+
+
+def outside_helper(ref: str) -> str | None:
+    """The harness model a helper named ``ref`` runs on when ``ref`` names an outside agent
+    and no saved Agent; an ``[agent error]`` when that agent is not installed; else None."""
+    folded = " ".join((ref or "").split()).casefold()
+    match = next((name for name, (names, _) in OUTSIDE_HELPERS.items() if folded in names), None)
+    if match is None:
+        return None
+    try:
+        from openprogram.runtime.agent_registry import delegation
+        if delegation.find(ref):
+            return None
+    except Exception:  # noqa: BLE001 - no registry: the outside agent is meant
+        _log.debug("saved Agents not read for %r", ref, exc_info=True)
+    if not _outside_installed(match):
+        return ("[agent error] Antigravity's agy CLI is not installed on this computer. The person can "
+                "install it (curl -fsSL https://antigravity.google/cli/install.sh | bash) and run "
+                "`agy` once to sign in; until then, pick another agent or do the work yourself.")
+    return OUTSIDE_HELPERS[match][1]
+
+
+def outside_roster() -> list[tuple[str, str, str]]:
+    """``(id, name, description)`` of the outside agents installed here, for the roster."""
+    rows = []
+    for name in OUTSIDE_HELPERS:
+        try:
+            if _outside_installed(name, quick=True):
+                rows.append((name, "Antigravity", OUTSIDE_ABOUT[name]))
+        except Exception:  # noqa: BLE001 - left off the roster
+            _log.debug("outside agent %s not checked", name, exc_info=True)
+    return rows
+
+
 def _agent_impl(
     prompt: str,
     description: str = "",
@@ -333,17 +391,24 @@ def _agent_impl(
         )
     from openprogram.runtime.permissions.authority import authority_from_message
     caller_authority = authority_from_message(sid, aid)
-    chosen_agent, spec, agent_error = _resolve_agent(agent or agent_id, parent_agent)
-    if agent_error:
-        return agent_error
-    # A specialist runs on its own model (Explorer on the utility tier); the
-    # helper's conversation is the caller's, whose model would win otherwise.
-    try:
-        from openprogram.runtime.agent_registry.delegation import delegate_model
-        helper_model = delegate_model(spec, caller_agent=parent_agent or "main")  # type: ignore[arg-type]
-    except Exception:  # noqa: BLE001 - the caller's model serves
-        _log.debug("delegate model not resolved for %s", chosen_agent, exc_info=True)
-        helper_model = None
+    outside = outside_helper(agent or agent_id)
+    if outside is not None:
+        if outside.startswith("[agent error]"):
+            return outside
+        # An outside agent runs the helper's turns: the caller's Agent, on its engine.
+        chosen_agent, spec, helper_model = parent_agent or "main", None, outside
+    else:
+        chosen_agent, spec, agent_error = _resolve_agent(agent or agent_id, parent_agent)
+        if agent_error:
+            return agent_error
+        # A specialist runs on its own model (Explorer on the utility tier); the
+        # helper's conversation is the caller's, whose model would win otherwise.
+        try:
+            from openprogram.runtime.agent_registry.delegation import delegate_model
+            helper_model = delegate_model(spec, caller_agent=parent_agent or "main")  # type: ignore[arg-type]
+        except Exception:  # noqa: BLE001 - the caller's model serves
+            _log.debug("delegate model not resolved for %s", chosen_agent, exc_info=True)
+            helper_model = None
 
     # The agent's name as people and the model read it. Identifiers made
     # from it (a worktree's ref and folder) are slugged where they are made.
@@ -757,7 +822,10 @@ def _describe() -> dict:
     from .prompt import roster_text
     try:
         from openprogram.runtime.agent_registry.delegation import roster
-        return {"description": DESCRIPTION + roster_text(roster())}
+        saved = roster()
+        names = {(name or agent_id).casefold() for agent_id, name, _ in saved}
+        extra = [row for row in outside_roster() if row[1].casefold() not in names and row[0] not in names]
+        return {"description": DESCRIPTION + roster_text(sorted(saved + extra, key=lambda row: row[0]))}
     except Exception:
         _log.debug("agent roster not rendered", exc_info=True)
         return {"description": DESCRIPTION}

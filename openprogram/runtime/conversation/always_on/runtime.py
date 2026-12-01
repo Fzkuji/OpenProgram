@@ -565,9 +565,6 @@ def _conversation_model(session: dict) -> str | None:
         except ValueError:
             meta = {}
     provider, model = meta.get("provider_override"), meta.get("model_override")
-    from openprogram.models.auth.provider_policy import is_withdrawn
-    if is_withdrawn(provider or ""):
-        return None
     if provider and model:
         return f"{provider}/{model}"
     return model or None

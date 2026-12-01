@@ -12,11 +12,18 @@ has, instead of punting to "use the other surface". The method ids come from
 
   api_key          paste a static key (prompted through the ui if not supplied)
   import_from_cli  copy/link an existing vendor-CLI credential (no interaction)
+  pkce_oauth       browser PKCE OAuth via PkceLoginMethod (already LoginUi-based)
+  device_code      browser device-code OAuth (bridged onto the ui below)
+  paste_token      paste an access token (Grok; a GitHub token for Copilot)
 """
 from __future__ import annotations
 
+import contextlib
+
+import asyncio
 from typing import Optional
 
+from ..provider_port import sign_in_steps
 from ..types import AuthConfigError
 from ..types import Credential
 from ..types import LoginUi
@@ -47,6 +54,27 @@ async def run_login(
         await ui.show_progress(f"Importing your existing {provider} login…")
         cred = import_from_cli(provider)
 
+    elif method == "pkce_oauth":
+        from ..methods.pkce_oauth import PkceLoginMethod
+        cfg = _pkce_config(provider)
+        store_provider = _credential_provider_id(provider)
+        cred = await PkceLoginMethod(provider_id=store_provider, config=cfg).run(ui)
+
+    elif method == "paste_token":
+        if provider == "xai-subscription":
+            import_pasted_token = sign_in_steps(provider).import_pasted_token
+            prompt = "Paste the Grok access token"
+        elif provider == "github-copilot":
+            import_pasted_token = sign_in_steps(provider).import_pasted_token
+            prompt = "Paste a GitHub token"
+        else:
+            raise AuthConfigError(f"no paste-token login for {provider!r}")
+        token = (api_key or "").strip() or (await ui.prompt(prompt, secret=True)).strip()
+        cred = import_pasted_token(token)
+
+    elif method == "device_code":
+        cred = await _run_device_code(provider, ui)
+
     else:
         raise AuthConfigError(f"unsupported login method: {method!r}")
 
@@ -54,7 +82,34 @@ async def run_login(
 
     if cred.source != "import":
         cred.source = source
+    if provider == "openai-codex" and cred.kind == "oauth":
+        auth_adapter = sign_in_steps(provider)
+        with contextlib.suppress(Exception):
+            cred.identity.setdefault("account_id", auth_adapter.extract_account_id(cred.payload.auth_value))
+        plan = auth_adapter.plan_of(str(cred.payload.data.get("id_token") or ""), cred.payload.auth_value)
+        if plan:
+            cred.identity.setdefault("plan", plan)
     return apply_account_label(cred, label)
+
+
+def _credential_provider_id(provider: str) -> str:
+    """The credential pool for this provider."""
+    return provider
+
+
+def _pkce_config(provider: str):
+    """Build the provider's supported PKCE configuration."""
+    if provider in ("openai-codex", "xai-subscription"):
+        return sign_in_steps(provider).build_pkce_config()
+    raise AuthConfigError(f"no PKCE config registered for {provider!r}")
+
+
+async def _run_device_code(provider: str, ui: LoginUi) -> Credential:
+    """Device-code OAuth (GitHub Copilot today), run by the provider's own
+    sign-in steps through ``ui``."""
+    if provider != "github-copilot":
+        raise AuthConfigError(f"no device-code login for {provider!r}")
+    return await sign_in_steps(provider).device_code_login(ui)
 
 
 def persist(cred: Credential) -> Credential:

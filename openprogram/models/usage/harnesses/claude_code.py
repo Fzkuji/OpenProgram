@@ -1,6 +1,15 @@
 """Claude Code's session files: ``<home>/projects/<folder>/<session>.jsonl``
 and the subagent files under ``<session>/subagents/``.
 
+Every Claude Code config folder is read (``external_import.claude_code.
+default_homes``: ``~/.claude`` and the folders of other Claude accounts
+beside it), and the Claude Code folders the Claude desktop app keeps for
+each Cowork session (``local-agent-mode-sessions/*/*/local_*/.claude``,
+after yetone/magpie ``sessions/calls.go`` ``callFileLists``); a Cowork
+session's calls are counted as started from the Claude desktop app
+(``client`` ``claude-desktop``). A session moved with ``/cd`` is the
+folder of its last move (``{"type":"relocated","relocatedCwd":…}``).
+
 One call is an ``assistant`` line with ``message.usage``, keyed
 ``message.id`` + ``requestId``. Claude Code writes one line per content
 block and repeats the usage on each; the store keeps one row per key.
@@ -25,9 +34,22 @@ _COMMAND = re.compile(r"<command-name>\s*/?([^<]*?)\s*</command-name>")
 _COMMAND_ARGS = re.compile(r"<command-args>([\s\S]*?)</command-args>")
 
 
+#: The client a Cowork session's calls are counted under: the Claude desktop app.
+COWORK_CLIENT = "claude-desktop"
+_COWORK = f"{os.sep}local-agent-mode-sessions{os.sep}"
+
+
+def cowork_homes(app_dir: Path | None = None) -> list[Path]:
+    """The Claude Code folder the Claude desktop app keeps for each Cowork session."""
+    if app_dir is None:
+        from openprogram.state.store.session.external_import.app_sync import claude_app_dir
+        app_dir = claude_app_dir()
+    return sorted((Path(app_dir) / "local-agent-mode-sessions").glob("*/*/local_*/.claude"))
+
+
 def homes() -> list[Path]:
-    configured = os.environ.get("CLAUDE_CONFIG_DIR")
-    return real_homes([Path(configured).expanduser()] if configured else [Path.home() / ".claude"])
+    from openprogram.state.store.session.external_import.claude_code import default_homes
+    return real_homes([*(Path(h).expanduser() for h in default_homes()), *cowork_homes()])
 
 
 def files(home: Path) -> Iterator[tuple[str, bool]]:
@@ -87,12 +109,14 @@ def _prompt_text(message: dict) -> str:
 def parse(path: str, lines: Iterable[bytes], state: dict, batch: Batch, main: bool) -> None:
     """Add one file's new lines to ``batch``; ``state`` carries what the
     file's earlier lines established."""
+    cowork = _COWORK in path
     for line in lines:
         usage = b'"usage"' in line and b'"assistant"' in line
         title = b'"custom-title"' in line
         prompt = not state.get("prompt") and b'"user"' in line
         place = not state.get("place") and b'"cwd"' in line
-        if not (usage or title or prompt or place):
+        moved = b'"relocatedCwd"' in line
+        if not (usage or title or prompt or place or moved):
             continue
         try:
             d = json.loads(line)
@@ -106,10 +130,16 @@ def parse(path: str, lines: Iterable[bytes], state: dict, batch: Batch, main: bo
         state["session"] = sid
         if main:
             batch.session(sid, path=path)
+        client = COWORK_CLIENT if cowork else d.get("entrypoint")
+        kind = d.get("type")
+        if kind == "relocated" and main and isinstance(d.get("relocatedCwd"), str) and d["relocatedCwd"]:
+            # /cd moved the session: its folder is the last move's, over the first line's
+            state["place"] = True
+            batch.relocate(sid, d["relocatedCwd"])
+            continue
         if d.get("cwd"):
             state["place"] = True
-            batch.session(sid, cwd=d.get("cwd"), branch=d.get("gitBranch"), client=d.get("entrypoint"))
-        kind = d.get("type")
+            batch.session(sid, cwd=d.get("cwd"), branch=d.get("gitBranch"), client=client)
         if kind == "custom-title" and isinstance(d.get("customTitle"), str):
             batch.session(sid, name=d["customTitle"].strip())
         elif kind == "user" and prompt:
@@ -120,10 +150,10 @@ def parse(path: str, lines: Iterable[bytes], state: dict, batch: Batch, main: bo
                 state["prompt"] = True
                 batch.session(sid, first_prompt=cut_prompt(text))
         elif kind == "assistant" and usage:
-            _call(d, sid, batch)
+            _call(d, sid, batch, client)
 
 
-def _call(d: dict, sid: str, batch: Batch) -> None:
+def _call(d: dict, sid: str, batch: Batch, client: str | None) -> None:
     message = d.get("message") or {}
     u = message.get("usage")
     model = message.get("model") or ""
@@ -141,7 +171,7 @@ def _call(d: dict, sid: str, batch: Batch) -> None:
     batch.calls.append(Call(
         key=key, session=sid, ts=ts, model=model,
         speed="fast" if u.get("speed") == "fast" else "",
-        client=d.get("entrypoint"),
+        client=client,
         input=int(u.get("input_tokens") or 0),
         cache_read=int(u.get("cache_read_input_tokens") or 0),
         cache_write=max(created, one_hour + five_min),

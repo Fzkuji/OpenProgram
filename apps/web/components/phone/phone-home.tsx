@@ -57,6 +57,7 @@ import { PhoneProjectMenu } from "./phone-project-menu";
 import { backTo } from "./phone-router";
 import { pinnedProjectIds, useRecentsView } from "@/lib/prefs/recents-view";
 import { cachedProjects, cacheProjects } from "@/lib/mobile/session-list-cache";
+import { chatTime } from "@/lib/mobile/chat-time";
 import { preloadSession, sessionHeld } from "@/lib/tabs/navigation/preload-session";
 
 type Row = { conv: LegacyConv; state: ActivityState | null };
@@ -66,17 +67,6 @@ type Group = { id: string; name: string; rows: Row[]; waiting: number; latest: n
 
 const time = (conv: LegacyConv) => conv.updated_at || conv.created_at || 0;
 
-/** Today: the time; this week: the weekday; else the date. */
-function when(ts: number | undefined, locale: string): string {
-  if (!ts) return "";
-  const date = new Date(ts < 1e12 ? ts * 1000 : ts);
-  const now = new Date();
-  const days = Math.floor((new Date(now.toDateString()).getTime() - new Date(date.toDateString()).getTime()) / 86_400_000);
-  const lang = locale === "zh" ? "zh-CN" : undefined;
-  if (days <= 0) return date.toLocaleTimeString(lang, { hour: "numeric", minute: "2-digit" });
-  if (days < 7) return date.toLocaleDateString(lang, { weekday: "short" });
-  return date.toLocaleDateString(lang, { month: "numeric", day: "numeric" });
-}
 
 /** The project registry as last read. It outlives a page: going back to
  *  Projects remounts it, and starting from nothing regrouped the chats
@@ -262,7 +252,7 @@ function ChatRow({ row, onMenu }: { row: Row; onMenu: (id: string, run?: RowActi
       swipeout
       noChevron
       title={displayTitle(conv)}
-      after={state === "working" || state === "needs_input" ? undefined : when(time(conv), locale)}
+      after={state === "working" || state === "needs_input" ? undefined : chatTime(time(conv), locale)}
       badge={state === "needs_input" ? text("Waiting", "等你") : undefined}
       badgeColor="orange"
       text={[word, preview].filter(Boolean).join(" · ")}
@@ -272,7 +262,7 @@ function ChatRow({ row, onMenu }: { row: Row; onMenu: (id: string, run?: RowActi
       }}
     >
       {conv.pinned ? <span slot="before-title"><Pin size={12} aria-hidden="true" /> </span> : null}
-      {conv.harness ? <span slot="after-start" data-not-f7><AgentMark harness={conv.harness} size={13} fit="contain" /></span> : null}
+      {conv.harness ? <span slot="after-start" className="phone-chat-mark" data-not-f7><AgentMark harness={conv.harness} size={13} fit="contain" /></span> : null}
       {state === "working" ? <span slot="after"><Preloader size={14} /></span> : null}
       <SwipeoutActions left>
         <SwipeoutButton color="orange" close onClick={() => { haptic("success"); setChatFlags(conv.id, { pinned: !conv.pinned }); }}>
@@ -487,7 +477,7 @@ function PhoneProjects() {
         link="#"
         onClick={() => pushUrl(`/chats?project=${encodeURIComponent(group.id)}`)}
         title={name}
-        after={group.waiting ? undefined : when(group.latest, locale)}
+        after={group.waiting ? undefined : chatTime(group.latest, locale)}
         badge={group.waiting || undefined}
         badgeColor="red"
         footer={`${text(`${group.rows.length} ${group.rows.length === 1 ? "chat" : "chats"}`, `${group.rows.length} 个对话`)}${group.rows[0] ? ` · ${displayTitle(group.rows[0].conv)}` : ""}`}

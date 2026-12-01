@@ -216,8 +216,8 @@
 <thead><tr><th scope="col">write() returns</th><th scope="col">Cases</th><th scope="col">Idle watcher</th></tr></thead>
 <tbody>
 <tr><th scope="row">Nothing</th><td>Written, or below threshold</td><td>Marks handled, skips next poll</td></tr>
-<tr><th scope="row">Failure, retryable</th><td>Lock held or a file this write changed was changed elsewhere; vector backend, model or writer process unavailable; edits refused</td><td>Unmarked, and kept at the scope of its cause (below)</td></tr>
-<tr><th scope="row">Failure, not retryable</th><td>Both edits rejected (<code translate="no">COMMIT_REJECTED</code>); unavailable source or invalid patch; no session ID</td><td>Marks handled and publishes <code translate="no">memory.ingest_ended</code> with <code translate="no">ok: false</code>. Same content, same rejection. A failure in the sign-in or the memory is kept at its scope instead.</td></tr>
+<tr><th scope="row">Failure, retryable</th><td>Lock held or a file this write changed was changed elsewhere; vector backend, model or writer process unavailable; edits refused; the writer's edits rejected for good (<code translate="no">COMMIT_REJECTED</code>), because the next try is a new model run that writes different edits</td><td>Unmarked, and kept at the scope of its cause (below)</td></tr>
+<tr><th scope="row">Failure, not retryable</th><td>Unavailable source or invalid patch; no session ID</td><td>Marks handled and publishes <code translate="no">memory.ingest_ended</code> with <code translate="no">ok: false</code>. Same input, same rejection. A failure in the sign-in or the memory is kept at its scope instead.</td></tr>
 </tbody>
 </table>
 <p>The idle watcher keeps all of its bookkeeping in one file, <code translate="no">ingest-state.json</code> in the personal memory's runtime directory, because a conversation can move between projects. A failure is recorded at the scope of its cause:</p>

@@ -110,6 +110,16 @@ def test_title_names_a_browser_tab(here):
     assert here["browser"].calls == [("act", {"tab": "t3"}, [("navigate", {"url": "https://example.com"})])]
 
 
+def test_tab_names_a_browser_tab_like_title(here):
+    computer_use(type="browser", tab="t3", action="navigate", args={"url": "https://example.com"})
+    assert here["browser"].calls == [("act", {"tab": "t3"}, [("navigate", {"url": "https://example.com"})])]
+
+
+def test_text_written_as_a_number_is_typed_as_its_digits(here):
+    computer_use(type="window", app="Notes", action="type_text", args={"text": 2027})
+    assert here["window"].calls == [("act", {"app": "Notes"}, [("type_text", {"text": "2027"})])]
+
+
 def test_steps_reach_act_in_our_names(here):
     result = computer_use(type="WINDOW", app="Notes", actions=[
         {"action": "left_click", "args": {"element_index": 4}},

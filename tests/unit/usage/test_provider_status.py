@@ -79,7 +79,7 @@ def test_the_best_key_wins():
 def test_a_spent_quota_overrides_ready():
     spent = QuotaLimit(limit_key="primary", label="5h", unit="percent", source="headers", fetched_at=NOW,
                        used_fraction=1.0, window_minutes=300, resets_at=NOW + 600)
-    health = provider_status.health_of([_key()], [QuotaReport("kimi-coding", "cred-1", [spent])], NOW)
+    health = provider_status.health_of([_key()], [QuotaReport("openai-codex", "cred-1", [spent])], NOW)
     assert health == {"state": "rate_limited", "until": NOW + 600, "detail": "5h"}
     empty = QuotaLimit(limit_key="key_limit", label="Key limit", unit="usd", source="endpoint",
                        fetched_at=NOW, limit=5, remaining=0)
@@ -111,8 +111,8 @@ def test_spend_counts_cached_tokens_and_the_cache_share(tmp_path):
 
 def test_a_subscription_reads_as_included(tmp_path):
     ledger = UsageLedger(db_path=tmp_path / "usage.db")
-    rows = _rows(ledger, "kimi-coding", (0, 1000, 100, 9000, 1.25, "model_catalog"))
-    spend = provider_status.spend_of("kimi-coding", rows, NOW)
+    rows = _rows(ledger, "openai-codex", (0, 1000, 100, 9000, 1.25, "model_catalog"))
+    spend = provider_status.spend_of("openai-codex", rows, NOW)
     assert spend["included"] is True and spend["cost_usd"] is None
     assert spend["list_price_usd"] == pytest.approx(1.25)
     ledger.close()
@@ -195,9 +195,9 @@ def test_a_provider_names_its_company_and_its_way_from_the_one_table():
 
 def test_a_companys_ways_are_listed_together_where_its_first_one_was():
     rows = [{"id": pid, **provider_status.family_of(pid, pid)}
-            for pid in ("zhipuai", "deepseek", "opencode-go", "zai", "opencode")]
+            for pid in ("openai", "deepseek", "opencode-go", "openai-codex", "opencode")]
     assert [r["id"] for r in provider_status.by_company(rows)] == [  # type: ignore[arg-type]
-        "zai", "zhipuai", "deepseek", "opencode", "opencode-go"]
+        "openai-codex", "openai", "deepseek", "opencode", "opencode-go"]
 
 
 def test_recorded_totals_include_cached_tokens():
@@ -216,7 +216,7 @@ def test_recorded_totals_include_cached_tokens():
 def test_a_provider_connected_by_key_takes_keys_and_a_sign_in_one_does_not():
     from openprogram.models.listing.provider_status import takes_keys
     assert takes_keys("deepseek") is True
-    assert takes_keys("claude-code") is False
+    assert takes_keys("openai-codex") is False
 
 
 def test_a_card_with_no_model_picked_names_the_first_model_on(monkeypatch):
@@ -239,10 +239,10 @@ def test_each_key_says_how_the_web_names_it(tmp_path, monkeypatch):
     store = AuthStore(root=tmp_path / "state")
     set_store_for_testing(store)
     try:
-        store.add_credential(Credential(provider_id="claude-code", kind="oauth", identity={"email": "a@example.com"},
+        store.add_credential(Credential(provider_id="openai-codex", kind="oauth", identity={"email": "a@example.com"},
                                         payload=CredentialData(kind="oauth", auth_value="A", data={})))
-        (row,) = keys_of("claude-code")
+        (row,) = keys_of("openai-codex")
         assert (row["label"], row["email"], row["key_tail"], row["env_var"], row["signin_name"]) == \
-            ("", "a@example.com", "", None, "Claude Code")
+            ("", "a@example.com", "", None, "ChatGPT")
     finally:
         set_store_for_testing(None)

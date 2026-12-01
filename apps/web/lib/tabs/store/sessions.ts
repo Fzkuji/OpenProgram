@@ -34,7 +34,9 @@ export function sessionsActions(set: StoreApi<CenterTabsState>["setState"], get:
                 tabs: s.tabs.map(tab => tab.id === active.id ? showConversation({ ...tab, title: title || tab.title }) : tab),
               });
             }
-            if (active.title === title) return {};
+            // An empty title is one not known yet (the conversation list
+            // has not arrived): the tab keeps the one it has.
+            if (!title || active.title === title) return {};
             const history = sessionHistory(active);
             const entries = history.entries.map((entry, index) => index === history.index
               ? { ...entry, title } : entry);

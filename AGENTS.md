@@ -44,7 +44,8 @@
 - **每天同步一次代码**：当天 `dev` 有新提交时运行 `scripts/publishing/publish-github.sh -m "今天的改动摘要"`（不带 `--tag`），把 `dev` 的文件树压成一个提交接到 `main` 上，在 `refs/publish/last` 记下来源，推送 `main`，再把这次的代码层传到 `updates` 发行版、更新 `latest.json`（选了 Preview 通道的 App 会收到）。不触发任何 GitHub Action，正式版用户收不到提醒，不用问。先加 `--dry-run` 看提交说明和要上传的东西；`--no-push` 只更新本地 `main`。依赖或外壳变了而 `updates` 上还没有对应的运行时层时，脚本会拒绝上传并给出补层的命令。
 - **用户只在发 Release 时收到更新**：只有用户说要发版时才加 `--tag`。版本号和发布说明先提交，`--dry-run` 能看到检查结果。
   - **小版本** `vX.Y.Z`（Z>0）或 `vX.Y.Z.W`：只发代码，不跑构建。脚本推送 `main` 和标签，上传代码层，签好 `channel.json`，再建好 Release 页面，用户的 App 一小时内提示更新。依赖或 App 外壳变了会被拒绝，这种改动要发功能版本。
-  - **功能版本** `vX.Y.0`：要跑 Release 工作流，构建新安装包、五个平台的运行时层和 App 外壳层。不演练，`--dry-run` 看过后直接运行 `publish-github.sh -m "…" --tag vX.Y.0`，脚本推送 `main` 和标签并启动工作流；工作流完成后运行 `.venv/bin/python scripts/release/publish-updates.py announce vX.Y.0` 通知用户。
+  - **功能版本** `vX.Y.0`：要跑 Release 工作流，构建新安装包、五个平台的运行时层和 App 外壳层。不演练，`--dry-run` 看过后直接运行 `publish-github.sh -m "…" --tag vX.Y.0`，脚本推送 `main` 和标签、启动工作流，并在本机后台留一个 `scripts/release/announce-when-built.sh`：工作流完成后它自动通知用户（`channel.json`），App 一小时内提示更新，之后没有要手动运行的命令。工作流有平台失败时，重跑那次运行即可，已发布的 Release 只补上缺的文件。
+  - **先预览再发功能版本**：新功能全部进上一线的最后一个小版本（如 1.6.x）作为预览，构建和打包问题都在那一版解决；功能版本只改版本号、README 和发布说明，直接发。
 - **网站**：每次发版（小版本和功能版本）脚本都会启动 `docs-pages.yml` 更新网站，不带标签的同步不更新。改版本号时 `website/index.html` 里的版本号和发版链接要一起改，否则同步会被拒绝。
 - **发布说明**（`.github/release-notes/vX.Y.Z.md`）：标题下面先写 1–8 条编号短句（`1. …`），App 的更新面板只显示这几条，不放大段文字；下面的分节给 GitHub Release 页面，每条一两句。
 - 禁止手动 `git push`；`.git/hooks/pre-push` 只放行脚本推送的 `main` 和指向它的标签，其他分支一律拒绝。不要从本地分支向 GitHub 开 PR。

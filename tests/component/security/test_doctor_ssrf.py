@@ -152,3 +152,24 @@ def test_run_checks_reuses_one_runtime_http_inventory(monkeypatch):
         "runtime-http-unmanaged-transport",
         "command shell",
     ]
+
+
+def test_an_unchanged_tree_is_not_scanned_again(tmp_path, monkeypatch):
+    """Parsing every source takes seconds; a worker's doctor reads the inventory back instead."""
+    tree = tmp_path / "package"
+    tree.mkdir()
+    source = tree / "module.py"
+    source.write_text("import httpx\nhttpx.get('https://example.com')\n")
+    stored = tmp_path / "cache"
+    scans = []
+    real = runtime_http_audit.scan_runtime_http
+    monkeypatch.setattr(runtime_http_audit, "scan_runtime_http", lambda root: scans.append(root) or real(root))
+
+    first = runtime_http_audit.stored_scan_runtime_http(tree, stored)
+    again = runtime_http_audit.stored_scan_runtime_http(tree, stored)
+    assert again == first and len(scans) == 1
+    assert first.unregistered, "the raw call is reported, from the scan and from the stored copy"
+
+    source.write_text("VALUE = 1\n")
+    changed = runtime_http_audit.stored_scan_runtime_http(tree, stored)
+    assert len(scans) == 2 and not changed.unregistered

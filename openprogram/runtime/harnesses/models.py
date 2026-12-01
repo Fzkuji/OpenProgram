@@ -276,22 +276,29 @@ def read_claude_code() -> dict:
 
 
 def read_antigravity() -> dict:
-    """What the Antigravity app on this computer is: installed, version and models.
+    """What Antigravity on this computer is: its app, its ``agy`` CLI, or both; the version
+    and models of the one a new conversation starts in.
 
-    Read from the app bundle, without starting it; signed in is the app's own
-    sign-in, which a turn here uses as it is."""
-    from openprogram.runtime.harnesses.antigravity import client
+    Read without starting either (``agy models`` aside, which starts no conversation);
+    signed in is their own sign-in, which a turn here uses as it is."""
+    from openprogram.runtime.harnesses.antigravity import agy, client
 
+    binary = agy.binary_path()
+    app = client.installed()
     entry: dict[str, Any] = {
         "id": "antigravity", "provider": "antigravity-harness", "label": "Antigravity",
-        "installed": client.installed(), "version": "", "signedIn": False, "models": [],
+        "installed": app or binary is not None, "version": "", "signedIn": False, "models": [],
         "agents": [{"id": "default", "label": "Default", "kind": "default", "default": True}],
+        "cli": {"installed": binary is not None, "version": agy.binary_version(binary) if binary else ""},
     }
     if not entry["installed"]:
         return entry
-    entry["version"] = client.app_version()
+    entry["version"] = client.app_version() if app else entry["cli"]["version"]
     entry["signedIn"] = True
-    entry["models"] = [dict(model) for model in client.MODELS]
+    if app:
+        entry["models"] = [dict(model) for model in client.MODELS]
+    else:
+        entry["models"] = agy.models(binary) or [{"id": "default", "label": "Default", "default": True}]
     return entry
 
 

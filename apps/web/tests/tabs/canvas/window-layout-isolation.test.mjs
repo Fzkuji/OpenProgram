@@ -23,14 +23,17 @@ globalThis.localStorage = {
 };
 
 const { useCenterTabs, replaceCenterTabsPayload } = await import("../../../lib/tabs/center-tabs-store.ts");
-const { readCenterTabsPayload } = await import("../../../lib/tabs/center-tabs-persistence.ts");
+const { flushCenterTabsPersist, readCenterTabsPayload } = await import("../../../lib/tabs/center-tabs-persistence.ts");
 
 const state = () => useCenterTabs.getState();
-const stored = (windowId) => JSON.parse(storage.get(`centerTabs:${windowId}`));
+/** What a window has saved, once its pending write is made. */
+const saved = (windowId) => { flushCenterTabsPersist(); return storage.get(`centerTabs:${windowId}`); };
+const stored = (windowId) => JSON.parse(saved(windowId));
 const splits = (payload) => payload.groups.map((group) => group.memberIds);
 
-/** The window with this id loads its page. */
+/** The window with this id loads its page (the one before it is closed). */
 function start(windowId) {
+  flushCenterTabsPersist();
   globalThis.window.openprogramDesktop = { isDesktop: true, windowId };
   replaceCenterTabsPayload(readCenterTabsPayload(), { persist: false });
 }
@@ -50,7 +53,7 @@ test("closing, resizing or changing a split in one window leaves the other windo
   openSplit("A", "B");
   start("window-two");
   openSplit("C", "D");
-  const other = storage.get("centerTabs:window-two");
+  const other = saved("window-two");
   assert.deepEqual(splits(stored("window-two")), [["s:C", "s:D"]]);
 
   start("main");
@@ -61,7 +64,7 @@ test("closing, resizing or changing a split in one window leaves the other windo
   state().closeTab("s:A");
   state().closeTab("s:B");
 
-  assert.equal(storage.get("centerTabs:window-two"), other, "nothing the main window did touched the other window's layout");
+  assert.equal(saved("window-two"), other, "nothing the main window did touched the other window's layout");
   start("window-two");
   assert.deepEqual(splits(state()), [["s:C", "s:D"]]);
   assert.equal(state().splitRatio, 0.5);

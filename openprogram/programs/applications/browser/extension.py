@@ -53,6 +53,8 @@ _PLAYWRIGHT_MCP = ("npx", "--prefer-offline", "-y", "@playwright/mcp@0.0.79")
 
 # The longest a step may hold a button or rest the pointer.
 _ROLE = re.compile(r"[a-z]+")
+# What Playwright MCP answers while a file chooser it opened waits for an answer.
+_CHOOSER_LEFT_OPEN = "[File chooser]: can be handled by browser_file_upload"
 
 _lock = threading.Lock()
 _clients: dict[tuple[str, str], Any] = {}
@@ -417,6 +419,14 @@ class ExtensionBrowser:
             raise Lost(f"the connection to your {NAMES[self.browser]} broke ({exc}). If it did not connect again, "
                        "check that a tab is shared with the Playwright Extension") from exc
         text, images, failed = _text(result), _images(result), _failed(result)
+        if failed and name != "browser_file_upload" and _CHOOSER_LEFT_OPEN in text:
+            # A file chooser nobody answered (an upload click that reported a timeout) holds the page: every
+            # call is refused until it closes. Close it, unanswered, and send this call again.
+            closed = self.client.call("browser_file_upload", {})
+            if not _failed(closed):
+                result = self.client.call(name, arguments)
+                text, images, failed = _text(result), _images(result), _failed(result)
+                text = "A file chooser left open by an earlier click was closed with no file chosen.\n" + text
         if not failed and "No open tabs. Navigate to a URL to create one." in text and (name != "browser_tabs" or arguments.get("action") in ("new", "select")):
             # Detach/reattach can leave response rendering with no tab. Retry
             # observation only; the original action may already have happened.
@@ -594,12 +604,14 @@ class ExtensionBrowser:
             if args.get("field") is not None:
                 raise pa.ActionError("unsupported_option", f"upload_file(field=n) is not available in "
                                      f"{NAMES[self.browser]}; name the upload button as element")
-            # Without an element it answers the file chooser the last click opened.
-            if ref:
-                text, images, failed = call("browser_click", on)
-                if failed:
-                    return self._result(text, images, failed)
-            return self._result(*call("browser_file_upload", {"paths": [str(Path(path).expanduser())]}))
+            # Without an element it answers the file chooser the last click opened. A click that timed out
+            # waiting for the button to settle may still have opened the chooser: answer it before calling the
+            # click failed, or the open chooser blocks every later call.
+            clicked = call("browser_click", on) if ref else None
+            text, images, failed = call("browser_file_upload", {"paths": [str(Path(path).expanduser())]})
+            if failed and clicked is not None and clicked[2]:
+                return self._result(*clicked)
+            return self._result(text, images, failed)
         if action == pa.EVALUATE_ACTION:
             return self._result(*call("browser_evaluate", {**on, "function": pa.evaluate_source(args)}))
         # Playwright MCP filters the console by level only and the requests by pattern only.

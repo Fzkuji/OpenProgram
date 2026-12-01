@@ -98,8 +98,10 @@ def _run_setup() -> int:
     # --- step 3: manual login for missing popular providers ---------------
     print("\n[2/3] Manual login for providers not yet covered...\n")
     popular = [
+        ("openai-codex", "OpenAI via Codex CLI (ChatGPT account)"),
         ("anthropic",    "Anthropic (Claude)"),
-        ("google",       "Google Gemini (API key)"),
+        ("gemini-subscription", "Google Gemini via CLI"),
+        ("github-copilot", "GitHub Copilot"),
         ("openai",       "OpenAI (raw API key)"),
     ]
     for prov_id, label in popular:

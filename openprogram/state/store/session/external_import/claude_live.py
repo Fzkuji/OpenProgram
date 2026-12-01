@@ -10,7 +10,7 @@ file whole again. Of the turns read, all but the last two keep only what
 tells them apart, so a long session stays small in memory.
 
 What a session is doing comes first from Claude Code's own registry,
-``~/.claude/sessions/<pid>.json`` (``status`` ``busy`` or ``idle``, its
+``<config folder>/sessions/<pid>.json`` (``status`` ``busy`` or ``idle``, its
 process alive), then from the transcript's last records: a prompt, a tool
 result or an ``api-request`` means the model is working, an assistant
 record waiting on its ``tool_use`` means that tool runs, ``end_turn``, a
@@ -159,7 +159,7 @@ class LiveTranscripts:
         cwd = None
         for record in records:
             _title_from(record, titles)
-            cwd = cwd or record.get("cwd")
+            cwd = claude_code.cwd_after(record, cwd)
             tail.feed(record)
             if isinstance(record.get("uuid"), str):
                 parents[record["uuid"]] = _parent(record)
@@ -184,7 +184,7 @@ class LiveTranscripts:
         newest = None
         for record in records:
             _title_from(record, followed.titles)
-            followed.cwd = followed.cwd or record.get("cwd")
+            followed.cwd = claude_code.cwd_after(record, followed.cwd)
             followed.tail.feed(record)
             uuid = record.get("uuid")
             if isinstance(uuid, str):
@@ -294,17 +294,23 @@ def _alive(pid: Any) -> bool:
     return True
 
 
-def registry(claude_home: Optional[Path] = None) -> dict[str, dict]:
-    """Claude Code's running sessions by session id: ``status`` and its times.
+def registry(claude_homes: Optional[list[Path]] = None) -> dict[str, dict]:
+    """Claude Code's running sessions by session id: ``status`` and its times, over every
+    config folder (``claude_code.default_homes``).
 
-    Each running ``claude`` writes ``<pid>.json``; one whose process is gone
-    is left out. Only the ``.json`` files are read, never the ``.key`` beside them."""
+    Each running ``claude`` writes ``<pid>.json`` in its folder's ``sessions/``; one whose
+    process is gone is left out. Only the ``.json`` files are read, never the ``.key`` beside them."""
     found: dict[str, dict] = {}
-    folder = registry_dir(claude_home)
+    for home in claude_code.default_homes() if claude_homes is None else claude_homes:
+        _registered(registry_dir(home), found)
+    return found
+
+
+def _registered(folder: Path, found: dict[str, dict]) -> None:
     try:
         names = os.listdir(folder)
     except OSError:
-        return found
+        return
     for name in names:
         if not name.endswith(".json"):
             continue
@@ -321,7 +327,6 @@ def registry(claude_home: Optional[Path] = None) -> dict[str, dict]:
         if known is None or (entry.get("status") == "busy" and known.get("status") != "busy"):
             found[entry["sessionId"]] = {key: entry.get(key) for key in
                                          ("status", "statusUpdatedAt", "pid", "entrypoint")}
-    return found
 
 
 #: The sessions followed by this Worker.

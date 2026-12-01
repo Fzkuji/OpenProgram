@@ -14,6 +14,16 @@ import { ProviderIcon } from "../icons/provider-icon";
 import type { Provider } from "../types";
 import { choiceOf, type Choice } from "./data";
 
+/** One tile of the Popular and On this machine grids: every tile the same
+ *  height on its own card surface, whatever it says. */
+const TILE = "relative h-auto min-w-0 flex-col gap-2 rounded-lg border border-(--border) bg-(--bg-tertiary) px-1 pt-3.5 pb-2.5 text-fs-xs font-normal text-text-primary hover:border-(--border-light) hover:bg-(--bg-tertiary)";
+
+/** Connected: a green dot in the tile's corner, named for screen readers. */
+function ConnectedDot() {
+  const { text } = useTranslation();
+  return <span className="absolute top-2 right-2 size-1.5 rounded-full bg-(--success-soft)" role="img" aria-label={text("Connected", "已接入")} />;
+}
+
 /** A key found in the Worker's environment: its variable name and masked
  *  tail, and Use, which has the Worker read and store it (the page never
  *  sees the value). Step 1 lists every one; step 2 offers its provider's. */
@@ -77,13 +87,21 @@ export function PickProvider({
 
   return (
     <div className="flex flex-col gap-[12px] min-w-0">
+      <div className="flex items-center gap-2">
       <SearchInput
+        className="flex-1"
         value={query}
         onChange={setQuery}
         autoFocus={autoFocus}
         aria-label={text("Search providers", "搜索服务商")}
         placeholder={count ? text(`Search ${count} providers`, `搜索 ${count} 个服务商`) : text("Search providers", "搜索服务商")}
       />
+        {!all && !listQuery.trim() ? (
+          <Button variant="ghost" size="sm" className="shrink-0 text-text-secondary" onClick={() => setAll(true)}>
+            {count ? text(`All ${count}`, `全部 ${count} 个`) : text("All", "全部")}
+          </Button>
+        ) : null}
+      </div>
       {listQuery.trim() || all ? (
         <div className="flex flex-col gap-[1px] max-h-[280px] overflow-y-auto" role="list" aria-label={text("All providers", "全部服务商")}>
           {results.length === 0 ? (
@@ -111,38 +129,35 @@ export function PickProvider({
           {(detected?.popular.length ?? 0) > 0 ? (
             <>
               <FieldTitle>{text("Popular", "常用")}</FieldTitle>
-              <div className="grid grid-cols-4 gap-[6px]">
+              <div className="grid grid-cols-4 gap-2">
                 {detected!.popular.map((c) => (
-                  <Button key={c.id} variant="ghost" className="h-auto min-w-0 flex-col gap-1.5 px-1 pt-3 pb-2.5 text-fs-xs font-normal text-text-primary" data-provider={c.id} onClick={() => onPick({ ...c, auth: c.id === "anthropic" ? "api_key" : c.auth })}>
+                  <Button key={c.id} variant="ghost" className={TILE} data-provider={c.id} onClick={() => onPick({ ...c, auth: c.id === "anthropic" ? "api_key" : c.auth })}>
                     <ProviderIcon id={c.id} size={40} plate="brand" />
                     <span className="max-w-full truncate">{c.label}</span>
-                    {c.connected ? <span className="text-fs-2xs text-(--success-soft)">{text("Connected", "已接入")}</span> : null}
+                    {c.connected || c.variants.some((v) => v.connected) ? <ConnectedDot /> : null}
                   </Button>
                 ))}
               </div>
             </>
           ) : null}
           <FieldTitle>{text("On this machine", "本机")}</FieldTitle>
-          <div className="grid grid-cols-4 gap-[6px]">
+          <div className="grid grid-cols-4 gap-2">
             {local.map((row) => {
               const p = byId.get(row.id);
               return (
-                <Button key={row.id} variant="ghost" className="h-auto min-w-0 flex-col gap-1.5 px-1 pt-3 pb-2.5 text-fs-xs font-normal text-text-primary" data-provider={row.id}
+                <Button key={row.id} variant="ghost" className={TILE} data-provider={row.id}
                   onClick={() => onPick({ id: row.id, label: row.label, auth: "local", console_url: null, env_var: null, variants: [] })}>
                   <ProviderIcon id={row.id} size={40} plate="brand" />
                   <span className="max-w-full truncate">{p?.label ?? row.label}</span>
-                  {row.enabled ? <span className="text-fs-2xs text-(--success-soft)">{text("Connected", "已接入")}</span> : null}
+                  {row.enabled ? <ConnectedDot /> : null}
                 </Button>
               );
             })}
-            <Button variant="ghost" className="h-auto min-w-0 flex-col gap-1.5 px-1 pt-3 pb-2.5 text-fs-xs font-normal text-text-primary" onClick={onCustom} data-provider="custom">
-              <span className="inline-flex size-10 items-center justify-center rounded-lg bg-muted text-text-secondary"><Plus aria-hidden="true" /></span>
+            <Button variant="ghost" className={`${TILE} border-dashed border-(--border-light) bg-transparent text-text-secondary hover:bg-(--bg-hover)`} onClick={onCustom} data-provider="custom">
+              <span className="inline-flex size-10 items-center justify-center text-text-muted"><Plus aria-hidden="true" /></span>
               <span>{text("Custom", "自定义")}</span>
             </Button>
           </div>
-          <Button variant="ghost" size="sm" className="self-start" onClick={() => setAll(true)}>
-            {count ? text(`All providers (${count})`, `全部服务商（${count}）`) : text("All providers", "全部服务商")}
-          </Button>
         </>
       )}
     </div>

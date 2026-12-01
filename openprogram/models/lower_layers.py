@@ -43,6 +43,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import importlib
 
 from openprogram.models import part_ports
 from openprogram.state import model_facts, setting_rules
@@ -97,10 +98,23 @@ def _prompt_cache_ttl_written(_value: Any) -> None:
 
 # --- auth.provider_port -----------------------------------------------------
 
+_SIGN_IN_STEPS = {
+    "openai-codex": "openprogram.models.providers.adapters.openai_codex.auth_adapter",
+    "gemini-subscription": "openprogram.models.providers.adapters.google_gemini_cli.auth_adapter",
+    "xai-subscription": "openprogram.models.providers.adapters.xai_subscription.auth_adapter",
+    "github-copilot": "openprogram.models.providers.adapters.github_copilot.auth_adapter",
+}
+
+
 def _register_auth_adapters() -> None:
     from openprogram.models.providers.catalog import register
 
     register.register_auth_adapters()
+
+
+def _sign_in_steps(provider_id: str) -> Any:
+    module = _SIGN_IN_STEPS.get(provider_id)
+    return importlib.import_module(module) if module else None
 
 
 def _is_local_provider(provider_id: str) -> bool:
@@ -154,6 +168,12 @@ def _observe_headers(provider: str, token, headers, *, account=None):
     from openprogram.models.usage import quota
 
     return quota.observe_headers(provider, token, headers, account=account)
+
+
+def _observe_codex_frame(provider: str, token, frame, *, account=None):
+    from openprogram.models.usage import quota
+
+    return quota.observe_codex_frame(provider, token, frame, account=account)
 
 
 def _exhausted_report(provider: str, account=None):
@@ -260,6 +280,7 @@ def register() -> None:
     part_ports.fill(
         "openprogram.models.auth.provider_port",
         register_auth_adapters=_register_auth_adapters,
+        sign_in_steps=_sign_in_steps,
         is_local_provider=_is_local_provider,
         label_for=_label_for,
         catalogue_env_var=_catalogue_env_var,
@@ -271,6 +292,7 @@ def register() -> None:
     part_ports.fill(
         "openprogram.models.providers.usage_port",
         observe_headers=_observe_headers,
+        observe_codex_frame=_observe_codex_frame,
         exhausted_report=_exhausted_report,
         exhausted_limit=_exhausted_limit,
         after_failure=_after_failure,

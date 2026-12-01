@@ -483,7 +483,8 @@ def test_builtin_registration_can_retry_after_loading_failure(
     ("provider", "model", "expected"),
     [
         ("anthropic", "claude-sonnet-4-6", "anthropic:claude-sonnet-4-6"),
-        ("openai", "gpt-5.5", "openai:gpt-5.5"),
+        ("openai-codex", "gpt-5.5", "openai-codex:gpt-5.5"),
+        ("gemini-cli", "gemini-2.5-flash", "gemini-subscription:gemini-2.5-flash"),
     ],
 )
 def test_replay_runtime_factory_never_constructs_credentials_runtime(
@@ -501,7 +502,8 @@ def test_replay_runtime_factory_never_constructs_credentials_runtime(
     namespace, model_id = expected.split(":", 1)
     api = {
         "anthropic": "anthropic-messages",
-        "openai": "openai-responses",
+        "openai-codex": "openai-codex",
+        "gemini-subscription": "gemini-subscription",
     }[namespace]
     wire_model = Model(
         id=model_id,

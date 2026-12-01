@@ -120,8 +120,7 @@
     "components/right-sidebar/running/running-panel.tsx": 1,
     "components/settings/providers/detail.tsx": 1,
     "components/settings/providers/detail/usage-panel.tsx": 1,
-    "components/settings/providers/index.tsx": 1,
-    "components/settings/third-party-harnesses/index.tsx": 1
+    "components/settings/providers/index.tsx": 1
   },
   "react-hooks/refs": {
     "components/app-shell.tsx": 1,

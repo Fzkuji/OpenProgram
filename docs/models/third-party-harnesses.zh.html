@@ -1,5 +1,5 @@
 <title>第三方 Harness</title>
-<meta name="description" content="在 设置 → 第三方 Harness 让 Claude Code 和 Codex 使用 OpenProgram 里设置的任何模型，并查看它们的用量：会话、Token、按 API 价估算的费用和 Codex 套餐额度。">
+<meta name="description" content="在 设置 → 第三方 Harness 让 Claude Code 和 Codex 使用 OpenProgram 里设置的任何模型，并查看它们和 Antigravity 的用量：会话、Token、按 API 价估算的费用和 Codex 套餐额度。">
 <meta name="covers" content="openprogram/models/usage/harnesses/ openprogram/models/gateway/">
 <h1>第三方 Harness</h1>
 <p>设置 → 第三方 Harness 选择本机 Claude Code 和 Codex 使用的模型，并显示它们的用量，数据来自它们自己保存的会话文件。</p>
@@ -8,6 +8,7 @@
 <tbody>
 <tr><th scope="row">在对话里</th><td>模型芯片前的 <strong>Harness</strong> 芯片让对话改由 Codex 运行：模型、思考档位、Agent 和权限模式换成 Codex 的，它的审批出现在对话里，终端里 <code translate="no">codex resume &lt;id&gt;</code> 能接着同一个会话。用的是你自己安装的 <code translate="no">codex</code>；有新版时，模型菜单会列出新版带来的模型和 <strong>Update Codex</strong></td></tr>
 <tr><th scope="row">其他智能体</th><td>Claude Code（也可在它的模型菜单里选任一已启用的模型）、DeepSeek Harness 和 Google 的 Gemini CLI 也能这样运行对话，各用自己的模型和登录。Gemini CLI 用你在它里面设好的 Google 账号或 Gemini API 密钥，没有时用模型服务里的 Google API 密钥</td></tr>
+<tr><th scope="row">Antigravity</th><td>在它的 App 里运行；App 没开或没装时，用它的 <code translate="no">agy</code> CLI：用 <code translate="no">curl -fsSL https://antigravity.google/cli/install.sh | bash</code> 安装，再运行一次 <code translate="no">agy</code> 登录。agy 能做什么由它自己的 <code translate="no">settings.json</code> 决定；不允许做的会列在它的回复里</td></tr>
 <tr><th scope="row">模型</th><td>Harness 自己的登录，或<strong>通过 OpenProgram</strong> 使用任一已启用的模型；Claude Code 还可分别指定 Opus、Sonnet、Haiku 背后的模型和子智能体的模型；Codex 可指定子智能体和记忆用的模型，以及<strong>后台压缩</strong>。<strong>找不到命令</strong>表示它的设置目录还在，但命令已不在</td></tr>
 <tr><th scope="row">编辑器和应用</th><td>装了就列出，各自选模型：VS Code、VS Code Insiders、VSCodium、Zoo Code、Zed、Antigravity、Dim、Kun、Nowledge Mem、OpenHanako、Alma、Shelley、miniQ。Cursor Private Inference 和 Avibe 是开关。Cindy、AionUi、Cherry Studio 和 Lody 用链接：<strong>在 … 中添加</strong>打开应用确认，有了之后显示<strong>已添加</strong>。Dim、Kun、Nowledge Mem、Alma、Shelley 和 Avibe 要开着才能修改</td></tr>
 <tr><th scope="row">更多智能体</th><td>Crush、Goose、Kimi Code、jcode、Mistral Vibe、AtomCode、Grok Build、Kigi、Grok App、Reasonix Studio、Mister Morph、Muse Code、PenguinHarness、Hermes Agent、Raycast、DeepSeek Harness 和 DS Bot 在本机时会出现在模型里。<strong>通过 OpenProgram</strong> 把启用的模型加进智能体自己的模型列表，并让它从所选模型开始；它的其他提供商不动，换回它自己的设置会还原它的文件</td></tr>
@@ -20,18 +21,19 @@
 <tr><th scope="row">Pi 及同类</th><td>Pi、OmO、Prime Agent、mu、StepCode、Aside、Pencil、Craft Agents、MothX、LiveAgent 和 omp（包括 omp 的每个 profile）会把<strong>通过 OpenProgram</strong>写进它们自己的配置，连同思考档位；Pi 和 omp 还可选模型走的协议，omp 还有各角色和 advisor，Aside 还可选写哪个账户。Pencil 和 LiveAgent 在自己的模型选择器里列出这些模型；改 LiveAgent 前先退出它</td></tr>
 <tr><th scope="row">只在终端用的智能体</th><td>终端里的 <strong>Gemini CLI</strong> 也能用任一已启用的模型，这里的 Gemini CLI 对话仍用你自己的 Gemini 登录。<strong>Antigravity CLI</strong>（<code translate="no">agy</code>）也可以：在新终端里输入 <code translate="no">agy</code> 即可；它的卡片还能选推理强度、开关 Fast Tools，agy 没接 OpenProgram 时也能开关。<strong>Cursor CLI</strong> 和 <strong>Devin</strong> 只能在它们自己的模型里选，Devin 还能选推理强度</td></tr>
 <tr><th scope="row">每个 Harness 一张卡片</th><td>最近 30 天的会话数、Token、输出和按 API 价估算的费用</td></tr>
-<tr><th scope="row">Codex 套餐</th><td>每项额度一条进度条，带重置时间和 credits，取 Codex app-server 最近一次报告的值</td></tr>
+<tr><th scope="row">Codex 套餐</th><td>每项额度一条进度条，带重置时间和 credits，取 Codex 最近一次写下的值</td></tr>
 <tr><th scope="row">每日 Token</th><td>每天一根柱，每个 Harness 一种颜色</td></tr>
-<tr><th scope="row">会话</th><td>标题、文件夹、分支、模型、启动它的应用、Token 和估算费用。可按 Harness 筛选或搜索；复制按钮复制在终端里继续这个会话的命令。</td></tr>
+<tr><th scope="row">会话</th><td>标题、文件夹、分支、模型、启动它的应用、Token 和估算费用，包括 Claude Code、Codex、Antigravity CLI（<code translate="no">agy</code>）和 Antigravity 应用。可按 Harness 筛选或搜索；复制按钮复制在终端里继续这个会话的命令（Antigravity 应用没有）。按文件夹分组；点一行看它的 ID、文件和消息数。</td></tr>
+<tr><th scope="row">删除</th><td>删除按钮，或用<strong>选择</strong>选多个，会话立即移到 OpenProgram 的回收站；提示里的<strong>撤销</strong>，或<strong>回收站</strong>分段里的<strong>恢复</strong>，把它放回原处，Harness 能再找到。<strong>清空回收站…</strong>会彻底删除。正在运行或 Harness 正开着的会话要等它停下才能删；Antigravity 应用的对话不能在这里删。它们的用量仍计入总量</td></tr>
 <tr><th scope="row">按模型、启动来源</th><td>按模型和按应用（终端、桌面版、SDK）的合计</td></tr>
 </tbody>
 </table>
 <dl class="pairs">
 <dt>按 API 价估算</dt><dd>这些调用按 API 标价算的费用，不是订阅账单。带 <code translate="no">+</code> 表示部分调用的模型没有已知价格。</dd>
 <dt>Claude 套餐额度</dt><dd>不显示：Claude Code 的文件里没有记录。</dd>
-<dt>读取的文件</dt><dd><code translate="no">~/.claude/projects</code>（或 <code translate="no">$CLAUDE_CONFIG_DIR</code>），以及 <code translate="no">~/.codex/sessions</code>、<code translate="no">~/.codex/archived_sessions</code>（或 <code translate="no">$CODEX_HOME</code>）</dd>
+<dt>读取的文件</dt><dd><code translate="no">~/.claude/projects</code>（或 <code translate="no">$CLAUDE_CONFIG_DIR</code>）、其他带会话的 <code translate="no">~/.claude…</code> 文件夹和 Claude 应用的 Cowork 会话；<code translate="no">~/.gemini/antigravity-cli</code> 和 <code translate="no">~/.gemini/antigravity</code>；以及 <code translate="no">~/.codex/sessions</code>、<code translate="no">~/.codex/archived_sessions</code>（或 <code translate="no">$CODEX_HOME</code>）</dd>
 <dt>通过 OpenProgram</dt><dd>Harness 把模型调用发给 OpenProgram 的 Worker，Worker 需要在运行。模型所属的提供商照常计费，这些调用计入 Token 用量。</dd>
 <dt>保留</dt><dd>92 天，Claude Code 删除自己的旧记录后也保留</dd>
-<dt>关闭</dt><dd>页面底部的 <strong>Read Claude Code and Codex sessions</strong>，或 <code translate="no">openprogram config set usage.third_party_harnesses false</code></dd>
+<dt>关闭</dt><dd>页面底部的 <strong>Read Claude Code, Codex and Antigravity sessions</strong>，或 <code translate="no">openprogram config set usage.third_party_harnesses false</code></dd>
 </dl>
 <p class="next"><a href="token-tracking.html">Token 统计</a> · <a href="../reference/design/integrations/third-party-harnesses.html">设计</a> · <a href="../reference/design/integrations/harness-engines.html">Harness 引擎</a></p>

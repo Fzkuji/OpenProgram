@@ -372,7 +372,7 @@ def test_a_hermes_turn_is_written_running_then_done_here(tmp_path, store, monkey
     _row(con, "s1", now - 4, "user", "is the build green?")
     _row(con, "s1", now - 3, "assistant", "", calls=[_call("c1", "terminal", {"command": "make"})])
     con.commit()
-    follower = Follower(claude_home=tmp_path / "claude", claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+    follower = Follower(claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
                         codex_home=tmp_path / "codex", antigravity_homes=[], cursor_homes=[], hermes_homes=[home],
                         store=store, ledger_root=tmp_path / "ledger")
     _changed, activity = follower.wake(everything=True)

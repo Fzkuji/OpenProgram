@@ -6,6 +6,11 @@ Endpoints:
   GET /api/usage/by-kind           per call_kind breakdown
   GET /api/usage/harnesses?days=30   Claude Code and Codex sessions on this
                                    computer (models/usage/harnesses)
+  GET  /api/usage/harnesses/session?agent=&id=   one session's files and messages
+  POST /api/usage/harnesses/delete {agent, ids}  sessions to OpenProgram's trash
+  POST /api/usage/harnesses/restore {key}        a trashed session put back
+  POST /api/usage/harnesses/purge {key} | {all}  trashed sessions erased
+                                   (models/usage/harnesses/manage.py)
   GET /api/usage/tuning?days=30    the compaction share and cache lifetime
                                    that would have cost the user's own
                                    calls the least (runtime/context/token_accounting/tuning.py)
@@ -20,6 +25,9 @@ calls with no known price, so one unpriced call never hides the total.
 """
 from __future__ import annotations
 
+from typing import Any
+
+from fastapi import Body
 from fastapi import Query as QParam
 from fastapi.responses import JSONResponse
 
@@ -76,6 +84,41 @@ def register(app):
         from openprogram.models.usage.harnesses import report
         days = max(1, min(int(days or 30), 92))
         return JSONResponse(content=report(since=since, until=until, days=days))
+
+    @app.get("/api/usage/harnesses/session")
+    def api_usage_harness_session(agent: str = QParam(""), id: str = QParam("")):  # noqa: A002 - the query's name
+        from openprogram.models.usage.harnesses.manage import details
+        return JSONResponse(content=details(agent, id))
+
+    # Moves, never deletes: a session's files go to OpenProgram's trash, refused while running.
+    @app.post("/api/usage/harnesses/delete")
+    def api_usage_harnesses_delete(body: Any = Body(default=None)):
+        from openprogram.models.usage.harnesses.manage import DELETABLE, delete
+        agent = body.get("agent") if isinstance(body, dict) else None
+        ids = body.get("ids") if isinstance(body, dict) else None
+        if agent not in DELETABLE or not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            return JSONResponse(content={"error": "agent must be one of claude_code, codex, agy and ids a list"},
+                                status_code=400)
+        return JSONResponse(content=delete(agent, ids))
+
+    @app.post("/api/usage/harnesses/restore")
+    def api_usage_harnesses_restore(body: Any = Body(default=None)):
+        from openprogram.models.usage.harnesses.manage import ManageError, restore
+        key = body.get("key") if isinstance(body, dict) else None
+        try:
+            return JSONResponse(content=restore(str(key or "")))
+        except ManageError as exc:
+            return JSONResponse(content={"error": str(exc)}, status_code=409)
+
+    @app.post("/api/usage/harnesses/purge")
+    def api_usage_harnesses_purge(body: Any = Body(default=None)):
+        from openprogram.models.usage.harnesses.manage import ManageError, purge
+        if not isinstance(body, dict) or not (isinstance(body.get("key"), str) or body.get("all") is True):
+            return JSONResponse(content={"error": "body must name a key, or all: true"}, status_code=400)
+        try:
+            return JSONResponse(content={"erased": purge(None if body.get("all") is True else body["key"])})
+        except ManageError as exc:
+            return JSONResponse(content={"error": str(exc)}, status_code=404)
 
     @app.get("/api/usage/summary")
     async def api_usage_summary(

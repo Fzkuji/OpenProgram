@@ -5,8 +5,8 @@ the number comes from the app-server protocol: ``account/rateLimits/read``
 when a process starts, and the sparse ``account/rateLimits/updated``
 notifications merged into it after. Codex's own rollout files are the
 other source (``models/usage/harnesses/codex.py``); the store keeps
-whichever reading is newer. OpenProgram never asks ChatGPT for it itself
-(docs/reference/design/providers/auth/subscription-policy.html).
+whichever reading is newer. This reading never asks ChatGPT itself
+(docs/reference/design/providers/auth/subscription-policy.html#codex-quota).
 
 Only the ``codex`` limit family is the plan's: a snapshot for another
 family (``limitId``) is left out, as the rollout reader leaves it out.

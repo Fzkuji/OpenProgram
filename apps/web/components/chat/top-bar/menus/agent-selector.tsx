@@ -139,7 +139,7 @@ export function useModelPicker({
   const limitsOf = (id: string) => status?.providers.find((p) => p.id === id)?.quota?.limits ?? [];
   // Group headings name the provider as Settings does: the enabled list
   // carries the label, so the rows never show an id that a later fetch
-  // renames; one way of a company reached several ways reads "OpenCode · Go".
+  // renames; one way of a company reached several ways reads "OpenAI · ChatGPT".
   const providerName = (id: string) => {
     const named = states[id];
     if (named?.name) return text(named.name, named.name_zh || named.name);

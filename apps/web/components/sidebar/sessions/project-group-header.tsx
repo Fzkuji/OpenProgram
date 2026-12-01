@@ -6,7 +6,7 @@ import { SolarIcon } from "@/components/solar-icons";
 import { MachineIcon } from "@/components/machines/machine-icon";
 import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
 import { activateOnKey } from "@/lib/utils";
-import { sidebarNavIconClass, sidebarNavItemClass, sidebarNavLabelClass, sidebarProjectActionClass, SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
+import { sidebarNavIconClass, sidebarNavItemClass, sidebarProjectActionClass, SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
 import styles from "../sidebar.module.css";
 
 /* ---- project group header (Group-by → Project mode) --------------
@@ -15,7 +15,10 @@ import styles from "../sidebar.module.css";
  * icon slot that is open while the group is expanded and closed while it
  * is collapsed (the row's only expand/collapse cue), normal-weight label
  * — plus the new-session ＋ and the options ⋯ at the row end, the same
- * size and right edge as a chat row's ⋯. The project's path lives in the
+ * size and right edge as a chat row's ⋯. At rest the name runs to the row's
+ * end like a chat title; the buttons lie over that end and appear on hover,
+ * when the row has focus or while its menu is open, and then the name's
+ * fade, as on a chat title, starts early enough to pass under both. The project's path lives in the
  * row's title tooltip. A project on another machine shows that machine
  * right of its name: the machine's icon with its connection dot, then its
  * name in small muted text. Chat rows never show a machine. */
@@ -55,7 +58,9 @@ export function ProjectGroupHeader({
   return (
     <div
       {...dragProps}
-      className={sidebarNavItemClass + " " + styles.projectHeader + " " + styles.reflow + " select-none cursor-grab active:cursor-grabbing"}
+      className={sidebarNavItemClass + " " + styles.projectHeader + " " + styles.reflow
+        + " relative"
+        + " select-none cursor-grab active:cursor-grabbing"}
       data-project-header=""
       role="button"
       tabIndex={0}
@@ -80,16 +85,18 @@ export function ProjectGroupHeader({
         {icon ? <span className="truncate" aria-hidden="true">{icon}</span>
           : <SolarIcon name={collapsed ? "folder" : "folder-open"} size={20} motionPreset="none" className="text-[var(--folder-color)]" aria-hidden="true" />}
       </span>
-      <span className={sidebarNavLabelClass}>{name}</span>
+      {/* Like a chat title: no ellipsis, the end fades out, and while the
+          buttons show the fade starts earlier so the name passes under both. */}
+      <span className="sidebar-nav-label min-w-0 flex-1 overflow-hidden whitespace-nowrap leading-[20px] title-fade title-fade-two">{name}</span>
       {remote ? (
         <span className="flex min-w-0 max-w-[45%] shrink items-center gap-[4px] text-fs-xs text-text-muted" data-project-machine={machineId}>
           <MachineIcon machine={machine} size={20} />
           <span className="truncate">{machine?.name ?? machineId}</span>
         </span>
       ) : null}
-      {/* -mr-[4px]: the buttons end 4px inside the row, where a chat
-          row's ⋯ sits, so both columns line up. */}
-      <div className="-mr-[4px] flex shrink-0 items-center gap-[2px]">
+      {/* The buttons end 4px inside the row, where a chat row's ⋯ sits, so
+          both columns line up. */}
+      <div className="absolute right-[4px] top-1/2 flex -translate-y-1/2 items-center gap-[2px]">
         <button
           type="button"
           title={newSessionTitle}
@@ -98,7 +105,7 @@ export function ProjectGroupHeader({
             e.stopPropagation();
             onNewSession();
           }}
-          className={sidebarProjectActionClass + " text-text-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 hover:text-text-bright"}
+          className={sidebarProjectActionClass + " text-text-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus:opacity-100 group-has-[[data-state=open]]:opacity-100 hover:text-text-bright"}
         >
           <Plus size={SIDEBAR_ROW_ACTION_ICON} strokeWidth={2} />
         </button>

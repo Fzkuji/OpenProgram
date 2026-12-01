@@ -1121,6 +1121,7 @@ async function checkVersionPrepare(directory) {
       current = "1.1.0";
       return { ok: true, outcome: "activated", applied: true };
     },
+    pictureWindow: async () => { calls.push("picture"); },
     relaunchApp: () => { relaunched += 1; },
     ...extra,
   });
@@ -1135,7 +1136,8 @@ async function checkVersionPrepare(directory) {
   assert.equal(ready.readyVersion, "1.1.0");
   assert.deepEqual(calls, ["prepare"], "nothing is switched before the restart");
   const installed = await service.install();
-  assert.deepEqual(calls, ["prepare", "apply"]);
+  assert.deepEqual(calls, ["prepare", "picture", "apply"],
+    "the window is pictured as the person sees it, before the switch stops the worker behind it");
   assert.equal(relaunched, 1, "the App starts again on the new version");
   assert.equal(installed.currentVersion, "1.1.0");
   assert.equal(installed.readyVersion, null);

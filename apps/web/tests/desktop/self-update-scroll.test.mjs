@@ -14,6 +14,7 @@ test("perspective verification suppresses every center-tab persistence writer wh
   const context = { exports: {}, window: {}, document: { getElementById: () => ({ hasAttribute: () => marked }) },
     centerTabsStorageKey: () => "tabs", normalizeCenterTabsPayload: (value) => value, pendingTransfers: () => [],
     withoutOversizedFavicons: (value) => value, lastWrittenCenterTabs: new Map(),
+    pendingState: null, pendingTimer: undefined, clearTimeout,
     localStorage: { setItem: (key, value) => stored.set(key, value), getItem: (key) => stored.get(key) } };
   vm.runInNewContext(ts.transpileModule(fn.getText(file), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },

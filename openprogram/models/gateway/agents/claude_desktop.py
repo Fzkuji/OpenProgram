@@ -36,8 +36,14 @@ provider keys only.
 Not ported: magpie's isolated Desktop (a second app bundle of its own),
 Desktop pointed at a LAN https address for SSH remote sessions (the
 gateway is on loopback only), the MSIX package's second set of folders on
-Windows, and writing the Code tab's Claude Code settings (``claude.go``
-``desktopOn``).
+Windows, and the rest of what magpie writes in the Code tab's Claude Code
+settings (``claude.go`` ``desktopOn``).
+
+The Code tab runs Claude Code on the user's ``~/.claude/settings.json``
+with every model Desktop lists, and Claude Code takes one window for all
+it doesn't know: each listed model gets its own there
+(``claude_code.compact_writes``, magpie ``desktopPlan``), and
+disconnecting takes them out again.
 """
 from __future__ import annotations
 
@@ -571,7 +577,34 @@ def _wire(at: Wiring) -> list[Write]:
     writes.append(Write(paths.config3p, "json", sets=three_sets))
     if paths.config != paths.config3p:  # the copy's mode and 3p file are one
         writes.append(Write(paths.config, "json", sets={"deploymentMode": "3p"}))
+    writes += _code_windows(at, rows)
     return writes
+
+
+def _code_windows(at: Wiring, rows: list[dict[str, Any]]) -> list[Write]:
+    """Each model Desktop lists, its own context window in the Claude Code settings its
+    Code tab runs on (magpie ``claude.go`` ``desktopPlan``)."""
+    from .. import desktop
+    from . import claude_code
+    data = desktop.models(rows, at.values, True)
+    tiers = desktop.tier_of(at.values)
+    budgets = []
+    for row, entry in zip(rows, data):
+        model_id = str(entry["id"])
+        tier = tiers.get(row["id"])
+        behaves = bool(tier and desktop._runs_as(row, model_id.removesuffix("[1m]"), tier))
+        budgets.append(claude_code.Budget(model_id, int(row.get("context_window") or 0),
+                                          model_id.endswith("[1m]"), behaves))
+    by_id = {row["id"]: row for row in rows}
+    for extra, tier_row in zip(desktop.tier_rows(rows, data, at.values),
+                               [row for row in rows for _ in desktop.shared_tiers(at.values).get(row["id"], [])]):
+        budgets.append(claude_code.Budget(str(extra["id"]), int(by_id[tier_row["id"]].get("context_window") or 0),
+                                          str(extra["id"]).endswith("[1m]")))
+    path = claude_code.config_path()
+    sets, deletes = claude_code.compact_writes(path, budgets, _previous(at, path).get("wrote") or {})
+    if not sets and not deletes:
+        return []
+    return [Write(path, "json", sets=sets, deletes=deletes, listing=True)]
 
 
 def _keep_path(paths: Paths) -> Path:

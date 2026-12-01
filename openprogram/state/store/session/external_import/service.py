@@ -33,22 +33,25 @@ from .writer import node_prefix, reply_id, write_turns
 _log = logging.getLogger(__name__)
 
 
-def _homes(homes: Optional[dict[str, Path]]) -> dict[str, Path]:
+def _homes(homes: Optional[dict[str, Path]]) -> dict[str, Any]:
+    """Where each agent keeps its transcripts: Claude Code's every config folder
+    (``claude_code.default_homes``) unless one is given, Codex's one home."""
     homes = homes or {}
     return {
-        CLAUDE_CODE: Path(homes.get(CLAUDE_CODE) or claude_code.default_home()),
+        CLAUDE_CODE: [Path(homes[CLAUDE_CODE])] if homes.get(CLAUDE_CODE) else claude_code.default_homes(),
         CODEX: Path(homes.get(CODEX) or codex.default_home()),
     }
 
 
-def _summaries(agent: str, home: Path, ledger_root: Optional[Path] = None) -> list[Candidate]:
+def _summaries(agent: str, home: Any, ledger_root: Optional[Path] = None) -> list[Candidate]:
     if agent == CLAUDE_CODE:
         # Claude Code titles can sit anywhere in a transcript; resume each
         # file's scan where the last listing stopped instead of rereading it.
+        # A session id in two config folders is one session, its newest file.
         cached = load_scans(ledger_root)
         scans = {}
         found = []
-        for path in claude_code.discover(home):
+        for path in sorted(claude_code.transcripts(home).values()):
             scans[str(path)] = cached.get(str(path)) or {}
             found.append(claude_code.summarize(path, scans[str(path)]))
         for scan in scans.values():
@@ -68,7 +71,7 @@ def _summaries(agent: str, home: Path, ledger_root: Optional[Path] = None) -> li
     return rows
 
 
-def _parse(candidate: Candidate, home: Path) -> ExternalSession:
+def _parse(candidate: Candidate, home: Any) -> ExternalSession:
     if candidate.agent == CLAUDE_CODE:
         session = claude_code.parse(candidate.path)
     else:
@@ -225,7 +228,7 @@ class _Plan:
     predecessor: str = "ROOT"
 
 
-def _plan(store, candidate: Candidate, home: Path, entry: Optional[dict[str, Any]]) -> _Plan:
+def _plan(store, candidate: Candidate, home: Any, entry: Optional[dict[str, Any]]) -> _Plan:
     state = _state(candidate, entry, store)
     if state == "imported":
         return _Plan("unchanged", session_id=entry["session_id"])
@@ -267,7 +270,7 @@ def _turns_added(plan: _Plan, entry: Optional[dict[str, Any]]) -> int:
     return len(plan.session.turns) - done_before
 
 
-def _import_one(store, candidate: Candidate, home: Path, ledger, agent_id: str) -> dict[str, Any]:
+def _import_one(store, candidate: Candidate, home: Any, ledger, agent_id: str) -> dict[str, Any]:
     result = _result(candidate)
     entry = ledger.get(candidate.agent, candidate.source_id)
     plan = _plan(store, candidate, home, entry)

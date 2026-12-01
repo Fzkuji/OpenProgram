@@ -22,7 +22,10 @@ from typing import Optional
 
 #: Provider ids in the order the empty state and Add provider show them.
 POPULAR: tuple[str, ...] = (
-    "openai", "anthropic", "google", "xai", "deepseek", "openrouter", "moonshotai", "zai",
+    "openai-codex", "anthropic", "google", "xai",
+    "deepseek", "openrouter", "moonshotai", "zai",
+    "mistral", "alibaba", "minimax", "groq",
+    "togetherai", "fireworks-ai", "perplexity", "amazon-bedrock",
 )
 
 #: Local servers offered when one is found listening on this machine.

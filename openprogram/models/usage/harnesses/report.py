@@ -58,7 +58,10 @@ def _prices(conn, since: float, until: float) -> dict[tuple[str, str], Optional[
     out: dict[tuple[str, str], Optional[Price]] = {}
     for r in conn.execute("SELECT DISTINCT agent, model FROM calls WHERE ts >= ? AND ts < ?", (since, until)):
         mod = reader(r["agent"])
-        out[(r["agent"], r["model"])] = price(mod.PROVIDER, r["model"]) if mod else None
+        # a reader may price a model under another name (Antigravity's role ids)
+        named = getattr(mod, "price_name", None)
+        out[(r["agent"], r["model"])] = (price(mod.PROVIDER, named(r["model"]) if named else r["model"])
+                                         if mod else None)
     return out
 
 
@@ -138,6 +141,10 @@ def report(since: Optional[float] = None, until: Optional[float] = None, days: i
             k = (r["agent"], r["session"] or "")
             first, last = span.get(k, (r["first"], r["last"]))
             span[k] = [min(first, r["first"]), max(last, r["last"])]
+        # What is in the trash is not listed; its calls still count in the totals.
+        from .manage import trashed
+        for key in trashed():
+            span.pop(key, None)
         session_counts: dict[str, int] = defaultdict(int)
         for agent, _sid in span:
             session_counts[agent] += 1
@@ -151,6 +158,8 @@ def report(since: Optional[float] = None, until: Optional[float] = None, days: i
                  for r in conn.execute("SELECT * FROM quota")]
         scanned = st.meta(conn, "scanned_at")
 
+    from .manage import Finder, trash
+    finder = Finder()
     labels = {r.AGENT: r.LABEL for r in READERS}
     sessions = []
     for agent, sid in recent:
@@ -166,6 +175,7 @@ def report(since: Optional[float] = None, until: Optional[float] = None, days: i
             "cwd": m.get("cwd") or "", "branch": m.get("branch") or "", "client": m.get("client") or "",
             "models": top, "first_ts": span[(agent, sid)][0], "last_ts": span[(agent, sid)][1],
             "resume": mod.resume_command(sid, m.get("cwd")) if mod else "",
+            **_managed(finder, agent, sid),
             **s.out(),
         })
 
@@ -190,4 +200,16 @@ def report(since: Optional[float] = None, until: Optional[float] = None, days: i
         "trend": [{"day": d, "agents": by_day[d]} for d in sorted(by_day)],
         "quota": quota,
         "sessions": sessions,
+        "trash": trash(),
     }
+
+
+def _managed(finder, agent: str, sid: str) -> dict[str, Any]:
+    """Where a session's files are, how many and how big, and whether it can be moved to the
+    trash now (``manage``): ``undeletable`` says why not."""
+    try:
+        found = finder.find(agent, sid)
+    except Exception:  # noqa: BLE001 - listed, not deletable
+        return {"path": "", "files": 0, "size": 0, "deletable": False, "undeletable": "gone"}
+    return {"path": str(found.paths[0]) if found.paths else "", "files": found.files, "size": found.size,
+            "deletable": found.deletable, "undeletable": found.reason or ""}

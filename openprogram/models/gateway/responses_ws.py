@@ -107,7 +107,8 @@ class ResponsesSocket:
         from .stream import UpstreamCall
         try:
             parsed = responses.parse_request(body)
-            call = await UpstreamCall.open(parsed.model, parsed.context, parsed.options, harness=self.harness)
+            call = await responses.open_call(parsed, lambda ctx: UpstreamCall.open(
+                parsed.model, ctx, parsed.options, harness=self.harness))
         except GatewayError as error:
             await self.send(_gateway_error_frame(error))
             return

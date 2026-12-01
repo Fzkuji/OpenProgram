@@ -431,7 +431,7 @@ def _restore_shipped_tools():
 
 @pytest.fixture(autouse=True)
 def _keep_builtin_provider_flag_honest():
-    """Let ``register_builtins`` run again when its registration was lost.
+    """Register the built-in providers again when a test lost them.
 
     ``register_builtins`` records that it ran in a module flag. A test that
     swaps ``api_registry._registry`` for an empty dict and then (directly or
@@ -442,10 +442,14 @@ def _keep_builtin_provider_flag_honest():
     teardown, so it sees the real registry.
     """
     yield
-    from openprogram.models.providers.catalog import api_registry, register
+    from openprogram.models.providers.catalog import api_registry, initialization, register
 
-    if register._registered and "openai-codex" not in api_registry._registry:
+    builtin = {"anthropic-messages", "openai-responses", "openai-completions", "openai-codex"}
+    if initialization._state == "READY" and not builtin <= api_registry._registry.keys():
+        # Provider runtime initialization runs once per process, so nothing
+        # else would register them again: do it here.
         register._registered = False
+        register.register_builtins()
 
 
 @pytest.fixture(autouse=True)

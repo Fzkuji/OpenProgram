@@ -76,18 +76,18 @@ def test_row_api_and_base_url_win_over_endpoint(monkeypatch):
 
 
 def test_key_prefix_produces_independent_key(monkeypatch):
-    cfg = {"google": {"models": [
-        {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro"},
-        {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro (Vertex)",
-         "key_prefix": "google-vertex"},
+    cfg = {"gemini-subscription": {"models": [
+        {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro (Subscription)"},
+        {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro (Cloud Code Assist)",
+         "key_prefix": "google-gemini-cli"},
     ]}}
     reg = _reload(monkeypatch, cfg)
-    assert "google/gemini-2.5-pro" in reg
-    assert "google-vertex/gemini-2.5-pro" in reg
-    assert reg["google/gemini-2.5-pro"].name == "Gemini 2.5 Pro"
-    assert reg["google-vertex/gemini-2.5-pro"].name == "Gemini 2.5 Pro (Vertex)"
+    assert "gemini-subscription/gemini-2.5-pro" in reg
+    assert "google-gemini-cli/gemini-2.5-pro" in reg
+    assert reg["gemini-subscription/gemini-2.5-pro"].name == "Gemini 2.5 Pro (Subscription)"
+    assert reg["google-gemini-cli/gemini-2.5-pro"].name == "Gemini 2.5 Pro (Cloud Code Assist)"
     # provider is the config key, never the key prefix
-    assert reg["google-vertex/gemini-2.5-pro"].provider == "google"
+    assert reg["google-gemini-cli/gemini-2.5-pro"].provider == "gemini-subscription"
 
 
 def test_empty_config_yields_empty_registry(monkeypatch):
@@ -113,17 +113,17 @@ def test_manual_source_row_loads_like_any_other(monkeypatch):
 
 
 def test_nested_cost_headers_compat_round_trip(monkeypatch):
-    cfg = {"openrouter": {"models": [
+    cfg = {"github-copilot": {"models": [
         {"id": "gpt-5.2-codex", "name": "GPT-5.2-Codex",
          "api": "openai-responses",
          "input": ["text", "image"],
-         "headers": {"X-Title": "OpenProgram"},
+         "headers": {"Copilot-Integration-Id": "vscode-chat"},
          "compat": {"supports_store": True},
          "cost": {"input": 1.25, "output": 10.0, "cache_read": 0.125}},
     ]}}
     reg = _reload(monkeypatch, cfg)
-    m = reg["openrouter/gpt-5.2-codex"]
-    assert m.headers == {"X-Title": "OpenProgram"}
+    m = reg["github-copilot/gpt-5.2-codex"]
+    assert m.headers == {"Copilot-Integration-Id": "vscode-chat"}
     # pydantic coerces the compat dict into OpenAICompletionsCompat; the
     # declared field survives faithfully.
     assert getattr(m.compat, "supports_store", None) is True
@@ -221,66 +221,67 @@ def test_community_provider_base_url_filled_from_models_dev(monkeypatch):
 
 
 def test_alias_provider_endpoints_resolve_from_canonical(monkeypatch):
-    # F3 (endpoint half): an alias key (gemini) with an EMPTY provider dir
-    # aliases to google. Its row carries no api/base_url. The registry must
-    # fill both from google's provider.json so the row routes to the Gemini
-    # API, not to a hostless openai-completions request.
+    # F3 (endpoint half): grok-subscription has an EMPTY provider dir but
+    # aliases to xai-subscription. Its row carries no api/base_url. The registry
+    # must fill both from xai-subscription's provider.json (api=openai-responses,
+    # base_url=Grok chat proxy) so the row routes to the Responses transport,
+    # not to a hostless openai-completions request.
     import openprogram.models.providers.catalog.metadata as pm
     real = pm._endpoints
 
     def fake(pid):
-        if pid == "google":
-            return {"default": {"api": "google-generative-ai",
-                                "base_url": "https://generativelanguage.googleapis.com/v1beta"}}
-        if pid in ("gemini",):
+        if pid == "xai-subscription":
+            return {"default": {"api": "openai-responses",
+                                "base_url": "https://cli-chat-proxy.grok.com/v1"}}
+        if pid in ("grok-subscription",):
             return {}          # empty dir
         return real(pid)
     monkeypatch.setattr(pm, "_endpoints", fake)
-    cfg = {"gemini": {"models": [
-        {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro"},
+    cfg = {"grok-subscription": {"models": [
+        {"id": "grok-4.7", "name": "Grok 4.7"},
     ]}}
     reg = _reload(monkeypatch, cfg)
-    m = reg["gemini/gemini-2.5-pro"]
-    assert m.api == "google-generative-ai"
-    assert m.base_url == "https://generativelanguage.googleapis.com/v1beta"
+    m = reg["grok-subscription/grok-4.7"]
+    assert m.api == "openai-responses"
+    assert m.base_url == "https://cli-chat-proxy.grok.com/v1"
 
 
 def test_alias_key_folds_into_canonical_when_both_present(monkeypatch):
-    # Merge fix: config carries BOTH the alias key (gemini) and its canonical
-    # (google), each with a gemini-2.5-pro spec row. The registry must
-    # produce ONE key (google/gemini-2.5-pro) — no duplicate picker row.
+    # Merge fix: config carries BOTH the alias key (grok-subscription) and
+    # its canonical (xai-subscription), each with a grok-4.7 spec row. The registry
+    # must produce ONE key (xai-subscription/grok-4.7) — no duplicate picker row.
     # The alias key's rows are dropped; canonical owns them.
     cfg = {
-        "google": {"models": [
-            {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "api": "google-generative-ai",
-             "base_url": "https://generativelanguage.googleapis.com/v1beta"}]},
-        "gemini": {"models": [
-            {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "api": "google-generative-ai",
-             "base_url": "https://generativelanguage.googleapis.com/v1beta"}]},
+        "xai-subscription": {"models": [
+            {"id": "grok-4.7", "name": "Grok 4.7", "api": "openai-responses",
+             "base_url": "https://cli-chat-proxy.grok.com/v1"}]},
+        "grok-subscription": {"models": [
+            {"id": "grok-4.7", "name": "Grok 4.7", "api": "openai-responses",
+             "base_url": "https://cli-chat-proxy.grok.com/v1"}]},
     }
     reg = _reload(monkeypatch, cfg)
-    assert "google/gemini-2.5-pro" in reg
-    assert "gemini/gemini-2.5-pro" not in reg
-    assert [k for k in reg if k.endswith("/gemini-2.5-pro")] == ["google/gemini-2.5-pro"]
+    assert "xai-subscription/grok-4.7" in reg
+    assert "grok-subscription/grok-4.7" not in reg
+    assert [k for k in reg if k.endswith("/grok-4.7")] == ["xai-subscription/grok-4.7"]
 
 
 def test_get_model_still_resolves_alias_after_fold(monkeypatch):
-    # After the fold, an old session referencing gemini/gemini-2.5-pro
+    # After the fold, a session referencing grok-subscription/grok-4.7
     # must still resolve via get_model's alias fallback to the canonical row.
     from openprogram.models.providers.catalog import models as pm
     cfg = {
-        "google": {"models": [
-            {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "api": "google-generative-ai",
-             "base_url": "https://generativelanguage.googleapis.com/v1beta"}]},
-        "gemini": {"models": [
-            {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "api": "google-generative-ai",
-             "base_url": "https://generativelanguage.googleapis.com/v1beta"}]},
+        "xai-subscription": {"models": [
+            {"id": "grok-4.7", "name": "Grok 4.7", "api": "openai-responses",
+             "base_url": "https://cli-chat-proxy.grok.com/v1"}]},
+        "grok-subscription": {"models": [
+            {"id": "grok-4.7", "name": "Grok 4.7", "api": "openai-responses",
+             "base_url": "https://cli-chat-proxy.grok.com/v1"}]},
     }
     reg = _reload(monkeypatch, cfg)
     monkeypatch.setattr(mg, "ENABLED_MODELS", reg)
     monkeypatch.setattr(pm, "ENABLED_MODELS", reg)
-    assert pm.get_model("gemini", "gemini-2.5-pro") is not None
-    assert pm.get_model("google", "gemini-2.5-pro") is not None
+    assert pm.get_model("grok-subscription", "grok-4.7") is not None
+    assert pm.get_model("xai-subscription", "grok-4.7") is not None
 
 
 def test_real_config_untouched(monkeypatch, tmp_path):

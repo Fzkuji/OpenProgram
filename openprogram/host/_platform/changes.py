@@ -37,6 +37,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
@@ -182,6 +183,15 @@ _publish_scheduled = False
 #: there are no windows to tell.
 _schedule: Callable[[float, Callable[[], None]], None] | None = None
 _emit: Callable[[dict], None] | None = None
+#: The frames sent lately, as ``(time.monotonic(), topic, keys or None)``, so a
+#: window whose socket opens after its first reads is told only what changed
+#: since it loaded (:func:`changed_since`) instead of reading everything again.
+_RECENT_SECONDS = 600.0
+_RECENT_LIMIT = 4096
+_recent: deque[tuple[float, str, tuple[str, ...] | None]] = deque()
+#: Since when :data:`_recent` holds every frame sent: the publisher's start, or
+#: the newest frame dropped from it.
+_recent_complete_since: float | None = None
 
 
 def publish(*topics: str) -> None:
@@ -194,12 +204,47 @@ def set_publisher(schedule: Callable[[float, Callable[[], None]], None] | None,
                   emit: Callable[[dict], None] | None = None) -> None:
     """Install how frames are sent later (the server's event loop) and
     how a frame reaches the windows, or none."""
-    global _schedule, _emit, _publish_scheduled
+    global _schedule, _emit, _publish_scheduled, _recent_complete_since
     with _lock:
         _schedule = schedule if emit is not None else None
         _emit = emit
         _publish_scheduled = False
         _publish_pending.clear()
+        _recent.clear()
+        _recent_complete_since = time.monotonic() if emit is not None else None
+
+
+def changed_since(seconds_ago: float) -> list[dict] | None:
+    """The topics sent to the windows in the last ``seconds_ago`` seconds,
+    one entry per topic with its keys merged (``None`` for everything), or
+    ``None`` when this Worker cannot tell: it was not sending that long, or
+    the frames of that time are no longer kept."""
+    now = time.monotonic()
+    start = now - max(0.0, seconds_ago)
+    with _lock:
+        if _recent_complete_since is None or start <= _recent_complete_since:
+            return None
+        merged: dict[str, set[str] | None] = {}
+        for at, topic, keys in _recent:
+            if at < start:
+                continue
+            if keys is None or merged.get(topic, set()) is None:
+                merged[topic] = None
+            else:
+                merged.setdefault(topic, set()).update(keys)  # type: ignore[union-attr]
+    return [{"topic": topic, "keys": None if keys is None else sorted(keys)}
+            for topic, keys in merged.items()]
+
+
+def _remember(topic: str, keys: tuple[str, ...] | None) -> None:
+    global _recent_complete_since
+    now = time.monotonic()
+    with _lock:
+        _recent.append((now, topic, keys))
+        while _recent and (len(_recent) > _RECENT_LIMIT or _recent[0][0] < now - _RECENT_SECONDS):
+            dropped, _topic, _keys = _recent.popleft()
+            if _recent_complete_since is not None:
+                _recent_complete_since = max(_recent_complete_since, dropped)
 
 
 def _queue_publish(topic: str, keys: tuple[str, ...]) -> None:
@@ -233,6 +278,7 @@ def _flush_publish() -> None:
         return
     for topic, keys in pending.items():
         everything = "" in keys
+        _remember(topic, None if everything else tuple(sorted(keys)))
         try:
             emit({"type": "changed", "topic": topic,
                            "keys": None if everything else sorted(keys)})
@@ -440,7 +486,7 @@ process_exits.announce_exits(lambda topic, key: signal(topic, key))
 
 
 __all__ = [
-    "Listener", "file_events_available", "listen", "publish", "set_publisher",
+    "Listener", "changed_since", "file_events_available", "listen", "publish", "set_publisher",
     "signal", "start_watching", "stop_watching", "subscribe", "unwatch", "wait_for",
     "watch",
 ]

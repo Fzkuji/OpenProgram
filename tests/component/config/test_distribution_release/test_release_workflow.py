@@ -10,6 +10,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -629,6 +630,9 @@ def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
         "if sys.argv[1] == 'run':\n"
         "    sys.exit(int(os.environ.get('UPDATES_RUN_EXIT', '0')))\n"
     ))
+    # The announcement waiter is tested on its own; here it records how it was started.
+    _file(repository / "scripts/release/announce-when-built.sh",
+          '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/announce-calls.log"\n')
     _version_places(repository, "1.2.0")
     _file(repository / "openprogram/programs/applications/office_editor/install.py", (
         'OFFICE_RELEASES = "https://github.com/Owner/Repo/releases"\n'
@@ -642,12 +646,15 @@ def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
     _file(fake_bin / "gh", (
         '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$GH_LOG"\n'
         'case "$*" in "release view"*"--json assets"*) printf \'%s\\n\' $GH_ASSETS ;; '
-        '"release view"*) exit 1 ;; esac\n'
+        '"release view"*) exit 1 ;; '
+        # The newest Release workflow run: 100, then 101 once one was dispatched.
+        '"run list"*) echo $((100 + $(grep -c "^workflow run release.yml" "$GH_LOG"))) ;; esac\n'
     ))
     (fake_bin / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GH_LOG", str(tmp_path / "gh.log"))
     monkeypatch.setenv("GH_ASSETS", OFFICE_NAME)
+    monkeypatch.setenv("OPENPROGRAM_RELEASE_HOME", str(tmp_path / "release-home"))
     _file(repository / ".github/release-notes/v1.2.0.md", "# OpenProgram 1.2.0 Release Notes\n\nText.\n")
     _git(repository, "add", ".", check=True)
     _git(repository, "commit", "--quiet", "-m", "First", check=True)
@@ -796,15 +803,21 @@ def test_a_feature_release_tags_and_dispatches_the_build_and_leaves_the_announce
     source = _git(repository, "rev-parse", "dev").stdout.strip()
     result = _publish(repository, "-m", "Version", "--tag", "v1.2.0")
     assert result.returncode == 0, result.stderr
-    assert "python scripts/release/publish-updates.py announce v1.2.0" in result.stdout
+    assert "when run 101 finished, v1.2.0 is announced by itself" in result.stdout
     main = _git(repository, "rev-parse", "refs/heads/main").stdout.strip()
     assert _git(origin, "rev-parse", "refs/heads/main").stdout.strip() == main
     assert _git(origin, "rev-parse", "refs/tags/v1.2.0^{commit}").stdout.strip() == main
     assert _git(origin, "for-each-ref", "--format=%(refname)").stdout.split() == [
         "refs/heads/main", "refs/tags/v1.2.0",
     ]
-    # announce follows by hand once the workflow published the installers and layers.
+    # announce follows by itself once the workflow published the installers and layers.
     assert _updates_calls(repository) == [f"plan --commit {source} --release v1.2.0"]
+    waiter = repository / "scripts/release/announce-calls.log"
+    for _ in range(100):
+        if waiter.exists():
+            break
+        time.sleep(0.05)
+    assert waiter.read_text().split() == ["v1.2.0", "101"]
     gh = (tmp_path / "gh.log").read_text()
     assert "workflow run release.yml -R Fzkuji/OpenProgram --ref main -f tag=v1.2.0" in gh
     again = _publish(repository, "--tag", "v1.2.0")
@@ -984,3 +997,48 @@ def test_history_github_already_has_is_not_checked_again(publishing) -> None:
     assert result.returncode == 0, result.stderr
     pushed = _git(origin, "log", "--format=%ae", "refs/heads/main", check=True).stdout.split()
     assert pushed == ["9404270+FuzzyKuji@users.noreply.github.com", "else@example.com"]
+
+
+def _waiter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: str, announces: str) -> tuple[Path, list[str]]:
+    """announce-when-built.sh against a gh that answers RUNS in turn and an announce that exits ANNOUNCES in turn."""
+    root = tmp_path / "repository"
+    shutil.copytree(ROOT / "scripts/release", root / "scripts/release", ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+    _file(root / "scripts/release/publish-updates.py", (
+        "import os, pathlib, sys\n"
+        "log = pathlib.Path(os.environ['WAITER_LOG'])\n"
+        "calls = log.read_text().count('announce') if log.exists() else 0\n"
+        "log.open('a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "sys.exit(int(os.environ['ANNOUNCES'].split()[calls]))\n"
+    ))
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    fake_bin = tmp_path / "bin"
+    _file(fake_bin / "gh", (
+        '#!/bin/sh\nn=$(cat "$GH_COUNT" 2>/dev/null || echo 0); echo $((n + 1)) > "$GH_COUNT"\n'
+        'set -- $RUNS; shift "$n"; echo "$1" | tr _ " "\n'
+    ))
+    _file(fake_bin / "osascript", "#!/bin/sh\n")
+    for name in ("gh", "osascript"):
+        (fake_bin / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GH_COUNT", str(tmp_path / "gh-count"))
+    monkeypatch.setenv("RUNS", runs)
+    monkeypatch.setenv("ANNOUNCES", announces)
+    monkeypatch.setenv("WAITER_LOG", str(tmp_path / "announce.log"))
+    monkeypatch.setenv("OPENPROGRAM_DOCS_PYTHON", sys.executable)
+    monkeypatch.setenv("OPENPROGRAM_ANNOUNCE_INTERVAL", "0")
+    result = subprocess.run(["bash", str(root / "scripts/release/announce-when-built.sh"), "v1.2.0", "101"],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return root, (tmp_path / "announce.log").read_text().splitlines()
+
+
+def test_a_release_is_announced_by_itself_once_its_run_completed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, calls = _waiter(tmp_path, monkeypatch, "in_progress_t1 in_progress_t1 completed_t2", "0")
+    assert calls == ["announce v1.2.0"]
+
+
+def test_a_refused_announcement_waits_for_the_run_to_be_rerun(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refused (a platform failed): not asked again until the run changed; a network failure is retried."""
+    _, calls = _waiter(tmp_path, monkeypatch,
+                       "completed_t1 completed_t1 completed_t1 in_progress_t2 completed_t3 completed_t3", "3 1 0")
+    assert calls == ["announce v1.2.0"] * 3

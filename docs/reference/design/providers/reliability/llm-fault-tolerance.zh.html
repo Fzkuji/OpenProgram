@@ -37,6 +37,7 @@
 <tr><th scope="row"><code translate="no">http_transport/http_client.py</code></th><td>按系统设置 keepalive。httpx 没有 Happy Eyeballs，强制 IPv4 绑定 IPv4 源地址。<code translate="no">get_shared_async_client</code> 按循环区分，Codex 跨轮复用 TLS。代理走 httpx <code translate="no">proxy=</code>。</td></tr>
 <tr><th scope="row"><code translate="no">http_transport/rate_limit.py</code></th><td>解析 <code translate="no">x-ratelimit-*</code>、<code translate="no">anthropic-ratelimit-*</code>；额度低时 Codex 警告</td></tr>
 <tr><th scope="row"><code translate="no">retry_after_beyond_cap</code></th><td>流重试和 <code translate="no">Runtime.exec</code> 共用的规则</td></tr>
+<tr><th scope="row">部分恢复，<code translate="no">openai_codex.py</code></th><td>有内容后的临时断开让本轮收尾；永久失败仍失败</td></tr>
 <tr><th scope="row">openai-completions 重试</th><td><code translate="no">EventStart</code> 后、内容前：可重试的 <code translate="no">APIError</code>（含 xAI 无状态码的 <code translate="no">Internal error during token generation</code>）在同模型重开。其余由外层处理器记录冷却并重新抛出。</td></tr>
 <tr><th scope="row">gemini_cli</th><td>同一客户端和超时</td></tr>
 </tbody>
@@ -75,6 +76,7 @@
 <tr><th scope="row"><code translate="no">OPENPROGRAM_TCP_KEEPALIVE</code></th><td>1</td><td>死连接检测</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_TCP_KEEPIDLE_S</code>、<code translate="no">_KEEPINTVL_S</code>、<code translate="no">_KEEPCNT</code></th><td>30、10、3</td><td>探测时序</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_FORCE_IPV4</code></th><td>0</td><td>IPv4 源地址，用于 IPv6 损坏的 VPN</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_PARTIAL_RECOVERY</code></th><td>1</td><td>保留部分输出</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_FALLBACK_MODELS</code></th><td>空，即用设置</td><td><code translate="no">same-provider</code>、列表，或 <code translate="no">off</code>/<code translate="no">none</code></td></tr>
 </tbody>
 </table>

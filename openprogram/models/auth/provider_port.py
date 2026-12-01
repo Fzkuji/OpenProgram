@@ -2,7 +2,8 @@
 
 Credentials sit below the providers: an adapter sends with the credential
 this package chooses, and this package never imports the adapters. A few
-answers still live with the providers — the
+answers still live with the providers — the sign-in steps of a provider
+that signs in through its own adapter (Codex, Gemini, Grok, Copilot), the
 refresh hooks the adapters register, what the catalogue says about a
 provider (its label, its key's environment variable, its default API,
 whether it runs locally) and whether an error says a balance ran out. They
@@ -12,7 +13,8 @@ behaviour imports its provider module when it is called, so a test that
 replaces a provider function is what credentials see.
 
 Without a registered behaviour each answer is the one of a process where no
-provider adapter ever loaded: nothing is registered, the catalogue knows nothing and no error reads as a spent balance.
+provider adapter ever loaded: nothing is registered, no provider has sign-in
+steps, the catalogue knows nothing and no error reads as a spent balance.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ _providers: dict[str, Callable[..., Any]] = part_ports.filled(__name__)
 
 BEHAVIOURS = frozenset({
     "register_auth_adapters",
+    "sign_in_steps",
     "is_local_provider",
     "label_for",
     "catalogue_env_var",
@@ -48,6 +51,19 @@ def register_auth_adapters() -> None:
     provider = _providers.get("register_auth_adapters")
     if provider:
         provider()
+
+
+def sign_in_steps(provider_id: str) -> Any:
+    """The module with ``provider_id``'s own sign-in steps (its adapter's
+    ``auth_adapter``): importing a login another tool keeps, the PKCE
+    configuration, a pasted token, a device-code sign-in."""
+    from .types import AuthConfigError
+
+    provider = _providers.get("sign_in_steps")
+    steps = provider(provider_id) if provider else None
+    if steps is None:
+        raise AuthConfigError(f"no sign-in steps for {provider_id!r}")
+    return steps
 
 
 def is_local_provider(provider_id: str) -> bool:

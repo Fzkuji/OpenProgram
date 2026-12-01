@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Announce a feature release by itself once its Release workflow finished.
+#
+# publish-github.sh --tag vX.Y.0 starts this in the background right after it
+# dispatched the Release workflow, so nobody runs anything after a release:
+# when the run completes, publish-updates.py announce vX.Y.0 publishes it in
+# channel.json and every installed App shows NEW within the hour. A run that
+# completed without everything announce needs (a platform failed) is refused;
+# this keeps waiting and tries again once the same run was re-run. Checks the
+# run every five minutes, for two days at most; a macOS notification says
+# how it ended, and the log is ~/.openprogram-release/announce-<tag>.log.
+#
+# Usage: scripts/release/announce-when-built.sh vX.Y.0 <run id>
+set -uo pipefail
+
+tag="${1:?usage: announce-when-built.sh vX.Y.0 <run id>}"
+run="${2:?usage: announce-when-built.sh vX.Y.0 <run id>}"
+repository="Fzkuji/OpenProgram"
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+python="${OPENPROGRAM_DOCS_PYTHON:-$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")/.venv/bin/python}"
+interval="${OPENPROGRAM_ANNOUNCE_INTERVAL:-300}"
+deadline=$(( $(date +%s) + 2 * 86400 ))
+
+notify() {
+  printf '%s %s\n' "$(date '+%F %T')" "$1"
+  osascript -e "display notification \"$1\" with title \"OpenProgram $tag\"" >/dev/null 2>&1 || true
+}
+
+refused_at=""
+while test "$(date +%s)" -lt "$deadline"; do
+  state="$(gh run view "$run" -R "$repository" --json status,updatedAt --jq '.status + " " + .updatedAt' 2>/dev/null)" || state=""
+  if test "${state%% *}" = completed && test "$state" != "$refused_at"; then
+    status=0
+    (cd "$root" && "$python" -B scripts/release/publish-updates.py announce "$tag") || status=$?
+    if test "$status" -eq 0; then
+      notify "$tag 已发布，用户的 App 一小时内会提示更新"
+      exit 0
+    fi
+    # Refused: the run lacks something; wait for it to be re-run. Any other
+    # failure (the network) is tried again at the next check.
+    test "$status" -eq 3 && refused_at="$state"
+    printf '%s announce exited %s; waiting\n' "$(date '+%F %T')" "$status"
+  fi
+  sleep "$interval"
+done
+notify "$tag 没能自动通知更新，见 ~/.openprogram-release/announce-$tag.log"
+exit 1

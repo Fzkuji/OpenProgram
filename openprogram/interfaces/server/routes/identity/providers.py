@@ -1,6 +1,7 @@
-"""Provider catalog routes — list/toggle/fetch-models/test.
+"""Provider catalog routes — list/toggle/configure/fetch-models/test.
 
-Pure dispatch to ``openprogram.models.listing``. Plus the web-search provider
+Pure dispatch to ``openprogram.models.listing`` and
+``openprogram.models.providers.settings.configuration``. Plus the web-search provider
 catalog and per-env-var masked credential-status endpoint.
 
 The heavier runtime-switching routes (/api/model, /api/provider/{name},
@@ -10,6 +11,7 @@ state via ``global`` statements.
 from __future__ import annotations
 
 import logging
+import os
 import asyncio
 
 from typing import Any
@@ -568,3 +570,42 @@ def register(app):
         from openprogram.models.providers.settings import storage as provider_storage
         return JSONResponse(content=provider_storage.remove_custom_model(name, model_id))
 
+    @app.get("/api/providers/{name}/configure")
+    async def get_provider_configure(name: str):
+        from openprogram.models.providers.settings import configuration as _cfg
+        entry = _cfg.get_provider(name)
+        if entry is None:
+            return JSONResponse(
+                content={"error": f"No configuration for provider {name!r}"},
+                status_code=404,
+            )
+        return JSONResponse(content={
+            "provider": name,
+            "label": entry["label"],
+            "type": entry["type"],
+            "description": entry.get("description", ""),
+            "steps": [{"id": s["id"], "label": s["label"]} for s in entry["steps"]],
+        })
+
+    @app.post("/api/providers/{name}/configure/step/{step_id}")
+    async def run_configure_step(name: str, step_id: str, body: Any = Body(default=None)):
+        """Run one configuration step. Steps declare their own ``input_key``,
+        so the field set is open — but a credential-shaped field is refused:
+        the context is echoed back in the response, which would put a secret
+        on a read path."""
+        from .credential_secrets import has_credential_field
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            return JSONResponse(
+                content={"error": "body must be a JSON object"}, status_code=400
+            )
+        if has_credential_field(body):
+            return JSONResponse(
+                content={"error": "this endpoint does not accept credentials"},
+                status_code=400,
+            )
+        from openprogram.models.providers.settings import configuration as _cfg
+        ctx = dict(body)
+        result = _cfg.run_step(name, step_id, ctx)
+        return JSONResponse(content={"result": result, "context": ctx})

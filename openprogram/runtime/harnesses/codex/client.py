@@ -400,8 +400,6 @@ def start_app_server(extra_args: Optional[list[str]] = None,
             server = AppServer(argv, env=env)
             try:
                 server.start()
-                from .rate_limits import watch
-                watch(server)
                 return server
             except (AppServerError, OSError) as exc:
                 tail = server.stderr_tail()

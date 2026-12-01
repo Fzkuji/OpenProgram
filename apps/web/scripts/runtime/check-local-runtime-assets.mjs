@@ -67,6 +67,6 @@ for (const [provider, icon] of Object.entries(providerIcons)) {
     assert.doesNotMatch(svg, /<script\b|<foreignObject\b|\bon\w+=|(?:href|src)=["']https?:/i);
   }
 }
-for (const provider of ["openai", "anthropic", "google", "deepseek", "openrouter"]) {
+for (const provider of ["openai", "openai-codex", "anthropic", "google", "deepseek", "openrouter"]) {
   assert.ok(providerIcons[provider], `${provider}: brand logo must be bundled`);
 }

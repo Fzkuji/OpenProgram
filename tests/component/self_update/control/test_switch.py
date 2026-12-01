@@ -103,6 +103,9 @@ class Host:
     def shell_handshake(self, record, version):
         self._do("shell_handshake")
 
+    def release_shell(self, version):
+        self._do("release_shell")
+
     def move_local(self, commit, expected, version):
         self._do("move_local")
 
@@ -643,6 +646,70 @@ def test_the_open_shell_is_asked_to_relaunch_and_must_report_both_handshakes(mac
     host.shell_handshake(machine.store.load(UPDATE), NEW)
     thread.join(5)
     assert not request.exists()
+
+
+def test_a_shell_already_started_on_the_version_is_not_relaunched_again(machine: Machine) -> None:
+    """Restart to update starts the App again as soon as the new worker answers; its own handshake counts."""
+    host = _live_host(machine, shell=True)
+    record = json.loads((machine.layout.root / switch.SHELL_RECORD).read_text())
+    (machine.layout.root / switch.SHELL_RECORD).write_text(json.dumps({**record, "versionId": NEW}))
+    (machine.layout.boot / f"{NEW}.desktop-ready").write_text(
+        json.dumps({"pid": os.getpid(), "main_ready": True, "window_loaded": True}))
+
+    host.shell_handshake(machine.store.load(UPDATE), NEW)
+
+    assert not (machine.layout.root / switch.SHELL_RELAUNCH).exists()
+
+
+def test_a_shell_on_the_version_must_still_report_its_own_handshake(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(switch, "SHELL_HANDSHAKE_SECONDS", 0.2)
+    host = _live_host(machine, shell=True)
+    record = json.loads((machine.layout.root / switch.SHELL_RECORD).read_text())
+    (machine.layout.root / switch.SHELL_RECORD).write_text(json.dumps({**record, "versionId": NEW}))
+    # Written by a shell that has ended since.
+    (machine.layout.boot / f"{NEW}.desktop-ready").write_text(
+        json.dumps({"pid": os.getpid() + 1, "main_ready": True, "window_loaded": True}))
+
+    with pytest.raises(Failed, match="did not load"):
+        host.shell_handshake(machine.store.load(UPDATE), NEW)
+    assert not (machine.layout.root / switch.SHELL_RELAUNCH).exists()
+
+
+def test_after_a_rollback_a_shell_on_the_candidate_starts_again_on_the_restored_version(machine: Machine) -> None:
+    host = _live_host(machine, shell=True)
+    record = json.loads((machine.layout.root / switch.SHELL_RECORD).read_text())
+
+    host.release_shell(NEW)
+    assert not (machine.layout.root / switch.SHELL_RELAUNCH).exists(), "a shell still on the old code stays"
+
+    (machine.layout.root / switch.SHELL_RECORD).write_text(json.dumps({**record, "versionId": NEW}))
+    host.release_shell(NEW)
+    assert (machine.layout.root / switch.SHELL_RELAUNCH).exists()
+
+
+def test_a_rollback_releases_the_shell(machine: Machine) -> None:
+    machine.host.fail["probation"] = Failed("the worker restarted during probation")
+    machine.drive()
+    assert machine.phase is UpdatePhase.ROLLED_BACK
+    assert machine.host.calls.index("release_shell") < machine.host.calls.index("probe_restored")
+
+
+def test_the_old_version_is_probed_once_and_its_doctor_rows_are_the_baseline(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from openprogram.operations.self_update.verification import system_probe
+
+    calls = []
+
+    def probe(record, revision, timeout, entry=None, limit=0, **options):
+        calls.append((entry, options))
+        return {"system_gate": {"candidate_sha": BASE_SHA}, "doctor": {"_check_git": True},
+                "observation": {"body": json.dumps({"subsystems": {"scheduler": {"status": "running"}}})}}
+
+    monkeypatch.setattr(system_probe, "_probe_system", probe)
+    monkeypatch.setattr(switch.LiveHost, "_target", lambda self, baseline=None: system_probe.ProbeTarget(port=1))
+    reference = switch.LiveHost(machine.store, machine.layout).probe_old(machine.store.load(UPDATE))
+    assert len(calls) == 1
+    assert reference == {"gate": {"candidate_sha": BASE_SHA}, "doctor": {"_check_git": True},
+                         "subsystems": {"scheduler": {"status": "running"}}}
 
 
 def test_a_shell_that_never_reports_fails_the_switch(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:

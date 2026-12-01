@@ -236,7 +236,7 @@ def test_the_sync_writes_only_the_turns_made_in_the_terminal(cursor_agent, monke
     subprocess.run([str(cursor_agent.binary), "-p", "--output-format", "stream-json", "--resume",
                     record["thread_id"], "two"], cwd=record["cwd"], check=True, capture_output=True,
                    env=os.environ.copy())
-    found = app_sync.items(claude_app=cursor_agent.tmp / "none", claude_home=cursor_agent.tmp / "none",
+    found = app_sync.items(claude_app=cursor_agent.tmp / "none", claude_homes=[cursor_agent.tmp / "none"],
                            dsh_home=cursor_agent.tmp / "none", antigravity_homes=[],
                            cursor_homes=[cursor_agent.home], hermes_homes=[])
     [result] = app_sync.sync(store=store, ledger_root=cursor_agent.tmp / "ledger", agent_id="main", found=found)

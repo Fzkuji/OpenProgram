@@ -1,5 +1,6 @@
 import { showToast } from "@/lib/format-utils/toast";
 import { isWsRequestPending } from "@/lib/net/ws/ws-request";
+import { missedSinceLoad } from "@/lib/net/ws/missed-since-load";
 
 export interface ActionErrorNotice {
   action: string;
@@ -88,6 +89,9 @@ export function consumeCommandErrorFrame(
   // is logged and the page keeps what it shows; the next read tries again.
   const action = typeof frame.data?.action === "string" ? frame.data.action : "";
   if (isBackgroundAction(action)) {
+    // A computer on a version without `changes_since` cannot tell what the
+    // page missed: everything is read again now instead of after the wait.
+    if (action === "changes_since") missedSinceLoad(null);
     const notice = operationErrorNotice(frame.data);
     console.warn("[useWS] background read failed:", notice.action, notice.code);
     return true;
@@ -97,6 +101,7 @@ export function consumeCommandErrorFrame(
 }
 
 const BACKGROUND_ACTIONS = new Set([
+  "changes_since",
   "execution.replay",
   "mark_session_read",
   "project_file_operation_status",

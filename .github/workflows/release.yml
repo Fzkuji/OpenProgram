@@ -892,13 +892,24 @@ jobs:
           # Each file once, under its versioned name; release-manifest.json lists them all.
           mapfile -d '' files < <(find release-artifacts -type f -print0)
           if draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            test "$draft" = true || {
-              echo "refusing to overwrite a public release: $RELEASE_TAG" >&2
-              exit 1
-            }
-            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --draft=false --latest \
-              --title "OpenProgram $release_version Release" --notes-file "$final_notes"
+            if test "$draft" = true; then
+              gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+              gh release edit "$RELEASE_TAG" --draft=false --latest \
+                --title "OpenProgram $release_version Release" --notes-file "$final_notes"
+            else
+              # A re-run of a published release adds what the first run lacked
+              # (a platform whose job failed); a file already published never changes.
+              published="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+              added=()
+              for file in "${files[@]}"; do
+                grep -qxF "$(basename "$file")" <<<"$published" || added+=("$file")
+              done
+              if test "${#added[@]}" -gt 0; then
+                gh release upload "$RELEASE_TAG" "${added[@]}"
+              fi
+              gh release upload "$RELEASE_TAG" release-artifacts/release-manifest.json --clobber
+              gh release edit "$RELEASE_TAG" --notes-file "$final_notes"
+            fi
           else
             gh release create "$RELEASE_TAG" "${files[@]}" \
               --verify-tag \

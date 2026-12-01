@@ -1,19 +1,20 @@
 <title>第三方 Harness</title>
-<meta name="description" content="OpenProgram 如何查看本机的 Claude Code 和 Codex 会话：读哪些文件，怎样每次调用只算一次，怎样定价，第三方 Harness 页面显示什么。决定取自 magpie、Paseo 和 T3 Code。">
+<meta name="description" content="OpenProgram 如何查看本机的 Claude Code、Codex 和 Antigravity 会话：读哪些文件，怎样每次调用只算一次，怎样定价，会话怎样移到回收站再恢复，第三方 Harness 页面显示什么。决定取自 magpie、Paseo 和 T3 Code。">
 <meta name="covers" content="openprogram/models/usage/harnesses/">
 <h1>第三方 Harness</h1>
 
-<p>Claude Code 和 Codex 把每个会话写进本机文件。OpenProgram 读这些文件，显示会话、Token 和估算费用，以及 Codex app-server 最近报告的套餐额度。</p>
-<p>读取不改任何 Harness 的配置，不在请求路径上，也不向任何地方发送。让 Harness 使用 OpenProgram 的模型见<a href="model-gateway.zh.html">模型网关</a>。</p>
+<p>Claude Code、Codex 和 Antigravity（它的 App 和 <code translate="no">agy</code> 命令）把每个会话写进本机文件。OpenProgram 读这些文件，显示会话、Token 和估算费用，以及 Codex app-server 最近报告的套餐额度。</p>
+<p>读取不改任何 Harness 的配置，不在请求路径上，也不向任何地方发送。唯一会移动的文件是会话自己的，在用户把它移到 OpenProgram 回收站时（<a href="#manage">管理会话</a>）。让 Harness 使用 OpenProgram 的模型见<a href="model-gateway.zh.html">模型网关</a>。</p>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">位置</th></tr></thead>
 <tbody>
-<tr><th scope="row">读取器</th><td><code translate="no">openprogram/models/usage/harnesses/claude_code.py</code>、<code translate="no">codex.py</code></td></tr>
+<tr><th scope="row">读取器</th><td><code translate="no">openprogram/models/usage/harnesses/claude_code.py</code>、<code translate="no">codex.py</code>、<code translate="no">agy.py</code>、<code translate="no">antigravity.py</code>；Antigravity 的数据库在 <code translate="no">openprogram/state/store/session/external_import/antigravity_db.py</code></td></tr>
 <tr><th scope="row">增量读取</th><td><code translate="no">openprogram/state/store/appended_lines.py</code></td></tr>
 <tr><th scope="row">索引</th><td><code translate="no">openprogram/models/usage/harnesses/store.py</code>、<code translate="no">&lt;state&gt;/harnesses.db</code></td></tr>
 <tr><th scope="row">价格</th><td><code translate="no">openprogram/models/usage/harnesses/pricing.py</code></td></tr>
 <tr><th scope="row">报表</th><td><code translate="no">openprogram/models/usage/harnesses/report.py</code>、<code translate="no">GET /api/usage/harnesses</code></td></tr>
+<tr><th scope="row">回收站</th><td><code translate="no">openprogram/models/usage/harnesses/manage.py</code>、<code translate="no">POST /api/usage/harnesses/delete</code>、<code translate="no">/restore</code>、<code translate="no">/purge</code>、<code translate="no">GET /api/usage/harnesses/session</code></td></tr>
 <tr><th scope="row">页面</th><td><code translate="no">apps/web/components/settings/third-party-harnesses/</code></td></tr>
 </tbody>
 </table>
@@ -41,8 +42,10 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Harness</th><th scope="col">读取</th></tr></thead>
 <tbody>
-<tr><th scope="row">Claude Code</th><td><code translate="no">$CLAUDE_CONFIG_DIR</code> 或 <code translate="no">~/.claude</code>：<code translate="no">projects/&lt;folder&gt;/&lt;session&gt;.jsonl</code>，以及 <code translate="no">&lt;session&gt;/subagents/</code> 下除工作流 <code translate="no">journal.jsonl</code> 外的每个 <code translate="no">*.jsonl</code></td></tr>
+<tr><th scope="row">Claude Code</th><td>每个 Claude 配置文件夹：先是 <code translate="no">$CLAUDE_CONFIG_DIR</code> 或 <code translate="no">~/.claude</code>，再是家目录里或主文件夹旁边名字以 <code translate="no">claude</code> 开头、带 <code translate="no">projects/</code> 的文件夹，或下一层这样的文件夹（<code translate="no">~/.claude-work</code>、<code translate="no">~/.claude-profiles/work</code>）；还有 Claude App 的 Cowork 文件夹 <code translate="no">local-agent-mode-sessions/*/*/local_*/.claude</code>，应用记为 <code translate="no">claude-desktop</code>。每个里面读 <code translate="no">projects/&lt;folder&gt;/&lt;session&gt;.jsonl</code>，以及 <code translate="no">&lt;session&gt;/subagents/</code> 下除工作流 <code translate="no">journal.jsonl</code> 外的每个 <code translate="no">*.jsonl</code>。同一个会话 id 出现在两个文件夹里算一个会话，取最新的文件</td></tr>
 <tr><th scope="row">Codex</th><td><code translate="no">$CODEX_HOME</code> 或 <code translate="no">~/.codex</code>：<code translate="no">sessions/</code> 和 <code translate="no">archived_sessions/</code> 下的 <code translate="no">rollout-*.jsonl</code> 与 <code translate="no">rollout-*.jsonl.zst</code>；名称取自 <code translate="no">session_index.jsonl</code></td></tr>
+<tr><th scope="row">agy</th><td><code translate="no">~/.gemini/antigravity-cli</code> 和每个 T3 Code 的 agy profile（<code translate="no">~/.t3/{userdata,dev}/providers/antigravity/*/antigravity-acp</code>）：<code translate="no">brain/&lt;id&gt;/.system_generated/logs/transcript_full.jsonl</code>、<code translate="no">conversations/&lt;id&gt;.db</code> 和 <code translate="no">conversation_summaries.db</code></td></tr>
+<tr><th scope="row">Antigravity App</th><td><code translate="no">~/.gemini/antigravity</code>：每个对话的 <code translate="no">.db</code>；Insiders 的另记为 <code translate="no">insiders-&lt;id&gt;</code></td></tr>
 </tbody>
 </table>
 <p>首次扫描跳过最后修改超过 92 天的文件。经链接重复到达的同一目录只读一次。</p>
@@ -52,6 +55,7 @@
 <dt>标记</dt><dd>每个文件记下大小、修改时间、最后一个完整行之后的偏移量，以及偏移量前 64 字节的哈希。</dd>
 <dt>续读</dt><dd>文件变大且那 64 字节未变，就从偏移量读；变小或改变则从头读。</dd>
 <dt>半行</dt><dd>没有换行符的最后一行等下次扫描。</dd>
+<dt>数据库</dt><dd>Antigravity 的对话在它的记录、<code translate="no">.db</code> 或那个数据库的预写日志变了时整份重读。</dd>
 <dt>压缩包</dt><dd>zstd 压缩包整份读取，大小或时间变了才再读。</dd>
 <dt>标识</dt><dd>只解析含标识（<code translate="no">"usage"</code>、<code translate="no">token_count</code>、标题记录）的行，工具输出和图片按字节跳过。</dd>
 <dt>时机</dt><dd>Worker 启动时在后台扫描；页面请求且上次扫描超过 5 秒时再扫；同一时间只扫一次。打开的页面每 10 秒请求一次。</dd>
@@ -63,12 +67,14 @@
 <thead><tr><th scope="col">Harness</th><th scope="col">一次调用是</th></tr></thead>
 <tbody>
 <tr><th scope="row">Claude Code</th><td>带 <code translate="no">message.usage</code> 的 <code translate="no">assistant</code> 行，键为 <code translate="no">message.id</code> + <code translate="no">requestId</code>。Claude Code 在每个内容块上重复用量，并把行复制进恢复和分叉的会话；副本对每种 Token 取最大值、时间取最早。模型 <code translate="no">&lt;synthetic&gt;</code> 不算调用。</td></tr>
-<tr><th scope="row">Codex</th><td>一条 <code translate="no">token_usage_record</code>，键为它的 <code translate="no">response_id</code>。没有这种记录的文件统计每个 <code translate="no">token_count</code> 的 <code translate="no">last_token_usage</code>，跳过累计值未变的，键为时间和大小，这样分叉复制的历史只算一次。</td></tr>
+<tr><th scope="row">Codex</th><td>一条 <code translate="no">token_usage_record</code>，键为它的 <code translate="no">response_id</code>。没有这种记录的文件统计每个 <code translate="no">token_count</code> 的 <code translate="no">last_token_usage</code>，跳过累计值未变的，键为时间和大小。分叉开头从父线程复制来的部分只算一次（按两个计数器匹配，直到分叉自己的第一轮），<code translate="no">compacted</code> 行的 <code translate="no">latest_token_usage_record</code> 算一次，子智能体的调用算到主线程（magpie 的 <code translate="no">codex_fork.go</code>）。</td></tr>
+<tr><th scope="row">agy</th><td>记录里的一个模型步骤，键为对话和步骤：输入减去缓存读、缓存读、含思考的输出</td></tr>
+<tr><th scope="row">Antigravity App</th><td>对话 <code translate="no">.db</code> 里元数据带用量的一步（字段 9：2 输入、3 输出、4 缓存写、5 缓存读、11 response id）；同一个 response id 在对话和它子智能体的数据库之间只算一次</td></tr>
 </tbody>
 </table>
 <dl class="pairs">
 <dt>Token</dt><dd>无缓存输入、缓存读、缓存写（Claude 分 5 分钟和 1 小时）、输出。Codex 输入为 <code translate="no">input − cached − cache_write</code>；推理含在输出里。</dd>
-<dt>模型</dt><dd>Claude <code translate="no">message.model</code>；Codex <code translate="no">turn_context.model</code>。</dd>
+<dt>模型</dt><dd>Claude <code translate="no">message.model</code>；Codex 取调用所在那一轮的 <code translate="no">turn_context.model</code>。Antigravity 的记录不写模型：一步在 <code translate="no">.db</code> 里的元数据（字段 20.3）指向它的生成器，生成器的消息（字段 1.19，否则 21、22）写着模型，用一个小的 protobuf 读取器读出（magpie 的 <code translate="no">agyStepModels</code>）。读不出模型的步骤记在 <code translate="no">agy</code> 下，不计价。</dd>
 <dt>速度</dt><dd>Claude <code translate="no">usage.speed</code>；Codex <code translate="no">service_tier</code> 为 <code translate="no">priority</code> 或 <code translate="no">fast</code>。</dd>
 <dt>应用</dt><dd>Claude <code translate="no">entrypoint</code>（<code translate="no">cli</code>、<code translate="no">claude-desktop</code>、<code translate="no">sdk-ts</code> 等）；Codex <code translate="no">session_meta.originator</code>。用来区分人自己跑的会话和别的应用通过 SDK 驱动的会话。</dd>
 </dl>
@@ -78,9 +84,9 @@
 <thead class="sr"><tr><th scope="col">字段</th><th scope="col">来源</th></tr></thead>
 <tbody>
 <tr><th scope="row">标题</th><td>Claude：最后一个 <code translate="no">custom-title</code>。Codex：<code translate="no">session_index.jsonl</code> 里最新的名称。否则取第一条提示，截到 160 字符，跳过 meta、sidechain、工具结果和 Codex 的开场说明（Paseo 的规则）。</td></tr>
-<tr><th scope="row">位置</th><td>工作文件夹和 git 分支</td></tr>
+<tr><th scope="row">位置</th><td>工作文件夹和 git 分支。用 <code translate="no">/cd</code> 换过目录的 Claude 会话取最后一条 <code translate="no">{"type":"relocated","relocatedCwd":…}</code> 的文件夹。Antigravity 的名称、文件夹和子智能体链取自 <code translate="no">conversation_summaries.db</code>；子智能体的调用算到最上层的对话</td></tr>
 <tr><th scope="row">时间</th><td>首次和最后一次调用</td></tr>
-<tr><th scope="row">继续</th><td>复制 <code translate="no">cd &lt;folder&gt; &amp;&amp; claude --resume &lt;id&gt;</code> 或 <code translate="no">codex resume &lt;id&gt;</code>（magpie）</td></tr>
+<tr><th scope="row">继续</th><td>复制 <code translate="no">cd &lt;folder&gt; &amp;&amp; claude --resume &lt;id&gt;</code> 、<code translate="no">codex resume &lt;id&gt;</code>（Codex 现在用的是另一个它仍认识的 provider 时加 <code translate="no">-c model_provider=&lt;保存时的&gt;</code>）或 <code translate="no">agy --conversation &lt;id&gt;</code>（magpie）；Antigravity App 没有这样的命令</td></tr>
 </tbody>
 </table>
 <p>文件删除后调用记录仍保留（Claude Code 会在 30 天后删除自己的记录），92 天后移除。</p>
@@ -93,6 +99,7 @@
 <tr><th scope="row">基础</th><td>每百万 Token 的输入、输出、缓存读、缓存写价格</td></tr>
 <tr><th scope="row">1 小时缓存写</th><td>输入价的两倍，仅 Anthropic 模型（magpie 曾把这条规则误用到 OpenAI 模型上）</td></tr>
 <tr><th scope="row">长上下文</th><td>一次提示（输入 + 缓存读 + 缓存写）超过模型档位时，所有 Token 按该档计价</td></tr>
+<tr><th scope="row">Gemini</th><td>models.dev 的 <code translate="no">google</code> 行；部署名（<code translate="no">gemini-3.8-flash-n</code>）按它的模型算，Orchestrator 角色 id 按它对应的 Gemini 模型计价</td></tr>
 <tr><th scope="row">Fast</th><td>模型的 fast 价格</td></tr>
 <tr><th scope="row">未知模型</th><td>Token 计入，费用不计；合计显示为 <code translate="no">$12.40+</code>。绝不按相似名称定价。</td></tr>
 </tbody>
@@ -103,13 +110,44 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">显示</th></tr></thead>
 <tbody>
-<tr><th scope="row">每个 Harness 一张卡片</th><td>30 天的会话数、Token、输出和按 API 价估算的费用；Codex 每个套餐窗口一条进度条，带重置时间、credits 和 app-server 报告的时间</td></tr>
+<tr><th scope="row">每个 Harness 一张卡片</th><td>30 天的会话数、Token、输出和按 API 价估算的费用；Codex 每个套餐窗口一条进度条，带重置时间、credits 和写入时间</td></tr>
 <tr><th scope="row">每日 Token</th><td>堆叠柱状图，每个 Harness 一种颜色</td></tr>
-<tr><th scope="row">会话</th><td>按 Harness 和搜索筛选：标题；文件夹、分支、模型、应用、最近活动；Token 和调用数；估算费用；复制继续命令的按钮。先显示 20 条，再显示全部。</td></tr>
+<tr><th scope="row">会话</th><td>按 Harness（各带数量）和搜索筛选，按文件夹分组：最近用过的文件夹展开，其余折叠，各显示路径和数量，每个文件夹先显示 20 条，再显示全部。一行：标题；分支、模型、应用、最近活动；Token 和调用数；估算费用；复制继续命令的按钮；删除按钮。点开显示会话 ID、继续命令、文件（路径、数量、大小）和消息数</td></tr>
+<tr><th scope="row">回收站</th><td>最后一个分段：移到回收站的会话，各带“恢复”；<strong>清空回收站…</strong></td></tr>
 <tr><th scope="row">按模型、启动来源</th><td>表格，每行标出 Harness</td></tr>
 <tr><th scope="row">读取开关</th><td><code translate="no">usage.third_party_harnesses</code>，默认开启；magpie 则逐个 Harness 询问</td></tr>
 </tbody>
 </table>
 
+<h2 id="manage">管理会话</h2>
+<p>照 magpie 的 Sessions 页（<code translate="no">internal/sessions/manage.go</code>）：删除会话从不真正删除。它的文件移进 OpenProgram 的回收站，附一份记录原位置的清单，恢复时再移回去。只移动 agent 自己删除时会删的东西。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Harness</th><th scope="col">移动</th></tr></thead>
+<tbody>
+<tr><th scope="row">Claude Code</th><td><code translate="no">projects/&lt;folder&gt;/&lt;id&gt;.jsonl</code> 和同名文件夹（子智能体、工具结果），在哪个配置文件夹就从哪个移；以及它按 id 存的 <code translate="no">file-history/&lt;id&gt;</code>、<code translate="no">session-env/&lt;id&gt;</code> 和 <code translate="no">todos/&lt;id&gt;-*.json</code>。<code translate="no">history.jsonl</code> 不动</td></tr>
+<tr><th scope="row">Codex</th><td>线程在 <code translate="no">sessions/</code> 和 <code translate="no">archived_sessions/</code> 下的 rollout，包括 <code translate="no">.zst</code> 和分页片段，以及它的子智能体的 rollout；还有它在 Codex App 目录里的行（<code translate="no">sqlite/codex.db</code>、<code translate="no">local_thread_catalog</code>），App 不看 rollout 而看这张表（magpie 的 <code translate="no">forgetCodexCatalog</code>），这些行记在清单里，恢复时放回。<code translate="no">session_index.jsonl</code> 和状态库不动</td></tr>
+<tr><th scope="row">agy</th><td><code translate="no">brain/&lt;id&gt;/</code>、<code translate="no">conversations/&lt;id&gt;.db</code> 连同 <code translate="no">-wal</code>、<code translate="no">-shm</code>、<code translate="no">-journal</code>、<code translate="no">annotations/&lt;id&gt;.pbtxt</code>，以及它下面每个子智能体对话的同样文件。agy 一直开着的 <code translate="no">conversation_summaries.db</code> 保留那一行；文件不在的对话 agy 不列出</td></tr>
+<tr><th scope="row">Antigravity App、Cowork</th><td>不移动：它们的对话在 App 一直开着、自己列出的存储里</td></tr>
+</tbody>
+</table>
+<dl class="pairs">
+<dt>回收站</dt><dd><code translate="no">&lt;state&gt;/trash/sessions/&lt;agent&gt;/&lt;UTC 时间&gt;-&lt;id&gt;/</code>：文件编号放在 <code translate="no">files/</code> 下，<code translate="no">manifest.json</code> 记 agent、id、标题、文件夹、最近活动、删除时间、大小和每项的原路径。每移一项就重写清单，中途崩溃也记着已移的全部。跨卷移动时先复制再删除</dd>
+<dt>拒绝</dt><dd>任何文件在最近 60 秒内写过（正在运行），或 agent 正开着它：Claude Code 有一个活着的 <code translate="no">sessions/&lt;pid&gt;.json</code> 指向它，agy 的 <code translate="no">presence/&lt;id&gt;.lock</code> 被锁（magpie 的 <code translate="no">agyHeld</code>），某个 Codex 持有该线程的写入锁。报表在每行标出（<code translate="no">undeletable</code>）</dd>
+<dt>再查一次</dt><dd>删除时再查一次，期间开始运行的会被拒绝并带上原因。移动 Codex 线程的 rollout 时持有它的写入锁</dd>
+<dt>恢复</dt><dd>每项移回原路径，有任何一处又被占用就一项都不动；然后放回目录行。会话回到 agent 自己的列表（<code translate="no">claude --resume</code>、<code translate="no">codex resume</code>、agy 的 <code translate="no">/resume</code>）和本页</dd>
+<dt>清空回收站</dt><dd>彻底删除所有条目；单条是 <code translate="no">POST /api/usage/harnesses/purge {key}</code>。不会自动删除任何东西</dd>
+<dt>用量</dt><dd>删掉的会话的调用留在 <code translate="no">harnesses.db</code>，索引不会因为文件不在就丢掉调用，所以总量照算（magpie 是移动前先复制出来，<code translate="no">keepCallsIn</code>）。会话列表和各 Harness 的会话数不含回收站里的</dd>
+<dt>这里的对话</dt><dd>应用同步为这个会话建的对话在删除时归档，标记方式和 <code translate="no">app_removals</code> 标记“App 里删掉的”一样，恢复时取消归档，除非之后手动取消过。会话在回收站期间，同步既不重新导入它，也不跟随 App 的归档状态</dd>
+</dl>
+<table class="stack">
+<thead><tr><th scope="col">问题</th><th scope="col">magpie</th><th scope="col">OpenProgram</th></tr></thead>
+<tbody>
+<tr><th scope="row">删除前确认</th><td>自己的对话框，列出标题和回收站位置</td><td>不确认：回收站能恢复。提示条说明移走了几个，6 秒内可<strong>撤销</strong>；只有真正删除的清空回收站才确认</td></tr>
+<tr><th scope="row">正在运行的会话</th><td>先删，再报“最近一分钟写过”</td><td>删除按钮和勾选框变灰，原因写在悬停提示里；服务端也拒绝</td></tr>
+<tr><th scope="row">位置</th><td>每个 agent 一个 Sessions 页</td><td>第三方 Harness 的“会话”一节，Harness 旁边一个<strong>回收站</strong>分段</td></tr>
+<tr><th scope="row">删掉的会话的调用</th><td>移动前复制进月度文件</td><td>索引本来就保留</td></tr>
+</tbody>
+</table>
+
 <h2 id="status">实现状态</h2>
-<p>已读取 Claude Code 和 Codex。下一步是 Gemini CLI（<code translate="no">~/.gemini/tmp/*/chats/</code>）、OpenCode（只读它的 SQLite）和 Pi，读取器结构相同。把 Harness 会话导入对话、以及驱动这些 Harness（Claude Agent SDK、<code translate="no">codex app-server</code>，其余走 ACP）是另外的步骤。</p>
+<p>下一步是 Gemini CLI（<code translate="no">~/.gemini/tmp/*/chats/</code>）、OpenCode（只读它的 SQLite）和 Pi，读取器结构相同。magpie 从 Antigravity 数据库读的首 token 时间和调用耗时，这里还没有存的列。</p>

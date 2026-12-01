@@ -54,7 +54,7 @@ def test_authenticated_diagnostics_identify_pid_and_owner(monkeypatch):
     from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
     owner = "owner/install/0123456789abcdef"
     state = OwnerAuthState.from_raw_token(bytes(range(32)), owner_principal_id=owner, bind_host="127.0.0.1", port=18100, allowed_origins=())
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: SimpleNamespace(list_sessions=lambda **_: [], count_recent_nodes=lambda _: 0))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: SimpleNamespace(list_sessions=lambda **_: []))
     app = FastAPI()
     system_routes.register(app)
     with TestClient(OwnerAuthMiddleware(app, auth_state=state), base_url="http://127.0.0.1:18100") as client:

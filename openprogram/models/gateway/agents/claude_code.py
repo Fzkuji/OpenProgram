@@ -22,6 +22,16 @@ folder beside it under the home folder that is named ``.claude…`` and holds
 Claude Code's own files is a row of its own, ``claude_code#<name>``, with its
 own settings.json to connect (:func:`extra_agents`).
 
+Claude Code takes one context window for every model it doesn't know, so
+the wiring tells it each model's own (magpie ``agent/claude_budget.go``
+``claudePlan``): the top-level ``autoCompactWindow`` is the largest window of
+the models it may run on, and each model below it gets
+``modelSettings.<id>.autoCompactWindow`` (Claude Code matches the id
+lowercased, without ``[1m]``), each held to 100000–1000000, the bounds
+Claude Code's settings schema takes (:func:`compact_writes`). The user's own
+entries and top-level window are never written over; disconnecting takes
+OpenProgram's out again.
+
 OpenProgram's own Claude Code chats run on an OpenProgram model through a
 settings file of their own handed to ``claude --settings``
 (:func:`launch_settings`), so the user's settings.json is never written for
@@ -32,7 +42,8 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Optional
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable, Optional
 
 from .base import Agent, Field, Wiring, Write
 
@@ -75,6 +86,168 @@ def claude_code_env(model: str, tiers: dict[str, str] | None, *, base_url: str, 
     return env
 
 
+# Each model's context window (magpie agent/claude_budget.go)
+
+#: The window Claude Code takes a ``[1m]`` model for.
+LONG_WINDOW = 1_000_000
+#: The bounds of an ``autoCompactWindow`` Claude Code's settings schema takes
+#: (an int of 100000 to 1000000; one outside reads as none, magpie
+#: ``claudeCompactMin`` / ``claudeCompactMax``).
+COMPACT_MIN = 100_000
+COMPACT_MAX = 1_000_000
+COMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+
+
+@dataclass
+class Budget:
+    """A model Claude Code may run on through the gateway (magpie ``claudeBudget``)."""
+    id: str                # as Claude Code is handed it: its key under modelSettings
+    window: int = 0        # its context window, 0 when unknown
+    long: bool = False     # Claude Code takes it for 1M by its id ("[1m]")
+    behaves: bool = False  # Claude Code runs it as a Claude model it knows: always its own entry
+
+
+def compact_cap(n: int) -> int:
+    """``n`` held within :data:`COMPACT_MIN` and :data:`COMPACT_MAX`; 0 and below stay."""
+    return n if n <= 0 else min(max(n, COMPACT_MIN), COMPACT_MAX)
+
+
+def budget_key(model_id: str) -> str:
+    """A modelSettings key as Claude Code matches it."""
+    return model_id.removesuffix("[1m]").lower()
+
+
+def _key_ok(model_id: str) -> bool:
+    return bool(model_id) and not any(c in model_id for c in '*?|#@\\"')
+
+
+def budget_path(model_id: str) -> str:
+    """The dotted key path of a model's auto-compact window."""
+    return "modelSettings." + model_id.removesuffix("[1m]").replace(".", "\\.") + ".autoCompactWindow"
+
+
+def compact_plan(models: Iterable[Budget], base: int = 0,
+                 theirs: Optional[dict[str, str]] = None) -> tuple[int, dict[str, int]]:
+    """The window to tell Claude Code (top) and the auto-compact window of each model
+    whose own differs from what it would run at without one, by id without ``[1m]``
+    (magpie ``claudePlan``). ``base`` is the user's own top-level window, 0 for none;
+    ``theirs`` the user's own modelSettings windows by :func:`budget_key`, never written
+    over. A model the user gave a window past its own holds top to its own window."""
+    models = list(models)
+    theirs = theirs or {}
+    top = 0
+    for m in models:
+        if m.long:
+            top = max(top, m.window or LONG_WINDOW)
+        elif m.window > top:
+            top = m.window
+    for m in models:
+        value = theirs.get(budget_key(m.id))
+        if value is None or m.long or m.window <= 0:
+            continue
+        try:
+            past = int(value) > m.window
+        except ValueError:
+            past = True
+        if past:
+            top = min(top, m.window)
+    if top <= 0:
+        return 0, {}
+    entries: dict[str, int] = {}
+    seen: dict[str, str] = {}
+    for m in models:
+        key = budget_key(m.id)
+        if key in theirs or not _key_ok(m.id):
+            continue
+        assumed = LONG_WINDOW if m.long else top
+        want = assumed
+        if m.window > 0 and not m.long:
+            want = min(m.window, top)
+        elif m.long and 0 < m.window < LONG_WINDOW:
+            want = m.window
+        if base > 0:
+            want = min(want, base)
+        had = min(base, assumed) if base > 0 else assumed
+        want = compact_cap(want)
+        if want == had and not m.behaves:
+            continue
+        if key in seen:
+            # two ids Claude Code matches as one: the smaller window
+            entries[seen[key]] = min(entries[seen[key]], want)
+            continue
+        seen[key] = m.id.removesuffix("[1m]")
+        entries[seen[key]] = want
+    return top, entries
+
+
+def _settings(path: Path) -> dict[str, Any]:
+    import json
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def compact_writes(path: Path, models: Iterable[Budget],
+                   wrote: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], list[str]]:
+    """The ``autoCompactWindow`` keys to set in the Claude Code settings file ``path`` for
+    ``models``, and those OpenProgram wrote earlier (``wrote``, its stash record of the
+    file) to take out again. The user's own top-level window is the base each model is
+    held to and is never written; their own modelSettings entries are never written
+    over; with a ``CLAUDE_CODE_AUTO_COMPACT_WINDOW`` of theirs, which comes before both,
+    nothing is written."""
+    from ..edit import get_path
+    wrote = wrote or {}
+    doc = _settings(path)
+
+    def ours(key: str) -> bool:
+        present, current = get_path(doc, key)
+        return present and "set" in (wrote.get(key) or {}) and wrote[key]["set"] == current
+
+    earlier = [key for key in wrote if key == "autoCompactWindow"
+               or (key.startswith("modelSettings.") and key.endswith(".autoCompactWindow"))]
+    env = doc.get("env") if isinstance(doc.get("env"), dict) else {}
+    if env.get(COMPACT_ENV) not in (None, ""):
+        return {}, [key for key in earlier if ours(key)]
+    base = 0
+    if "autoCompactWindow" in doc and not ours("autoCompactWindow"):
+        try:
+            base = int(doc["autoCompactWindow"])
+        except (TypeError, ValueError):
+            base = 0
+    theirs: dict[str, str] = {}
+    per = doc.get("modelSettings") if isinstance(doc.get("modelSettings"), dict) else {}
+    for name, entry in per.items():
+        if not isinstance(entry, dict) or "autoCompactWindow" not in entry:
+            continue
+        if ours(budget_path(name)):
+            continue
+        theirs[budget_key(name)] = str(entry["autoCompactWindow"])
+    top, entries = compact_plan(models, base, theirs)
+    sets: dict[str, Any] = {}
+    if top > 0 and not base:
+        sets["autoCompactWindow"] = compact_cap(top)
+    for model_id, window in entries.items():
+        sets[budget_path(model_id)] = window
+    deletes = [key for key in earlier if key not in sets and ours(key)]
+    return sets, deletes
+
+
+def _budgets(at: Wiring, picked: Iterable[str]) -> list[Budget]:
+    """Every model Claude Code may run on through the gateway: those picked and those
+    ``/model`` offers, each with its catalog window."""
+    from .engine import strip_ref
+    windows = {str(row.get("id")): int(row.get("context_window") or 0) for row in at.models}
+    ids = [strip_ref(ref) for ref in picked if ref] + list(windows)
+    out, seen = [], set()
+    for model_id in ids:
+        if model_id and model_id not in seen:
+            seen.add(model_id)
+            out.append(Budget(model_id, windows.get(model_id.removesuffix("[1m]"), 0), model_id.endswith("[1m]")))
+    return out
+
+
 def _wire_at(path: Callable[[], Path]):
     def wire(at: Wiring) -> list[Write]:
         tiers = {key: at.values.get(key, "") for key in (*TIERS, "subagent")}
@@ -87,7 +260,12 @@ def _wire_at(path: Callable[[], Path]):
             # comes back on disconnect), as magpie's Subagents field "Same
             # as main model" does
             deletes.append(f"env.{SUBAGENT_VAR}")
-        return [Write(path(), "json", sets=sets, deletes=deletes)]
+        wrote = ((at.previous.get("files") or {}).get(str(path())) or {}).get("wrote") or {}
+        windows, stale = compact_writes(path(), _budgets(at, [at.model, *tiers.values()]), wrote)
+        sets.update(windows)
+        deletes += stale
+        # rewritten when the model list changes (magpie Sync): the windows follow it
+        return [Write(path(), "json", sets=sets, deletes=deletes, listing=True)]
     return wire
 
 

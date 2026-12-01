@@ -8,15 +8,80 @@ sign-in token never goes out); nothing the client sent beyond the body goes
 on. Any other model is answered 400, on which Codex compacts on
 ``/responses`` itself. The request is checked as ``/responses`` checks one,
 and the call is recorded in the usage ledger as the agent's.
+
+The ``compaction`` items of the answer are sealed by that provider for the
+key that asked, so who sealed each is remembered (``compactions.json`` in
+the gateway's state folder, after magpie ``native_compaction.go``: the
+latest :data:`KEPT` for :data:`KEEP_SECONDS`), and a later request carrying
+one goes only to that provider (``responses._compaction``).
 """
 from __future__ import annotations
 
-from typing import Any
+import hashlib
+import json
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional
 
 from . import conversion as cv
 from .conversion import GatewayError
 
 _DEFAULT_BASE = "https://api.openai.com/v1"
+#: How many compactions' sealers are kept, and for how long (magpie
+#: ``checkpointsKept``, ``checkpointKeep``).
+KEPT = 1024
+KEEP_SECONDS = 30 * 24 * 3600
+_lock = threading.Lock()
+
+
+def _store() -> Path:
+    from openprogram.state.paths import get_state_dir
+    return get_state_dir() / "gateway" / "compactions.json"
+
+
+def _key(sealed: str) -> str:
+    return hashlib.sha256(sealed.encode("utf-8")).hexdigest()[:32]
+
+
+def _read() -> dict[str, Any]:
+    try:
+        data = json.loads(_store().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def remember(payload: Any, model) -> None:
+    """Note ``model`` as the sealer of each compaction item in a provider's answer."""
+    from .responses import COMPACTION_KINDS
+    output = payload.get("output") if isinstance(payload, dict) else None
+    sealed = [item["encrypted_content"] for item in output or [] if isinstance(item, dict)
+              and item.get("type") in COMPACTION_KINDS and isinstance(item.get("encrypted_content"), str)
+              and item["encrypted_content"]]
+    if not sealed:
+        return
+    from openprogram.host._platform.filesystem import replace_file
+    now = time.time()
+    with _lock:
+        known = {k: v for k, v in _read().items() if isinstance(v, dict) and now - float(v.get("at") or 0) < KEEP_SECONDS}
+        for value in sealed:
+            known.pop(_key(value), None)
+            known[_key(value)] = {"model": cv.model_ref(model), "at": now}
+        known = dict(sorted(known.items(), key=lambda kv: kv[1]["at"])[-KEPT:])
+        path = _store()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(path.name + ".partial")
+        partial.write_text(json.dumps(known), encoding="utf-8")
+        replace_file(partial, path)
+
+
+def sealer_of(sealed: str) -> Optional[str]:
+    """The model ref whose provider sealed a compaction item; ``None`` for one
+    the gateway didn't ask for (OpenAI's own, from before the thread came)."""
+    with _lock:
+        entry = _read().get(_key(sealed))
+    return str(entry["model"]) if isinstance(entry, dict) and entry.get("model") else None
 
 
 def _refused(model_name: str, why: str) -> GatewayError:
@@ -73,4 +138,5 @@ async def compact(body: Any, *, harness: str = "openai-responses") -> tuple[int,
         raise GatewayError(502, "api_error", f"OpenProgram's credential for {model.provider} was refused")
     if reply.status_code < 400:
         _record(model, payload, harness)
+        remember(payload, model)
     return reply.status_code, payload

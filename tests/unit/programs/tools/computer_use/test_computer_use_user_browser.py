@@ -747,3 +747,39 @@ def test_a_closed_connection_during_a_list_is_outcome_unknown_and_stops_it(conne
     result = _run(chrome, [("type_text", {"element": "e1", "text": "x", "clear": True}), ("click", {"element": "e2"})])
     assert result.text.startswith("OUTCOME_UNKNOWN: step 1 (type_text)")
     assert "browser_click" not in [name for name, _ in fake.acts()]
+
+
+class _ChooserClient:
+    """Playwright MCP after an upload click that timed out while the file chooser still opened."""
+
+    def __init__(self):
+        self.calls, self.chooser = [], False
+
+    def call(self, name, arguments):
+        self.calls.append((name, arguments))
+        failed = False
+        if name == "browser_click":
+            self.chooser, text, failed = True, "### Error\nTimeoutError: browserBackend.callTool: Timeout 5000ms exceeded.", True
+        elif name == "browser_file_upload":
+            failed, self.chooser = not self.chooser, False
+            text = "### Error\nNo file chooser visible" if failed else "uploaded"
+        elif self.chooser:
+            text, failed = ('### Error\nError: Tool "browser_press_key" does not handle the modal state.\n'
+                            "### Modal state\n- [File chooser]: can be handled by browser_file_upload"), True
+        else:
+            text = "done"
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], isError=failed)
+
+
+def test_an_upload_whose_click_timed_out_still_answers_the_chooser_it_opened():
+    client = _ChooserClient()
+    result = _extension_browser(client).run("upload_file", {"element": "e139", "path": "/tmp/cv.pdf"})
+    assert result["ok"] and client.calls[-1] == ("browser_file_upload", {"paths": ["/tmp/cv.pdf"]})
+
+
+def test_a_chooser_left_open_is_closed_and_the_call_goes_through():
+    client = _ChooserClient()
+    client.chooser = True
+    result = _extension_browser(client).run("press_key", {"key": "Escape"})
+    assert result["ok"] and "closed with no file chosen" in result["result"]
+    assert ("browser_file_upload", {}) in client.calls

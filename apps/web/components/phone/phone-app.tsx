@@ -105,7 +105,9 @@ const ROUTES = [
   { path: "(.*)", component: NextRoute },
 ];
 
-/** The app's theme mode, which Framework7 takes as its `dark` class. */
+/** The app's theme mode, which Framework7 takes as its `dark` class. Its
+ *  iOS theme reads that class on <html> beside `ios` (`.ios.dark`: the
+ *  glass, the searchbar, the bar's links), where Framework7 itself puts it. */
 function useDarkMode(): boolean {
   const read = () => document.documentElement.dataset.themeMode === "dark";
   const [dark, setDark] = useState(read);
@@ -114,6 +116,10 @@ function useDarkMode(): boolean {
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme-mode"] });
     return () => observer.disconnect();
   }, []);
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    return () => document.documentElement.classList.remove("dark");
+  }, [dark]);
   return dark;
 }
 

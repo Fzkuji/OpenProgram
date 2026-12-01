@@ -158,3 +158,21 @@ Reports, reproductions, tests, docs and code are all welcome: [issues](https://g
 ## License
 
 [AGPL-3.0](LICENSE) © 2026 FuzzyKuji.
+
+## Acknowledgements
+
+OpenProgram follows, and in places ports code from, these open-source projects. Thank you to their authors.
+
+- [magpie](https://github.com/yetone/magpie): outside-agent integrations, the model gateway and session readers
+- [T3 Code](https://github.com/pingdotgg/t3code): harness engines, provider marks and handoff
+- [Paseo](https://github.com/getpaseo/paseo): session import and harness sessions
+- [Codex](https://github.com/openai/codex): the app-server protocol and capabilities adopted from it
+- [Pi](https://github.com/earendil-works/pi): the coding-agent core and model layer
+- [Oh My Pi](https://github.com/can1357/oh-my-pi): quota limits, the agent hub and editor rules
+- [OpenClaw](https://github.com/openclaw/openclaw): context compaction rules
+- [Hermes Agent](https://github.com/NousResearch/hermes-agent): context handling, steering and how subtasks are drawn
+- [OpenCode](https://github.com/sst/opencode): context handling and config reading
+- [Claude Code UI](https://github.com/siteboon/claudecodeui): live session detection
+- [cua](https://github.com/trycua/cua): background computer use on macOS
+- [Snow Shot](https://github.com/mg-chao/snow-shot): screenshot and annotation
+- [dsh-mobile](https://github.com/saya-ch/dsh-mobile): phone layout and Web Push

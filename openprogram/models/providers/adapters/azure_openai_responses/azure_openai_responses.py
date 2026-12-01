@@ -99,8 +99,8 @@ def stream_azure_openai_responses(
             output.stop_reason = "error"
             output.error_message = str(exc)
             # ev_stream.fail() so agent_loop raises instead of seeing
-            # a clean stream end (same bug pattern fixed in
-            # openai_responses).
+            # a clean stream end (same bug pattern fixed in openai-codex
+            # and openai_responses).
             ev_stream.fail(exc)
 
     # Owned by the stream: closing it (a steer, a stop, the idle bound)

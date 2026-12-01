@@ -650,9 +650,9 @@ SETTINGS: list[SettingSpec] = [
     ),
     SettingSpec(
         key="usage.third_party_harnesses", path=("usage", "third_party_harnesses"),
-        group="Harnesses", label="Read Claude Code and Codex sessions", widget="toggle",
+        group="Harnesses", label="Read Claude Code, Codex and Antigravity sessions", widget="toggle",
         apply=APPLY_LIVE, default=True,
-        help="Read the session files Claude Code and Codex keep on this computer "
+        help="Read the session files Claude Code, Codex and Antigravity keep on this computer "
              "and show their sessions, tokens, estimated cost and Codex plan quota "
              "on the Third-Party Harnesses page. Read only; the files never leave this computer.",
     ),

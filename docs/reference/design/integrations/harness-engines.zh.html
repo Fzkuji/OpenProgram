@@ -4,7 +4,7 @@
 <h1>Harness 引擎</h1>
 
 <p>对话可以交给外部编码智能体运行，而不用 OpenProgram 自己的智能体循环。它自己调用模型、在自己的沙箱里运行自己的工具；OpenProgram 显示它做了什么，把它的审批交给用户，并保存记录。</p>
-<p>现有引擎是 Codex、Claude Code、（通过 ACP 的）DeepSeek Harness、Gemini CLI 和 Hermes、Cursor 的 <code translate="no">cursor-agent</code>，以及 Antigravity App；其他 ACP 智能体沿用同样的结构。</p>
+<p>现有引擎是 Codex、Claude Code、（通过 ACP 的）DeepSeek Harness、Gemini CLI 和 Hermes、Cursor 的 <code translate="no">cursor-agent</code>，以及 Antigravity（经它的 App，或无头运行它的 <code translate="no">agy</code> CLI）；其他 ACP 智能体沿用同样的结构。</p>
 <p>用户本人的消息按原文交给智能体。经频道来的消息（包括主人在频道里发的）保留 OpenProgram 的说话人信封，让智能体分得清是谁说的，也没人能冒充主人；智能体自己的 App 里看到的就是信封。</p>
 
 <figure>
@@ -108,6 +108,7 @@
 <tr><th scope="row">文件夹</th><td>每次 <code translate="no">turn/start</code> 都带上对话当前的文件夹。</td></tr>
 <tr><th scope="row">分支</th><td>每个分支有自己的 Codex 线程，以及它看到的最后一条消息的 id。</td></tr>
 <tr><th scope="row">交接</th><td>线程在已有历史的对话上开始，或在它没运行的轮次之后恢复时，先收到这些轮次的限长记录，保留最新的。切回 OpenProgram 不需要交接：Codex 的轮次已按普通消息和工具调用保存。</td></tr>
+<tr><th scope="row">从网关移回</th><td>从网关 provider 移回的线程先改成可移植的：不是 OpenAI 封装的推理项改成 Codex 会跳过的 <code translate="no">openprogram_reasoning</code>，在压缩历史里直接去掉；行长不变，在 Codex 的写入锁下进行（magpie 的 <code translate="no">PortCodexRollouts</code>）。关掉网关时在后台对所有线程做同样的事</td></tr>
 <tr><th scope="row">崩溃</th><td>进程退出会让正在进行的一轮失败；下一轮启动新进程并恢复线程。一轮还在跑时来的第二轮用它自己的进程，结束时关掉；保留的那个进程在下一轮前重新载入线程。</td></tr>
 </tbody>
 </table>
@@ -174,8 +175,17 @@
 </tbody>
 </table>
 
-<h2 id="antigravity">Antigravity App</h2>
-<p>选了 Antigravity 的对话由用户自己的 Antigravity App 回答（<code translate="no">runtime/harnesses/antigravity/</code>），经由 App 给它自己的智能体开的本机服务。App 自己登录、自己调用模型；OpenProgram 不读它的任何凭据。</p>
+<h2 id="antigravity">Antigravity：App 和 agy</h2>
+<p>选了 Antigravity 的对话由用户自己的 Antigravity 回答（<code translate="no">runtime/harnesses/antigravity/</code>）：经由 App 给它自己的智能体开的本机服务，或者按 Antigravity 条款允许的方式，每轮无头运行一次它的 <code translate="no">agy</code> CLI（<a href="../providers/auth/subscription-policy.zh.html#antigravity">订阅政策</a>）。两者都自己登录、自己调用模型；OpenProgram 不读它们的任何凭据。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">一个 Harness，两条路</th><td>只有一个 Harness 项 Antigravity，不另设“Antigravity CLI”。App 和 agy 是同一个产品、同一个登录，写同一种对话记录（一个读取器读两者），模型也一样，所以用户选 Antigravity，走哪条路由引擎决定，就像 Codex 的 App 和 CLI 是一个 Harness。Cursor 的 CLI 和 Gemini CLI 各自单列，是因为在这里它们是进入各自产品的唯一途径</td></tr>
+<tr><th scope="row">走哪条路</th><td>线程按建立时的路接着走（记录里的 <code translate="no">via</code>；从 agy 数据文件夹同步来的属于 agy）。新线程在 App 运行时建在 App 里，否则装了 agy 就用 agy，再否则在 App 里建，App 在后台打开。线程原来的路没了（agy 或 App 被删），就带着交接换另一条路重新开始</td></tr>
+<tr><th scope="row">助手</th><td><code translate="no">agent</code> 工具开的助手只要装了 agy 就在 agy 里跑，用户的 App 里不会多出东西</td></tr>
+</tbody>
+</table>
+<h3 id="antigravity-app">App</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -185,8 +195,23 @@
 <tr><th scope="row">回复</th><td>App 写对话记录时一步一步读：思考和文字成为帧，调用成为卡片，用 OpenProgram 的工具名，结果按顺序配对。不带调用的回复结束这一轮；App 的错误消息让这一轮失败</td></tr>
 <tr><th scope="row">停止</th><td><code translate="no">CancelCascadeInvocation</code>；没结束的卡片记为已停止</td></tr>
 <tr><th scope="row">分开记</th><td>这里跑的每一轮按用户消息所在的步骤记下（<code translate="no">step:&lt;n&gt;</code>），同步不会再写一遍；之后在 App 里聊的回合进到开启它的那个对话</td></tr>
-<tr><th scope="row">模型</th><td>新对话从 Flash、Pro 或 Flash Lite 开始；同步来的对话沿用 App 里的模型</td></tr>
+<tr><th scope="row">模型</th><td>新对话从 Flash、Pro 或 Flash Lite 开始；同步来的对话沿用它的数据库为各步记下的模型（记录自己的字段可能是 <code translate="no">MODEL_…</code> 占位名），换成这个名字对应的 App 模型。只装了 agy 时，菜单列出 <code translate="no">agy models</code> 给出的模型</td></tr>
 <tr><th scope="row">权限</th><td>每个对话都用 App 自己的设置（<code translate="no">GetPermissionSettings</code>）：试过消息里的 <code translate="no">permissionsConfig</code> 和预设覆盖，都不生效。菜单只有一项：按 Antigravity 的设置</td></tr>
+</tbody>
+</table>
+
+<h3 id="antigravity-agy">无头运行 agy</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">用哪个 agy</th><td><code translate="no">AGY_BINARY</code>，否则 PATH 上、登录 shell 的 PATH 上，或 <code translate="no">~/.local/bin</code> 里（安装脚本放的位置）的 <code translate="no">agy</code>。只认文件，所以让 agy 走 OpenProgram 网关的那个 shell 函数被跳过，这里的一轮用的是用户自己的登录</td></tr>
+<tr><th scope="row">一轮</th><td>在对话的文件夹里运行 <code translate="no">agy -p &lt;消息&gt; --output-format json --print-timeout 360m</code>，第一轮带上交接；之后的轮次加 <code translate="no">-r &lt;对话 id&gt;</code>。选的模型在 agy 列出时作为 <code translate="no">--model</code> 传入，App 的 Flash、Pro 对应到 agy 的名字；Default 用 agy 自己的默认。图片不传，消息里写明</td></tr>
+<tr><th scope="row">运行中</th><td><code translate="no">~/.gemini/antigravity-cli/brain/&lt;id&gt;/</code> 里的对话记录边写边显示，用和 App 相同的读取器。第一轮的对话是带着这条消息新出现的文件夹，或信封里的 <code translate="no">conversation_id</code></td></tr>
+<tr><th scope="row">信封</th><td>定下回复（<code translate="no">response</code>，记录里没显示时补上）、用量（思考 token 算作输出）和 <code translate="no">denied_actions</code>，按 agy 报告的原样列在回复里。状态 <code translate="no">ERROR</code> 让这一轮失败；退出码 3 是它的时间上限；没登录时提示在终端运行一次 <code translate="no">agy</code></td></tr>
+<tr><th scope="row">权限</th><td>agy 自己的 <code translate="no">settings.json</code>（<code translate="no">permissions.allow</code>）。无头运行不能询问，其余的一律拒绝并列出。Plan 模式加 <code translate="no">--mode plan</code>；菜单仍只有一项：按 Antigravity 的设置</td></tr>
+<tr><th scope="row">停止</th><td>结束它的进程组：先 terminate，3 秒后 kill；没结束的卡片记为已停止</td></tr>
+<tr><th scope="row">作为助手</th><td>没有同名的已保存 Agent 时，<code translate="no">agent(agent="antigravity")</code>（或 <code translate="no">agy</code>）；装了 agy 时它和 Agent 一起列出：任务进去，agy 的回复出来。助手的线程记在 <code translate="no">agent:&lt;它的第一条消息&gt;</code> 下，和调用者的分支分开，之后发给它的消息用 <code translate="no">-r</code> 接着同一个对话</td></tr>
+<tr><th scope="row">取自 magpie</th><td>agy 和它数据的位置、对话记录的读法；magpie 自己不无头运行 agy</td></tr>
 </tbody>
 </table>
 
@@ -209,7 +234,7 @@
 <thead><tr><th scope="col">问题</th><th scope="col">T3 Code</th><th scope="col">Paseo</th><th scope="col">magpie</th><th scope="col">OpenProgram</th></tr></thead>
 <tbody>
 <tr><th scope="row">接入方式</th><td>Agent SDK</td><td>Agent SDK</td><td>CLI stream-JSON</td><td>CLI stream-JSON（Python 服务没有 Node SDK）；消息和控制请求与 SDK 相同</td></tr>
-<tr><th scope="row">用哪个 Claude Code</th><td>PATH 上的 <code translate="no">claude</code></td><td>PATH 上的 <code translate="no">claude</code></td><td>找到的或下载的</td><td><code translate="no">OPENPROGRAM_CLAUDE_BINARY</code>、Claude App 装的最新版、<code translate="no">~/.claude/local</code>、<code translate="no">~/.local/bin</code>、PATH</td></tr>
+<tr><th scope="row">用哪个 Claude Code</th><td>PATH 上的 <code translate="no">claude</code></td><td>PATH 上的 <code translate="no">claude</code></td><td>找到的或下载的</td><td><code translate="no">OPENPROGRAM_CLAUDE_BINARY</code>，否则在找到的所有安装里取版本最新的：Claude App 装的各版本、<code translate="no">~/.claude/local</code>、<code translate="no">~/.local/bin</code>、PATH 和登录 shell 的 PATH 上的每个 <code translate="no">claude</code>。版本从安装位置读（App 的 <code translate="no">claude-code/&lt;版本&gt;/</code>、<code translate="no">versions/&lt;版本&gt;</code>、npm 的 <code translate="no">package.json</code>、Homebrew 的 Caskroom），读不到才运行 <code translate="no">--version</code>；读不出版本的从不胜过读得出的（magpie 的 <code translate="no">Own</code> 把它算作未知）</td></tr>
 <tr><th scope="row">登录</th><td>用户自己的</td><td>用户自己的</td><td>读取并切换登录</td><td>T3 和 Paseo 的做法：用户自己的；运行 <code translate="no">claude auth login</code> 或在模型服务里添加 Anthropic API 密钥之前显示未登录。不拿 Claude App 自己的登录；登录被拒时提示怎么登录，而不是检查密钥</td></tr>
 <tr><th scope="row">进程</th><td>每个对话一个，空闲 2 分钟</td><td>每个智能体一个，空闲 60 分钟</td><td>每个调用方一个</td><td>每个对话分支一个，一轮结束就关掉：运行中的进程会在 <code translate="no">~/.claude/sessions</code> 登记占用这个对话，Claude App 不接着聊被别的进程占着的对话；换会话、文件夹或智能体就另起一个</td></tr>
 <tr><th scope="row">模型、强度、模式</th><td><code translate="no">setModel</code>、<code translate="no">applyFlagSettings</code>；策略变了重启</td><td>同上，加 <code translate="no">setPermissionMode</code></td><td>设置文件</td><td>Paseo 的做法：三样都在运行中的进程里改；启动时允许之后切到完全访问</td></tr>
@@ -229,6 +254,7 @@
 <tr><th scope="row">App 的线程</th><td>引擎在某个分支上接着用了 App 的线程之后，其他分支既不接着用也不分叉 App 那份记录，而是带着交接内容开新会话。</td></tr>
 <tr><th scope="row">同时两轮</th><td>一个分支的进程一次只跑一轮。同一分支上的第二轮用它自己的进程，结束时关掉；保留的进程随后重新恢复会话。</td></tr>
 <tr><th scope="row">图片</th><td>附带的图片作为图片块随消息发送。</td></tr>
+<tr><th scope="row">配置文件夹</th><td>放在另一个 Claude 配置文件夹里的会话（另一个账号的，<code translate="no">~/.claude-work</code>）续接和分叉时把 <code translate="no">CLAUDE_CONFIG_DIR</code> 设成那个文件夹，Claude Code 只在那里找它；检查的登录也是那个文件夹的</td></tr>
 <tr><th scope="row">会话丢失</th><td>Claude Code 说找不到这个会话时，这一轮带着交接内容开一个新会话，新会话开始后之后的轮次都在里面继续。其他失败保留原会话的记录。</td></tr>
 <tr><th scope="row">插话</th><td>运行中发来的消息可能被当作单独一轮回答，这一轮会等到那一轮的结果。收过插话的进程不再复用，里面排着的内容不会混进之后的回合。</td></tr>
 <tr><th scope="row">Effort</th><td>没有请求能取消已设的 effort，所以改回 Claude Code 自己的默认会换一个新进程。换模型后会重新设置 effort。</td></tr>
@@ -251,7 +277,9 @@
 <tr><th scope="row">App 的历史</th><td>Codex 只按线程保存时的 provider 列出和恢复线程，所以打开“也在终端里”时把 App 的线程移到 OpenProgram provider，关掉时移回去；单个线程跟着它这一轮的模型走</td><td>magpie 的 provider 迁移</td></tr>
 <tr><th scope="row">侧边栏</th><td>状态点和频道 logo 不变；行尾是智能体自己的 logo（Codex 用 ChatGPT 的，它现在在 ChatGPT App 里），表示这个对话现在在那个智能体里跑，悬停时让位给 ⋯ 按钮。悬停卡片写模型和智能体、项目、时间，以及同步来的对话也在哪个 App 里。OpenProgram 自己的对话没有标</td><td>T3 Code 的 provider 标</td></tr>
 <tr><th scope="row">Claude App 和 DeepSeek Harness</th><td>它们的对话也同样进来（<code translate="no">app_sync.py</code>）：Claude App Code 标签页的列表（<code translate="no">claude-code-sessions/**/local_*.json</code>，每条指向一份 Claude Code 记录）和 DeepSeek Harness 的工作区（<code translate="no">~/.dsh</code>，每个对话一份 zstd 事件日志），归档的不算。终端里用 <code translate="no">claude</code> 开的对话也进来；通过 SDK 或 <code translate="no">claude -p</code> 跑的不进来，和 Codex 的 <code translate="no">exec</code> 线程一样。每个对话都在它那个智能体的引擎上接着原会话聊</td><td>Paseo 的导入</td></tr>
-<tr><th scope="row">Antigravity</th><td>Antigravity App 和它的 <code translate="no">agy</code> 命令里的对话也进来（<code translate="no">antigravity.py</code>，按 magpie 的读法）。每个都在 App 里它自己的对话中接着聊（<a href="#antigravity">Antigravity</a>）</td><td>magpie</td></tr>
+<tr><th scope="row">Claude 的文件夹和副本</th><td>从每个 Claude 配置文件夹读（同一个会话 id 出现在两处算一个）；用 <code translate="no">/cd</code> 换过目录的会话归到最后一条 <code translate="no">relocated</code> 记下的文件夹。一份记录的首尾两条消息另一份列出的记录也有，即没有继续下去的分叉或后台副本，就不列出（<code translate="no">claude_copies.py</code>）；只在开头相同或共用一个压缩摘要的文件之间比较。继续下去的分叉是单独的对话</td><td>magpie 的 <code translate="no">ccFamily</code></td></tr>
+<tr><th scope="row">Antigravity</th><td>Antigravity App 和它的 <code translate="no">agy</code> 命令里的对话也进来（<code translate="no">antigravity.py</code>、<code translate="no">antigravity_db.py</code>，按 magpie 的读法）。每个都按建立时的路接着聊：App 的对话在 App 里，agy 的对话在 agy 里（<a href="#antigravity">Antigravity</a>）</td><td>magpie</td></tr>
+<tr><th scope="row">Antigravity 的数据</th><td>也读 T3 Code 的 agy profile。只在 <code translate="no">conversation_summaries.db</code> 里有一行的对话带着标题、文件夹和时间进来，没有轮次；Windows 的 <code translate="no">file:</code> URI 读成 <code translate="no">C:\p</code> 或 <code translate="no">\\server\share</code>；agy 附在请求后面的说明（<code translate="no">&lt;SKILL&gt;</code>、<code translate="no">&lt;ADDITIONAL_METADATA&gt;</code>、<code translate="no">&lt;USER_SETTINGS_CHANGE&gt;</code>）不算用户的话</td><td>magpie</td></tr>
 <tr><th scope="row">Cursor 和 Hermes</th><td>Cursor 的智能体对话（编辑器里的和 <code translate="no">cursor-agent</code> 的，<code translate="no">cursor.py</code>）和 Hermes Agent 的（<code translate="no">hermes.py</code>）也这样进来，按 magpie 的读法。<code translate="no">cursor-agent</code> 的对话和 Hermes 的对话在它们的智能体里接着聊（<a href="#cursor">Cursor 和 Hermes</a>）；编辑器里的对话 <code translate="no">cursor-agent</code> 接不上，用 OpenProgram 自己的引擎</td><td>magpie</td></tr>
 <tr><th scope="row">互不重复</th><td>引擎在这里新建或分叉的会话不会再作为另一个对话导入。引擎正在跑一轮的会话，等这一轮结束再读；还在写入的，停几秒后再读。App 里回退时，这里已有的内容不变。App 后来生成的标题会替换最初的标题，除非这里改过名</td><td>Codex 的自有轮次 id</td></tr>
 <tr><th scope="row">App 轮次的去处</th><td>DeepSeek Harness、Antigravity、Hermes 或 <code translate="no">cursor-agent</code> 的引擎在这里新建的会话里，App 之后的轮次接到持有它的对话里；Claude Code 的分叉开头复制了这里已有的轮次，不读。显示的是另一个分支时，接在这个线程自己的分支上，显示的分支不变</td><td>Codex 在这里开的线程</td></tr>
@@ -262,4 +290,5 @@
 <h2 id="status">实现状态</h2>
 <p>Codex 已能运行对话，用它自己的模型或 OpenProgram 的模型；Codex App 的对话双向同步。DeepSeek Harness 通过 ACP 运行对话，它 App 里的对话接着各自的会话聊。Gemini CLI 通过 ACP 运行对话，用它自己的登录或模型服务里的密钥；已用模拟的 ACP 服务验证，还没在登录了的 Gemini CLI 上验证。</p>
 <p>Claude Code 用用户自己的登录运行对话，Claude App 和终端里的对话接着各自的会话聊。</p>
-<p>Antigravity 在用户自己的 App 里运行对话，已在登录了的 App 上验证。Cursor 的 CLI 和 Hermes 能运行对话，用模拟程序验证过：测试电脑上 <code translate="no">cursor-agent</code> 没登录，Hermes 没装。下一步，引擎结构相同：其他 ACP 智能体（OpenCode）。</p>
+<p>Antigravity 在用户自己的 App 里运行对话，已在登录了的 App 上验证；也能无头运行 agy，用模拟的 <code translate="no">agy</code> 验证过：测试电脑上没装 agy。</p>
+<p>Cursor 的 CLI 和 Hermes 能运行对话，用模拟程序验证过：测试电脑上 <code translate="no">cursor-agent</code> 没登录，Hermes 没装。下一步，引擎结构相同：其他 ACP 智能体（OpenCode）。</p>

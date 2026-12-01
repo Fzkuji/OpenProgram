@@ -1,13 +1,15 @@
-"""Third-party harnesses: Claude Code and Codex sessions on this computer, read only.
+"""Third-party harnesses: Claude Code, Codex and Antigravity sessions on this computer, read only.
 
-Reads the session files those agents write, counts each call once,
+Antigravity's are its ``agy`` command's and its app's. Reads the session files those agents write, counts each call once,
 prices it at API list prices and keeps an index in
 ``<state>/harnesses.db``, apart from OpenProgram's own usage ledger.
-Nothing is written to the agents' files or configuration.
+Nothing is written to the agents' files or configuration; a session's files
+move only when the person moves it to OpenProgram's trash (``manage``).
 
   refresh()          scan what changed since the last scan (≤ one at a time)
   start_warm_scan()  first scan in a background thread at Worker start
-  report(...)        totals, models, clients, days, sessions, quota
+  report(...)        totals, models, clients, days, sessions, quota, trash
+  manage             sessions moved to OpenProgram's trash, restored, erased
 
 See docs/reference/design/integrations/third-party-harnesses.html.
 """
@@ -20,13 +22,13 @@ import time
 from types import ModuleType
 from typing import Optional
 
-from . import claude_code, codex
+from . import agy, antigravity, claude_code, codex
 from openprogram.state.store.appended_lines import read_new, unchanged
 from .store import RETAIN_S, Batch, Store
 
 _log = logging.getLogger(__name__)
 
-READERS: tuple[ModuleType, ...] = (claude_code, codex)
+READERS: tuple[ModuleType, ...] = (claude_code, codex, agy, antigravity)
 FRESH_S = 5.0
 
 _scan_lock = threading.Lock()
@@ -63,7 +65,11 @@ def scan() -> None:
 
 
 def _scan_reader(st: Store, conn, reader: ModuleType, now: float) -> None:
+    """Each changed file's new lines into the index. A reader with its own ``read`` (one
+    whose file is rewritten, or counts what other files say: Antigravity's) decides what
+    changed and hands its lines whole."""
     marks = st.marks(conn, reader.AGENT)
+    own_read = getattr(reader, "read", None)
     oldest = now - RETAIN_S
     for home in reader.homes():
         # Oldest file first: a call copied into a resumed or forked session
@@ -77,9 +83,9 @@ def _scan_reader(st: Store, conn, reader: ModuleType, now: float) -> None:
                         continue
                 except OSError:
                     continue
-            elif unchanged(path, prev):
+            elif own_read is None and unchanged(path, prev):
                 continue
-            read = read_new(path, prev)
+            read = (own_read or read_new)(path, prev)
             if read is None:
                 continue
             if read.restarted:
@@ -101,11 +107,18 @@ def _born(path: str) -> float:
 
 
 def _apply_titles(st: Store, conn, reader: ModuleType, home) -> None:
-    index = home / "session_index.jsonl"
-    try:
-        stamp = f"{index.stat().st_size}:{index.stat().st_mtime_ns}"
-    except OSError:
-        return
+    """The reader's session names, read again when the file that keeps them (and its
+    write-ahead log, for a database) changed: Codex's ``session_index.jsonl`` by default."""
+    where = getattr(reader, "titles_file", None)
+    index = where(home) if where is not None else home / "session_index.jsonl"
+    parts = []
+    for path in (index, index.with_name(index.name + "-wal")):
+        try:
+            parts.append(f"{path.stat().st_size}:{path.stat().st_mtime_ns}")
+        except OSError:
+            if path == index:
+                return
+    stamp = ";".join(parts)
     key = f"titles:{index}"
     if st.meta(conn, key) == stamp:
         return

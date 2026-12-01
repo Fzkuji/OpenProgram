@@ -10,11 +10,12 @@
  *
  * An answer is fresh until something says it changed: a change this window
  * made invalidates its keys, a Worker topic below invalidates the keys read
- * from it, and a reconnect invalidates everything. Its age does not matter.
+ * from it, and a reconnect (or a first connection whose missed changes the
+ * Worker cannot name) invalidates everything. Its age does not matter.
  * A viewer of an invalidated answer sees it at once while it is read again.
  */
 import { QueryCache, QueryClient, type QueryKey } from "@tanstack/react-query";
-import { onChanged, onReconnected } from "@/lib/net/ws/change-bus";
+import { onChanged, onMissedEverything } from "@/lib/net/ws/change-bus";
 
 /** Which cached answers each Worker topic makes old, by key prefix. */
 export const QUERY_TOPICS: Readonly<Record<string, readonly QueryKey[]>> = {
@@ -55,7 +56,7 @@ export function followQueryTopics(client: QueryClient): () => void {
     else if (due !== "all") due = [...(due ?? []), ...keys];
   };
   const offs = Object.entries(QUERY_TOPICS).map(([topic, keys]) => onChanged(topic, () => invalidate(keys)));
-  offs.push(onReconnected(() => invalidate("all")));
+  offs.push(onMissedEverything(() => invalidate("all")));
   return () => { for (const off of offs) off(); };
 }
 

@@ -1,4 +1,4 @@
-"""Outside coding agents that run a conversation's turns (Codex, Claude Code, DeepSeek Harness, Gemini CLI and Hermes over ACP, the Antigravity app, Cursor's CLI).
+"""Outside coding agents that run a conversation's turns (Codex, Claude Code, DeepSeek Harness, Gemini CLI and Hermes over ACP, Antigravity's app or its headless ``agy``, Cursor's CLI).
 
 A conversation whose model belongs to a harness provider (``codex-harness``)
 hands each turn to that agent's engine instead of OpenProgram's agent loop:

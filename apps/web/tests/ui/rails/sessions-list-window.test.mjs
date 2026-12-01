@@ -52,7 +52,11 @@ test('600 conversations render a bounded window of rows, the rest as holders', a
 
   // One flat run, newest first: sorted by title so no date headers interleave.
   memory.set('recents_view', JSON.stringify({ sort: 'title', sortDirection: 'asc', groupBy: 'none' }));
-  const now = Math.floor(Date.now() / 1000);
+  // Six hours before today's midnight: the 600 seconds the chats span stay on one day at any hour the test
+  // runs, where the clock's own time put the run just after midnight across two days in two groups.
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const now = Math.floor(midnight.getTime() / 1000) - 6 * 3600;
   const pad = (i) => String(i).padStart(3, '0');
   const many = Array.from({ length: 600 }, (_, i) => ({ id: `c${pad(i)}`, title: `Chat ${pad(i)}`, created_at: now - i, updated_at: now - i }));
   useSessionStore.getState().setConversations(many);

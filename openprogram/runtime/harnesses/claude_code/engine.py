@@ -16,6 +16,9 @@ Agent SDK.
 
 The session is Claude Code's own, saved in ``~/.claude/projects`` like
 every other: ``claude --resume`` and the Claude app show these turns too.
+A session kept in another config folder (another Claude account's,
+``CLAUDE_CONFIG_DIR=~/.claude-work``) is resumed and forked with
+``CLAUDE_CONFIG_DIR`` set to that folder, where Claude Code looks for it.
 The uuids of the assistant records it wrote here are kept as
 ``own_turns``, so the app sync does not write them twice.
 """
@@ -93,9 +96,9 @@ def _error_reason(message: str):
     return ErrorReason.UNKNOWN
 
 
-def _key_env() -> Optional[dict[str, str]]:
-    """``ANTHROPIC_API_KEY`` from Model Services when Claude Code has no sign-in of its own
-    now, else None: its own sign-in is left in charge."""
+def _key_env(config_dir: Optional[str] = None) -> Optional[dict[str, str]]:
+    """``ANTHROPIC_API_KEY`` from Model Services when Claude Code (run on the config folder
+    ``config_dir``) has no sign-in of its own now, else None: its own sign-in is left in charge."""
     from openprogram.runtime.harnesses.models import read_harness
     try:
         entry = read_harness("claude-code")
@@ -103,8 +106,25 @@ def _key_env() -> Optional[dict[str, str]]:
         return None
     if "otherSignIn" not in entry:
         return None
-    key = client.sign_in_now(bool(entry["otherSignIn"]))[1]
+    key = client.sign_in_now(bool(entry["otherSignIn"]), config_dir)[1]
     return {"ANTHROPIC_API_KEY": key} if key else None
+
+
+def _config_dir(session_id: Optional[str]) -> Optional[str]:
+    """The config folder holding Claude Code session ``session_id`` when it is not the
+    one a plain ``claude`` uses (``CLAUDE_CONFIG_DIR``, else ``~/.claude``), else None.
+
+    A person with more than one Claude account runs Claude Code on a folder of each's
+    (``CLAUDE_CONFIG_DIR=~/.claude-work``), and a session is kept in the folder it ran on;
+    ``claude --resume`` looks only in the folder it runs on."""
+    import os
+    from openprogram.state.store.session.external_import import claude_code as transcripts
+    if not session_id:
+        return None
+    home = transcripts.home_of(session_id)
+    if home is None or os.path.realpath(home) == os.path.realpath(transcripts.default_home()):
+        return None
+    return str(home)
 
 
 def _read_again() -> None:
@@ -176,6 +196,8 @@ class ClaudeTurn:
         self.own_saved = 0
         self.own_saved_at = 0.0
         self.action = "start"  # how this turn reached its session: resume, fork or start
+        # The Claude Code config folder the session lives in, when not the one a plain ``claude`` uses.
+        self.config_dir: Optional[str] = None
         self.held_id: Optional[str] = None  # the last message sent mid-turn that Claude Code took
         self.inited = False  # the process announced its session
         self.fresh = False  # the session could not be resumed: this turn starts a new one
@@ -284,6 +306,7 @@ class ClaudeTurn:
             if folder and os.path.isdir(str(folder)):
                 cwd = str(folder)
         self.cwd = cwd
+        self.config_dir = _config_dir(plan.thread_id) if plan.action in ("resume", "fork") else None
         note = handoff.handoff_text(plan.missed)
         agent = self._agent()
         # Claude Code's own effort comes back only in a new process: no request unsets one.
@@ -435,7 +458,11 @@ class ClaudeTurn:
         key = f"{self.req.session_id}:{handoff.branch_key(self.req)}"
         # on OpenProgram's model the launch file blanks any key of its own;
         # the marker restarts a process moving onto, off or along the gateway
-        env = self._gateway_marker() if self._gateway_ref() else _key_env()
+        env = self._gateway_marker() if self._gateway_ref() else _key_env(self.config_dir)
+        if self.config_dir:
+            # the session is kept in another config folder (another Claude account's):
+            # Claude Code finds it, and writes the turn and a fork, only run on that folder
+            env = {**(env or {}), "CLAUDE_CONFIG_DIR": self.config_dir}
         live = client.pool().get(key, identity)
         if live is not None and _synced_since(self.records, self.session_id, live.loaded_at):
             # Turns were added outside since this process read the session (T3 Code).

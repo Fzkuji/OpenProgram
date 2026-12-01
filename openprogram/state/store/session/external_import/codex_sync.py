@@ -454,10 +454,14 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
         return results
     started_here: Optional[dict[str, str]] = None
     unwraps, pictures, names = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
+    from .app_removals import in_trash
+    held = in_trash()
     with locked(ledger_root) as ledger:
         for thread in found:
             if only is not None and thread.id not in only:
                 continue
+            if f"{CODEX}:{thread.id}" in held:
+                continue  # in OpenProgram's trash: neither brought in nor followed until restored
             thread.updated_at = _written(thread)
             open_now = bool(live and thread.id in live)
             entry = ledger.get(CODEX, thread.id) or {}

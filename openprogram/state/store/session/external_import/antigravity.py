@@ -21,8 +21,18 @@ calls, one each, in order; ``SYSTEM`` steps are Antigravity's own notices.
 The conversation's name and folder are its row of
 ``conversation_summaries.db`` beside ``brain/`` (``title``, ``preview``,
 ``workspace_uris``); a row with a ``parent_conversation_id`` is a subagent's,
-read as part of its parent, not on its own. As magpie reads them
-(``internal/sessions/agy.go``, ``antigravity_app.go``).
+read as part of its parent, not on its own. A conversation with a row and no
+transcript (one written before transcripts were, its steps only in its
+database) is listed from its row: its title, folder and time, and no turns.
+The model of each step is in the conversation's database,
+``conversations/<id>.db`` (``antigravity_db``). As magpie reads them
+(``internal/sessions/agy.go``, ``antigravity_app.go``, ``calls_agy.go``).
+
+T3 Code runs ``agy`` for each Antigravity instance of its own on that
+instance's Google sign-in, with a data folder of its own:
+``<T3 Code's folder>/{userdata,dev}/providers/antigravity/<instance>/antigravity-acp``,
+T3 Code's folder being ``$T3CODE_HOME`` or ``~/.t3`` (magpie ``t3AgyDirs``).
+Those conversations are read as ``agy``'s are.
 
 A subagent's conversation (its row names the conversation that started it,
 ``parent_conversation_id``; a subagent's subagent names its own) is read
@@ -46,16 +56,16 @@ import base64
 import json
 import logging
 import os
-import sqlite3
+import re
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote, urlparse
 
 from openprogram.state.store.appended_lines import FileMark, read_new
 
+from . import antigravity_db
 from .model import ANTIGRAVITY, Activity, ExternalSession, ToolBlock, Turn
 from .timeparse import parse_timestamp
 
@@ -70,14 +80,38 @@ PICTURE_BYTES = 8 << 20
 ARTIFACT_BYTES = 256 << 10
 #: The calls that start a subagent (``send_message`` goes on with one).
 SPAWNS = ("invoke_subagent", "browser_subagent", "send_message")
+_SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+#: The notes Antigravity adds after what the person typed.
+_NOTES = re.compile(r"<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SKILL)>[\s\S]*?</\1>")
 
 
 def default_homes() -> list[Path]:
-    """The data folders Antigravity keeps conversations in: the app's, Insiders', ``agy``'s."""
+    """The data folders Antigravity keeps conversations in: the app's, Insiders', ``agy``'s,
+    then each of T3 Code's ``agy`` profiles."""
     if os.environ.get("ANTIGRAVITY_HOME"):
         return [Path(os.environ["ANTIGRAVITY_HOME"])]
     gemini = Path.home() / ".gemini"
-    return [gemini / "antigravity", gemini / "antigravity-insiders", gemini / "antigravity-cli"]
+    return [gemini / "antigravity", gemini / "antigravity-insiders", gemini / "antigravity-cli", *t3_homes()]
+
+
+def t3_folder() -> Path:
+    """T3 Code's folder: ``$T3CODE_HOME`` (a leading ``~`` being home), else ``~/.t3``."""
+    base = os.environ.get("T3CODE_HOME") or ""
+    return Path(base).expanduser() if base else Path.home() / ".t3"
+
+
+def t3_homes(base: Optional[Path] = None) -> list[Path]:
+    """The data folders of T3 Code's ``agy`` profiles, one per Antigravity instance."""
+    base = t3_folder() if base is None else Path(base)
+    found = []
+    for state in ("userdata", "dev"):
+        providers = base / state / "providers" / "antigravity"
+        try:
+            instances = sorted(p for p in providers.iterdir() if p.is_dir())
+        except OSError:
+            continue
+        found += [p / "antigravity-acp" for p in instances]
+    return found
 
 
 @dataclass
@@ -92,43 +126,25 @@ class Conversation:
     #: A subagent's name (``agent_name``).
     agent_name: str = ""
 
+    @property
+    def row_only(self) -> bool:
+        """Listed from its row: ``path`` is its database, there is no transcript to read."""
+        return self.path.suffix == ".db"
+
+    @property
+    def database(self) -> Path:
+        """The conversation's database, ``conversations/<id>.db`` beside ``brain/``."""
+        if self.row_only:
+            return self.path
+        return self.path.parents[4] / "conversations" / f"{self.id}.db"
+
 
 def _summaries(home: Path) -> dict[str, dict[str, Any]]:
-    db = home / "conversation_summaries.db"
-    if not db.is_file():
-        return {}
-    try:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
-    except sqlite3.Error:
-        return {}
-    try:
-        # Older versions wrote no parent_conversation_id or agent_name: read without them.
-        have = {row[1] for row in con.execute("PRAGMA table_info(conversation_summaries)")}
-        extra = [c if c in have else "''" for c in ("parent_conversation_id", "agent_name")]
-        rows = con.execute("SELECT conversation_id, title, preview, last_modified_time, workspace_uris, "
-                           f"{extra[0]}, {extra[1]} FROM conversation_summaries").fetchall()
-    except sqlite3.Error:
-        return {}
-    finally:
-        con.close()
     found = {}
-    for cid, title, preview, modified, uris, parent, agent in rows:
-        found[str(cid)] = {"title": str(title or preview or ""), "updated_at": parse_timestamp(modified) or 0.0,
-                           "cwd": _folder(uris), "parent": str(parent or ""), "agent": str(agent or "")}
+    for cid, row in antigravity_db.summaries(home).items():
+        found[cid] = {**row, "title": row["title"] or row["preview"],
+                      "updated_at": parse_timestamp(row["modified"]) or 0.0}
     return found
-
-
-def _folder(uris: Any) -> Optional[str]:
-    """The first local folder of a row's ``workspace_uris``."""
-    try:
-        listed = json.loads(uris) if isinstance(uris, str) and uris else []
-    except json.JSONDecodeError:
-        return None
-    for uri in listed if isinstance(listed, list) else []:
-        parsed = urlparse(str(uri))
-        if parsed.scheme == "file" and parsed.path:
-            return unquote(parsed.path)
-    return None
 
 
 def conversations(homes: Optional[list[Path]] = None) -> list[Conversation]:
@@ -137,11 +153,13 @@ def conversations(homes: Optional[list[Path]] = None) -> list[Conversation]:
     found: dict[str, Conversation] = {}
     for home in homes if homes is not None else default_homes():
         home = Path(home)
-        if not (home / "brain").is_dir():
-            continue
         rows = _summaries(home)
         here: dict[str, Conversation] = {}
-        for folder in (home / "brain").iterdir():
+        try:
+            folders = list((home / "brain").iterdir())
+        except OSError:
+            folders = []
+        for folder in folders:
             path = folder / TRANSCRIPT
             row = rows.get(folder.name) or {}
             try:
@@ -151,14 +169,22 @@ def conversations(homes: Optional[list[Path]] = None) -> list[Conversation]:
             here[folder.name] = Conversation(folder.name, path, row.get("cwd"), row.get("title") or "",
                                              max(mtime, float(row.get("updated_at") or 0)),
                                              agent_name=row.get("agent") or "")
+        # A conversation with a row and its database but no transcript, the person's own
+        # (a subagent's is part of its parent's): listed from its row alone (magpie agyFilesIn).
+        for cid, row in rows.items():
+            db = home / "conversations" / f"{cid}.db"
+            if cid in here or row.get("parent") or not _SAFE_ID.fullmatch(cid) or not db.is_file():
+                continue
+            here[cid] = Conversation(cid, db, row.get("cwd"), row.get("title") or "",
+                                     float(row.get("updated_at") or 0) or _mtime(db))
         tops: dict[str, Conversation] = {}
         for cid, conversation in here.items():
-            root = _root(cid, rows, here)
+            root = antigravity_db.root(cid, rows, here)
             if root == cid:
                 tops[cid] = conversation
         for cid, conversation in here.items():
-            root = _root(cid, rows, here)
-            if root != cid and root in tops:
+            root = antigravity_db.root(cid, rows, here)
+            if root != cid and root in tops and not conversation.row_only:
                 top = tops[root]
                 top.subagents.append(conversation)
                 top.updated_at = max(top.updated_at, conversation.updated_at)
@@ -170,18 +196,11 @@ def conversations(homes: Optional[list[Path]] = None) -> list[Conversation]:
     return sorted(found.values(), key=lambda c: c.updated_at, reverse=True)
 
 
-def _root(cid: str, rows: dict[str, dict[str, Any]], here: dict[str, Any]) -> str:
-    """The conversation at the top of ``cid``'s chain of parents (itself when it has none
-    here); a chain that comes round is its own top."""
-    root = cid
-    for _ in range(64):
-        up = (rows.get(root) or {}).get("parent") or ""
-        if not up or up not in here:
-            return root
-        if up == cid:
-            return cid
-        root = up
-    return cid
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _first_time(path: Path) -> float:
@@ -219,10 +238,12 @@ def _read_steps(path: Path) -> tuple[list[int], dict[int, dict[str, Any]]]:
 
 
 def request_text(content: Any) -> str:
-    """What the person typed: the ``<USER_REQUEST>`` Antigravity wraps it in."""
+    """What the person typed: the ``<USER_REQUEST>`` Antigravity wraps it in, without the
+    notes it adds after it (the time, a settings change, a skill it put in the prompt:
+    ``antigravity_db.asked_skills``)."""
     text = str(content or "")
     if "<USER_REQUEST>" not in text:
-        return text.strip()
+        return _NOTES.sub("", text).strip()
     request = text.split("<USER_REQUEST>", 1)[1].split("</USER_REQUEST>", 1)[0]
     return request.strip()
 
@@ -261,9 +282,19 @@ def turn_id(step_index: int) -> str:
     return f"step:{step_index}"
 
 
-def _turns(path: Path, prompts: tuple[str, ...] = ("USER_EXPLICIT",)) -> list[Turn]:
+def _model(step: dict[str, Any], index: int, models: dict[int, str]) -> str:
+    """A model step's model: the one its conversation's database names for it, else the
+    transcript's own when it names a real one (not a ``MODEL_…`` placeholder)."""
+    named = str(step.get("model") or "")
+    return models.get(index) or ("" if named.startswith("MODEL_") else named)
+
+
+def _turns(path: Path, prompts: tuple[str, ...] = ("USER_EXPLICIT",),
+           models: Optional[dict[int, str]] = None) -> list[Turn]:
     """The turns of one transcript; ``prompts`` are the sources whose message opens one
-    (a subagent's prompt is its parent's asking, not the person's)."""
+    (a subagent's prompt is its parent's asking, not the person's); ``models`` the model of
+    each step, as its database names them."""
+    models = models or {}
     order, steps = _read_steps(path)
     turns: list[Turn] = []
     turn: Optional[Turn] = None
@@ -283,7 +314,7 @@ def _turns(path: Path, prompts: tuple[str, ...] = ("USER_EXPLICIT",)) -> list[Tu
         elif turn is None:
             continue
         elif step.get("source") == "MODEL" and step.get("type") == "PLANNER_RESPONSE":
-            turn.model = str(step.get("model") or turn.model)
+            turn.model = _model(step, index, models) or turn.model
             if step.get("thinking"):
                 turn.blocks.append({"type": "thinking", "text": str(step["thinking"])})
             if step.get("content"):
@@ -391,7 +422,9 @@ def _artifacts(folder: Path, turns: list[Turn]) -> None:
 def parse(conversation: Conversation) -> ExternalSession:
     session = ExternalSession(agent=ANTIGRAVITY, source_id=conversation.id, path=conversation.path,
                               cwd=conversation.cwd, title=conversation.title)
-    session.turns = _turns(conversation.path)
+    if conversation.row_only:
+        return session
+    session.turns = _turns(conversation.path, models=antigravity_db.step_models(conversation.database))
     _fold(session.turns, conversation.subagents)
     _artifacts(conversation.path.parents[2], session.turns)
     session.model = next((t.model for t in reversed(session.turns) if t.model), "")
@@ -482,6 +515,8 @@ transcripts = LiveTranscripts()
 def activity(conversation: Conversation) -> Optional[Activity]:
     """What the conversation is doing now: its own turn, else a subagent it started that
     still runs (shown as the subagent at work)."""
+    if conversation.row_only:
+        return None
     own = transcripts.activity(conversation.path)
     if own is not None:
         return own

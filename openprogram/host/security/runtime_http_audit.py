@@ -1251,6 +1251,70 @@ def scan_runtime_http(
     )
 
 
+#: Inventories of the newest trees scanned, kept beside each other.
+_INVENTORIES_KEPT = 8
+
+
+def _tree_fingerprint(root: Path) -> str:
+    """What the inventory of ``root`` depends on: each source's path, size and
+    modification time, and the Python that parses them. The registry and the
+    boundary manifest are sources in the same tree."""
+    import hashlib
+    import sys
+
+    digest = hashlib.sha256(f"{sys.version_info[0]}.{sys.version_info[1]}\0{root}\0".encode())
+    for path in _source_files(root):
+        stat = path.stat()
+        digest.update(f"{path.relative_to(root).as_posix()}\0{stat.st_size}\0{stat.st_mtime_ns}\n".encode())
+    return digest.hexdigest()
+
+
+def stored_scan_runtime_http(root: Path, directory: Path) -> RuntimeHTTPInventory:
+    """:func:`scan_runtime_http` of ``root``, read back from ``directory`` while the tree is unchanged.
+
+    Parsing every source takes seconds; the tree an installation runs from
+    changes only when its code does, so one scan serves every later doctor
+    run, in any process, until then.
+    """
+    import json
+
+    from openprogram.host._platform.filesystem import replace_file
+
+    root = Path(root).resolve()
+    try:
+        fingerprint = _tree_fingerprint(root)
+    except OSError:
+        return scan_runtime_http(root)
+    stored = Path(directory) / f"{fingerprint}.json"
+    try:
+        data = json.loads(stored.read_text(encoding="utf-8"))
+        return RuntimeHTTPInventory(
+            unregistered=tuple(RuntimeHTTPCall(str(path), int(line), str(kind)) for path, line, kind in data["unregistered"]),
+            active_unmanaged_transports=tuple(map(str, data["active_unmanaged_transports"])),
+            registry_without_consumer=tuple(map(str, data["registry_without_consumer"])),
+            stale_exclusions=tuple(map(str, data["stale_exclusions"])),
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    inventory = scan_runtime_http(root)
+    try:
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        staged = stored.with_name(f".{stored.name}.{os.getpid()}")
+        staged.write_text(json.dumps({
+            "unregistered": [[item.path, item.line, item.kind] for item in inventory.unregistered],
+            "active_unmanaged_transports": list(inventory.active_unmanaged_transports),
+            "registry_without_consumer": list(inventory.registry_without_consumer),
+            "stale_exclusions": list(inventory.stale_exclusions),
+        }), encoding="utf-8")
+        replace_file(staged, stored)
+        kept = sorted(stored.parent.glob("*.json"), key=lambda item: item.stat().st_mtime, reverse=True)
+        for old in kept[_INVENTORIES_KEPT:]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass  # The answer stands; the next run scans again.
+    return inventory
+
+
 __all__ = [
     "BOUNDARY_MANIFEST",
     "BoundaryExclusion",
@@ -1263,4 +1327,5 @@ __all__ = [
     "recent_runtime_http_denials",
     "record_runtime_http_denial",
     "scan_runtime_http",
+    "stored_scan_runtime_http",
 ]

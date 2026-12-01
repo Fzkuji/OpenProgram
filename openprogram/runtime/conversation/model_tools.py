@@ -105,11 +105,6 @@ def resolve_model(profile: dict, override: Optional[str] = None):
     except Exception:
         get_model = None  # type: ignore[assignment]
 
-    from openprogram.models.auth.provider_policy import is_withdrawn
-    if isinstance(override, str) and "/" in override and is_withdrawn(override.split("/", 1)[0]):
-        # A saved pick on a withdrawn provider is no pick: the Agent's own
-        # model, or the clear "pick a model" error.
-        override = None
     requested = override or profile.get("model")
     # agent.json stores ``model`` either as the legacy "<provider>/<id>"
     # string or as the newer {"provider": ..., "id": ...} dict
@@ -147,7 +142,8 @@ def resolve_model(profile: dict, override: Optional[str] = None):
             # provider that has this exact id. Same model, not a swap.
             model_id_only = requested
             order = ["openai", "anthropic", "google", "amazon-bedrock",
-                     "cerebras", "openrouter"]
+                     "cerebras", "github-copilot",
+                     "openai-codex", "gemini-subscription", "openrouter"]
             if provider_hint and provider_hint not in order:
                 order.insert(0, provider_hint)
             for provider in order:

@@ -190,6 +190,13 @@
           ],
           "description": "type=window: a window id (digits) from list_windows or the window's title. type=browser: a tab id from list_tabs or the tab's title. Not for type=screen."
         },
+        "tab": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "type=browser: the same as title, a tab id from list_tabs."
+        },
         "action": {
           "type": [
             "string",

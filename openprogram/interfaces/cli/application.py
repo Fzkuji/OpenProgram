@@ -291,15 +291,13 @@ def _needs_first_run_setup() -> bool:
     "configured?" test the doctor uses (an auth pool with ≥1 credential).
     """
     try:
-        from openprogram.models.auth.provider_policy import is_withdrawn
         from openprogram.models.auth.store import get_store
         store = get_store()
         # A stored key answers without the environment scan, which loads the
         # model catalogue to learn each provider's variable names.
-        if any(store.stored(p).credentials and not is_withdrawn(p) for p in store.stored_providers()):
+        if any(store.stored(p).credentials for p in store.stored_providers()):
             return False
-        return not any(p.credentials and not is_withdrawn(p.provider_id)
-                       for p in store.list_pools())
+        return not any(p.credentials for p in store.list_pools())
     except Exception:
         return False  # never block startup on a detection hiccup
 
@@ -1436,6 +1434,7 @@ def main():
 from openprogram.interfaces.cli.commands.capabilities.programs import (  # noqa: E402,F401
     _get_runtime,
     _cmd_check,
+    _cmd_configure,
     _cmd_enable,
     _cmd_export,
     _cmd_install,

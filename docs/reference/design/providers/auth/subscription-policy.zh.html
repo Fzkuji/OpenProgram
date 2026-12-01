@@ -1,46 +1,52 @@
 <title>订阅政策</title>
-<meta name="description" content="厂商只通过官方 API 加 key，或通过它自己的程序作为外部 Agent 接入；OpenProgram 自己从不登录套餐。">
-<meta name="covers" content="openprogram/models/auth/provider_policy.py">
+<meta name="description" content="厂商通过官方 API 加 key、通过 OpenProgram 为 Codex、Copilot、Gemini、Grok 提供的套餐登录，或通过它自己的程序作为外部 Agent 接入；Anthropic 只用 API key。">
+<meta name="covers" content="openprogram/models/auth/provider_policy.py openprogram/runtime/harnesses/antigravity/agy.py">
 <h1>订阅政策</h1>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方式</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">API</th><td>厂商的官方 API，用本人从厂商拿到的 key，按 API 账户计费</td></tr>
-<tr><th scope="row">套餐</th><td>厂商自己的程序，作为外部 Agent 运行：Codex app-server、Claude Code、经 ACP 的 Gemini CLI（<a href="../../../../models/third-party-harnesses.zh.html">第三方 Harness</a>）。由程序登录并和厂商通信，OpenProgram 只和程序通信</td></tr>
-<tr><th scope="row">绝不</th><td>OpenProgram 自己使用套餐登录、冒用官方客户端身份（user agent、originator、client id），或调用内部端点</td></tr>
+<tr><th scope="row">套餐登录</th><td>下面四个 provider 由 OpenProgram 自己登录套餐，并用这个登录调用套餐的端点</td></tr>
+<tr><th scope="row">厂商程序</th><td>厂商自己的程序，作为外部 Agent 运行：Codex app-server、Claude Code、经 ACP 的 Gemini CLI、Antigravity App 和无头运行的 <code translate="no">agy</code> CLI（<a href="../../../../models/third-party-harnesses.zh.html">第三方 Harness</a>）。由程序登录并和厂商通信，OpenProgram 只和程序通信</td></tr>
+<tr><th scope="row">Anthropic</th><td>只用官方 API 加 key；Claude 订阅凭据会被拒绝（<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/models/auth/provider_policy.py"><code translate="no">provider_policy.py</code></a>）。Claude 套餐通过 Claude Code 使用</td></tr>
 </tbody>
 </table>
 
-<h2 id="why">原因</h2>
-<p>套餐的登录属于厂商自己的客户端。别的客户端冒充官方客户端发送它，违反厂商条款，厂商会封停背后的账号（T3 Code，见<a href="#peers">同类项目</a>）。</p>
-<p>Anthropic 只通过官方 API 加 key 接入；Claude 订阅凭据一律拒绝（<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/models/auth/provider_policy.py"><code translate="no">provider_policy.py</code></a>）。</p>
-
-<h2 id="withdrawn">已撤下</h2>
-<table class="stack">
-<thead><tr><th scope="col">Provider id</th><th scope="col">原来</th><th scope="col">改用</th></tr></thead>
+<h2 id="antigravity">Antigravity 的条款</h2>
+<p>自 2026 年 12 月 1 日起，Google Antigravity 条款第 6 条允许别的 Harness 运行未经修改的官方 <code translate="no">agy</code> CLI，包括无头的 <code translate="no">agy -p</code>。OpenProgram 把它用作对话的引擎和 <code translate="no">agent</code> 工具的助手（<a href="../../integrations/harness-engines.zh.html#antigravity-agy">Harness 引擎</a>），并遵守这一条的条件：</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">条件</th><th scope="col">怎么做到</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openai-codex</code></th><td>用 ChatGPT 登录调用 Codex 后端</td><td>Codex Harness；或 <code translate="no">openai</code> 加 API key</td></tr>
-<tr><th scope="row"><code translate="no">github-copilot</code></th><td>用 GitHub 登录调用 Copilot 的聊天 API</td><td>模型厂商的 API key</td></tr>
-<tr><th scope="row"><code translate="no">gemini-subscription</code>、<code translate="no">google-gemini-cli</code>、<code translate="no">gemini-cli</code></th><td>用 Google 登录调用 Cloud Code Assist（<code translate="no">cloudcode-pa</code>）</td><td>经 ACP 的 Gemini CLI；或 <code translate="no">gemini</code> 加 API key</td></tr>
-<tr><th scope="row"><code translate="no">xai-subscription</code></th><td>用 Grok 登录调用 Grok CLI 的聊天代理</td><td><code translate="no">xai</code> 加 API key</td></tr>
+<tr><th scope="row">用户本人的登录</th><td>agy 自己登录，在终端运行一次 <code translate="no">agy</code> 即可。OpenProgram 从不替它登录，并跳过让 agy 走 OpenProgram 网关的那个 shell 函数</td></tr>
+<tr><th scope="row">Antigravity 自己的循环和工具</th><td>每次运行都是一个完整任务：一轮对话或一个助手的任务。agy 自己规划、调用工具并回答；OpenProgram 显示它的对话记录、读取它的信封</td></tr>
+<tr><th scope="row">不取出令牌</th><td>不读 agy 的任何凭据；只读它的对话记录和它打印的信封</td></tr>
+<tr><th scope="row">不当作裸模型代理</th><td>从不让 agy 替 OpenProgram 的循环做单次模型调用；它的回复就是任务的结束</td></tr>
+<tr><th scope="row">不修改</th><td>运行用户自己装的 agy，原样运行；它能做什么由它自己的 <code translate="no">settings.json</code> 决定</td></tr>
 </tbody>
 </table>
-<p class="note">一起去掉的：Codex 和 Copilot 的额度读取器（<code translate="no">wham/usage</code>、<code translate="no">copilot_internal</code>）、订阅模型目录及其刷新、Codex CLI 登录导入、<code translate="no">providers configure</code> 向导，以及按 provider 的 runtime 子类。</p>
 
-<h2 id="saved-settings">已保存的设置</h2>
-<p><code translate="no">WITHDRAWN_PROVIDERS</code> 里的 id 不会被列出、提供或登录。配置项、Agent 或对话里写着它时，按不存在的 provider 跳过；models.dev 里它的行也被丢弃，所以模型选择器里不会出现。</p>
+<h2 id="plan-sign-in">套餐登录</h2>
+<table class="stack">
+<thead><tr><th scope="col">Provider id</th><th scope="col">套餐</th><th scope="col">登录</th><th scope="col">额度</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">openai-codex</code></th><td>ChatGPT，走 Codex 后端</td><td>浏览器 PKCE，或 Codex CLI 保存的登录</td><td><code translate="no">wham/usage</code>，以及 Codex 发回的限额响应头和帧</td></tr>
+<tr><th scope="row"><code translate="no">github-copilot</code></th><td>Copilot 的聊天 API</td><td>GitHub 设备码，或粘贴 GitHub token</td><td><code translate="no">copilot_internal</code></td></tr>
+<tr><th scope="row"><code translate="no">gemini-subscription</code>、<code translate="no">google-gemini-cli</code></th><td>Google 登录调用 Cloud Code Assist（<code translate="no">cloudcode-pa</code>）</td><td>Gemini CLI 保存的登录（<code translate="no">~/.gemini/oauth_creds.json</code>）</td><td>Cloud Code Assist 的额度</td></tr>
+<tr><th scope="row"><code translate="no">xai-subscription</code></th><td>SuperGrok 和 X Premium+，走 Grok CLI 的聊天代理</td><td>浏览器 PKCE、Grok CLI 保存的登录，或粘贴 token</td><td>不读取</td></tr>
+</tbody>
+</table>
 
-<h2 id="codex-quota">Codex 套餐额度</h2>
-<p>只来自 Codex 自己：app-server 在进程启动时的 <code translate="no">account/rateLimits/read</code>，之后按同一个 <code translate="no">CODEX_HOME</code> 合并每条 <code translate="no">account/rateLimits/updated</code>（<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/harnesses/codex/rate_limits.py"><code translate="no">rate_limits.py</code></a>），以及它自己的 rollout 文件里 <code translate="no">token_count</code> 事件带的 <code translate="no">rate_limits</code>。</p>
-<p>只算套餐的 <code translate="no">codex</code> 额度族，较新的读数为准。读数存在 <code translate="no">harnesses.db</code>，显示在<a href="../../integrations/third-party-harnesses.zh.html">第三方 Harness</a>的用量页。不向 ChatGPT 发任何请求。</p>
+<h2 id="codex-quota">Codex Harness 的额度</h2>
+<p>Codex Harness 自己报告限额：进程启动时读 app-server 的 <code translate="no">account/rateLimits/read</code>，之后同一个 <code translate="no">CODEX_HOME</code> 的每条 <code translate="no">account/rateLimits/updated</code> 合并进来（<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/harnesses/codex/rate_limits.py"><code translate="no">rate_limits.py</code></a>），以及它自己 rollout 文件里 <code translate="no">token_count</code> 事件的 <code translate="no">rate_limits</code>。</p>
+<p>只算套餐的 <code translate="no">codex</code> 限额族，较新的读数为准。存在 <code translate="no">harnesses.db</code>，显示在<a href="../../integrations/third-party-harnesses.zh.html">第三方 Harness</a> 的用量页。</p>
 
 <h2 id="peers">同类项目</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">套餐用法</th></tr></thead>
 <tbody>
-<tr><th scope="row">Paseo</th><td>推理走官方 CLI，但用量插件调用内部端点：带浏览器 user agent 的 <code translate="no">wham/usage</code>、带 <code translate="no">GitHubCopilotChat</code> user agent 的 <code translate="no">copilot_internal</code>、Anthropic 的 <code translate="no">oauth/usage</code>，以及 <code translate="no">agy -p /usage</code></td></tr>
+<tr><th scope="row">Paseo</th><td>推理走官方 CLI，但用量插件调用内部端点：带浏览器 user agent 的 <code translate="no">wham/usage</code>、带 <code translate="no">GitHubCopilotChat</code> user agent 的 <code translate="no">copilot_internal</code>、Anthropic 的 <code translate="no">oauth/usage</code>。它的 <code translate="no">agy -p /usage</code> 运行的是官方 agy，自 2026 年 12 月起为 Antigravity 条款所允许</td></tr>
 <tr><th scope="row">T3 Code</th><td>因发送 Antigravity 的 user agent 去内部 API 读额度，被 Google 警告</td></tr>
-<tr><th scope="row">OpenProgram</th><td>推理和额度都只经厂商程序自己的协议</td></tr>
+<tr><th scope="row">OpenProgram</th><td>Codex、Copilot、Gemini、Grok 提供套餐登录并读取它们的额度端点；厂商程序作为 Harness；Antigravity 还可以按条款无头运行 agy</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="unified-auth-storage.zh.html">认证存储</a></p>

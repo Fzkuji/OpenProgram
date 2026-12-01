@@ -28,7 +28,7 @@ def build_parser(sub: argparse._SubParsersAction) -> None:
     # login — the same as `keys <provider> add`
     p_login = auth_sub.add_parser(
         "login", help="Add a key or sign in to a provider (same as `keys PROVIDER add`)")
-    p_login.add_argument("provider", help="Provider id (e.g. anthropic, deepseek)")
+    p_login.add_argument("provider", help="Provider id (e.g. openai-codex, anthropic)")
     add_key_arguments(p_login)
 
     # list
@@ -68,7 +68,7 @@ def build_parser(sub: argparse._SubParsersAction) -> None:
     p_adopt = auth_sub.add_parser("adopt",
         help="Adopt a discovered credential into the store")
     p_adopt.add_argument("source_id", nargs="?", default=None,
-        help="Source id from `discover` output (qwen_cli, gh_cli). "
+        help="Source id from `discover` output (codex_cli, qwen_cli, gh_cli). "
              "Omit when using --all.")
     p_adopt.add_argument("--all", dest="adopt_all", action="store_true",
                          help="Adopt every sign-in discover finds; ones already added are skipped")
@@ -130,8 +130,8 @@ def add_key_arguments(p: argparse.ArgumentParser) -> None:
     """The options ``keys <p> add`` and ``login <p>`` share."""
     p.add_argument("--name", default=None, help="A name to tell this key or sign-in apart")
     p.add_argument("--method", default=None,
-                   help="Way to connect (api_key, import_from_cli); "
-                        "omit it to use the recommended one")
+                   help="Way to connect (api_key, pkce_oauth, device_code, import_from_cli, "
+                        "paste_token); omit it to use the recommended one")
     p.add_argument("--api-key", default=None, dest="api_key",
                    help="The API key, without a prompt. It stays in shell history; "
                         "prefer --api-key-stdin")
@@ -147,7 +147,7 @@ def build_keys_parser(sub: argparse._SubParsersAction) -> None:
         "keys", help="List and manage a provider's keys and sign-ins",
         description="A provider's keys and sign-ins form one ordered list. Name one by its "
                     "name, its id, or its number in `list`.")
-    p_keys.add_argument("provider", help="Provider id (e.g. openai, anthropic, deepseek)")
+    p_keys.add_argument("provider", help="Provider id (e.g. openai, anthropic, openai-codex)")
     ks = p_keys.add_subparsers(dest="keys_cmd", metavar="verb")
 
     p_list = ks.add_parser("list", help="Show the provider's keys and sign-ins in order")

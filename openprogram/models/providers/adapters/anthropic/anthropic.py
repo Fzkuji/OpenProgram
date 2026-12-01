@@ -374,6 +374,7 @@ def _shared_http_client(base_url: str | None = None):
     pending" + RuntimeError('Event loop is closed'), a half-sent request,
     and Anthropic 400ing it. ``get_shared_async_client`` caches per
     (name, loop), so the client's lifecycle matches the turn's loop exactly
+    — the same fix that keeps openai-codex working under the worker.
     Policy and construction failures propagate so the SDK cannot fall back to
     its unmanaged default transport.
     """

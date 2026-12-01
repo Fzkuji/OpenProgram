@@ -445,6 +445,17 @@ def _notice() -> str:
     notes = []
     if any_running(r"(^|/)codex( |$)"):
         notes.append("Codex builds its model list at start-up — restart open codex sessions to see this.")
+    try:
+        from ..address import openai_base_url
+        from ..launch import proxy_for
+        proxy, variable = proxy_for(openai_base_url())
+    except Exception:  # noqa: BLE001 - no address: nothing to say
+        proxy, variable = "", ""
+    if proxy:
+        # Codex would send its requests to the loopback gateway through it
+        # (magpie codex_proxy.go); one OpenProgram starts goes direct (launch.py)
+        notes.append(f"{variable} is set, and Codex sends its requests to OpenProgram through that proxy; "
+                     "add 127.0.0.1 to NO_PROXY where Codex runs so they reach it directly.")
     held = compact_held()
     if held:
         keys = ", ".join(dict.fromkeys(hold.key for hold in held))

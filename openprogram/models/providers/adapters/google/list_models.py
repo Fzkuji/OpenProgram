@@ -1,6 +1,6 @@
 """Google AI Studio model list — ``/v1beta/models`` (query-param key).
 
-Convention module (see ``anthropic/list_models.py`` for the pattern): the
+Convention module (see ``openai_codex/list_models.py`` for the pattern): the
 dispatcher loads ``fetch(provider_id, timeout)`` by directory name.
 
 Differs from the OpenAI-compatible shape: the api key is a query param

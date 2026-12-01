@@ -8,7 +8,7 @@
 import { useEffect, useRef } from "react";
 import { onChanged, type Handler } from "@/lib/net/ws/change-bus";
 
-export { dispatchChanged, dispatchReconnected, onChanged, onReconnected } from "@/lib/net/ws/change-bus";
+export { dispatchChanged, dispatchMissed, dispatchOpened, dispatchReconnected, onChanged, onMissedEverything, onReconnected } from "@/lib/net/ws/change-bus";
 
 function hidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";

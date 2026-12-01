@@ -303,3 +303,38 @@ def test_a_session_claude_code_no_longer_has_starts_over_with_the_conversation(c
     [user] = [m for m in claude.inputs() if m.get("type") == "user"]
     assert "earlier answer" in user["message"]["content"][0]["text"]  # the new session is told what came before
     assert _records(claude)["main"]["thread_id"] == fresh["argv"][fresh["argv"].index("--session-id") + 1]
+
+
+def test_a_session_kept_in_another_config_folder_resumes_on_that_folder(claude, monkeypatch):
+    """Another Claude account's session (``~/.claude-work``) is found only by a Claude Code
+    run on that folder: the resume runs with ``CLAUDE_CONFIG_DIR`` set to it."""
+    from openprogram.runtime.harnesses import handoff
+    home = claude.tmp / "home"
+    work = home / ".claude-work"
+    (work / "projects" / "-repo").mkdir(parents=True)
+    (work / "projects" / "-repo" / "from-work.jsonl").write_text("{}\n")
+    (home / ".claude" / "projects").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    handoff.write_record(claude.sessions, "s1", "claude-code-harness", "main",
+                         {"thread_id": "from-work", "seen": "n1", "shared": True, "at": 1})
+    claude.script([[_assistant("x", "m", [{"type": "text", "text": "hi"}])]])
+    _run(_request(), history=[{"id": "n1", "role": "assistant", "content": "earlier"}])
+    [launch] = claude.launches()
+    assert launch["argv"][launch["argv"].index("--resume") + 1] == "from-work"
+    assert launch["config"] == str(work)
+
+
+def test_a_session_in_the_main_config_folder_runs_on_claude_codes_own(claude, monkeypatch):
+    from openprogram.runtime.harnesses import handoff
+    home = claude.tmp / "home"
+    (home / ".claude" / "projects" / "-repo").mkdir(parents=True)
+    (home / ".claude" / "projects" / "-repo" / "from-main.jsonl").write_text("{}\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    handoff.write_record(claude.sessions, "s1", "claude-code-harness", "main",
+                         {"thread_id": "from-main", "seen": "n1", "shared": True, "at": 1})
+    claude.script([[_assistant("x", "m", [{"type": "text", "text": "hi"}])]])
+    _run(_request(), history=[{"id": "n1", "role": "assistant", "content": "earlier"}])
+    [launch] = claude.launches()
+    assert launch["config"] is None

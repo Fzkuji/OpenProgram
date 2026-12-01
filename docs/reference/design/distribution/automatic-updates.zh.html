@@ -122,8 +122,9 @@
 <tr><th scope="row">官方线</th><td>每接受一次更新，在 <code translate="no">refs/heads/release</code> 上加一个本地提交。不需要 GitHub 的历史：只需要新的官方提交，以及 <code translate="no">local</code> 上它不包含的提交</td></tr>
 <tr><th scope="row">重放</th><td>所有者的提交是 <code translate="no">release..local</code>。从旧到新在 <code translate="no">work/official-&lt;release&gt;</code> 里 cherry-pick。冲突的提交存到 <code translate="no">unreplayable/&lt;release&gt;/</code>，其余继续。release 已包含的提交跳过。候选基于官方版本构建，没动过的 Web 包直接克隆</td></tr>
 <tr><th scope="row">失败</th><td>构建或试运行失败时保存最新的提交并尝试其余的，最多重试 5 次，然后直接试未修改的官方版本。磁盘不足不丢弃提交。切换失败不重试</td></tr>
-<tr><th scope="row">先准备，重启时切换</th><td>App 的<strong>下载更新</strong>运行 <code translate="no">openprogram upgrade --prepare --json</code>。它下载、构建并试运行候选版本，然后停在 <code translate="no">ready</code>，标记为 <code translate="no">held</code> 并记下目标，App 于是显示<strong>重启以更新</strong>，什么都不切换。检查从不下载，下载由用户发起。worker 启动、看门狗和队列都不会推进被保留的更新。重启期间显示主窗口的截图，直到新界面加载（<code translate="no">update-snapshot.jpg</code>）</td></tr>
-<tr><th scope="row">被保留的更新</th><td>对同一目标再次准备什么都不做；更新的目标会先取消保留的那个。下一次 <code translate="no">upgrade --json</code> 在保留的更新仍是应安装的版本时（离线也一样）切换到它（结果 <code translate="no">activated</code>）；如果 <code translate="no">local</code> 在这之后移动过，就取消它，按常规方式安装。任何需要更新槽的其他更新（包括 <code translate="no">self_update</code> 工具）都会先取消它。<code translate="no">upgrade --check --json</code> 在 <code translate="no">prepared</code> 下列出它</td></tr>
+<tr><th scope="row">先准备，重启时切换</th><td>App 的<strong>下载更新</strong>运行 <code translate="no">openprogram upgrade --prepare --json</code>。它下载、构建并试运行候选版本，然后停在 <code translate="no">ready</code>，标记为 <code translate="no">held</code> 并记下目标，App 于是显示<strong>重启以更新</strong>，什么都不切换。检查从不下载，下载由用户发起。worker 启动、看门狗和队列都不会推进被保留的更新</td></tr>
+<tr><th scope="row">重启以更新</th><td>先给主窗口截图（<code translate="no">update-snapshot.jpg</code>），再运行 <code translate="no">upgrade --json</code>；新版本的 worker 一报出身份它就返回，App 随即重启，并显示截图直到新界面加载。探测、对话检查、观察期和提交在这次更新自己的控制器里继续，<code translate="no">upgrade</code> 放手时启动它；那里失败照<a href="../runtime/self-update.zh.html#activation">激活</a>回退，并把结果告诉所有者</td></tr>
+<tr><th scope="row">被保留的更新</th><td>对同一目标再次准备什么都不做；更新的目标会先取消保留的那个。下一次 <code translate="no">upgrade --json</code> 在保留的更新仍是应安装的版本时（离线也一样）切换到它（新 worker 应答后结果为 <code translate="no">activated</code>）；如果 <code translate="no">local</code> 在这之后移动过，就取消它，按常规方式安装。任何需要更新槽的其他更新（包括 <code translate="no">self_update</code> 工具）都会先取消它。<code translate="no">upgrade --check --json</code> 在 <code translate="no">prepared</code> 下列出它</td></tr>
 </tbody>
 </table>
 
@@ -155,7 +156,7 @@
 <thead class="sr"><tr><th scope="col">发布</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row">每日同步<span class="arg">不带 <code translate="no">--tag</code></span></th><td>只移动 <code translate="no">latest.json</code>。只有选了 Preview 的 App 看得到</td></tr>
-<tr><th scope="row">功能版本<span class="arg"><code translate="no">--tag vX.Y.0</code></span></th><td><code translate="no">publish-github.sh</code> 推送 <code translate="no">main</code> 和标签，只派发 Release 工作流（先演练，再等 12 小时）。工作流构建安装包、全部运行时层和全部外壳层。然后由 <code translate="no">publish-updates.py announce vX.Y.0</code> 宣布，所以 <code translate="no">channel.json</code> 最后才动。只有这一种可以改变运行时或外壳</td></tr>
+<tr><th scope="row">功能版本<span class="arg"><code translate="no">--tag vX.Y.0</code></span></th><td><code translate="no">publish-github.sh</code> 推送 <code translate="no">main</code> 和标签，只派发 Release 工作流。工作流构建安装包、全部运行时层和全部外壳层。然后由 <code translate="no">publish-github.sh</code> 留在后台的 <code translate="no">scripts/release/announce-when-built.sh</code> 自动运行 <code translate="no">publish-updates.py announce vX.Y.0</code> 宣布，所以 <code translate="no">channel.json</code> 最后才动。只有这一种可以改变运行时或外壳</td></tr>
 <tr><th scope="row">只含代码的版本<span class="arg"><code translate="no">--tag vX.Y.Z</code>、<code translate="no">vX.Y.Z.W</code></span></th><td>不跑工作流。发布端更新 <code translate="no">channel.json</code>，推送标签（不触发任何东西），并创建带说明的 Release 页面，不标为 latest，链接 X.Y.0 的安装包。运行时或外壳输入变了就拒绝：<code translate="no">this needs a feature release vX.Y.0 (runtime/shell changed)</code></td></tr>
 </tbody>
 </table>

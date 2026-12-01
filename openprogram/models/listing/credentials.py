@@ -569,6 +569,27 @@ def _oauth_token(cred) -> str:
     )
 
 
+def _xai_subscription_probe(provider_id: str, kind: str, token: str) -> CredentialResult:
+    """Live auth check against the Grok CLI chat proxy (not api.x.ai)."""
+    from openprogram.models.providers.adapters.xai_subscription.headers import (
+        CLI_CHAT_PROXY_BASE_URL,
+        grok_cli_headers,
+    )
+    url = CLI_CHAT_PROXY_BASE_URL.rstrip("/") + "/models"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        **grok_cli_headers("grok-4.5"),
+    }
+    res = _http_get(
+        url,
+        headers=headers,
+        configured_url=CLI_CHAT_PROXY_BASE_URL,
+    )
+    return _interpret(
+        provider_id, kind, res, via="GET /models", require_json=True,
+    )
+
+
 def _oauth_check(provider_id: str, kind: str, cred=None) -> CredentialResult:
     """A sign-in carries no key to probe: read its stored state (``cred``, else
     the one a request would use now), refreshing it when near expiry."""
@@ -589,6 +610,12 @@ def _oauth_check(provider_id: str, kind: str, cred=None) -> CredentialResult:
     if not token:
         return _result(provider_id, UNKNOWN, kind=kind, via="CredentialProvider",
                        detail="Sign-in state unknown.")
+    if provider_id == "xai-subscription":
+        live = _xai_subscription_probe(provider_id, kind, token)
+        # Transport failure: still treat the stored login as valid so Check
+        # does not bounce back to "unknown" after a flaky proxy hop.
+        if live.http_status is not None or live.status != UNKNOWN:
+            return live
     return _result(provider_id, VALID, kind=kind, via="CredentialProvider", detail="Signed in.")
 
 

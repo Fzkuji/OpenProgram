@@ -26,6 +26,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan the pairing code your computer shows.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Dictate messages by voice.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Reach OpenProgram on your computer over the same Wi-Fi.</string>
 	<key>NSAppTransportSecurity</key>

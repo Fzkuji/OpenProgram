@@ -269,19 +269,21 @@ class LiveHost:
         return value if isinstance(value, dict) else {}
 
     def probe_old(self, record: UpdateRecord) -> dict:
-        """The old version's reference. Only health or identity failing stops the update."""
-        from ..verification.system_probe import SystemProbeError, _probe_system, doctor_baseline
+        """The old version's reference. Only health or identity failing stops the update.
+
+        One probe reads it all: the doctor rows it checks are the baseline.
+        """
+        from ..verification.system_probe import SystemProbeError, _probe_system
 
         target = self._target()
         try:
             probe = _probe_system(record, None, 60, "/api/diagnostics", 1_048_576, target=target)
-            doctor = doctor_baseline(record, target)
         except SystemProbeError as exc:
             if str(exc).rsplit(": ", 1)[-1] in {"owner_auth", "identity", "health"}:
                 raise Failed(f"the running version does not answer, so a rollback would have nothing to return to: {exc}") from exc
             probe = _probe_system(record, None, 60, "/api/diagnostics", 1_048_576, target=target, through_health=True)
-            doctor = {}
-        return {"gate": probe["system_gate"], "doctor": doctor, "subsystems": self._subsystems(probe["observation"])}
+        return {"gate": probe["system_gate"], "doctor": probe["doctor"],
+                "subsystems": self._subsystems(probe["observation"])}
 
     def stop_worker(self) -> None:
         from openprogram.operations.worker.lifecycle import stop_worker
@@ -417,13 +419,23 @@ class LiveHost:
         return None if shell is None else Path(str(shell.get("executable")))
 
     def shell_handshake(self, record: UpdateRecord, version: str) -> None:
-        """Relaunch the open shell on the new desktop code and wait for it to load."""
+        """Have the open shell run the new desktop code, and wait for it to load.
+
+        Restart to update starts the App again as soon as the new worker
+        answers, so by now the open shell usually runs this version already:
+        its own handshake is the answer and nothing is relaunched. A shell
+        still on the previous desktop code is asked to relaunch.
+        """
         failed = self.layout.boot / f"{version}.desktop-failed"
         if failed.exists():
             raise Failed("the desktop shell could not load the new version")
-        if self._running_shell() is None:
+        shell = self._running_shell()
+        if shell is None:
             return  # A CLI install, or the App is closed: nothing to relaunch.
         ready = self.layout.boot / f"{version}.desktop-ready"
+        if shell.get("versionId") == version:
+            self._await_handshake(ready, failed, shell["pid"])
+            return
         ready.unlink(missing_ok=True)
         request = self.layout.root / SHELL_RELAUNCH
         request.write_text(f"{version}\n", encoding="ascii")
@@ -446,6 +458,27 @@ class LiveHost:
         finally:
             request.unlink(missing_ok=True)
         raise Failed("the desktop shell did not load the new version within 30 seconds")
+
+    def _await_handshake(self, ready: Path, failed: Path, pid: int) -> None:
+        """Wait for the handshake of the shell ``pid``, which already runs this version."""
+        deadline = time.monotonic() + SHELL_HANDSHAKE_SECONDS
+        while time.monotonic() < deadline:
+            if failed.exists():
+                raise Failed("the desktop shell could not load the new version")
+            try:
+                handshake = _read_json(ready)
+            except (OSError, ValueError):
+                handshake = {}
+            if handshake.get("pid") == pid and handshake.get("main_ready") and handshake.get("window_loaded"):
+                return
+            time.sleep(0.5)
+        raise Failed("the desktop shell did not load the new version within 30 seconds")
+
+    def release_shell(self, version: str) -> None:
+        """After a rollback, a shell running ``version``'s desktop code starts again on the restored one."""
+        shell = self._running_shell()
+        if shell is not None and shell.get("versionId") == version:
+            (self.layout.root / SHELL_RELAUNCH).write_text(f"{version}\n", encoding="ascii")
 
     def retention(self) -> None:
         from ..versions import retention
@@ -742,6 +775,10 @@ class SwitchController:
         outcome = pointers.rollback(self.layout, version, deadline=time.time() + ROLLBACK_WRITE_SECONDS)
         changes: dict[str, Any] = {"rollback": outcome}
         try:
+            self.host.release_shell(version)
+        except Exception:  # noqa: BLE001 - a shell not asked loads the restored version at its next start.
+            _log.warning("the open shell was not asked to start again", exc_info=True)
+        try:
             self.host.stop_worker()
         except Exception:  # noqa: BLE001 - a candidate that will not stop is replaced at start.
             _log.warning("the candidate worker did not stop for rollback", exc_info=True)
@@ -963,12 +1000,18 @@ def run(update_id: str, *, store: SelfUpdateStore | None = None, host: Any = Non
         if not acquired:
             return 0
         SwitchController(target, update_id, host or LiveHost(target, layout), layout).advance()
-    if is_terminal(target.load(update_id).state.phase):
+    record = target.load(update_id)
+    if is_terminal(record.state.phase):
         clear_finished_admission(target, layout)
         try:
             (host or LiveHost(target, layout)).retention()
         except Exception:  # noqa: BLE001 - retention runs again at the next worker start.
             _log.warning("retention failed", exc_info=True)
+        if record.request.kind == "official" and record.state.detail.get("held") is True:
+            # Restart to update handed this one over once the new version answered.
+            from .official_update import tell_held_result
+
+            tell_held_result(record)
         take_next(target)
         retire_controller(update_id)
     return 0

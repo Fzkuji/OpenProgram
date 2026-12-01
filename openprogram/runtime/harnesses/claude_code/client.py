@@ -11,10 +11,11 @@ turn runs in one process (``Pool``), closed when the turn ends so the Claude app
 can go on with the session; model, effort and permission mode change in the
 running process by control requests.
 
-Which Claude Code: ``OPENPROGRAM_CLAUDE_BINARY``, else the newest one the
-Claude desktop app installed for itself, else ``~/.claude/local/claude``,
-``~/.local/bin/claude`` or ``claude`` on PATH. All of them share the one
-sign-in ``claude auth login`` saves. When Claude Code has none, the Anthropic
+Which Claude Code: ``OPENPROGRAM_CLAUDE_BINARY``, else the newest version of
+every one installed: the builds the Claude desktop app installed for
+itself, ``~/.claude/local/claude``, ``~/.local/bin/claude`` and every
+``claude`` on PATH and on the login shell's PATH (:func:`pick`). All of them
+share the one sign-in ``claude auth login`` saves. When Claude Code has none, the Anthropic
 API key set in OpenProgram's Model Services is handed to it
 (``ANTHROPIC_API_KEY``), so its turns are billed to that API account.
 """
@@ -65,16 +66,12 @@ def app_binaries() -> list[Path]:
 
 
 def binary_path() -> Optional[str]:
+    """The Claude Code to run: ``OPENPROGRAM_CLAUDE_BINARY`` when set, else the newest of
+    every install found (:func:`installs`, :func:`pick`); None when there is none."""
     configured = os.environ.get("OPENPROGRAM_CLAUDE_BINARY")
     if configured and Path(configured).is_file():
         return configured
-    bundled = app_binaries()
-    if bundled:
-        return str(bundled[0])
-    for candidate in (Path.home() / ".claude" / "local" / "claude", Path.home() / ".local" / "bin" / "claude"):
-        if candidate.is_file():
-            return str(candidate)
-    return shutil.which("claude")
+    return pick(installs())
 
 
 def binary_version(binary: str) -> str:
@@ -84,6 +81,145 @@ def binary_version(binary: str) -> str:
         return ""
     match = re.search(r"\d+\.\d+\.\d+", out or "")
     return match.group(0) if match else ""
+
+
+#: How long the login shell's PATH is kept before it is asked again.
+LOGIN_PATH_SECONDS = 3600.0
+_login: tuple[float, list[str]] = (0.0, [])
+_login_lock = threading.Lock()
+
+
+def _login_dirs() -> list[str]:
+    """The folders on the login shell's PATH: the Worker started from the desktop app
+    has a short one. Asked of the shell at most once an hour."""
+    global _login
+    import sys
+    with _login_lock:
+        at, dirs = _login
+        if at and time.monotonic() - at < LOGIN_PATH_SECONDS:
+            return dirs
+        dirs = []
+        shell = os.environ.get("SHELL")
+        if sys.platform != "win32" and shell:
+            try:
+                out = subprocess.run([shell, "-lic", 'printf "\\n%s" "$PATH"'], capture_output=True, text=True,
+                                     timeout=10, stdin=subprocess.DEVNULL).stdout
+                lines = (out or "").strip().splitlines()
+                dirs = [d for d in (lines[-1].strip().split(os.pathsep) if lines else []) if d]
+            except (OSError, subprocess.SubprocessError):
+                dirs = []
+        _login = (time.monotonic(), dirs)
+        return dirs
+
+
+def installs() -> list[str]:
+    """Every Claude Code found, each once by where its links lead, in the order one is
+    taken when none's version is known: the Claude app's builds (newest first), the
+    native installer's, then ``claude`` on PATH and on the login shell's PATH."""
+    home = Path.home()
+    found = [*map(str, app_binaries()), str(home / ".claude" / "local" / "claude"),
+             str(home / ".local" / "bin" / "claude")]
+    for folder in [*os.environ.get("PATH", "").split(os.pathsep), *_login_dirs()]:
+        if folder:
+            found.append(os.path.join(folder, "claude"))
+    out: list[str] = []
+    seen: set[str] = set()
+    for path in found:
+        try:
+            real = os.path.realpath(path)
+        except OSError:
+            continue
+        if real in seen or not os.path.isfile(real) or not os.access(real, os.X_OK):
+            continue
+        seen.add(real)
+        out.append(path)
+    return out
+
+
+_SEMVER = re.compile(r"(?<![\d.])(\d+\.\d+\.\d+)(?![\d.])")
+
+
+def installed_version(path: str) -> str:
+    """The version of the Claude Code at ``path`` as where it is installed says, running
+    nothing (magpie ``claudecode/own.go`` ``installedVersion``): the Claude app's
+    ``claude-code/<version>/`` folder, the native installer's ``versions/<version>``, an
+    npm install's ``package.json``, Homebrew's ``Caskroom/claude-code/<version>/``; "" when
+    it says none."""
+    import json
+    try:
+        real = Path(os.path.realpath(path))
+    except OSError:
+        return ""
+    parts = real.parts
+    for index, part in enumerate(parts[:-1]):
+        if part == "claude-code" and _SEMVER.fullmatch(parts[index + 1]):
+            return parts[index + 1]  # the Claude app's build, or Homebrew's Caskroom
+    if real.parent.name == "versions" and _SEMVER.fullmatch(real.name):
+        return real.name
+    for folder in list(real.parents)[:4]:
+        package = folder / "package.json"
+        if not package.is_file():
+            continue
+        try:
+            data = json.loads(package.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        if isinstance(data, dict) and data.get("name") == "@anthropic-ai/claude-code":
+            version = str(data.get("version") or "")
+            return version if _SEMVER.fullmatch(version) else ""
+        return ""
+    return ""
+
+
+#: ``--version`` answers by path: (where its links lead, size, mtime), the version, when asked.
+_versions: dict[str, tuple[tuple, str, float]] = {}
+_versions_lock = threading.Lock()
+#: A Claude Code that did not say its version is asked again after this long.
+UNKNOWN_VERSION_SECONDS = 60.0
+
+
+def version_of(path: str) -> str:
+    """What ``claude --version`` says, kept while the file is the same one (magpie
+    ``VersionOf``): asking again costs a stat. One that could not say is asked again
+    after a minute."""
+    try:
+        real = os.path.realpath(path)
+        st = os.stat(real)
+    except OSError:
+        return ""
+    stamp = (real, st.st_size, st.st_mtime_ns)
+    with _versions_lock:
+        known = _versions.get(path)
+    if known and known[0] == stamp and (known[1] or time.monotonic() - known[2] < UNKNOWN_VERSION_SECONDS):
+        return known[1]
+    version = binary_version(path)
+    with _versions_lock:
+        _versions[path] = (stamp, version, time.monotonic())
+    return version
+
+
+def pick(candidates: list[str], read: Callable[[str], str] = installed_version,
+         ask: Callable[[str], str] = version_of) -> Optional[str]:
+    """The newest of ``candidates`` (magpie ``claudecode/own.go`` ``Own``): a machine can
+    have an old Claude Code first on PATH and a newer one after it, or two npm installs in
+    two Node versions. Each one's version is read where it is installed (``read``); one
+    that says none is asked (``ask``, its ``--version``), only when there is more than one
+    to choose from. A version that cannot be read is unknown, and an unknown one is never
+    taken over one whose version is known: an install that cannot say its version is
+    likely one that does not start. With none known, the first is taken."""
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    best: Optional[tuple[tuple, int, str]] = None
+    for index, path in enumerate(candidates):
+        version = read(path) or ask(path)
+        if not version:
+            continue
+        rank = (_version_key(version), -index, path)
+        if best is None or rank > best:
+            best = rank
+    return best[2] if best is not None else candidates[0]
 
 
 def settings_key() -> Optional[str]:
@@ -106,14 +242,15 @@ def own_sign_in(account: dict) -> bool:
             or str(account.get("apiProvider") or "firstParty") != "firstParty")
 
 
-def saved_login() -> bool:
-    """Whether ``claude auth login`` has a login saved now: the keychain item's presence on
-    macOS (its value is never read), else the credentials file's."""
+def saved_login(config_dir: Optional[str] = None) -> bool:
+    """Whether ``claude auth login`` has a login saved now for the config folder
+    ``config_dir`` (default: ``CLAUDE_CONFIG_DIR``, else ``~/.claude``): the keychain
+    item's presence on macOS (its value is never read), else the credentials file's."""
     import hashlib
     import sys
+    config_dir = config_dir or os.environ.get("CLAUDE_CONFIG_DIR")
     if sys.platform == "darwin":
         names = ["Claude Code-credentials"]
-        config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
         if config_dir:  # Claude Code names a separate config folder's item by its hash
             names.insert(0, "Claude Code-credentials-" + hashlib.sha256(config_dir.encode()).hexdigest()[:8])
         for name in names:
@@ -124,17 +261,18 @@ def saved_login() -> bool:
             except (OSError, subprocess.SubprocessError):
                 return False
         return False
-    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    home = Path(config_dir or Path.home() / ".claude")
     return (home / ".credentials.json").is_file()
 
 
-def sign_in_now(other_sign_in: bool) -> tuple[bool, Optional[str]]:
+def sign_in_now(other_sign_in: bool, config_dir: Optional[str] = None) -> tuple[bool, Optional[str]]:
     """Whether Claude Code can sign in now, and the Model Services key to hand it, if any.
 
     ``other_sign_in``: it reported a sign-in that is no saved login (an API key or token
-    in its environment or settings, a cloud provider), as last read. A saved login is
-    checked now, so a ``claude auth login`` since is never overridden by the key."""
-    if other_sign_in or saved_login():
+    in its environment or settings, a cloud provider), as last read. A saved login (of the
+    config folder ``config_dir``) is checked now, so a ``claude auth login`` since is never
+    overridden by the key."""
+    if other_sign_in or saved_login(config_dir):
         return True, None
     key = settings_key()
     return key is not None, key

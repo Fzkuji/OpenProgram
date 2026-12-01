@@ -142,6 +142,14 @@
     "file": "geminicli-color.svg",
     "mono": false
   },
+  "gemini-subscription": {
+    "file": "gemini-color.svg",
+    "mono": false
+  },
+  "github-copilot": {
+    "file": "githubcopilot.svg",
+    "mono": true
+  },
   "gmicloud": {
     "file": "gmicloud.svg",
     "mono": true
@@ -153,6 +161,10 @@
   "goose": {
     "file": "goose.svg",
     "mono": true
+  },
+  "google-gemini-cli": {
+    "file": "gemini-color.svg",
+    "mono": false
   },
   "groq": {
     "file": "groq.svg",
@@ -295,6 +307,10 @@
     "file": "openprogram-mark.svg",
     "mono": false
   },
+  "openai-codex": {
+    "file": "openai.svg",
+    "mono": true
+  },
   "opencode": {
     "file": "opencode.svg",
     "mono": true
@@ -424,6 +440,10 @@
     "mono": false
   },
   "xai": {
+    "file": "grok.svg",
+    "mono": true
+  },
+  "xai-subscription": {
     "file": "grok.svg",
     "mono": true
   },

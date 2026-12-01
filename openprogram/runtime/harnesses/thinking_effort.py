@@ -21,12 +21,14 @@ from __future__ import annotations
 # UI label per provider — what the thinking picker is called in the UI.
 # Everything else (options, default, mapping) comes from thinking.json.
 THINKING_CONFIGS = {
+    "openai-codex": {"label": "reasoning effort"},
     "anthropic": {"label": "thinking"},
     "openai": {"label": "reasoning effort"},
     "gemini": {"label": "thinking"},
     "google": {"label": "thinking"},
     "amazon-bedrock": {"label": "thinking"},
     "azure-openai-responses": {"label": "reasoning effort"},
+    "github-copilot": {"label": "thinking"},
 }
 
 
@@ -55,8 +57,8 @@ _LEVEL_ORDER = {
 
 
 def get_thinking_config(provider: str) -> dict:
-    """Static config for a provider. Falls back to the OpenAI label."""
-    return THINKING_CONFIGS.get(provider, THINKING_CONFIGS["openai"])
+    """Static config for a provider. Falls back to openai-codex."""
+    return THINKING_CONFIGS.get(provider, THINKING_CONFIGS.get("openai-codex"))
 
 
 def get_thinking_config_for_model(provider: str, model_id: str | None) -> dict:
@@ -167,7 +169,8 @@ def _harness_thinking_config(provider: str, model_id: str | None, build) -> dict
 def default_effort_for(runtime) -> str:
     """Provider default thinking effort for a live runtime.
 
-    The runtime's ``provider_id`` (derived from its model namespace) picks the thinking.json
+    The runtime's ``provider_id`` (derived from its model namespace, or
+    set by the subscription runtime classes) picks the thinking.json
     spec via thinking_spec; providers without a spec get the generic
     OpenAI-compatible fallback.
     """

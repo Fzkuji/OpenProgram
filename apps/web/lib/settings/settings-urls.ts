@@ -44,6 +44,11 @@ export function usageUrls(now = Date.now()) {
 /** Third-Party Harnesses: Claude Code and Codex on this computer, 30 days. */
 export const HARNESSES_URL = `/api/usage/harnesses?days=${USAGE_DAYS}`;
 
+/** One harness session's files and how many messages it has, read when its row opens. */
+export function harnessSessionUrl(agent: string, id: string): string {
+  return `/api/usage/harnesses/session?agent=${encodeURIComponent(agent)}&id=${encodeURIComponent(id)}`;
+}
+
 /** Every page's reads, started as Settings opens: one task per address, for
  *  the opening to run at idle (lib/settings/idle-slices.ts) after the page is
  *  drawn. Import is left out: it scans the disk for other agents'

@@ -72,7 +72,7 @@ class PickerBalance(TypedDict):
 class PickerProvider(TypedDict):
     id: str
     #: The menu's name for one way of a company reached several ways
-    #: ("OpenCode · Go"), in English and Chinese; null for any other provider.
+    #: ("OpenAI · ChatGPT"), in English and Chinese; null for any other provider.
     name: Optional[str]
     name_zh: Optional[str]
     #: Has a key, a sign-in, or (local) a server address.

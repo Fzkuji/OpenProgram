@@ -929,6 +929,9 @@ def _match_provider(thread_id: Optional[str], model: Optional[str]) -> None:
         if gateway and saved != PROVIDER_ID:
             codex_threads.move_provider(home, PROVIDER_ID, thread_ids=[thread_id])
         elif not gateway and saved == PROVIDER_ID:
+            # its gateway replies written so OpenAI takes the thread (codex_portable)
+            from openprogram.state.store.session.external_import.codex_portable import port_thread
+            port_thread(home, thread_id)
             codex_threads.move_provider(home, _configured_provider(home), thread_ids=[thread_id])
     except Exception:  # noqa: BLE001 - an unmoved thread starts a new one with the handoff
         _log.info("Codex thread %s kept on its provider", thread_id, exc_info=True)

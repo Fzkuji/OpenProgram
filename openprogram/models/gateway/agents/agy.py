@@ -43,6 +43,10 @@ names one of its models, and as it is otherwise (and plain for
 program PowerShell doesn't wait for. A terminal open before takes the
 command from the row.
 
+Its row's Subagents line picks the model agy's subagents and swarm workers
+run on: they name only agy's own Gemini models, which the gateway moves to it
+on each request (``gateway/agy_subagent.py``); left unset they go as asked.
+
 Two choices sit beside the model in its row: the effort the gateway asks
 agy's requests for (``agent_effort.py``: agy's ``/effort`` is turned away
 for custom models and its settings have no key for it), and "fast tools",
@@ -385,6 +389,9 @@ def agent() -> Agent:
         id="agy", name="Antigravity CLI", icon="antigravity", aliases=("antigravity-cli",), kind="cli",
         protocol="gemini", bin="agy", dir=home, path=config_path,
         fields=[Field("model", "Model"),
+                # the model agy's subagents and swarm workers, which name only agy's own
+                # Gemini models, go to (gateway/agy_subagent.py)
+                Field("subagent", "Subagents", quiet=True),
                 Field("effort", "Effort", quiet=True, options=_effort_options, kept=True),
                 Field(FAST_TOOLS, "Fast Tools", quiet=True, options=lambda: [("on", "On")], kept=True)],
         named_key=True, wire=_wire, unwire=_unwire, launch=_launch, notice=_notice, on_route=_on_route,

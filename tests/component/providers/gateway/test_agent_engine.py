@@ -116,9 +116,11 @@ def test_claude_settings_keep_order_indent_and_come_back(homes) -> None:
     text = real.read_text(encoding="utf-8")
     data = json.loads(text)
     # a new key goes in as its object's first member, at the file's indent (magpie insertKey)
-    assert list(data) == ["model", "permissions", "env", "theme"]
-    assert text.startswith('{\n    "model"')
+    assert list(data) == ["autoCompactWindow", "model", "permissions", "env", "theme"]
+    assert text.startswith('{\n    "autoCompactWindow"')
     assert data["model"] == "zai/glm-5"
+    # the largest window of the models Claude Code may run on (deepseek-chat's)
+    assert data["autoCompactWindow"] == 128000
     env = data["env"]
     assert "CLAUDE_CODE_USE_BEDROCK" not in env and env["FOO"] == "bar"
     assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:18100/gateway/anthropic"
@@ -186,3 +188,59 @@ def test_the_codex_apps_conversations_move_with_its_provider_and_back(homes) -> 
     assert providers() == {"app": "openprogram", "run": "openai"}
     engine.disconnect("codex")
     assert providers() == {"app": "openai", "run": "openai"}
+
+
+def test_claude_code_is_told_each_models_window(homes, monkeypatch) -> None:
+    """The largest window goes top-level, each smaller one under modelSettings, held to
+    Claude Code's bounds; the user's own entry stays theirs, and disconnecting takes
+    OpenProgram's out (magpie claudePlan)."""
+    from openprogram.models.gateway.agents import claude_code, engine
+    monkeypatch.setattr("openprogram.models.gateway.conversion.enabled_model_refs", lambda: [
+        {"id": "deepseek/deepseek-chat", "provider": "deepseek", "context_window": 128000},
+        {"id": "openai/gpt-5.5", "provider": "openai", "context_window": 400000},
+        {"id": "zai/glm-5", "provider": "zai", "context_window": 64000},
+        {"id": "moonshot/kimi", "provider": "moonshot", "context_window": 256000},
+        {"id": "openrouter/x", "provider": "openrouter", "context_window": None},
+    ])
+    settings = homes / "claude" / "settings.json"
+    mine = {"modelSettings": {"moonshot/kimi": {"autoCompactWindow": 200000}}}
+    settings.write_text(json.dumps(mine) + "\n", encoding="utf-8")
+
+    engine.connect("claude_code", {"model": "deepseek/deepseek-chat"})
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    assert data["autoCompactWindow"] == 400000
+    assert data["modelSettings"] == {
+        "deepseek/deepseek-chat": {"autoCompactWindow": 128000},
+        "zai/glm-5": {"autoCompactWindow": 100000},  # 64K is below what Claude Code takes
+        "moonshot/kimi": {"autoCompactWindow": 200000},  # the user's own
+    }
+
+    engine.disconnect("claude_code")
+    assert json.loads(settings.read_text(encoding="utf-8")) == mine
+
+
+def test_the_users_own_top_level_window_holds_every_model(homes, monkeypatch) -> None:
+    from openprogram.models.gateway.agents import claude_code
+    path = homes / "claude" / "settings.json"
+    path.write_text(json.dumps({"autoCompactWindow": 150000}), encoding="utf-8")
+    sets, deletes = claude_code.compact_writes(path, [claude_code.Budget("a/x", 128000),
+                                                      claude_code.Budget("b/y", 400000)])
+    # theirs stays; the model past it compacts at it, the smaller at its own
+    assert sets == {"modelSettings.a/x.autoCompactWindow": 128000} and deletes == []
+    path.write_text(json.dumps({"env": {claude_code.COMPACT_ENV: "300000"}}), encoding="utf-8")
+    assert claude_code.compact_writes(path, [claude_code.Budget("a/x", 128000)]) == ({}, [])
+
+
+def test_compact_plan_follows_magpie() -> None:
+    from openprogram.models.gateway.agents.claude_code import Budget, budget_path, compact_cap, compact_plan
+    assert compact_cap(50_000) == 100_000 and compact_cap(2_000_000) == 1_000_000 and compact_cap(0) == 0
+    assert budget_path("a/v3.1[1m]") == "modelSettings.a/v3\\.1.autoCompactWindow"
+    top, entries = compact_plan([Budget("a/x", 128000), Budget("b/y", 400000), Budget("c/z", 0), Budget("d/w", 64000)])
+    assert top == 400000 and entries == {"a/x": 128000, "d/w": 100000}
+    # a [1m] model is told as 1M; a smaller model beside it is held to its own
+    top, entries = compact_plan([Budget("a/long[1m]", 0, long=True), Budget("b/y", 272000)])
+    assert top == 1_000_000 and entries == {"b/y": 272000}
+    # a window the user gave past a model's own holds top to that model's window
+    top, _ = compact_plan([Budget("a/x", 128000), Budget("b/y", 400000)], theirs={"a/x": "300000"})
+    assert top == 128000
+    assert compact_plan([Budget("c/z", 0)]) == (0, {})

@@ -280,8 +280,9 @@ _TRANSPORT_EXC_NAMES = frozenset({
     # openai / anthropic SDK wrappers around the httpx failures above
     "APIConnectionError",
     "APITimeoutError",
-    # SSE-layer
+    # SSE-layer (openai-codex)
     "StreamIdleTimeout",
+    "StreamTotalTimeout",
     # Python builtins
     "ConnectionError",
     "ConnectionResetError",
@@ -445,6 +446,7 @@ def taxonomy_fields(exc: BaseException) -> tuple[str | None, bool | None, float 
 #: ``transport``; a benchmark counts only the first as the environment's fault).
 _KINDS = {
     "StreamIdleTimeout": "stream_idle",
+    "StreamTotalTimeout": "stream_total",
     "MemoryPolicyError": "memory_unavailable",
     "ModelUnavailableError": "model_unavailable",
 }

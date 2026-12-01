@@ -70,6 +70,8 @@
 <ul>
 <li>隐藏的窗口先记下改动，显示出来时读一次。</li>
 <li>重连后所有主题都算有变化：断开期间发的帧丢了。</li>
+<li>页面的第一个 socket 带着页面已打开的时长发 <code translate="no">changes_since</code>；Worker 从最近 10 分钟发过的帧里回答（<code translate="no">changes.py</code> 的 <code translate="no">changed_since</code>），只有这些主题再读一次。</li>
+<li>Worker 比页面启动得晚，或 10 秒内没回答，按重连处理。</li>
 <li>缓存的答案一直算新，直到某个主题说它变了：React Query 的答案不会过期（<code translate="no">staleTime: Infinity</code>），由 <code translate="no">QUERY_TOPICS</code> 按主题作废。</li>
 <li>已过时间、倒计时和“5 分钟前”共用一个时钟（见下）。</li>
 </ul>
@@ -210,7 +212,7 @@
 <tr><th scope="row">共用的时钟</th><td>已过时间和“2 分钟前”由整个 App 唯一的计时器重画，它定在下一个会有文字变化的时刻；它们不读任何东西</td></tr>
 <tr><th scope="row">系统权限探测</th><td>操作系统不通知权限授予；只在有系统权限等待开着时，Worker 每 5 秒查一次</td></tr>
 <tr><th scope="row">没有辅助功能权限</th><td>Worker 起不了辅助功能观察器的地方，窗口视图开着时每 1.5 秒读一次状态、重试丢了的画面，浮层在步骤运行时每 0.12 秒读一次窗口列表。接管窗口或执行步骤本来就要这个权限；ScreenCaptureKit 替代不了它，因为窗口截取永远看不到盖在上面的窗口</td></tr>
-<tr><th scope="row">网络检查和渠道长轮询</th><td>版本和插件更新每隔几小时取一次；渠道适配器的长轮询就是它的服务投递消息的方式</td></tr>
+<tr><th scope="row">网络检查和渠道长轮询</th><td>版本、插件更新和订阅目录每隔几小时取一次；渠道适配器的长轮询就是它的服务投递消息的方式</td></tr>
 <tr><th scope="row">每天和每十分钟的计划</th><td>记忆整理、工具输出回收，以及版本服务满十分钟后清掉它的启动记录，都睡到各自的时间</td></tr>
 <tr><th scope="row">请求超时和退避</th><td>没有应答的请求到时放弃，读取失败后隔得越来越久再问</td></tr>
 </tbody>

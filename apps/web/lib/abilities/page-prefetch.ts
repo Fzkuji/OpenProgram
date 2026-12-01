@@ -54,22 +54,23 @@ export function prefetchPage(page: PrefetchPage): Promise<void> {
 }
 
 let idleStarted = false;
+let idleDone = false;
 
 /** Once per app start, when the browser is idle: every page, one after another. */
 export function prefetchPagesWhenIdle(): () => void {
-  if (idleStarted || typeof window === "undefined") return () => {};
+  if (idleStarted || idleDone || typeof window === "undefined") return () => {};
   idleStarted = true;
   let stopped = false;
-  let running = false;
   const run = async () => {
-    running = true;
     for (const page of Object.keys(STARTS) as PrefetchPage[]) {
       if (stopped) return;
       await prefetchPage(page);
     }
+    if (!stopped) idleDone = true;
   };
-  // Stopped before it ran (a remount): the next mount schedules it again.
-  const stop = (cancel: () => void) => () => { stopped = true; cancel(); if (!running) idleStarted = false; };
+  // Stopped (a remount): the next mount schedules it again, and the pages
+  // this run already started are skipped there for QUIET_MS.
+  const stop = (cancel: () => void) => () => { stopped = true; cancel(); idleStarted = false; };
   if (typeof window.requestIdleCallback === "function") {
     const handle = window.requestIdleCallback(() => { void run(); }, { timeout: 3000 });
     return stop(() => window.cancelIdleCallback?.(handle));

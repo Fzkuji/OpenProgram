@@ -16,9 +16,18 @@ the Task tool's result, so they are not imported separately.
 A session's identity is its file name. ``sessionId`` inside the records
 is not: a forked session starts with copies of its parent's records,
 parent ``sessionId`` included.
+
+Claude Code run with ``CLAUDE_CONFIG_DIR`` keeps its sessions in that
+folder, so a person with more than one Claude account has more than one
+(``~/.claude-work`` beside ``~/.claude``); every such folder is read
+(:func:`default_homes`). A session moved to another folder with ``/cd``
+is that folder's: Claude Code writes ``{"type":"relocated",
+"relocatedCwd":…}`` and the lines before keep the old ``cwd``
+(:func:`cwd_after`).
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -29,12 +38,72 @@ from .model import CLAUDE_CODE, Candidate, ExternalSession, ToolBlock, Turn
 from .sanitize import clean_user_text, is_command
 from .timeparse import fallback_title, last_message_time, parse_timestamp
 
-_TITLE_MARKER = re.compile(rb'"(?:custom-title|ai-title|summary)"')
+_TITLE_MARKER = re.compile(rb'"(?:custom-title|ai-title|summary|relocated)"')
 _CHUNK = 8 << 20
 
 
 def default_home() -> Path:
+    """The folder a plain ``claude`` keeps its sessions in: ``$CLAUDE_CONFIG_DIR``, else ``~/.claude``."""
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def _holds_sessions(folder: Path) -> bool:
+    return (folder / "projects").is_dir()
+
+
+def _same_key(folder: Path) -> str:
+    try:
+        return os.path.realpath(folder)
+    except OSError:
+        return str(folder)
+
+
+def default_homes(user_home: Optional[Path] = None) -> list[Path]:
+    """Every Claude Code config folder of the person's, :func:`default_home` first.
+
+    After yetone/magpie ``appdir/claude_homes.go`` ``ClaudeHomesIn`` (MIT
+    License, Copyright (c) yetone): nothing records the folders a
+    ``CLAUDE_CONFIG_DIR`` named, so they are looked for in the home folder,
+    and beside the main folder: an entry whose name, lowercased and without
+    a leading ``.``, starts with ``claude`` and holds ``projects/``, or a
+    folder one level down in such an entry (``~/.claude-profiles/work``).
+    Each folder is listed once by where its links lead."""
+    user_home = Path(user_home) if user_home is not None else Path.home()
+    main = Path(os.environ.get("CLAUDE_CONFIG_DIR") or user_home / ".claude")
+    found = [main]
+    seen = {_same_key(main)}
+
+    def add(folder: Path) -> None:
+        key = _same_key(folder)
+        if key not in seen:
+            seen.add(key)
+            found.append(folder)
+
+    roots = [user_home]
+    if _same_key(main.parent) != _same_key(user_home):
+        roots.append(main.parent)
+    for root in roots:
+        try:
+            entries = sorted(os.scandir(root), key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.name.lower().removeprefix(".").startswith("claude"):
+                continue
+            folder = Path(root) / entry.name
+            if not folder.is_dir():
+                continue
+            if _holds_sessions(folder):
+                add(folder)
+                continue
+            try:
+                subs = sorted(os.scandir(folder), key=lambda e: e.name)
+            except OSError:
+                continue
+            for sub in subs:
+                if _holds_sessions(folder / sub.name):
+                    add(folder / sub.name)
+    return found
 
 
 def discover(home: Optional[Path] = None) -> list[Path]:
@@ -42,6 +111,50 @@ def discover(home: Optional[Path] = None) -> list[Path]:
     if not root.is_dir():
         return []
     return sorted(p for p in root.glob("*/*.jsonl") if p.is_file())
+
+
+def transcripts(homes: Optional[list[Path]] = None) -> dict[str, Path]:
+    """Every main transcript by session id, over ``homes`` (default: :func:`default_homes`).
+
+    A session id found more than once (in two project folders, or in two
+    config folders) is one session: the newest file is kept."""
+    found: dict[str, tuple[float, Path]] = {}
+    for home in default_homes() if homes is None else homes:
+        for path in (Path(home) / "projects").glob("*/*.jsonl"):
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            if path.stem not in found or mtime > found[path.stem][0]:
+                found[path.stem] = (mtime, path)
+    return {stem: path for stem, (_, path) in found.items()}
+
+
+def home_of(session_id: str, homes: Optional[list[Path]] = None) -> Optional[Path]:
+    """The config folder whose ``projects/`` holds the session's transcript, newest
+    first when more than one does; None when none does."""
+    best: Optional[tuple[float, Path]] = None
+    for home in default_homes() if homes is None else homes:
+        for path in (Path(home) / "projects").glob(f"*/{glob.escape(session_id)}.jsonl"):
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            if best is None or mtime > best[0]:
+                best = (mtime, Path(home))
+    return best[1] if best else None
+
+
+def cwd_after(record: dict[str, Any], cwd: Optional[str]) -> Optional[str]:
+    """The session's folder once ``record`` is read, ``cwd`` the folder before it.
+
+    The first record's ``cwd`` is the session's; ``/cd`` moves it, and Claude
+    Code writes ``{"type":"relocated","relocatedCwd":…}``: the last move's
+    folder is the session's (magpie ``sessions/claude.go`` ``ccRelocated``)."""
+    if record.get("type") == "relocated":
+        moved = record.get("relocatedCwd")
+        return moved if isinstance(moved, str) and moved else cwd
+    return cwd or record.get("cwd")
 
 
 def _records(path: Path) -> Iterator[dict[str, Any]]:
@@ -77,7 +190,7 @@ def _absorb(raw: bytes, scan: dict[str, Any]) -> None:
     if not isinstance(record, dict):
         return
     _title_from(record, scan["titles"])
-    scan["cwd"] = scan["cwd"] or record.get("cwd")
+    scan["cwd"] = cwd_after(record, scan["cwd"])
     if not scan["first_user"] and _is_user_turn_record(record):
         scan["first_user"] = _user_text(record.get("message", {}).get("content"))
 
@@ -90,7 +203,7 @@ def _pick_title(titles: dict[str, str], first_user: str) -> str:
 def summarize(path: Path, scan: Optional[dict[str, Any]] = None) -> Optional[Candidate]:
     """Title, cwd and recency without parsing every record.
 
-    Only lines that can hold a title, plus the leading records up to the
+    Only lines that can hold a title or a ``/cd`` move, plus the leading records up to the
     first real user message, are decoded; a long transcript is mostly
     tool output and does not need to be.
 
@@ -330,9 +443,11 @@ def parse(path: Path) -> ExternalSession:
     """The whole transcript, read from the start."""
     records = list(_records(path))
     titles: dict[str, str] = {}
+    cwd: Optional[str] = None
     for record in records:
         _title_from(record, titles)
+        cwd = cwd_after(record, cwd)
     fold = _Fold(path)
     for record in _active_chain(records):
         fold.feed(record)
-    return fold.view(titles, next((r["cwd"] for r in records if r.get("cwd")), None))
+    return fold.view(titles, cwd)

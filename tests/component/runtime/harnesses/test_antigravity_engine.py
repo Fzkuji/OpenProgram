@@ -72,12 +72,16 @@ class FakeApp:
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
-    from openprogram.runtime.harnesses.antigravity import client, engine
+    from openprogram.runtime.harnesses.antigravity import agy, client, engine
     import openprogram.runtime.context.session_database as session_db
     from openprogram.state.store.session.session_store import SessionStore
 
     fake = FakeApp(tmp_path / "antigravity")
     monkeypatch.setattr(client, "home", lambda: fake.home)
+    monkeypatch.setattr(client, "installed", lambda: True)
+    # The app's way: no agy here, whatever this computer has.
+    monkeypatch.setattr(agy, "binary_path", lambda quick=False: None)
+    monkeypatch.setattr(agy, "home", lambda: tmp_path / "antigravity-cli")
     monkeypatch.setattr(client, "send", fake.send)
     monkeypatch.setattr(client, "create", fake.create)
     monkeypatch.setattr(client, "cancel", fake.cancel)
@@ -176,3 +180,12 @@ def test_a_picture_is_saved_where_the_app_keeps_its_own(tmp_path, monkeypatch):
     path = Path(media["uri"])
     assert media["mimeType"] == "image/png" and path.parent == tmp_path / "brain" / "c9" / ".user_uploaded"
     assert path.read_bytes() == b"\x89PNG" and path.suffix == ".png"
+
+
+def test_a_synced_conversations_model_starts_on_the_one_the_app_offers_for_it():
+    from openprogram.runtime.harnesses.antigravity.engine import _starting_model
+    assert _starting_model("pro") == "pro"
+    assert _starting_model("gemini-3.8-flash") == "flash"
+    assert _starting_model("gemini-3.1-flash-lite-preview") == "flash_lite"
+    assert _starting_model("gemini-4-argon") is None
+    assert _starting_model(None) is None

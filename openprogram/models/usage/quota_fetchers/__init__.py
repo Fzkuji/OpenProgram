@@ -63,7 +63,7 @@ TIMEOUT_S = 10.0
 
 REASONS = ("open", "manual", "failure", "key_added")
 
-_MODULES = ("openrouter", "zai", "minimax", "opencode_go", "deepseek")
+_MODULES = ("openrouter", "codex_usage", "zai", "minimax", "opencode_go", "github_copilot", "deepseek")
 
 
 @dataclass

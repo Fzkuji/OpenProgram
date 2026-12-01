@@ -42,6 +42,7 @@ See docs/reference/design/integrations/model-gateway.html.
 
 - **`address.py`** — Where a harness reaches the gateway: this profile's Worker, on loopback
 - **`agent_effort.py`** — The reasoning effort picked in OpenProgram for an agent whose own config can't carry one
+- **`agy_subagent.py`** — Antigravity CLI's subagents and swarm workers moved onto the model set for its subagents
 - **`attribution.py`** — Which agent a gateway request came from, for the usage ledger
 - **`chat_completions.py`** — OpenAI Chat Completions (``POST /v1/chat/completions``) in and out
 - **`claude_subagent.py`** — Claude Code's Explore and Plan subagents moved onto the model set for its subagents

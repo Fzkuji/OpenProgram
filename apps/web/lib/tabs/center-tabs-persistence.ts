@@ -391,14 +391,55 @@ function withoutOversizedFavicons(payload: CenterTabsPersistedPayload): CenterTa
  *  may have replaced or removed the key, and written only if it differs. */
 const lastWrittenCenterTabs = new Map<string, string>();
 
+/** The tab state a commit asked to keep, written once the commits of a
+ *  moment are over (a start or a drag commits many times; at 10N each write
+ *  is about 50 KB), or as the page is hidden or closed. */
+const WRITE_DELAY_MS = 300;
+let pendingState: CenterTabsPersistedState | null = null;
+let pendingKey = "";
+let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+let flushOnHide = false;
+
+export function scheduleCenterTabsPersist(state: CenterTabsPersistedState): void {
+  if (typeof window === "undefined") return;
+  // This document's key now: the state is this window's, whenever it is written.
+  const key = centerTabsStorageKey();
+  if (pendingState && pendingKey !== key) flushCenterTabsPersist();
+  pendingState = state;
+  pendingKey = key;
+  if (!flushOnHide && typeof window.addEventListener === "function") {
+    flushOnHide = true;
+    window.addEventListener("pagehide", flushCenterTabsPersist);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") flushCenterTabsPersist();
+      });
+    }
+  }
+  if (pendingTimer === undefined) pendingTimer = setTimeout(flushCenterTabsPersist, WRITE_DELAY_MS);
+}
+
+/** Write the scheduled tab state now, if any. */
+export function flushCenterTabsPersist(): void {
+  const state = pendingState;
+  if (!state) return;
+  persistCenterTabsPayload(state, pendingKey);
+}
+
+/** Write `state` now; a scheduled write of an older state is dropped. */
 export function persistCenterTabsPayload(
   state: CenterTabsPersistedState,
+  key = centerTabsStorageKey(),
 ): boolean {
+  pendingState = null;
+  if (pendingTimer !== undefined) {
+    clearTimeout(pendingTimer);
+    pendingTimer = undefined;
+  }
   if (typeof window === "undefined") return false;
   // Also cover background title/state updates during the transient native check.
   // Never persist its perspective through an unrelated store write.
   if (typeof document !== "undefined" && document.getElementById("sessionPerspectiveToggle")?.hasAttribute("data-self-update-view")) return false;
-  const key = centerTabsStorageKey();
   try {
     let projected = normalizeCenterTabsPayload({
       version: 2,

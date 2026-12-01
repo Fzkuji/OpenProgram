@@ -191,7 +191,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">Tab、分屏、窗格大小、聚焦的 Tab、后退/前进</th><td>每个窗口一份，存在 <code translate="no">centerTabs:&lt;窗口 id&gt;</code>。窗口只读自己的键，也不监听别的窗口的写入，所以打开、关闭、调整或更改分屏都只留在这个窗口。</td></tr>
+<tr><th scope="row">Tab、分屏、窗格大小、聚焦的 Tab、后退/前进</th><td>每个窗口一份，存在 <code translate="no">centerTabs:&lt;窗口 id&gt;</code>；同一时刻的多次提交在 300 ms 后写一次，页面隐藏或关闭时立即写，Tab 转移当场写。窗口只读自己的键，也不监听别的窗口的写入，所以打开、关闭、调整或更改分屏都只留在这个窗口。</td></tr>
 <tr><th scope="row">新窗口</th><td>只带移进来的 Tab，没有自己的分屏，不继承任何布局。</td></tr>
 <tr><th scope="row">重启</th><td>退出时开着的每个窗口用原来的 id 回来（<code translate="no">session-windows.js</code>），恢复各自的布局。</td></tr>
 <tr><th scope="row">未发送的输入</th><td>每个窗口一份，和布局一样按窗口 id 保存。</td></tr>

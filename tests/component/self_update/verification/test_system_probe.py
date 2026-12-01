@@ -39,7 +39,7 @@ def live(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.operations.worker.lifecycle.current_worker_pid", lambda: flags["pid"])
     monkeypatch.setattr(system_probe, "_PORT", port)
     monkeypatch.setattr(system_routes, "_HEAD_SHA", "2" * 40)
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: SimpleNamespace(list_sessions=lambda **_: [], count_recent_nodes=lambda _: 0))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: SimpleNamespace(list_sessions=lambda **_: []))
     monkeypatch.setattr(doctor, "run_checks", lambda: [
         {"id": fn.__name__, "ok": flags["doctor"], "label": fn.__name__, "detail": "test"} for fn in doctor.CHECKS
     ])

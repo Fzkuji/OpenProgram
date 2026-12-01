@@ -1,0 +1,119 @@
+"""Antigravity's conversations brought in: each turn's model from the conversation's
+database, conversations known only by their row, T3 Code's agy profiles, and the notes
+agy adds after a prompt left out of what the person typed."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+from openprogram.state.store.session.external_import import antigravity
+
+
+def _field(num: int, data: bytes) -> bytes:
+    return _varint(num << 3 | 2) + _varint(len(data)) + data
+
+
+def _varint(n: int) -> bytes:
+    out = b""
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        if not n:
+            return out + bytes([byte])
+        out += bytes([byte | 0x80])
+
+
+def _generator(model: str, step: int) -> bytes:
+    kv = _field(1, b"last_step_index") + _field(2, str(step - 1).encode())
+    return _field(1, _field(19, model.encode()) + _field(20, kv))
+
+
+def _database(home: Path, cid: str, gens: list[bytes]) -> Path:
+    path = home / "conversations" / f"{cid}.db"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    con.executescript("CREATE TABLE steps (idx integer PRIMARY KEY, metadata blob);"
+                      "CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob);")
+    con.executemany("INSERT INTO gen_metadata VALUES (?,?)", list(enumerate(gens)))
+    con.commit()
+    con.close()
+    return path
+
+
+def _transcript(home: Path, cid: str, steps: list[dict]) -> None:
+    path = home / "brain" / cid / antigravity.TRANSCRIPT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [{"step_index": i, "status": "DONE", "created_at": f"2026-11-30T05:06:{i:02d}Z", **s} for i, s in enumerate(steps)]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def _summaries(home: Path, rows: list[tuple]) -> None:
+    con = sqlite3.connect(home / "conversation_summaries.db")
+    con.execute("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text, preview text,"
+                " last_modified_time datetime, workspace_uris text, parent_conversation_id text, agent_name text)")
+    con.executemany("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)", rows)
+    con.commit()
+    con.close()
+
+
+ASK = {"source": "USER_EXPLICIT", "type": "USER_INPUT",
+       "content": "<USER_REQUEST>\n/guide hello\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n<SKILL>The user has "
+                  "explicitly invoked the (guide) skill. Here are its contents:\n# Guide</SKILL>\n</ADDITIONAL_METADATA>"}
+
+
+def test_each_turns_model_is_the_one_its_database_names(tmp_path) -> None:
+    home = tmp_path / "antigravity-cli"
+    _transcript(home, "c1", [ASK,
+                             {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "hi",
+                              "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM"},
+                             {**ASK, "content": "<USER_REQUEST>\nagain\n</USER_REQUEST>"},
+                             {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "there"}])
+    _database(home, "c1", [_generator("gemini-3.8-flash-n", 1), _generator("gemini-4-argon", 3)])
+    [conversation] = antigravity.conversations([home])
+    session = antigravity.parse(conversation)
+    assert [t.user_text for t in session.turns] == ["/guide hello", "again"]
+    assert [t.model for t in session.turns] == ["gemini-3.8-flash", "gemini-4-argon"]
+    assert session.model == "gemini-4-argon"
+
+
+def test_a_placeholder_model_in_the_transcript_is_not_a_model(tmp_path) -> None:
+    home = tmp_path / "antigravity-cli"
+    _transcript(home, "c1", [ASK, {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "hi",
+                                   "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM"}])
+    [conversation] = antigravity.conversations([home])
+    assert antigravity.parse(conversation).model == ""
+
+
+def test_a_conversation_with_only_its_row_is_listed_from_it(tmp_path) -> None:
+    home = tmp_path / "antigravity"
+    _database(home, "old-1", [])
+    _database(home, "sub-1", [])
+    _summaries(home, [("old-1", "", "fix the build", "2026-10-25 09:48:56.074501+00:00",
+                       '["file:///work/proj"]', "", ""),
+                      ("sub-1", "Helper", "", "2026-10-25 09:50:00+00:00", "[]", "old-1", "browser"),
+                      ("gone-1", "No database", "", "2026-10-25 09:50:00+00:00", "[]", "", "")])
+    [conversation] = antigravity.conversations([home])
+    assert conversation.id == "old-1" and conversation.row_only
+    assert conversation.title == "fix the build" and conversation.cwd == "/work/proj"
+    assert conversation.updated_at == datetime(2026, 10, 25, 9, 48, 56, 74501, tzinfo=timezone.utc).timestamp()
+    session = antigravity.parse(conversation)
+    assert session.turns == [] and session.title == "fix the build"
+    assert antigravity.activity(conversation) is None
+
+
+def test_t3_code_profiles_are_among_the_homes(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("ANTIGRAVITY_HOME", raising=False)
+    monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3"))
+    for state, instance in (("userdata", "a1"), ("dev", "b2")):
+        (tmp_path / "t3" / state / "providers" / "antigravity" / instance / "antigravity-acp").mkdir(parents=True)
+    homes = antigravity.default_homes()
+    assert [h.name for h in homes[:3]] == ["antigravity", "antigravity-insiders", "antigravity-cli"]
+    assert homes[3:] == [tmp_path / "t3" / "userdata" / "providers" / "antigravity" / "a1" / "antigravity-acp",
+                         tmp_path / "t3" / "dev" / "providers" / "antigravity" / "b2" / "antigravity-acp"]
+
+
+def test_agys_notes_after_a_prompt_are_not_what_was_typed() -> None:
+    assert antigravity.request_text(ASK["content"]) == "/guide hello"
+    assert antigravity.request_text("look\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>") == "look"

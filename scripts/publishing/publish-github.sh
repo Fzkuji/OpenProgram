@@ -18,8 +18,9 @@
 #   vX.Y.0           a feature release: main and the tag are pushed and the
 #                    Release workflow is dispatched; it builds the installers,
 #                    the runtime layers and the release page. Once it
-#                    finished, publish-updates.py announce vX.Y.0 signs
-#                    channel.json, which every install offers.
+#                    finished, scripts/release/announce-when-built.sh, left
+#                    running in the background, announces it in channel.json
+#                    and every install offers it; nothing is run by hand.
 #   vX.Y.Z (Z > 0), vX.Y.Z.W
 #                    a code-only release: no workflow; the run also signs
 #                    channel.json, then publish-updates.py release-page creates
@@ -378,11 +379,34 @@ publish_site() {
 if test "$feature_release" -eq 1; then
   git tag "$tag" "$main_head"
   OPENPROGRAM_GITHUB_PUBLISH=1 git push origin "refs/tags/$tag:refs/tags/$tag"
+  before="$(gh run list -R Fzkuji/OpenProgram -w release.yml -L 1 --json databaseId --jq '.[0].databaseId // 0')"
   gh workflow run release.yml -R Fzkuji/OpenProgram --ref main -f tag="$tag"
   publish_site
   printf 'tagged %s as %s; the Release workflow builds its installers, runtime layers and release page from here.\n' \
     "$short_main" "$tag"
-  printf 'next, once that workflow finished: python scripts/release/publish-updates.py announce %s\n' "$tag"
+  run=""
+  for _ in $(seq 1 30); do
+    run="$(gh run list -R Fzkuji/OpenProgram -w release.yml -L 1 --json databaseId --jq '.[0].databaseId // 0')"
+    test "$run" != "$before" && break
+    run=""
+    sleep 5
+  done
+  if test -z "$run"; then
+    printf 'the Release workflow run of %s did not show up; announce it with scripts/release/announce-when-built.sh %s <run id>\n' \
+      "$tag" "$tag" >&2
+    exit 1
+  fi
+  # Announced by itself once the run finished; nothing to run afterwards.
+  release_home="${OPENPROGRAM_RELEASE_HOME:-$HOME/.openprogram-release}"
+  mkdir -p "$release_home"
+  announce_log="$release_home/announce-$tag.log"
+  keep_awake=()
+  command -v caffeinate >/dev/null 2>&1 && keep_awake=(caffeinate -i)
+  nohup "${keep_awake[@]}" bash "$repo_root/scripts/release/announce-when-built.sh" "$tag" "$run" \
+    >>"$announce_log" 2>&1 </dev/null &
+  disown
+  printf 'when run %s finished, %s is announced by itself and every App shows NEW within the hour (log: %s)\n' \
+    "$run" "$tag" "$announce_log"
   exit 0
 fi
 

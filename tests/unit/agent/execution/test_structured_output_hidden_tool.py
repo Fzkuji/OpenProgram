@@ -58,8 +58,8 @@ class _UnusedProvider:
 
 
 @pytest.fixture(autouse=True)
-def _responses_contract(monkeypatch):
-    """Each test sees the openai-responses contract (strict tools only) in its own registry.
+def _codex_contract(monkeypatch):
+    """Each test sees the openai-codex contract (strict tools only) in its own registry.
 
     Without this the tests depended on an earlier test in the same process
     having loaded the built-in providers, which xdist does not guarantee.
@@ -67,9 +67,6 @@ def _responses_contract(monkeypatch):
     """
     from openprogram.models.providers.catalog import register
 
-    # Load the built-ins into the real registry first, so nothing in a test
-    # loads them into the test's own registry over the contract below.
-    register.register_builtins()
     monkeypatch.setattr(api_registry, "_registry", {})
     monkeypatch.setattr(api_registry, "_original_registry", {})
     monkeypatch.setattr(api_registry, "_audited_originals", {})
@@ -77,7 +74,7 @@ def _responses_contract(monkeypatch):
     monkeypatch.setattr(api_registry, "_provider_transform", None)
     monkeypatch.setattr(register, "_registered", register._registered)
     register_api_provider(
-        "openai-responses",
+        "openai-codex",
         _UnusedProvider(),
         StructuredOutputCapabilities(strict_tool=True, schema_profile="openai_strict"),
     )
@@ -87,8 +84,8 @@ def _assistant(content) -> AssistantMessage:
     has_calls = any(isinstance(block, ToolCall) for block in content)
     return AssistantMessage(
         content=content,
-        api="openai-responses",
-        provider="openai",
+        api="openai-codex",
+        provider="openai-codex",
         model="fake",
         stop_reason="toolUse" if has_calls else "stop",
         timestamp=int(time.time() * 1000),
@@ -131,8 +128,8 @@ def _config(**overrides) -> AgentLoopConfig:
         "model": Model(
             id="fake",
             name="Fake",
-            api="openai-responses",
-            provider="openai",
+            api="openai-codex",
+            provider="openai-codex",
             base_url="https://example.invalid",
         ),
         "response_format": normalize_response_format(SCHEMA),

@@ -23,3 +23,31 @@ def test_sessions_written_lately_are_not_quiet(tmp_path):
     os.utime(rollout, (now - 60, now - 60))
     assert codex_app.sessions_quiet(tmp_path, now=now)
     assert codex_app.sessions_quiet(tmp_path / "missing", now=now)
+
+
+def test_catalog_entries_carry_what_codex_reads(monkeypatch):
+    """magpie codexcat: the tool search on, parallel calls and summaries for
+    an older Codex, the model's own inputs, auto-review on the entry's model."""
+    import json
+    monkeypatch.setattr(codex_app, "base_instructions", lambda versions: "You are Codex.")
+    text = codex_app.catalog_text("a/text-only", ["0.172.0"], [
+        {"id": "a/text-only", "name": "Text", "context_window": 1000, "vision": False, "input": ["text"],
+         "thinking_levels": ["low", "high"]},
+        {"id": "b/sees", "name": "Sees", "context_window": None, "vision": True, "input": ["text", "image"]}])
+    first, second = json.loads(text)["models"]
+    assert first["supports_search_tool"] and first["supports_parallel_tool_calls"]
+    assert first["supports_reasoning_summaries"] and not second["supports_reasoning_summaries"]
+    assert first["input_modalities"] == ["text"] and second["input_modalities"] == ["text", "image"]
+    assert first["auto_review_model_override"] == "a/text-only"
+
+
+def test_a_launched_codex_reaches_the_loopback_gateway_directly():
+    """magpie codex_proxy.go: reqwest proxies 127.0.0.1 unless NO_PROXY names it by IP."""
+    from openprogram.models.gateway import launch
+    env = {"HTTP_PROXY": "http://proxy:7890", "NO_PROXY": "localhost,.corp"}
+    base = "http://127.0.0.1:18200/gateway/openai/v1"
+    assert launch.proxy_for(base, env) == ("http://proxy:7890", "HTTP_PROXY")
+    direct = launch.direct_env(base, env)
+    assert direct["NO_PROXY"] == direct["no_proxy"] == "localhost,.corp,127.0.0.1,::1"
+    assert launch.proxy_for(base, {**env, **direct}) == ("", "")
+    assert launch.direct_env("https://gateway.example.com/v1", env) == {}

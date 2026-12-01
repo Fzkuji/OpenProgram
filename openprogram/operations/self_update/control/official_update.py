@@ -13,7 +13,10 @@ The desktop App splits the two halves, as other apps do with a download in the
 background and a switch on restart: ``upgrade --prepare`` stops a candidate
 that passed its trial in ``ready``, marked ``held`` and with no controller, and
 the next ``upgrade`` switches to it (:func:`activate_held`). Nothing else moves
-a held update; another update that needs the slot cancels it first.
+a held update; another update that needs the slot cancels it first. That
+``upgrade`` returns once the new version's worker answers, so the App starts
+again on it at once; the checks, probation and commit go on in the update's
+own controller, which rolls back on a failure like any other.
 """
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ from ..versions import pointer as pointers
 from ..versions import store as sealed
 from openprogram.host._platform.runtime_layout import Layout, current_runtime, shell_hosts
 from . import backend
+from . import switch
 from .switch import LiveHost, SwitchController, candidate_version, controlling, take_next
 
 _NO_CONVERSATION = "official-update"
@@ -238,8 +242,33 @@ def activate_held(
         if live.local_tip() != base:
             target.cancel_held("the local line moved after it was prepared")
             return None
-        SwitchController(target, update_id, live, layout).advance(release_hold=True)
-    state = target.load(update_id).state
+        # Up to the new worker answering as the candidate; nothing the owner waits for comes after that.
+        SwitchController(target, update_id, live, layout).advance(release_hold=True, until=UpdatePhase.VERIFYING)
+    current = target.load(update_id)
+    if current.state.phase is UpdatePhase.VERIFYING:
+        _hand_over(update_id, target)
+        return replay.ReplayResult(outcome=replay.ACTIVATED, release=name, version=candidate_version(record),
+                                   message=f"Switched to {name}; its checks finish in the background.")
+    result = _held_outcome(current)
+    if is_terminal(current.state.phase):
+        live.retention()
+        take_next(target)
+        _tell_owner(result)
+    return result
+
+
+def _hand_over(update_id: str, store: SelfUpdateStore) -> None:
+    """The update's own controller takes the rest, as it does after any controller ends."""
+    try:
+        switch.launch(update_id, store=store)
+    except Exception:  # noqa: BLE001 - the new worker's watchdog starts it when no controller holds the update.
+        logging.getLogger(__name__).warning("the update controller was not started here", exc_info=True)
+
+
+def _held_outcome(record: UpdateRecord) -> replay.ReplayResult:
+    """What a held update that ended comes to."""
+    state = record.state
+    name = str(state.detail.get("target") or "the update")
     reason = str(state.detail.get("reason") or state.phase.value)
     if state.phase is UpdatePhase.SUCCEEDED:
         result = replay.ReplayResult(outcome=replay.ACTIVATED, release=name, message=f"Updated to {name}.")
@@ -250,11 +279,12 @@ def activate_held(
         result = replay.ReplayResult(outcome=replay.ABORTED, release=name,
                                      message=f"{name} was not applied, and the installation is unchanged: {reason}")
     result.version = candidate_version(record)
-    if is_terminal(state.phase):
-        live.retention()
-        take_next(target)
-        _tell_owner(result)
     return result
+
+
+def tell_held_result(record: UpdateRecord) -> None:
+    """The controller that finished a handed-over update tells the owner how it ended."""
+    _tell_owner(_held_outcome(record))
 
 
 def _installed_shell_hosts(layout: Layout, version: str) -> bool:
@@ -353,4 +383,5 @@ def apply_update(
     return fetch.update(found=found, say=say, trusted_keys=trusted_keys), _about(None, found)
 
 
-__all__ = ["PREPARED", "apply_update", "prepare_update", "activate_held", "apply_plan", "describe_held", "held_update"]
+__all__ = ["PREPARED", "apply_update", "prepare_update", "activate_held", "apply_plan", "describe_held", "held_update",
+           "tell_held_result"]

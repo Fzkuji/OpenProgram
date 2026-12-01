@@ -300,7 +300,10 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
     ``require_loaded`` additionally requires the worker's startup revision to
     equal the installed one, i.e. the process restarted onto these files.
     ``through_health`` stops after identity and ``/healthz``, for a question
-    that is only whether this worker is up and who it is.
+    that is only whether this worker is up and who it is. With an
+    ``observation_entry`` the result also carries ``doctor``: each doctor row
+    the probe read mapped to whether it was OK, the baseline for the
+    regression rule (empty through health).
     """
     import httpx
     from openprogram.host.security.backend_endpoint import read_active_web_access, read_web_token, create_owner_challenge_proof
@@ -397,6 +400,7 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
                     raise ValueError
                 return pid, observed_revision
 
+            doctor_rows: dict[str, bool] = {}
             stage = "identity"
             pid, observed_revision = identity()
             stage = "health"
@@ -412,6 +416,8 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
                 rows = doctor.get("results")
                 if not isinstance(rows, list) or not rows:
                     raise ValueError
+                doctor_rows = {row["id"]: row.get("ok") is True for row in rows
+                               if isinstance(row, dict) and isinstance(row.get("id"), str)}
                 if target.doctor_baseline is not None:
                     current = {row.get("id"): row.get("ok") is True for row in rows if isinstance(row, dict)}
                     if any(was_ok and current.get(row_id) is not True
@@ -454,6 +460,7 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
                 "worker_pid": pid, "verified_at": time.time(),
                 "checks": {name: not through_health or name in {"runtime_revision", "owner_auth", "health"}
                            for name in SYSTEM_CHECKS}}
-        return gate if observation_entry is None else {"system_gate": gate, "observation": observation}
+        return gate if observation_entry is None else {"system_gate": gate, "observation": observation,
+                                                       "doctor": doctor_rows}
     except Exception:
         raise SystemProbeError(f"system probe failed: {stage}") from None

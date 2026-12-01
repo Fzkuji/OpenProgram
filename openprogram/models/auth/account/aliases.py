@@ -1,8 +1,9 @@
 """Provider alias table — short names users type on the CLI.
 
-The canonical provider id matches the catalogue's naming (``anthropic``,
-``amazon-bedrock``); on the CLI people type spoken-word shortcuts
-(``claude``, ``gemini``, ``bedrock``). This module resolves those shortcuts.
+The canonical provider id matches OpenAI's official naming where one
+exists (``openai-codex``, ``gemini-subscription``, ``github-copilot``);
+on the CLI people type spoken-word shortcuts (``codex``, ``claude``,
+``gemini``, ``copilot``). This module resolves those shortcuts.
 
 Design:
 
@@ -21,10 +22,17 @@ from __future__ import annotations
 
 _ALIASES: dict[str, str] = {
     # Spoken-word shortcuts
+    "codex": "openai-codex",
     "claude": "anthropic",
-    "gemini": "google",
+    "gemini": "gemini-subscription",
+    "copilot": "github-copilot",
     "bedrock": "amazon-bedrock",
+    # Common typos / dropped hyphens
+    "openai-codex-cli": "openai-codex",
     "claude-max": "claude-code",
+    "grok-subscription": "xai-subscription",
+    "gemini-cli": "gemini-subscription",
+    "github-copilot-cli": "github-copilot",
     # Keep identity mappings so round-tripping through resolve is safe.
     # (Canonical ids go through unchanged.)
 }

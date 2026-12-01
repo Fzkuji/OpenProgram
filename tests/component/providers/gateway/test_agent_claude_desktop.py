@@ -401,3 +401,23 @@ def test_desktop_pointed_at_the_https_address(home, monkeypatch) -> None:
     assert _json(home.prof)["inferenceGatewayBaseUrl"] == "http://127.0.0.1:18100/gateway/anthropic"
     # no allowlist of SSH hosts is written: that policy is the user's
     assert "sshHostAllowlist" not in _json(home.prof)
+
+
+def test_the_code_tabs_claude_code_is_told_each_listed_models_window(home) -> None:
+    """Desktop's Code tab runs Claude Code on ~/.claude/settings.json with every model it
+    lists: each below the largest gets its own window there, and goes again on disconnect
+    (magpie desktopPlan)."""
+    from openprogram.models.gateway import desktop
+    from openprogram.models.gateway.agents import claude_code
+    home.dir.mkdir(parents=True)
+    settings = claude_code.config_path()
+    _write(settings, '{"theme": "dark"}\n')
+    _on()
+    data = _json(settings)
+    ids = {str(entry["id"]): row for row, entry in zip(ROWS, desktop.models(ROWS, {}, True))}
+    assert data["theme"] == "dark" and data["autoCompactWindow"] == 1_000_000
+    windows = {name.lower(): entry["autoCompactWindow"] for name, entry in data["modelSettings"].items()}
+    deepseek = next(i for i, row in ids.items() if row["id"] == "deepseek/deepseek-chat")
+    assert windows[claude_code.budget_key(deepseek)] == 128000
+    _off()
+    assert _json(settings) == {"theme": "dark"}

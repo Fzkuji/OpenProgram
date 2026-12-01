@@ -1,9 +1,11 @@
 "use client";
 
-// Settings → Third-Party Harnesses: Claude Code and Codex sessions on this
-// computer, read from their own files by the Worker
+// Settings → Third-Party Harnesses: Claude Code's, Codex's and Antigravity's
+// (agy's and the app's) sessions on this computer, read from their own files by the Worker
 // (openprogram/models/usage/harnesses, GET /api/usage/harnesses). Kept apart
-// from Token Usage so their cost never mixes with OpenProgram's own.
+// from Token Usage so their cost never mixes with OpenProgram's own. Sessions
+// move to OpenProgram's trash and back from here (sessions.tsx,
+// POST /api/usage/harnesses/delete, /restore, /purge).
 
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Blocks } from "lucide-react";
@@ -16,42 +18,21 @@ import { StackedBarChart, type StackPoint } from "../token-usage/stacked-bar-cha
 import { ProviderIcon } from "../providers/icons/provider-icon";
 import local from "./harnesses.module.css";
 import { HarnessModels } from "./harness-models";
+import { ICON, SelectionBar, SessionList, TrashList, sessionKey, type Session, type Totals, type Trashed } from "./sessions";
 import { Button } from "@/components/ui/button";
-import { CopyButton } from "@/components/ui/copy-button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ManageEmptyState, ManageSubnav } from "@/components/ui/manage-page";
 import { SearchInput } from "@/components/ui/search-input";
 import { HoverTip } from "@/components/ui/tooltip";
-import { refreshSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { showToast } from "@/lib/format-utils/toast";
+import { jsonFetch } from "@/lib/net/fetch-client";
+import { refreshSettings, setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
 import { HARNESSES_URL } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
-
-type Totals = {
-  calls: number;
-  input_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
-  output_tokens: number;
-  total_tokens: number;
-  cost: number;
-  unpriced_calls: number;
-};
 
 type AgentRow = Totals & { agent: string; label: string; sessions: number };
 type ModelRow = Totals & { agent: string; model: string };
 type ClientRow = Totals & { agent: string; client: string };
-type Session = Totals & {
-  agent: string;
-  id: string;
-  title: string;
-  first_prompt: string;
-  cwd: string;
-  branch: string;
-  client: string;
-  models: string[];
-  first_ts: number;
-  last_ts: number;
-  resume: string;
-};
 type Quota = {
   agent: string;
   observed_at: number;
@@ -67,22 +48,33 @@ type Report = {
   trend: { day: string; agents: Record<string, { total_tokens: number; cost: number }> }[];
   quota: Quota[];
   sessions: Session[];
+  trash?: Trashed[];
 };
 
 const DAYS = 30;
-const SHOWN = 20;
 /** Re-read while the page is open: the Worker reads only what was appended. */
 const REREAD_MS = 10_000;
+/** How long the Undo of a move to the trash stays up. */
+const UNDO_MS = 6_000;
+/** The segment that lists the trash. */
+const TRASH = "trash";
 
-/** Each harness's mark: the maker whose models it runs. */
-const ICON: Record<string, string> = { claude_code: "anthropic", codex: "openai" };
+type Moved = { moved: Trashed[]; refused: { id: string; reason: string }[] };
 
 function cost(value: number, unpriced: number): string {
   return fmtCost(value) + (unpriced > 0 ? "+" : "");
 }
 
-function folder(path: string): string {
-  return path.split("/").filter(Boolean).pop() ?? "";
+/** Put trashed sessions back, then read the page again. */
+async function restoreAll(keys: string[]): Promise<void> {
+  for (const key of keys) {
+    try {
+      await jsonFetch("/api/usage/harnesses/restore", { method: "POST", body: JSON.stringify({ key }) });
+    } catch (e) {
+      console.warn("session not restored", key, e);
+    }
+  }
+  await refreshSettings(HARNESSES_URL);
 }
 
 function dayStart(day: string): number {
@@ -97,7 +89,11 @@ export function ThirdPartyHarnessesSection() {
   const [query, setQuery] = useState("");
   // The field takes each key at once; the session list filters a render behind.
   const listQuery = useDeferredValue(query);
-  const [all, setAll] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [emptying, setEmptying] = useState(false);
+  // The models and apps tables follow the harness picked; the Trash segment shows them all.
+  const shownAgent = agent === TRASH ? "" : agent;
 
   useEffect(() => {
     const timer = window.setInterval(() => void refreshSettings(HARNESSES_URL), REREAD_MS);
@@ -118,6 +114,9 @@ export function ThirdPartyHarnessesSection() {
     "codex_cli_rs": text("Terminal", "终端"),
     "codex_exec": "codex exec",
     "codex_vscode": "VS Code",
+    "t3code": "T3 Code",
+    "app": text("Antigravity app", "Antigravity 桌面版"),
+    "insiders": "Antigravity Insiders",
   }[client] ?? client);
 
   const points = useMemo<StackPoint[]>(() => {
@@ -134,29 +133,92 @@ export function ThirdPartyHarnessesSection() {
   const sessions = useMemo(() => {
     const q = listQuery.trim().toLowerCase();
     return (data?.sessions ?? []).filter((s) =>
-      (!agent || s.agent === agent)
+      (!shownAgent || s.agent === shownAgent)
       && (!q || [s.title, s.first_prompt, s.cwd, s.branch, ...s.models].some((v) => v.toLowerCase().includes(q))));
-  }, [data, agent, listQuery]);
+  }, [data, shownAgent, listQuery]);
+  const trash = useMemo(() => {
+    const q = listQuery.trim().toLowerCase();
+    return (data?.trash ?? []).filter((t) => !q || [t.title, t.cwd].some((v) => v.toLowerCase().includes(q)));
+  }, [data, listQuery]);
 
-  const ago = (ts: number) => {
-    const s = Date.now() / 1000 - ts;
-    if (s < 3600) return text(`${Math.max(1, Math.round(s / 60))}m ago`, `${Math.max(1, Math.round(s / 60))} 分钟前`);
-    if (s < 86400) return text(`${Math.round(s / 3600)}h ago`, `${Math.round(s / 3600)} 小时前`);
-    return text(`${Math.round(s / 86400)}d ago`, `${Math.round(s / 86400)} 天前`);
-  };
+  function select(keys: string[], on: boolean) {
+    setSelected((cur) => {
+      const next = new Set(cur);
+      for (const key of keys) {
+        if (on) next.add(key);
+        else next.delete(key);
+      }
+      return next;
+    });
+  }
+
+  function stopSelecting() {
+    setSelecting(false);
+    setSelected(new Set());
+  }
+
+  // Moved at once, nothing asked: the toast's Undo (or Restore in the Trash) puts them back.
+  async function moveToTrash(picked: Session[]) {
+    const byAgent = new Map<string, string[]>();
+    for (const s of picked) byAgent.set(s.agent, [...(byAgent.get(s.agent) ?? []), s.id]);
+    const moved: Trashed[] = [];
+    for (const [harness, ids] of byAgent) {
+      try {
+        const out = await jsonFetch<Moved>("/api/usage/harnesses/delete", { method: "POST", body: JSON.stringify({ agent: harness, ids }) });
+        moved.push(...out.moved);
+      } catch (e) {
+        console.warn("sessions not moved to the trash", e);
+      }
+    }
+    stopSelecting();
+    if (moved.length > 0) {
+      const gone = new Set(moved.map(sessionKey));
+      setCachedSettings<Report>(HARNESSES_URL, (prev) => prev && {
+        ...prev,
+        sessions: prev.sessions.filter((s) => !gone.has(sessionKey(s))),
+        trash: [...moved, ...(prev.trash ?? [])],
+      });
+      const keys = moved.map((t) => t.key);
+      showToast(
+        moved.length === 1
+          ? text("Moved 1 session to Trash", "已将 1 个会话移到回收站")
+          : text(`Moved ${moved.length} sessions to Trash`, `已将 ${moved.length} 个会话移到回收站`),
+        { duration: UNDO_MS, action: { label: text("Undo", "撤销"), run: () => void restoreAll(keys) } },
+      );
+    }
+    // Refused ones (started running since the list was read) come back with their reason.
+    await refreshSettings(HARNESSES_URL);
+  }
+
+  async function restore(entry: Trashed) {
+    setCachedSettings<Report>(HARNESSES_URL, (prev) => prev && { ...prev, trash: (prev.trash ?? []).filter((t) => t.key !== entry.key) });
+    await restoreAll([entry.key]);
+  }
+
+  async function emptyTrash() {
+    setEmptying(false);
+    setCachedSettings<Report>(HARNESSES_URL, (prev) => prev && { ...prev, trash: [] });
+    try {
+      await jsonFetch("/api/usage/harnesses/purge", { method: "POST", body: JSON.stringify({ all: true }) });
+    } catch (e) {
+      console.warn("trash not emptied", e);
+    }
+    await refreshSettings(HARNESSES_URL);
+  }
   const when = (ts: number) => new Date(ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const estimateTip = text("At API list prices, not your subscription bill", "按 API 价格估算，不是订阅账单");
 
   const empty = data && data.agents.every((a) => a.calls === 0);
-  const models = (data?.by_model ?? []).filter((r) => !agent || r.agent === agent);
-  const clients = (data?.by_client ?? []).filter((r) => !agent || r.agent === agent);
+  const models = (data?.by_model ?? []).filter((r) => !shownAgent || r.agent === shownAgent);
+  const clients = (data?.by_client ?? []).filter((r) => !shownAgent || r.agent === shownAgent);
+  const trashCount = data?.trash?.length ?? 0;
 
   return (
     <SettingsPage
       title={text("Third-Party Harnesses", "第三方 Harness")}
       description={text(
-        "The models Claude Code and Codex on this computer run on, and their sessions, read from their own files.",
-        "本机 Claude Code 和 Codex 使用的模型，以及从它们自己的文件读取的会话。",
+        "The models Claude Code, Codex and Antigravity on this computer run on, and their sessions, read from their own files.",
+        "本机 Claude Code、Codex 和 Antigravity 使用的模型，以及从它们自己的文件读取的会话。",
       )}
       bodyClassName={usage.usagePage}
     >
@@ -176,10 +238,10 @@ export function ThirdPartyHarnessesSection() {
         <ManageEmptyState
           compact
           icon={<Blocks />}
-          title={text("No Claude Code or Codex sessions", "没有 Claude Code 或 Codex 会话")}
+          title={text("No Claude Code, Codex or Antigravity sessions", "没有 Claude Code、Codex 或 Antigravity 会话")}
           description={text(
-            `Sessions from the last ${DAYS} days in ~/.claude and ~/.codex show here.`,
-            `~/.claude 和 ~/.codex 里最近 ${DAYS} 天的会话会显示在这里。`,
+            `Sessions from the last ${DAYS} days in ~/.claude, ~/.codex and ~/.gemini show here.`,
+            `~/.claude、~/.codex 和 ~/.gemini 里最近 ${DAYS} 天的会话会显示在这里。`,
           )}
         />
       )}
@@ -255,46 +317,70 @@ export function ThirdPartyHarnessesSection() {
           </div>
 
           <ManageSubnav
-            className={usage.dimSubnav}
-            tabs={[{ id: "", label: text("All", "全部") }, ...data.agents.map((a) => ({ id: a.agent, label: a.label }))]}
+            className={`${usage.dimSubnav} ${local.subnav}`}
+            tabs={[
+              { id: "", label: text("All", "全部") },
+              ...data.agents.map((a) => ({ id: a.agent, label: a.label, count: a.sessions || undefined })),
+              { id: TRASH, label: text("Trash", "回收站"), count: trashCount || undefined },
+            ]}
             activeTab={agent}
-            onTabChange={(id) => { setAgent(id); setAll(false); }}
+            onTabChange={(id) => { setAgent(id); stopSelecting(); }}
             ariaLabel={text("Harness", "Harness")}
             panelId="harness-sessions"
-            end={<SearchInput value={query} onChange={setQuery} placeholder={text("Search sessions", "搜索会话")} className={local.search} />}
+            end={
+              <>
+                <SearchInput value={query} onChange={setQuery} placeholder={text("Search sessions", "搜索会话")} className={local.search} />
+                {agent === TRASH ? (
+                  <Button variant="ghost" size="sm" disabled={trashCount === 0} onClick={() => setEmptying(true)}>
+                    {text("Empty Trash…", "清空回收站…")}
+                  </Button>
+                ) : (
+                  <Button variant="ghost" size="sm" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
+                    {selecting ? text("Done", "完成") : text("Select", "选择")}
+                  </Button>
+                )}
+              </>
+            }
           />
 
           <div className={usage.section} id="harness-sessions" role="tabpanel">
-            <h3 className={usage.sectionTitle}>{text("Sessions", "会话")}</h3>
-            {sessions.length === 0 ? (
+            <h3 className={usage.sectionTitle}>{agent === TRASH ? text("Trash", "回收站") : text("Sessions", "会话")}</h3>
+            {agent === TRASH ? (
+              <TrashList trash={trash} label={label} onRestore={(t) => void restore(t)} />
+            ) : sessions.length === 0 ? (
               <div className={usage.muted}>{text("No sessions match.", "没有匹配的会话。")}</div>
             ) : (
-              <div className={local.sessions}>
-                {(all ? sessions : sessions.slice(0, SHOWN)).map((s) => (
-                  <div key={`${s.agent}:${s.id}`} className={local.session}>
-                    <ProviderIcon id={ICON[s.agent] ?? s.agent} size={18} />
-                    <div className={local.sessionMain}>
-                      <div className={local.sessionTitle}>{s.title || text("Untitled session", "未命名会话")}</div>
-                      <div className={local.sessionMeta}>
-                        {[folder(s.cwd), s.branch, s.models.slice(0, 2).join(", "), clientName(s.client), ago(s.last_ts)].filter(Boolean).join(" · ")}
-                      </div>
-                    </div>
-                    <div className={`${local.sessionNum} ${local.sessionTokens}`}>
-                      {fmtNum(s.total_tokens)}
-                      <div className={local.sessionMeta}>{text(`${s.calls.toLocaleString()} calls`, `${s.calls.toLocaleString()} 次调用`)}</div>
-                    </div>
-                    <div className={local.sessionNum}>{cost(s.cost, s.unpriced_calls)}</div>
-                    <CopyButton value={s.resume} label={text("Copy the command that continues it", "复制继续这个会话的命令")} size="icon-sm" />
-                  </div>
-                ))}
-              </div>
+              <SessionList
+                sessions={sessions}
+                selecting={selecting}
+                selected={selected}
+                onSelect={select}
+                onDelete={(picked) => void moveToTrash(picked)}
+                clientName={clientName}
+                label={label}
+              />
             )}
-            {!all && sessions.length > SHOWN && (
-              <Button variant="ghost" size="sm" className={local.more} onClick={() => setAll(true)}>
-                {text(`Show all ${sessions.length}`, `显示全部 ${sessions.length} 个`)}
-              </Button>
+            {selecting && agent !== TRASH && (
+              <SelectionBar
+                count={sessions.filter((s) => selected.has(sessionKey(s))).length}
+                onCancel={stopSelecting}
+                onDelete={() => void moveToTrash(sessions.filter((s) => selected.has(sessionKey(s))))}
+              />
             )}
           </div>
+          {emptying && (
+            <ConfirmDialog
+              title={text("Empty the trash?", "清空回收站？")}
+              description={text(
+                `${trashCount} deleted ${trashCount === 1 ? "session is" : "sessions are"} erased for good. This can't be undone.`,
+                `回收站里的 ${trashCount} 个会话会被彻底删除，无法恢复。`,
+              )}
+              confirmLabel={text("Empty Trash", "清空回收站")}
+              destructive
+              onConfirm={() => void emptyTrash()}
+              onCancel={() => setEmptying(false)}
+            />
+          )}
 
           {models.length > 0 && (
             <div className={usage.section}>

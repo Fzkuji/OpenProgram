@@ -3,7 +3,8 @@
 Kept apart from ``usage.db`` so a third-party harness's cost never reaches
 OpenProgram's own budgets. A call's key is global across files, so a line
 copied into a resumed or forked session counts once: copies keep the
-largest value of each token kind and the earliest time.
+largest value of each token kind and the earliest time, and the model the
+latest read names (an Antigravity step's model is written after the step).
 """
 from __future__ import annotations
 
@@ -82,6 +83,13 @@ class Batch:
                 continue
             row[key] = value
 
+    def relocate(self, session_id: str, cwd: str) -> None:
+        """The session moved to ``cwd`` (Claude Code's ``/cd``): its folder from now on,
+        over the one it started in."""
+        if session_id and cwd:
+            row = self.sessions.setdefault(session_id, {})
+            row["cwd"], row["moved"] = cwd, True
+
     def observe_quota(self, observed_at: float, data: dict) -> None:
         if self.quota is None or observed_at >= self.quota[0]:
             self.quota = (observed_at, data)
@@ -137,6 +145,7 @@ class Store:
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(agent, key) DO UPDATE SET
                        ts = min(ts, excluded.ts),
+                       model = excluded.model,
                        input = max(input, excluded.input),
                        cache_read = max(cache_read, excluded.cache_read),
                        cache_write = max(cache_write, excluded.cache_write),
@@ -152,12 +161,12 @@ class Store:
                        ON CONFLICT(agent, id) DO UPDATE SET
                            name = coalesce(excluded.name, name),
                            first_prompt = coalesce(first_prompt, excluded.first_prompt),
-                           cwd = coalesce(cwd, excluded.cwd),
+                           cwd = CASE WHEN ? THEN excluded.cwd ELSE coalesce(cwd, excluded.cwd) END,
                            branch = coalesce(excluded.branch, branch),
                            client = coalesce(client, excluded.client),
                            path = coalesce(excluded.path, path)""",
                     (batch.agent, sid, f.get("name"), f.get("first_prompt"), f.get("cwd"),
-                     f.get("branch"), f.get("client"), f.get("path")),
+                     f.get("branch"), f.get("client"), f.get("path"), bool(f.get("moved"))),
                 )
             if batch.quota is not None:
                 observed_at, data = batch.quota

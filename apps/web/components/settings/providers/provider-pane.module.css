@@ -118,6 +118,12 @@
   padding: 2px;
   box-sizing: border-box;
 }
+/* A brand plate (the 40px Add provider tiles): the vendor's own white or
+ * black, the same on every theme, so a black mark stays visible on a dark
+ * card. */
+.providerIcon[data-plate] { border-radius: var(--radius-lg); }
+.providerIcon[data-plate="light"] { background: white; }
+.providerIcon[data-plate="dark"] { background: black; }
 .providerIcon img {
   width: 100%;
   height: 100%;

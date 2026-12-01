@@ -206,6 +206,32 @@ def test_anthropic_request_reaches_the_provider_as_openprogram_context(client, p
     assert options.api_key is None and options.headers is None
 
 
+def test_claude_code_system_turns_reach_the_model_where_they_stand(client, provider) -> None:
+    """Claude Code's mid-conversation ``role: "system"`` turns: instructions,
+    added tools and a per-turn effort."""
+    provider.replies.append([("text", "ok")])
+    body = {
+        "model": REF, "max_tokens": 1000, "stream": True,
+        "tools": [{"name": "read", "description": "Read a file", "input_schema": {"type": "object"}}],
+        "messages": [
+            {"role": "user", "content": "start"},
+            {"role": "assistant", "content": [{"type": "text", "text": "started"}]},
+            {"role": "system", "content": "Plan mode is on.", "clear_at": "next_user_message"},
+            {"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "tool_definition", "definition": {
+                "name": "grep", "description": "Search files", "input_schema": {"type": "object"}}}}]},
+            {"role": "system", "content": [], "output_config": {"effort": "high"}},
+            {"role": "user", "content": [{"type": "text", "text": "go on"}]},
+        ],
+    }
+    response = client.post("/gateway/anthropic/v1/messages", json=body)
+    assert response.status_code == 200
+    context, options = provider.calls[0]
+    assert [t.name for t in context.tools] == ["read", "grep"]
+    first, assistant, follow = context.messages
+    assert [b.text for b in follow.content] == ["<system-reminder>\nPlan mode is on.\n</system-reminder>", "go on"]
+    assert options.reasoning == "high"
+
+
 def test_unsigned_thinking_never_goes_to_an_anthropic_model() -> None:
     from openprogram.models.gateway.conversion import thinking_for
 
@@ -307,7 +333,8 @@ def test_responses_request_and_stream(client, provider) -> None:
     events = _sse(client.post("/gateway/openai/v1/responses", json=body).text)
     context, options = provider.calls[0]
     assert context.system_prompt == "You are Codex.\n\nSandbox: none."
-    assert [t.name for t in context.tools] == ["shell", "apply_patch"]
+    # the web search, which this provider can't run, is OpenProgram's own
+    assert [t.name for t in context.tools] == ["shell", "apply_patch", "web_search"]
     assert "start: patch" in context.tools[1].description
     user, assistant, result = context.messages
     assert assistant.content[0].arguments == {"command": ["pwd"]}

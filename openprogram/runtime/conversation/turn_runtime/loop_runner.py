@@ -1263,7 +1263,7 @@ def _agent_loop_config(req, *, agent_profile, model, transform_context,
         convert_to_llm=_default_convert_to_llm,
         transform_context=transform_context,
         # Pass session_id so providers that support it
-        # (openai_responses/azure) set prompt_cache_key on
+        # (openai_codex/openai_responses/azure) set prompt_cache_key on
         # every request. Without it OpenAI prompt cache can only match
         # the anonymous static prefix (~ instructions), so longer
         # conversations sit at ~10-20% hit rate even though the message

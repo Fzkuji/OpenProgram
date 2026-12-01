@@ -1,19 +1,20 @@
 <title>Third-Party Harnesses</title>
-<meta name="description" content="How OpenProgram watches the Claude Code and Codex sessions on this computer: which files it reads, how calls are counted once, how they are priced, and what the Third-Party Harnesses page shows. Decisions taken from magpie, Paseo and T3 Code.">
+<meta name="description" content="How OpenProgram watches the Claude Code, Codex and Antigravity sessions on this computer: which files it reads, how calls are counted once, how they are priced, how sessions move to its trash and back, and what the Third-Party Harnesses page shows. Decisions taken from magpie, Paseo and T3 Code.">
 <meta name="covers" content="openprogram/models/usage/harnesses/">
 <h1>Third-Party Harnesses</h1>
 
-<p>Claude Code and Codex write every session to files on this computer. OpenProgram reads those files and shows the sessions, tokens and estimated cost, plus the Codex plan quota its app-server last reported.</p>
-<p>Reading changes no harness's configuration, sits in no request path and sends nothing anywhere. Running a harness on OpenProgram's models is the <a href="model-gateway.html">Model Gateway</a>.</p>
+<p>Claude Code, Codex and Antigravity (its app and its <code translate="no">agy</code> command) write every session to files on this computer. OpenProgram reads those files and shows the sessions, tokens and estimated cost, plus the Codex plan quota its app-server last reported.</p>
+<p>Reading changes no harness's configuration, sits in no request path and sends nothing anywhere. The only files it moves are a session's, when the person moves it to OpenProgram's trash (<a href="#manage">Managing sessions</a>). Running a harness on OpenProgram's models is the <a href="model-gateway.html">Model Gateway</a>.</p>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Where</th></tr></thead>
 <tbody>
-<tr><th scope="row">Readers</th><td><code translate="no">openprogram/models/usage/harnesses/claude_code.py</code>, <code translate="no">codex.py</code></td></tr>
+<tr><th scope="row">Readers</th><td><code translate="no">openprogram/models/usage/harnesses/claude_code.py</code>, <code translate="no">codex.py</code>, <code translate="no">agy.py</code>, <code translate="no">antigravity.py</code>; Antigravity's databases in <code translate="no">openprogram/state/store/session/external_import/antigravity_db.py</code></td></tr>
 <tr><th scope="row">Incremental reading</th><td><code translate="no">openprogram/state/store/appended_lines.py</code></td></tr>
 <tr><th scope="row">Index</th><td><code translate="no">openprogram/models/usage/harnesses/store.py</code>, <code translate="no">&lt;state&gt;/harnesses.db</code></td></tr>
 <tr><th scope="row">Prices</th><td><code translate="no">openprogram/models/usage/harnesses/pricing.py</code></td></tr>
 <tr><th scope="row">Report</th><td><code translate="no">openprogram/models/usage/harnesses/report.py</code>, <code translate="no">GET /api/usage/harnesses</code></td></tr>
+<tr><th scope="row">Trash</th><td><code translate="no">openprogram/models/usage/harnesses/manage.py</code>, <code translate="no">POST /api/usage/harnesses/delete</code>, <code translate="no">/restore</code>, <code translate="no">/purge</code>, <code translate="no">GET /api/usage/harnesses/session</code></td></tr>
 <tr><th scope="row">Page</th><td><code translate="no">apps/web/components/settings/third-party-harnesses/</code></td></tr>
 </tbody>
 </table>
@@ -41,8 +42,10 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Harness</th><th scope="col">Read</th></tr></thead>
 <tbody>
-<tr><th scope="row">Claude Code</th><td><code translate="no">$CLAUDE_CONFIG_DIR</code> or <code translate="no">~/.claude</code>: <code translate="no">projects/&lt;folder&gt;/&lt;session&gt;.jsonl</code>, and every <code translate="no">*.jsonl</code> under <code translate="no">&lt;session&gt;/subagents/</code> except a workflow's <code translate="no">journal.jsonl</code></td></tr>
+<tr><th scope="row">Claude Code</th><td>Every Claude config folder: <code translate="no">$CLAUDE_CONFIG_DIR</code> or <code translate="no">~/.claude</code> first, then each folder in the home folder or beside the main one whose name starts with <code translate="no">claude</code> and that holds <code translate="no">projects/</code>, or one such folder a level down (<code translate="no">~/.claude-work</code>, <code translate="no">~/.claude-profiles/work</code>); and the Claude app's Cowork folders, <code translate="no">local-agent-mode-sessions/*/*/local_*/.claude</code>, counted with app <code translate="no">claude-desktop</code>. In each: <code translate="no">projects/&lt;folder&gt;/&lt;session&gt;.jsonl</code>, and every <code translate="no">*.jsonl</code> under <code translate="no">&lt;session&gt;/subagents/</code> except a workflow's <code translate="no">journal.jsonl</code>. A session id in two folders is one session, from the newest file</td></tr>
 <tr><th scope="row">Codex</th><td><code translate="no">$CODEX_HOME</code> or <code translate="no">~/.codex</code>: <code translate="no">rollout-*.jsonl</code> and <code translate="no">rollout-*.jsonl.zst</code> under <code translate="no">sessions/</code> and <code translate="no">archived_sessions/</code>; names from <code translate="no">session_index.jsonl</code></td></tr>
+<tr><th scope="row">agy</th><td><code translate="no">~/.gemini/antigravity-cli</code> and each T3 Code agy profile (<code translate="no">~/.t3/{userdata,dev}/providers/antigravity/*/antigravity-acp</code>): <code translate="no">brain/&lt;id&gt;/.system_generated/logs/transcript_full.jsonl</code>, <code translate="no">conversations/&lt;id&gt;.db</code> and <code translate="no">conversation_summaries.db</code></td></tr>
+<tr><th scope="row">Antigravity app</th><td><code translate="no">~/.gemini/antigravity</code>: each conversation's <code translate="no">.db</code>; Insiders' apart as <code translate="no">insiders-&lt;id&gt;</code></td></tr>
 </tbody>
 </table>
 <p>The first scan skips files last changed more than 92 days ago. A home reached twice through a link is read once.</p>
@@ -52,6 +55,7 @@
 <dt>Mark</dt><dd>Per file: size, modification time, the offset after its last complete line, and a hash of the 64 bytes before that offset.</dd>
 <dt>Resume</dt><dd>A file that grew and whose 64 bytes still match is read from the offset; one that shrank or changed is read from the start.</dd>
 <dt>Partial line</dt><dd>A last line without its newline waits for the next scan.</dd>
+<dt>Databases</dt><dd>An Antigravity conversation is read whole again when its transcript, its <code translate="no">.db</code> or that database's write-ahead log changes.</dd>
 <dt>Archive</dt><dd>A zstd archive is read whole, and again only when its size or time changes.</dd>
 <dt>Markers</dt><dd>A line is parsed only when it holds a marker (<code translate="no">"usage"</code>, <code translate="no">token_count</code>, a title record), so tool output and images are skipped as bytes.</dd>
 <dt>Timing</dt><dd>The Worker scans at start, in the background, and again when the page asks and the last scan is older than 5 seconds; one scan at a time. The open page asks every 10 seconds.</dd>
@@ -63,12 +67,14 @@
 <thead><tr><th scope="col">Harness</th><th scope="col">One call is</th></tr></thead>
 <tbody>
 <tr><th scope="row">Claude Code</th><td>An <code translate="no">assistant</code> line with <code translate="no">message.usage</code>, keyed <code translate="no">message.id</code> + <code translate="no">requestId</code>. Claude Code repeats the usage on each content block and copies lines into resumed and forked sessions; copies keep the largest value of each token kind and the earliest time. Model <code translate="no">&lt;synthetic&gt;</code> is not a call.</td></tr>
-<tr><th scope="row">Codex</th><td>A <code translate="no">token_usage_record</code>, keyed by its <code translate="no">response_id</code>. A file without them counts each <code translate="no">token_count</code>'s <code translate="no">last_token_usage</code>, skipping one whose running total did not move, keyed by its time and size so a fork's copied history counts once.</td></tr>
+<tr><th scope="row">Codex</th><td>A <code translate="no">token_usage_record</code>, keyed by its <code translate="no">response_id</code>. A file without them counts each <code translate="no">token_count</code>'s <code translate="no">last_token_usage</code>, skipping one whose running total did not move, keyed by its time and size. A fork's head copied from its parent counts once (matched by the two counters until the fork's own first turn), a <code translate="no">compacted</code> line's <code translate="no">latest_token_usage_record</code> once, and a subagent's calls count toward its lead (magpie's <code translate="no">codex_fork.go</code>).</td></tr>
+<tr><th scope="row">agy</th><td>A model step of the transcript, keyed by conversation and step: input less cache reads, cache reads, output with thoughts</td></tr>
+<tr><th scope="row">Antigravity app</th><td>A step whose metadata in the conversation's <code translate="no">.db</code> carries usage (field 9: 2 input, 3 output, 4 cache write, 5 cache read, 11 response id); one response id counts once across a conversation's and its subagents' databases</td></tr>
 </tbody>
 </table>
 <dl class="pairs">
 <dt>Tokens</dt><dd>Input without cache, cache read, cache write (5-minute and 1-hour apart for Claude), output. Codex input is <code translate="no">input − cached − cache_write</code>; reasoning is inside output.</dd>
-<dt>Model</dt><dd>Claude <code translate="no">message.model</code>; Codex <code translate="no">turn_context.model</code>.</dd>
+<dt>Model</dt><dd>Claude <code translate="no">message.model</code>; Codex the <code translate="no">turn_context.model</code> of the call's own turn. Antigravity's transcript names no model: a step's metadata in the <code translate="no">.db</code> (field 20.3) names its generator, whose message (field 1.19, else 21, 22) names the model, read with a small protobuf reader (magpie's <code translate="no">agyStepModels</code>). A step with no readable model counts under <code translate="no">agy</code>, unpriced.</dd>
 <dt>Speed</dt><dd>Claude <code translate="no">usage.speed</code>; Codex <code translate="no">service_tier</code> <code translate="no">priority</code> or <code translate="no">fast</code>.</dd>
 <dt>App</dt><dd>Claude <code translate="no">entrypoint</code> (<code translate="no">cli</code>, <code translate="no">claude-desktop</code>, <code translate="no">sdk-ts</code>, …); Codex <code translate="no">session_meta.originator</code>. It tells sessions a person ran from sessions another app drove through an SDK.</dd>
 </dl>
@@ -78,9 +84,9 @@
 <thead class="sr"><tr><th scope="col">Field</th><th scope="col">From</th></tr></thead>
 <tbody>
 <tr><th scope="row">Title</th><td>Claude: the last <code translate="no">custom-title</code>. Codex: the newest name in <code translate="no">session_index.jsonl</code>. Else the first prompt, cut to 160 characters, skipping meta, sidechain, tool results and Codex's preamble (Paseo's rules).</td></tr>
-<tr><th scope="row">Place</th><td>Working folder and git branch</td></tr>
+<tr><th scope="row">Place</th><td>Working folder and git branch. A Claude session moved with <code translate="no">/cd</code> is the folder of its last <code translate="no">{"type":"relocated","relocatedCwd":…}</code> line. Antigravity's names, folders and subagent chains come from <code translate="no">conversation_summaries.db</code>; a subagent's calls count toward the conversation at the top</td></tr>
 <tr><th scope="row">Time</th><td>First and last call</td></tr>
-<tr><th scope="row">Continue</th><td><code translate="no">cd &lt;folder&gt; &amp;&amp; claude --resume &lt;id&gt;</code> or <code translate="no">codex resume &lt;id&gt;</code>, copied (magpie)</td></tr>
+<tr><th scope="row">Continue</th><td><code translate="no">cd &lt;folder&gt; &amp;&amp; claude --resume &lt;id&gt;</code> , <code translate="no">codex resume &lt;id&gt;</code> (with <code translate="no">-c model_provider=&lt;saved&gt;</code> when Codex is now on another provider it still knows) or <code translate="no">agy --conversation &lt;id&gt;</code>, copied (magpie); the Antigravity app has no such command</td></tr>
 </tbody>
 </table>
 <p>Calls stay after their file is deleted, since Claude Code deletes its own transcripts after 30 days, and are removed after 92 days.</p>
@@ -93,6 +99,7 @@
 <tr><th scope="row">Base</th><td>Input, output, cache read, cache write per million tokens</td></tr>
 <tr><th scope="row">1-hour cache write</th><td>Twice the input price, Anthropic models only (magpie once leaked this rule onto OpenAI models)</td></tr>
 <tr><th scope="row">Long context</th><td>A prompt (input + cache read + cache write) over the model's tier prices all its tokens at the tier</td></tr>
+<tr><th scope="row">Gemini</th><td>models.dev's <code translate="no">google</code> rows; a deployment name (<code translate="no">gemini-3.8-flash-n</code>) is its model, and an Orchestrator role id is priced as the Gemini model it is</td></tr>
 <tr><th scope="row">Fast</th><td>The model's fast price</td></tr>
 <tr><th scope="row">Unknown model</th><td>Tokens count, cost does not; the total reads <code translate="no">$12.40+</code>. Never priced from a similar name.</td></tr>
 </tbody>
@@ -103,13 +110,44 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Shows</th></tr></thead>
 <tbody>
-<tr><th scope="row">A card per harness</th><td>Sessions, tokens, output and the API estimate for 30 days; for Codex each plan window as a meter with its reset, credits and when the app-server reported it</td></tr>
+<tr><th scope="row">A card per harness</th><td>Sessions, tokens, output and the API estimate for 30 days; for Codex each plan window as a meter with its reset, credits and when Codex wrote it</td></tr>
 <tr><th scope="row">Daily tokens</th><td>Stacked bars, one colour per harness</td></tr>
-<tr><th scope="row">Sessions</th><td>Filtered by harness and search: title; folder, branch, models, app, last activity; tokens and calls; estimate; a copy button for the continue command. 20 shown, then all.</td></tr>
+<tr><th scope="row">Sessions</th><td>Filtered by harness (each with its count) and search, grouped by folder: the most recently used folder open, the others folded, each with its path and count, 20 sessions shown, then all. A row: title; branch, models, app, last activity; tokens and calls; estimate; a copy button for the continue command; a trash button. A click opens its session id, continue command, files (path, count, size) and messages</td></tr>
+<tr><th scope="row">Trash</th><td>The last segment: what was moved to the trash, each with Restore; <strong>Empty Trash…</strong></td></tr>
 <tr><th scope="row">By model, Started from</th><td>Tables with the harness on each row</td></tr>
 <tr><th scope="row">Reading</th><td>The <code translate="no">usage.third_party_harnesses</code> switch, on by default; magpie asks per harness instead</td></tr>
 </tbody>
 </table>
 
+<h2 id="manage">Managing sessions</h2>
+<p>After magpie's Sessions page (<code translate="no">internal/sessions/manage.go</code>): deleting a session never deletes it. Its files move into OpenProgram's trash, with a note of where each came from, and a restore moves them back. Only what the agent's own delete would remove moves.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Harness</th><th scope="col">Moved</th></tr></thead>
+<tbody>
+<tr><th scope="row">Claude Code</th><td><code translate="no">projects/&lt;folder&gt;/&lt;id&gt;.jsonl</code> and its folder of the same name (subagents, tool results), from whichever config folder holds it, and the <code translate="no">file-history/&lt;id&gt;</code>, <code translate="no">session-env/&lt;id&gt;</code> and <code translate="no">todos/&lt;id&gt;-*.json</code> it keeps by the id. <code translate="no">history.jsonl</code> stays</td></tr>
+<tr><th scope="row">Codex</th><td>The thread's rollouts under <code translate="no">sessions/</code> and <code translate="no">archived_sessions/</code>, <code translate="no">.zst</code> and paginated segments too, and its subagents' rollouts; and its rows in the Codex app's catalog (<code translate="no">sqlite/codex.db</code>, <code translate="no">local_thread_catalog</code>), which the app lists apart from the rollouts (magpie's <code translate="no">forgetCodexCatalog</code>), kept in the note and put back on restore. <code translate="no">session_index.jsonl</code> and the state database stay</td></tr>
+<tr><th scope="row">agy</th><td><code translate="no">brain/&lt;id&gt;/</code>, <code translate="no">conversations/&lt;id&gt;.db</code> with its <code translate="no">-wal</code>, <code translate="no">-shm</code> and <code translate="no">-journal</code>, <code translate="no">annotations/&lt;id&gt;.pbtxt</code>, and the same of each subagent conversation under it. <code translate="no">conversation_summaries.db</code>, which agy keeps open, keeps its row; agy lists no conversation whose files are gone</td></tr>
+<tr><th scope="row">Antigravity app, Cowork</th><td>Nothing: their conversations live in stores the app keeps open and lists itself</td></tr>
+</tbody>
+</table>
+<dl class="pairs">
+<dt>Trash</dt><dd><code translate="no">&lt;state&gt;/trash/sessions/&lt;agent&gt;/&lt;UTC time&gt;-&lt;id&gt;/</code>: the files under <code translate="no">files/</code>, numbered, and <code translate="no">manifest.json</code> with the agent, id, title, folder, last activity, time deleted, size and each item's original path. The note is rewritten after each move, so a crash leaves it naming everything moved so far. A move across volumes copies, then removes</dd>
+<dt>Refused</dt><dd>A session any file of which was written in the last 60 seconds (running), or that its agent holds open: a live <code translate="no">sessions/&lt;pid&gt;.json</code> of Claude Code naming it, agy's <code translate="no">presence/&lt;id&gt;.lock</code> locked (magpie's <code translate="no">agyHeld</code>), a Codex holding the thread's writer lock. The report says so on each row (<code translate="no">undeletable</code>)</dd>
+<dt>Checked again</dt><dd>The delete checks again, so one that started since is refused and listed with its reason. A Codex thread's writer lock is held while its rollouts move</dd>
+<dt>Restore</dt><dd>Every item back to its path, or nothing when any path is taken again; then the catalog rows. The session is back in the agent's own list (<code translate="no">claude --resume</code>, <code translate="no">codex resume</code>, agy's <code translate="no">/resume</code>) and in the page's</dd>
+<dt>Empty Trash</dt><dd>Erases every entry; one at a time is <code translate="no">POST /api/usage/harnesses/purge {key}</code>. Nothing is erased by itself</dd>
+<dt>Usage</dt><dd>A deleted session's calls stay in <code translate="no">harnesses.db</code>, which never drops a call because its file is gone, so the totals keep them (magpie copies them out first, <code translate="no">keepCallsIn</code>). The session list and the per-harness session count leave out what is in the trash</dd>
+<dt>Its conversation here</dt><dd>The conversation the app sync made of the session is archived on delete, flagged as <code translate="no">app_removals</code> flags one its app deleted, and taken out on restore unless it was taken out by hand since. While the session is in the trash the sync neither brings it in again nor follows its app's archive state</dd>
+</dl>
+<table class="stack">
+<thead><tr><th scope="col">Question</th><th scope="col">magpie</th><th scope="col">OpenProgram</th></tr></thead>
+<tbody>
+<tr><th scope="row">Confirm a delete</th><td>Its own dialog, listing the titles and the trash folder</td><td>None: the trash puts it back. A toast says how many moved, with <strong>Undo</strong> for 6 seconds; only Empty Trash, which erases, confirms</td></tr>
+<tr><th scope="row">A running session</th><td>Deleted, then refused with "written to in the last minute"</td><td>Its trash button and checkbox are disabled, the reason in their tip; the server refuses too</td></tr>
+<tr><th scope="row">Where</th><td>A Sessions page per agent</td><td>The Sessions section of Third-Party Harnesses, a <strong>Trash</strong> segment beside the harnesses</td></tr>
+<tr><th scope="row">Calls of a deleted session</th><td>Copied into month files before the move</td><td>Already kept by the index</td></tr>
+</tbody>
+</table>
+
 <h2 id="status">Implementation status</h2>
-<p>Claude Code and Codex are read. Gemini CLI (<code translate="no">~/.gemini/tmp/*/chats/</code>), OpenCode (its SQLite store, read only) and Pi are next with the same reader shape. Importing a harness session into a conversation and driving the harnesses (Claude Agent SDK, <code translate="no">codex app-server</code>, ACP for the rest) are separate steps.</p>
+<p>Gemini CLI (<code translate="no">~/.gemini/tmp/*/chats/</code>), OpenCode (its SQLite store, read only) and Pi are next with the same reader shape. Time to first token and call duration, which magpie reads from Antigravity's databases, have no column yet.</p>

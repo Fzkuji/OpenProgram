@@ -28,6 +28,7 @@ _providers: dict[str, Callable[..., Any]] = part_ports.filled(__name__)
 BEHAVIOURS = frozenset({
     # Quota a reply carries, and a provider's spent quota.
     "observe_headers",
+    "observe_codex_frame",
     "exhausted_report",
     "exhausted_limit",
     "after_failure",
@@ -65,6 +66,12 @@ def observe_headers(provider: str, token: Optional[str], headers: Any, *,
                     account: Optional[str] = None) -> Any:
     """Record the limits a reply's headers carry. Never raises."""
     return _call("observe_headers", [], provider, token, headers, account=account)
+
+
+def observe_codex_frame(provider: str, token: Optional[str], frame: Any, *,
+                        account: Optional[str] = None) -> Any:
+    """Record a Codex ``codex.rate_limits`` WebSocket frame. Never raises."""
+    return _call("observe_codex_frame", [], provider, token, frame, account=account)
 
 
 def exhausted_report(provider: str, account: Optional[str] = None) -> Any:

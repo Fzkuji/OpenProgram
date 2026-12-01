@@ -46,8 +46,8 @@ _UNCAPPED_OUTPUT_FLOOR = 4096
 _DEFAULT_REASONING_BUDGET = 8192
 _BYTE_BOUNDED_APIS = frozenset({
     "openai-completions", "mistral-conversations", "openai-responses",
-    "azure-openai-responses", "anthropic-messages",
-    "bedrock-converse-stream", "google-generative-ai",
+    "azure-openai-responses", "openai-codex", "anthropic-messages",
+    "bedrock-converse-stream", "google-generative-ai", "gemini-subscription",
 })
 
 
