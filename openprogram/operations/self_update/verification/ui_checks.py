@@ -243,10 +243,16 @@ url = sys.stdin.read().strip()
 try:
     from playwright.sync_api import sync_playwright
     driver = sync_playwright().start()
-    try:  # the full browser; a runtime may ship without the headless shell
-        browser = driver.chromium.launch(headless=True, channel="chromium")
-    except Exception:
-        browser = driver.chromium.launch(headless=True)
+    browser = None
+    # A downloaded Chromium (the full browser, then the headless shell), else the user's Chrome or Edge.
+    for options in ({"channel": "chromium"}, {}, {"channel": "chrome"}, {"channel": "msedge"}):
+        try:
+            browser = driver.chromium.launch(headless=True, **options)
+            break
+        except Exception:
+            continue
+    if browser is None:
+        raise SystemExit(3)
 except Exception:
     raise SystemExit(3)
 page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -279,7 +285,9 @@ def _observe_trial_page(store, record, check, grant):
     origin = f"http://127.0.0.1:{target.port}"
     access = read_active_web_access(target.state_dir)
     url = build_owner_auth_url(origin, token=read_web_token(target.state_dir), effective_origins=access.effective_origins)
-    environment = {key: os.environ[key] for key in ("HOME", "PATH", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH") if key in os.environ}
+    from openprogram.host.resources import background_browser
+    environment = {key: os.environ[key] for key in ("HOME", "PATH", "TMPDIR") if key in os.environ}
+    environment["PLAYWRIGHT_BROWSERS_PATH"] = str(background_browser.folder())
     done = subprocess.run([sys.executable, "-I", "-B", "-c", _PAGE_CAPTURE], input=url, capture_output=True, text=True,
                           timeout=seconds, env=environment)
     if done.returncode != 0:

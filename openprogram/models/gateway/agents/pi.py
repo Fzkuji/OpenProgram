@@ -7,18 +7,20 @@ After yetone/magpie ``internal/agent/agents.go`` ``pi``/``piIn``/``piDir`` and
 A relative ``PI_CODING_AGENT_DIR`` is Pi's working directory's, which
 OpenProgram can't know, so it is not taken. Gemini's API is left out of
 Pi's folder (magpie ``piAsked``): pi-ai's Google adapter takes no
-per-request fetch, so a Gemini model is asked on Chat. magpie's Pi
-extension (``extensions/magpie.ts``, ``pi_extension.go``) registers
-magpie's decision and image models for Pi's codemode, on magpie's
-``/v1/systemone`` and ``/v1/images/generations``; OpenProgram's gateway
-serves neither, so there is nothing for such a file to list and none is
-written. magpie's pi-magpie package is magpie's own program.
+per-request fetch, so a Gemini model is asked on Chat. Beside the provider
+in ``models.json``, Pi alone (a fork's extensions may not be Pi's) gets
+OpenProgram's extension, ``extensions/openprogram.ts``, which registers the
+gateway's decision and image models for Pi's codemode (``pi_extension.py``,
+magpie ``pi_extension.go``). magpie's pi-magpie package is magpie's own
+program.
 """
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
-from .base import Agent
+from . import pi_extension
+from .base import Agent, Wiring, Write
 from .pi_like import env_dir, pi_like
 
 
@@ -27,4 +29,10 @@ def folder() -> Path:
 
 
 def agent() -> Agent:
-    return pi_like("pi", "Pi", folder, drop_gemini=True, protocol=True, ua=("pi-",))
+    found = pi_like("pi", "Pi", folder, drop_gemini=True, protocol=True, ua=("pi-",))
+    provider_wire = found.wire
+
+    def wire(at: Wiring) -> list[Write]:
+        return [*provider_wire(at), *pi_extension.writes(folder(), at)]
+
+    return dataclasses.replace(found, wire=wire)

@@ -313,3 +313,56 @@ def test_manual_callback_rejects_another_attempt_without_echoing_secrets():
     with pytest.raises(ValueError) as exc:
         asyncio.run(_ask_manual_paste(ui, expected_state="current"))
     assert "secret-code" not in str(exc.value)
+
+
+def test_pkce_ephemeral_port_binds_and_exchanges_matching_redirect_uri(monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+    from openprogram.models.auth.methods import pkce_oauth
+    from openprogram.models.auth.methods.pkce_oauth import PkceTokens
+
+    captured: dict = {}
+
+    async def fake_exchange(*, cfg, code, verifier, redirect_uri, state="", challenge=""):
+        captured["code"] = code
+        captured["redirect_uri"] = redirect_uri
+        captured["verifier"] = verifier
+        return PkceTokens(access_token="acc_ephemeral", refresh_token="ref_ephemeral", expires_in=3600)
+
+    monkeypatch.setattr(pkce_oauth, "_exchange_code_for_tokens", fake_exchange)
+
+    class CallbackUi(FakeUi):
+        async def open_url(self, url: str) -> None:
+            await super().open_url(url)
+            parsed = urlparse(url)
+            qs = parse_qs(parsed.query)
+            redirect_uri = qs["redirect_uri"][0]
+            state = qs["state"][0]
+            redir = urlparse(redirect_uri)
+            assert redir.port is not None and redir.port > 0
+            assert redir.path == "/oauth2callback"
+
+            async def _hit():
+                from aiohttp import ClientSession
+                async with ClientSession() as session:
+                    async with session.get(f"{redirect_uri}?code=authcode123&state={state}") as resp:
+                        assert resp.status == 200
+
+            asyncio.create_task(_hit())
+
+    cfg = PkceConfig(
+        authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
+        token_url="https://oauth2.googleapis.com/token",
+        client_id="cid",
+        scopes=["openid"],
+        callback_port=0,
+        callback_path="/oauth2callback",
+        callback_host="127.0.0.1",
+        callback_bind_ip="127.0.0.1",
+        also_prompt_paste=True,
+    )
+    ui = CallbackUi()
+    cred = asyncio.run(PkceLoginMethod("gemini-subscription", cfg).run(ui))
+    assert cred.payload.auth_value == "acc_ephemeral"
+    assert captured["code"] == "authcode123"
+    opened_redir = parse_qs(urlparse(ui.opened[0]).query)["redirect_uri"][0]
+    assert captured["redirect_uri"] == opened_redir

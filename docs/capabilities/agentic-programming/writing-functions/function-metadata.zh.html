@@ -107,7 +107,7 @@ review_essay = _example_agent.review_essay</code></pre>
 <tr><th scope="row"><code translate="no">review_runtime</code></th><td>多 Runtime 场景的评审 Runtime</td></tr>
 </tbody>
 </table>
-<p class="note">对 LLM 隐藏。新方法不声明它们：方法运行在其 Agent 或调用者的 Runtime 上；注入保留给现有函数。新增名称要同时改 <code translate="no">openprogram/runtime/agent/call_state.py</code> 的 <code translate="no">_RUNTIME_PARAMS</code> 和 <code translate="no">decision.py</code> 的 <code translate="no">_AUTO_PARAMS</code>，不要逐处用 <code translate="no">hidden</code>。</p>
+<p class="note">对 LLM 隐藏。新方法不声明它们：方法运行在其 Agent 或调用者的 Runtime 上；注入保留给现有函数。新增名称要同时改 <code translate="no">openprogram/runtime/agent/scopes/state.py</code> 的 <code translate="no">_RUNTIME_PARAMS</code> 和 <code translate="no">decision.py</code> 的 <code translate="no">_AUTO_PARAMS</code>，不要逐处用 <code translate="no">hidden</code>。</p>
 
 <h2>WebUI 表单控件</h2>
 <table class="stack fixed">

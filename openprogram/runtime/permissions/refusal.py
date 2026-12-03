@@ -378,8 +378,9 @@ def computer_use_password_field(what: str) -> Refused:
 
 # -- hooks ---------------------------------------------------------------------
 
-def hook(name: str, args: Any, message: str) -> Refused:
-    return Refused(Refusal("hook", "HOOK_DENIED", describe(name, args), f"a hook blocked it: {message}",
+def hook(name: str, args: Any, message: str, *, hook_name: str | None = None) -> Refused:
+    why = f'hook "{hook_name}" blocked it: {message}' if hook_name else f"a hook blocked it: {message}"
+    return Refused(Refusal("hook", "HOOK_DENIED", describe(name, args), why,
                            "Hooks in Settings"))
 
 

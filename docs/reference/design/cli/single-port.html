@@ -8,6 +8,7 @@
 <tr><th scope="row"><code translate="no">/ws</code></th><td>Native WebSocket</td><td></td></tr>
 <tr><th scope="row"><code translate="no">/api/*</code></th><td>Native routers</td><td></td></tr>
 <tr><th scope="row"><code translate="no">/v1/*</code></th><td>OpenAI-compatible routers: <a href="../integrations/openai-compatible-endpoint.html">OpenAI-compatible endpoint</a></td><td></td></tr>
+<tr><th scope="row"><code translate="no">/gateway/*</code></th><td><a href="../integrations/model-gateway.html">Model gateway</a> routers; <code translate="no">/gateway/openprogram/*</code>, what another OpenProgram reads, and <code translate="no">/gateway/shared/*</code>, a shared artifact page, register before the gateway's last route, which answers any path</td><td></td></tr>
 <tr><th scope="row"><code translate="no">/files/raw</code>, <code translate="no">/docs/*</code></th><td>Static mounts</td><td></td></tr>
 <tr><th scope="row"><code translate="no">/_next/static</code></th><td><code translate="no">apps/web/out/</code></td><td>Immutable</td></tr>
 <tr><th scope="row"><code translate="no">/*</code></th><td>Files in <code translate="no">out/</code>; any other GET gets the shell <code translate="no">out/chat.html</code></td><td>No-cache for HTML</td></tr>

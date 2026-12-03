@@ -1,0 +1,118 @@
+<title>Security architecture and threat model</title>
+<meta name="description" content="Formal security definition, threat model, seven defense-in-depth layers, explicit non-goals, and harness comparisons for OpenProgram.">
+<h1>Security architecture and threat model</h1>
+
+<p>OpenProgram separates what is authorized from what a running process can reach. This document defines the security model and consolidates every active protection layer.</p>
+
+<dl class="pairs">
+<dt>Security model</dt><dd>Defense in depth across control-plane auth, identity ceilings, explicit rules, OS process containment, network SSRF checks, and metadata-only auditing.</dd>
+<dt>Core boundary</dt><dd>No local agent harness offers absolute security on a shared user OS; policy fences reduce risk and isolate failures.</dd>
+<dt>Single decision</dt><dd><code translate="no">openprogram/runtime/permissions/policy.py</code> decides every tool call synchronously before execution.</dd>
+</dl>
+
+<h2 id="security-definition">Formal security definition and threat model</h2>
+<p>In systems engineering, security is defined only against four explicit parts: protected <strong>assets</strong>, assumed <strong>adversaries</strong>, enforced <strong>trust boundaries</strong>, and declared <strong>non-goals</strong>.</p>
+<p>Frontier harnesses including DeepSeek Harness, Claude Code, and Codex CLI explicitly reject claims of absolute local security. Local OS sandboxes share the host kernel and user account rather than providing VM-level hardware isolation.</p>
+
+<table class="stack">
+<thead><tr><th scope="col">Concept</th><th scope="col">Formal meaning</th><th scope="col">Impact on harness design</th></tr></thead>
+<tbody>
+<tr><th scope="row">Lethal Trifecta</th><td>Combining private data access, untrusted external content, and an exfiltration channel creates an automatic prompt-injection hijack path.</td><td>Any single turn holding all three legs requires explicit human approval, outbound holding, or OS network isolation.</td></tr>
+<tr><th scope="row">Rule of Two</th><td>An autonomous unattended turn may hold at most two of the three Lethal Trifecta legs without interactive owner approval.</td><td>Check-ins block sensitive reads; background helpers and scheduled jobs fail closed on prompts via <code translate="no">HELPER_CANNOT_ASK</code> and <code translate="no">NO_ONE_TO_APPROVE</code>.</td></tr>
+<tr><th scope="row">Control vs. data separation (CaMeL)</th><td>Standard LLMs mix instructions and untrusted text inside one context window, so prompt-level guardrails and model classifiers are probabilistic.</td><td>Enforce deterministic policy fences outside the prompt and isolate untrusted sub-processes inside OS sandboxes.</td></tr>
+<tr><th scope="row">Policy Fence vs. Kernel/VM Boundary</th><td>Policy rules constrain normal tool dispatch; OS kernels or VMs constrain arbitrary child syscalls and binaries.</td><td>Protect config and web tokens from the agent itself so a sandboxed command cannot disable rules or escalate via local APIs.</td></tr>
+</tbody>
+</table>
+
+<h3>Assets and threat vectors</h3>
+<table class="stack">
+<thead><tr><th scope="col">Asset</th><th scope="col">Primary threat vector</th><th scope="col">Primary OpenProgram control</th></tr></thead>
+<tbody>
+<tr><th scope="row">Local credentials and owner tokens</th><td>Prompt injection reading ~/.ssh, .env.*, or web session tokens</td><td><code translate="no">DEFAULT_DENY_READ</code> in <code translate="no">openprogram/state/sandbox_settings.py</code>; <code translate="no">openprogram/runtime/permissions/file_safety.py</code></td></tr>
+<tr><th scope="row">Host startup and agent configuration</th><td>Tampering with shell rc files, git hooks, or OpenProgram config to escape next turn</td><td>Immutable <code translate="no">openprogram/host/sandbox/protected_writes.py</code>; <code translate="no">framework_permission_settings</code> refusal</td></tr>
+<tr><th scope="row">Worker HTTP/WebSocket control plane</th><td>Local untrusted processes or browser origins spoofing owner commands</td><td><code translate="no">openprogram/host/security/remote_access.py</code> owner bearer token and origin validation</td></tr>
+<tr><th scope="row">Workspace files and directories</th><td>Compound shell chains, wrapper bypasses, symlink races, destructive deletions</td><td>Rule segmentation in <code translate="no">openprogram/runtime/permissions/rule.py</code>; <code translate="no">openprogram/host/sandbox/recoverable_delete.py</code></td></tr>
+<tr><th scope="row">External accounts and outbound data</th><td>Unauthorized emails, posts, or SSRF to private metadata endpoints</td><td><code translate="no">hold_outbound</code> draft gate; <code translate="no">openprogram/host/security/url_policy.py</code> and <code translate="no">safe_http.py</code></td></tr>
+</tbody>
+</table>
+
+<h3>Three enforcement tiers</h3>
+<table class="stack">
+<thead><tr><th scope="col">Tier</th><th scope="col">Mechanism</th><th scope="col">Bypass assumption</th></tr></thead>
+<tbody>
+<tr><th scope="row">Tier 1: Policy fence</th><td>In-process authority, permission rules, Plan mode, Safe HTTP, Auto classifier</td><td>Stops unintended tool calls and invalid arguments inside OpenProgram before spawning processes.</td></tr>
+<tr><th scope="row">Tier 2: OS process containment</th><td>macOS Seatbelt and Linux/WSL2 bubblewrap around subprocesses</td><td>Holds arbitrary shell binaries and scripts to approved roots, blocked read paths, and proxy-controlled egress; shares host kernel.</td></tr>
+<tr><th scope="row">Tier 3: Hard compute isolation</th><td>Dedicated Docker containers or isolated SSH machines</td><td>Required when executing untrusted repositories continuously without sharing user credentials or kernel state.</td></tr>
+</tbody>
+</table>
+
+<h2 id="seven-layers">Defense-in-depth architecture</h2>
+<p>OpenProgram stacks seven distinct layers so a failure in one probabilistic or configurable layer does not expose host authority.</p>
+
+<table class="stack">
+<thead><tr><th scope="col">Layer</th><th scope="col">Responsibility</th><th scope="col">Canonical source and appendix</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. Entry &amp; control-plane auth</th><td>Owner bearer tokens, loopback/origin checks, immutable permission config against agent edits</td><td><code translate="no">openprogram/host/security/remote_access.py</code>, <code translate="no">openprogram/runtime/permissions/refusal.py</code> (<a href="../../ui/remote-web-access.html">Remote web access</a>)</td></tr>
+<tr><th scope="row">2. Identity &amp; delegation</th><td>Principal verification, paired channel caps, non-owner and check-in guards, monotonic child snapshots</td><td><code translate="no">openprogram/runtime/permissions/authority.py</code>, <code translate="no">identity.py</code>, <code translate="no">delegation.py</code></td></tr>
+<tr><th scope="row">3. Permission decision &amp; rules</th><td>Single-source 13-step decision, compound bash deny/ask splitting, domain/MCP rules, presets, Auto review, Outbound hold</td><td><code translate="no">openprogram/runtime/permissions/policy.py</code>, <code translate="no">rule.py</code>, <code translate="no">presets.py</code> (<a href="permission-decision.html">Permission decision</a>, <a href="outbound-hold.html">Outbound hold</a>)</td></tr>
+<tr><th scope="row">4. File safety &amp; recovery</th><td>Dangerous file/folder guards, Windows bypass detection, read-only references, TOCTOU locks, trash shims</td><td><code translate="no">openprogram/runtime/permissions/file_safety.py</code>, <code translate="no">approvals/file_state.py</code> (<a href="recoverable-delete.html">Recoverable delete</a>)</td></tr>
+<tr><th scope="row">5. OS process sandbox</th><td>Seatbelt / bubblewrap isolation, protected writes, credential env filtering, privileged daemon socket blocking, network proxy map, escalation flow</td><td><code translate="no">openprogram/host/sandbox/__init__.py</code>, <code translate="no">protected_writes.py</code> (<a href="sandbox-architecture.html">Sandbox architecture</a>)</td></tr>
+<tr><th scope="row">6. Outbound URL, TCC &amp; supply chain</th><td>50-consumer SSRF registry, IP-pinned dialing, macOS system access registry, pinned dependency bounds</td><td><code translate="no">openprogram/host/security/safe_http.py</code>, <code translate="no">openprogram/host/system_access/</code> (<a href="ssrf-protection.html">SSRF protection</a>, <a href="system-access.html">System access</a>, <a href="../../security/dependency-security.html">Dependencies</a>)</td></tr>
+<tr><th scope="row">7. Posture &amp; metadata-only auditing</th><td>Security posture checks, metadata-only event stream (<code translate="no">security.permission_denied</code>), Web &amp; CLI audit viewer</td><td><code translate="no">openprogram/runtime/permissions/audit.py</code>, <code translate="no">openprogram/runtime/events/registry.py</code></td></tr>
+</tbody>
+</table>
+
+<details>
+<summary>Layer details: rule hardening, presets, and control-plane locks</summary>
+<ul>
+<li><strong>Control-plane self-protection:</strong> Agents cannot alter <code translate="no">permission_mode</code>, <code translate="no">permission_rules</code>, <code translate="no">tools.default_permission_mode</code>, presets, or sandbox state via framework commands (<code translate="no">framework_permission_settings</code> in <code translate="no">openprogram/runtime/permissions/refusal.py</code>), and sandboxed processes are blocked from reading ~/.openprogram/web/** or ~/.openprogram-*/web/** owner tokens.</li>
+<li><strong>Compound shell &amp; wrapper defense:</strong> In <code translate="no">openprogram/runtime/permissions/rule.py</code>, <code translate="no">deny</code> and <code translate="no">ask</code> rules segment commands across separators, newlines, subshells, and command substitutions, unwrap transparent wrappers (env, command, exec, nohup, sudo, xargs), and strip executable path prefixes, while <code translate="no">allow</code> rules stay strict.</li>
+<li><strong>Default Auto mode &amp; presets:</strong> Product default is <code translate="no">auto</code> (background review with calm zero-warning Settings), while owners can set <code translate="no">bypass</code> per instance or project; <code translate="no">openprogram/runtime/permissions/presets.py</code> provides <code translate="no">standard</code>, <code translate="no">strict</code>, and <code translate="no">readonly</code> deny/ask/allow bundles.</li>
+<li><strong>Dry-run, posture &amp; audit privacy:</strong> <code translate="no">explain_rules</code> powers the Web Rule Tester and <code translate="no">openprogram permissions check</code> without executing tools; <code translate="no">security_posture_summary</code> and <code translate="no">read_security_audit_events</code> surface live posture checks and metadata-only audit events (<code translate="no">security.permission_denied</code>) in Settings &gt; General and CLI (<code translate="no">status</code> / <code translate="no">audit</code>).</li>
+<li><strong>Daemon socket blocking &amp; hook attribution:</strong> Non-escalated sandboxes block privileged local daemon UNIX sockets (Docker, Podman, containerd, GPG/SSH agent sockets), and named gates attribute hook denials in <code translate="no">refusal.hook</code>.</li>
+</ul>
+</details>
+
+<h2 id="guarantees-and-limits">Guarantees, non-goals, and operating profiles</h2>
+<table class="stack">
+<thead><tr><th scope="col">Guarantee or limit</th><th scope="col">Scope and condition</th></tr></thead>
+<tbody>
+<tr><th scope="row">Deterministic deny &amp; Plan enforcement</th><td>Explicit <code translate="no">deny</code> rules, <code translate="no">Plan</code> write blocks, and identity caps hold even when the mode is <code translate="no">bypass</code>.</td></tr>
+<tr><th scope="row">Non-goal: shared-kernel invulnerability</th><td>A host kernel vulnerability, or an owner running <code translate="no">bypass</code> with Sandbox off, carries the owner's local user authority.</td></tr>
+<tr><th scope="row">Non-goal: deterministic prompt immunity</th><td>Within one LLM context, prompt injection remains possible; risk is bounded by rules, approvals, outbound hold, and OS containment.</td></tr>
+<tr><th scope="row">Non-goal: configured external trust</th><td>Configured MCP servers, third-party provider CLIs, and approved escalations run under owner-granted trust boundaries.</td></tr>
+<tr><th scope="row">Platform limits</th><td>Linux bubblewrap masks existing concrete paths rather than mid-path wildcards; recoverable delete shims do not catch direct syscalls or static /bin/rm binaries.</td></tr>
+</tbody>
+</table>
+
+<h3>Recommended operating profiles</h3>
+<table class="stack">
+<thead><tr><th scope="col">Scenario</th><th scope="col">Mode &amp; presets</th><th scope="col">Sandbox &amp; isolation</th></tr></thead>
+<tbody>
+<tr><th scope="row">Daily trusted repository work</th><td><code translate="no">bypass</code> or <code translate="no">auto</code> + <code translate="no">standard</code> preset</td><td><code translate="no">sandbox.mode = auto</code> (or per-chat Sandbox on)</td></tr>
+<tr><th scope="row">Untrusted repo or external PR review</th><td><code translate="no">ask</code> + <code translate="no">strict</code> or <code translate="no">readonly</code> preset</td><td><code translate="no">sandbox.mode = workspace-write</code>, network off or macOS <code translate="no">sandbox.network_domains</code></td></tr>
+<tr><th scope="row">Autonomous / high-risk execution</th><td>Global <code translate="no">strict</code> preset + <code translate="no">hold_outbound</code> enabled</td><td>Dedicated Docker container or remote SSH VM machine (<a href="../execution/control.html">Machines</a>)</td></tr>
+</tbody>
+</table>
+
+<h2 id="peer-comparison">Comparison with other agent harnesses</h2>
+<table class="stack">
+<thead><tr><th scope="col">Harness</th><th scope="col">Stated boundary model</th><th scope="col">Key comparison with OpenProgram</th></tr></thead>
+<tbody>
+<tr><th scope="row">DeepSeek Harness</th><td>Policy fence (dsh-fs-sandbox / dsh-bash-sandbox); explicitly non-absolute on host kernel</td><td>Same threat-model realism; OpenProgram isolates owner web auth and blocks agent self-modification of rules to close API privilege-escalation vectors.</td></tr>
+<tr><th scope="row">Claude Code</th><td>Modes + <code translate="no">deny &gt; ask &gt; allow</code> rules + Seatbelt/bubblewrap + Auto classifier</td><td>Aligned decision order, compound-bash deny checks, domain: WebFetch rules, and MCP wildcards; OpenProgram adds outbound draft holding and recoverable delete.</td></tr>
+<tr><th scope="row">OpenAI Codex CLI</th><td>Execution policy separated from approval policy; workspace-write + escalation retry</td><td>Shared design ancestor; OpenProgram extends presets, project/global merged rules, and full SSRF consumer pinning.</td></tr>
+<tr><th scope="row">Gemini CLI / CaMeL</th><td>Tool confirmation + capability/data-flow boundary research</td><td>OpenProgram pairs deterministic in-process rule/SSRF gates with OS containment and interactive Rule Tester dry-runs.</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">Implementation status</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Area</th><th scope="col">State</th></tr></thead>
+<tbody>
+<tr><th scope="row">Implemented</th><td>Authenticated Web/WS control plane, 7-layer permission and identity pipeline, compound shell deny/ask parsing, <code translate="no">web_fetch</code> domain rules, wildcard MCP/tool rules, built-in <code translate="no">standard</code>/<code translate="no">strict</code>/<code translate="no">readonly</code> presets, Global Security Policy UI (Posture, Presets, Rules, Rule Tester, Audit Log) in Settings &gt; General, Seatbelt/bubblewrap sandbox with token read denials and daemon socket blocking, 50-consumer SSRF protection, recoverable delete, hook-name attribution, and <code translate="no">security.permission_denied</code> auditing.</td></tr>
+<tr><th scope="row">Open / Platform gaps</th><td>Per-process Windows AppContainer isolation (files rely on path guards and WSL2 delegation), Linux middle-wildcard read masking in bubblewrap, and non-macOS domain proxy allowlists.</td></tr>
+</tbody>
+</table>
+
+<p class="next"><a href="permission-decision.html">Permission decision</a> · <a href="sandbox-architecture.html">Sandbox architecture</a> · <a href="ssrf-protection.html">SSRF protection</a> · <a href="system-access.html">System access</a> · <a href="outbound-hold.html">Outbound hold</a> · <a href="recoverable-delete.html">Recoverable delete</a> · <a href="../../../../capabilities/permissions.html">User guide</a></p>

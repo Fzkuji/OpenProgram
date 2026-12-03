@@ -5,8 +5,9 @@ Mirrors the pattern in :mod:`openprogram.interfaces.server.routes.settings.memor
 """
 from __future__ import annotations
 
-import logging
+import asyncio
 import json
+import logging
 from pathlib import Path
 
 from fastapi import Request
@@ -210,7 +211,7 @@ def register(app):
         if not url:
             return JSONResponse(content={"error": "url required"}, status_code=400)
         try:
-            pulled = pull(url, namespace=namespace)
+            pulled = await asyncio.to_thread(pull, url, namespace=namespace)
         except Exception as e:
             return JSONResponse(
                 content={"error": f"{type(e).__name__}: {e}"}, status_code=502,
@@ -225,7 +226,7 @@ def register(app):
         if not url:
             return JSONResponse(content={"error": "url required"}, status_code=400)
         try:
-            entries = browse(url)
+            entries = await asyncio.to_thread(browse, url)
         except Exception as e:
             return JSONResponse(
                 content={"error": f"{type(e).__name__}: {e}"}, status_code=502,
@@ -239,7 +240,7 @@ def register(app):
         if not url:
             return JSONResponse(content={"error": "url required"}, status_code=400)
         try:
-            result = diff(url, namespace=namespace)
+            result = await asyncio.to_thread(diff, url, namespace=namespace)
         except Exception as e:
             return JSONResponse(
                 content={"error": f"{type(e).__name__}: {e}"}, status_code=502,
@@ -260,7 +261,7 @@ def register(app):
                 content={"error": "url and name required"}, status_code=400,
             )
         try:
-            installed = install_one(url, name, namespace=namespace)
+            installed = await asyncio.to_thread(install_one, url, name, namespace=namespace)
         except Exception as e:
             return JSONResponse(
                 content={"error": f"{type(e).__name__}: {e}"}, status_code=502,

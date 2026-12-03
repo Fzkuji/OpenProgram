@@ -1,4 +1,5 @@
 """Targets chrome and edge: the user's own browser, with the browser family's actions and stable tab ids."""
+import base64
 import itertools
 import json
 from types import SimpleNamespace
@@ -132,6 +133,19 @@ def test_the_extension_counts_as_installed_where_a_profile_holds_it(tmp_path, mo
     assert extension_browser.installed_browsers() == ("chrome", "brave")
     assert extension_browser._command("edge")[-6:-4] == ["--browser", "msedge"]
     assert extension_browser._command("chrome-canary")[-6:-4] == ["--browser", "chrome-canary"]
+    # Settings lists every browser whose program is here: Edge lacks the extension, so it is shown with where
+    # to get it; Opera has no program here and is left out.
+    programs = {"chrome": "/opt/chrome", "edge": "/opt/edge", "brave": "/opt/brave/brave"}
+    monkeypatch.setattr(catalog, "executable", lambda name: programs.get(name, ""))
+    assert extension_browser.status() == [
+        {"name": "chrome", "label": "Google Chrome", "engine": "chromium", "ready": True, "store_url": ""},
+        {"name": "edge", "label": "Microsoft Edge", "engine": "chromium", "ready": False,
+         "store_url": extension_browser.STORE_URL},
+        {"name": "brave", "label": "Brave", "engine": "chromium", "ready": True, "store_url": ""},
+    ]
+    # A profile folder outlives its browser: Edge's folder without Edge's program lists no Edge.
+    del programs["edge"]
+    assert [row["name"] for row in extension_browser.status()] == ["chrome", "brave"]
 
 
 def test_a_chromium_browser_without_a_channel_is_started_from_its_executable_and_profile_folder(tmp_path, monkeypatch):
@@ -771,10 +785,42 @@ class _ChooserClient:
         return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], isError=failed)
 
 
-def test_an_upload_whose_click_timed_out_still_answers_the_chooser_it_opened():
-    client = _ChooserClient()
-    result = _extension_browser(client).run("upload_file", {"element": "e139", "path": "/tmp/cv.pdf"})
-    assert result["ok"] and client.calls[-1] == ("browser_file_upload", {"paths": ["/tmp/cv.pdf"]})
+class _FileFieldClient:
+    """Playwright MCP answering the in-page upload script with ``answer``."""
+
+    def __init__(self, answer):
+        self.calls, self.answer = [], answer
+
+    def call(self, name, arguments):
+        self.calls.append((name, arguments))
+        text = f"### Result\n{json.dumps(self.answer)}\n### Page\n- Page URL: https://a.test/apply"
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], isError=False)
+
+
+def _cv(tmp_path):
+    path = tmp_path / "cv.pdf"
+    path.write_bytes(b"%PDF-1.4 cv")
+    return str(path)
+
+
+def test_an_upload_in_chrome_puts_the_file_into_the_field_in_the_page_and_clicks_nothing(tmp_path):
+    client = _FileFieldClient({"ok": True, "field": {"id": "resumeKey", "near": "CV"}, "number": 1})
+    result = _extension_browser(client).run("upload_file", {"element": "e139", "path": _cv(tmp_path)})
+    assert result["ok"] and result["result"].startswith("put cv.pdf into #resumeKey")
+    assert [name for name, _ in client.calls] == ["browser_evaluate"]
+    sent = client.calls[0][1]
+    assert sent["target"] == "e139" and base64.b64encode(b"%PDF-1.4 cv").decode() in sent["function"]
+
+
+def test_an_upload_in_chrome_with_no_certain_field_lists_the_fields_by_number(tmp_path):
+    client = _FileFieldClient({"ok": False, "reason_code": "file_field_unknown",
+                               "fields": [{"id": "photo"}, {"name": "resume", "near": "CV"}]})
+    result = _extension_browser(client).run("upload_file", {"path": _cv(tmp_path)})
+    assert not result["ok"] and result["reason_code"] == "no_file_field"
+    assert "field 2: name=resume, near 'CV'" in result["result"]
+    client.answer = {"ok": True, "field": {"name": "resume"}, "number": 2}
+    assert _extension_browser(client).run("upload_file", {"field": 2, "path": _cv(tmp_path)})["ok"]
+    assert '"field": 2' in client.calls[-1][1]["function"]
 
 
 def test_a_chooser_left_open_is_closed_and_the_call_goes_through():

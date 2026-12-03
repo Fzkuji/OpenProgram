@@ -578,8 +578,7 @@ function Write-InstallSummary {
 # Starts the candidate worker in a throwaway home and waits until it answers.
 function Invoke-WorkerProbe {
     param(
-        [Parameter(Mandatory = $true)][string]$PythonBin,
-        [string]$PlaywrightPath = ""
+        [Parameter(Mandatory = $true)][string]$PythonBin
     )
 
     $ProbeListener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -591,7 +590,6 @@ function Invoke-WorkerProbe {
     $PreviousEnvironment = @{
         OPENPROGRAM_STATE_DIR = $env:OPENPROGRAM_STATE_DIR
         OPENPROGRAM_WEB_PORT = $env:OPENPROGRAM_WEB_PORT
-        PLAYWRIGHT_BROWSERS_PATH = $env:PLAYWRIGHT_BROWSERS_PATH
         HOME = $env:HOME
         USERPROFILE = $env:USERPROFILE
     }
@@ -602,7 +600,6 @@ function Invoke-WorkerProbe {
         $env:USERPROFILE = $ProbeState
         Remove-Item Env:OPENPROGRAM_STATE_DIR -ErrorAction SilentlyContinue
         $env:OPENPROGRAM_WEB_PORT = [string]$ProbePort
-        $env:PLAYWRIGHT_BROWSERS_PATH = $PlaywrightPath
         Invoke-Native $PythonBin -I -B -X utf8 -m openprogram worker start
         Test-WorkerHealth $PythonBin $ProbePort
         Invoke-Native $PythonBin -I -B -X utf8 -m openprogram worker stop
@@ -624,7 +621,7 @@ function Invoke-WorkerProbe {
     }
 }
 
-$Version = if ($env:OPENPROGRAM_VERSION) { $env:OPENPROGRAM_VERSION } else { "1.7.0" }
+$Version = if ($env:OPENPROGRAM_VERSION) { $env:OPENPROGRAM_VERSION } else { "1.8.0" }
 $Repository = if ($env:OPENPROGRAM_REPOSITORY) { $env:OPENPROGRAM_REPOSITORY } else { "Fzkuji/OpenProgram" }
 if ($Version -notmatch "^\d+\.\d+\.\d+$") {
     throw "invalid OpenProgram version: $Version"
@@ -1020,7 +1017,7 @@ if (-not (Test-Path -LiteralPath $PythonBin -PathType Leaf)) {
 Invoke-Native $PythonBin -I -X utf8 (Join-Path $CandidateRoot "bin\verify-product-runtime.py") $CandidateRoot
 Invoke-Native $PythonBin -I -X utf8 -m openprogram --version
 
-Invoke-WorkerProbe $PythonBin (Join-Path $CandidateRoot "assets\playwright")
+Invoke-WorkerProbe $PythonBin
 
 # Only a completely verified candidate becomes a reusable immutable release.
 # The per-runtime lock also serializes launcher activation and rollback.
@@ -1032,11 +1029,9 @@ if ($CandidateRoot -ne $ReleaseDir) {
 $LauncherCmd = Join-Path $BinDir "openprogram.cmd"
 $CmdTemporary = Join-Path $BinDir (".openprogram-" + [guid]::NewGuid().ToString("N") + ".cmd")
 $CmdPython = ConvertTo-CmdBatchLiteral $PythonBin
-$CmdPlaywright = ConvertTo-CmdBatchLiteral (Join-Path $ReleaseDir "assets\playwright")
 $CmdGit = ConvertTo-CmdBatchLiteral (Join-Path $ReleaseDir "git\cmd")
 try {
     Write-CmdLauncher $CmdTemporary -Run @(
-        "set `"PLAYWRIGHT_BROWSERS_PATH=$CmdPlaywright`"",
         "set `"OPENPROGRAM_IMMUTABLE_RUNTIME=1`"",
         "if exist `"$CmdGit\git.exe`" set `"PATH=$CmdGit;%PATH%`"",
         "`"$CmdPython`" -I -B -X utf8 -m openprogram %*"

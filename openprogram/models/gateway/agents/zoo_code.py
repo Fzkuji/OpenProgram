@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from ..edit import ConfigUnreadable
+from . import context_cap
 from .base import ROOT, Agent, Field, Wiring, Write, taken
 from .vscode import STABLE, dirs, get_key, profiles
 
@@ -60,7 +61,7 @@ def model_info(row: dict[str, Any]) -> dict[str, Any]:
     are the two its schema requires; 128000 is its own default for a model
     it isn't told about (openAiModelInfoSaneDefaults)."""
     info: dict[str, Any] = {"supportsPromptCache": False, "supportsImages": bool(row.get("vision")),
-                            "contextWindow": int(row.get("context_window") or 0) or 128_000}
+                            "contextWindow": int(row.get("context_window") or 0) or context_cap.unknown_window(128_000)}
     if int(row.get("max_tokens") or 0) > 0:
         info["maxTokens"] = int(row["max_tokens"])
     return info

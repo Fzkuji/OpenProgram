@@ -60,6 +60,10 @@ class ProviderInfo:
     # 2-5 short imperative-form steps for the "how do I enable this?"
     # block. UI renders as an <ol>; TUI prints as numbered lines.
     setup_steps: list[str] = field(default_factory=list)
+    # The same three in Chinese, shown when the page is in Chinese.
+    description_zh: str = ""
+    tier_zh: str = ""
+    setup_steps_zh: list[str] = field(default_factory=list)
 
 
 # Provider id -> ProviderInfo. Ids match registry names (lowercased).
@@ -83,6 +87,13 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Generate an API key from the dashboard",
             "Paste it into the API key field below",
         ],
+        description_zh="为 LLM 调过的搜索 API。摘要已为智能体整理好，简短问答通常不必再调用 web_fetch。",
+        tier_zh="每月免费 1000 次",
+        setup_steps_zh=[
+            "在 tavily.com 注册",
+            "在控制台生成 API key",
+            "粘贴到下方的 API key 输入框",
+        ],
     ),
     "exa": ProviderInfo(
         name="Exa",
@@ -99,6 +110,13 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Generate an API key from the dashboard",
             "Paste it into the API key field below",
         ],
+        description_zh="神经网络搜索引擎，能找到关键词引擎漏掉的语义相关页面。一次调用即可提取内容（要点、全文、AI 摘要）。",
+        tier_zh="按量付费",
+        setup_steps_zh=[
+            "在 exa.ai 注册",
+            "在控制台生成 API key",
+            "粘贴到下方的 API key 输入框",
+        ],
     ),
     "perplexity": ProviderInfo(
         name="Perplexity",
@@ -114,6 +132,13 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Create a Perplexity account",
             "Generate an API key at perplexity.ai/settings/api",
             "Paste it into the API key field below",
+        ],
+        description_zh="Sonar API，返回带引用的 LLM 回答，而不是原始结果列表。适合一问一答；想要逐条浏览结果时不合适。",
+        tier_zh="按量付费",
+        setup_steps_zh=[
+            "注册 Perplexity 账号",
+            "在 perplexity.ai/settings/api 生成 API key",
+            "粘贴到下方的 API key 输入框",
         ],
     ),
     "brave": ProviderInfo(
@@ -132,6 +157,14 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Set a monthly usage cap in the dashboard to avoid surprise charges",
             "Paste the key into the API key field below",
         ],
+        description_zh="独立索引（不是对 Bing/Google 结果重排），注重隐私。每月含 5 美元免费额度，Search 套餐约可查 1000 次。",
+        tier_zh="每月 5 美元免费额度",
+        setup_steps_zh=[
+            "在 brave.com/search/api 注册",
+            "选择 Search 套餐并生成 API key",
+            "在控制台设置每月用量上限，避免意外扣费",
+            "把 key 粘贴到下方的 API key 输入框",
+        ],
     ),
     "google": ProviderInfo(
         name="Google PSE",
@@ -147,8 +180,17 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Create a Programmable Search Engine at programmablesearchengine.google.com",
             "Copy the search engine id (CX) and save it as GOOGLE_PSE_CX",
             "Enable Custom Search API in Google Cloud Console",
-            "Create an API key and save it as GOOGLE_PSE_API_KEY",
-            "Both env vars are required — the backend is inactive until both are set",
+            "Create an API key and add it in Settings > Search",
+            "Set GOOGLE_PSE_CX for the engine id; the key is managed in Settings > Search",
+        ],
+        description_zh="通过 Programmable Search Engine 使用真正的 Google 索引。需要 API key 和自定义搜索引擎 id（CX）两样。免费额度：每天 100 次。",
+        tier_zh="每天免费 100 次",
+        setup_steps_zh=[
+            "在 programmablesearchengine.google.com 创建 Programmable Search Engine",
+            "复制搜索引擎 id（CX），保存为 GOOGLE_PSE_CX",
+            "在 Google Cloud Console 启用 Custom Search API",
+            "创建 API key，并在设置 > 搜索中添加",
+            "用 GOOGLE_PSE_CX 设置搜索引擎 id；密钥在设置 > 搜索中管理",
         ],
     ),
     "firecrawl": ProviderInfo(
@@ -165,6 +207,13 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Sign up at firecrawl.dev",
             "Generate an API key from the dashboard",
             "Paste it into the API key field below",
+        ],
+        description_zh="一次调用同时返回搜索结果和整页内容。能处理 JS 渲染和有反爬保护的页面，智能体很少需要再调用 web_fetch。",
+        tier_zh="每月免费 500 积分",
+        setup_steps_zh=[
+            "在 firecrawl.dev 注册",
+            "在控制台生成 API key",
+            "粘贴到下方的 API key 输入框",
         ],
     ),
     "searxng": ProviderInfo(
@@ -183,6 +232,13 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Enable the JSON format in the instance's settings.yml",
             "Set SEARXNG_URL to the instance URL (e.g. http://localhost:8888)",
         ],
+        description_zh="自托管的元搜索，汇总 Google/Bing/DDG 的结果，但不把你的查询直接发给它们。自己运行实例后免费、不限次数。",
+        tier_zh="自托管",
+        setup_steps_zh=[
+            "运行一个 SearXNG 实例：docker run -d -p 8888:8080 searxng/searxng",
+            "在实例的 settings.yml 里启用 JSON 格式",
+            "把 SEARXNG_URL 设为实例地址（如 http://localhost:8888）",
+        ],
     ),
     "duckduckgo": ProviderInfo(
         name="DuckDuckGo",
@@ -196,6 +252,11 @@ _CATALOG: dict[str, ProviderInfo] = {
         docs_url=None,
         setup_steps=[
             "No setup required — used automatically when no other backend is configured",
+        ],
+        description_zh="不需要 key 的公共备用后端。抓取 DuckDuckGo 的无 JS 搜索页，偶尔会遇到验证码或页面改版而失效。适合当备用，不适合当主后端。",
+        tier_zh="不需要 key",
+        setup_steps_zh=[
+            "无需设置：没有配置其他后端时自动使用",
         ],
     ),
     "minimax": ProviderInfo(
@@ -213,8 +274,16 @@ _CATALOG: dict[str, ProviderInfo] = {
         setup_steps=[
             "Subscribe to a MiniMax Coding Plan",
             "Copy your Coding Plan key from the dashboard",
-            "Set MINIMAX_CODE_PLAN_KEY (or MINIMAX_CODING_API_KEY / MINIMAX_API_KEY)",
+            "Add the key in Settings > Search",
             "For CN host: set MINIMAX_API_HOST=https://api.minimaxi.com",
+        ],
+        description_zh="通过 MiniMax Coding Plan 的搜索 API 返回结构化结果。根据 MINIMAX_API_HOST 自动选择国际（api.minimax.io）或国内（api.minimaxi.com）地址。",
+        tier_zh="Coding Plan 订阅",
+        setup_steps_zh=[
+            "订阅 MiniMax Coding Plan",
+            "从控制台复制 Coding Plan key",
+            "在设置 > 搜索中添加密钥",
+            "国内地址：设置 MINIMAX_API_HOST=https://api.minimaxi.com",
         ],
     ),
     "moonshot": ProviderInfo(
@@ -230,8 +299,16 @@ _CATALOG: dict[str, ProviderInfo] = {
         setup_steps=[
             "Create an account at platform.moonshot.cn (or platform.moonshot.ai)",
             "Generate an API key from the dashboard",
-            "Set KIMI_API_KEY or MOONSHOT_API_KEY in the environment",
+            "Add the key in Settings > Search",
             "International keys use https://api.moonshot.ai/v1; CN keys use https://api.moonshot.cn/v1",
+        ],
+        description_zh="Moonshot/Kimi 网页搜索，用 kimi-k2.5 写出带引用的回答。只返回一条回答，不是 N 条结果列表。",
+        tier_zh="按量付费",
+        setup_steps_zh=[
+            "在 platform.moonshot.cn（或 platform.moonshot.ai）注册账号",
+            "在控制台生成 API key",
+            "在设置 > 搜索中添加密钥",
+            "国际 key 用 https://api.moonshot.ai/v1，国内 key 用 https://api.moonshot.cn/v1",
         ],
     ),
     "ollama": ProviderInfo(
@@ -250,6 +327,14 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Make sure the Ollama host is reachable from OpenProgram",
             "Pick `ollama` as the default search backend in Settings",
         ],
+        description_zh="通过 Ollama 实验性的 /api/experimental/web_search 接口搜索。只要 Ollama 主机可访问且已登录，就不需要单独的搜索 key。",
+        tier_zh="自托管",
+        setup_steps_zh=[
+            "安装并启动 Ollama（ollama.com/download）",
+            "运行 `ollama signin` 登录",
+            "确认 OpenProgram 能访问 Ollama 主机",
+            "在设置里把 `ollama` 设为默认搜索后端",
+        ],
     ),
     "serper": ProviderInfo(
         name="Serper",
@@ -264,7 +349,14 @@ _CATALOG: dict[str, ProviderInfo] = {
         setup_steps=[
             "Sign up at serper.dev",
             "Copy the API key from the dashboard",
-            "Set SERPER_API_KEY in the environment",
+            "Add the key in Settings > Search",
+        ],
+        description_zh="让智能体拿到真实 Google 搜索结果最便宜的方式。返回干净的 JSON（标题 / 链接 / 摘要），Google 有知识图谱或答案框时一并返回。",
+        tier_zh="一次性免费 2500 次",
+        setup_steps_zh=[
+            "在 serper.dev 注册",
+            "从控制台复制 API key",
+            "在设置 > 搜索中添加密钥",
         ],
     ),
     "youcom": ProviderInfo(
@@ -280,7 +372,14 @@ _CATALOG: dict[str, ProviderInfo] = {
         setup_steps=[
             "Sign up at api.you.com",
             "Generate an API key from the Developer Console",
-            "Set YDC_API_KEY (or YOU_API_KEY) in the environment",
+            "Add the key in Settings > Search",
+        ],
+        description_zh="搜索 API 返回句子级摘录（snippets 数组），已为智能体整理好。做简短问答比抓取普通搜索结果页更干净。",
+        tier_zh="按量付费",
+        setup_steps_zh=[
+            "在 api.you.com 注册",
+            "在 Developer Console 生成 API key",
+            "在设置 > 搜索中添加密钥",
         ],
     ),
     "jina": ProviderInfo(
@@ -288,14 +387,20 @@ _CATALOG: dict[str, ProviderInfo] = {
         description=(
             "s.jina.ai search returns markdown-formatted hit blocks "
             "optimised for LLM consumption. Authentication is required; "
-            "configure JINA_API_KEY before searching."
+            "add a key in Settings > Search before searching."
         ),
         tier="API key required",
         signup_url="https://jina.ai/",
         docs_url="https://jina.ai/reader/",
         setup_steps=[
             "Sign up at jina.ai and create an API key",
-            "Set JINA_API_KEY in Settings or the environment",
+            "Add the key in Settings > Search",
+        ],
+        description_zh="s.jina.ai 搜索返回为 LLM 优化的 Markdown 结果块。需要认证，搜索前先在设置 > 搜索中添加密钥。",
+        tier_zh="需要 API key",
+        setup_steps_zh=[
+            "在 jina.ai 注册并创建 API key",
+            "在设置 > 搜索中添加密钥",
         ],
     ),
     "kagi": ProviderInfo(
@@ -313,7 +418,15 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Subscribe to Kagi (Standard plan or above)",
             "Enable API access on the Settings → API page",
             "Add credit to the API balance (usage is metered)",
-            "Set KAGI_API_KEY in the environment",
+            "Add the key in Settings > Search",
+        ],
+        description_zh="付费的高质量搜索：独立索引加 T-Rank 重排。质量明显高于免费引擎，技术和学术查询尤其如此。订阅加按次计费。",
+        tier_zh="订阅 + 按次计费",
+        setup_steps_zh=[
+            "订阅 Kagi（Standard 或更高套餐）",
+            "在 Settings → API 页面开启 API 访问",
+            "给 API 余额充值（按用量计费）",
+            "在设置 > 搜索中添加密钥",
         ],
     ),
     "arxiv": ProviderInfo(
@@ -330,6 +443,12 @@ _CATALOG: dict[str, ProviderInfo] = {
         setup_steps=[
             "No setup required — endpoint is public and unauthenticated",
             "Pass `provider=arxiv` from the agent for paper-focused queries",
+        ],
+        description_zh="在 export.arxiv.org 搜索学术论文，每条结果返回标题 / 作者 / 摘要 / 主分类。最适合文献调研；通用网页搜索拿不到 ArXiv 的完整元数据。",
+        tier_zh="不需要 key",
+        setup_steps_zh=[
+            "无需设置：接口公开，不需要认证",
+            "做论文相关查询时，智能体传 `provider=arxiv`",
         ],
     ),
 }

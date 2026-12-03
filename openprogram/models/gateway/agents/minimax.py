@@ -43,7 +43,7 @@ UA = "minimax-code"
 #: MiniMax Code Desktop's electron-store files under its userData, the China
 #: build's first (magpie ``miniMaxDesktopStores``).
 #: MiniMax Code Desktop, the China build and the global one (magpie desktopapp.go).
-DESKTOP = (App("com.minimax.agent.cn", ("MiniMax Code.app",)), App("com.minimax.agent", ("MiniMax Code.app",)))
+DESKTOP = (App("com.minimax.agent.cn", ("MiniMax Code.app",), win="MiniMax Code/MiniMax Code.exe"), App("com.minimax.agent", ("MiniMax Code.app",)))
 DESKTOP_STORES = (("MiniMax", "minimax-agent-cn-config.json"), ("MiniMax Agent", "minimax-agent-config.json"))
 
 
@@ -189,8 +189,8 @@ def _check() -> str:
 
 
 def _has_desktop() -> bool:
-    from .base import app_bundles
-    return any(app_bundles(app) for app in DESKTOP)
+    from .desktop_apps import any_installed
+    return any_installed(DESKTOP)
 
 
 def _notice() -> str:

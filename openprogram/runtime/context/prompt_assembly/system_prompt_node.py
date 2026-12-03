@@ -18,9 +18,12 @@ the same way ``context/summary`` nodes are.
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 import uuid
 from typing import Any, Optional
+
+_log = logging.getLogger(__name__)
 
 NODE_NAME = "context/system_prompt"
 
@@ -184,11 +187,35 @@ def _legacy_snapshot_anchors(nodes: list[Any]) -> dict[str, str]:
     return anchors
 
 
+def _node_in_session(store: Any, session_id: str, node_id: str) -> bool:
+    if not node_id:
+        return False
+    get_node = getattr(store, "get_node", None)
+    if callable(get_node):
+        try:
+            if get_node(session_id, node_id) is not None:
+                return True
+        except Exception:
+            _log.debug("get_node failed during session node check", exc_info=True)
+    try:
+        nodes = store.get_nodes(session_id) or ()
+        return any(_id_of(n) == node_id for n in nodes)
+    except Exception:
+        return False
+
+
 def _active_head_id(store: Any, session_id: str) -> str | None:
+    try:
+        from openprogram.runtime.context.model import Context
+        ctx = Context.current()
+        if ctx is not None and ctx.session_id in (None, session_id) and ctx.head_id:
+            return str(ctx.head_id)
+    except Exception:
+        _log.debug("failed reading active head_id from Context.current()", exc_info=True)
     try:
         from openprogram.state.store import _current_turn_id
         turn_id = str(_current_turn_id.get() or "")
-        if turn_id:
+        if turn_id and _node_in_session(store, session_id, turn_id):
             return turn_id
     except ImportError:
         pass

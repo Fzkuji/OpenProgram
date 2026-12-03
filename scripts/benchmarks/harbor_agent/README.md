@@ -18,8 +18,9 @@ Per trial, in the task container:
    instruction on stdin to
    `openprogram --print=- --standalone --no-project-binding --output-format stream-json --model <provider/id> [--effort L] [--no-web] --usage-file /logs/agent/openprogram-usage.json --transcript-file /logs/agent/openprogram-transcript.jsonl`.
    The key Harbor resolved for `-m` is the provider's standard variable
-   (`OPENAI_API_KEY` and so on) of that one process: nothing is stored and
-   no key or instruction text is on a command line. Nothing is written
+   (`OPENAI_API_KEY` and so on). The trial profile imports it on first use.
+   The finish step removes the profile’s credentials.
+   No key or instruction text is on a command line. Nothing is written
    into the graded folder. Stdout (the events) is in `agent/openprogram.txt`
    of the trial, stderr in `agent/openprogram.stderr.txt`. Core files are
    off, so a process that aborts leaves nothing in the graded directory.

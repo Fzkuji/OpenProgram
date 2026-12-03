@@ -70,7 +70,8 @@ export function ProgramDetail({
 }) {
   const { text } = useTranslation();
   const application = entry.program_kind === "application";
-  const title = entry.title || entry.name;
+  const title = text(entry.title || entry.name, entry.title_zh || entry.title || entry.name);
+  const description = text(entry.description ?? "", entry.description_zh || entry.description || "");
   const meta = [
     entry.name,
     programKindLabel({ ...entry, hasWindow: Boolean(programWindow) }, text),
@@ -96,7 +97,7 @@ export function ProgramDetail({
       </div>
     </div>
     {status}
-    {entry.description ? <p className={styles.detailDescription}>{entry.description}</p> : null}
+    {description ? <p className={styles.detailDescription}>{description}</p> : null}
     <div className="flex flex-wrap items-center gap-[8px] mt-[16px]">
       {programWindow ? <Button disabled={busy || entry.enabled === false} onClick={programWindow.open}>{text("Open", "打开")}</Button> : null}
       {invocationName ? <Button variant={programWindow ? "elevated" : "default"} onClick={onUse}>{text("Use in chat", "在对话中使用")}</Button> : null}

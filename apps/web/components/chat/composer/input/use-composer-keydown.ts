@@ -115,11 +115,13 @@ export function useComposerKeyDown({
     // logic (cli/src/components/PromptInput/PromptInput.tsx). Only fires
     // when the slash menu isn't holding the arrows and the caret is on
     // the first / last visual line of the textarea, so multi-line
-    // editing still works naturally.
-    if (!slash.visible && eventFires("input.historyPrev", e)) {
+    // editing still works naturally. A menu that is fading out (`closing`)
+    // no longer holds the arrows: Up right after a space or a pick recalls.
+    const menuHoldsArrows = slash.visible && !slash.closing;
+    if (!menuHoldsArrows && eventFires("input.historyPrev", e)) {
       if (recallPrevious(e, input, setInput)) return;
     }
-    if (!slash.visible && historyIndex >= 0 && eventFires("input.historyNext", e)
+    if (!menuHoldsArrows && historyIndex >= 0 && eventFires("input.historyNext", e)
         && e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
       e.preventDefault();
       recallNext(setInput);
@@ -135,7 +137,7 @@ export function useComposerKeyDown({
     // highlight), Enter (pick the highlighted command) and Escape.
     // `closing` is the 380ms fade-out: visible stays true so the list
     // can animate, but Enter must fall through to submit → runCommand.
-    if (slash.visible && !slash.closing) {
+    if (menuHoldsArrows) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
         slash.move(1);
@@ -156,7 +158,11 @@ export function useComposerKeyDown({
         // activeIndex starts at -1 (no kbd nav yet); a fully typed name
         // runs that command, otherwise the first match, so ``/sp<Enter>``
         // runs ``/spawn`` without the user having to press ArrowDown first.
+        // A bare ``/`` names nothing yet: Enter there picks nothing, or
+        // opening the menu and pressing Enter would run whichever command
+        // is listed first (``/compact``, which rewrites the history).
         const typed = input.trim().toLowerCase();
+        if (slash.activeIndex < 0 && typed === "/") return;
         const cmd = slash.activeIndex >= 0
           ? slash.matches[slash.activeIndex]
           : slash.matches.find((c) => c.name.toLowerCase() === typed) ?? slash.matches[0];

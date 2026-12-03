@@ -1,29 +1,33 @@
 "use client";
 import type { FileSectionNavigation } from "@/lib/tabs/panes/file-section-requests";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
+import { Download, ExternalLink, History } from "lucide-react";
 import { FileTextIcon, RefreshCwIcon } from "@/components/animated-icons";
 import { useActionIconAnimation } from "@/components/chat/messages/bubbles/use-action-icon-animation";
 import { useTranslation } from "@/lib/i18n";
+import { platformKeys } from "@/lib/shortcut-keys";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
-import { EditorArea, FileViewer } from "../file-viewer";
+import { EditorArea, FileViewer, NumberedCode } from "../file-viewer";
 import { getOrCreateDocumentController } from "@/lib/files/document/document-controller";
 import type { DocumentHistoryEntry, DocumentHistoryPage } from "@/lib/files/document/document-types";
 import styles from "./document-window.module.css";
 import { CAPSULE_GROOVE, CAPSULE_OPTION, CHOSEN_OPTION } from "@/components/ui/capsule";
 import { SlidingThumb } from "@/components/ui/sliding-thumb";
 
-import { fileCapabilities } from "@/lib/documents/file-formats";
-import { canBrowseLocalFiles, isHtmlPath } from "@/lib/files/local-file-url";
+import { describeFileFormat, isKnownBinaryExtension, isMarkdownPath, isUtf8TextBytes, officeCapability } from "@/lib/documents/file-formats";
+import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
 import { openHtmlPage, projectFileAbsolutePath } from "@/lib/files/open-html-page";
 import { rawFileUrl, absRawFileUrl } from "@/lib/files/files-shared";
-import { officeCapability } from "@/lib/documents/file-formats";
 import { convertOfficeDocument } from "@/lib/documents/office-editor";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { OfficeSurface } from "./office-surface";
 import { convertRasterToPng } from "@/lib/documents/raster-format";
 import { PdfSurface } from "./pdf-surface";
 import { RasterSurface } from "./raster-surface";
-import type { RasterEditorInstance } from "@/lib/documents/raster-editor";
+import { DEFAULT_RASTER_COLOR, type RasterEditorInstance } from "@/lib/documents/raster-editor";
+
+const HtmlPreview = lazy(() => import("../preview/html-preview").then((module) => ({ default: module.HtmlPreview })));
+const SvgSurface = lazy(() => import("./svg-surface").then((module) => ({ default: module.SvgSurface })));
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -78,9 +82,17 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const host = useRef<HTMLDivElement>(null);
   const refreshIcon = useActionIconAnimation(state.restoring || state.renaming);
   // An editable Office file has no Preview/Edit switch: it opens writable.
-  const officeAlwaysEdit = !readOnly && fileCapabilities(path).preview === "office" && !!officeCapability(path)?.editable;
+  const format = describeFileFormat(path);
+  const office = officeCapability(path);
+  const officeAlwaysEdit = !readOnly && format.visualEditor === "office" && !!office?.editable;
   const restingMode = officeAlwaysEdit ? "edit" : "preview";
-  const [mode, setMode] = useState<"preview" | "edit">(restingMode);
+  const [mode, setMode] = useState<"preview" | "split" | "edit" | "source" | "html-preview">(restingMode);
+  useEffect(() => {
+    setMode(restingMode);
+    setSelected(null);
+    setError(null);
+    setEditorOpened(false);
+  }, [projectId, path, sessionId, restingMode]);
   const [converting, setConverting] = useState(false);
   const conversion = useRef<{ path: string; key: string; bytes: File } | null>(null);
   const imageConversion = useRef<{ source: Blob; path: string; key: string; bytes: File } | null>(null);
@@ -104,7 +116,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     setSelected(null);
     setMode(restingMode);
     if (!state.snapshot && state.status === "error") sectionNavigation.consume(sectionNavigation.request.sequence);
-    if (!path.toLowerCase().endsWith(".md") || state.snapshot?.binary) {
+    if (!isMarkdownPath(path) || state.snapshot?.binary) {
       setError(text("Section not found.", "未找到章节。"));
       sectionNavigation.consume(sectionNavigation.request.sequence);
     }
@@ -116,12 +128,31 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const rasterEditor = useRef<RasterEditorInstance | null>(null);
   const [rasterReady, setRasterReady] = useState(false);
   const [cropping, setCropping] = useState(false);
-  const isText = fileCapabilities(path).textEditable && !state.snapshot?.binary;
-  const office = officeCapability(path);
-  const isPdf = fileCapabilities(path).preview === "pdf";
-  const isOffice = fileCapabilities(path).preview === "office";
-  const isRaster = ["png", "jpg", "jpeg", "webp"].includes(fileCapabilities(path).preview === "image" ? path.split(".").pop()?.toLowerCase() ?? "" : "");
+  const [rasterColor, setRasterColor] = useState(DEFAULT_RASTER_COLOR);
+  const [rasterStroke, setRasterStroke] = useState(0);
+  const [sniffed, setSniffed] = useState<{ bytes: Blob; ok: boolean } | null>(null);
+  const ext = format.ext;
+  const canSniffText = format.preview === "download" && !format.archive && !isKnownBinaryExtension(ext);
   const currentBytes = state.draft ?? state.snapshot?.bytes;
+  const sniffedText = Boolean(canSniffText && currentBytes && currentBytes.size <= 2 * 1024 * 1024 && sniffed?.bytes === currentBytes && sniffed.ok);
+  const isText = (format.textEditable || sniffedText) && !state.snapshot?.binary;
+  const isSvg = format.visualEditor === "svg";
+  const isPdf = format.visualEditor === "pdf";
+  const isOffice = format.visualEditor === "office";
+  const isMedia = format.preview === "audio" || format.preview === "video";
+  const isRaster = format.visualEditor === "raster";
+  const isHtml = format.richFormat === "html";
+  const canSplit = !readOnly && format.supportsSplit && isText;
+  const isSplit = canSplit && mode === "split" && !selected;
+
+  useEffect(() => {
+    let active = true;
+    if (!canSniffText || !currentBytes || currentBytes.size > 2 * 1024 * 1024) return;
+    void currentBytes.slice(0, 8192).arrayBuffer().then((buffer) => {
+      if (active) setSniffed({ bytes: currentBytes, ok: isUtf8TextBytes(new Uint8Array(buffer)) });
+    }).catch(() => { if (active) setSniffed({ bytes: currentBytes, ok: false }); });
+    return () => { active = false; };
+  }, [canSniffText, currentBytes]);
 
   useEffect(() => controller.subscribe(setState), [controller]);
   // Opening reads the file until it answers: a network failure or a 5xx is
@@ -156,26 +187,29 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const quietLoad = !state.snapshot && state.status === "error" && !error;
   useEffect(() => {
     let active = true;
-    if (currentBytes && currentBytes !== editedBytes.current && isText) void currentBytes.text().then((value) => { if (active) { setContent(value); setDecodedBytes(currentBytes); } });
+    if (currentBytes && currentBytes !== editedBytes.current && (isText || isSvg)) {
+      void currentBytes.text().then((value) => { if (active) { setContent(value); setDecodedBytes(currentBytes); } });
+    }
     return () => { active = false; };
-  }, [currentBytes, isText]);
+  }, [currentBytes, isText, isSvg]);
 
   // The file is looked at again only when the Worker says it changed on
   // disk: the first look asks it to follow the file and names the key its
   // `documents` frames carry (document_changes.py). A reconnect counts as a
   // change, and a hidden window looks once it shows.
-  const [watchKey, setWatchKey] = useState<string | null>(null);
+  const [watchEntry, setWatchEntry] = useState<{ target: string; key: string | null } | null>(null);
   const hasSnapshot = !!state.snapshot;
+  const watchTarget = hasSnapshot ? `${projectId}:${path}:${sessionId ?? ""}` : null;
+  const watchKey = watchTarget && watchEntry?.target === watchTarget ? watchEntry.key : null;
   const checkAbort = useRef<AbortController | null>(null);
   useEffect(() => {
     const abort = new AbortController();
     checkAbort.current = abort;
-    setWatchKey(null);
-    if (hasSnapshot) void (async () => {
+    if (watchTarget) void (async () => {
       try {
         const key = await controller.follow(AbortSignal.any([abort.signal, AbortSignal.timeout(4000)]));
         if (abort.signal.aborted) return;
-        setWatchKey(key);
+        setWatchEntry({ target: watchTarget, key });
         // A change made before the Worker began following it.
         await controller.checkForUpdates(abort.signal);
       } catch (failure) {
@@ -183,7 +217,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       }
     })();
     return () => { abort.abort(); };
-  }, [controller, path, hasSnapshot]);
+  }, [controller, path, watchTarget]);
   useChanged("documents", async () => {
     const abort = checkAbort.current;
     if (!abort || abort.signal.aborted) return;
@@ -200,7 +234,6 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
 
   // HTML is a page: it renders in a browser tab, which loads its relative
   // assets from disk. Saving first makes the page show these edits.
-  const isHtml = isHtmlPath(path);
   const canOpenPage = isHtml && canBrowseLocalFiles();
   async function openPage() {
     await perform(async () => {
@@ -286,9 +319,17 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   }
   async function showCurrent() {
     await perform(async () => {
-      if (isOffice && !readOnly) await controller.flush();
+      if ((isOffice || (isSvg && mode === "edit")) && !readOnly) await controller.flush();
       selectionRequest.current++; setSelected(null); setMode(restingMode);
     });
+  }
+  async function switchMode(nextMode: "preview" | "split" | "edit" | "source" | "html-preview") {
+    if (isSvg && mode === "edit" && nextMode !== "edit" && !readOnly) {
+      await perform(() => controller.flush());
+    }
+    setSelected(null);
+    if (nextMode === "edit" || nextMode === "split" || (isSvg && nextMode === "source")) setEditorOpened(true);
+    setMode(nextMode);
   }
   async function restore(version: string, side: "before" | "after" = "after") {
     if (!(await confirmAction({
@@ -323,6 +364,10 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const snapshot = state.snapshot ? { project_id: projectId, path,
     content: isText ? content : undefined, binary: !isText,
     size: currentBytes?.size ?? 0, mtime: state.snapshot.mtime ?? 0, revision: state.snapshot.revision } : null;
+  const showModeSwitch = !isOffice && (isHtml || isSvg || (!readOnly && (isText || isRaster)));
+  const canConvertPng = !readOnly && isRaster && ext !== "png" && !selected;
+  const canDownload = Boolean(state.snapshot || isMedia);
+  const dirtyOrSaving = !readOnly && !isPdf && (state.status === "saving" || state.status === "dirty");
 
   return <div ref={host} className={styles.window} data-document-window="true" onKeyDown={(event) => {
     if (!readOnly && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
@@ -331,31 +376,59 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     }
   }}>
     <div className={styles.toolbar} role="toolbar" aria-label={text("Document", "文档")}>
-      <span className={styles.title}><FileTextIcon size={16} aria-hidden />{path.split("/").pop()}</span><span className="flex-1" />
-      <button type="button" className={BUTTON} disabled={!state.snapshot || state.restoring || state.renaming}
-        onClick={() => void refresh()} {...refreshIcon.handlers}>
-        <RefreshCwIcon ref={refreshIcon.ref} size={14} aria-hidden />{text("Refresh", "刷新")}
-      </button>
-      {(!isOffice || (!readOnly && (isText || isRaster))) && <div className={CAPSULE_GROOVE} role="group" aria-label={text("View", "视图")}>
-        {!isOffice && <button type="button" className={CAPSULE_OPTION}
-          aria-pressed={mode === "preview" && !selected} onClick={() => void showCurrent()}>{isHtml ? text("Source", "源代码") : text("Preview", "预览")}</button>}
-        {!readOnly && (isText || isRaster) && <button type="button" className={CAPSULE_OPTION}
+      <span className={styles.title} data-tip={path}><FileTextIcon size={16} aria-hidden />{path.split("/").pop()}</span>
+      {dirtyOrSaving && (state.status === "dirty" ? (
+        <button type="button" className={styles.savePill} aria-label={text("Save document", "保存文档")}
+          data-tip={text(`Save changes (${platformKeys("⌘")}S)`, `保存修改 (${platformKeys("⌘")}S)`)} onClick={() => void perform(() => controller.flush())}>
+          {text("Save", "保存")}
+        </button>
+      ) : (
+        <span className={styles.statusPill} role="status">{text("Saving…", "保存中…")}</span>
+      ))}
+      {showModeSwitch && <div className={CAPSULE_GROOVE} role="group" aria-label={text("View", "视图")}>
+        <button type="button" className={CAPSULE_OPTION}
+          aria-pressed={mode === "preview" && !selected} onClick={() => void showCurrent()}>{isHtml ? text("Source", "源代码") : text("Preview", "预览")}</button>
+        {isHtml && <button type="button" className={CAPSULE_OPTION}
+          disabled={!state.snapshot || state.restoring || state.renaming} aria-pressed={mode === "html-preview" && !selected}
+          onClick={() => void switchMode("html-preview")}>{text("Page preview", "网页视图")}</button>}
+        {canSplit && <button type="button" className={CAPSULE_OPTION}
+          disabled={!state.snapshot || state.restoring || state.renaming} aria-pressed={mode === "split" && !selected}
+          onClick={() => void switchMode("split")}>{text("Split", "分屏")}</button>}
+        {!readOnly && (isText || isRaster || isSvg) && <button type="button" className={CAPSULE_OPTION}
           disabled={!state.snapshot || state.restoring || state.renaming} aria-pressed={mode === "edit" && !selected}
-          onClick={() => { setSelected(null); setEditorOpened(true); setMode("edit"); }}>{text("Edit", "编辑")}</button>}
+          onClick={() => void switchMode("edit")}>{text("Edit", "编辑")}</button>}
+        {isSvg && <button type="button" className={CAPSULE_OPTION}
+          disabled={!state.snapshot || state.restoring || state.renaming} aria-pressed={mode === "source" && !selected}
+          onClick={() => void switchMode("source")}>{text("Source", "源码")}</button>}
         <SlidingThumb selector={CHOSEN_OPTION} />
       </div>}
-      {canOpenPage && <button type="button" className={BUTTON} disabled={state.restoring || state.renaming}
-        onClick={() => void openPage()}>{text("View page", "网页预览")}</button>}
-      {!readOnly && office?.conversionRequired && !selected && <button className={BUTTON}
+      {!readOnly && office?.conversionRequired && !selected && <button type="button" className={BUTTON}
         disabled={!currentBytes || converting} onClick={() => void convert()}>
         {text(`Convert to ${office.format.toUpperCase()}`, `转换为 ${office.format.toUpperCase()}`)}</button>}
-      {!readOnly && isRaster && !selected && <button className={BUTTON}
+      {canConvertPng && <button type="button" className={BUTTON}
         disabled={!currentBytes || converting || state.restoring || state.renaming} onClick={() => void convertImage()}>
         {text("Convert to PNG", "转换为 PNG")}</button>}
-      {(isOffice || isRaster) && <a className={BUTTON} href={readOnly ? absRawFileUrl(path, sessionId) : rawFileUrl(projectId, path)}
-        download={path.split("/").pop()}>{text("Download disk file", "下载磁盘文件")}</a>}
-      {!readOnly && <button className={BUTTON} aria-expanded={historyOpen}
-        onClick={() => historyOpen ? setHistoryOpen(false) : void openHistory()}>{text("History", "历史")}</button>}
+      <div className={styles.actions}>
+        <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
+          aria-label={text("Refresh", "刷新")} data-tip={text("Refresh", "刷新")}
+          onClick={() => void refresh()} {...refreshIcon.handlers}>
+          <RefreshCwIcon ref={refreshIcon.ref} size={14} aria-hidden /><span className="sr-only">{text("Refresh", "刷新")}</span>
+        </button>
+        {canOpenPage && <button type="button" className={styles.iconButton} disabled={state.restoring || state.renaming}
+          aria-label={text("View page", "网页预览")} data-tip={text("Open in browser tab", "在网页标签页打开")}
+          onClick={() => void openPage()}>
+          <ExternalLink size={14} aria-hidden /><span className="sr-only">{text("View page", "网页预览")}</span>
+        </button>}
+        {canDownload && <a className={styles.iconButton} href={readOnly ? absRawFileUrl(path, sessionId) : rawFileUrl(projectId, path)}
+          download={path.split("/").pop()} aria-label={text("Download disk file", "下载磁盘文件")} data-tip={text("Download", "下载")}>
+          <Download size={14} aria-hidden /><span className="sr-only">{text("Download disk file", "下载磁盘文件")}</span>
+        </a>}
+        {!readOnly && <button type="button" className={styles.iconButton} aria-expanded={historyOpen}
+          aria-label={text("History", "历史")} data-tip={text("History", "历史")}
+          onClick={() => historyOpen ? setHistoryOpen(false) : void openHistory()}>
+          <History size={14} aria-hidden /><span className="sr-only">{text("History", "历史")}</span>
+        </button>}
+      </div>
     </div>
     {state.externalChanged && <div className={styles.updateNotice} role="status">
       {text("File changed. Refresh to load the latest version.", "文件已修改。点击刷新加载最新版本。")}
@@ -370,67 +443,138 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         <button className={BUTTON} disabled={!state.draft} onClick={() => void discard()}>{text("Discard draft", "丢弃草稿")}</button>
       </span>}
     </div>}
-    {selected && <div className={styles.toolbar}>
+    {selected && <div className={styles.subtoolbar}>
       <span>{selected.disk ? text("Disk version", "磁盘版本") : text("History version", "历史版本")}</span>
-      <button className={BUTTON} onClick={showCurrent}>{text("Back to current file", "返回当前文件")}</button>
-      {selected.version && <button className={BUTTON} disabled={state.restoring || state.renaming}
+      <button type="button" className={styles.toolButton} onClick={showCurrent}>{text("Back to current file", "返回当前文件")}</button>
+      {selected.version && <button type="button" className={styles.toolButton} disabled={state.restoring || state.renaming}
         onClick={() => void restore(selected.version!, selected.side)}>{text("Restore this version", "恢复此版本")}</button>}
     </div>}
-    {isRaster && editorOpened && mode === "edit" && !selected && <fieldset className={styles.toolbar} role="toolbar" aria-label={text("Image tools", "图片工具")} disabled={!rasterReady || state.restoring || state.renaming} style={{border:0,margin:0}}>
+    {isRaster && editorOpened && mode === "edit" && !selected && <fieldset className={styles.subtoolbar} role="toolbar" aria-label={text("Image tools", "图片工具")} disabled={!rasterReady || state.restoring || state.renaming} style={{border:0,margin:0}}>
       {cropping ? <>
-        <button className={BUTTON} onClick={() => void imageCommand(async editor => {await editor.applyCrop();setCropping(false);})}>{text("Apply crop", "应用裁剪")}</button>
-        <button className={BUTTON} onClick={() => void imageCommand(async editor => {await editor.cancelTool();setCropping(false);})}>{text("Cancel crop", "取消裁剪")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(async editor => {await editor.applyCrop();setCropping(false);})}>{text("Apply crop", "应用裁剪")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(async editor => {await editor.cancelTool();setCropping(false);})}>{text("Cancel crop", "取消裁剪")}</button>
       </> : <>
-        <button className={BUTTON} onClick={() => void imageCommand(editor => editor.rotate())}>{text("Rotate", "旋转")}</button>
-        <button className={BUTTON} onClick={() => void imageCommand(async editor => {await editor.startCrop();setCropping(true);})}>{text("Crop", "裁剪")}</button>
-        <button className={BUTTON} onClick={() => {const value=window.prompt(text("Text to add", "要添加的文字"));if(value)void imageCommand(editor=>editor.addText(value));}}>{text("Text", "文字")}</button>
-        <button className={BUTTON} onClick={() => void imageCommand(editor => editor.addShape("rect"))}>{text("Shape", "形状")}</button>
-        <button className={BUTTON} onClick={() => void imageCommand(editor => editor.draw())}>{text("Draw", "绘制")}</button>
-        <button className={BUTTON} onClick={() => void imageCommand(editor => editor.undo())}>{text("Undo", "撤销")}</button>
-        <button className={BUTTON} onClick={() => void imageCommand(editor => editor.redo())}>{text("Redo", "重做")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.rotate())}>{text("Rotate", "旋转")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.flip("horizontal"))}>{text("Flip H", "水平翻转")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.flip("vertical"))}>{text("Flip V", "垂直翻转")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(async editor => {await editor.startCrop();setCropping(true);})}>{text("Crop", "裁剪")}</button>
+        <span className={styles.sep} aria-hidden="true" />
+        <button type="button" className={styles.toolButton} onClick={() => {const value=window.prompt(text("Text to add", "要添加的文字"));if(value)void imageCommand(editor=>editor.addText(value));}}>{text("Text", "文字")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.addShape("rect"))}>{text("Shape", "形状")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.addShape("circle"))}>{text("Circle", "圆形")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.addShape("line"))}>{text("Line", "直线")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.addShape("arrow"))}>{text("Arrow", "箭头")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.draw())}>{text("Draw", "绘制")}</button>
+        <span className={styles.sep} aria-hidden="true" />
+        <input
+          type="color"
+          aria-label={text("Color", "颜色")}
+          value={rasterColor}
+          onChange={(event) => {
+            const next = event.target.value;
+            setRasterColor(next);
+            void imageCommand((editor) => editor.setStyle({ color: next }));
+          }}
+        />
+        <select
+          aria-label={text("Stroke width", "线宽")}
+          value={rasterStroke}
+          onChange={(event) => {
+            const next = Number(event.target.value);
+            setRasterStroke(next);
+            void imageCommand((editor) => editor.setStyle({ strokeWidth: next }));
+          }}
+        >
+          <option value={0}>{text("Auto", "自动")}</option>
+          <option value={2}>2px</option>
+          <option value={4}>4px</option>
+          <option value={8}>8px</option>
+          <option value={14}>14px</option>
+        </select>
+        <span className={styles.sep} aria-hidden="true" />
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.deleteSelected())}>{text("Delete", "删除")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.undo())}>{text("Undo", "撤销")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.redo())}>{text("Redo", "重做")}</button>
       </>}
     </fieldset>}
-    <div className="flex-1 min-h-0 overflow-auto">
-      {isRaster && currentBytes && editorOpened && <div hidden={mode !== "edit" || Boolean(selected)} style={{ height: "100%" }}>
-        <RasterSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} mode={mode} onReady={(value) => { rasterEditor.current = value; setRasterReady(Boolean(value)); }} />
+    <div className={styles.bodyHost}>
+      {isRaster && currentBytes && editorOpened && <div className={styles.singlePane} hidden={mode !== "edit" || Boolean(selected)}>
+        <RasterSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} mode={mode === "edit" ? "edit" : "preview"} onReady={(value) => { rasterEditor.current = value; setRasterReady(Boolean(value)); }} />
+      </div>}
+      {isSvg && currentBytes && editorOpened && !readOnly && <div className={styles.singlePane} hidden={mode !== "edit" || Boolean(selected)}>
+        <Suspense fallback={null}>
+          <SvgSurface
+            key={state.editorRevision}
+            controller={controller}
+            bytes={currentBytes}
+            path={path}
+            readOnly={readOnly}
+            mode={mode === "split" ? "preview" : mode}
+            onSwitchToSource={() => void switchMode("source")}
+          />
+        </Suspense>
       </div>}
 
-      {isPdf && currentBytes ? <><div hidden={Boolean(selected)} style={{ height: "100%" }}><PdfSurface saveStatus={state.status} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} /></div>{selected && <FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} />}</> : isOffice && currentBytes ? <><div hidden={Boolean(selected)} style={{ height: "100%" }}><OfficeSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly || !office?.editable} mode={mode} /></div>{selected && <OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" />}</> : selected ? <FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob}
-        snapshot={{ project_id: projectId, path, content: selected.content, binary: !isText, size: selected.blob.size, mtime: 0 }} /> : <>
-      {!isRaster && editorOpened && <div hidden={mode !== "edit" || Boolean(selected)} style={{ height: "100%" }}>
-        <fieldset disabled={state.restoring || state.renaming} style={{ border: 0, margin: 0, padding: 0, height: "100%" }}>
-          <EditorArea value={content} onChange={(value) => {
+      {isPdf && currentBytes ? <><div className={styles.singlePane} hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload /></div>{selected && <div className={styles.singlePane}><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className={styles.singlePane} hidden={Boolean(selected)}><OfficeSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>{selected && <div className={styles.singlePane}><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" /></div>}</> : selected ? <div className={styles.singlePane}><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
+        snapshot={{ project_id: projectId, path, content: selected.content, binary: !isText, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? styles.splitPane : styles.singlePane}>
+      {!isRaster && editorOpened && <div hidden={(isSvg ? mode !== "source" : mode !== "edit" && !isSplit) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
+        {readOnly && isSvg ? (
+          <NumberedCode content={content} path={path} />
+        ) : (
+          <fieldset disabled={state.restoring || state.renaming} style={{ border: 0, margin: 0, padding: 0, height: "100%" }}>
+            <EditorArea value={content} path={path} onChange={(value) => {
+              setContent(value);
+              controller.update(value);
+              // The editor already owns this generation's text. Only bytes
+              // loaded from disk, history, or another editor need decoding.
+              editedBytes.current = controller.currentDraft();
+            }} />
+          </fieldset>
+        )}
+      </div>}
+      {isHtml && (mode === "html-preview" || isSplit) && currentBytes && <div style={isSplit ? undefined : { height: "100%" }}>
+        <Suspense fallback={null}>
+          <HtmlPreview projectId={projectId} path={path} readOnly={readOnly} sessionId={sessionId} draftContent={content} hasLocalChanges={controller.hasLocalChanges() || isSplit} />
+        </Suspense>
+      </div>}
+      <div hidden={(mode === "edit" && (isRaster || isSvg || editorOpened)) || (isSvg && mode === "source") || (isHtml && (mode === "html-preview" || isSplit)) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
+        {(snapshot || isMedia) ? <FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId}
+          sectionNavigation={(mode === "preview" || mode === "split") && (decodedBytes === currentBytes || editedBytes.current === currentBytes) ? sectionNavigation : undefined}
+          onDraftChange={!readOnly ? (value) => {
             setContent(value);
             controller.update(value);
-            // The editor already owns this generation's text. Only bytes
-            // loaded from disk, history, or another editor need decoding.
             editedBytes.current = controller.currentDraft();
-          }} />
-        </fieldset>
-      </div>}
-      <div hidden={(mode === "edit" && (isRaster || editorOpened)) || Boolean(selected)} style={{ height: "100%" }}>
-        {snapshot ? <FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId}
-          sectionNavigation={mode === "preview" && (decodedBytes === currentBytes || editedBytes.current === currentBytes) ? sectionNavigation : undefined} snapshot={snapshot} sourceBlob={currentBytes} /> : null}
+          } : undefined}
+          inDocumentWindow
+          svgSource={isSvg ? content : undefined}
+          snapshot={snapshot} sourceBlob={isMedia ? undefined : currentBytes} /> : null}
       </div>
-      </>}
+      </div>}
     </div>
     {historyOpen && <aside className={styles.history} aria-label={text("Document history", "文档历史")}>
-      {!history.length && !historyCursor && (!historyIndex || historyIndex.state === "complete") && <span>{text("No retained versions.", "暂无保留的版本。")}</span>}
-      {historyIndex?.state === "partial" && <button className={BUTTON} onClick={() => void openHistory()}>
+      <div className={styles.historyHeader}>
+        <span>{text("Document history", "文档历史")}</span>
+        <button type="button" className={styles.toolButton} aria-label={text("Close history", "关闭历史")}
+          onClick={() => setHistoryOpen(false)}>×</button>
+      </div>
+      {!history.length && !historyCursor && (!historyIndex || historyIndex.state === "complete") && <span className={styles.entryTime}>{text("No retained versions.", "暂无保留的版本。")}</span>}
+      {historyIndex?.state === "partial" && <button className={styles.toolButton} onClick={() => void openHistory()}>
         {text("Continue loading history", "继续加载历史")}</button>}
-      {historyIndex?.state === "unavailable" && <span>{text("Some older model versions are unavailable.", "部分旧模型修改版本不可用。")}</span>}
+      {historyIndex?.state === "unavailable" && <span className={styles.entryTime}>{text("Some older model versions are unavailable.", "部分旧模型修改版本不可用。")}</span>}
       {history.map((entry) => <div className={styles.entry} key={entry.version_id}>
-        <span>{entry.actor === "user" ? text("You", "你") : entry.actor === "model" ? text("Model", "模型") : entry.actor || text("Version", "版本")}</span>
-        {entry.created_at && <time dateTime={new Date(entry.created_at * 1000).toISOString()}>{new Date(entry.created_at * 1000).toLocaleString()}</time>}
-        {entry.actor === "model" && entry.status !== "committed" && <span>{text("After version unavailable", "修改后版本不可用")}</span>}
-        <button className={BUTTON} disabled={entry.actor === "model" && (!entry.before_revision || entry.before_revision === "absent")}
-          onClick={() => void previewVersion(entry.version_id, "before")}>{text("Before", "之前")}</button>
-        <button className={BUTTON} disabled={entry.actor === "model" && (!entry.after_revision || entry.after_revision === "absent")}
-          onClick={() => void previewVersion(entry.version_id, "after")}>{text("After", "之后")}</button>
-        <button className={BUTTON} disabled={state.restoring || state.renaming || (entry.actor === "model" && (!entry.after_revision || entry.after_revision === "absent"))}
-          onClick={() => void restore(entry.version_id)}>{text("Restore", "恢复")}</button>
+        <span className={styles.entryActor}>{entry.actor === "user" ? text("You", "你") : entry.actor === "model" ? text("Model", "模型") : entry.actor || text("Version", "版本")}</span>
+        {entry.created_at && <time className={styles.entryTime} dateTime={new Date(entry.created_at * 1000).toISOString()}>{new Date(entry.created_at * 1000).toLocaleString()}</time>}
+        {entry.actor === "model" && entry.status !== "committed" && <span className={styles.entryTime}>{text("After version unavailable", "修改后版本不可用")}</span>}
+        <div className="ml-auto inline-flex items-center gap-1">
+          <button className={styles.toolButton} disabled={entry.actor === "model" && (!entry.before_revision || entry.before_revision === "absent")}
+            onClick={() => void previewVersion(entry.version_id, "before")}>{text("Before", "之前")}</button>
+          <button className={styles.toolButton} disabled={entry.actor === "model" && (!entry.after_revision || entry.after_revision === "absent")}
+            onClick={() => void previewVersion(entry.version_id, "after")}>{text("After", "之后")}</button>
+          <button className={styles.toolButton} disabled={state.restoring || state.renaming || (entry.actor === "model" && (!entry.after_revision || entry.after_revision === "absent"))}
+            onClick={() => void restore(entry.version_id)}>{text("Restore", "恢复")}</button>
+        </div>
       </div>)}
-      {historyCursor && <button className={BUTTON} onClick={() => void openHistory(historyCursor)}>{text("Load more", "加载更多")}</button>}
+      {historyCursor && <button className={styles.toolButton} onClick={() => void openHistory(historyCursor)}>{text("Load more", "加载更多")}</button>}
     </aside>}
   </div>;
 }

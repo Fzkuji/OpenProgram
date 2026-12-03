@@ -84,7 +84,7 @@ if has python; then
   uv_version="$("$runtime_root/bin/uv" --version | awk '{print $2}')"
   cp "$repo_root/scripts/release/verify-product-runtime.py" "$runtime_root/bin/verify-product-runtime.py"
   "$python_bin" -I "$runtime_root/bin/verify-product-runtime.py" "$runtime_root" \
-    --write --defer-browser --python-relative "$python_relative" \
+    --write --python-relative "$python_relative" \
     --openprogram-version "$package_version" --uv-version "$uv_version"
 fi
 
@@ -111,6 +111,8 @@ if has docs; then
   [[ -f "$repo_root/docs/_site/index.html" ]] || { printf 'Docs build did not produce index.html\n' >&2; exit 1; }
   rm -rf "$work_dir/docs-new"
   cp -R "$repo_root/docs/_site" "$work_dir/docs-new"
+  # As a release stages them: no design pages, no media no page shows.
+  python3 "$repo_root/scripts/release/prune-bundled-docs.py" "$work_dir/docs-new"
   rm -rf "$frontend/docs"
   mv "$work_dir/docs-new" "$frontend/docs"
 fi
@@ -198,7 +200,6 @@ if has web || has python || has desktop; then
 fi
 
 stamp "smoke testing the packaged runtime"
-OPENPROGRAM_SELF_UPDATE_DEFER_BROWSER="${OPENPROGRAM_SELF_UPDATE_DEFER_BROWSER:-1}" \
 OPENPROGRAM_SMOKE_PORT="${OPENPROGRAM_SMOKE_PORT:-}" \
   bash "$repo_root/scripts/release/smoke-packaged-runtime.sh" mac "$(dirname -- "$app")"
 printf 'OpenProgram incremental artifact written to %s (%s)\n' "$app" "$components"

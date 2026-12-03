@@ -166,8 +166,6 @@ def embedding_is_available() -> bool:
         from . import embedding_model
     except Exception:
         return False
-    if embedding_model.platform_unavailable_reason() is not None:
-        return False
     return (
         embedding_model.packages_available()
         and embedding_model.default_model_is_cached()

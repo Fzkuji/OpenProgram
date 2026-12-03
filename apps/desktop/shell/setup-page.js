@@ -8,6 +8,11 @@ const percent = document.getElementById("percent");
 const retryRow = document.getElementById("retry-row");
 const title = document.getElementById("title");
 const copy = document.getElementById("copy");
+// The same page brings a newer App's own version in (seed.js adopt).
+if (new URLSearchParams(location.search).get("mode") === "update") {
+  title.textContent = "Updating OpenProgram...";
+  copy.textContent = "Unpacking the new version. It takes about a minute and needs nothing from you.";
+}
 const ORIGINAL = { title: title.textContent, copy: copy.textContent };
 
 function show({ percent: value, error }) {

@@ -25,14 +25,14 @@
 /* context 用量圆环——点击弹 /context 面板。按钮外观（尺寸、圆形、底色、
    悬停、聚焦）来自 shadcn Button（buttonVariants secondary icon-sm，
    见 context-badge.tsx）；这里只留忙碌时的旋转。 */
-.context-ring-badge.is-busy svg {
+.context-ring-badge.is-busy .context-ring-turn {
   animation: context-ring-spin 0.8s linear infinite;
 }
 @keyframes context-ring-spin {
   to { transform: rotate(360deg); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .context-ring-badge.is-busy svg { animation: none; }
+  .context-ring-badge.is-busy .context-ring-turn { animation: none; }
 }
 
 /* Category colours are reused in the summary bar and detail meters. */

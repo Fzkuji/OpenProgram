@@ -13,7 +13,7 @@ const runtimeFiles = [
   "lib/net/ws/use-ws.ts",
   "lib/runtime-bridge/session/conversations.ts",
   "lib/runtime-bridge/dom/markdown-render.ts",
-  "public/html/index.html",
+  "components/page-shell.tsx",
 ];
 const runtimeSource = runtimeFiles.map((path) => read(path)).join("\n");
 

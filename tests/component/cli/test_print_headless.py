@@ -204,7 +204,7 @@ def test_a_stopped_run_exits_with_its_signal_s_code(tmp_path, sig, code):
 
 def test_a_call_that_would_ask_is_refused_with_the_fixed_note(tmp_path, monkeypatch):
     from openprogram.models.providers.types import AgentTool, AgentToolResult
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions import authority, refusal
     from openprogram.runtime.permissions.policy import permission_decision
     from openprogram.state import paths
@@ -291,7 +291,8 @@ def test_a_refused_call_is_told_to_the_model_listed_and_named_on_stderr(
 
 def test_json_prints_one_record_with_the_reply(provider, capsys):
     provider(1)
-    chat_module.run_cli_chat(oneshot="write", tui=False, model=MODEL, output_format="json")
+    chat_module.run_cli_chat(oneshot="write", tui=False, model=MODEL,
+                             permission_mode="bypass", output_format="json")
     lines = capsys.readouterr().out.strip().splitlines()
     assert len(lines) == 1
     record = json.loads(lines[0])

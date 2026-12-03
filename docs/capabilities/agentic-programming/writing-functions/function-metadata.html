@@ -107,7 +107,7 @@ review_essay = _example_agent.review_essay</code></pre>
 <tr><th scope="row"><code translate="no">review_runtime</code></th><td>Review Runtime in multi-runtime setups</td></tr>
 </tbody>
 </table>
-<p class="note">Hidden from the LLM. New methods do not declare them: a method runs on its Agent's or the caller's Runtime; injection stays for existing functions. To add a name, edit both <code translate="no">_RUNTIME_PARAMS</code> in <code translate="no">openprogram/runtime/agent/call_state.py</code> and <code translate="no">_AUTO_PARAMS</code> in <code translate="no">decision.py</code>; do not use <code translate="no">hidden</code> per call site.</p>
+<p class="note">Hidden from the LLM. New methods do not declare them: a method runs on its Agent's or the caller's Runtime; injection stays for existing functions. To add a name, edit both <code translate="no">_RUNTIME_PARAMS</code> in <code translate="no">openprogram/runtime/agent/scopes/state.py</code> and <code translate="no">_AUTO_PARAMS</code> in <code translate="no">decision.py</code>; do not use <code translate="no">hidden</code> per call site.</p>
 
 <h2>WebUI form controls</h2>
 <table class="stack fixed">

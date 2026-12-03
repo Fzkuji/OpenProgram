@@ -252,6 +252,14 @@ export function quotaRow(limit: QuotaLimitWire, now: number, text: Text): QuotaR
     };
   }
   // Money: key limit, credits, balance.
+  if (limit.limit == null && limit.remaining == null && limit.used != null) {
+    return {
+      key: limit.limit_key, label, left: null, tone,
+      value: fmtAmount(limit.used, limit.unit),
+      rest: text(" used", " 已用"),
+      under: reset ? text(`Resets ${reset}`, `${reset} 重置`) : "",
+    };
+  }
   const value = fmtAmount(limit.remaining ?? (limit.limit != null && limit.used != null ? limit.limit - limit.used : null), limit.unit);
   return {
     key: limit.limit_key, label, left: limit.limit ? left : null, tone, value,
@@ -597,9 +605,15 @@ export function rowEnd(p: Pick<ProviderStatus, "billing" | "fix">, k: Pick<KeyHe
 }
 
 /** What a credential is called on its row: the account's email, the name
- *  given to the key, its last four, the variable it is read from. */
-export function credentialName(k: Pick<KeyHealth, "email" | "label" | "key_tail" | "env_var" | "account">): string {
-  return k.email || k.label || (k.key_tail ? `····${k.key_tail}` : k.env_var ? `$${k.env_var}` : k.account);
+ *  given to the key, its last four, the variable it is read from, and for
+ *  a sign-in with none of these "<ChatGPT> sign-in" in the reader's language. */
+export function credentialName(
+  k: Pick<KeyHealth, "email" | "label" | "key_tail" | "env_var" | "account" | "signin_name">, text: Text,
+): string {
+  if (k.email || k.label) return k.email || k.label;
+  if (k.key_tail) return `····${k.key_tail}`;
+  if (k.env_var) return `$${k.env_var}`;
+  return k.signin_name ? text(`${k.signin_name} sign-in`, `${k.signin_name} 登录`) : k.account;
 }
 
 /** Every row of a card: one per credential, in the payload's order. A
@@ -622,19 +636,19 @@ export function cardRows(group: CompanyGroup, now: number, text: Text): CardRow[
         name: local ? (way || text("Local server", "本地服务")) : text("No key yet", "还没有密钥"),
         sub: local ? text("Local", "本地") : [way, kind].filter(Boolean).join(" · "),
         inUse: false, rings: ringsOf(p.quota, now, text), end, stale: false, updated: "", off: false,
-        troubled: end.tone === "danger", way, used: false, refused: false,
+        troubled: end.tone === "danger", way, used: false, refused: false, addedVia: null,
       });
       continue;
     }
-    // A way already named "API" needs no "API key" after it.
-    const keyKind = /^API\b/.test(way) ? "" : kind;
+    // A way already named "API" (like "API" or "Gemini API") needs no "API key" after it.
+    const keyKind = /\bAPI\b/.test(way) ? "" : kind;
     for (const k of p.keys) {
       const plan = p.billing === "subscription" ? planLabel(k.plan) || (several ? "" : text("Subscription", "订阅")) : keyKind;
       const end = rowEnd(p, k, now, text);
       const stale = !!k.quota?.stale && !!k.quota?.fetched_at;
       rows.push({
         key: `${p.id}:${k.credential_id}`, p, credential: k.credential_id,
-        name: credentialName(k),
+        name: credentialName(k, text),
         sub: [way, plan].filter(Boolean).join(" · "),
         inUse: k.active && p.keys.filter((x) => x.enabled).length > 1,
         rings: ringsOf(k.quota, now, text), end, stale,
@@ -642,6 +656,7 @@ export function cardRows(group: CompanyGroup, now: number, text: Text): CardRow[
         off: !k.enabled,
         troubled: end.tone === "danger" || end.tone === "warning",
         way, used: k.use_count > 0, refused: k.enabled && k.health.state === "invalid_key",
+        addedVia: k.added_via ?? null,
       });
     }
   }
@@ -649,7 +664,7 @@ export function cardRows(group: CompanyGroup, now: number, text: Text): CardRow[
 }
 
 /** A credential on one way, before a company's key is drawn as one row. */
-type WayRow = CardRow & { way: string; used: boolean; refused: boolean };
+type WayRow = CardRow & { way: string; used: boolean; refused: boolean; addedVia: string | null };
 
 /** A company's key is listed by every way that takes a key. It is one row
  *  that shows everything its ways report about it:
@@ -673,20 +688,23 @@ function onePerKey(rows: WayRow[], current: string | undefined, text: Text): Car
   for (const r of rows) {
     const same = r.credential ? (byKey.get(r.credential) as WayRow[]) : [r];
     if (same.length < 2) {
-      const { way: _w, used: _u, refused: _r, ...row } = r;
+      const { way: _w, used: _u, refused: _r, addedVia: _a, ...row } = r;
       out.push(row);
       continue;
     }
     if (placed.has(r.credential as string)) continue;
     placed.add(r.credential as string);
+    const addedVia = same.find((x) => x.addedVia)?.addedVia ?? null;
     const taken = same.filter((x) => !x.refused);
     if (!taken.length) {
-      const { way: _w, used: _u, refused: _r, ...row } = same[0];
-      out.push({ ...row, key: `${row.p.family}:${row.credential}`, sub: text("API key", "API 密钥"), inUse: false });
+      const originAll = addedVia ? same.find((x) => x.p.id === addedVia) : undefined;
+      const { way: _w, used: _u, refused: _r, addedVia: _a, ...row } = originAll ?? same[0];
+      out.push({ ...row, key: `${row.p.family}:${row.credential}`, sub: originAll?.way || text("API key", "API 密钥"), inUse: false });
       continue;
     }
+    const origin = addedVia ? taken.find((x) => x.p.id === addedVia) : undefined;
     const lead = taken.find((x) => x.troubled) ?? taken.find(counted) ?? taken.find((x) => !!x.end.top)
-      ?? taken.find((x) => x.p.id === current) ?? taken.find((x) => x.used) ?? taken[0];
+      ?? taken.find((x) => x.used) ?? origin ?? taken.find((x) => x.p.id === current) ?? taken[0];
     const order = [lead, ...taken.filter((x) => x !== lead)];
     const named = (x: WayRow) => x.way;
     const rings: Ring[] = [];
@@ -705,12 +723,16 @@ function onePerKey(rows: WayRow[], current: string | undefined, text: Text): Car
     }
     const endFrom = lead.end.top ? lead : taken.find((x) => !!x.end.top) ?? lead;
     const works = taken.filter(answered).map((x) => x.way).filter(Boolean);
-    const { way: _w, used: _u, refused: _r, ...row } = endFrom;
+    const { way: _w, used: _u, refused: _r, addedVia: _a, ...row } = endFrom;
     out.push({
       ...row,
       key: `${lead.p.family}:${lead.credential}`,
       p: lead.p,
-      sub: works.length ? works.join(" · ") : text("Not used yet", "还没用过"),
+      sub: works.length
+        ? works.join(" · ")
+        : origin?.way
+          ? [origin.way, text("Not used yet", "还没用过")].join(" · ")
+          : text("Not used yet", "还没用过"),
       listsWays: works.length > 1,
       inUse: same.some((x) => x.p.id === current && x.inUse),
       rings,

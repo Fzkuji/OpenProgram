@@ -48,6 +48,40 @@ from openprogram.runtime.context.session_dag.nodes import summary_covers_ids
 from openprogram.state.store.session.nodes import Call, Graph
 
 
+def resolve_session_directory(store: Any, session_id: "str | None") -> "str | None":
+    """Return a session's on-disk directory path when available from ``store``."""
+    if store is None or not session_id:
+        return None
+    target = store
+    if not callable(getattr(target, "_session_dir", None)):
+        target = getattr(store, "store", None)
+    fn = getattr(target, "_session_dir", None)
+    if not callable(fn):
+        return None
+    try:
+        path = fn(session_id)
+        return str(path) if path is not None else None
+    except Exception:
+        return None
+
+
+def prune_abandoned_turns(graph: Graph, read_ids: list[str]) -> list[str]:
+    """Drop empty abandoned llm nodes that own no tool calls and are not attach nodes."""
+    owns_tool_call = {
+        (graph.nodes[nid].caller or "")
+        for nid in read_ids
+        if nid in graph.nodes and graph.nodes[nid].is_code()
+    }
+
+    def _is_abandoned(nid: str) -> bool:
+        n = graph.nodes.get(nid)
+        if n is None or not n.is_llm() or (n.metadata or {}).get("function") == "attach":
+            return False
+        return not (n.output or "").strip() and nid not in owns_tool_call
+
+    return [nid for nid in read_ids if not _is_abandoned(nid)]
+
+
 def latest_media_id(graph: Graph, read_ids: list[str]) -> "str | None":
     """The last user message in ``read_ids`` that carries media: the only
     one whose media is attached; earlier ones name their files."""
@@ -196,19 +230,23 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
             # not become empty user messages (or authority-only messages).
             # A message of pictures alone is a turn too.
             user_media = (node.metadata or {}).get("media")
-            if node.id == "ROOT" or (not _text(node.output).strip() and not user_media):
+            model_input = (node.metadata or {}).get("model_input")
+            if node.id == "ROOT" or (
+                not _text(node.output).strip()
+                and not _text(model_input).strip()
+                and not user_media
+            ):
                 continue
             _flush_reply()
             from openprogram.state.authority import render_model_input_from
             # ``model_input`` is what the model read for this turn when it
             # differs from the visible message (a ``/skill`` expansion).
-            model_input = (node.metadata or {}).get("model_input")
             raw_text = _text(model_input or node.output)
             text = render_model_input_from(node.metadata or {}, _elide(raw_text, node))
             text = with_turn_block(text, _stored_turn_block(node, audience))
             from openprogram.runtime.context.session_dag.media_content import as_references, with_media
-            # A turn with no text sent its pictures alone, with no text block.
-            text_blocks = ([] if user_media and not raw_text.strip()
+            # A turn with no text and no turn block sent its pictures alone.
+            text_blocks = ([] if user_media and not text.strip()
                            else [TextContent(type="text", text=text)])
             content = (with_media(text_blocks, user_media, session_directory)
                        if node.id == latest_media
@@ -298,6 +336,7 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                         messages.append(response)
                     messages.extend(_tool_result(code, int((code.created_at or 0) * 1000))
                                     for code in called)
+                reply_identity = None
                 continue
             last_assistant = _assistant(
                 _elide(_text(node.output), node), ts_ms,
@@ -625,4 +664,4 @@ def _format_result(value: Any) -> str:
         return repr(value)
 
 
-__all__ = ["render_dag_messages"]
+__all__ = ["prune_abandoned_turns", "render_dag_messages", "resolve_session_directory"]

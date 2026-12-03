@@ -39,12 +39,15 @@ describe("renderMd (assistant bubbles)", () => {
       "[js](javascript:alert(1))",
       '<a href=" JavaScript:alert(1)">spaced</a>',
       '<a href="data:text/html,<script>alert(1)</script>">html</a>',
+      '<a href="file:///etc/passwd">file</a>',
+      '<a href="//evil.example/x">proto</a>',
       '<img src="data:image/png;base64,AAAA">',
-      "[web](https://example.com) [mail](mailto:a@b.c) [rel](/docs) [frag](#x)",
+      '<img src=".figure-preview/fig.png" alt="fig">',
+      "[web](https://example.com) [mail](mailto:a@b.c) [rel](/docs) [frag](#x) [bare](.figure-preview/fig.png)",
     ].join("\n\n")));
     const hrefs = [...host.querySelectorAll("a")].map((a) => a.getAttribute("href"));
-    assert.deepEqual(hrefs, [null, null, null, "https://example.com", "mailto:a@b.c", "/docs", "#x"]);
-    assert.equal(host.querySelector("img").getAttribute("src"), "data:image/png;base64,AAAA");
+    assert.deepEqual(hrefs, [null, null, null, null, null, "https://example.com", "mailto:a@b.c", "/docs", "#x", ".figure-preview/fig.png"]);
+    assert.deepEqual([...host.querySelectorAll("img")].map((i) => i.getAttribute("src")), ["data:image/png;base64,AAAA", ".figure-preview/fig.png"]);
   });
 
   test("drops embedding, script and form tags with their contents", () => {
@@ -106,6 +109,24 @@ describe("renderMarkdown (chat bubble wrapper)", () => {
     const host = dom(renderMarkdown('hi <img src="x" onerror="x()"> [go](javascript:x())'));
     assert.deepEqual(handlers(host), []);
     assert.equal(host.innerHTML.includes("javascript:"), false);
+  });
+
+  test("adds Preview toggle to ```svg code blocks and renders safely inside <img>", () => {
+    const host = dom(renderMarkdown('```svg\n<svg width="10" height="10"><rect width="10" height="10"/></svg>\n```'));
+    const btn = host.querySelector(".md-code-svg-toggle");
+    assert.ok(btn);
+    document.body.append(host);
+    try {
+      btn.click();
+      const img = host.querySelector(".md-code-svg-preview img");
+      assert.ok(img);
+      assert.match(img.getAttribute("src") ?? "", /^data:image\/svg\+xml;charset=utf-8,/);
+      assert.equal(host.querySelector(".md-code-svg-preview svg"), null);
+      btn.click();
+      assert.equal(host.querySelector(".md-code-svg-preview")?.hidden, true);
+    } finally {
+      host.remove();
+    }
   });
 });
 

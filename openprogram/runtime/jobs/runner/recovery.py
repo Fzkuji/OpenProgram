@@ -393,7 +393,8 @@ class RecoveryOperations:
         from openprogram.runtime.jobs import handoff
 
         try:
-            listed = self.__dict__.pop("_pass_jobs", None)
+            listed = getattr(self, "_pass_jobs", None)
+            self._pass_jobs = None
             if listed is None:
                 jobs = self.list_jobs()
             else:

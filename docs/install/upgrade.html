@@ -25,6 +25,8 @@ irm https://openprogram.io/install.ps1 | iex</code></pre>
 <li>Windows, Linux: run <code translate="no">openprogram upgrade</code> in the version store; a newer App shell comes in the same update and is swapped in on restart. Only a deb takes the App file, when the release needs a newer shell.</li>
 <li>Windows App file: verifies release metadata, file length and SHA-256. A signed App also requires a valid Authenticode signature from the same publisher; only an App built unsigned accepts an unsigned installer.</li>
 <li>Downloads go through the system proxy and resume after a dropped connection. When GitHub's API refuses or does not answer, the App finds the release through GitHub's web pages.</li>
+<li>When the App's own update fails, the same Download brings the new App instead, fetching only the parts that changed, and Restart to update puts it in place. If OpenProgram can't start, the recovery page offers Download too. Nothing downloads until you click.</li>
+<li>A newer App installed over an older one starts on its own newer code, keeping the old version to fall back to. <a href="../reference/design/distribution/automatic-updates.html#never-stuck">How</a></li>
 </ul>
 </details>
 
@@ -47,6 +49,17 @@ irm https://openprogram.io/install.ps1 | iex</code></pre>
 <li>Shows the log path, <code translate="no">recovery.log</code> in the same folder. With an empty code folder it offers to restore the bundled code; it never overwrites existing code.</li>
 <li>Apps with a built-in runtime have neither page nor menu item: every macOS App published so far and the development App.</li>
 </ul>
+</details>
+<details id="update-does-not-answer">
+<summary>An update keeps failing with "the running version does not answer"</summary>
+<p>Versions 1.6.3 to 1.7.0.001 answer the update's check too slowly when they hold many conversations, so the update gives up although the App runs fine. The check is made by the version being replaced, so a newer update cannot fix it. Move past it once; later updates install as usual.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Way</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Reinstall</th><td>Download the latest DMG or installer from <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a> and replace the App. Conversations, settings and files stay.</td></tr>
+<tr><th scope="row">Terminal</th><td>With the update already downloaded: <code translate="no">~/.openprogram/runtime/bin/openprogram versions list</code>, then <code translate="no">versions use</code> with the newest version's name</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="cli-and-server-release">CLI and server release</h2>

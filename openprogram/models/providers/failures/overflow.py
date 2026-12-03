@@ -39,6 +39,13 @@ OVERFLOW_PATTERNS: list[re.Pattern[str]] = [
 _STATUS_CODE_RE = re.compile(r"^4(00|13)\s*(status code)?\s*\(no body\)", re.IGNORECASE)
 
 
+def _matches_overflow_text(text: str) -> bool:
+    """Return whether error text matches a provider context-overflow signal."""
+    if any(p.search(text) for p in OVERFLOW_PATTERNS):
+        return True
+    return bool(_STATUS_CODE_RE.match(text))
+
+
 def is_context_overflow(message: "AssistantMessage", context_window: int | None = None) -> bool:
     """Check if an assistant message represents a context overflow error.
 
@@ -51,10 +58,7 @@ def is_context_overflow(message: "AssistantMessage", context_window: int | None 
     """
     # Case 1: Error-based overflow
     if message.stop_reason == "error" and message.error_message:
-        if any(p.search(message.error_message) for p in OVERFLOW_PATTERNS):
-            return True
-        # Cerebras and Mistral return 400/413 with no body
-        if _STATUS_CODE_RE.match(message.error_message):
+        if _matches_overflow_text(message.error_message):
             return True
 
     # Case 2: Silent overflow (z.ai style) — successful but usage exceeds context window
@@ -64,6 +68,11 @@ def is_context_overflow(message: "AssistantMessage", context_window: int | None 
             return True
 
     return False
+
+
+def is_overflow_error(exc: Exception) -> bool:
+    """Whether an exception says the request did not fit the context window."""
+    return _matches_overflow_text(str(exc))
 
 
 def get_overflow_patterns() -> list[re.Pattern[str]]:

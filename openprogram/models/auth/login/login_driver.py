@@ -19,14 +19,17 @@ has, instead of punting to "use the other surface". The method ids come from
 from __future__ import annotations
 
 import contextlib
+import logging
 
 import asyncio
 from typing import Optional
 
-from ..provider_port import sign_in_steps
+from ..provider_port import sign_in_steps, signed_in
 from ..types import AuthConfigError
 from ..types import Credential
 from ..types import LoginUi
+
+_log = logging.getLogger(__name__)
 
 
 async def run_login(
@@ -99,7 +102,7 @@ def _credential_provider_id(provider: str) -> str:
 
 def _pkce_config(provider: str):
     """Build the provider's supported PKCE configuration."""
-    if provider in ("openai-codex", "xai-subscription"):
+    if provider in ("openai-codex", "xai-subscription", "gemini-subscription"):
         return sign_in_steps(provider).build_pkce_config()
     raise AuthConfigError(f"no PKCE config registered for {provider!r}")
 
@@ -115,6 +118,14 @@ async def _run_device_code(provider: str, ui: LoginUi) -> Credential:
 def persist(cred: Credential) -> Credential:
     """Add a freshly obtained credential to the provider's list and return
     the row as stored: a sign-in of an account already listed (same email
-    or account id) renews that row in place instead of adding another."""
+    or account id) renews that row in place instead of adding another. A
+    ChatGPT sign-in is handed to Codex too (``provider_port.signed_in``)."""
     from ..store import get_store
-    return get_store().add_credential(cred)
+    kept = get_store().add_credential(cred)
+    if kept.source != "import":
+        # Codex is signed in to a ChatGPT account it has none of (magpie addLogin)
+        try:
+            signed_in(kept)
+        except Exception as exc:  # noqa: BLE001 - the sign-in is stored; Codex keeps its own
+            _log.info("a new sign-in wasn't handed on: %s", type(exc).__name__)
+    return kept

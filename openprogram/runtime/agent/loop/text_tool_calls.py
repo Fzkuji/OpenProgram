@@ -62,12 +62,22 @@ class WrittenCalls:
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
 
+_FENCED_BLOCK = re.compile(r"```.*?```", re.DOTALL)
+
+
+def _inside_fenced_code(text: str, pos: int) -> bool:
+    for match in _FENCED_BLOCK.finditer(text):
+        if match.start() <= pos < match.end():
+            return True
+    return False
+
+
 def read_written_calls(text: str, offered: Iterable[str]) -> WrittenCalls | None:
     """The calls ``text`` wrote of ``offered`` tools, or ``None`` when it wrote none cleanly."""
     names = set(offered)
     normalized = _DSML.sub(lambda m: "</" if m.group(1) else "<", text)
     first = _FIRST_MARK.search(normalized)
-    if not names or first is None:
+    if not names or first is None or _inside_fenced_code(normalized, first.start()):
         return None
     rest = normalized[first.start():]
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -75,12 +85,18 @@ def read_written_calls(text: str, offered: Iterable[str]) -> WrittenCalls | None
         rest = _skip_wrappers(rest)
         if not rest.strip():
             break
-        call, rest = _one_call(rest, names)
+        call, rest_after = _one_call(rest, names)
         if call is None:
             if not calls:
                 return None
+            # Trailing prose with no further tool-call tag is allowed,
+            # whereas another tag that is malformed or names an unoffered
+            # tool invalidates the whole written call block.
+            if _FIRST_MARK.search(rest) is not None:
+                return None
             break  # the model went on as if its call had run
         calls.append(call)
+        rest = rest_after
     if not calls:
         return None
     return WrittenCalls(before=normalized[: first.start()].rstrip(), calls=calls)

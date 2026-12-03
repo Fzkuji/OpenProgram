@@ -294,11 +294,11 @@ def test_openbot_makes_and_removes_its_file(homes) -> None:
     doc = _json(path)
     assert doc["version"] == 1
     [entry] = doc["providers"]
-    from openprogram.models.gateway.keys import path_key, token_for
-    assert entry["baseUrl"] == f"http://127.0.0.1:18100/gateway/agent/{path_key(token_for('openbot'))}/openai/v1"
+    assert entry["baseUrl"] == "http://127.0.0.1:18100/gateway/agent/openbot/openai/v1"
     assert entry["secret"] is None and entry["id"] == "openprogram"
-    assert entry["models"][0] == {"id": "deepseek/deepseek-chat", "name": "DeepSeek Chat", "contextWindow": 128000}
-    assert entry["models"][2] == {"id": "local/plain", "name": "Plain"}
+    assert entry["models"][0] == {"id": "deepseek/deepseek-chat", "name": "DeepSeek Chat", "contextWindow": 128000,
+                                  "maxOutput": 8192, "reasoningEfforts": ["low", "medium", "high"]}
+    assert entry["models"][2] == {"id": "local/plain", "name": "Plain", "reasoningEfforts": []}
     engine.disconnect("openbot")
     assert not path.exists()
 
@@ -342,7 +342,7 @@ def test_openbot_models_it_takes(homes) -> None:
     rows += [{"id": f"p/m{i}", "name": f"m{i}", "context_window": 200_000_000} for i in range(80)]
     at = Wiring(agent=openbot.agent(), values={"model": "p/ok"}, worker="http://127.0.0.1:1", key="k", models=rows)
     models = openbot.entry(at)["models"]
-    assert len(models) == 64 and models[0] == {"id": "p/ok", "name": "p/ok"}
+    assert len(models) == 64 and models[0] == {"id": "p/ok", "name": "p/ok", "reasoningEfforts": []}
     assert all("contextWindow" not in m for m in models)
 
 
@@ -366,8 +366,15 @@ def test_openbot_carries_its_key_in_its_address(homes) -> None:
     engine.connect("openbot", {"model": "deepseek/deepseek-chat"})
     base = _json(openbot.config_path())["providers"][0]["baseUrl"].removeprefix("http://127.0.0.1:18100")
     with TestClient(guarded, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 50000)) as client:
+        # keyless at its own path from this computer while connected (magpie AgentPath)
         assert client.get(base + "/models").json() == {"agent": "openbot"}
-        assert client.get("/gateway/agent/openbot/openai/v1/models").status_code == 401  # never keyless
+        # never from a web page, nor once disconnected
+        assert client.get(base + "/models", headers={"origin": "https://example.com"}).status_code in (401, 403)
+    engine.disconnect("openbot")
+    with TestClient(guarded, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 50000)) as client:
+        assert client.get("/gateway/agent/openbot/openai/v1/models").status_code == 401
+        # another agent's path is no way in
+        assert client.get("/gateway/agent/opencode/openai/v1/models").status_code == 401
 
 
 def test_opencode_then_openchamber_share_the_users_original(homes) -> None:

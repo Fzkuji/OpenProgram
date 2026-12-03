@@ -21,8 +21,6 @@ def config(seed: str) -> dict:
     build["files"] = ["shell/**"]
     build["extraResources"] = [{"from": seed, "to": "seed", "filter": ["**/*"]}]
     build.pop("afterPack", None)
-    if "mac" in build:
-        build["mac"] = {key: value for key, value in build["mac"].items() if key != "signIgnore"}
     return build
 
 

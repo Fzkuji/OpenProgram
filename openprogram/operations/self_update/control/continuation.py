@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 
-from openprogram.runtime.permissions.modes import DEFAULT_PERMISSION
+from openprogram.runtime.permissions.modes import global_default_permission
 
 from .projection import _optional
 from .projection import _project
@@ -42,7 +42,7 @@ def freeze_config(request, turn):
         profile_snapshot=profile,
         model_override=getattr(turn, "model_override", None),
         tools_override=deepcopy(getattr(turn, "tools_override", None)),
-        permission=dict(mode=getattr(turn, "permission_mode", None) or DEFAULT_PERMISSION, rules=deepcopy(rules)),
+        permission=dict(mode=getattr(turn, "permission_mode", None) or global_default_permission(), rules=deepcopy(rules)),
     )
 
 

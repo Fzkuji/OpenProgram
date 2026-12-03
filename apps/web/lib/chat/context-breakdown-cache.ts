@@ -1,3 +1,5 @@
+import { onChanged, onMissedEverything } from "../net/ws/change-bus.ts";
+
 export interface ContextBreakdown {
   messages?: number;
   system_prompt?: number;
@@ -39,6 +41,14 @@ const CACHE_LIMIT = 32;
 const cache = new Map<string, ContextBreakdown>();
 const latestRequest = new Map<string, symbol>();
 const listeners = new Set<() => void>();
+let draftGeneration = 0;
+const draftGenByKey = new Map<string, number>();
+
+const bumpDraft = () => {
+  draftGeneration += 1;
+};
+for (const topic of ["settings", "skills", "mcp", "memory"]) onChanged(topic, bumpDraft);
+onMissedEverything(bumpDraft);
 
 function cacheKey(sessionId: string | null, headId?: string | null): string | null {
   return sessionId ? JSON.stringify([sessionId, headId ?? null]) : null;
@@ -207,6 +217,8 @@ export function warmDraftContextBreakdown(
 ): void {
   const key = draftKey(provider, model, projectId);
   if (latestRequest.has(key)) return;
+  if (cache.has(key) && draftGenByKey.get(key) === draftGeneration) return;
+  const gen = draftGeneration;
   const token = Symbol();
   latestRequest.set(key, token);
   const qs = new URLSearchParams({ provider: provider || "", model: model || "" });
@@ -214,7 +226,10 @@ export function warmDraftContextBreakdown(
   void fetch(`/api/context/draft?${qs}`)
     .then((response) => response.json() as Promise<ContextBreakdown>)
     .then((data) => {
-      if (latestRequest.get(key) === token && !data.error) touch(key, data);
+      if (latestRequest.get(key) === token && !data.error) {
+        draftGenByKey.set(key, gen);
+        touch(key, data);
+      }
     })
     .catch(() => undefined)
     .finally(() => {

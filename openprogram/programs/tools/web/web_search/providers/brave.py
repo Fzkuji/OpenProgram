@@ -32,7 +32,7 @@ class BraveProvider:
     def search(self, query: str, *, num_results: int = 8) -> list[SearchResult]:
         key = service_key("brave")
         if not key:
-            raise RuntimeError("BRAVE_API_KEY not set")
+            raise RuntimeError("No Brave key is configured. Add one in Settings > Search.")
         params = {
             "q": query,
             # Brave's count is 1-20 for the regular endpoint.

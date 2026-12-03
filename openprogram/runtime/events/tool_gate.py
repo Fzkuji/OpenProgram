@@ -26,15 +26,22 @@ class ToolGateDenied(Exception):
     """Raised by a plugin's gate handler to deny the event with this reason."""
 
 
-def register_tool_gate(gate: ToolGate) -> Callable[[], None]:
+def register_tool_gate(gate: ToolGate, *, name: str | None = None) -> Callable[[], None]:
     """Register a ``tool.before`` gate on the process bus. Returns an
     unregister function."""
-    return get_event_bus().subscribe_gate("tool.before", gate)
+    return get_event_bus().subscribe_gate("tool.before", gate, name=name)
+
+
+def decide_tool_gate_detail(event: Event) -> tuple[str | None, str | None]:
+    """Ask every gate; return ``(merged_reason, merged_hook_names)`` or ``(None, None)``."""
+    outcome = get_event_bus().emit_gate(event)
+    if outcome.allowed:
+        return None, None
+    sources = ", ".join(s for s in outcome.sources if s)
+    return "; ".join(outcome.reasons), (sources or None)
 
 
 def decide_tool_gate(event: Event) -> "str | None":
     """Ask every gate; return the merged deny reason, or None to allow."""
-    outcome = get_event_bus().emit_gate(event)
-    if outcome.allowed:
-        return None
-    return "; ".join(outcome.reasons)
+    reason, _ = decide_tool_gate_detail(event)
+    return reason

@@ -55,7 +55,7 @@ for node in SessionNodeWriter(store, "review-42").load():
 <thead class="sr"><tr><th scope="col">Hook</th><th scope="col">In</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">set_cancellation_check</code>, <code translate="no">CancelledError</code>, <code translate="no">check_cancelled</code></th><td><code translate="no">openprogram.host.cancellation</code></td></tr>
-<tr><th scope="row"><code translate="no">set_session_id_provider</code> (question routing)</th><td><code translate="no">openprogram.runtime.agent.call_state</code></td></tr>
+<tr><th scope="row"><code translate="no">set_session_id_provider</code> (question routing)</th><td><code translate="no">openprogram.runtime.agent.scopes.state</code></td></tr>
 </tbody>
 </table>
 <p class="note">Import checks: <a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/component/runtime/test_standalone_embed.py"><code translate="no">test_standalone_embed.py</code></a>.</p>

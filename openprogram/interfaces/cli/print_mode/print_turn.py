@@ -245,7 +245,7 @@ def no_web_fields(no_web: bool) -> dict[str, Any]:
     (``provider_search.NO_WEB_OVERRIDE``); nothing without it."""
     if not no_web:
         return {}
-    from openprogram.runtime.agent.provider_search import NO_WEB_OVERRIDE
+    from openprogram.runtime.agent.runtime.provider_search import NO_WEB_OVERRIDE
 
     return {"tools_override": dict(NO_WEB_OVERRIDE)}
 

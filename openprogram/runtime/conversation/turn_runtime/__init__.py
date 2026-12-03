@@ -4,7 +4,7 @@ Agent.run_turn and Agent.resume_turn own the public execution contract.
 This package implements admission, context binding, streaming, persistence
 and finalization through the existing execution driver and agent loop.
 ``TurnRequest`` is a call-core type: import it from
-``openprogram.runtime.agent.turn_request``.
+``openprogram.runtime.agent.turns.request``.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from openprogram.runtime.conversation.turn_runtime.types import (
 )
 
 if TYPE_CHECKING:
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
 # Leaf helpers extracted into sibling modules, re-exported so
 # ``dispatcher.<name>`` and every external import resolve unchanged:
@@ -151,6 +151,21 @@ def _drain_send_message_inbox(session_id: str) -> None:
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
+
+def _resolve_finalize_context(req: TurnRequest) -> tuple[Any, Optional[int]]:
+    """Best-effort resolve ``(agent_profile, context_window)`` for ``finalize_turn``."""
+    try:
+        from copy import deepcopy
+        from openprogram.runtime.context.token_accounting.tokens import real_context_window as _rcw
+
+        profile = (
+            deepcopy(req.profile_snapshot) if req.profile_snapshot is not None
+            else _load_agent_profile(req.agent_id)
+        )
+        return profile, _rcw(_resolve_model(profile, req.model_override))
+    except Exception:
+        return None, None
+
 
 def _release_prepared_update(session_id: str, assistant_msg_id: str) -> None:
     """Hand a self-update this turn prepared to its supervisor; never fail the turn."""
@@ -349,6 +364,7 @@ def execute_continuation(
         assistant_msg_id=assistant_msg_id,
         user_msg_id=user_msg_id,
     )
+    _fin_profile, _fin_ctx_win = _resolve_finalize_context(req)
     writer = TurnWriter(db, req)
     turn_committed = finalize_turn(
         db=db,
@@ -358,8 +374,8 @@ def execute_continuation(
         assistant_msg=assistant_msg,
         assistant_msg_id=assistant_msg_id,
         _project_baseline=None,
-        agent_profile=None,
-        ctx_win=None,
+        agent_profile=_fin_profile,
+        ctx_win=_fin_ctx_win,
         on_event=on_event,
         head_id=writer.head_for_finalize(assistant_msg_id),
     )
@@ -511,7 +527,7 @@ def _run_turn_once(
     # User slash actions are still durable Agent turns. Keep their existing
     # DAG-specific behavior behind the same dispatcher/driver lifecycle so
     # public transports do not start a separate slash-action thread.
-    from openprogram.runtime.agent.turn_request import slash_action_of
+    from openprogram.runtime.agent.turns.request import slash_action_of
 
     slash_action = slash_action_of(req)
     if slash_action is not None:
@@ -852,19 +868,7 @@ def _run_turn_once(
     #    patched helper. Best-effort resolve: None on failure → the
     #    6.4 usage-feedback step is skipped, matching the old inline
     #    try/except fall-through.
-    _fin_profile = None
-    _fin_ctx_win = None
-    try:
-        from openprogram.runtime.context.token_accounting.tokens import real_context_window as _rcw
-        from copy import deepcopy
-        _fin_profile = (
-            deepcopy(req.profile_snapshot) if req.profile_snapshot is not None
-            else _load_agent_profile(req.agent_id)
-        )
-        _fin_ctx_win = _rcw(_resolve_model(_fin_profile, req.model_override))
-    except Exception:
-        _fin_profile = None
-        _fin_ctx_win = None
+    _fin_profile, _fin_ctx_win = _resolve_finalize_context(req)
     turn_committed = finalize_turn(
         db=db,
         req=req,

@@ -718,6 +718,34 @@ def _sync_untouched(saved: manager.AgentSpec) -> manager.AgentSpec:
     return manager.update(saved.id, _defined_fields(shipped), replace_tool_policy=True)
 
 
+def follow_language(language: str) -> list[str]:
+    """Put every built-in nobody has changed into ``language``: the page's.
+
+    Built-ins install in English before any window says which language it
+    shows. A copy whose fingerprint is a known one in the other language is
+    rewritten to the current definition in ``language``, its name too while
+    it is still the shipped name. An edited copy, an edited name and a
+    deleted built-in stay as they are. Returns the ids rewritten.
+    """
+    if language not in _LANGUAGES:
+        raise ValueError("language must be en or zh")
+    rewritten = []
+    with manager.configuration_lock():
+        for entry in BUILTINS:
+            saved = manager.get(entry["id"])
+            if saved is None:
+                continue
+            installed = _KNOWN_FINGERPRINTS.get(saved.id, {}).get(_fingerprint(saved))
+            if installed is None or installed == language:
+                continue
+            patch = _defined_fields(_shipped_record(saved.id, language))
+            if saved.name == entry["name_zh" if installed == "zh" else "name"]:
+                patch["name"] = entry["name_zh" if language == "zh" else "name"]
+            manager.update(saved.id, patch, replace_tool_policy=True)
+            rewritten.append(saved.id)
+    return rewritten
+
+
 def create_builtin_agents(*, model_refs: dict[str, manager.AgentModelRef] | None = None,
                           language: str = "en") -> list[manager.AgentSpec]:
     """Install the built-in Agents this instance has never installed.

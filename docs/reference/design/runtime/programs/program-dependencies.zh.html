@@ -1,0 +1,88 @@
+<title>程序依赖</title>
+<meta name="description" content="用户的程序包怎样声明它导入的第三方 Python 包、装在哪里、为什么这样定，以及与参考框架的对比。">
+<h1>程序依赖</h1>
+<p>程序包写明它导入的 Python 包，检查时把它们装好。状态：设计，尚未实现。</p>
+
+<figure id="flow">
+<svg class="fig-wide" viewBox="0 0 680 236" role="img" aria-label="pyproject.toml 声明依赖。openprogram programs check 把所有已检查程序的依赖一起解析，固定运行时版本、只用 wheel，装成新的一层。整层就位后，Worker 把它放在 sys.path 里运行时之后，程序像导入普通模块一样导入 pandas。">
+  <defs><marker id="pd-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text class="t-big notranslate" translate="no" x="0" y="40">pyproject.toml</text>
+  <text class="t-soft notranslate" translate="no" x="0" y="64">dependencies =</text>
+  <text class="t-soft notranslate" translate="no" x="0" y="84">["pandas&gt;=2.2"]</text>
+  <line class="ln" x1="150" y1="33" x2="218" y2="33" marker-end="url(#pd-a)"/>
+  <text class="t-big notranslate" translate="no" x="230" y="40">programs check</text>
+  <text class="t-soft" x="230" y="64">所有程序的依赖一起解析</text>
+  <text class="t-soft" x="230" y="84">运行时版本固定，只用 wheel</text>
+  <line class="ln" x1="450" y1="33" x2="508" y2="33" marker-end="url(#pd-a)"/>
+  <text class="t-big" x="520" y="40">新的一层</text>
+  <text class="t-soft" x="520" y="64">先暂存，整层就位</text>
+  <text class="t-soft" x="520" y="84">旧的一层照常服务</text>
+  <line class="ln" x1="560" y1="96" x2="560" y2="150" marker-end="url(#pd-a)"/>
+  <text class="t-big" x="520" y="174">Worker</text>
+  <text class="t-soft notranslate" translate="no" x="520" y="198">sys.path: runtime, layer</text>
+  <line class="ln" x1="508" y1="167" x2="390" y2="167" marker-end="url(#pd-a)"/>
+  <text class="t-big" x="230" y="174">程序</text>
+  <text class="t-soft notranslate" translate="no" x="230" y="198">import pandas</text>
+  <text class="t-soft" x="0" y="174">冲突</text>
+  <text class="t-soft" x="0" y="198">检查失败，写明</text>
+  <text class="t-soft" x="0" y="218">是哪个包、被谁固定</text>
+  <path class="ln" d="M300 92V120H60V156" marker-end="url(#pd-a)"/>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong><code translate="no">pyproject.toml</code></strong><small>程序导入的包</small></li>
+  <li><strong><code translate="no">programs check</code></strong><small>所有程序的依赖一起解析，运行时版本固定，只用 wheel</small></li>
+  <li><strong>新的一层</strong><small>先暂存，整层就位；旧的一层照常服务</small></li>
+  <li><strong>Worker</strong><small><code translate="no">sys.path</code>：先运行时，后这一层</small></li>
+  <li class="flow-end"><strong>程序</strong><small><code translate="no">import pandas</code></small></li>
+</ol>
+</figure>
+
+<h2 id="decisions">决定</h2>
+<table class="stack">
+<thead><tr><th scope="col">问题</th><th scope="col">决定</th><th scope="col">理由</th></tr></thead>
+<tbody>
+<tr><th scope="row">在哪声明</th><td>程序包 <code translate="no">pyproject.toml</code> 的 <code translate="no">[project].dependencies</code>。PyPI 上的 PEP 508 包名和版本范围；不收 URL、Git、本地路径。</td><td>不用导入程序包就能读到，而依赖装好之前它导入不了。Hermes Agent 也先读这一项。Agent 本来就会写。</td></tr>
+<tr><th scope="row">何时安装</th><td><code translate="no">openprogram programs check</code>，在导入探测和测试之前，沙箱之外。加载时从不安装。</td><td>Hermes 在启用时安装，发现时从不安装。检查本来就是让一个版本可调用的那一步。</td></tr>
+<tr><th scope="row">装在哪里</th><td>所有用户程序共用一层：<code translate="no">&lt;state&gt;/extras/programs/&lt;解释器&gt;/&lt;代次&gt;/</code>，用 <code translate="no">pip --target</code> 装进暂存目录，再改名就位。</td><td>Hermes 每一代发布一个共享环境。复用 <code translate="no">state/extra_packages.py</code> 的暂存、回执和去掉重复副本。</td></tr>
+<tr><th scope="row">隔离</th><td>同一个 Worker 解释器，这一层放在 <code translate="no">sys.path</code> 里运行时和功能附加包之后。不给每个程序单独解释器。</td><td>入口要在 Worker 里导入才能注册，<code translate="no">sys.modules</code> 里一个包也只能有一个版本：分开放只会藏住冲突。应用的后端是自己的进程，所以保留自己的环境。</td></tr>
+<tr><th scope="row">冲突</th><td>运行时自带的每个版本都是固定约束。所有已检查程序的依赖一起解析；解析不出来时检查失败，写明是哪个包、被哪个程序或运行时固定。上一层照常服务。</td><td>Hermes：核心的固定版本有约束力，解不出的插件被拒绝，旧环境保留。</td></tr>
+<tr><th scope="row">安全</th><td>只用 wheel（<code translate="no">--only-binary=:all:</code>），不交互，10 分钟上限。</td><td>照 Claude Code 的安装限制：安装过程不运行任何代码。这些包和程序本身一样按可信代码运行。</td></tr>
+<tr><th scope="row">确认</th><td>不弹确认。执行检查就是同意。</td><td>Claude Code 安装插件依赖不询问。产品方向：只确认破坏性删除。程序本来就是用户或其 Agent 写的代码。</td></tr>
+<tr><th scope="row">已导入的包换版本</th><td>Worker 没导入过的包立即可用。已导入的包换版本要等 Worker 下次启动；在那之前程序的上一个版本继续服务，状态写明原因。</td><td>模块不能在已导入它的代码下面换掉。与程序新版本等待正在运行的调用是同一条规则。</td></tr>
+<tr><th scope="row">卸载</th><td>下一层不再包含被删程序的依赖；只有它需要的包这时离开。</td><td>Hermes 在下次重建时移除。</td></tr>
+<tr><th scope="row">运行时更新</th><td>这一层的回执记下它借用的运行时版本。这些版本变了，Worker 启动时重建。解析不了的程序显示 <code translate="no">error</code> 和原因，直到再次检查。</td><td>Hermes 更新时重建并停用不再兼容的插件。与 设置 › 功能 的回执规则相同。</td></tr>
+<tr><th scope="row">检查验证什么</th><td>依赖能解析、能解出；探测带着这一层导入；测试时这一层只读、无网络。</td><td>检查通过的版本，就是带着这些包能导入的版本。</td></tr>
+<tr><th scope="row">在哪显示</th><td>能力 → 程序的详情：包和占用空间。不放 设置 › 功能：那里是产品自己的部件。</td><td>见 <a href="#interface">界面</a>。</td></tr>
+</tbody>
+</table>
+
+<h2 id="interface">界面</h2>
+<p>两个方案，画在真实页面上，等你选：</p>
+<figure id="option-a">
+<img src="../../../../images/program-dependencies-option-a.png" alt="方案 A：Agent 可调用下面一个 Python 包列表，列出 pandas 2.3.1、openpyxl 3.1.5 和 OpenProgram 自带的 numpy 2.4.6，详情里一行占用空间" width="905" loading="lazy">
+<figcaption><strong>A.</strong> 单独列表：“Agent 可调用”之后加“Python 包 N”；借用的标“OpenProgram 自带”；占用空间放详情</figcaption>
+</figure>
+<figure id="option-b">
+<img src="../../../../images/program-dependencies-option-b.png" alt="方案 B：详情里一行 Python 包，写 pandas 2.3.1、openpyxl 3.1.5，61 MB" width="905" loading="lazy">
+<figcaption><strong>B.</strong> 一行：详情里加“Python 包”一行，写包名、版本、占用空间</figcaption>
+</figure>
+
+<h2 id="peers">参考框架</h2>
+<p>frontierharness.org/live 上的框架里，下面这些会安装扩展声明的包；其余的要么只收打包好的文件，要么交给作者自己装。</p>
+<table class="stack">
+<thead><tr><th scope="col">框架</th><th scope="col">声明</th><th scope="col">安装</th><th scope="col">冲突与确认</th></tr></thead>
+<tbody>
+<tr><th scope="row">Hermes Agent</th><td><code translate="no">pyproject.toml</code>，没有再看 <code translate="no">plugin.yaml</code></td><td>每一代一个共享 Python 环境，启用时安装</td><td>核心版本有约束力；解不出就拒绝。会问 y/N</td></tr>
+<tr><th scope="row">Claude Code</th><td>插件的 <code translate="no">package.json</code> 和锁文件</td><td>每个插件版本一个 <code translate="no">node_modules</code>，先暂存</td><td>锁文件精确版本，不跑脚本，60 秒。不询问</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td><code translate="no">package.json</code>、<code translate="no">engines.dsh</code></td><td>每个配置一份 pnpm</td><td>下载前检查引擎版本；构建脚本要批准</td></tr>
+<tr><th scope="row">Pi、Oh My Pi</th><td><code translate="no">package.json</code></td><td>一个共享 npm 项目</td><td>宿主的包指向宿主自己的副本。不询问</td></tr>
+<tr><th scope="row">OpenCode、Cline</th><td><code translate="no">package.json</code></td><td>每个插件一份，启动或安装时</td><td>去掉或指向宿主的包。不询问</td></tr>
+<tr><th scope="row">Codex CLI</th><td>无</td><td>由 Agent 自己运行 <code translate="no">uv pip install</code></td><td>普通沙箱和审批</td></tr>
+</tbody>
+</table>
+<p class="note">只有 Hermes 把 Python 扩展装进宿主自己的解释器、并以宿主版本为约束，正是 OpenProgram 的情况；它的安装确认换成 Claude Code 那种不询问、不跑脚本的安装。调研日期 2026 年 12 月 2 日。</p>
+
+<h2 id="later">后续</h2>
+<ul>
+<li>应用环境（<code translate="no">backend.dependencies</code>）用同样的运行时约束和只用 wheel 规则：现在它的 pip 可能把运行时自带包的另一个版本装在前面。</li>
+</ul>

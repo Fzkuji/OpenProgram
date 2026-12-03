@@ -36,16 +36,13 @@ export function SearchProviderDetail({
             {provider.name}
             {provider.tier && (
               <span className={styles.searchTierChip} data-tip={text("Pricing / availability", "价格 / 可用性")}>
-                {provider.tier}
+                {text(provider.tier, provider.tier_zh || provider.tier)}
               </span>
             )}
           </div>
           <div className={styles.detailSubtitle}>
             {provider.env_var ? (
-              <>
-                {text("API key env:", "API key 环境变量：")}{" "}
-                <span className={styles.codeName}>{provider.env_var}</span>
-              </>
+              text("API key required", "需要 API 密钥")
             ) : (
               text("No key needed - zero-config", "不需要 key - 零配置")
             )}
@@ -74,11 +71,11 @@ export function SearchProviderDetail({
       </div>
 
       <div className={styles.searchDescription}>
-        {provider.description}
+        {text(provider.description, provider.description_zh || provider.description)}
         <div className={styles.searchDescriptionMeta}>
           {text(
             `Priority ${provider.priority}. Used as a fallback when no default is set or the default backend is unavailable.`,
-            `优先级 ${provider.priority}。未设置默认后端或默认后端不可用时，会作为 fallback 使用。`,
+            `优先级 ${provider.priority}。未设置默认后端或默认后端不可用时，用它作备用。`,
           )}
         </div>
       </div>
@@ -128,7 +125,7 @@ export function SearchProviderDetail({
         <div className={styles.searchDescription}>
           {text(
             "This backend doesn't require an API key. It's always available as a zero-config fallback when no other configured backend returns results.",
-            "这个后端不需要 API key。当其他已配置后端没有返回结果时，它会作为零配置 fallback 使用。",
+            "这个后端不需要 API key。其他已配置的后端都没有返回结果时，用它作备用。",
           )}
         </div>
       )}

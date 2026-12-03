@@ -34,8 +34,10 @@ await build({
   plugins: [{ name: "control-bar-services", setup(b) {
     b.onResolve({ filter: /net\/fetch-client/ }, () => ({ path: "fetch-client", namespace: "test-services" }));
     b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-nav", namespace: "test-services" }));
+    b.onResolve({ filter: /^@\/lib\/nav\/use-app-router$/ }, () => ({ path: "app-router", namespace: "test-services" }));
     b.onLoad({ filter: /.*/, namespace: "test-services" }, (args) => ({ contents: args.path === "next-nav"
       ? "export const useRouter = () => ({ push() {}, replace() {} }); export const usePathname = () => '/chat';"
+      : args.path === "app-router" ? "export const useAppRouter = () => ({ push() {}, replace() {} });"
       : `
       export async function jsonFetch(url, init) {
         const body = JSON.parse(init.body || "{}");
@@ -356,6 +358,7 @@ await build({
     stub(/\.module\.css$/, "css-module");
     stub(/^@\/components\/ui\/dropdown-menu$/, "dropdown");
     stub(/^next\/navigation$/, "next-nav");
+    stub(/^@\/lib\/nav\/use-app-router$/, "app-router");
     stub(/^@\/lib\/tabs\/center-tabs-store$/, "tabs");
     stub(/^@\/components\/solar-icons$/, "solar");
     stub(/^@\/lib\/desktop\/desktop-bridge$/, "bridge");
@@ -373,6 +376,7 @@ await build({
         export const DropdownMenuSub = pass;
         export const DropdownMenuSubTrigger = pass;
         export const DropdownMenuSubContent = pass;`,
+      "app-router": "export const useAppRouter = () => ({ push: (href) => globalThis.menuCalls.push(['push', href]), replace() {} });",
       "next-nav": "export const useRouter = () => ({ push: (href) => globalThis.menuCalls.push(['push', href]), replace() {} }); export const usePathname = () => '/chat';",
       tabs: "const state = { openBuiltinTab: (page) => globalThis.menuCalls.push(['builtin', page]) }; export const useCenterTabs = Object.assign((selector) => selector(state), { getState: () => state });",
       bridge: "export const desktopBridge = () => globalThis.window?.openprogramDesktop ?? null;",

@@ -175,8 +175,11 @@ def register(app):
             return JSONResponse(
                 content={"error": "credentials are not settings"}, status_code=400
             )
+        from openprogram.host.worker.ports import with_port_owner_note
         from openprogram.state.settings import set_setting
-        res = await asyncio.to_thread(set_setting, key, body.get("value"))
+        res = await asyncio.to_thread(
+            lambda: with_port_owner_note(key, set_setting(key, body.get("value")))
+        )
         return JSONResponse(content=res, status_code=400 if res.get("error") else 200)
 
     @app.post("/api/config")
@@ -207,7 +210,7 @@ def register(app):
                 )
 
         for key, val in items.items():
-            error = _validate_api_key(key, val)
+            error = await asyncio.to_thread(_validate_api_key, key, val)
             if error is not None:
                 return JSONResponse(
                     content={"error": f"{key}: credential rejected"},
@@ -219,7 +222,7 @@ def register(app):
         # environment or to config.json.
         from openprogram.models.auth.services import save_key
         for key, val in items.items():
-            if save_key(key, val) is None:
+            if await asyncio.to_thread(save_key, key, val) is None:
                 return JSONResponse(
                     content={"error": f"{key}: no service reads this key"},
                     status_code=400,
@@ -282,5 +285,5 @@ def register(app):
             if not value:
                 return JSONResponse(content={"valid": False, "error": "No key stored"})
 
-        error = _validate_api_key(env_var, value)
+        error = await asyncio.to_thread(_validate_api_key, env_var, value)
         return JSONResponse(content={"valid": error is None, "error": error})

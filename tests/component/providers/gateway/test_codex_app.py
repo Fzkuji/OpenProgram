@@ -25,12 +25,12 @@ def test_sessions_written_lately_are_not_quiet(tmp_path):
     assert codex_app.sessions_quiet(tmp_path / "missing", now=now)
 
 
-def test_catalog_entries_carry_what_codex_reads(monkeypatch):
+def test_catalog_entries_carry_what_codex_reads(monkeypatch, tmp_path):
     """magpie codexcat: the tool search on, parallel calls and summaries for
     an older Codex, the model's own inputs, auto-review on the entry's model."""
     import json
     monkeypatch.setattr(codex_app, "base_instructions", lambda versions: "You are Codex.")
-    text = codex_app.catalog_text("a/text-only", ["0.172.0"], [
+    text = codex_app.catalog_text("a/text-only", ["0.172.0"], home=tmp_path, rows=[
         {"id": "a/text-only", "name": "Text", "context_window": 1000, "vision": False, "input": ["text"],
          "thinking_levels": ["low", "high"]},
         {"id": "b/sees", "name": "Sees", "context_window": None, "vision": True, "input": ["text", "image"]}])

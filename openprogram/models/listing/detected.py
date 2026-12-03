@@ -2,12 +2,9 @@
 
 ``GET /api/providers/detected`` answers with three lists:
 
-  * ``env`` — provider keys already set in the Worker's environment, one row
-    per variable, matched to the catalogue by the provider's key names
-    (the static table, then models.dev's ``env`` list), the way OpenCode
-    recognises keys from its catalogue. Only the name and a masked tail
-    leave the process; each one is already a read-only credential row of its
-    provider (``models/auth/store.py`` ``env_rows``), never copied.
+  * ``env`` — keys imported at setup and still in the profile, grouped by
+    their original variable. Only variable names and masked tails leave
+    the process.
   * ``local`` — local servers (Ollama, LM Studio, vLLM, llama.cpp) that
     answer ``GET /models`` on their configured loopback address within a
     short timeout, without a key.
@@ -20,14 +17,16 @@ from __future__ import annotations
 
 import contextlib
 
-import os
 from typing import Literal, Optional, TypedDict
 
 from openprogram.models.providers.streaming.local_server import local_base_url, local_server_running
 
 AuthKind = Literal["api_key", "sign_in", "local", "cloud"]
 
-_CLOUD = frozenset({"amazon-bedrock", "google-vertex", "azure-openai-responses"})
+_CLOUD = frozenset({
+    "amazon-bedrock", "amazon-bedrock-mantle", "google-vertex", "google-vertex-anthropic",
+    "azure-openai-responses",
+})
 
 
 class ProviderChoice(TypedDict):
@@ -38,7 +37,7 @@ class ProviderChoice(TypedDict):
     console_url: Optional[str]
     #: Already has a stored key or sign-in.
     connected: bool
-    #: A matching key found in the environment (its variable name), or null.
+    #: The original variable of an imported key, or null.
     env_var: Optional[str]
 
 
@@ -90,26 +89,6 @@ def auth_kind(provider_id: str) -> AuthKind:
     return "api_key"
 
 
-def key_env_names(provider_id: str) -> list[str]:
-    """The environment variables that hold a pasteable key for a provider (never OAuth tokens)."""
-    if auth_kind(provider_id) != "api_key":
-        return []
-    try:
-        from openprogram.models.auth.env_api_keys import env_vars_for
-        names = env_vars_for(provider_id)
-    except Exception:
-        names = []
-    return [name for name in names if name and "OAUTH" not in name.upper()]
-
-
-def env_value(name: str) -> str:
-    """A variable's key, without a pasted ``Bearer`` prefix; ``""`` when unset."""
-    value = (os.environ.get(name) or "").strip()
-    if value.lower().startswith("bearer "):
-        value = value[7:].strip()
-    return value
-
-
 def _catalogue_ids() -> list[str]:
     ids: list[str] = []
     with contextlib.suppress(Exception):
@@ -156,25 +135,28 @@ def _label(provider_id: str) -> str:
 
 
 def env_keys(provider_ids: Optional[list[str]] = None, *, stored: Optional[set[str]] = None) -> list[DetectedEnvKey]:
-    """One row per set variable that a catalogue provider reads as its key."""
+    """Group saved imports by their original variable across provider variants."""
     from openprogram.host.security.credential_mask import mask_credential
     from openprogram.models.auth.env_api_keys import provider_id_for_env_var
-    ids = _catalogue_ids() if provider_ids is None else provider_ids
-    stored = _stored_providers() if stored is None else stored
-    readers: dict[str, list[str]] = {}
-    for pid in ids:
-        for name in key_env_names(pid):
-            if env_value(name):
-                readers.setdefault(name, []).append(pid)
+    from openprogram.models.auth.store import get_store
+    store = get_store()
+    stored = set(store.providers()) if stored is None else stored
+    scope = stored if provider_ids is None else stored.intersection(provider_ids)
+    readers: dict[str, dict[str, str]] = {}
+    for pid in scope:
+        for cred in store.get(pid).credentials:
+            name = cred.metadata.get("env_var")
+            if cred.source == "imported_env" and name:
+                readers.setdefault(name, {})[pid] = mask_credential(cred.payload.auth_value)
     rank = _rank()
     out: list[DetectedEnvKey] = []
-    for name, pids in readers.items():
+    for name, masks in readers.items():
         owner = provider_id_for_env_var(name)
-        pids.sort(key=lambda p: (rank.get(p, len(rank) + (0 if p == owner else 1)), p))
+        pids = sorted(masks, key=lambda p: (rank.get(p, len(rank) + (0 if p == owner else 1)), p))
         first = pids[0]
         out.append({
             "env_var": name, "provider": first, "label": _label(first), "providers": pids,
-            "masked": mask_credential(env_value(name)), "connected": first in stored,
+            "masked": masks[first], "connected": True,
         })
     out.sort(key=lambda row: (rank.get(row["provider"], len(rank)), row["env_var"]))
     return out
@@ -242,8 +224,6 @@ __all__ = [
     "auth_kind",
     "detected",
     "env_keys",
-    "env_value",
-    "key_env_names",
     "local_servers",
     "popular",
 ]

@@ -41,12 +41,15 @@ class SettingSpec:
     choices: Callable[[], list[str]] | None = None
     validate: Callable[[Any], str | None] | None = None  # error or None
     help: str = ""
+    label_zh: str = ""
+    help_zh: str = ""
     secret: bool = False
     minimum: int | None = None</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">SETTINGS</code></th><td>The ordered list; source of truth</td></tr>
+<tr><th scope="row"><code translate="no">label_zh</code>, <code translate="no">help_zh</code></th><td>The label and help in Chinese, set on the settings a web page shows; a Chinese page shows them, and the English where they are empty</td></tr>
 <tr><th scope="row"><code translate="no">get_settings()</code></th><td>Reads <code translate="no">config.json</code> once, resolves values, computes <code translate="no">choices()</code> lazily, masks secrets</td></tr>
 <tr><th scope="row"><code translate="no">set_setting(key, value)</code></th><td>Validates, then writes through the key's typed helper when one exists (<code translate="no">set_ui_ports</code> for <code translate="no">ui.*</code>), else a generic dot-path write. Returns <code translate="no">{applied, value}</code> or <code translate="no">{error}</code></td></tr>
 <tr><th scope="row">Blocked keys</th><td>The dot-path write refuses <code translate="no">__proto__</code>, <code translate="no">constructor</code>, <code translate="no">prototype</code> at every level</td></tr>

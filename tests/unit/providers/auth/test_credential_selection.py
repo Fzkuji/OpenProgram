@@ -595,3 +595,22 @@ def test_a_report_with_no_credential_named_is_the_only_or_active_keys(store, mon
     assert manage._limits_by_credential(P, ["a"], None) == {"a": [{"label": "unnamed"}], "b": [{"label": "b"}]}
     assert manage._limits_by_credential(P, ["a", "c"], "c")["c"] == [{"label": "unnamed"}]
     assert manage._limits_by_credential(P, ["a", "b"], "b")["b"] == [{"label": "b"}], "a named report wins"
+
+
+def test_missing_import_file_is_unusable_and_skipped_by_choose(store, tmp_path):
+    missing = store.add_credential(Credential(
+        provider_id="gemini-subscription",
+        kind="import",
+        source="import",
+        read_only=True,
+        payload=CredentialData(kind="import", data={"store_path": str(tmp_path / "missing.json")}),
+    ))
+    live = store.add_credential(Credential(
+        provider_id="gemini-subscription",
+        kind="oauth",
+        payload=CredentialData(kind="oauth", auth_value="ya29.live", data={}),
+    ))
+    assert selection.state_of(missing) == "no_file"
+    assert selection.usable(missing) is False
+    chosen = selection.choose("gemini-subscription", record=False)
+    assert chosen.id == live.id

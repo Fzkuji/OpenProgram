@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,8 @@ import time
 import zipfile
 
 PYVENV = "venv/pyvenv.cfg"
+# Where a version keeps its web app, after the site-packages folder.
+FRONTEND = "/site-packages/openprogram/interfaces/server/_frontend/"
 TOOLS = ("versions.py", "restore_version.py")
 # Git writes paths in UTF-8 whatever the system code page is; a message that
 # names a folder in another script must not stop the install while being read.
@@ -111,7 +114,6 @@ def extract(seed: Path, root: Path, manifest: dict) -> None:
     if not (root / "versions" / manifest["version"]).exists():
         _extract_tar(seed / "version.tar.gz", work, manifest["built_root"])
     _move_each(work / "bases", root / "bases")
-    _move_each(work / "pristine-frontend", root / "pristine-frontend")
     _move_each(work / "versions", root / "versions")
     shutil.rmtree(work, ignore_errors=True)
 
@@ -122,55 +124,91 @@ def _site_links(version_dir: Path) -> list[Path]:
 
 
 def relocate(root: Path, version: str, built_root: str) -> None:
-    """Rename the build machine's root to this one wherever a version names it.
-
-    ``pristine.zip`` gets the corrected entries appended, so a later direct-edit
-    capture restores files that work here. Entries added last win when read.
-    """
+    """Rename the build machine's root to this one wherever a version names it."""
     version_dir = root / "versions" / version
     new_root = str(root)
-    changed: list[str] = []
     config = version_dir / PYVENV
     if config.is_file():
         text = config.read_text(encoding="utf-8")
         if built_root in text:
             config.write_text(text.replace(built_root, new_root), encoding="utf-8")
-            changed.append(PYVENV)
     for link in _site_links(version_dir):
         target = os.readlink(link)
         if target.startswith(f"{built_root}/"):
             link.unlink()
             link.symlink_to(new_root + target[len(built_root):])
-            changed.append(link.relative_to(version_dir).as_posix())
-    if changed and built_root != new_root:
-        with zipfile.ZipFile(version_dir / "pristine.zip", "a", allowZip64=True) as archive:
-            for name in changed:
-                _append(archive, version_dir / name, name)
     _rewrite_files(version_dir)
 
 
-def _append(archive: zipfile.ZipFile, source: Path, name: str) -> None:
+def _zip_entry(archive: zipfile.ZipFile, source: Path, name: str) -> None:
+    """One sealed file as ``store._zip_entry`` writes it: its mode kept, a link as its target."""
     info = source.lstat()
     entry = zipfile.ZipInfo(name, date_time=time.gmtime(max(info.st_mtime, 315532800))[:6])
     entry.create_system = 3
     entry.external_attr = (info.st_mode & 0xFFFF) << 16
-    data = os.readlink(source).encode("utf-8") if source.is_symlink() else source.read_bytes()
-    with _quiet_duplicates():
-        archive.writestr(entry, data)
+    if source.is_symlink():
+        archive.writestr(entry, os.readlink(source).encode("utf-8"))
+        return
+    entry.compress_type = zipfile.ZIP_DEFLATED
+    with open(source, "rb") as stream, archive.open(entry, "w", force_zip64=True) as output:
+        shutil.copyfileobj(stream, output, 1 << 20)
 
 
-class _quiet_duplicates:
-    """Appending a newer entry of the same name is the point here."""
+def _write_zip(target: Path, root: Path, names: list[str]) -> None:
+    temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        with zipfile.ZipFile(temporary, "w", allowZip64=True) as archive:
+            for name in names:
+                _zip_entry(archive, root / name, name)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
-    def __enter__(self):
-        import warnings
 
-        self._catcher = warnings.catch_warnings()
-        self._catcher.__enter__()
-        warnings.simplefilter("ignore", UserWarning)
+def _bundle_digest(bundle: Path, names: list[str]) -> str:
+    """``store.bundle_digest``: the web app's identity, over its files in byte order."""
+    digest = hashlib.sha256()
+    for name in names:
+        digest.update(name.encode("utf-8") + b"\0")
+        path = bundle / name
+        if path.is_symlink():
+            digest.update(hashlib.sha256(os.readlink(path).encode("utf-8")).digest())
+            continue
+        content = hashlib.sha256()
+        with open(path, "rb") as stream:
+            while chunk := stream.read(1 << 20):
+                content.update(chunk)
+        digest.update(content.digest())
+    return digest.hexdigest()
 
-    def __exit__(self, *details):
-        self._catcher.__exit__(*details)
+
+def write_pristine(root: Path, version: str) -> None:
+    """Make the sealed copies a direct edit is restored from, from the files just unpacked.
+
+    A seed leaves them out (``build-seed.py``): ``pristine.zip`` holds every
+    sealed file but the web app, and ``pristine-frontend/<frontend_sha>.zip``
+    the web app, shared by every version with the same one. Made after
+    ``relocate``, so a restored file works here. The web app is checked
+    against the seal first: a damaged unpack stops the install.
+    """
+    version_dir = root / "versions" / version
+    sealed = [line.split("\t", 1)[0] for line in (version_dir / "files.tsv").read_text(encoding="utf-8").splitlines()]
+    prefix = next((name[:name.index(FRONTEND) + len(FRONTEND)] for name in sealed if FRONTEND in name), None)
+    if prefix is None:
+        raise SeedError("the seed's version has no web app")
+    main = version_dir / "pristine.zip"
+    if not main.is_file():
+        _write_zip(main, version_dir, [name for name in sealed if not name.startswith(prefix)])
+    sha = json.loads((version_dir / "version.json").read_text(encoding="utf-8"))["frontend_sha"]
+    frontend = root / "pristine-frontend" / f"{sha}.zip"
+    if frontend.is_file():
+        return
+    bundle = version_dir / prefix
+    names = [name[len(prefix):] for name in sealed if name.startswith(prefix)]
+    if _bundle_digest(bundle, names) != sha:
+        raise SeedError("the seed's web app does not match its seal; download the App again")
+    frontend.parent.mkdir(parents=True, exist_ok=True)
+    _write_zip(frontend, bundle, names)
 
 
 def _rewrite_files(version_dir: Path) -> None:
@@ -261,11 +299,11 @@ def _git_command(base: Path) -> tuple[str, dict[str, str]]:
     return str(git_executable(git, False)), environment
 
 
-def _git(command: tuple[str, dict[str, str]], repository: Path, *arguments: str) -> None:
+def _git(command: tuple[str, dict[str, str]], repository: Path, *arguments: str, timeout: float = 300) -> None:
     executable, environment = command
     result = subprocess.run(
         [executable, "-C", str(repository), *arguments],
-        capture_output=True, env=environment, timeout=300, **GIT_TEXT,
+        capture_output=True, env=environment, timeout=timeout, **GIT_TEXT,
     )
     if result.returncode != 0:
         raise SeedError(f"git {arguments[0]} failed: {result.stderr.strip()}")
@@ -278,16 +316,19 @@ def create_repository(seed: Path, root: Path, manifest: dict) -> None:
     git = _git_command(root / "bases" / manifest["base"])
     staging = root / f".repo-{os.getpid()}"
     shutil.rmtree(staging, ignore_errors=True)
-    result = subprocess.run(
-        [git[0], "clone", "--quiet", "--bare", str(seed / "repo.bundle"), str(staging)],
-        capture_output=True, env=git[1], timeout=600, **GIT_TEXT,
-    )
-    if result.returncode != 0:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise SeedError(f"could not create the code folder: {result.stderr.strip()}")
     commit = manifest["commit"]
-    _git(git, staging, "update-ref", "refs/heads/local", commit)
-    _git(git, staging, "update-ref", "refs/heads/release", commit)
+    # The bundle holds the installed commit and its tree, not the history
+    # before it. Marking the commit shallow first is what lets Git take it.
+    try:
+        staging.mkdir(parents=True)
+        _git(git, staging, "init", "--quiet", "--bare", ".")
+        (staging / "shallow").write_text(f"{commit}\n", encoding="ascii")
+        _git(git, staging, "fetch", "--quiet", "--no-tags", str(seed / "repo.bundle"),
+             "refs/heads/release:refs/heads/release", timeout=600)
+        _git(git, staging, "update-ref", "refs/heads/local", commit)
+    except (OSError, SeedError) as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise SeedError(f"could not create the code folder: {exc}") from exc
     _git(git, staging, "update-ref", f"refs/openprogram/version/{manifest['version']}", commit)
     _git(git, staging, "symbolic-ref", "HEAD", "refs/heads/local")
     _git(git, staging, "config", "core.fsync", "committed,loose-object")
@@ -338,6 +379,88 @@ def write_pointer(root: Path, manifest: dict, *, point_at_seed: bool) -> None:
             os.close(descriptor)
 
 
+def _git_text(command: tuple[str, dict[str, str]], repository: Path, *arguments: str,
+              environment: dict[str, str] | None = None) -> str | None:
+    """A Git query's output, or ``None`` when Git says no."""
+    executable, base_environment = command
+    result = subprocess.run(
+        [executable, "-C", str(repository), *arguments],
+        capture_output=True, env={**base_environment, **(environment or {})}, timeout=300, **GIT_TEXT,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def import_into_repository(seed: Path, root: Path, manifest: dict) -> None:
+    """Add a newer App's commit to an existing code folder, the way an update would.
+
+    The seed's commit comes in as ``refs/openprogram/version/<version>``. Its
+    tree is committed on top of ``release`` with fixed metadata, as
+    ``official/repository.py import_official`` does, so the official line keeps
+    one history and the owner's commits on ``local`` still replay onto the next
+    update. ``local`` follows ``release`` only when it holds no commits of the
+    owner's; otherwise it is left as it is and nothing of theirs is lost.
+    """
+    repository = root / "repo"
+    git = _git_command(root / "bases" / manifest["base"])
+    commit = manifest["commit"]
+    if _git_text(git, repository, "cat-file", "-e", f"{commit}^{{commit}}") is None:
+        # The bundle holds the commit without its parents, as on a first install.
+        shallow = repository / "shallow"
+        known = shallow.read_text(encoding="ascii").split() if shallow.is_file() else []
+        if commit not in known:
+            with open(shallow, "a", encoding="ascii") as stream:
+                stream.write(f"{commit}\n")
+        _git(git, repository, "fetch", "--quiet", "--no-tags", str(seed / "repo.bundle"),
+             f"refs/heads/release:refs/openprogram/seed/{manifest['version']}", timeout=600)
+    _git(git, repository, "update-ref", f"refs/openprogram/version/{manifest['version']}", commit)
+    official = f"refs/openprogram/official/{commit}"
+    if _git_text(git, repository, "rev-parse", "--verify", "--quiet", official) is not None:
+        return
+    release = _git_text(git, repository, "rev-parse", "--verify", "--quiet", "refs/heads/release^{commit}")
+    local = _git_text(git, repository, "rev-parse", "--verify", "--quiet", "refs/heads/local^{commit}")
+    tree = _git_text(git, repository, "rev-parse", f"{commit}^{{tree}}")
+    when = _git_text(git, repository, "log", "-1", "--format=%cI", commit)
+    if tree is None or when is None:
+        raise SeedError(f"the seed's commit {commit[:12]} did not come into the code folder")
+    identity = {
+        "GIT_AUTHOR_NAME": "OpenProgram", "GIT_AUTHOR_EMAIL": "updates@openprogram.invalid",
+        "GIT_COMMITTER_NAME": "OpenProgram", "GIT_COMMITTER_EMAIL": "updates@openprogram.invalid",
+        "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when,
+    }
+    parents = ["-p", release] if release else []
+    created = _git_text(git, repository, "commit-tree", tree, *parents,
+                        "-m", f"OpenProgram {manifest['version']}\n\nOfficial-Commit: {commit}", environment=identity)
+    if not created:
+        raise SeedError("the seed's code could not be added to the official line")
+    _git(git, repository, "update-ref", official, created)
+    _git(git, repository, "update-ref", "refs/heads/release", created)
+    if local is None or local == release:
+        _git(git, repository, "update-ref", "refs/heads/local", created)
+
+
+def adopt(seed: Path, root: Path, *, unpack: bool) -> dict:
+    """Bring a newer App's built-in version into an existing version store.
+
+    Installing a newer App over an older one has to run the newer code, as
+    with any App. The shell unpacks the archives and moves ``current`` itself
+    afterwards (``shell/seed.js adopt``); this, run from the newer seed with
+    its own base's Python, does what needs Git and the version's files. The
+    pointer, the identity files and every kept version stay as they are.
+    """
+    manifest = _load(seed)
+    if not (root / "current").is_file() or not (root / "repo").is_dir():
+        raise SeedError("there is no version store here to bring the new version into")
+    if unpack:
+        extract(seed, root, manifest)
+    if not (root / "versions" / manifest["version"] / "version.json").is_file():
+        raise SeedError("the seed's version did not unpack")
+    relocate(root, manifest["version"], manifest["built_root"])
+    write_pristine(root, manifest["version"])
+    install_tools(seed, root)
+    import_into_repository(seed, root, manifest)
+    return manifest
+
+
 def install(seed: Path, root: Path, *, unpack: bool, point_at_seed: bool) -> dict:
     manifest = _load(seed)
     root.mkdir(parents=True, exist_ok=True)
@@ -347,6 +470,7 @@ def install(seed: Path, root: Path, *, unpack: bool, point_at_seed: bool) -> dic
     if not _base_python_path(root / "bases" / manifest["base"]).exists():
         raise SeedError("the seed's base did not unpack")
     relocate(root, manifest["version"], manifest["built_root"])
+    write_pristine(root, manifest["version"])
     install_identity(seed, root)
     write_python_minor(root, manifest)
     install_tools(seed, root)
@@ -362,12 +486,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--extract", action="store_true", help="Unpack the .tar.gz archives too.")
     parser.add_argument("--point-at-seed", action="store_true", help="Move an existing pointer to the seed's version.")
+    parser.add_argument("--adopt", action="store_true",
+                        help="Bring the seed's version into an existing store without moving the pointer.")
     arguments = parser.parse_args(argv)
     try:
-        manifest = install(
-            arguments.seed.resolve(), arguments.root.resolve(),
-            unpack=arguments.extract, point_at_seed=arguments.point_at_seed,
-        )
+        if arguments.adopt:
+            manifest = adopt(arguments.seed.resolve(), arguments.root.resolve(), unpack=arguments.extract)
+        else:
+            manifest = install(
+                arguments.seed.resolve(), arguments.root.resolve(),
+                unpack=arguments.extract, point_at_seed=arguments.point_at_seed,
+            )
     except (SeedError, OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
         print(f"openprogram: {exc}", file=sys.stderr)
         return 1

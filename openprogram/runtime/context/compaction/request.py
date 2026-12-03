@@ -82,10 +82,22 @@ def _media_note(block) -> TextContent:
                             f"context window.]")
 
 
+def _is_synthetic_user(message) -> bool:
+    """True for runtime-injected notes (RuntimeNote, loop repair/progress
+    prompts) that must not move the turn boundary or finished-reasoning cut."""
+    return getattr(message, "role", None) == "user" and (
+        bool(getattr(message, "synthetic_note", False))
+        or type(message).__name__ == "RuntimeNote"
+    )
+
+
 def _turn_start(messages) -> int:
-    """Index of the message that opened the turn in progress: the last user
-    message, or 0."""
-    return max((i for i, m in enumerate(messages) if m.role == 'user'), default=0)
+    """Index of the message that opened the turn in progress: the last
+    non-synthetic user message, or 0."""
+    return max(
+        (i for i, m in enumerate(messages) if m.role == 'user' and not _is_synthetic_user(m)),
+        default=0,
+    )
 
 
 def _without_media(messages, before: int):
@@ -156,6 +168,11 @@ class RequestCompactor:
         self._checkpoint = None
         self._anchors: dict[str, measure.Anchor] = {}
         self.session_id = session_id
+
+    def reset_anchors(self) -> None:
+        """Clear invocation-local anchors and checkpoints (called after mid-turn compaction)."""
+        self._anchors.clear()
+        self._checkpoint = None
 
     def note_reply(self, model, message, request_estimate: int) -> None:
         """Keep the reply's count as this model's anchor when it measured
@@ -240,11 +257,11 @@ class RequestCompactor:
                     _expect_break()
                     return prepared(messages)
 
-        _expect_break()
         turn = _turn_start(messages)
         # 3. Earlier tool results keep their head and tail.
         messages, _ = _shorten_results(messages, 0, turn)
         if fits(messages):
+            _expect_break()
             return prepared(messages)
 
         # 4. The oldest whole steps before the turn's message.
@@ -252,6 +269,7 @@ class RequestCompactor:
         for _, stop in _steps(base, 0, turn):
             messages = [_left_out_note(stop), *base[stop:]]
             if fits(messages):
+                _expect_break()
                 return prepared(messages)
 
         # 5. The turn's own earlier steps: shortened, then left out.
@@ -260,17 +278,21 @@ class RequestCompactor:
                    default=len(messages))
         messages, _ = _shorten_results(messages, turn, last)
         if fits(messages):
+            _expect_break()
             return prepared(messages)
         messages, _ = _without_media(messages, last)
         if fits(messages):
+            _expect_break()
             return prepared(messages)
         if last < len(messages) and last > turn + 1:
             head, opened, own, tail = messages[:turn], messages[turn], messages[turn + 1:last], messages[last:]
             messages = [*head, opened, _left_out_note(len(own)), *tail]
             if fits(messages):
+                _expect_break()
                 return prepared(messages)
         messages, _ = _shorten_results(messages, 0, len(messages))
         if fits(messages):
+            _expect_break()
             return prepared(messages)
         raise ValueError(TOO_LARGE)
 
@@ -318,9 +340,10 @@ class RequestCompactor:
             kept.append(message)
             spent += cost
         retained = list(reversed(kept))
-        retained.append(AssistantMessage(
+        retained.append(UserMessage(
+            role="user",
             content=[TextContent(text='[Earlier execution summary]\n' + summary)],
-            api=model.api, provider=model.provider, model=model.id, timestamp=0,
+            timestamp=0,
         ))
         return retained, messages[cut:]
 
@@ -388,7 +411,10 @@ class RequestCompactor:
         # A finished turn's reasoning (before the last user message) is
         # history the next turn sends to the model that wrote it; the turn
         # in progress keeps its signed reasoning verbatim.
-        finished = max((i for i, m in enumerate(prefix) if m.role == 'user'), default=-1)
+        finished = max(
+            (i for i, m in enumerate(prefix) if m.role == 'user' and not _is_synthetic_user(m)),
+            default=-1,
+        )
         for i, message in enumerate(prefix):
             if message.role == 'user':
                 # Media reaches the summarizer as a note (``_readable``).

@@ -141,6 +141,18 @@ function mentionSources(sessionId: string | null): MentionSources {
 /** No chat model read yet: one object, so the controls it feeds stay as drawn. */
 const NO_CHAT_AGENT: NonNullable<ReturnType<typeof useSessionAgentSettings>["chat"]> = {};
 
+function useWsDisconnected(): boolean {
+  const [disconnected, setDisconnected] = useState(false);
+  useEffect(() => {
+    let seenOpen = useSessionStore.getState().wsStatus === "open";
+    return useSessionStore.subscribe((s) => {
+      if (s.wsStatus === "open") seenOpen = true;
+      setDisconnected(seenOpen && s.wsStatus !== "open");
+    });
+  }, []);
+  return disconnected;
+}
+
 export function Composer({ sessionId: boundSessionId, placeholder }: {
   sessionId?: string;
   /** The idle placeholder an application gives its composer (`chat.hint`). */
@@ -244,8 +256,8 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   // new chat; a saved one's details page holds it. A saved chat still
   // being read shows no settings yet rather than a new chat's defaults.
   const chatKey = activeChatKey ?? currentSessionId;
-  const hasMessages = useSessionStore((s) => !!chatKey && (s.messageOrder[chatKey]?.length ?? 0) > 0);
-  const newChat = useCenterTabs(() => !chatKey || isDraftSession(chatKey));
+  const hasMessages = useSessionStore((s) => touchPhone && !!chatKey && (s.messageOrder[chatKey]?.length ?? 0) > 0);
+  const newChat = useCenterTabs(() => !touchPhone || !chatKey || isDraftSession(chatKey));
   const fnFormActive = fnFormFunction !== null;
   // Decisions have their own output cards. Chat text always sends or queues
   // a message. While a run goes on the action button is Stop, draft or not:
@@ -267,10 +279,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   );
   // While the socket is down a message waits in the send queue; say so
   // once the connection has been up (not during the first connect).
-  const wsStatus = useSessionStore((s) => s.wsStatus);
-  const everConnected = useRef(false);
-  if (wsStatus === "open") everConnected.current = true;
-  const disconnected = everConnected.current && wsStatus !== "open";
+  const disconnected = useWsDisconnected();
 
   // @file mention — state + debounced /api/file-search + popover
   // positioning + picker all live in ./use-file-mention now. The hook

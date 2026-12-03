@@ -206,6 +206,10 @@ def test_agent_path_and_attribution(state) -> None:
         assert by_path == {"agent": "codex", "path": "/gateway/openai/v1/models"}
         by_key = client.get("/gateway/openai/v1/models", headers={"Authorization": f"Bearer {token_for('claude_code')}"})
         assert by_key.json()["agent"] == "claude_code"
+        # Both native clients can identify as the same Codex runtime.
+        for agent_id in ("codex", "codex_cli"):
+            headers = {"authorization": f"Bearer {token_for(agent_id)}", "user-agent": "codex_cli_rs/0.50"}
+            assert client.get("/gateway/openai/v1/models", headers=headers).json()["agent"] == agent_id
         by_ua = client.get("/gateway/openai/v1/models", headers={"x-api-key": key, "user-agent": "codex_cli_rs/0.50"})
         assert by_ua.json()["agent"] == "codex"
         plain = client.get("/gateway/openai/v1/models", headers={"x-api-key": key, "user-agent": "curl/8"})
@@ -227,12 +231,27 @@ def test_registry_find_and_user_agents() -> None:
     from openprogram.models.gateway.agents import agent_of_ua, all_agents, find
     agents = all_agents()
     ids = [a.id for a in agents]
-    assert ids[:2] == ["codex", "claude_code"] and len(set(ids)) == len(ids)
+    assert ids[:3] == ["codex", "codex_cli", "claude_code"] and len(set(ids)) == len(ids)
     assert ids[-4:] == ["cindy", "aionui", "cherry_studio", "lody"]
-    assert find("cc").id == "claude_code" and find("Claude").id == "claude_code" and find("codex-cli").id == "codex"
+    assert find("cc").id == "claude_code" and find("Claude").id == "claude_code" and find("codex-cli").id == "codex_cli"
     assert find("") is None and find("zzz") is None
     assert agent_of_ua("claude-cli/2.0 (external, cli)") == "claude_code"
     assert agent_of_ua("codex_cli_rs/0.50") == "codex" and agent_of_ua("curl/8") is None
+
+
+def test_registry_has_the_agents_of_magpies_late_november() -> None:
+    """Bub and oi among the provider-table CLIs, PI-Desktop among the apps,
+    Orca beside Kiro Crew; each named by its requests' User-Agent."""
+    from openprogram.models.gateway.agents import MODULES, agent_of_ua, all_agents, find
+    ids = [a.id for a in all_agents()]
+    for module in ("bub", "oi", "pi_desktop", "orca"):
+        assert module in MODULES and module in ids
+    assert MODULES.index("orca") == MODULES.index("kiro_crew") + 1
+    assert find("pi-desktop").id == "pi_desktop" and find("bub").kind == "cli" and find("orca").kind == "app"
+    assert find("orca").switch and find("pi_desktop").switch and not find("oi").switch
+    assert agent_of_ua("bub/0.6.2") == "bub" and agent_of_ua("oi/0.4.1") == "oi"
+    assert agent_of_ua("pi-desktop/0.23.0") == "pi_desktop"
+    assert agent_of_ua("orca_desktop/0.130.0 (Mac OS 26.2.0; arm64) iTerm.app/3.6.6 (orca_desktop; 1.4.281)") == "orca"
 
 
 def _fake_agent(home: Path, **extra):

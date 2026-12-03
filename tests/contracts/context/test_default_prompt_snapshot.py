@@ -43,7 +43,7 @@ def canonical(monkeypatch):
     from openprogram.host import machines
     from openprogram.runtime import extension_link, interface_link
     from openprogram.runtime.agent_registry import delegation
-    from openprogram.runtime.context.prompt_assembly import agents_md, components
+    from openprogram.runtime.context.prompt_assembly import agents_md, components, environment
     from openprogram.state import config as user_config
     from openprogram.state import paths, program_directory
     from openprogram.state.memory import policy
@@ -52,12 +52,12 @@ def canonical(monkeypatch):
     monkeypatch.setattr(user_config, "read_config", lambda: {})
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(machines, "current_environment", lambda: None)
-    monkeypatch.setattr(components, "_command_shell_note", lambda _env: " · Shell: bash (/bin/bash)")
+    monkeypatch.setattr(environment, "_command_shell_note", lambda _env: " · Shell: bash (/bin/bash)")
     monkeypatch.setattr(worktree_context, "current_worktree_path", lambda: None)
     monkeypatch.setattr(paths, "get_default_workdir", lambda: WORKDIR)
-    monkeypatch.setattr(components, "_git_root", lambda _cwd: "")
+    monkeypatch.setattr(environment, "_git_root", lambda _cwd: "")
     monkeypatch.setattr(components, "product_docs_dir", lambda: DOCS)
-    monkeypatch.setattr(components, "worktree_notice", lambda _cwd: "")
+    monkeypatch.setattr(environment, "worktree_notice", lambda _cwd: "")
     monkeypatch.setattr(agents_md, "system_prompt_block", lambda: "")
     monkeypatch.setattr(policy, "prompt_for_agent", lambda _agent: "")
     monkeypatch.setattr(extension_link, "skills", lambda: None)

@@ -25,7 +25,7 @@ _log = logging.getLogger(__name__)
 
 class CredentialEditError(AuthConfigError):
     """A change the provider's list refused; ``status`` is the HTTP status the
-    web route answers with, ``extra`` the fields it adds (a ``check``, an ``env_var``)."""
+    web route answers with, ``extra`` the fields it adds (such as a key ``check``)."""
 
     def __init__(self, message: str, *, status: int = 400, provider_id: str = "", **extra: Any) -> None:
         super().__init__(message, provider_id=provider_id)
@@ -37,18 +37,6 @@ def _seconds(ms: int) -> Optional[float]:
     return ms / 1000 if ms else None
 
 
-def _import_file_missing(cred: Credential) -> bool:
-    """An imported sign-in whose file (another tool's) is not there."""
-    from pathlib import Path
-    path = (cred.payload.data or {}).get("store_path") if cred.payload else None
-    if not path:
-        return False
-    try:
-        return not Path(str(path)).expanduser().exists()
-    except OSError:
-        return False
-
-
 def credential_row(cred: Credential, *, now_ms: Optional[int] = None,
                    set_up: Optional[bool] = None) -> dict:
     """One credential as the web receives it (never its secret).
@@ -58,7 +46,7 @@ def credential_row(cred: Credential, *, now_ms: Optional[int] = None,
     ``no_file`` is an imported sign-in whose file is not there.
     ``signin_name`` is what a sign-in of the provider is called ("ChatGPT"),
     for the name the web gives a row that has none."""
-    from openprogram.models.auth.login.login_method_registry import signin_name
+    from openprogram.models.auth.login.login_method_registry import company_of, signin_name
     from openprogram.models.auth.selection import state_of
     now = now_ms if now_ms is not None else int(time.time() * 1000)
     blocked = {m: until / 1000 for m, until in (cred.blocked_models or {}).items() if until > now}
@@ -68,10 +56,14 @@ def credential_row(cred: Credential, *, now_ms: Optional[int] = None,
         set_up = provider_set_up(cred.provider_id)
     if keyed and not set_up:
         state = "not_set_up"  # only a key is sent to an address; a sign-in brings its own
-    elif cred.kind == "import" and _import_file_missing(cred):
-        state = "no_file"
     else:
         state = state_of(cred, now)
+    added_via = cred.metadata.get("added_via") or None
+    added_via_label: Optional[dict[str, str]] = None
+    if added_via:
+        found = company_of(added_via)
+        if found is not None and len(found[0].ways) > 1:
+            added_via_label = {"short": found[1].short, "short_zh": found[1].short_zh}
     return {
         "id": cred.id,
         "label": cred.label,
@@ -81,7 +73,9 @@ def credential_row(cred: Credential, *, now_ms: Optional[int] = None,
         "identity": {k: v for k, v in (cred.identity or {}).items() if k in ("email", "plan", "org", "name")},
         "key_tail": cred.key_tail,
         "signin_name": signin_name(cred.provider_id),
-        "env_var": cred.metadata.get("env_var") if cred.source == "env" else None,
+        "added_via": added_via,
+        "added_via_label": added_via_label,
+        "env_var": cred.metadata.get("env_var") if cred.source == "imported_env" else None,
         "read_only": cred.read_only,
         "enabled": cred.enabled,
         "status": state,
@@ -296,8 +290,6 @@ def add_api_key(provider: str, key: str, *, label: str = "", validate: bool = Tr
     from openprogram.models.auth.login.credential_login import api_key_credential
     from openprogram.models.auth.store import canonical_provider, get_store
     provider = canonical_provider(provider)
-    # A key an environment variable also holds is stored all the same, so it
-    # outlives the variable; the list shows it once (``store.env_rows``).
     probe = _probe_or_none(provider, key) if validate else None
     _refuse_rejected(provider, probe)
     try:
@@ -343,19 +335,11 @@ def edit(provider: str, cid: str, *, label: Optional[str] = None,
 
 
 def remove(provider: str, cid: str) -> None:
-    """Remove a stored credential; a company key leaves every way of the
-    company at once. An environment variable's row is removed by unsetting
-    the variable, so it is refused with that variable's name."""
+    """Delete a stored credential, including the shared key of a company."""
     from openprogram.models.usage.quota import forget_accounts
     from openprogram.models.auth.store import get_store
-    cred = _find(provider, cid)
-    if cred.source == "env":
-        name = cred.metadata.get("env_var") or ""
-        raise CredentialEditError(
-            f"This key is read from {name}. Unset {name} where OpenProgram starts "
-            "(your shell profile or the app's environment) to remove it.",
-            status=409, provider_id=provider, env_var=name)
-    get_store().remove_credential(provider, cid)
+    if not get_store().remove_credential(provider, cid):
+        raise CredentialEditError("no such credential", status=404, provider_id=provider)
     forget_accounts()
 
 

@@ -16,6 +16,7 @@ import {
 import { DesktopAttentionSection } from "./desktop-attention-section";
 import { WebPushSection } from "./web-push-section";
 import { SchemaSettings } from "./schema-settings";
+import { SecurityPolicySection } from "./security-policy-section";
 import { SimpleSelect } from "@/components/ui/select";
 import { setComposerPredictions, useComposerPredictions } from "@/lib/prefs/composer-predictions";
 import { Input } from "@/components/ui/input";
@@ -162,6 +163,12 @@ export function GeneralSection() {
       <WebPushSection />
 
       <SchemaSettings group="Ports" title={text("Web server", "网页服务")} />
+
+      <SchemaSettings group="Security" title={text("Default Permission Mode", "默认权限模式")} />
+
+      <SecurityPolicySection />
+
+      <SchemaSettings group="Sandbox" title={text("Sandbox & Isolation", "沙箱与隔离")} />
 
     </SettingsPage>
   );

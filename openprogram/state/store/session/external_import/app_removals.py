@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from .ledger import Ledger
 from .model import ANTIGRAVITY, CLAUDE_CODE, CODEX
@@ -83,6 +83,26 @@ def marked(ids: set[str], archived: set[str]) -> Verdict:
     return verdict
 
 
+def has_pending_outbound(row: dict) -> bool:
+    """Whether ``row`` has an outbound archive sync waiting to settle."""
+    sync = row.get("external_archive_sync")
+    return isinstance(sync, dict) and sync.get("status") in ("pending", "deferred")
+
+
+_outbound_flusher: Optional[Callable[..., Any]] = None
+
+
+def register_outbound_flusher(fn: Optional[Callable[..., Any]]) -> None:
+    """Register the runtime handler that flushes pending outbound archive syncs."""
+    global _outbound_flusher
+    _outbound_flusher = fn
+
+
+def flush_pending_outbound(**kwargs: Any) -> int:
+    """Flush pending outbound archive syncs via the registered runtime handler."""
+    return int(_outbound_flusher(**kwargs) or 0) if _outbound_flusher is not None else 0
+
+
 def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verdict]]) -> bool:
     """Archive here what the apps archived or deleted, and bring back what they show again;
     whether a conversation here changed."""
@@ -103,7 +123,7 @@ def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verd
         if gone is None:
             continue
         row = store.get_session(session_id)
-        if not row:
+        if not row or has_pending_outbound(row):
             continue
         imported = row.get("imported_from") if isinstance(row.get("imported_from"), dict) else {}
         try:

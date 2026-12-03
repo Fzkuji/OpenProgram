@@ -87,10 +87,11 @@ def version() -> dict[str, Any]:
     return {"version": VERSION}
 
 
-def tags() -> dict[str, Any]:
+def tags(agent: str = "") -> dict[str, Any]:
+    from .model_information import shown_rows
     return {"models": [{"name": row["id"], "model": row["id"], "modified_at": MODIFIED, "size": 0,
                         "digest": _digest(row["id"]), "details": _details(row), "capabilities": _capabilities(row)}
-                       for row in _rows()]}
+                       for row in shown_rows(agent, _rows())]}
 
 
 def show(body: Any) -> dict[str, Any]:

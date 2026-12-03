@@ -38,7 +38,8 @@ cc -O1 -DOPENPROGRAM_LAUNCHER_EXEC "$repository/scripts/release/runtime-launcher
 
 # A base whose Python is a wrapper, and a version that names its build root the
 # way a real venv does, so the seed has something to relocate.
-version="$(PYTHONPATH="$repository" "$python" - "$build_root" "$commit" <<'PY'
+make_version() {
+  PYTHONPATH="$repository" "$python" - "$build_root" "$1" "$2" <<'PY'
 import os
 from pathlib import Path
 import shlex
@@ -48,14 +49,15 @@ from openprogram.host._platform import runtime_layout as paths
 from openprogram.operations.self_update.versions import store
 from openprogram.host._platform.runtime_layout import Layout
 
-root, commit = Path(sys.argv[1]), sys.argv[2]
+root, commit, stamp = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 base = "py3.12-0123456789abcdef"
-version = "20261108T000000Z-" + commit[:12]
+version = f"{stamp}-" + commit[:12]
 layout = Layout(root)
 python = paths.base_python(layout.base(base))
-python.parent.mkdir(parents=True)
-python.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
-python.chmod(0o755)
+if not python.exists():
+    python.parent.mkdir(parents=True)
+    python.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
+    python.chmod(0o755)
 
 staging = layout.versions / f".staging-{version}"
 site = paths.site_packages(staging, base)
@@ -78,10 +80,11 @@ store.seal(layout, staging, {
 })
 print(version)
 PY
-)"
+}
+version="$(make_version "$commit" 20261108T000000Z)"
 
 pack() {
-  "$python" "$repository/scripts/release/build-seed.py" --root "$build_root" --version "$version" \
+  "$python" "$repository/scripts/release/build-seed.py" --root "$build_root" --version "${3:-$version}" \
     --repository "$source_repository" --launcher "$launcher" --output "$1" --compression "$2" >/dev/null
 }
 
@@ -148,5 +151,51 @@ OPENPROGRAM_VERSION=0.0.0 OPENPROGRAM_STATE_DIR="$cli_state" OPENPROGRAM_BIN_DIR
   sh "$repository/scripts/release/install-release.sh" >/dev/null
 check_install "$cli_state/runtime" 'command-line seed'
 test "$("$temp_root/cli/bin/openprogram" --version)" = "ran $version" || fail 'the installed command does not start the version'
+
+# --- a newer App over that store ----------------------------------------------
+# Its built-in version comes in beside the first, by the newer seed's own
+# script, and `current` moves to it with the first kept to fall back to.
+printf 'second\n' >> "$source_repository/README"
+git -C "$source_repository" -c user.name=smoke -c user.email=smoke@example.invalid commit --quiet -am 'Second'
+commit2="$(git -C "$source_repository" rev-parse HEAD)"
+version2="$(make_version "$commit2" 20261109T000000Z)"
+pack "$temp_root/seed2" zst "$version2"
+first_release="$(git -C "$shell_root/repo" rev-parse release)"
+SEED_ROOT="$shell_root" SEED_DIRECTORY="$temp_root/seed2" SHELL_SEED="$repository/apps/desktop/shell/seed.js" node -e '
+  const { adopt, adoptableSeed } = require(process.env.SHELL_SEED);
+  const manifest = adoptableSeed(process.env.SEED_ROOT, process.env.SEED_DIRECTORY, "9.9.9");
+  if (!manifest) throw new Error("the newer seed is not taken");
+  adopt({
+    root: process.env.SEED_ROOT, seedDirectory: process.env.SEED_DIRECTORY, manifest, shellVersion: "9.9.9",
+    stopWorker: async () => {},
+  }).then((result) => { if (!result.adopted) throw new Error(result.error); })
+    .catch((error) => { console.error(error); process.exit(1); });
+'
+grep -qx "version=$version2" "$shell_root/current" || fail 'adopt: pointer names the wrong version'
+grep -qx "last_good=$version" "$shell_root/current" || fail 'adopt: the old version is not kept to fall back to'
+grep -qx 'writer=shell' "$shell_root/current" || fail 'adopt: wrong pointer writer'
+test -d "$shell_root/versions/$version" || fail 'adopt: the old version was removed'
+ran="$("$shell_root/identity/openprogram-launcher" --root "$shell_root" -u -m openprogram worker run)"
+test "$ran" = "ran $version2" || fail "adopt: the launcher did not start the new version: $ran"
+test ! -e "$shell_root/unapplied" || fail 'adopt: the launcher found the new version differs from its seal'
+test "$(git -C "$shell_root/repo" rev-parse "refs/openprogram/version/$version2")" = "$commit2" || fail 'adopt: version ref is wrong'
+release="$(git -C "$shell_root/repo" rev-parse release)"
+test "$(git -C "$shell_root/repo" rev-parse "$release^")" = "$first_release" || fail 'adopt: the official line was broken'
+test "$(git -C "$shell_root/repo" rev-parse "$release^{tree}")" = "$(git -C "$shell_root/repo" rev-parse "$commit2^{tree}")" \
+  || fail 'adopt: release does not hold the new code'
+test "$(git -C "$shell_root/repo" rev-parse local)" = "$release" || fail 'adopt: local did not follow release'
+PYTHONPATH="$repository" "$python" - "$shell_root" "$version2" "$build_root" <<'PY' || fail 'adopt: the seal or relocation is wrong'
+import os
+from pathlib import Path
+import sys
+
+from openprogram.operations.self_update.versions import store
+
+root, version, built_root = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+directory = root / "versions" / version
+assert store.changed_files(directory, "py3.12-0123456789abcdef") == [], "a sealed file changed"
+assert built_root not in (directory / "venv/pyvenv.cfg").read_text()
+assert os.readlink(directory / "venv/bin/python3.12").startswith(f"{root}/")
+PY
 
 printf 'thin shell smoke passed\n'

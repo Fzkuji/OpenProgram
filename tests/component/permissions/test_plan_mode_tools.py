@@ -97,7 +97,7 @@ def test_the_submit_tool_stays_once_an_epoch_sent_it():
 
 def test_exit_plan_mode_outside_plan_mode_is_refused_at_dispatch(monkeypatch):
     from openprogram.models.providers.types import AgentTool, AgentToolResult
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions.authority import owner_authority
     from openprogram.runtime.permissions.policy import permission_decision
 

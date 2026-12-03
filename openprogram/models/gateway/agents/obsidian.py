@@ -38,7 +38,12 @@ OpenProgram's provider is ``openprogram``; its models' ids are made from
 theirs (uuid v5), so a sync finds them again: a model the user turned off in
 Copilot stays off, a new one comes on, one gone goes with its place in every
 backend. The first time, Copilot's default model becomes OpenProgram's
-first, and what it was is stashed to put back on disconnect. Copilot 3 kept
+first, and what it was is stashed: disconnecting puts it back wherever the
+default is still any of OpenProgram's models, one picked in Copilot since
+included. Obsidian is a switch, with no model to pick (magpie's one
+"provider" option): only the models picked for Obsidian (its Models field)
+are written, every enabled one while none is picked, each model's reasoning levels as the catalog fills them (``off``
+left out). Copilot 3 kept
 models in ``activeModels``; only Copilot 4's are written, so a vault with
 Copilot 3 is left alone and named in the error.
 """
@@ -53,6 +58,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import Agent, Members, Wiring, Write
+from .model_rows import efforts, listed, listed_field
 
 PLUGIN = "copilot"
 PROVIDER = "openprogram"
@@ -88,11 +94,11 @@ def vaults() -> list[Path]:
     out: list[Path] = []
     for folder in config_dirs():
         try:
-            listed = json.loads((folder / "obsidian.json").read_text(encoding="utf-8")).get("vaults") or {}
+            known = json.loads((folder / "obsidian.json").read_text(encoding="utf-8")).get("vaults") or {}
         except (OSError, ValueError, AttributeError):
             continue
-        for vault_id in sorted(listed):
-            where = (listed[vault_id] or {}).get("path") if isinstance(listed[vault_id], dict) else None
+        for vault_id in sorted(known):
+            where = (known[vault_id] or {}).get("path") if isinstance(known[vault_id], dict) else None
             if not where or not Path(where).is_dir():
                 continue
             vault = Path(os.path.normpath(where))
@@ -162,9 +168,10 @@ def configured(models: list[dict[str, Any]], now: int, had: dict[str, Any]) -> l
         context, output = int(model.get("context_window") or 0), int(model.get("max_tokens") or 0)
         if context or output:
             info["limits"] = {key: value for key, value in (("context", context), ("output", output)) if value}
-        if model.get("thinking_levels"):
+        levels = efforts(model)
+        if levels:
             info["reasoning"] = True
-            info["reasoningEfforts"] = list(model["thinking_levels"])
+            info["reasoningEfforts"] = levels
         configured_id = model_id(model["id"])
         at = (had.get(configured_id) or {}).get("configuredAt")
         out.append({"configuredModelId": configured_id, "providerId": PROVIDER, "info": info,
@@ -197,11 +204,11 @@ def _vault_write(at: Wiring, vault: Path) -> Write:
         if isinstance(old.get("apiKeyKeychainId"), str):
             provider["apiKeyKeychainId"] = old["apiKeyKeychainId"]
 
-    listed = doc.get("configuredModels") or []
-    if not isinstance(listed, list):
+    entries = doc.get("configuredModels") or []
+    if not isinstance(entries, list):
         raise AgentConfigError(f"{path}: configuredModels is not a list")
-    had = {e.get("configuredModelId"): e for e in listed if isinstance(e, dict) and e.get("providerId") == PROVIDER}
-    models = configured(at.models, now, had)
+    had = {e.get("configuredModelId"): e for e in entries if isinstance(e, dict) and e.get("providerId") == PROVIDER}
+    models = configured(listed(at.values, at.models), now, had)
     if not models:
         raise AgentConfigError("OpenProgram has no models to give Copilot for Obsidian: enable a model first")
     mine = {m["configuredModelId"] for m in models}
@@ -264,6 +271,35 @@ def _wire(at: Wiring) -> list[Write]:
     return writes
 
 
+def _unwire(record: dict[str, Any]) -> None:
+    """Copilot's default goes back to the one it had before wherever it is
+    still any of OpenProgram's models, one picked in Copilot since included
+    (magpie ``obsCopilotUnwire``); the engine then takes OpenProgram's
+    provider and models out."""
+    from .. import edit
+    for name, kept in (record.get("files") or {}).items():
+        path = Path(name)
+        if path.name != "data.json":
+            continue
+        text = edit.ConfigText.read(path)
+        doc = edit.load("json", text.text, str(path)) if text.exists else {}
+        providers = doc.get("providers") if isinstance(doc, dict) else None
+        if not isinstance(providers, dict) or not ours(providers.get(PROVIDER)):
+            continue
+        mine = {e.get("configuredModelId") for e in doc.get("configuredModels") or []
+                if isinstance(e, dict) and e.get("providerId") == PROVIDER}
+        default = doc.get("defaultModelKey")
+        if not isinstance(default, str) or default not in mine:
+            continue
+        original = ((kept or {}).get("originals") or {}).get("defaultModelKey") or {}
+        if original.get("had"):
+            new = edit.edit("json", text.text, sets={"defaultModelKey": original.get("value")}, where=str(path))
+        else:
+            new = edit.edit("json", text.text, deletes=["defaultModelKey"], where=str(path))
+        if new != text.text:
+            text.write(new)
+
+
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)(Obsidian|obsidian)( |$)"):
@@ -282,5 +318,8 @@ def agent() -> Agent:
     return Agent(
         id="obsidian", name="Obsidian", icon="obsidian", aliases=("obsidian-copilot",), kind="app",
         protocol="openai-chat", dir=config_dir, path=config_path, path_named=True, detect=_detect, detect_only=True,
-        wire=_wire, notice=_notice,
+        # turned on and off, with no model of its own to pick (magpie's one
+        # "provider" option): every enabled model goes to Copilot, or only
+        # those picked for Obsidian (magpie ListsModels), the first its default
+        fields=[listed_field()], wire=_wire, unwire=_unwire, notice=_notice,
     )

@@ -79,7 +79,7 @@ def _mark_checked(directory):
 
 @pytest.fixture
 def workflow_module(tmp_path):
-    from openprogram.runtime.agent.program_site import add_program_root
+    from openprogram.runtime.agent.scopes.site import add_program_root
 
     name = f"wf_probe_{uuid.uuid4().hex[:8]}"
     package = _write_package(tmp_path, name)

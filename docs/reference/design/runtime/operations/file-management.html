@@ -75,20 +75,24 @@
 <p class="note">Bash may run in sandboxes or worktrees. Git shows current changes without proving their turn or granting Undo.</p>
 
 <h2 id="file-window">File window</h2>
-<p>Files open in preview. Edit autosaves. History lists human and model changes.</p>
+<p>Files open in preview using one format registry (<code translate="no">describeFileFormat</code>). Edit autosaves. History lists human and model changes.</p>
 <table class="stack">
-<thead><tr><th scope="col">Format</th><th scope="col">Preview</th><th scope="col">Edit</th></tr></thead>
+<thead><tr><th scope="col">Format</th><th scope="col">Preview</th><th scope="col">Edit &amp; Split</th></tr></thead>
 <tbody>
-<tr><th scope="row">Text, code, Markdown</th><td>Rendered</td><td>Source, autosave</td></tr>
+<tr><th scope="row">Markdown, LaTeX</th><td>Obsidian reading view (outline, Properties, callouts, KaTeX, code cards, Mermaid, footnotes)</td><td>Source editor, autosave, side-by-side <strong>Split</strong></td></tr>
+<tr><th scope="row">Text, code, Diff</th><td>Syntax-highlighted lines with search; collapsible diff cards</td><td>Source editor, autosave; <strong>Split</strong> for Diff</td></tr>
+<tr><th scope="row">CSV, TSV, JSON, JSONL</th><td>Sortable/filterable table; searchable JSON tree</td><td>Inline cell/node editing + Source + <strong>Split</strong></td></tr>
+<tr><th scope="row">Jupyter Notebook (<code translate="no">.ipynb</code>)</th><td>Styled Markdown cells, syntax-highlighted code cells, image/text outputs</td><td>Source editor + <strong>Split</strong></td></tr>
+<tr><th scope="row">Mermaid (<code translate="no">.mmd</code>), HTML</th><td>Zoomable Mermaid SVG + PNG export; sandboxed HTML viewports</td><td>Source editor + live <strong>Split</strong>; native <code translate="no">file://</code> tab for HTML</td></tr>
+<tr><th scope="row">SVG</th><td>Zoomable image + isolated interactive sandbox + PNG export</td><td>Interactive vector canvas editor + <strong>Source</strong></td></tr>
 <tr><th scope="row">DOCX, PPTX, XLSX</th><td>Local engine, full page or slide; text extraction is no substitute</td><td>Full edit in the local engine, formulas and structure kept</td></tr>
 <tr><th scope="row">DOC, PPT, XLS</th><td>Yes</td><td>Saved explicitly as OOXML, never over the original</td></tr>
 <tr><th scope="row">ODT, ODS, ODP</th><td>Yes</td><td>Original-format export</td></tr>
-<tr><th scope="row">CSV, TSV</th><td>Table</td><td>Text</td></tr>
 <tr><th scope="row">PDF</th><td>Continuous pages, zoom, search, outline, thumbnails</td><td>Highlights and free-text notes; 64 MiB limit</td></tr>
 <tr><th scope="row">PNG, JPEG, WebP</th><td>Zoom</td><td>Crop, rotate, drawing, shapes, text. Conversions create a separate PNG. 64 MiB, 16 million pixels, 16384 px per side.</td></tr>
-<tr><th scope="row">Animated or 16-bit PNG, BMP, GIF, SVG, TIFF</th><td>Yes</td><td>Read-only; a save never rasterizes silently</td></tr>
+<tr><th scope="row">Animated or 16-bit PNG, BMP, GIF, TIFF</th><td>Yes</td><td>Read-only; a save never rasterizes silently</td></tr>
 <tr><th scope="row">PSD</th><td>Composite and layer list</td><td>Read-only until a lossless round trip is verified</td></tr>
-<tr><th scope="row">Audio, video</th><td>Local HTML players</td><td>Read-only</td></tr>
+<tr><th scope="row">Audio, video, Archives</th><td>Local HTML players; in-place ZIP/TAR tree preview</td><td>Read-only</td></tr>
 <tr><th scope="row">Corrupt, encrypted, oversized, unsupported</th><td>Explicit status and download</td><td>None</td></tr>
 </tbody>
 </table>

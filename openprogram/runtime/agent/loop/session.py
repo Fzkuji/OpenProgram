@@ -217,7 +217,7 @@ class AgentSession:
             try:
                 await asyncio.sleep(delay_ms / 1000.0)
             except asyncio.CancelledError:
-                return
+                raise
 
             current_fn = self._agent.continue_from_context
 

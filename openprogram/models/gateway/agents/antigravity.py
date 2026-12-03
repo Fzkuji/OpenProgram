@@ -33,11 +33,18 @@ starts on the model at the level its picker would, medium or the weakest
 effort (magpie's per-agent effort) starts the model at that level and,
 kept for the agent, is the level the gateway asks for when a request
 names none.
+
+agy (Antigravity's CLI) reads config.json's gateway too and has no setting
+of its own to stay off it, so one not connected on its own row follows the
+app onto OpenProgram (``agy.through_app``); the notice says that as well,
+and that the models of the user's own Google sign-in leave the app's list
+until it is off OpenProgram. The app is found by its bundle on macOS and by
+what its installer registered on Windows (``desktop_apps``); on
+Linux, a tarball with no desktop entry, by the file its backend writes.
 """
 from __future__ import annotations
 
 import os
-import plistlib
 import sys
 from pathlib import Path
 from typing import Any
@@ -45,14 +52,20 @@ from typing import Any
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
 from ..agent_effort import effort_options
-from .base import Agent, App, Field, Pick, Wiring, Write, app_bundles
+from .base import Agent, App, Field, Pick, Wiring, Write
 
 #: Every key OpenProgram gives an agent begins so (keys.token_for).
 KEY_PREFIX = "opgw-"
 MODEL = "models.defaultModelId"
 LIST = "models.list"
 SOURCE = "models.listSource"
-APP = App("com.google.antigravity", ("Antigravity.app",))
+#: The UUID v5 of com.google.antigravity, which the app's Windows installer
+#: (electron-builder's per-user NSIS) registers it under.
+WINDOWS_GUID = "121a0be4-63bd-531e-acf8-fc3924c7e984"
+#: The app's program on Windows, in the folder its installer registered
+#: (``%LOCALAPPDATA%\Programs\antigravity`` by default).
+WINDOWS_EXE = "Antigravity.exe"
+APP = App("com.google.antigravity", ("Antigravity.app",), win="antigravity/" + WINDOWS_EXE, guid=WINDOWS_GUID)
 
 
 def files() -> list[Path]:
@@ -145,13 +158,13 @@ def start_model() -> str:
 
 
 def app_version() -> str:
-    for bundle in app_bundles(APP):
-        try:
-            with open(bundle / "Contents" / "Info.plist", "rb") as handle:
-                return str(plistlib.load(handle).get("CFBundleShortVersionString") or "")
-        except (OSError, ValueError, plistlib.InvalidFileException):
-            continue
-    return ""
+    """The version of the app installed here (``desktop_apps.version``): its
+    bundle's on macOS, what its installer registered on Windows (a fresh
+    install writes no ``~/.gemini/antigravity``). Linux has only a tarball to
+    unpack anywhere, which writes no desktop entry: there the file its
+    backend writes finds it."""
+    from .desktop_apps import version
+    return version(APP)
 
 
 def _at_least(version: str, floor: str) -> bool:
@@ -194,7 +207,16 @@ def _notice() -> str:
     return ("Antigravity reads its gateway at start-up — restart Antigravity to use OpenProgram's models. On a "
             "gateway it uses no Google sign-in, so what Google turns on for your account (its experiments, and "
             "commands such as /boost, /teamwork, /plugin and /generative_ui) is gone while it's on OpenProgram; "
-            "turning it off here gives that back.")
+            "turning it off here gives that back. An agy not connected on its own row follows it too. "
+            + _notice_own())
+
+
+def _notice_own() -> str:
+    # magpie's second line names its agy-cli plugin, which serves the account's
+    # own models beside the gateway's; OpenProgram has none, so they come back
+    # only with the app off it
+    return ("The models your own Google sign-in gives Antigravity leave its list too; they come back when it's "
+            "turned off here.")
 
 
 def agent() -> Agent:

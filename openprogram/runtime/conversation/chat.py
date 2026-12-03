@@ -1,5 +1,5 @@
 """Conversation policy on the public Agent execution contract."""
-from openprogram.runtime.agent.agent_class import Agent
+from openprogram.runtime.agent.core import Agent
 
 
 class ChatAgent(Agent):

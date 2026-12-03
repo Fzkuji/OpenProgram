@@ -130,10 +130,10 @@ PROGRAM_ENTRIES = [researcher.research]</code></pre>
 <tr><th scope="row"><code translate="no">openprogram/programs/__init__.py</code></th><td><code translate="no">DEFAULT_TOOLS</code>、<code translate="no">TOOLSETS</code>、<code translate="no">agent_tools</code>、<code translate="no">apply_tool_policy</code>、<code translate="no">get_agent_tool</code>、<code translate="no">list_registered_agent_tools</code>、<code translate="no">list_available</code>；导入所有子包使工具注册</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/programs/tools/&lt;group&gt;/&lt;name&gt;/</code></th><td>每个叶子工具一个 <code translate="no">@function</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/programs/applications/*/__init__.py</code></th><td>Agent 方法模块</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/agent/agent_class.py</code></th><td><code translate="no">Agent</code>、方法作用域、<code translate="no">method_options</code>、注册</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/agent/agent_method.py</code></th><td><code translate="no">MethodOptions</code>、执行、schema、注册</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/agent/call_state.py</code></th><td>任务本地的调用身份、runtime 注入、取消钩子</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/agent/call_scope.py</code></th><td>作用域进出、Context 和 DAG 状态</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/agent/core.py</code></th><td><code translate="no">Agent</code>、方法作用域、<code translate="no">method_options</code>、注册</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/agent/methods.py</code></th><td><code translate="no">MethodOptions</code>、执行、schema、注册</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/agent/scopes/state.py</code></th><td>任务本地的调用身份、runtime 注入、取消钩子</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/agent/scopes/call.py</code></th><td>作用域进出、Context 和 DAG 状态</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/conversation/turn_runtime/</code></th><td><code translate="no">turn_context.py</code> 安装延迟状态；<code translate="no">loop_runner.py</code> 解析工具；第 2 到 5 层、目录块</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/agent/loop/streaming.py</code></th><td>每次 provider 调用的 <code translate="no">split_tools_for_dispatch</code>：第 6 层执行</td></tr>
 </tbody>

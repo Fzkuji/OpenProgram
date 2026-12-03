@@ -19,13 +19,15 @@ def _no_catalogue_refresh(monkeypatch):
     monkeypatch.setattr(models_dev, "_refresh_wanted", False)
 
 
-def test_a_key_in_the_environment_is_offered_by_name_with_a_masked_tail(monkeypatch):
+def test_saved_imports_are_offered_by_name_with_a_masked_tail(monkeypatch, tmp_path):
+    from openprogram.models.auth import store as store_module
     monkeypatch.setenv("DEEPSEEK_API_KEY", _FAKE)
     monkeypatch.setenv("MOONSHOT_API_KEY", "Bearer " + _FAKE)
     monkeypatch.setenv("ANTHROPIC_OAUTH_TOKEN", _FAKE)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    rows = detected.env_keys(["deepseek", "kimi-coding", "moonshotai", "anthropic", "github-copilot"],
-                             stored={"deepseek"})
+    store = store_module.AuthStore(root=tmp_path)
+    monkeypatch.setattr(store_module, "get_store", lambda: store)
+    rows = detected.env_keys(["deepseek", "kimi-coding", "moonshotai", "anthropic", "github-copilot"])
     by_var = {row["env_var"]: row for row in rows}
     assert set(by_var) == {"DEEPSEEK_API_KEY", "MOONSHOT_API_KEY"}  # never an OAuth token
     assert by_var["DEEPSEEK_API_KEY"]["connected"] is True

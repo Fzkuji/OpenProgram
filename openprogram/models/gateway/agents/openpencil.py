@@ -27,16 +27,25 @@ there are two or more, the first again as ``model``); v0.8.4 knows only
 
 OpenPencil reads the file once, when it starts, and writes the whole of it
 back from what it holds when a setting changes and when it quits. A change
-made while it runs is written over when it quits, so one is refused then,
-where that can be told (not on Windows, where the notice says so instead).
+made while it runs is written over when it quits, so connecting and
+disconnecting are refused then, where that can be told (not on Windows,
+where the notice says so instead). A sync of the model list is written even
+then: a quit puts back what OpenPencil read, and the next sync puts
+OpenProgram's models back again.
 
 The model is picked in OpenPencil's own chat picker
-(``builtin:openprogram:<model>``), not in a file, so what connecting sets is
-whether OpenProgram's models are in that picker: one entry of
-``builtin_agents``, id ``openprogram``. The user's other entries and settings
-stay, and so do the name and the on/off they give OpenProgram's entry in
-OpenPencil's settings. Its User-Agent isn't known, so its requests are told
-apart by their key.
+(``builtin:openprogram:<model>``), not in a file, so OpenPencil is turned on
+and off, and what connecting sets is whether OpenProgram's models are in
+that picker: one entry of ``builtin_agents``, id ``openprogram``, listing the
+models picked for it in its Models field (every enabled model when none
+is). The user's other entries and settings stay, and so do the name and the
+on/off they give OpenProgram's entry in OpenPencil's settings. Its
+User-Agent isn't known, so its requests are told apart by their key.
+
+``version`` is written into a file OpenProgram makes and never taken out on
+its own: disconnecting takes OpenProgram's entry out, and the file too when
+nothing but ``version`` (and an empty ``builtin_agents``) is left in it, what
+OpenProgram wrote in a file OpenPencil hasn't saved yet.
 """
 from __future__ import annotations
 
@@ -46,7 +55,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .base import Agent, App, Members, Wiring, Write, app_bundles
+from .base import Agent, App, Members, Wiring, Write
+from .model_rows import listed, listed_field
 
 ID = "openprogram"
 #: How many models OpenPencil keeps for one entry (MAX_BUILTIN_AGENT_MODELS);
@@ -98,18 +108,24 @@ def running() -> bool:
     return sys.platform != "win32" and any_running(PROCESS)
 
 
+#: A change refused while OpenPencil runs.
+RUNNING = ("OpenPencil writes its settings back when it quits, over what OpenProgram writes now: "
+           "quit OpenPencil, then try again")
+
+
 def _wire(at: Wiring) -> list[Write]:
     from .engine import AgentConfigError
     path = config_path()
-    if running():
-        raise AgentConfigError("OpenPencil writes its settings back when it quits, over what OpenProgram writes now: "
-                               "quit OpenPencil, then try again")
+    if running() and not at.syncing:
+        # a sync while it runs is written as well: a quit puts back what it
+        # read, and the next sync puts OpenProgram's models back again
+        raise AgentConfigError(RUNNING)
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         text = ""
-    want = entry(at.models, at.key, at.base("openai-chat"))
-    sets: dict[str, Any] = {}
+    want = entry(listed(at.values, at.models), at.key, at.base("openai-chat"))
+    keep: dict[str, Any] = {}
     if text.strip():
         try:
             doc = json.loads(text)
@@ -132,10 +148,33 @@ def _wire(at: Wiring) -> list[Write]:
                 if isinstance(was.get("enabled"), bool):
                     want["enabled"] = was["enabled"]
     else:
-        sets["version"] = 1
-    return [Write(path, "json", listing=True, sets=sets, members={"builtin_agents": Members(
+        # OpenPencil reads no file without it: written, never taken out alone
+        keep["version"] = 1
+    return [Write(path, "json", listing=True, keep=keep, members={"builtin_agents": Members(
         # a name or an on/off the user gives it in OpenPencil is no drift
         {"id": ID}, [want], loose=("display_name", "enabled"))})]
+
+
+def _refuse_running(record: dict[str, Any]) -> None:
+    """Disconnecting while OpenPencil runs is refused, as connecting is."""
+    from .engine import AgentConfigError
+    if running():
+        raise AgentConfigError(RUNNING)
+
+
+def _unwired(record: dict[str, Any]) -> None:
+    """The file goes when nothing but ``version`` and an empty
+    ``builtin_agents`` is left in it (magpie ``openPencilUnwire``)."""
+    path = config_path()
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(doc, dict) or doc.get("builtin_agents") not in (None, []):
+        return
+    rest = {k: v for k, v in doc.items() if k not in ("version", "builtin_agents")}
+    if not rest:
+        path.unlink(missing_ok=True)
 
 
 def _notice() -> str:
@@ -157,11 +196,17 @@ def _windows_app() -> bool:
     return False
 
 
+def _app_installed() -> bool:
+    """Its desktop app is installed here, on any system (magpie ``HasApp``)."""
+    from .desktop_apps import installed
+    return installed(APP)
+
+
 def _detect() -> bool:
     """Its settings folder once it has run, ~/.openpencil once its op CLI or
     MCP server has, else its app. No command: op is its CLI's name, and other
     tools' too."""
-    return (home().is_dir() or (Path.home() / ".openpencil").is_dir() or bool(app_bundles(APP))
+    return (home().is_dir() or (Path.home() / ".openpencil").is_dir() or _app_installed()
             or _windows_app())
 
 
@@ -169,5 +214,6 @@ def agent() -> Agent:
     return Agent(
         id="openpencil", name="OpenPencil", icon="generic", aliases=("open-pencil", "openpencil-desktop"),
         kind="app", protocol="openai-chat", dir=home, path=config_path, named_key=True, detect=_detect,
-        wire=_wire, notice=_notice,
+        # its picker lists the models picked for it (magpie ListsModels)
+        fields=[listed_field()], wire=_wire, notice=_notice, unwire=_refuse_running, unwired=_unwired,
     )

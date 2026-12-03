@@ -7,15 +7,19 @@ import { cn } from "@/lib/utils";
  *  ("Checking the key…", a button's label), so on its own it is decorative and
  *  hidden from screen readers. A caller that shows it alone names it with
  *  `aria-label`, which makes it a status announcing that name. */
-function Spinner({ className, ...props }: ComponentProps<"svg">) {
+function Spinner({ className, ...props }: ComponentProps<"span">) {
   const named = Boolean(props["aria-label"]);
+  // The span turns, not the svg: Chromium turns an SVG element on the main
+  // thread, restyling and repainting the page every frame.
   return (
-    <LoaderCircle
+    <span
       role={named ? "status" : undefined}
       aria-hidden={named ? undefined : true}
-      className={cn("size-4 animate-spin", className)}
+      className={cn("inline-flex size-4 shrink-0 animate-spin", className)}
       {...props}
-    />
+    >
+      <LoaderCircle className="size-full" aria-hidden="true" />
+    </span>
   );
 }
 

@@ -174,7 +174,7 @@ def test_a_resumed_turn_sends_its_run_note_once(bench):
     from types import SimpleNamespace
 
     from openprogram.models.providers.types import Context
-    from openprogram.runtime.agent import turn_request as agent_turn_request
+    from openprogram.runtime.agent.turns import request as agent_turn_request
     from openprogram.runtime.agent.loop.message_context import _inject_memory_prefetch
     from openprogram.runtime.conversation.turn_runtime.loop_runner import _continuation_agent_context
 
@@ -564,10 +564,10 @@ def test_a_shell_change_is_announced_once_across_a_restart(bench, monkeypatch):
     """The shell the conversation was told about stays in its prompt. A new
     shell (Git installed, the sandbox turned on) after a Worker restart is
     told once, beside the next message, as the whole environment section."""
-    from openprogram.runtime.context.prompt_assembly import components
+    from openprogram.runtime.context.prompt_assembly import components, environment
 
     shell = {"value": " · Shell: bash (/bin/bash)"}
-    monkeypatch.setattr(components, "_command_shell_note", lambda env: shell["value"])
+    monkeypatch.setattr(environment, "_command_shell_note", lambda env: shell["value"])
     bench.turn("look up a", *_calls(bench, "a"), _text(bench, "42"))
     monkeypatch.setattr(components, "_RECENT_PARTS", {})
     monkeypatch.setattr(components, "_RECENT_SECTIONS", {})

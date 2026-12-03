@@ -345,9 +345,6 @@ def apply_base_environment(environ: dict[str, str] | None = None) -> None:
     except (OSError, ValueError, KeyError):
         return
     base = runtime.layout.base(str(base_id))
-    browsers = base / "assets" / "playwright"
-    if browsers.is_dir():
-        target.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(browsers))
     entries = [str(base / "bin")] if (base / "bin").is_dir() else []
     git = git_directory(base)
     if git is not None:

@@ -43,7 +43,11 @@ test('math text never creates HTML and literal code never loses its delimiters',
  }
 });
 test('math preserves replacement characters and source authored placeholder text',()=>{
- const text='%%MATH0%% $x & y$ and $$a $& b$$';assert.equal(render(text).querySelector('.md-rendered').textContent.trim(),text);
+ const text='%%MATH0%% $x & y$ and $$a $& b$$';
+ const plain=parseHTML(renderToStaticMarkup(createElement(Markdown,{source:text,escapeRawHtml:true}))).document.documentElement;
+ assert.equal(plain.querySelector('.md-rendered').textContent.trim(),text);
+ const obsidianText='@@MATH0@@ $x & y$ and $$a $& b$$';
+ assert.equal(render(obsidianText).querySelector('.md-rendered').textContent.trim(),obsidianText);
 });
 test('images use scoped URLs, retain SVG fragment and never fall back after rejection',()=>{
  const image=render('![icon](figure%20one.svg?session=evil#part%20one)').querySelector('img');assert.equal(image.getAttribute('src'),'/raw?project=project%20%26%20one&path=docs%2Ffigure%20one.svg#part%20one');
@@ -123,4 +127,25 @@ test('Obsidian reading view: title, properties, callouts, highlights, tags and w
  const image=doc.querySelector('img');assert.equal(image.getAttribute('src'),'/raw?project=project%20%26%20one&path=docs%2Fpic.png');assert.equal(image.getAttribute('width'),'200');
  assert.equal(doc.querySelectorAll('img').length,1);
  assert.equal(doc.querySelector('code').textContent,'#notag ==no==');
+});
+test('Obsidian reading view: footnotes, comments and block IDs read as Obsidian shows them',()=>{
+ const doc=render('Fact[^a] %%inline note%% end ^blk-1\n\n%%\nhidden block\n%%\n\nSee [[#^blk-1|that fact]].\n\n[^a]: The source\n\n`%%kept%% ^kept`');
+ const ref=doc.querySelector('a[data-footnote-ref]');assert.equal(ref.getAttribute('href'),'#footnote-a');
+ assert.match(doc.querySelector('section.footnotes').textContent,/The source/);
+ const prose=[...doc.querySelectorAll('.md-rendered > p')].filter(p=>!p.querySelector('code')).map(p=>p.textContent).join('\n');
+ assert.doesNotMatch(prose,/inline note|hidden block|\^blk-1|%%/);
+ const anchor=doc.querySelector('[data-block-id]');assert.equal(anchor.getAttribute('data-section-key'),'^blk-1');
+ assert.equal(doc.querySelector('a.internal-link').getAttribute('href'),'#%5Eblk-1');
+ assert.equal(doc.querySelector('code').textContent,'%%kept%% ^kept');
+});
+test('footnote labels never inject attributes into back-reference links',()=>{
+ const doc=render('X[^a" onclick="alert(1)]\n\n[^a" onclick="alert(1)]: hi');
+ assert.equal(doc.querySelectorAll('[onclick]').length,0);
+});
+test('Obsidian reading view: fenced code is a card with its language, copy button and highlighting; mermaid is ready to draw',()=>{
+ const doc=render('```js\nconst a = 1\n```\n\n```mermaid\ngraph TD; A-->B\n```');
+ const [js,mermaid]=doc.querySelectorAll('.md-code');
+ assert.equal(js.querySelector('.md-code-lang').textContent,'js');assert.ok(js.querySelector('.md-code-copy'));
+ assert.ok(js.querySelector('pre code .hljs-keyword'));
+ assert.ok(mermaid.querySelector(':scope > pre > code.language-mermaid'));
 });

@@ -1,7 +1,7 @@
 """An admitted branch keeps its configuration when the page changes branch."""
 from types import SimpleNamespace
 
-from openprogram.runtime.agent.turn_request import TurnRequest, set_turn_request, reset_turn_request
+from openprogram.runtime.agent.turns.request import TurnRequest, set_turn_request, reset_turn_request
 from openprogram.runtime.conversation.session_settings import session_model
 from openprogram.runtime.permissions.approvals.lifecycle import current_permission_request
 

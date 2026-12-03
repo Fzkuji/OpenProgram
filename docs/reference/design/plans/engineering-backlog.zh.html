@@ -3,6 +3,13 @@
 <h1>工程待办</h1>
 <p>等待决定的提案。交付状态见<a href="implementation-status.zh.html">实现状态与交接</a>。动手前先对照当前源码验证；决定写入规范设计后删除对应条目。</p>
 
+<h2 id="open-implementation-tasks">待完成的实现与验收</h2>
+<ol>
+<li><strong>Program 的 Python 依赖。</strong> 安装逻辑、CLI、测试和文档已写入共享工作区，尚待提交。会话记录显示，真实 pip 安装通过，发生依赖冲突后旧环境仍可使用。目录结构测试发现预期清单漏列了新增模块；补上后，重跑以退出码 137 结束。下一步是重跑目录结构测试及受影响测试，通过后提交。Program 详情页还需从<a href="../runtime/programs/program-dependencies.zh.html">两种依赖展示方案</a>中选定一种。</li>
+<li><strong>iOS 页面切换与 TestFlight。</strong> phone-telegram-native 分支有 11 个提交尚未合入 dev，涉及页面切换、滚动条、附件收发和断线时的消息状态。TestFlight 归档日志以 <code translate="no">BUILD INTERRUPTED</code> 结束。下一步是恢复构建，确认上传的版本在 TestFlight 可用，用真机验收切页动画和滚动条闪烁问题，再将验证过的改动合入 dev。</li>
+<li><strong>侧边栏运行指示器。</strong> 动画和界面元素数量的修复已提交到 dev。两次部署检查都中途停止，已安装的开发版尚未包含元素数量修复。下一步是在包含两项修复的版本上跑场景性能检查，并在开发版 App 验收运行指示器。</li>
+</ol>
+
 <h2 id="frontend-state-consolidation">前端状态整合</h2>
 <p>store 之外还有两条状态路径：无类型的 <code translate="no">window.dispatchEvent</code> 事件，以及 <code translate="no">apps/web/lib/net/ws/use-ws.ts</code> 把 store 帧重新广播为 CustomEvent（<code translate="no">op:dag-nodes</code>、<code translate="no">op:execution-update</code>、<code translate="no">op:job-status</code> 等）。连同模块级 <code translate="no">runtimeState</code> 一起审查。</p>
 
@@ -29,18 +36,14 @@
 <thead><tr><th scope="col">范围</th><th scope="col">待验证行为</th><th scope="col">来源或入口</th></tr></thead>
 <tbody>
 <tr><th scope="row">命令投递</th><td>WebSocket 已关闭时不算成功，也不清空草稿</td><td><code translate="no">wsSend</code>、输入框提交</td></tr>
-<tr><th scope="row">斜杠命令</th><td>打开 <code translate="no">/</code> 不会执行 compact；缺少 <code translate="no">/skill</code> 名称和 <code translate="no">/task</code> 提示词时拒绝并反馈</td><td><code translate="no">slash-commands.ts</code></td></tr>
-<tr><th scope="row">命令菜单</th><td>关闭动画不吞 Return、不阻塞历史上下键；必填参数仍可编辑</td><td><code translate="no">selectSlashCommand</code>、输入框按键处理</td></tr>
-<tr><th scope="row">需要会话</th><td>无会话时命令给出反馈，不清空输入</td><td>输入框、斜杠命令</td></tr>
-<tr><th scope="row">压缩</th><td>忙碌、建议、完成、失败、无操作均可见；反应式事件有界面反馈</td><td><code translate="no">loop_runner.py</code>、<code translate="no">reactive.py</code>、<code translate="no">chat-handlers.ts</code></td></tr>
+<tr><th scope="row">压缩</th><td>忙碌、建议、完成、失败、无操作均可见；反应式事件有界面反馈</td><td><code translate="no">loop_runner.py</code>、<code translate="no">models/providers/failures/overflow.py</code>、<code translate="no">chat-handlers.ts</code></td></tr>
 <tr><th scope="row">上下文历史</th><td>压缩保留旧轮次和 DAG head；摘要展开需目视验证</td><td>Context 详情、对话记录</td></tr>
-<tr><th scope="row">Help 和 doctor</th><td>Help 展示并聚焦命令菜单；doctor 在有无会话时都呈现结果</td><td><code translate="no">/help</code>、<code translate="no">/doctor</code></td></tr>
 <tr><th scope="row">控件重叠</th><td>回到最新和斜杠菜单在实际位置可用；需观察，不从 z-index 推断</td><td>聊天界面</td></tr>
 <tr><th scope="row">附件</th><td>不支持或过大的文件给出明确反馈</td><td><code translate="no">image-attach.ts</code></td></tr>
 <tr><th scope="row">桌面启动</th><td>窗口以既定布局出现，不从角落缩放</td><td>已安装的桌面 App</td></tr>
 <tr><th scope="row">CLI 恢复</th><td>参数以目标会话到达 Ink 运行时</td><td><code translate="no">openprogram/interfaces/cli/ink.py</code>、<code translate="no">apps/cli/src/index.tsx</code></td></tr>
 <tr><th scope="row">SSO、语音、插件隔离</th><td>文档区分已实现和未实现的方法与供应商；社区插件执行符合隔离契约</td><td><code translate="no">models/auth/methods/sso.py</code>、<code translate="no">interfaces/speech/text_to_speech.py</code>、插件加载器</td></tr>
-<tr><th scope="row">函数恢复</th><td>同帧恢复与新建同级重试有区别；间接循环遵循递归策略</td><td><code translate="no">websocket_actions/chat/retry.py</code>、<code translate="no">agent/call_state.py</code></td></tr>
+<tr><th scope="row">函数恢复</th><td>同帧恢复与新建同级重试有区别；间接循环遵循递归策略</td><td><code translate="no">websocket_actions/chat/retry.py</code>、<code translate="no">agent/scopes/state.py</code></td></tr>
 <tr><th scope="row">函数元数据</th><td>动态元数据和源码字面声明遵循表单契约</td><td>函数表单、元数据文档</td></tr>
 <tr><th scope="row">分发</th><td>Linux 桌面产物、升级失败恢复、手动工作流发布和沙箱门禁与安装文档一致</td><td>安装、源码升级、工作流发布</td></tr>
 <tr><th scope="row">命令注册表</th><td>重名有明确的查找顺序，菜单无歧义</td><td><code translate="no">runCommand</code>、命令菜单</td></tr>

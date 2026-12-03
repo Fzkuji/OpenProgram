@@ -300,7 +300,7 @@ def process_merge_turn(
     target_branch_id, target_head = _target_branch(target_sess, target_branch_id)
     merge_prompt = _build_prompt(peers, message, base_peer=base_idx)
     import asyncio
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter, STOPPED_BEFORE_START
 
     # ``history_override=None`` lets the dispatcher load the active

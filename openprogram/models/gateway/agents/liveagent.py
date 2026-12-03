@@ -23,12 +23,25 @@ name they gave it, a provider its name, the models turned off stay off
 the file with unknown fields refused, so only fields it knows are written.
 A file K-brain wouldn't read as providers (a top-level ``models``, or one
 provider written bare) is left alone. The model is picked in LiveAgent's own
-picker; the default is set to the model picked here only while it is none,
-or still K-brain's own (``model1`` of its empty ``demo`` provider).
+picker, so LiveAgent is a switch here, with no model to pick (magpie's one
+``provider`` field, whose one option is OpenProgram): whether OpenProgram's
+models are in that picker. The default is set to the first of them only
+while it is none, or still K-brain's own (``model1`` of its empty ``demo``
+provider).
+
+The models listed are the ones picked for LiveAgent in its Models field
+(magpie ``ListsModels``), every enabled model while none is. Where
+``compactModel`` is in the file and still none or K-brain's own, it is set
+with the default.
 
 The backend reads the file once, as it starts, and writes the whole of it
 back whenever a setting changes, so a change made while it runs is lost:
-connecting is refused then, where that can be told (not on Windows).
+turning it on or off is refused then, where that can be told (not on
+Windows); a sync of the model list is written all the same, and written
+again after LiveAgent's next save. Disconnecting takes OpenProgram's
+providers out; one that leaves no provider puts K-brain's own ``demo`` back,
+since K-brain takes a config with none for written over and restores its
+``config.json.bak``, which can still hold OpenProgram's.
 
 A model of OpenProgram's the user deleted in LiveAgent, or a whole provider
 of its, is the user's choice, and a sync must not write it back (magpie
@@ -53,8 +66,9 @@ from typing import Any
 
 from .. import edit
 from ..edit import ConfigText, load
-from .base import Agent, App, Field, Pick, Wiring, Write
+from .base import Agent, App, Pick, Wiring, Write
 from .engine import AgentConfigError
+from .model_rows import listed, listed_field, provider_field
 from .pi_like import PROVIDER_ID, max_tokens, native_api, read_doc
 
 #: OpenProgram's providers: key, API, LiveAgent's type, name.
@@ -65,6 +79,11 @@ KINDS = (
 )
 OPENAI_FORMATS = ("openai-completions", "openai-responses")
 DEMO, DEMO_MODEL = "demo", "model1"
+#: K-brain's demo provider as its Save writes ``config.Default``'s (magpie ``liveAgentDemoProvider``).
+DEMO_PROVIDER = {"name": "demo", "baseUrl": "", "api": "openai-completions", "apiKey": "", "activeModels": None,
+                 "models": [{"id": "model1", "contextWindow": 128000, "maxTokens": 8192},
+                            {"id": "model2", "contextWindow": 128000, "maxTokens": 8192}]}
+RUNNING = "LiveAgent writes its settings back over what OpenProgram writes now: quit LiveAgent, then try again"
 #: LiveAgent's processes: the app and the k-brain backend it starts.
 PROCESSES = (r"^([^ ]*/)?(liveagent|k-brain)( |$)", r"LiveAgent\.app/Contents/MacOS/(liveagent|k-brain)( |$)")
 
@@ -263,13 +282,20 @@ def wrote(kept: dict[str, Any], olds: dict[str, dict[str, Any]], grouped: dict[s
     kept["had"], kept["pending"] = sorted(had), pending
 
 
+def is_running() -> bool:
+    """LiveAgent is open, where that can be told; on Windows, where it can't,
+    no, and the notice asks to quit it first (magpie ``liveAgentRunning``)."""
+    from .running import any_running
+    return sys.platform != "win32" and any_running(*PROCESSES)
+
+
 def _wire(at: Wiring) -> list[Write]:
-    if sys.platform != "win32" and not at.previous:
-        # a sync while it runs is written as well: its next save puts back
-        # what it holds, and the next sync OpenProgram's models
-        from .running import any_running
-        if any_running(*PROCESSES):
-            raise AgentConfigError("LiveAgent writes its settings back over this while it runs: quit LiveAgent, then try again")
+    # a sync while it runs is written as well: its next save puts back what
+    # it holds, and the next sync OpenProgram's models. So is a connect again
+    # while on (the gateway moved, a new key, the models picked for it),
+    # which magpie's sync does; turning it on is refused (magpie's Set)
+    if not at.syncing and not at.previous and is_running():
+        raise AgentConfigError(RUNNING)
     path = config_path()
     doc = _read(path)
     providers = doc.get("providers") if isinstance(doc.get("providers"), dict) else {}
@@ -288,7 +314,7 @@ def _wire(at: Wiring) -> list[Write]:
                     off.add(model["id"])
     grouped: dict[str, list[dict[str, Any]]] = {}
     on: dict[str, str] = {}
-    for row in at.models:
+    for row in listed(at.values, at.models):
         if row["id"] in on:
             continue
         kind = _kind(row)
@@ -328,8 +354,15 @@ def _wire(at: Wiring) -> list[Write]:
         moved = on.get(str(doc.get(model_key) or ""))
         if provider in olds and moved and moved != provider:
             sets[provider_key] = moved
-    if at.model in on and _default_unset(doc, "defaultModel", "defaultProvider"):
-        sets["defaultModel"], sets["defaultProvider"] = at.model, on[at.model]
+    if on:
+        # the first: K-brain's own default and compact model while they are
+        # none or its demo's (magpie: the first of the order, the compact one
+        # only where the file has it)
+        first = next(iter(on))
+        if _default_unset(doc, "defaultModel", "defaultProvider"):
+            sets["defaultModel"], sets["defaultProvider"] = first, on[first]
+        if "compactModel" in doc and _default_unset(doc, "compactModel", "compactProvider"):
+            sets["compactModel"], sets["compactProvider"] = first, on[first]
     # each provider is OpenProgram's whole: disconnecting takes it out however
     # LiveAgent changed it since, or puts back the one the file had before
     # (magpie ``liveAgentUnwire``); a pick goes back as a pair while it is
@@ -353,7 +386,11 @@ def _unwire(record: dict[str, Any]) -> None:
     write (the user picked it in LiveAgent) is reset as K-brain's own (magpie
     ``liveAgentUnwire``): to its demo's ``model1`` while that is there or no
     other provider is, the default model to none (K-brain then takes the
-    first), others taken out. One OpenProgram wrote goes back by its stash."""
+    first), others taken out. One OpenProgram wrote goes back by its stash.
+    A file left with no provider gets K-brain's demo one back. Refused while
+    LiveAgent runs, which would write its settings back over it."""
+    if is_running():
+        raise AgentConfigError(RUNNING)
     text = ConfigText.read(config_path())
     if not text.exists:
         return
@@ -361,6 +398,12 @@ def _unwire(record: dict[str, Any]) -> None:
     providers = doc.get("providers") if isinstance(doc, dict) and isinstance(doc.get("providers"), dict) else {}
     keys = {kind[0] for kind in KINDS}
     if not keys & set(providers):
+        return
+    rest = [key for key in doc if key not in ("providers", "defaultModel", "defaultProvider")]
+    absent = (((record.get("files") or {}).get(str(text.path)) or {}).get("absent"))
+    if absent and not rest and not set(providers) - keys:
+        # the file OpenProgram made, holding only its providers and picks:
+        # the engine removes it whole (magpie's os.Remove)
         return
     only: set[str] = set()
     for key in keys & set(providers):
@@ -393,6 +436,9 @@ def _unwire(record: dict[str, Any]) -> None:
             sets[model_key] = ""
         else:
             deletes.append(model_key)
+    if left == 0:
+        # K-brain reads a config with no provider as written over
+        sets[f"providers.{DEMO}"] = copy.deepcopy(DEMO_PROVIDER)
     if sets or deletes:
         text.write(edit.edit("jsonc", text.text, sets=sets, deletes=deletes, where=str(text.path)))
 
@@ -416,14 +462,20 @@ APP = App("com.xiaofei.liveagent", ("LiveAgent.app",))
 
 
 def _detect() -> bool:
-    from .base import app_bundles
-    return folder().is_dir() or (Path.home() / ".liveagent").is_dir() or bool(app_bundles(APP)) or _windows_app()
+    from .desktop_apps import installed
+    return folder().is_dir() or (Path.home() / ".liveagent").is_dir() or installed(APP) or _windows_app()
+
+
+#: What turning it on does (magpie's provider option ``Note``).
+PROVIDER_NOTE = "every OpenProgram model in LiveAgent's model picker"
 
 
 def agent() -> Agent:
     return Agent(
         id="liveagent", name="LiveAgent", icon="liveagent", aliases=("live-agent", "k-brain", "kbrain"),
-        kind="app", protocol="openai-chat", dir=folder, path=config_path, fields=[Field("model", "Model")],
+        kind="app", protocol="openai-chat", dir=folder, path=config_path,
+        # a switch: the model is picked in LiveAgent's own picker
+        fields=[listed_field(), provider_field(PROVIDER_NOTE)],
         named_key=True, before_copy=True, wire=_wire, unwire=_unwire, notice=_notice, detect=_detect,
         detect_only=True,
         # LiveAgent edits all of it in its own settings and writes it all

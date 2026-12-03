@@ -26,8 +26,8 @@ user's folder on both, whatever ``XDG_CONFIG_HOME`` says: the manual
 Raycast watches the file and picks a change up without a restart. The model
 is picked in Raycast's own model picker (Quick AI, AI Chat, AI Commands), not
 in a file, so what connecting sets is that OpenProgram's models are in that
-picker: one entry of the providers list, id ``openprogram``; the model picked
-here is only remembered. The user's other entries and the top-level tools
+picker: one entry of the providers list, id ``openprogram``, holding the
+models picked for Raycast (its Models field). The user's other entries and the top-level tools
 block stay, and so does a key OpenProgram doesn't write in its own entry
 (include_user_email, additional_parameters, a model's description).
 Raycast's User-Agent isn't known, so its requests are told apart by their
@@ -37,15 +37,15 @@ OpenProgram's entry is a member of the ``providers`` list beside the user's
 entries: disconnecting takes out only it, the list going with it when it was
 the only one, and the file when OpenProgram made it (magpie
 ``raycastUnwire``). Magpie's one field, ``provider``, turns the entry on and
-off; here that is connecting and disconnecting the agent itself.
+off: the row is a switch.
 """
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from .base import Agent, App, Field, Members, Wiring, Write, app_bundles
-from .model_rows import PROVIDER_ID, PROVIDER_NAME, efforts, images, name, read_doc, window
+from .base import Agent, App, Members, Wiring, Write
+from .model_rows import PROVIDER_ID, PROVIDER_NAME, efforts, images, listed, listed_field, name, read_doc, window
 
 #: Raycast's macOS bundle.
 RAYCAST_APP = App(bundle_id="com.raycast.macos", names=("Raycast.app",))
@@ -64,14 +64,15 @@ def provider_entry(at: Wiring) -> dict[str, Any]:
     Every ability is said, as Raycast assumes tools and vision off and
     temperature on when one isn't: tools on, as every model the gateway
     serves an agent takes them and Raycast's AI Extensions need them; vision
-    on a model that takes images; reasoning effort on a model with levels."""
+    on a model that takes images; temperature off on one that refuses it;
+    reasoning effort on a model with levels."""
     models = []
-    for model in at.models:
+    for model in listed(at.values, at.models):
         entry: dict[str, Any] = {"id": model["id"], "name": name(model) or model["id"]}
         if window(model):
             entry["context"] = window(model)
         entry["abilities"] = {
-            "temperature": {"supported": True},
+            "temperature": {"supported": temperature(model)},
             "vision": {"supported": images(model)},
             "system_message": {"supported": True},
             "tools": {"supported": True},
@@ -80,6 +81,23 @@ def provider_entry(at: Wiring) -> dict[str, Any]:
         models.append(entry)
     return {"id": PROVIDER_ID, "name": PROVIDER_NAME, "base_url": at.base("openai-chat"),
             "api_keys": {PROVIDER_ID: at.key}, "models": models}
+
+
+def temperature(model: dict[str, Any]) -> bool:
+    """Whether the model takes a temperature: no only where the catalog says
+    it refuses one (models.dev's ``temperature`` false, magpie
+    ``Model.Temperature``); not known is yes, as Raycast assumes."""
+    if isinstance(model.get("temperature"), bool):
+        return model["temperature"]
+    provider, _, model_id = str(model.get("id") or "").partition("/")
+    if not provider or not model_id:
+        return True
+    try:
+        from openprogram.models.providers.catalog.sources import models_dev
+        found = models_dev.lookup(provider, model_id) or {}
+    except Exception:  # noqa: BLE001 - a catalog that can't be read says nothing
+        return True
+    return found.get("temperature_param") is not False
 
 
 def merge_kept(have: Any, want: Any) -> Any:
@@ -119,12 +137,13 @@ def _wire(at: Wiring) -> list[Write]:
 def _detect() -> bool:
     # the app on a Mac; its config folder elsewhere, which Raycast for
     # Windows makes at Reveal Providers Config. No command: Raycast has none
-    return bool(app_bundles(RAYCAST_APP)) or home().is_dir()
+    from .desktop_apps import installed
+    return installed(RAYCAST_APP) or home().is_dir()
 
 
 def agent() -> Agent:
     return Agent(
         id="raycast", name="Raycast", icon="raycast", aliases=("raycast-ai",), kind="app",
-        protocol="openai-chat", dir=home, path=config_path, fields=[Field("model", "Model")],
+        protocol="openai-chat", dir=home, path=config_path, fields=[listed_field()],
         wire=_wire, detect=_detect,
     )

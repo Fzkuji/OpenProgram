@@ -27,8 +27,17 @@ KEYS_DIR = "_keys"
 COMPANY_MARK = "company_key"
 
 
+#: Company ways grouped under one vendor card visually whose API keys are
+#: mutually incompatible and bill separate accounts (e.g. Google AI Studio
+#: ``AIza…`` vs GCP Vertex AI ``AQ.…``), so they must not share a key file or
+#: fail over across billing boundaries.
+ISOLATED_KEY_WAYS = frozenset({"google-vertex"})
+
+
 def company_for(provider_id: str) -> str:
     """The company whose keys ``provider_id`` sees."""
+    if provider_id in ISOLATED_KEY_WAYS:
+        return provider_id
     from openprogram.models.auth.login.login_method_registry import company_of
     found = company_of(provider_id)
     if found is not None:
@@ -49,11 +58,16 @@ def takes_company_keys(provider_id: str) -> bool:
 
 def key_ways(company: str) -> list[str]:
     """The providers that see ``company``'s keys."""
+    if company in ISOLATED_KEY_WAYS:
+        return [company] if takes_company_keys(company) else []
     from openprogram.models.auth.login.login_method_registry import companies
     from .services import SERVICE_ONLY
     for c in companies():
         if c.id == company:
-            return [w.provider for w in c.ways if takes_company_keys(w.provider)]
+            return [
+                w.provider for w in c.ways
+                if w.provider not in ISOLATED_KEY_WAYS and takes_company_keys(w.provider)
+            ]
     if company in SERVICE_ONLY:
         return []
     return [company] if takes_company_keys(company) else []
@@ -125,10 +139,13 @@ def same_value(entry: dict, value: str) -> bool:
     return hmac.compare_digest((entry.get("value") or "").strip().encode(), value.strip().encode())
 
 
-def new_entry(key_id: str, value: str, *, label: str = "", source: str = "web") -> dict:
+def new_entry(key_id: str, value: str, *, label: str = "", source: str = "web", added_via: str = "") -> dict:
     now = int(time.time() * 1000)
-    return {"id": key_id, "label": label, "value": value.strip(), "source": source,
-            "created_at_ms": now, "updated_at_ms": now}
+    entry = {"id": key_id, "label": label, "value": value.strip(), "source": source,
+             "created_at_ms": now, "updated_at_ms": now}
+    if added_via:
+        entry["added_via"] = added_via
+    return entry
 
 
 Updater = Callable[[list[dict]], Optional[list[dict]]]

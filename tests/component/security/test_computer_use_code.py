@@ -120,7 +120,7 @@ def test_code_runs_page_scripts_and_opens_sites_like_any_other_action(interprete
 ])
 def test_code_runs_page_scripts_only_where_the_owner_attends(interpreter, source, tier, runs):
     from types import SimpleNamespace
-    from openprogram.runtime.agent.turn_request import reset_turn_request, set_turn_request
+    from openprogram.runtime.agent.turns.request import reset_turn_request, set_turn_request
 
     targets, _, effects = interpreter
     browser = targets["browser"]

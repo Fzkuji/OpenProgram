@@ -21,6 +21,7 @@ authoritative figure for a cache decision).
 """
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 
@@ -89,7 +90,7 @@ def _tiktoken_count(text: str, model_family: str | None = None) -> int | None:
         # the GPT-5-era one because that's what most modern API models
         # share, and the count is within ~10% of any other modern BPE.
         enc = tiktoken.get_encoding("o200k_base")
-        return len(enc.encode(text))
+        return len(enc.encode(text, disallowed_special=()))
     except Exception:
         return None
 
@@ -98,6 +99,7 @@ def _tiktoken_count(text: str, model_family: str | None = None) -> int | None:
 #: messages are counted again on every open, every turn and every compaction
 #: check, and encoding them is nearly all of that work (0.3 s of 0.5 s to
 #: open a long conversation). The texts themselves are not kept.
+_COUNTED_LOCK = threading.Lock()
 _counted: dict[tuple[int, int], int] = {}
 _COUNTED_LIMIT = 50_000
 #: Shorter texts are cheaper to count than to remember.
@@ -120,15 +122,17 @@ def _text_tokens(text: str) -> int:
         n = _tiktoken_count(text)
         return n if n is not None else _char_estimate(text)
     key = (len(text), hash(text))
-    known = _counted.get(key)
+    with _COUNTED_LOCK:
+        known = _counted.get(key)
     if known is not None:
         return known
     n = _tiktoken_count(text)
     if n is None:
         n = _char_estimate(text)
-    if len(_counted) >= _COUNTED_LIMIT:
-        _counted.clear()
-    _counted[key] = n
+    with _COUNTED_LOCK:
+        if len(_counted) >= _COUNTED_LIMIT:
+            _counted.clear()
+        _counted[key] = n
     return n
 
 
@@ -150,52 +154,57 @@ def _reasoning_payload_tokens(signature: str) -> int:
     return len(signature) // 4
 
 
+def _block_attr(blk: Any, key: str, default: Any = None) -> Any:
+    if isinstance(blk, dict):
+        return blk.get(key, default)
+    return getattr(blk, key, default)
+
+
+def _block_tokens(blk: Any) -> int:
+    total = 0
+    kind = _block_attr(blk, "type", None)
+    txt = _block_attr(blk, "text", None)
+    if txt:
+        total += _text_tokens(str(txt))
+    # ThinkingContent: the reasoning goes back to the model that wrote it,
+    # the summary as text and the payload as the opaque string.
+    if kind == "thinking":
+        total += _text_tokens(_block_attr(blk, "thinking", "") or "")
+        total += _reasoning_payload_tokens(_block_attr(blk, "thinking_signature", "") or "")
+    elif kind in ("image", "video", "audio"):
+        total += _PER_IMAGE_TOKENS
+    elif kind in ("tool_use", "toolCall", "serverToolUse"):
+        name = _block_attr(blk, "name", "") or ""
+        input_data = _block_attr(blk, "arguments", _block_attr(blk, "input", None))
+        if input_data is not None:
+            total += _text_tokens(str(name)) + _text_tokens(str(input_data))
+    elif kind in ("tool_result", "serverToolResult"):
+        sub_content = _block_attr(blk, "content", "") or ""
+        if isinstance(sub_content, list):
+            for sub in sub_content:
+                total += _block_tokens(sub)
+        else:
+            total += _text_tokens(str(sub_content))
+    return total
+
+
 def estimate_message_tokens(msg: dict[str, Any] | Any) -> int:
     """Estimate tokens for one message (dict-shape or AgentMessage)."""
     # Pydantic / dataclass shapes
     if not isinstance(msg, dict):
         content = getattr(msg, "content", None)
         if isinstance(content, list):
-            total = _PER_MESSAGE_OVERHEAD
-            for blk in content:
-                # TextContent
-                txt = getattr(blk, "text", None)
-                if txt:
-                    total += _text_tokens(txt)
-                # ThinkingContent: the reasoning goes back to the model that
-                # wrote it, the summary as text and the payload (encrypted
-                # reasoning, a signature) as the opaque string the provider
-                # counts. Leaving it out read a reasoning model's history a
-                # fifth short.
-                if getattr(blk, "type", None) == "thinking":
-                    total += _text_tokens(getattr(blk, "thinking", "") or "")
-                    total += _reasoning_payload_tokens(getattr(blk, "thinking_signature", "") or "")
-                # ImageContent
-                if getattr(blk, "type", None) == "image":
-                    total += _PER_IMAGE_TOKENS
-                # ToolUseContent — name + JSON args
-                if getattr(blk, "type", None) in ("tool_use", "toolCall"):
-                    name = getattr(blk, "name", "") or ""
-                    input_data = getattr(blk, "arguments", getattr(blk, "input", None))
-                    if input_data is not None:
-                        total += _text_tokens(name) + _text_tokens(str(input_data))
-                # ToolResultContent
-                if getattr(blk, "type", None) == "tool_result":
-                    txt = getattr(blk, "content", "") or ""
-                    if isinstance(txt, list):
-                        for sub in txt:
-                            t = getattr(sub, "text", None)
-                            if t:
-                                total += _text_tokens(t)
-                    else:
-                        total += _text_tokens(str(txt))
-            return total
+            return _PER_MESSAGE_OVERHEAD + sum(_block_tokens(blk) for blk in content)
         # Fallback: stringify
         return _PER_MESSAGE_OVERHEAD + _text_tokens(str(content or ""))
 
     # Dict shape (raw SessionDB row or in-memory chat msg)
     total = _PER_MESSAGE_OVERHEAD
-    total += _text_tokens(msg.get("content") or "")
+    content = msg.get("content")
+    if isinstance(content, list):
+        total += sum(_block_tokens(blk) for blk in content)
+    else:
+        total += _text_tokens(content or "")
 
     # Tool calls / blocks embedded in ``extra`` JSON
     extra_raw = msg.get("extra")

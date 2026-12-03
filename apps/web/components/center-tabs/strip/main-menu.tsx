@@ -11,7 +11,7 @@
  */
 
 import { useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/lib/nav/use-app-router";
 import { MoreVertical } from "lucide-react";
 
 import {
@@ -37,7 +37,7 @@ import { useTranslation } from "@/lib/i18n";
 import styles from "./tab-strip.module.css";
 
 export function MainMenu() {
-  const router = useRouter();
+  const router = useAppRouter();
   const { text } = useTranslation();
   const openNewTabPage = useCenterTabs((s) => s.openNewTabPage);
   // ponytail: the desktop shell has no "blank new window" IPC — only

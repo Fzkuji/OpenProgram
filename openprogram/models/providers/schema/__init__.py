@@ -43,7 +43,7 @@ import os
 from typing import Any, Literal
 
 from . import dialects
-from .strict import contains_open_mapping
+from .strict import requires_tool_passthrough
 
 DialectName = Literal["openai_strict", "gemini_openapi", "passthrough"]
 
@@ -145,12 +145,12 @@ def dialect_for(api: str | None, model_id: str | None = None) -> DialectName:
 
 
 def wants_strict_flag(api: str | None, model_id: str | None = None, schema: Any = None) -> bool:
-    """Use strict when the API/model supports it and the tool has no mappings.
+    """Use strict when the API/model supports it and all tool values can be constrained.
 
     Omitting schema retains the existing API/model capability query used by
     structured response negotiation.
     """
-    return dialect_for(api, model_id) == "openai_strict" and not contains_open_mapping(schema)
+    return dialect_for(api, model_id) == "openai_strict" and not requires_tool_passthrough(schema)
 
 
 def normalize(schema: Any, dialect: DialectName) -> Any:
@@ -173,9 +173,9 @@ def normalize(schema: Any, dialect: DialectName) -> Any:
 
 
 def normalize_for(api: str | None, schema: Any, model_id: str | None = None) -> Any:
-    """Normalize a tool schema without narrowing dynamic mapping keys."""
+    """Normalize a tool schema without narrowing dynamic keys or arbitrary JSON values."""
     dialect = dialect_for(api, model_id)
-    if dialect == "openai_strict" and contains_open_mapping(schema):
+    if dialect == "openai_strict" and requires_tool_passthrough(schema):
         dialect = "passthrough"
     return normalize(schema, dialect)
 

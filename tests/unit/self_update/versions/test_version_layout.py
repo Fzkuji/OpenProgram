@@ -78,7 +78,6 @@ def _running_in_a_version(tmp_path, monkeypatch, *, git=True):
     (venv.parent / "version.json").write_text(json.dumps({"base": base}))
     directory = root / "bases" / base
     (directory / "bin").mkdir(parents=True)
-    (directory / "assets" / "playwright").mkdir(parents=True)
     if git:
         (directory / "git" / "bin").mkdir(parents=True)
     monkeypatch.setattr(sys, "prefix", str(venv))
@@ -100,12 +99,12 @@ def test_an_embedded_runtime_is_immutable_by_the_variable(tmp_path, monkeypatch)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX Git layout")
-def test_a_version_uses_the_git_and_browsers_of_its_base(tmp_path, monkeypatch):
+def test_a_version_uses_the_git_of_its_base(tmp_path, monkeypatch):
     base = _running_in_a_version(tmp_path, monkeypatch)
     environment = {"PATH": "/usr/bin"}
     paths.apply_base_environment(environment)
     assert environment["PATH"].split(os.pathsep) == [str(base / "git/bin"), str(base / "bin"), "/usr/bin"]
-    assert environment["PLAYWRIGHT_BROWSERS_PATH"] == str(base / "assets/playwright")
+    assert "PLAYWRIGHT_BROWSERS_PATH" not in environment
     assert environment["GIT_EXEC_PATH"] == str(base / "git/libexec/git-core")
     assert environment["GIT_TEMPLATE_DIR"] == str(base / "git/share/git-core/templates")
     paths.apply_base_environment(environment)

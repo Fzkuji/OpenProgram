@@ -7,6 +7,15 @@ import styles from "../sidebar.module.css";
 
 type MarkerState = "working" | "needs_input" | "failed" | "unread" | "idle";
 
+/** The working ring as alpha: a 25% track under a round-capped arc. */
+const RING_MASK = "url(\"data:image/svg+xml," + encodeURIComponent(
+  "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'>"
+  + "<circle cx='6' cy='6' r='4.5' stroke='#000' stroke-opacity='0.25' stroke-width='3'/>"
+  + "<circle cx='6' cy='6' r='4.5' stroke='#000' stroke-width='3' stroke-linecap='round'"
+  + " pathLength='100' stroke-dasharray='22 78'/></svg>",
+) + "\")";
+const WORKING_RING = { maskImage: RING_MASK, WebkitMaskImage: RING_MASK, maskSize: "100% 100%", WebkitMaskSize: "100% 100%" } as const;
+
 /** The dot to the left of a conversation title, mirroring Claude Code's
  *  status markers (colours sampled from claude.ai/code):
  *   - working      → a green spinning arc (a task is running)
@@ -62,23 +71,18 @@ function MarkerGlyph({
 }) {
   if (state === "working") {
     // A 3px ring with a round-capped arc on a faint track; a border's
-    // top edge would end in square, clock-hand cuts.
+    // top edge would end in square, clock-hand cuts. One span, its colour
+    // cut by the ring drawn as a mask: an HTML element turns on the
+    // compositor, where an svg turns on the main thread, restyling and
+    // repainting the window every frame (~35% CPU per window at 120 Hz).
     return (
-      <svg
-        className="block size-[12px] shrink-0 animate-spin"
-        viewBox="0 0 12 12"
-        fill="none"
+      <span
+        className="block size-[12px] shrink-0 animate-spin bg-[color:var(--status-working)]"
+        style={WORKING_RING}
         role="img"
         aria-label={labels.working}
         data-tip={labels.working}
-      >
-        <circle cx="6" cy="6" r="4.5" stroke="var(--status-working)" strokeOpacity={0.25} strokeWidth={3} />
-        <circle
-          cx="6" cy="6" r="4.5"
-          stroke="var(--status-working)" strokeWidth={3} strokeLinecap="round"
-          pathLength={100} strokeDasharray="22 78"
-        />
-      </svg>
+      />
     );
   }
   if (state === "needs_input") {

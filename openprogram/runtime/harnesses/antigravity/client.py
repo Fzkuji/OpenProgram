@@ -39,7 +39,10 @@ LANGUAGE_SERVER = "exa.language_server_pb.LanguageServerService"
 
 
 class AntigravityError(Exception):
-    pass
+    def __init__(self, message: str, *, status_code: Optional[int] = None, error_code: str = "") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
 
 
 def home() -> Path:
@@ -67,10 +70,11 @@ def _alive(pid: Any) -> bool:
     return True
 
 
-def hub() -> Optional[tuple[int, str]]:
+def hub(app_home: Optional[Path] = None) -> Optional[tuple[int, str]]:
     """The running app's server: (port, token), None while the app is closed."""
+    target = Path(app_home) if app_home is not None else home()
     found: list[tuple[float, int, str]] = []
-    for path in (home() / "daemon").glob("hub_*.json"):
+    for path in (target / "daemon").glob("hub_*.json"):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             port, token = int(data["httpPort"]), str(data["csrfToken"])
@@ -101,8 +105,7 @@ def running(wait: float = START_SECONDS) -> tuple[int, str]:
     raise AntigravityError("Antigravity did not start")
 
 
-def call(service: str, method: str, body: dict, timeout: float = 60.0) -> dict:
-    port, token = running()
+def _post(port: int, token: str, service: str, method: str, body: dict, timeout: float = 60.0) -> dict:
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/{service}/{method}", data=json.dumps(body).encode("utf-8"), method="POST",
         headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1",
@@ -112,11 +115,15 @@ def call(service: str, method: str, body: dict, timeout: float = 60.0) -> dict:
             raw = response.read()
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")
+        error_code = ""
         try:
-            detail = str(json.loads(detail).get("message") or detail)
+            parsed = json.loads(detail)
+            if isinstance(parsed, dict):
+                error_code = str(parsed.get("code") or "")
+                detail = str(parsed.get("message") or detail)
         except (json.JSONDecodeError, AttributeError):
             pass
-        raise AntigravityError(detail or f"HTTP {exc.code}") from exc
+        raise AntigravityError(detail or f"HTTP {exc.code}", status_code=exc.code, error_code=error_code) from exc
     except (urllib.error.URLError, OSError) as exc:
         raise AntigravityError(str(exc)) from exc
     try:
@@ -124,6 +131,27 @@ def call(service: str, method: str, body: dict, timeout: float = 60.0) -> dict:
     except json.JSONDecodeError as exc:
         raise AntigravityError("Antigravity answered something unreadable") from exc
     return answer if isinstance(answer, dict) else {}
+
+
+def call(service: str, method: str, body: dict, timeout: float = 60.0) -> dict:
+    port, token = running()
+    return _post(port, token, service, method, body, timeout=timeout)
+
+
+def set_archived(cid: str, archived: bool, *, app_home: Optional[Path] = None,
+                 timeout: float = 15.0) -> Optional[bool]:
+    """Archive or unarchive conversation ``cid`` via the running app's local server.
+
+    Returns ``True`` when applied, or ``None`` when the app is not currently running
+    (never launches the app just to sync an archive flag).
+    """
+    known = hub(app_home)
+    if known is None:
+        return None
+    port, token = known
+    _post(port, token, CONVERSATIONS, "UpdateConversation",
+          {"conversationId": cid, "annotations": {"archived": bool(archived)}}, timeout=timeout)
+    return True
 
 
 def create(*, title: Optional[str] = None, model: Optional[str] = None) -> str:

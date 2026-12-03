@@ -143,6 +143,8 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         from openprogram.runtime import maintenance
         self._maintenance_state = maintenance.open_state()
         self._claim_only_job_id: str | None = None
+        self._pass_jobs: list | None = None
+        self._closed_terminals: dict = {}
         self._claim_scope_lock = shared.threading.Lock()
         # Held by a queued Job's first step from its claim intent to its
         # claim, and by the dispatcher around each claim it makes.

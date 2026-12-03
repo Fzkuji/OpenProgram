@@ -9,7 +9,7 @@
 <tbody>
 <tr><th scope="row">Companies and their ways to connect</th><td><code translate="no">COMPANIES</code> in <code translate="no">openprogram/models/auth/login/login_method_registry.py</code>, sent as <code translate="no">family</code>, <code translate="no">family_label</code> and <code translate="no">way_label</code> by <code translate="no">openprogram/models/listing/provider_status.py</code></td></tr>
 <tr><th scope="row">Popular providers, key and billing pages</th><td><code translate="no">openprogram/models/providers/catalog/consoles.py</code></td></tr>
-<tr><th scope="row">Environment keys, local servers</th><td><code translate="no">openprogram/models/listing/detected.py</code></td></tr>
+<tr><th scope="row">Saved imports and local servers</th><td><code translate="no">openprogram/models/listing/detected.py</code></td></tr>
 <tr><th scope="row">Key check, connect</th><td><code translate="no">openprogram/models/listing/key_check.py</code></td></tr>
 <tr><th scope="row">Picker state, usage, fallback</th><td><code translate="no">openprogram/models/listing/provider_views.py</code></td></tr>
 <tr><th scope="row">Model picker state, spent-quota card</th><td><code translate="no">apps/web/lib/models/provider-state.ts</code>, <code translate="no">apps/web/lib/models/fallback.ts</code>, <code translate="no">apps/web/components/chat/top-bar/menus/agent-selector.tsx</code>, <code translate="no">apps/web/components/chat/messages/bubbles/quota-reply-card.tsx</code></td></tr>
@@ -71,7 +71,6 @@
 <h2 id="add">Adding a provider</h2>
 <p>With nothing connected, the page shows the same choices Add provider shows, and no prose:</p>
 <ol>
-<li><strong>Keys in the environment</strong> first, each with Use. A variable is matched to the catalogue by the provider's key names (the static table, then models.dev's <code translate="no">env</code>). Only its name and a masked tail reach the page; Use makes the Worker read and store it, so the key never crosses the wire. OAuth token variables are never offered.</li>
 <li><strong>Popular</strong>: a grid of sixteen, four to a row; a tile is one click into step 2.</li>
 <li>The sixteen: OpenAI (ChatGPT sign-in, with the API key beside it), Anthropic (API key only), Google Gemini, xAI, DeepSeek, OpenRouter, Kimi / Moonshot (with Kimi Coding and the China endpoint), Z.ai (with its coding plan and Zhipu), Mistral, Alibaba, MiniMax, Groq, Together AI, Fireworks AI, Perplexity, Amazon Bedrock.</li>
 <li>Every tile is the same height on a bordered card, its logo on the vendor's own white or black plate. A tile that offers several ways bears the company's name, and any one of them connected puts a green dot in its corner.</li>
@@ -79,7 +78,7 @@
 <li><strong>All</strong>: beside the search field, which searches the whole catalogue; it lists every provider by name.</li>
 <li>The popular providers are read as Settings opens; until they arrive the grid's place stays empty, and a failed read is retried quietly (<a href="../ui/page-loading-performance.html#no-waiting-text">waiting without words</a>).</li>
 </ol>
-<p>Step 2 is one masked key field with a "Get a key" link, or Sign in. When a key for that provider is already in the Worker's environment (from a tile, a search result or <code translate="no">?add=&lt;id&gt;</code>), step 2 offers it first, the same row as the pick list (variable name, masked tail, Use), with "Or paste a key" below it.</p>
+<p>Step 2 offers the provider’s sign-in flow or a masked API key field with a “Get a key” link.</p>
 <p>The key is checked when pasted: a free read of the provider's model list or key endpoint, then a one-token ping only when that read cannot prove the key usable. The answer is one line:</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Result</th><th scope="col">When</th><th scope="col">Key kept</th></tr></thead>
@@ -116,17 +115,19 @@
 <tr><th scope="row">Models</th><td>On switch, id (its metadata on hover), context, in / out / cache-read price per million tokens, tool, vision and reasoning icons, this provider's 30-day spend per model (Included for a subscription, the list price on hover) and the default star; search, "N of M enabled", and Fetch models, Enable all, Disable all behind ⋯</td></tr>
 </tbody>
 </table>
-<p>Remove provider asks once (the destructive confirm). A custom provider is deleted; any other loses its saved keys and sign-ins (an environment key stays in the environment) and is switched off, which takes it off the list. A local or custom provider also adds a model by id.</p>
+<p>Remove provider asks once (the destructive confirm). A custom provider is deleted; any other loses its saved keys and sign-ins and is switched off, which takes it off the list. A local or custom provider also adds a model by id.</p>
 
+<p>Providers with several credentials offer agent account assignments on their detail page. An OpenRouter model’s row opens its upstream selector, including an option to restore default routing.</p>
+<p>An OpenProgram provider offers backup addresses beside its endpoint and remote quotas beside usage. Its <a href="../integrations/model-gateway.html#remote-settings">sharing controls</a> select skills, agents and MCP servers from the remote computer.</p>
 <h2 id="credentials">Credentials</h2>
 <p>The provider's ordered list of keys and sign-ins; how a request picks from it is <a href="auth/unified-account-management.html">Provider keys and failover</a>.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Part</th><th scope="col">Shows</th></tr></thead>
 <tbody>
 <tr><th scope="row">Header</th><td>With two or more keys, a segmented choice: In order, Evenly, Least used. Each way the provider's login methods list: Add key when it takes keys, Sign in (Sign in with another account once it has one) when it has a sign-in</td></tr>
-<tr><th scope="row">Row</th><td>At least 56 px tall: a drag grip (a button the keyboard can pick up), the name (its own name, else a sign-in's email, else "Environment key", "API key" or "ChatGPT sign-in"; In use beside the one a new conversation would take), the masked tail or <code translate="no">$VAR</code> or the plan ("Pro Lite"), then the failure line, or "signed in with ChatGPT" and today's spend and requests. A sign-in's quota windows, its own account's, as two small bars</td></tr>
+<tr><th scope="row">Row</th><td>At least 56 px tall: a drag grip (a button the keyboard can pick up), the name (its own name, else a sign-in's email, else "Imported API key", "API key" or "ChatGPT sign-in"; In use beside the one a new conversation would take), the masked tail or <code translate="no">$VAR</code> or the plan ("Pro Lite"), then the failure line, or "signed in with ChatGPT" and today's spend and requests. A sign-in's quota windows, its own account's, as two small bars</td></tr>
 <tr><th scope="row">Status</th><td>A badge with a dot: Ready, Back at 14:32, Out of quota (with its reset only when a window reports one; a spent balance has none), Invalid key, Sign in again, Not in use, Provider not set up (a key of a removed custom provider), Sign-in file not found (an import whose file is gone); a wait that has run out reads Ready on its own. The fix inline: Replace, Sign in again or Top up</td></tr>
-<tr><th scope="row">Row menu ⋯</th><td>Rename (inline), Check now, Replace key or Sign in again, Don't use for now / Use again, Move up, Move down, Remove…. Remove is the only action that asks; an environment key has no Rename or Remove</td></tr>
+<tr><th scope="row">Row menu ⋯</th><td>Rename (inline), Check now, Replace key or Sign in again, Don't use for now / Use again, Move up, Move down, Remove…. Remove is the only action that asks.</td></tr>
 <tr><th scope="row">Order</th><td>Drag a row by its grip, or pick it up with Space and move it one row per arrow press (a screen reader hears each row's name and place), or Move up / Move down; a line under the list says so once there is more than one row</td></tr>
 <tr><th scope="row">Empty</th><td>"No key yet" (or "Not signed in") over two lines, what to do and that more can be added, with Add key and Get a key, the provider's keys page</td></tr>
 </tbody>
@@ -151,14 +152,14 @@
 </table>
 <p><code translate="no">provider.credentials.changed</code> refreshes the rows and the cards.</p>
 <h3 id="shared-environment-keys">One key, several ways</h3>
-<p>A key is its company's, not one way's: MiniMax's API and Token Plan, international and China, all list a MiniMax key, whether it was pasted on one of them or sits in <code translate="no">MINIMAX_API_KEY</code>. Nothing is guessed from the key or tried against every way (<a href="auth/credential-model.html">Companies, ways and credentials</a>).</p>
+<p>A key is its company's, not one way's: MiniMax's API and Token Plan, international and China, all list a MiniMax key, whether it was pasted on one of them or was imported from <code translate="no">MINIMAX_API_KEY</code>. Nothing is guessed from the key or tried against every way (<a href="auth/credential-model.html">Companies, ways and credentials</a>).</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Where</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row">Card</th><td>One row for the key that shows everything its ways report: under its name every way it answered on (used there, or its quota read there), wrapping rather than cut; the rings of those ways, each hint naming its way; the last column of a way in trouble, else of one with an amount. The dot marks the key in use on the way of the card's model.</td></tr>
 <tr><th scope="row">Calls</th><td>Go to the address of the way the model was picked on</td></tr>
 <tr><th scope="row">Refused on a way</th><td>Not shown: the key is not that way's by nature, and that is no trouble. The request is sent again through a way that has not refused the key. Refused on every way, the row reads Invalid.</td></tr>
-<tr><th scope="row">Remove</th><td>A stored key leaves every way. A variable's row cannot be removed: unset the variable.</td></tr>
+<tr><th scope="row">Remove</th><td>Removal deletes the saved key from every way that shares it. This applies equally to pasted and imported keys.</td></tr>
 </tbody>
 </table>
 
@@ -225,10 +226,10 @@
 <tr><th scope="row"><code translate="no">GET /api/providers/status</code></th><td>Every connected provider: health, fix, keys page, quota, 30-day spend and sparkline, billing kind, plan name, when Refresh last read it, default model</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/providers/{id}/refresh</code></th><td>Reads that provider's sign-in and quota endpoint again now; its status</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/providers/{id}/usage</code></th><td>Spend by day and model over 1 to 90 days, with quota samples</td></tr>
-<tr><th scope="row"><code translate="no">GET /api/providers/detected</code></th><td>Environment keys, local servers, the popular providers, the catalogue size</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/providers/detected</code></th><td>Masked imported keys still saved in this profile, local servers, popular providers and catalogue size</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/providers/{id}/credentials</code></th><td>The ordered list, its strategy, the credential in use, and the ways to add one</td></tr>
-<tr><th scope="row"><code translate="no">POST /api/providers/{id}/credentials</code></th><td>Stores a pasted key; with <code translate="no">validate</code>, the one-line check, balance, models and whether the provider was turned on. A rejected key is not stored. A key the Worker reads from its environment is already a row of the list</td></tr>
-<tr><th scope="row"><code translate="no">PATCH</code>, <code translate="no">DELETE /api/providers/{id}/credentials/{cid}</code></th><td>Renames, sets aside or removes one credential; an environment key cannot be removed</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/providers/{id}/credentials</code></th><td>Stores a pasted key; with <code translate="no">validate</code>, the one-line check, balance, models and whether the provider was turned on. A rejected key is not stored.</td></tr>
+<tr><th scope="row"><code translate="no">PATCH</code>, <code translate="no">DELETE /api/providers/{id}/credentials/{cid}</code></th><td>Rename, set aside or delete a credential, including a key imported from the startup environment</td></tr>
 <tr><th scope="row"><code translate="no">POST …/credentials/check-key</code></th><td>Checks a pasted key (against a stored key's endpoint with <code translate="no">replace</code>) without storing it; the add or replace that follows reuses the result</td></tr>
 <tr><th scope="row"><code translate="no">POST …/credentials/{cid}/check</code>, <code translate="no">…/replace</code></th><td>Checks one credential again, or checks and stores a new key in its place</td></tr>
 <tr><th scope="row"><code translate="no">POST …/credentials/reorder</code>, <code translate="no">…/strategy</code></th><td>The new order; In order, Evenly or Least used</td></tr>
@@ -245,7 +246,7 @@
 <thead><tr><th scope="col">Choice</th><th scope="col">Follows</th><th scope="col">Why</th></tr></thead>
 <tbody>
 <tr><th scope="row">Popular list kept in code</th><td>OpenCode <code translate="no">popularProviders</code></td><td>The catalogue has no popularity field; a short fixed order is what people scan</td></tr>
-<tr><th scope="row">Environment keys from the catalogue's key names</th><td>OpenCode</td><td>Keys already set are recognised without a question; one Use connects them</td></tr>
+<tr><th scope="row">Environment keys from the catalogue's key names</th><td>OpenCode</td><td>Import recognised keys once when the profile first starts</td></tr>
 <tr><th scope="row">Free read-only check before keeping a key</th><td>Hermes</td><td>A bad key is caught at once, and "unverified" is said when nothing proves more</td></tr>
 <tr><th scope="row">Ends on choosing a model</th><td>OpenCode</td><td>Connecting finishes where chatting starts</td></tr>
 <tr><th scope="row">Billing kind and fix per provider</th><td>ZCode</td><td>Each state carries the one action that clears it</td></tr>
@@ -279,7 +280,7 @@
 <tbody>
 <tr><th scope="row">Model picker</th><td>Add provider and a row not set up open the Providers page and the provider's page, not yet the Add provider dialog itself</td></tr>
 <tr><th scope="row">Plan name</th><td>Read for OpenAI Codex only; other subscriptions say Subscription</td></tr>
-<tr><th scope="row">Environment keys</th><td>Only the Worker's own environment; a key set only in a shell the Worker was not started from is not seen</td></tr>
+<tr><th scope="row">Environment keys</th><td>Only supported API keys visible to OpenProgram when this profile first starts are imported. Later keys can be added in Settings.</td></tr>
 <tr><th scope="row">Region or plan refusal</th><td>Recognised only from a 403 whose body says so</td></tr>
 <tr><th scope="row">Key and billing pages</th><td>Listed for 15 providers; the others get no link</td></tr>
 <tr><th scope="row">Balances</th><td>Read only where a verified quota reader exists (OpenRouter today); see <a href="provider-quota.html">Provider quota</a></td></tr>

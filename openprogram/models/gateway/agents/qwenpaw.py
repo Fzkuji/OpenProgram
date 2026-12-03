@@ -32,16 +32,29 @@ agent's row and goes once no connected row's stash names it and no agent's
 ``agent.json`` names the provider. QwenPaw reads provider files once, at start: the first connect needs
 QwenPaw restarted ("Provider 'openprogram' not found" until then).
 
-The agent's ``thinking_level`` (magpie's effort field) is not set here.
+The agent's ``active_model`` is OpenProgram's pick (``Pick``): disconnecting
+puts back the whole object it had before while it still names OpenProgram's
+provider, and leaves the user's own once they picked one in QwenPaw. The
+model field also lists the models of the user's own providers in QwenPaw
+(every custom provider's, a built-in one's with a key), as
+``<provider_id>:<model>`` (``Field.with_catalog``); picking one sets the
+agent on it and leaves OpenProgram's provider in QwenPaw's list until
+disconnect. The effort field is the agent's ``thinking_level``, the user's
+own setting (``Field.kept``): written on its own whether connected or not
+(``inherit`` for none, a ``thinking_budget`` going with it), never put back.
+A connected agent is checked for a backend switched away from QwenPaw's,
+OpenProgram's provider gone or switched off, and a plain-text key or address
+no longer OpenProgram's.
 """
 from __future__ import annotations
 
 import os
 import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+from urllib.parse import quote, unquote
 
-from .base import ROOT, Agent, Wiring, Write
+from .base import ROOT, Agent, Field, Pick, Wiring, Write
 from openprogram.host._platform.filesystem import read_json_or_none
 
 PROVIDER_ID = "openprogram"
@@ -234,10 +247,20 @@ def _wire_for(workspace: Path):
                 keep[key] = value
         keep["extra_models"] = extra_models(at.models, have.get("extra_models"))
         current = doc.get("active_model")
-        if isinstance(current, dict):
-            sets: dict[str, Any] = {"active_model.provider_id": PROVIDER_ID, "active_model.model": at.model}
+        if own_pick(at.model):
+            # one of the user's own providers' models: OpenProgram's provider
+            # stays in QwenPaw's list until disconnect (magpie's model Set)
+            pid, model = own_ref(at.model)
+            slot = {"provider_id": pid, "model": model}
         else:
-            sets = {"active_model": {"provider_id": PROVIDER_ID, "model": at.model}}
+            slot = {"provider_id": PROVIDER_ID, "model": at.model}
+        if isinstance(current, dict):
+            if (at.syncing or at.same_pick) and current.get("provider_id") and current.get("model"):
+                # a model picked in QwenPaw since stays through a rewrite of
+                # the address or key
+                slot = dict(current)
+            else:
+                slot = {**current, **slot}
         return [
             # the provider file is OpenProgram's whole and every agent's (Write.shared): it goes
             # when the last agent whose stash names it disconnects. QwenPaw encrypts the key and
@@ -245,7 +268,11 @@ def _wire_for(workspace: Path):
             # is_custom) says the file is still this gateway's.
             Write(prov, "json", sets=keep, listing=True, owns=(ROOT,), shared=True,
                   loose=tuple(k for k in keep if k not in OWNED)),
-            Write(path, "json", sets=sets),
+            # the whole active_model goes back while it still names
+            # OpenProgram's provider (magpie unstash(keyWas)); the user's own
+            # pick stays
+            Write(path, "json", sets={"active_model": slot},
+                  picks=(Pick(("active_model",), on="active_model.provider_id", want=PROVIDER_ID),)),
         ]
     return wire
 
@@ -276,16 +303,175 @@ def names_provider(prov: Path) -> bool:
     return False
 
 
+def own_pick(ref: str) -> bool:
+    """A pick of one of the user's own providers' models, ``<provider_id>:<model>``
+    (the model quoted), not one of OpenProgram's ``<provider>/<model>``."""
+    return ":" in ref and "/" not in ref
+
+
+def own_value(provider_id: str, model: str) -> str:
+    return f"{provider_id}:{quote(model, safe='')}"
+
+
+def own_ref(value: str) -> tuple[str, str]:
+    provider_id, _, model = value.partition(":")
+    return provider_id, unquote(model)
+
+
+def _active(workspace: Path) -> dict[str, Any]:
+    data = read_json_or_none(workspace / "agent.json")
+    active = data.get("active_model") if isinstance(data, dict) else None
+    return active if isinstance(active, dict) else {}
+
+
+def own_models(work: Optional[Path] = None, current: Optional[dict[str, Any]] = None) -> list[tuple[str, str]]:
+    """The models of the user's own providers in QwenPaw, for the picker
+    beside OpenProgram's: every custom provider's, and a built-in one's when
+    it has a key; one switched off or a model removed from it is left out.
+    The one the agent is on is listed whatever it is (magpie ``qwenpawOwn``)."""
+    providers = secret(work or working()) / "providers"
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for kind in ("custom", "builtin"):
+        try:
+            files = sorted((providers / kind).glob("*.json"))
+        except OSError:
+            files = []
+        for file in files:
+            data = read_json_or_none(file)
+            if not isinstance(data, dict):
+                continue
+            pid = str(data.get("id") or "")
+            if not pid or pid == PROVIDER_ID or data.get("enabled") is False:
+                continue
+            if kind == "builtin" and not data.get("api_key"):
+                continue
+            removed = {str(r) for r in data.get("removed_model_ids") or [] if r}
+            name = str(data.get("name") or pid)
+            for listed in ("models", "extra_models"):
+                for model in data.get(listed) or []:
+                    if not isinstance(model, dict):
+                        continue
+                    mid = str(model.get("id") or "")
+                    value = own_value(pid, mid)
+                    if not mid or mid in removed or value in seen:
+                        continue
+                    seen.add(value)
+                    out.append((value, f"{name} / {model.get('name') or mid}"))
+    pid, model = str((current or {}).get("provider_id") or ""), str((current or {}).get("model") or "")
+    if pid and model and pid != PROVIDER_ID and own_value(pid, model) not in seen:
+        out.append((own_value(pid, model), f"{pid} / {model}"))
+    return out
+
+
+def _efforts_at(workspace: Path) -> list[tuple[str, str]]:
+    """The thinking levels QwenPaw names; none is off, as OpenProgram's models
+    declare none, and a level set in QwenPaw (off, budget) is listed as it is."""
+    options = [(level, level) for level in LEVELS]
+    data = read_json_or_none(workspace / "agent.json")
+    level = str(data.get("thinking_level") or "") if isinstance(data, dict) else ""
+    if level in ("off", "budget"):
+        options.append((level, level))
+    return options
+
+
+def set_effort(workspace: Path, value: str) -> None:
+    """The agent's ``thinking_level``: ``value``, ``inherit`` (the model's own)
+    for none; a ``thinking_budget`` goes, as QwenPaw takes one with the budget
+    level alone (magpie's effort field ``Set``)."""
+    from .. import edit
+    from .engine import AgentConfigError
+    path = workspace / "agent.json"
+    text = edit.ConfigText.read(path)
+    if not text.exists:
+        raise AgentConfigError(f"QwenPaw has no {path} yet: start QwenPaw once (qwenpaw app) so it writes "
+                               "its agents' settings")
+    doc = edit.load("json", text.text, str(path))
+    level = str(doc.get("thinking_level") or "")
+    if value == level and value in ("budget", "off"):
+        return
+    if value and value not in LEVELS:
+        raise AgentConfigError(f"QwenPaw has no thinking level {value!r}")
+    want = value or "inherit"
+    if level == want and "thinking_budget" not in doc:
+        return
+    new = edit.edit("json", text.text, sets={"thinking_level": want},
+                    deletes=["thinking_budget"] if "thinking_budget" in doc else [], where=str(path))
+    if new != text.text:
+        text.write(new)
+
+
+def _effort_hooks(agent_id: str, workspace: Callable[[], Path]):
+    def apply_kept(picks: dict[str, str]) -> None:
+        set_effort(workspace(), picks.get("effort", ""))
+
+    def after(written: bool, _record: dict[str, Any]) -> None:
+        # an effort picked with a connect; none leaves QwenPaw's own level
+        from ..kept_picks import kept
+        if written:
+            effort = kept(agent_id).get("effort", "")
+            if effort:
+                set_effort(workspace(), effort)
+    return apply_kept, after
+
+
+def _check_for(workspace: Callable[[], Path]) -> Callable[[], str]:
+    def check() -> str:
+        """What keeps a connected agent off the gateway (magpie qwenpaw ``Check``)."""
+        path = workspace() / "agent.json"
+        if _active(workspace()).get("provider_id") != PROVIDER_ID:
+            return ""
+        kind = backend(path)
+        if kind != "qwenpaw":
+            return (f"this QwenPaw agent's backend (agent.json) is {kind}, which doesn't use its model, "
+                    "so it no longer asks OpenProgram")
+        prov = provider_path()
+        if not prov.exists():
+            return f"OpenProgram's provider is gone from QwenPaw's {prov} — connect it again"
+        data = read_json_or_none(prov)
+        if not isinstance(data, dict):
+            return ""
+        if data.get("enabled") is False:
+            return f"OpenProgram's provider is switched off in QwenPaw ({prov.name}), so it no longer asks OpenProgram"
+        from ..address import PROTOCOL_PATHS, worker_base_url
+        from ..keys import token_for
+        base = worker_base_url() + "/gateway" + PROTOCOL_PATHS["openai-chat"]
+        url = str(data.get("base_url") or "")
+        if not url:
+            return f"QwenPaw's base_url ({prov.name}) is gone, so it no longer reaches OpenProgram"
+        if url.rstrip("/").replace("://localhost:", "://127.0.0.1:", 1) != base:
+            return f"QwenPaw's base_url ({prov.name}) is {url}, not OpenProgram's gateway at {base}"
+        # an encrypted key can't be read back: only a plain one is checked
+        key = str(data.get("api_key") or "")
+        if not key:
+            return f"QwenPaw's api_key ({prov.name}) is gone, so it no longer reaches OpenProgram"
+        if not key.startswith(ENCRYPTED) and key != token_for("qwenpaw"):
+            return f"QwenPaw's api_key ({prov.name}) was changed, so OpenProgram's gateway won't take its requests"
+        return ""
+    return check
+
+
 def _notice() -> str:
     return ("QwenPaw reads its providers at start-up — restart QwenPaw once after connecting it, and after "
             "OpenProgram's models change; a model picked for an agent after that is used from its next message.")
 
 
+def _fields(workspace: Callable[[], Path]) -> list[Field]:
+    return [Field("model", "Model", options=lambda: own_models(current=_active(workspace())), with_catalog=True),
+            Field("effort", "Effort", quiet=True, options=lambda: _efforts_at(workspace()), kept=True)]
+
+
+def _default() -> Path:
+    return profiles(working())[0][1]
+
+
 def agent() -> Agent:
+    apply_kept, after = _effort_hooks("qwenpaw", _default)
     return Agent(
         id="qwenpaw", name="QwenPaw", icon="qwenpaw", kind="app", protocol="openai-chat", bin="qwenpaw",
-        dir=working, path=lambda: profiles(working())[0][1] / "agent.json",
-        wire=lambda at: _wire_for(profiles(working())[0][1])(at), notice=_notice, shared_used=names_provider,
+        dir=working, path=lambda: _default() / "agent.json", fields=_fields(_default),
+        wire=lambda at: _wire_for(_default())(at), notice=_notice, shared_used=names_provider,
+        check=_check_for(_default), apply_kept=apply_kept, after=after,
     )
 
 
@@ -301,9 +487,13 @@ def extra_agents() -> list[Agent]:
             continue
         data = read_json_or_none(path)
         name = str(data.get("name") or "").strip() if isinstance(data, dict) else ""
+        row_id = f"qwenpaw#{agent_id}"
+        where = (lambda w=workspace: w)
+        apply_kept, after = _effort_hooks(row_id, where)
         rows.append(Agent(
-            id=f"qwenpaw#{agent_id}", name=f"QwenPaw · {name or agent_id}", icon="qwenpaw", kind="app",
-            protocol="openai-chat", path=lambda p=path: p, wire=_wire_for(workspace),
-            notice=_notice, shared_used=names_provider,
+            id=row_id, name=f"QwenPaw · {name or agent_id}", icon="qwenpaw", kind="app",
+            protocol="openai-chat", path=lambda p=path: p, wire=_wire_for(workspace), fields=_fields(where),
+            notice=_notice, shared_used=names_provider, check=_check_for(where),
+            apply_kept=apply_kept, after=after,
         ))
     return rows

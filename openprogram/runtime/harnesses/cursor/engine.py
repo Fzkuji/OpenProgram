@@ -99,7 +99,8 @@ class CursorTurn:
         self.usage: dict = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
                             "provider_request_count": 0, "agent_iteration_count": 0, "context_tokens": 0}
         _, self.model_id = split_ref(getattr(req, "model_override", None))
-        self.force = str(getattr(req, "permission_mode", None) or "bypass") == "bypass"
+        from openprogram.runtime.permissions.modes import global_default_permission
+        self.force = str(getattr(req, "permission_mode", None) or global_default_permission()) == "bypass"
         self.chat_id: Optional[str] = None
         self.cwd: Optional[str] = None
         self.before: list[str] = []

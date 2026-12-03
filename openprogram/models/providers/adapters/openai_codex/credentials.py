@@ -241,7 +241,7 @@ def reread_login(manager: CredentialProvider | None = None) -> None:
             elif cred.kind == "oauth" and not cred.read_only:
                 viewed = oauth_view(cred, manager)
                 if viewed.status != "needs_login":
-                    manager.refresh_if_stale_sync(viewed)
+                    manager.prepare(viewed)
         except AuthError as exc:
             _log.info("openai-codex login %s: %s", cred.id, exc)
         except Exception as exc:

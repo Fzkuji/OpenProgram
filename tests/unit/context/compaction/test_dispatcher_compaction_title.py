@@ -26,7 +26,7 @@ from unittest.mock import patch
 import pytest
 
 from openprogram.runtime.conversation import turn_runtime as D
-from openprogram.runtime.agent import turn_request as agent_turn_request
+from openprogram.runtime.agent.turns import request as agent_turn_request
 from openprogram.runtime.conversation.turn_runtime import titles as title_module
 from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.agent.runtime import Runtime

@@ -36,3 +36,15 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 /out-profiling/
+
+# ephemeral test scratch directories
+/.approval-status-*
+/.canvas-transition-*
+/.gui-entry-*
+/.message-branch-test-*
+/.peer-focus-test-*
+/.pip-dock-test-*
+/.pip-open-test-*
+/.programs-tree-test-*
+/.resources-test-*
+/.sidebar-focus-*

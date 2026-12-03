@@ -62,10 +62,9 @@ class ApprovePairingRequest(BaseModel):
 
 def _require_local_request(request: Request) -> None:
     """Pairing codes and mutations are available only on loopback."""
-    from openprogram.host.security.backend_endpoint import is_loopback_host
+    from openprogram.interfaces.server.owner_auth import is_local_loopback_request
 
-    host = getattr(getattr(request, "client", None), "host", "")
-    if not is_loopback_host(host):
+    if not is_local_loopback_request(request):
         raise HTTPException(
             status_code=403,
             detail="channel access management requires a local owner request",
@@ -158,7 +157,8 @@ def register(app: FastAPI) -> None:
         return JSONResponse(content={"accounts": rows})
 
     @app.post("/api/channels/accounts")
-    def add_account(req: AddAccountRequest):
+    def add_account(request: Request, req: AddAccountRequest):
+        _require_local_request(request)
         from openprogram.interfaces.channels import accounts as _acc
         ch = req.channel.strip().lower()
         acct_id = req.account_id.strip()
@@ -186,7 +186,8 @@ def register(app: FastAPI) -> None:
         )
 
     @app.delete("/api/channels/accounts/{channel}/{account_id}")
-    def remove_account(channel: str, account_id: str):
+    def remove_account(request: Request, channel: str, account_id: str):
+        _require_local_request(request)
         from openprogram.interfaces.channels import accounts as _acc
         from openprogram.interfaces.channels import bindings as _bindings_mod
         try:
@@ -206,7 +207,8 @@ def register(app: FastAPI) -> None:
         return JSONResponse(content={"bindings": rows})
 
     @app.post("/api/channels/bindings")
-    def add_binding(req: AddBindingRequest):
+    def add_binding(request: Request, req: AddBindingRequest):
+        _require_local_request(request)
         from openprogram.interfaces.channels import bindings as _bindings_mod
         match: dict = {"channel": req.channel}
         if req.account_id:
@@ -223,7 +225,8 @@ def register(app: FastAPI) -> None:
         return JSONResponse(content={"ok": True, "binding": entry})
 
     @app.delete("/api/channels/bindings/{binding_id}")
-    def remove_binding(binding_id: str):
+    def remove_binding(request: Request, binding_id: str):
+        _require_local_request(request)
         from openprogram.interfaces.channels import bindings as _bindings_mod
         removed = _bindings_mod.remove(binding_id)
         if not removed:

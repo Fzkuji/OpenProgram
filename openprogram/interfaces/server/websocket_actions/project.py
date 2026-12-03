@@ -640,6 +640,7 @@ _PROJECT_CONFIG_KEYS = ("permission_mode", "thinking_effort")
 
 async def handle_get_project_config(ws, cmd: dict):
     """返回项目级默认配置（作为新会话默认值）。存 project settings.json。"""
+    from openprogram.runtime.permissions.modes import global_default_permission
     project_id = (cmd.get("project_id") or "").strip()
     cfg: dict = {}
     try:
@@ -650,7 +651,11 @@ async def handle_get_project_config(ws, cmd: dict):
         cfg = {}
     await ws.send_text(json.dumps({
         "type": "project_config",
-        "data": {"project_id": project_id, "config": cfg},
+        "data": {
+            "project_id": project_id,
+            "config": cfg,
+            "default_permission_mode": global_default_permission(),
+        },
     }, default=str))
 
 
@@ -812,7 +817,9 @@ async def handle_project_operation(ws, cmd: dict):
                 archived.append(sid)
                 if not was_archived:
                     from openprogram.runtime.conversation.always_on.runtime import archive_changed
+                    from openprogram.runtime.harnesses.archive_sync import schedule_sync
                     await asyncio.to_thread(archive_changed, sid, True)
+                    await run_for_conversation(sid, schedule_sync, sid, True)
                 from openprogram.programs.applications.browser.tabs import close_conversation_tabs_soon
                 close_conversation_tabs_soon(sid)
                 with server._sessions_lock:

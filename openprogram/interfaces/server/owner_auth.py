@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Iterable, IO
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 from openprogram.host._platform import locking
 from openprogram.host.security.backend_endpoint import (
@@ -59,13 +59,11 @@ _PUBLIC_FRONTEND_ROUTES = frozenset(
         "/agents",
         "/chat",
         "/chats",
-        "/desktop-transfer-acceptance",
         "/functions",
         "/history",
         "/mcp",
         "/memory",
         "/pending",
-        "/plugin",
         "/plugins",
         "/programs",
         "/applications",
@@ -537,6 +535,33 @@ async def _http_response(send, status: int, error: str, *, openai: bool = False)
     await send({"type": "http.response.body", "body": body})
 
 
+async def _gateway_self_proof(scope, send, path: str) -> bool:
+    """``GET /gateway/openai/v1?self=<nonce>`` without a key is answered with
+    the gateway's name and its proof alone (magpie ``selfproof.go``: any magpie
+    answers ``GET /?self=`` to anyone). The proof is an HMAC under a secret
+    that never leaves this computer, so it tells a caller nothing; the info a
+    key unlocks (the model list) is left out. ``False`` for any other request."""
+    if scope.get("method") != "GET" or path.rstrip("/") != "/gateway/openai/v1":
+        return False
+    from urllib.parse import parse_qs
+    from openprogram.models.gateway import self_proof
+    query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+    nonce = (query.get(self_proof.PARAM) or [""])[0]
+    if not nonce or len(nonce) > self_proof.NONCE_MAX:
+        return False
+    found = self_proof.proof(nonce)
+    if not found:
+        return False
+    body = json.dumps({"name": self_proof.NAME, self_proof.PARAM: found}, separators=(",", ":")).encode("utf-8")
+    await send({"type": "http.response.start", "status": 200, "headers": [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode("ascii")),
+        (b"cache-control", b"no-store"),
+    ]})
+    await send({"type": "http.response.body", "body": body})
+    return True
+
+
 async def _gateway_refusal(send, path: str) -> None:
     """401 in the error shape of the gateway protocol the client speaks."""
     message = "Missing or invalid OpenProgram gateway key."
@@ -711,6 +736,74 @@ GATEWAY_APP_ORIGINS = frozenset({"app://obsidian.md"})
 #: key (magpie ``cors.go``: Obsidian gets in keyless).
 _KEYLESS_APP = ("app://obsidian.md", "/gateway/agent/obsidian/")
 
+#: Where the gateway lends an MCP server OpenProgram is signed in to
+#: (gateway ``mcp_forward.PATH``): no request with an Origin gets there.
+GATEWAY_MCP_PATH = "/gateway/mcp/"
+
+#: Where the gateway's image MCP server keeps the images it made for an hour
+#: (gateway ``mcp_image.py``): a GET there opens one by the token in its
+#: URL, which the route checks, with no key, in a browser too (magpie
+#: ``ImageMCPFiles``).
+GATEWAY_IMAGE_FILES = "/gateway/mcp/openprogram/image/files/"
+
+
+def _gateway_image_file(scope) -> bool:
+    """A GET of one kept image with its token: let in for the route to check
+    the token."""
+    if scope.get("type") != "http" or scope.get("method") not in ("GET", "HEAD"):
+        return False
+    path = str(scope.get("path") or "")
+    name = path[len(GATEWAY_IMAGE_FILES):] if path.startswith(GATEWAY_IMAGE_FILES) else ""
+    return bool(name) and "/" not in name and b"t=" in (scope.get("query_string") or b"")
+
+
+#: Where the gateway serves an artifact's page (gateway ``mcp_artifacts.py``):
+#: a browser on this computer opens it with no key, as magpie's ``/a/``,
+#: since its id (128 random bits) is what opens it; its runtime's calls
+#: under ``_api/`` carry the page's own token, which the route checks.
+GATEWAY_ARTIFACTS = "/gateway/artifacts/"
+
+
+def _gateway_artifact(scope, headers: dict[str, list[str]]) -> bool:
+    """A request for an artifact's page, a file of it or its runtime's call,
+    from this computer straight to its own name (a loopback peer and Host,
+    nothing forwarded): let in for the route to serve it in its sandbox. Its
+    room's socket (``<page>/_api/live``, artifact_room.py) is let in so too:
+    the page's token opens it, as every runtime call."""
+    path = str(scope.get("path") or "")
+    if scope.get("type") == "websocket":
+        if not path.endswith("/_api/live"):
+            return False
+    elif scope.get("type") != "http" or scope.get("method") not in ("GET", "HEAD", "POST"):
+        return False
+    return path.startswith(GATEWAY_ARTIFACTS) and _direct_from_here(scope, headers)
+
+
+#: Where a page the user shared is served to anyone with its link, through
+#: this computer's public address (gateway ``artifact_share.py``): the link's
+#: page, the page in its sandbox, a visitor's sign-in, a session and the
+#: page's data, names and room, each checked by the route (a share's id, a
+#: visitor's key, a session's signed token). Nothing under it is an owner API.
+GATEWAY_SHARED = "/gateway/shared/"
+_GATEWAY_SHARED_SOCKET = re.compile(r"^/gateway/shared/[a-z2-7]{16}/_api/rt/live$")
+_GATEWAY_ARTIFACT_BLOB = re.compile(r"^/gateway/artifacts/_blob/[a-z2-7]{32}$")
+
+
+def _gateway_shared(scope) -> bool:
+    """A request for a shared page, from anywhere and with no key: under
+    ``/gateway/shared/`` a read, a POST or PATCH of its own calls, or its room's
+    socket; and a read of an asset at its own address, which the route serves
+    only while its page is shared."""
+    path = str(scope.get("path") or "")
+    if scope.get("type") == "websocket":
+        return bool(_GATEWAY_SHARED_SOCKET.match(path))
+    if scope.get("type") != "http":
+        return False
+    method = scope.get("method")
+    if _GATEWAY_ARTIFACT_BLOB.match(path):
+        return method in ("GET", "HEAD")
+    return path.startswith(GATEWAY_SHARED) and method in ("GET", "HEAD", "POST", "PATCH")
+
 
 def _gateway_keyless_app(scope, headers: dict[str, list[str]], origin: str | None) -> bool:
     """Obsidian's own window on this computer calling its gateway path: an
@@ -742,6 +835,27 @@ def _direct_from_here(scope, headers: dict[str, list[str]]) -> bool:
     host = hosts[0].strip()
     name = host[1:host.find("]")] if host.startswith("[") and "]" in host else host.rsplit(":", 1)[0]
     return is_loopback_host(name)
+
+
+def _keyless_agent(headers: dict[str, list[str]], scope) -> bool:
+    """A request at a connected keyless agent's own path,
+    ``/gateway/agent/<id>/…`` (``Agent.keyless``: OpenBot, which hands the
+    OpenCode it runs no key, magpie ``AgentPath``): let in with no key from
+    this computer only (a loopback peer and Host, nothing forwarded) and from
+    no web page (no ``Origin``)."""
+    from openprogram.models.gateway.attribution import path_agent
+    agent_id = path_agent(scope)
+    if not agent_id or headers.get("origin") or not _direct_from_here(scope, headers):
+        return False
+    from openprogram.models.gateway import stash
+    from openprogram.models.gateway.agents import find
+    agent = find(agent_id)
+    if agent is None or not agent.keyless:
+        return False
+    try:
+        return stash.entry(agent.id) is not None
+    except stash.StashUnreadable:
+        return False
 
 
 def _rooted_agent(agent_id: str | None, headers: dict[str, list[str]], scope) -> bool:
@@ -838,6 +952,21 @@ class OwnerAuthMiddleware:
                     return
                 await self.app(scope, receive, send)
                 return
+        if _gateway_artifact(scope, headers):
+            # An artifact's page runs in a sandbox of its own (an opaque
+            # origin), so its scripts' reads and its runtime's calls come with
+            # Origin: null, cross-site; the Host is still checked below, and
+            # the route checks the page's token on each call (mcp_artifacts.py).
+            headers.pop("origin", None)
+            headers.pop("sec-fetch-site", None)
+        shared_page = _gateway_shared(scope)
+        if shared_page and (scope.get("method") in ("GET", "HEAD")
+                            or [value.strip() for value in headers.get("origin", [])] == ["null"]):
+            # A shared page in its sandbox, and its runtime's calls, come with
+            # Origin: null, cross-site, as an artifact's do; the link's page's
+            # own calls and socket keep their Origin, checked below.
+            headers.pop("origin", None)
+            headers.pop("sec-fetch-site", None)
         gateway_app = _gateway_app_origin(scope, headers)
         keyless_app = _gateway_keyless_app(scope, headers, gateway_app)
         if gateway_app is not None:
@@ -910,13 +1039,24 @@ class OwnerAuthMiddleware:
             from openprogram.models.gateway.attribution import take_agent_path
             take_agent_path(scope)
             path = str(scope.get("path") or "")
-            if keyless_app or _rooted_agent(rooted, headers, scope) or self._gateway_authenticated(headers, scope):
+            if path.startswith(GATEWAY_MCP_PATH) and (gateway_app is not None or headers.get("origin")):
+                # an MCP server OpenProgram is signed in to, lent with its
+                # token (gateway/mcp_forward.py): to agents, which send no
+                # Origin, never to a web page or an app's window (magpie
+                # mcpProxy); an agent is let in as on any gateway path
+                await _http_response(send, 403, "request_origin_rejected")
+                return
+            if keyless_app or _rooted_agent(rooted, headers, scope) or _keyless_agent(headers, scope) \
+                    or _gateway_image_file(scope) or _gateway_artifact(scope, headers) or shared_page \
+                    or self._gateway_authenticated(headers, scope):
                 if scope["type"] == "websocket":
                     await self.app(scope, receive, send)
                 else:
                     await self.app(scope, receive, _response_sender(send, no_store=True, shell=False))
             elif scope["type"] == "websocket":
                 await _websocket_response(send, 401, "authentication_required", scope)
+            elif await _gateway_self_proof(scope, send, path):
+                pass
             else:
                 await _gateway_refusal(send, path)
             return
@@ -1012,7 +1152,8 @@ class OwnerAuthMiddleware:
 
     def _gateway_authenticated(self, headers: dict[str, list[str]], scope=None) -> bool:
         """A gateway request with the gateway key (or an agent's own,
-        ``keys.token_for``) or the owner token, as ``Authorization: Bearer``,
+        ``keys.token_for``), the owner token or a paired device's credential,
+        as ``Authorization: Bearer``,
         ``x-api-key``, or, as Google's API takes it, ``x-goog-api-key`` or
         ``?key=`` on a Gemini path. A URL is logged and kept in history, so
         ``?key=`` takes a gateway key only, never the owner token."""
@@ -1035,7 +1176,10 @@ class OwnerAuthMiddleware:
                     presented.append(api_key)
         except OwnerAuthError:
             return False
-        if any(verify_gateway_key(value) or self.auth_state.verify_token(value) for value in presented):
+        # a paired device's credential too: a paired computer is already this
+        # computer's owner, and uses its gateway as a remote OpenProgram
+        # provider (models/gateway/remote_openprogram.py)
+        if any(verify_gateway_key(value) or self.auth_state.verify_bearer(value) for value in presented):
             return True
         if scope is not None and str(scope.get("path") or "").startswith("/gateway/gemini/"):
             from urllib.parse import parse_qs
@@ -1280,7 +1424,80 @@ class OwnerAuthMiddleware:
         await send({"type": "http.response.body", "body": b""})
 
 
+def is_local_loopback_request(
+    request,
+    *,
+    require_origin: bool = False,
+    exact_origin: bool = False,
+    require_same_origin_site: bool = False,
+) -> bool:
+    """Return True only for unproxied loopback requests matching origin policy."""
+    client_host = getattr(getattr(request, "client", None), "host", "")
+    if not is_loopback_host(client_host):
+        return False
+    headers = getattr(request, "headers", None) or {}
+    if any(
+        str(key).lower() == "forwarded" or str(key).lower().startswith("x-forwarded-")
+        for key in headers
+    ):
+        return False
+    url_host = getattr(getattr(request, "url", None), "hostname", "") or ""
+    if url_host and not is_loopback_host(url_host):
+        return False
+    origin = str(headers.get("origin") or "").strip()
+    if require_origin:
+        try:
+            parsed = urlsplit(origin)
+        except ValueError:
+            return False
+        if parsed.scheme not in {"http", "https"} or not is_loopback_host(parsed.hostname or ""):
+            return False
+    elif exact_origin:
+        if origin and origin != str(getattr(request, "base_url", "")).rstrip("/"):
+            return False
+    elif require_same_origin_site:
+        if origin:
+            host = str(headers.get("host") or "").strip().lower()
+            site = str(headers.get("sec-fetch-site") or "").strip().lower()
+            try:
+                origin_netloc = urlsplit(origin).netloc.lower()
+            except ValueError:
+                return False
+            if not origin_netloc or origin_netloc != host or site not in ("same-origin", "none"):
+                return False
+    elif origin:
+        try:
+            origin_host = urlsplit(origin).hostname or ""
+        except ValueError:
+            return False
+        if not is_loopback_host(origin_host):
+            return False
+    return True
+
+
+def require_local_owner_request(
+    request,
+    *,
+    require_origin: bool = False,
+    exact_origin: bool = False,
+    message: str = "Local owner required.",
+) -> None:
+    """Verify both authenticated owner authority and local loopback origin."""
+    from openprogram.interfaces.server.routes.self_updates import require_owner
+    from openprogram.operations.self_update.control.projection import ProjectionAccessError
+
+    require_owner(request)
+    if not is_local_loopback_request(
+        request,
+        require_origin=require_origin,
+        exact_origin=exact_origin,
+    ):
+        raise ProjectionAccessError(message)
+
+
 __all__ = [
     "OwnerAuthMiddleware",
     "OwnerAuthState",
+    "is_local_loopback_request",
+    "require_local_owner_request",
 ]

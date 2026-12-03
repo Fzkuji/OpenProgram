@@ -5,9 +5,10 @@ import { assertEncodedRaster, validateRasterDecoded } from "./raster-format";
 type Crop = { left: number; top: number; width: number; height: number };
 type Point = { x: number; y: number };
 type Snapshot = { blob: Blob; width: number; height: number };
-type FabricRuntime = Pick<typeof import("fabric"), "Canvas" | "IText" | "Rect">;
+type FabricRuntime = Pick<typeof import("fabric"), "Canvas" | "IText" | "Rect" | "Circle" | "Line" | "Triangle" | "Group">;
 type FabricCanvasInstance = InstanceType<FabricRuntime["Canvas"]>;
 
+export const DEFAULT_RASTER_COLOR = "#ff00ff";
 const clamp = (value: number, minimum: number, maximum: number) => Math.min(maximum, Math.max(minimum, value));
 
 function canvasBlob(canvas: HTMLCanvasElement, type: string, quality?: number): Promise<Blob> {
@@ -51,6 +52,8 @@ class NativeRasterEditor {
   private destroyed = false;
   private restoring = false;
   private interactive = true;
+  private activeColor = DEFAULT_RASTER_COLOR;
+  private activeStrokeWidth = 0;
 
   constructor(container: HTMLElement, bitmap: ImageBitmap, onUserChange: () => void, fabric: FabricRuntime) {
     this.onUserChange = onUserChange;
@@ -306,10 +309,14 @@ class NativeRasterEditor {
     this.overlayContext.restore();
   }
 
+  private strokeWidth(): number {
+    return this.activeStrokeWidth > 0 ? this.activeStrokeWidth : Math.max(2, this.canvas.width / 400);
+  }
+
   private drawLine(start: Point, end: Point): void {
     this.context.save();
-    this.context.strokeStyle = "#ff00ff";
-    this.context.lineWidth = Math.max(2, this.canvas.width / 400);
+    this.context.strokeStyle = this.activeColor;
+    this.context.lineWidth = this.strokeWidth();
     this.context.lineCap = "round";
     this.context.lineJoin = "round";
     this.context.beginPath();
@@ -442,23 +449,126 @@ class NativeRasterEditor {
   }
 
   async addShape(type: string): Promise<void> {
-    if (type !== "rect") throw new Error(`Unsupported shape: ${type}`);
     const width = Math.max(20, Math.round(this.canvas.width / 8));
     const height = Math.max(20, Math.round(this.canvas.height / 8));
-    const annotation = new this.fabric.Rect({
-      left: this.canvas.width / 2,
-      top: this.canvas.height / 2,
-      originX: "center",
-      originY: "center",
-      width,
-      height,
-      fill: "#ff00ff",
-      stroke: "#ff00ff",
-      strokeWidth: Math.max(2, this.canvas.width / 400),
-    });
+    const sw = this.strokeWidth();
+    const cx = this.canvas.width / 2;
+    const cy = this.canvas.height / 2;
+    let annotation;
+    if (type === "rect") {
+      annotation = new this.fabric.Rect({
+        left: cx,
+        top: cy,
+        originX: "center",
+        originY: "center",
+        width,
+        height,
+        fill: this.activeColor,
+        stroke: this.activeColor,
+        strokeWidth: sw,
+      });
+    } else if (type === "circle") {
+      annotation = new this.fabric.Circle({
+        left: cx,
+        top: cy,
+        originX: "center",
+        originY: "center",
+        radius: Math.max(12, Math.round(Math.min(width, height) / 2)),
+        fill: "transparent",
+        stroke: this.activeColor,
+        strokeWidth: sw,
+      });
+    } else if (type === "line") {
+      annotation = new this.fabric.Line([-width / 2, 0, width / 2, 0], {
+        left: cx,
+        top: cy,
+        originX: "center",
+        originY: "center",
+        stroke: this.activeColor,
+        strokeWidth: sw,
+      });
+    } else if (type === "arrow") {
+      const headSize = Math.max(10, sw * 3);
+      const shaft = new this.fabric.Line([-width / 2, 0, width / 2 - headSize / 2, 0], {
+        stroke: this.activeColor,
+        strokeWidth: sw,
+        originX: "center",
+        originY: "center",
+      });
+      const head = new this.fabric.Triangle({
+        left: width / 2 - headSize / 3,
+        top: 0,
+        width: headSize,
+        height: headSize,
+        angle: 90,
+        fill: this.activeColor,
+        originX: "center",
+        originY: "center",
+      });
+      annotation = new this.fabric.Group([shaft, head], {
+        left: cx,
+        top: cy,
+        originX: "center",
+        originY: "center",
+      });
+    } else {
+      throw new Error(`Unsupported shape: ${type}`);
+    }
     this.annotationCanvas.add(annotation);
     this.annotationCanvas.setActiveObject(annotation);
     this.annotationCanvas.requestRenderAll();
+  }
+
+  async flip(axis: "horizontal" | "vertical"): Promise<void> {
+    const copy = document.createElement("canvas");
+    copy.width = this.canvas.width;
+    copy.height = this.canvas.height;
+    const context = copy.getContext("2d");
+    if (!context) throw new Error("Image editing is unavailable.");
+    if (axis === "horizontal") {
+      context.translate(copy.width, 0);
+      context.scale(-1, 1);
+    } else {
+      context.translate(0, copy.height);
+      context.scale(1, -1);
+    }
+    context.drawImage(this.renderedCanvas(), 0, 0);
+    this.clearAnnotations();
+    this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.context.drawImage(copy, 0, 0);
+    this.cropRect = null;
+    this.drawCropOverlay();
+    this.layout();
+  }
+
+  setStyle(style: { color?: string; strokeWidth?: number }): boolean {
+    if (style.color) this.activeColor = style.color;
+    if (typeof style.strokeWidth === "number" && Number.isFinite(style.strokeWidth)) {
+      this.activeStrokeWidth = Math.max(0, style.strokeWidth);
+    }
+    const active = this.annotationCanvas.getActiveObject();
+    if (!active) return false;
+    if (style.color) {
+      if (active instanceof this.fabric.IText) active.set("fill", style.color);
+      else {
+        if (active.fill && active.fill !== "transparent") active.set("fill", style.color);
+        if (active.stroke) active.set("stroke", style.color);
+      }
+    }
+    if (typeof style.strokeWidth === "number" && Number.isFinite(style.strokeWidth) && active.stroke) {
+      active.set("strokeWidth", Math.max(1, style.strokeWidth));
+    }
+    this.annotationCanvas.requestRenderAll();
+    return true;
+  }
+
+  deleteSelected(): boolean {
+    const active = this.annotationCanvas.getActiveObject();
+    if (!active) return false;
+    this.annotationCanvas.remove(active);
+    this.annotationCanvas.discardActiveObject();
+    this.annotationCanvas.requestRenderAll();
+    return true;
   }
 
   cancelTool(): void {
@@ -513,6 +623,9 @@ export interface RasterEditorInstance {
   setReadonly(readonly: boolean): void; setInputEnabled(enabled: boolean): void;
   destroy(): Promise<void>; getState(): { dirty: boolean; readonly: boolean; destroyed: boolean; status: string };
   rotate(): Promise<void>; crop(options: Crop): Promise<void>;
+  flip(axis: "horizontal" | "vertical"): Promise<void>;
+  setStyle(style: { color?: string; strokeWidth?: number }): Promise<void>;
+  deleteSelected(): Promise<void>;
   addText(text: string): Promise<void>; addShape(type: string): Promise<void>;
   draw(): Promise<void>; startCrop(): Promise<void>; applyCrop(): Promise<void>; cancelTool(): Promise<void>; undo(): Promise<void>; redo(): Promise<void>;
 }
@@ -628,6 +741,24 @@ export async function createBoundRasterEditor(options: {
     },
     getState() { return { dirty, readonly, destroyed, status: destroyed ? "destroyed" : "ready" }; },
     rotate: () => run(() => editor.rotate()),
+    flip: (axis) => run(() => editor.flip(axis)),
+    setStyle: (style) => {
+      if (readonly || !enabled || destroyed) return Promise.reject(new Error("Raster editor is read-only."));
+      const task = commands.then(async () => {
+        if (destroyed) throw new Error("The image editor was closed.");
+        const before = await editor.snapshot();
+        if (editor.setStyle(style)) {
+          editor.pushUndo(before);
+          editor.clearRedo();
+          markDirty();
+        }
+      });
+      commands = task.catch(() => undefined);
+      return task;
+    },
+    deleteSelected: () => run(async () => {
+      if (!editor.deleteSelected()) throw new Error("Select an annotation to delete.");
+    }),
     crop: (value) => run(async () => {
       const current = editor.getCropRect();
       if (!current) throw new Error("Select a crop area before applying crop.");

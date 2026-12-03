@@ -24,9 +24,7 @@ function ConnectedDot() {
   return <span className="absolute top-2 right-2 size-1.5 rounded-full bg-(--success-soft)" role="img" aria-label={text("Connected", "已接入")} />;
 }
 
-/** A key found in the Worker's environment: its variable name and masked
- *  tail, and Use, which has the Worker read and store it (the page never
- *  sees the value). Step 1 lists every one; step 2 offers its provider's. */
+/** An imported key with its original variable name and masked tail. */
 export function EnvKeyRow({
   row, usingEnv, onUse, label = row.label, icon = row.provider,
 }: {
@@ -122,7 +120,7 @@ export function PickProvider({
         <>
           {env.length > 0 ? (
             <>
-              <FieldTitle>{text("In your environment", "环境变量里已有")}</FieldTitle>
+              <FieldTitle>{text("Imported keys", "已导入的密钥")}</FieldTitle>
               {env.map((row) => <EnvKeyRow key={row.env_var} row={row} usingEnv={usingEnv} onUse={onUseEnv} />)}
             </>
           ) : null}

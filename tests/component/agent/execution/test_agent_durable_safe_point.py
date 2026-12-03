@@ -437,7 +437,7 @@ def _real_provider_safe_point(tmp_path, *, tool_calls=True, pause=True, expose_h
     """Create a checkpoint only through provider before/after callbacks."""
 
     store, attempts, active, running = _admitted_agent_execution(tmp_path)
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
     from openprogram.runtime.execution.model import CommandKind
@@ -516,7 +516,7 @@ def test_approval_wait_hands_off_before_tool_effect_and_resumes_from_checkpoint(
     """An approval is created before tool dispatch, never by a blocked tool."""
     store, attempts, active, running = _admitted_agent_execution(tmp_path)
     from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.execution.waits import DurableWaitStore, WaitStatus
     from openprogram.models.providers.types import Model
@@ -583,7 +583,7 @@ def test_approval_wait_hands_off_before_tool_effect_and_resumes_from_checkpoint(
 def test_step_commits_one_real_tool_callback_and_consumes_the_permit_atomically(tmp_path):
     store, control, _active, paused, checkpoint, _command = _real_provider_safe_point(tmp_path)
     from openprogram.runtime.conversation.checkpoint import AgentContinuation
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.execution.driver import DriverBinding
     from openprogram.models.providers.types import AssistantMessage
@@ -1218,7 +1218,7 @@ def test_pause_between_agent_effects_hands_off_without_failure(tmp_path, monkeyp
     ))
     assert resumed.delivered
     from openprogram.runtime.conversation.checkpoint import AgentContinuation
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.models.providers.types import AssistantMessage
     request = TurnRequest(session_id=paused.session_id, user_text="resume exactly once",
@@ -1236,7 +1236,7 @@ def test_pause_between_agent_effects_hands_off_without_failure(tmp_path, monkeyp
 @pytest.mark.parametrize("timing", ["before", "dispatch"])
 def test_active_initial_pause_resumes_original_admission(tmp_path, monkeypatch, timing):
     store, attempts, active, running = _admitted_agent_execution(tmp_path)
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
     from openprogram.runtime.execution.model import CommandKind

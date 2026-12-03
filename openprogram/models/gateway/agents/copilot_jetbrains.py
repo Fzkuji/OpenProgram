@@ -42,6 +42,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from . import context_cap
 from .base import Agent, Wiring, Write
 
 ID = "copilot-jetbrains"
@@ -110,7 +111,8 @@ def models_config(at: Wiring, hidden: set[str]) -> dict[str, Any]:
     url = at.base("openai-chat") + "/chat/completions"
     out = {}
     for model in at.models:
-        context = int(model.get("context_window") or 0) or 128000  # the server's default for a custom endpoint
+        # the server's own default for a custom endpoint
+        context = int(model.get("context_window") or 0) or context_cap.unknown_window(128000)
         output = int(model.get("max_tokens") or 0)
         output = min(output, context) if output > 0 else 16000
         # the output is reserved out of the window the prompt fills

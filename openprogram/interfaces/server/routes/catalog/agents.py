@@ -214,6 +214,16 @@ def register(app: FastAPI) -> None:
         rows = [agent.to_dict() for agent in _agents.list_all()]
         return JSONResponse(content={"agents": rows})
 
+    @app.post("/api/agents/builtin-language")
+    def builtin_language(body: dict | None = None):
+        """The window's language: built-ins nobody changed follow it."""
+        from openprogram.runtime.agent_registry.builtin_agents import follow_language
+
+        language = (body or {}).get("language")
+        if language not in ("en", "zh"):
+            return JSONResponse(status_code=400, content={"error": "language must be en or zh"})
+        return JSONResponse(content={"rewritten": follow_language(language)})
+
     @app.post("/api/agents")
     def create_agent(body: dict | None = None):
         from openprogram.runtime.agent_registry import manager as _agents

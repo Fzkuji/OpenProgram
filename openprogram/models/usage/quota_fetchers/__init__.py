@@ -1,12 +1,13 @@
 """Read-only quota endpoints, behind one interface, and when they are read.
 
 Each module here answers one provider's quota endpoint with ``parse(payload,
-now) -> list[QuotaLimit]`` and names its request with ``request(cred) ->
-(url, headers, configured_base)``. A fetcher whose payload shape comes from
-peer code and not from a response OpenProgram has seen ships with
-``VERIFIED = False``: it is never sent until a real response has been
-recorded as its test fixture and the flag flipped. Unverified sources are
-listed in docs/reference/design/providers/provider-quota.html.
+now) -> list[QuotaLimit]`` (or ``parse(payload, now, cred)`` when the provider's
+currency depends on the credential) and names its request with ``request(cred) ->
+(url, headers, configured_base)`` or ``(url, headers, configured_base, json_body)``
+for POST requests. A fetcher whose payload shape comes from peer code and not from a
+response OpenProgram has seen ships with ``VERIFIED = False``: it is never sent
+until a real response has been recorded as its test fixture and the flag flipped.
+Unverified sources are listed in docs/reference/design/providers/provider-quota.html.
 
 When an endpoint is read (never on a timer, never a paid request):
 
@@ -32,12 +33,14 @@ failed read leaves the key's earlier values, with their own observed times.
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import logging
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
+from urllib.parse import urlsplit
 
 from ..quota import SOURCE_ENDPOINT, QuotaLimit, default_store
 
@@ -52,6 +55,17 @@ def number(value: Any) -> Optional[float]:
         return None
 
 
+def v1_base_url(configured: Optional[str], default: str) -> str:
+    """Resolve an API base ending with ``/v1`` (or explicit custom path)."""
+    if not configured:
+        return default
+    trimmed = configured.rstrip("/")
+    if not trimmed:
+        return default
+    parts = urlsplit(trimmed)
+    return f"{trimmed}/v1" if parts.path in ("", "/") else trimmed
+
+
 _log = logging.getLogger(__name__)
 
 #: An endpoint value older than this is read again when a page opens.
@@ -63,7 +77,18 @@ TIMEOUT_S = 10.0
 
 REASONS = ("open", "manual", "failure", "key_added")
 
-_MODULES = ("openrouter", "codex_usage", "zai", "minimax", "opencode_go", "github_copilot", "deepseek")
+_MODULES = (
+    "openrouter",
+    "codex_usage",
+    "zai",
+    "minimax",
+    "opencode_go",
+    "github_copilot",
+    "deepseek",
+    "moonshot",
+    "siliconflow",
+    "gemini_cli",
+)
 
 
 @dataclass
@@ -77,6 +102,7 @@ class FetchCredential:
 
 
 HttpGet = Callable[[str, dict, Optional[str]], Optional[tuple[int, str, dict]]]
+HttpPost = Callable[[str, dict, Optional[str], Any], Optional[tuple[int, str, dict]]]
 
 
 def _modules() -> dict[str, Any]:
@@ -105,7 +131,14 @@ def sources() -> list[dict]:
     ]
 
 
-def _http_get(url: str, headers: dict, configured_base: Optional[str]) -> Optional[tuple[int, str, dict]]:
+def _send_http(
+    method: str,
+    url: str,
+    headers: dict,
+    configured_base: Optional[str],
+    *,
+    json_body: Any = None,
+) -> Optional[tuple[int, str, dict]]:
     """``(status, body, headers)`` through the guarded client, or ``None`` on a transport error.
 
     The request goes out as a read of the provider's own endpoint, the
@@ -123,10 +156,23 @@ def _http_get(url: str, headers: dict, configured_base: Optional[str]) -> Option
             owner_exception=OwnerURLException(consumer=consumer, origin=normalize_origin(base)),
         )
         with client:
-            response = client.get(url, headers=headers, timeout=TIMEOUT_S)
+            if method == "POST":
+                response = client.post(url, headers=headers, json=json_body, timeout=TIMEOUT_S)
+            else:
+                response = client.get(url, headers=headers, timeout=TIMEOUT_S)
     except Exception:
         return None
     return response.status_code, response.text, dict(response.headers)
+
+
+def _http_get(url: str, headers: dict, configured_base: Optional[str]) -> Optional[tuple[int, str, dict]]:
+    return _send_http("GET", url, headers, configured_base)
+
+
+def _http_post(
+    url: str, headers: dict, configured_base: Optional[str], json_body: Any
+) -> Optional[tuple[int, str, dict]]:
+    return _send_http("POST", url, headers, configured_base, json_body=json_body)
 
 
 def credentials(provider: str) -> list[FetchCredential]:
@@ -134,13 +180,19 @@ def credentials(provider: str) -> list[FetchCredential]:
     each read on its own: a quota belongs to one key or one sign-in."""
     out: list[FetchCredential] = []
     try:
+        from openprogram.models.auth.credential_provider import get_credential_provider
         from openprogram.models.auth.resolver import resolve_connection
         from openprogram.models.auth.store import get_store
+        cred_provider = get_credential_provider()
         for cred in get_store().get(provider).credentials:
             if not cred.enabled:
                 continue
             try:
-                conn = resolve_connection(cred)
+                prepared = cred_provider.prepare(cred)
+            except Exception:
+                prepared = cred
+            try:
+                conn = resolve_connection(prepared)
             except Exception:
                 conn = None
             if conn is not None and conn.auth_value:
@@ -225,14 +277,58 @@ def _retry_after(headers: dict) -> Optional[float]:
     return parse_retry_after(lowered)
 
 
-def fetch_one(module: Any, cred: FetchCredential, *, http_get: HttpGet = _http_get,
-              now: Optional[float] = None) -> Optional[list[QuotaLimit]]:
+def _dispatch_request(
+    req: tuple,
+    http_get: HttpGet,
+    http_post: HttpPost,
+) -> Optional[tuple[int, str, dict]]:
+    if len(req) == 4:
+        url, headers, configured, body = req
+        return http_post(url, headers, configured, body)
+    url, headers, configured = req
+    return http_get(url, headers, configured)
+
+
+def _call_parse(fn: Any, payload: Any, now: float, cred: FetchCredential) -> list[QuotaLimit]:
+    params = inspect.signature(fn).parameters.values()
+    positional = [
+        p for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+    if has_varargs or len(positional) >= 3:
+        return fn(payload, now, cred)
+    return fn(payload, now)
+
+
+def fetch_one(
+    module: Any,
+    cred: FetchCredential,
+    *,
+    http_get: HttpGet = _http_get,
+    http_post: HttpPost = _http_post,
+    now: Optional[float] = None,
+) -> Optional[list[QuotaLimit]]:
     """Read one key's quota endpoint and record what it says. ``None`` when nothing was learnt."""
     now = time.time() if now is None else now
-    url, headers, configured = module.request(cred)
     from openprogram.models.usage.probe_log import KIND_QUOTA, probing
+
+    if hasattr(module, "discover_request") and hasattr(module, "parse_discover"):
+        disc = module.discover_request(cred)
+        if disc is not None:
+            with probing(cred.provider, KIND_QUOTA):
+                disc_answer = _dispatch_request(disc, http_get, http_post)
+            if disc_answer is not None and disc_answer[0] == 200:
+                try:
+                    disc_payload = json.loads(disc_answer[1])
+                except (TypeError, ValueError):
+                    disc_payload = None
+                if disc_payload is not None:
+                    module.parse_discover(disc_payload, cred)
+
+    req = module.request(cred)
     with probing(cred.provider, KIND_QUOTA):
-        answer = http_get(url, headers, configured)
+        answer = _dispatch_request(req, http_get, http_post)
     account = (cred.provider, cred.account)
     if answer is None:
         _note_read(*account, read_at=now, status=None, error="unreachable")
@@ -253,7 +349,21 @@ def fetch_one(module: Any, cred: FetchCredential, *, http_get: HttpGet = _http_g
     except (TypeError, ValueError):
         _note_read(*account, read_at=now, status=status, error="answer did not parse")
         return None
-    limits = module.parse(payload, now)
+    limits = _call_parse(module.parse, payload, now, cred)
+    if limits and all(limit.remaining is None for limit in limits) \
+            and hasattr(module, "secondary_request") and hasattr(module, "parse_secondary"):
+        sec_req = module.secondary_request(cred)
+        with probing(cred.provider, KIND_QUOTA):
+            sec_answer = _dispatch_request(sec_req, http_get, http_post)
+        if sec_answer is not None and sec_answer[0] == 200:
+            try:
+                sec_payload = json.loads(sec_answer[1])
+            except (TypeError, ValueError):
+                sec_payload = None
+            if sec_payload is not None:
+                extra = _call_parse(module.parse_secondary, sec_payload, now, cred)
+                if extra:
+                    limits = extra
     if limits:
         default_store.observe(cred.provider, cred.account, limits, force_write=True, replace_source=True)
     _note_read(*account, read_at=now, status=status, error=None if limits else "no quota in the answer")
@@ -291,8 +401,14 @@ def _refused_key(cred: FetchCredential) -> None:
         _log.debug("refused key of %s not marked", cred.provider, exc_info=True)
 
 
-def refresh(providers: Optional[Iterable[str]] = None, *, reason: str = "open",
-            http_get: HttpGet = _http_get, now: Optional[float] = None) -> dict[str, int]:
+def refresh(
+    providers: Optional[Iterable[str]] = None,
+    *,
+    reason: str = "open",
+    http_get: HttpGet = _http_get,
+    http_post: HttpPost = _http_post,
+    now: Optional[float] = None,
+) -> dict[str, int]:
     """Read the quota endpoints that are due for ``reason``; how many keys each provider answered for.
 
     Providers without a verified fetcher are skipped: they keep the values
@@ -317,7 +433,7 @@ def refresh(providers: Optional[Iterable[str]] = None, *, reason: str = "open",
             if reason == "failure":
                 _note_read(*key, failure_read_at=now)
             try:
-                if fetch_one(module, cred, http_get=http_get, now=now):
+                if fetch_one(module, cred, http_get=http_get, http_post=http_post, now=now):
                     answered[provider] = answered.get(provider, 0) + 1
             except Exception:
                 _log.warning("quota read of %s failed", provider, exc_info=True)

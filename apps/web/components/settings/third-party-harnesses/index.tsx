@@ -18,15 +18,17 @@ import { StackedBarChart, type StackPoint } from "../token-usage/stacked-bar-cha
 import { ProviderIcon } from "../providers/icons/provider-icon";
 import local from "./harnesses.module.css";
 import { HarnessModels } from "./harness-models";
+import { RestoreOnQuit } from "./restore-on-quit";
 import { ICON, SelectionBar, SessionList, TrashList, sessionKey, type Session, type Totals, type Trashed } from "./sessions";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ManageEmptyState, ManageSubnav } from "@/components/ui/manage-page";
 import { SearchInput } from "@/components/ui/search-input";
 import { HoverTip } from "@/components/ui/tooltip";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { showToast } from "@/lib/format-utils/toast";
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { refreshSettings, setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { prefetchSettings, refreshSettings, setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
 import { HARNESSES_URL } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
 
@@ -56,6 +58,7 @@ const DAYS = 30;
 const REREAD_MS = 10_000;
 /** How long the Undo of a move to the trash stays up. */
 const UNDO_MS = 6_000;
+const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 /** The segment that lists the trash. */
 const TRASH = "trash";
 
@@ -83,6 +86,30 @@ function dayStart(day: string): number {
 }
 
 export function ThirdPartyHarnessesSection() {
+  const { text } = useTranslation();
+  const [section, setSection] = useState("clients");
+  return (
+    <SettingsPage
+      title={text("Third-Party Clients", "第三方客户端")}
+      description={text("Connect local clients and view their sessions and usage.", "连接本机客户端，查看会话与用量。")}
+      bodyClassName={usage.usagePage}
+    >
+      <ToggleGroup type="single" variant="segmented" size="sm" value={section} onValueChange={(value) => { if (value) setSection(value); }} aria-label={text("Client settings", "客户端设置")}>
+        <ToggleGroupItem value="clients">{text("Clients", "客户端")}</ToggleGroupItem>
+        <ToggleGroupItem
+          value="history"
+          onPointerEnter={() => prefetchSettings(HARNESSES_URL)}
+          onFocus={() => prefetchSettings(HARNESSES_URL)}
+        >
+          {text("Sessions and Usage", "会话与用量")}
+        </ToggleGroupItem>
+      </ToggleGroup>
+      {section === "clients" ? <><HarnessModels /><RestoreOnQuit /></> : <HarnessHistory />}
+    </SettingsPage>
+  );
+}
+
+function HarnessHistory() {
   const { text } = useTranslation();
   const data = useSettingsData<Report>(HARNESSES_URL);
   const [agent, setAgent] = useState("");
@@ -205,7 +232,7 @@ export function ThirdPartyHarnessesSection() {
     }
     await refreshSettings(HARNESSES_URL);
   }
-  const when = (ts: number) => new Date(ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const when = (ts: number) => DATE_FORMAT.format(new Date(ts * 1000));
   const estimateTip = text("At API list prices, not your subscription bill", "按 API 价格估算，不是订阅账单");
 
   const empty = data && data.agents.every((a) => a.calls === 0);
@@ -214,23 +241,16 @@ export function ThirdPartyHarnessesSection() {
   const trashCount = data?.trash?.length ?? 0;
 
   return (
-    <SettingsPage
-      title={text("Third-Party Harnesses", "第三方 Harness")}
-      description={text(
-        "The models Claude Code, Codex and Antigravity on this computer run on, and their sessions, read from their own files.",
-        "本机 Claude Code、Codex 和 Antigravity 使用的模型，以及从它们自己的文件读取的会话。",
-      )}
-      bodyClassName={usage.usagePage}
-    >
-      <HarnessModels />
+    <>
+      <SchemaSettings group="Harnesses" />
       {data && !data.enabled && (
         <ManageEmptyState
           compact
           icon={<Blocks />}
           title={text("Reading is turned off", "已关闭读取")}
           description={text(
-            "Turn on reading below to see their sessions here.",
-            "打开下方的读取开关后，这里会显示它们的会话。",
+            "Turn on reading above to see their sessions here.",
+            "打开上方的读取开关后，这里会显示它们的会话。",
           )}
         />
       )}
@@ -449,7 +469,6 @@ export function ThirdPartyHarnessesSection() {
           )}
         </>
       )}
-      <SchemaSettings group="Harnesses" />
-    </SettingsPage>
+    </>
   );
 }

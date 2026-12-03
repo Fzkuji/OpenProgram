@@ -65,7 +65,7 @@ def test_no_model_workflow_reaches_child_without_default_provider(
         )
     script = """import asyncio, json, sys
 from openprogram.runtime.context.session_database import default_db
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.conversation.turn_runtime import _wrap_agentic_runtime_block
 from openprogram.programs import get_agent_tool
 db=default_db()

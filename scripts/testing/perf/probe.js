@@ -7,6 +7,8 @@
   perf.parts = {};
   perf.commits = 0;
   perf.storage = { writes: 0, bytes: 0 };
+  // Which keys were written, so a step over its storage budget names them.
+  perf.storageKeys = [];
   perf.longTasks = [];
 
   // localStorage writes: count and bytes (key + value, UTF-16 units).
@@ -15,6 +17,7 @@
     if (this === window.localStorage) {
       perf.storage.writes += 1;
       perf.storage.bytes += String(key).length + String(value).length;
+      if (perf.storageKeys.length < 500) perf.storageKeys.push(String(key));
     }
     return setItem.call(this, key, value);
   };

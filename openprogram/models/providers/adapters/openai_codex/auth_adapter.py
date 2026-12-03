@@ -474,6 +474,25 @@ def _write_back_to_codex_file(
                      path, type(exc).__name__)
 
 
+def codex_auth_of(cred: Credential) -> Optional[dict[str, Any]]:
+    """A ChatGPT sign-in as Codex keeps it in ``auth.json`` (after
+    yetone/magpie ``internal/provider/signin.go`` ``codexLogin``, MIT
+    License, Copyright (c) yetone); ``None`` for one with no tokens."""
+    payload = cred.payload
+    access = payload.auth_value or ""
+    refresh = str((payload.data or {}).get("refresh_token") or "")
+    if cred.kind != "oauth" or not access or not refresh:
+        return None
+    account = _account_of(access, cred.metadata.get("account_id") or cred.identity.get("account_id"))
+    return {
+        "OPENAI_API_KEY": None,
+        "auth_mode": "chatgpt",
+        "tokens": {"id_token": str(payload.data.get("id_token") or ""), "access_token": access,
+                   "refresh_token": refresh, "account_id": account},
+        "last_refresh": _iso_now(),
+    }
+
+
 def _iso_now() -> str:
     # Codex writes RFC3339-ish timestamps with ms precision. Match the shape.
     import datetime as _dt
@@ -628,6 +647,7 @@ __all__ = [
     "extract_account_id",
     "jwt_expiry_epoch_ms",
     "adopt_newer_shared_login",
+    "codex_auth_of",
     "import_from_codex_file",
     "plan_of",
     "read_shared_login",

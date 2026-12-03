@@ -274,7 +274,7 @@ class ProjectionOperations:
         jobs = self.list_jobs()
         # The notice pass that follows reads again only the conversations
         # this listing shows it could have work in.
-        self.__dict__["_pass_jobs"] = jobs
+        self._pass_jobs = jobs
         for job in jobs:
             if job.id in pending_ids:
                 continue
@@ -291,7 +291,10 @@ class ProjectionOperations:
                     )
                 # Every Job a profile ever ran is listed on every pass; one
                 # already closed in this state has nothing new to close.
-                closed = self.__dict__.setdefault("_closed_terminals", {})
+                closed = getattr(self, "_closed_terminals", None)
+                if closed is None:
+                    closed = {}
+                    self._closed_terminals = closed
                 was_ended = shared.is_terminal(job.status)
                 state, now = (execution.status_version, job.status), _clock()
                 known = closed.get(job.id)

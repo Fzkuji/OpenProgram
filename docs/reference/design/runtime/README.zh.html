@@ -8,7 +8,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col"><code translate="no">openprogram/runtime/</code></th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent/</code></th><td>一次模型调用：<code translate="no">Agent</code> 类及其使用 <code translate="no">Context</code> 的方式、<code translate="no">agent()</code> 和 <code translate="no">llm()</code>、工具循环（<code translate="no">loop/</code>：<code translate="no">loop.py</code>、<code translate="no">driver.py</code> 中的 <code translate="no">LoopDriver</code>、<code translate="no">AgentSession</code>、工具和事件类型、重试）以及 <code translate="no">Runtime</code>。这是 Agentic Programming 的代码。</td></tr>
+<tr><th scope="row"><code translate="no">agent/</code></th><td>一次模型调用：<code translate="no">Agent</code> 类及其使用 <code translate="no">Context</code> 的方式、<code translate="no">agent()</code> 和 <code translate="no">llm()</code>、工具循环（<code translate="no">loop/</code>：<code translate="no">runner.py</code>、<code translate="no">driver.py</code> 中的 <code translate="no">LoopDriver</code>、<code translate="no">AgentSession</code>、工具和事件类型、重试）以及 <code translate="no">Runtime</code>。这是 Agentic Programming 的代码。</td></tr>
 <tr><th scope="row"><code translate="no">conversation/</code></th><td>建立在 <code translate="no">Agent</code> 上的对话和轮次：<code translate="no">turn_runtime/</code> 运行一轮，<code translate="no">chat.py</code> 是 <code translate="no">ChatAgent</code>，<code translate="no">production_driver/</code> 把一轮作为规范执行驱动，<code translate="no">run_control/</code> 跟踪运行中的轮次；还有会话设置、收件箱、未完工作、回退和常驻 Agent。</td></tr>
 <tr><th scope="row"><code translate="no">jobs/</code></th><td>后台运行：作业存储、运行池、<code translate="no">resource_governance/</code>（准入和限额）。</td></tr>
 <tr><th scope="row"><code translate="no">agent_registry/</code></th><td>保存的 Agent 配置：有哪些，各自的模型、工具和工作区。</td></tr>
@@ -50,7 +50,7 @@
 <ul>
 <li>什么都未注册时核心就是普通库：Worker 不在停止，没有后台作业，<code translate="no">Agent.run_turn</code> 抛出 <code translate="no">EngineUnavailable</code>。</li>
 <li>有无引擎都直接导入：绑定的会话和执行、嵌套调用准入和终态标记（<code translate="no">execution/run_control/</code>）、审批门（<code translate="no">permissions.approvals.approval.wrap_with_approval</code>）、预批准等待 id（<code translate="no">permissions.session_facts</code>）。</li>
-<li><code translate="no">TurnRequest</code> 和生效中的请求（<code translate="no">agent/turn_request.py</code>）是引擎构建并绑定的调用核心类型。</li>
+<li><code translate="no">TurnRequest</code> 和生效中的请求（<code translate="no">agent/turns/request.py</code>）是引擎构建并绑定的调用核心类型。</li>
 <li>模块只导出自己拥有的名字：执行绑定来自 <code translate="no">openprogram.runtime.execution.run_control</code>，权限词汇来自 <code translate="no">permissions/modes.py</code>，工具契约（<code translate="no">AgentTool</code>、<code translate="no">AgentToolResult</code>）来自 <code translate="no">openprogram.models.providers.types</code>，调用作用域 ContextVar 来自 <code translate="no">context/scope.py</code>。<code translate="no">tests/contracts/repository/test_no_transitional_reexports.py</code> 防止移走的名字回来。</li>
 <li>在子进程中运行轮次 Agent 方法工具的 <code translate="no">process_runner.py</code> 是引擎代码，位于 <code translate="no">conversation/</code>。</li>
 </ul>
@@ -141,7 +141,7 @@
 <thead class="sr"><tr><th scope="col">路径</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram/runtime/agent/runtime/</code></th><td>Runtime 基类、<code translate="no">exec</code> / <code translate="no">_call</code> 协议、重试循环</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/agent/call_state.py</code></th><td>装饰器、<code translate="no">_inject_runtime</code>、<code translate="no">_current_runtime</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/agent/scopes/state.py</code></th><td>装饰器、<code translate="no">_inject_runtime</code>、<code translate="no">_current_runtime</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/models/providers/catalog/registry.py</code></th><td><code translate="no">detect_provider</code>、内置 <code translate="no">PROVIDERS</code> 表</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/agent/runtime/factory.py</code></th><td>根据该检测构建 Runtime 的 <code translate="no">create_runtime</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/agent/provider_runtimes/</code></th><td>订阅和 CLI 凭据 Provider 的 Runtime 子类（<code translate="no">openai_codex.py</code>、<code translate="no">google_gemini_cli.py</code>）和 <code translate="no">PROVIDER_RUNTIMES</code>。其余用基类 Runtime；<code translate="no">openprogram/models/providers/adapters/&lt;vendor&gt;/</code> 只有模型、认证和线上协议代码。</td></tr>

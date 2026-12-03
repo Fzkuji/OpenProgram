@@ -33,7 +33,7 @@ class ExaProvider:
     def search(self, query: str, *, num_results: int = 8) -> list[SearchResult]:
         key = service_key("exa")
         if not key:
-            raise RuntimeError("EXA_API_KEY not set")
+            raise RuntimeError("No Exa key is configured. Add one in Settings > Search.")
         payload = {
             "query": query,
             "numResults": max(1, min(int(num_results), 25)),

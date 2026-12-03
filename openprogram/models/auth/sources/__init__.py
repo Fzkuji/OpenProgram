@@ -2,8 +2,7 @@
 
 A *source* discovers credentials that already exist elsewhere on the user's
 machine — other CLIs' on-disk auth stores — and offers to adopt them.
-(A provider's key environment variables need no adopting: each set one is
-already a read-only credential row, ``store.env_rows``.) Every source answers two questions:
+The profile imports environment keys separately. Every source answers two questions:
 
   * ``try_import(state_root)`` — what credentials can I import right now? Returns zero or more
     :class:`Credential` objects, pre-populated with enough ``source`` /

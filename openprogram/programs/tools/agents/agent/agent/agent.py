@@ -132,7 +132,7 @@ def _spawn_parent_id() -> str | None:
     threads for a pre-created function node.
     """
     try:
-        from openprogram.runtime.agent.call_state import current_call_id
+        from openprogram.runtime.agent.scopes.state import current_call_id
         cid = current_call_id()
         if cid:
             return cid
@@ -556,7 +556,7 @@ def _agent_impl(
                 write_attach_placeholder_for_spawn,
             )
             from openprogram.runtime.jobs.types import mint_job_id
-            from openprogram.runtime.agent.call_state import current_tool_call_id
+            from openprogram.runtime.agent.scopes.state import current_tool_call_id
             import uuid as _uuid
 
             job_id = isolated_job_id or mint_job_id()
@@ -637,7 +637,7 @@ def _agent_impl(
     # id is minted here and reused for the end write, so the card is
     # updated in place.
     import uuid as _uuid
-    from openprogram.runtime.agent.call_state import current_tool_call_id
+    from openprogram.runtime.agent.scopes.state import current_tool_call_id
     _card_id = _uuid.uuid4().hex[:12]
     _tool_call_id = current_tool_call_id() or None
     accepted: dict[str, object] = {}

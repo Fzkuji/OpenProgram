@@ -147,6 +147,14 @@ def _summaries(home: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
+def archived_ids(homes: Optional[list[Path]] = None) -> set[str]:
+    """Every conversation archived in Antigravity across ``homes``."""
+    found: set[str] = set()
+    for home in homes if homes is not None else default_homes():
+        found |= antigravity_db.archived_ids(Path(home))
+    return found
+
+
 def conversations(homes: Optional[list[Path]] = None) -> list[Conversation]:
     """Every conversation the person had in Antigravity, newest first; each subagent's
     under the conversation at the top of its chain."""
@@ -154,6 +162,7 @@ def conversations(homes: Optional[list[Path]] = None) -> list[Conversation]:
     for home in homes if homes is not None else default_homes():
         home = Path(home)
         rows = _summaries(home)
+        archived = antigravity_db.archived_ids(home)
         here: dict[str, Conversation] = {}
         try:
             folders = list((home / "brain").iterdir())
@@ -180,7 +189,7 @@ def conversations(homes: Optional[list[Path]] = None) -> list[Conversation]:
         tops: dict[str, Conversation] = {}
         for cid, conversation in here.items():
             root = antigravity_db.root(cid, rows, here)
-            if root == cid:
+            if root == cid and cid not in archived:
                 tops[cid] = conversation
         for cid, conversation in here.items():
             root = antigravity_db.root(cid, rows, here)

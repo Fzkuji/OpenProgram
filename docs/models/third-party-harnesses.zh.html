@@ -1,26 +1,34 @@
 <title>第三方 Harness</title>
-<meta name="description" content="在 设置 → 第三方 Harness 让 Claude Code 和 Codex 使用 OpenProgram 里设置的任何模型，并查看它们和 Antigravity 的用量：会话、Token、按 API 价估算的费用和 Codex 套餐额度。">
+<meta name="description" content="在 设置 → 第三方客户端 让 Claude Code 和 Codex 使用 OpenProgram 里设置的任何模型，并查看它们和 Antigravity 的用量：会话、Token、按 API 价估算的费用和 Codex 套餐额度。">
 <meta name="covers" content="openprogram/models/usage/harnesses/ openprogram/models/gateway/">
 <h1>第三方 Harness</h1>
-<p>设置 → 第三方 Harness 选择本机 Claude Code 和 Codex 使用的模型，并显示它们的用量，数据来自它们自己保存的会话文件。</p>
-<p>要用 Claude 套餐，打开<strong>设置 → 第三方 Harness → Claude Code</strong>，在 <strong>Claude 订阅</strong>一栏点击<strong>登录</strong>，并在 Claude Code 打开的浏览器中完成授权。</p>
+<p>设置 → 第三方客户端 选择本机 Claude Code 和 Codex 使用的模型，并显示它们的用量，数据来自它们自己保存的会话文件。</p>
+<p>要用 Claude 套餐，打开<strong>设置 → 第三方客户端</strong>，在 Claude Code 行的 <strong>⋯</strong> 菜单里选<strong>高级设置</strong>，在 <strong>Claude 订阅</strong>一栏点击<strong>登录</strong>，并在 Claude Code 打开的浏览器中完成授权。</p>
+<p>页面默认打开<strong>客户端</strong>；切换到<strong>会话与用量</strong>可查看读取开关和历史。</p>
+<p>每个客户端占一行：名字下面一行写着它的模型请求走哪里，右边是模型选择框和 <strong>⋯</strong> 菜单；菜单里的<strong>高级设置</strong>可修改其他选项，需要时还有<strong>重启</strong>。客户端的模型选择不影响 OpenProgram 内的会话；即使客户端跟随 CLI，单个会话仍可自行选择模型。</p>
+<p>首次独立设置 Codex CLI 后，请打开新终端。</p>
+<p>如果 Antigravity 桌面端已接入网关，且 <code translate="no">agy</code> 没有独立选模型，Google 的 CLI 会使用桌面端的网关。要让桌面端反过来跟随 CLI，请先在 Antigravity CLI 行选好模型。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">显示</th></tr></thead>
 <tbody>
+<tr><th scope="row">跟随 CLI</th><td>在 Codex、Claude 和 Antigravity 桌面行在该行 <strong>⋯</strong> 菜单里选<strong>跟随</strong>，可使用对应 CLI 的来源和默认模型；其他选项仍独立设置。对应 CLI 可用时显示该选项。</td></tr>
 <tr><th scope="row">在对话里</th><td>模型芯片前的 <strong>Harness</strong> 芯片让对话改由 Codex 运行：模型、思考档位、Agent 和权限模式换成 Codex 的，它的审批出现在对话里，终端里 <code translate="no">codex resume &lt;id&gt;</code> 能接着同一个会话。用的是你自己安装的 <code translate="no">codex</code>；有新版时，模型菜单会列出新版带来的模型和 <strong>Update Codex</strong></td></tr>
 <tr><th scope="row">其他智能体</th><td>Claude Code（也可在它的模型菜单里选任一已启用的模型）、DeepSeek Harness 和 Google 的 Gemini CLI 也能这样运行对话，各用自己的模型和登录。Gemini CLI 用你在它里面设好的 Google 账号或 Gemini API 密钥，没有时用模型服务里的 Google API 密钥</td></tr>
 <tr><th scope="row">Antigravity</th><td>在它的 App 里运行；App 没开或没装时，用它的 <code translate="no">agy</code> CLI：用 <code translate="no">curl -fsSL https://antigravity.google/cli/install.sh | bash</code> 安装，再运行一次 <code translate="no">agy</code> 登录。agy 能做什么由它自己的 <code translate="no">settings.json</code> 决定；不允许做的会列在它的回复里</td></tr>
-<tr><th scope="row">模型</th><td>Harness 自己的登录，或<strong>通过 OpenProgram</strong> 使用任一已启用的模型；Claude Code 还可分别指定 Opus、Sonnet、Haiku 背后的模型和子智能体的模型；Codex 可指定子智能体和记忆用的模型，以及<strong>后台压缩</strong>。<strong>找不到命令</strong>表示它的设置目录还在，但命令已不在</td></tr>
-<tr><th scope="row">编辑器和应用</th><td>装了就列出，各自选模型：VS Code、VS Code Insiders、VSCodium、Zoo Code、Zed、Antigravity、Dim、Kun、Nowledge Mem、OpenHanako、Alma、Shelley、miniQ。Cursor Private Inference 和 Avibe 是开关。Cindy、AionUi、Cherry Studio 和 Lody 用链接：<strong>在 … 中添加</strong>打开应用确认，有了之后显示<strong>已添加</strong>。Dim、Kun、Nowledge Mem、Alma、Shelley 和 Avibe 要开着才能修改</td></tr>
-<tr><th scope="row">更多智能体</th><td>Crush、Goose、Kimi Code、jcode、Mistral Vibe、AtomCode、Grok Build、Kigi、Grok App、Reasonix Studio、Mister Morph、Muse Code、PenguinHarness、Hermes Agent、Raycast、DeepSeek Harness 和 DS Bot 在本机时会出现在模型里。<strong>通过 OpenProgram</strong> 把启用的模型加进智能体自己的模型列表，并让它从所选模型开始；它的其他提供商不动，换回它自己的设置会还原它的文件</td></tr>
-<tr><th scope="row">它们的设置</th><td>智能体有的话，模型下方可选思考强度或思考档位，Kimi Code 的子智能体池可同时选多个模型，DeepSeek Harness 还可选它自己的 DeepSeek 模型，<strong>遥测</strong>设为关闭会关掉它发给自己厂商的使用数据，连接与否都生效</td></tr>
-<tr><th scope="row">也用于终端</th><td>把选择写进 <code translate="no">~/.codex/config.toml</code> 或 <code translate="no">~/.claude/settings.json</code>，终端里的 <code translate="no">codex</code> 和 <code translate="no">claude</code> 也用它，Codex 应用也一样：它会列出已启用的模型，并自动用上新的设置。关闭后恢复原来的值。<strong>配置已在别处修改</strong>表示之后有值被改过，它会保持原样。</td></tr>
-<tr><th scope="row">更多应用和 CLI</th><td>Claude Desktop、Claude Science、T3 Code、OpenMausBot、Paseo、NewMax、MiniMax Code、ZCode 和 Kiro Crew 在本机时各占一行：选一个模型，OpenProgram 就把它写进那个应用自己的设置；关闭后恢复原样。Claude Code 的其他配置目录（<code translate="no">~/.claude-work</code> …）各占一行。修改时 NewMax 和 OpenMausBot 须先退出；<strong>重启</strong>会重新打开读过旧设置的应用</td></tr>
+<tr><th scope="row">模型</th><td><strong>客户端默认</strong>（它自己的登录），或<strong>通过 OpenProgram</strong> 使用任一已启用的模型；Claude Code 还可分别指定 Opus、Sonnet、Haiku、Fable 背后的模型和子智能体的模型、在哪里压缩、自动模式和 advisor 用的模型，以及推理强度、权限模式和 OpenProgram 状态栏，这几项关闭后仍保留为你的设置；Codex 可指定子智能体和记忆用的模型，以及<strong>后台压缩</strong>。<strong>找不到命令</strong>表示它的设置目录还在，但命令已不在</td></tr>
+<tr><th scope="row">编辑器和应用</th><td>装了就列出，各自选模型：VS Code、VS Code Insiders、VSCodium、Zoo Code、Zed、Antigravity、Dim、Kun、Nowledge Mem、OpenHanako、Alma、Shelley、miniQ、PI-Desktop。Cursor Private Inference 和 Avibe 是开关。Cindy、AionUi、Cherry Studio 和 Lody 用链接：<strong>在 … 中添加</strong>打开应用确认，有了之后显示<strong>已添加</strong>。Dim、Kun、Nowledge Mem、Alma、Shelley 和 Avibe 要开着才能修改</td></tr>
+<tr><th scope="row">更多智能体</th><td>Crush、Goose、Kimi Code、jcode、Mistral Vibe、AtomCode、Grok Build、Kigi、Grok App、Reasonix Studio、Mister Morph、Muse Code、PenguinHarness、Hermes Agent、Raycast、DeepSeek Harness、DS Bot 和 Bub 在本机时会出现在模型里。<strong>通过 OpenProgram</strong> 把启用的模型加进智能体自己的模型列表，并让它从所选模型开始；它的其他提供商不动，换回它自己的设置会还原它的文件</td></tr>
+<tr><th scope="row">与套餐并列</th><td><strong>登录</strong>让套餐和 OpenProgram 的模型并存。Codex 默认把 Codex 应用的 ChatGPT 模型放在它们旁边；<strong>ChatGPT 账户</strong>和<strong>轮换账户</strong>在 Codex 登录过的账户之间切换，一个用完就交给下一个。Claude Code 选<strong>与 Claude 套餐并列</strong>后，Claude 自家的模型由你自己的 <code translate="no">claude</code> 用它的登录来跑。agy 打开<strong>只切换 agy 的登录</strong>后，<strong>Google 账户</strong>把 agy 和 Antigravity 应用切到另一个 Google 登录</td></tr>
+<tr><th scope="row">它们的设置</th><td>智能体有的话，展开<strong>高级设置</strong>可选思考强度或思考档位，Kimi Code 的子智能体池可同时选多个模型，DeepSeek Harness 还可选它自己的 DeepSeek 模型，<strong>遥测</strong>设为关闭会关掉它发给自己厂商的使用数据，连接与否都生效</td></tr>
+<tr><th scope="row">客户端设置</th><td>在各客户端行选择模型；选<strong>客户端默认</strong>可还原之前的设置。<strong>配置已在别处修改</strong>表示之后有值被改过，它会保持原样。</td></tr>
+<tr><th scope="row">更多应用和 CLI</th><td>Claude Desktop、Claude Science、T3 Code、OpenMausBot、Paseo、NewMax、MiniMax Code、ZCode、Kiro Crew 和 Orca 在本机时各占一行：选一个模型，OpenProgram 就把它写进那个应用自己的设置；关闭后恢复原样。Claude Code 的其他配置目录（<code translate="no">~/.claude-work</code> …）各占一行。修改时 NewMax 和 OpenMausBot 须先退出；<strong>重启</strong>会重新打开读过旧设置的应用，关闭接入后也会提供</td></tr>
+<tr><th scope="row">Orca 和 WSL</th><td>Orca 跟着它运行的 Codex 和 Claude Code 一起接入或断开。在 Windows 上，WSL 发行版里的智能体各占一行</td></tr>
+<tr><th scope="row">退出 OpenProgram 时</th><td><strong>退出时还原智能体</strong>（默认关闭）在 OpenProgram 退出时把每个智能体换回它自己的设置，下次启动时再接上</td></tr>
 <tr><th scope="row">和你的 Claude Desktop 并排</th><td>在 Mac 上，<strong>Runs In</strong>（运行位置）会在 <code translate="no">~/Applications</code> 里建一个 <strong>Claude OpenProgram</strong>：一份跑在 OpenProgram 上的副本，和你自己已登录的 Desktop 并排运行</td></tr>
-<tr><th scope="row">更多智能体</th><td><strong>通过 OpenProgram</strong> 同样适用于下列智能体，写进各自的配置：Qwen Code、Copilot CLI（它自己的提供商）、Command Code、fx、Empryo、nanobot、Paimon、Ante、Cline、Qoder 和 Qoder CN、Open Code Review、Snow CLI、Tuanjie Cowork、OpenPencil、WorkBuddy 和 WorkBuddy AI、CodeBuddy、JetBrains IDE 里的 Copilot、Droid、Obsidian（Copilot for Obsidian）、AstrBot、OpenClaw 和 QwenPaw。只在启动时读设置的应用需要重启；接入 OpenPencil 前先退出它</td></tr>
+<tr><th scope="row">更多智能体</th><td><strong>通过 OpenProgram</strong> 同样适用于下列智能体，写进各自的配置：Qwen Code、Copilot CLI（它自己的提供商）、Command Code、fx、Empryo、nanobot、Paimon、Ante、Cline、Qoder 和 Qoder CN、Open Code Review、Snow CLI、Tuanjie Cowork、OpenPencil、WorkBuddy 和 WorkBuddy AI、CodeBuddy、JetBrains IDE 里的 Copilot、Droid、Obsidian（Copilot for Obsidian）、AstrBot、OpenClaw、QwenPaw 和 oi。只在启动时读设置的应用需要重启；接入 OpenPencil 前先退出它</td></tr>
 <tr><th scope="row">OpenCode 及同类</th><td>OpenCode、OpenChamber、MiMo Code、DevEco Code、JetBrains Air（应用和 IDE）和 OpenBot 会把<strong>通过 OpenProgram</strong>写进它们自己的配置：已启用的模型出现在它们的模型选择器里，选中的就是默认模型。在 Air 里选 <strong>OpenProgram</strong> 智能体；OpenBot 重启后在自己的选择器里列出这些模型</td></tr>
 <tr><th scope="row">Pi 及同类</th><td>Pi、OmO、Prime Agent、mu、StepCode、Aside、Pencil、Craft Agents、MothX、LiveAgent 和 omp（包括 omp 的每个 profile）会把<strong>通过 OpenProgram</strong>写进它们自己的配置，连同思考档位；Pi 和 omp 还可选模型走的协议，omp 还有各角色和 advisor，Aside 还可选写哪个账户。Pencil 和 LiveAgent 在自己的模型选择器里列出这些模型；改 LiveAgent 前先退出它</td></tr>
-<tr><th scope="row">只在终端用的智能体</th><td>终端里的 <strong>Gemini CLI</strong> 也能用任一已启用的模型，这里的 Gemini CLI 对话仍用你自己的 Gemini 登录。<strong>Antigravity CLI</strong>（<code translate="no">agy</code>）也可以：在新终端里输入 <code translate="no">agy</code> 即可；它的卡片还能选推理强度、开关 Fast Tools，agy 没接 OpenProgram 时也能开关。<strong>Cursor CLI</strong> 和 <strong>Devin</strong> 只能在它们自己的模型里选，Devin 还能选推理强度</td></tr>
+<tr><th scope="row">只在终端用的智能体</th><td><strong>Antigravity CLI</strong>（<code translate="no">agy</code>）能使用已启用的模型：在新终端里输入 <code translate="no">agy</code> 即可；它的高级设置还能选推理强度、开关 Fast Tools，agy 没接 OpenProgram 时也能开关。桌面版和 CLI 都存在时两行排在一起；仅安装桌面版时，CLI 显示为未安装且没有操作控件。<strong>Cursor CLI</strong> 和 <strong>Devin</strong> 只能在它们自己的模型里选，Devin 还能选推理强度</td></tr>
 <tr><th scope="row">每个 Harness 一张卡片</th><td>最近 30 天的会话数、Token、输出和按 API 价估算的费用</td></tr>
 <tr><th scope="row">Codex 套餐</th><td>每项额度一条进度条，带重置时间和 credits，取 Codex 最近一次写下的值</td></tr>
 <tr><th scope="row">每日 Token</th><td>每天一根柱，每个 Harness 一种颜色</td></tr>
@@ -35,6 +43,7 @@
 <dt>读取的文件</dt><dd><code translate="no">~/.claude/projects</code>（或 <code translate="no">$CLAUDE_CONFIG_DIR</code>）、其他带会话的 <code translate="no">~/.claude…</code> 文件夹和 Claude 应用的 Cowork 会话；<code translate="no">~/.gemini/antigravity-cli</code> 和 <code translate="no">~/.gemini/antigravity</code>；以及 <code translate="no">~/.codex/sessions</code>、<code translate="no">~/.codex/archived_sessions</code>（或 <code translate="no">$CODEX_HOME</code>）</dd>
 <dt>通过 OpenProgram</dt><dd>Harness 把模型调用发给 OpenProgram 的 Worker，Worker 需要在运行。模型所属的提供商照常计费，这些调用计入 Token 用量。</dd>
 <dt>保留</dt><dd>92 天，Claude Code 删除自己的旧记录后也保留</dd>
-<dt>关闭</dt><dd>页面底部的 <strong>Read Claude Code, Codex and Antigravity sessions</strong>，或 <code translate="no">openprogram config set usage.third_party_harnesses false</code></dd>
+<dt>关闭</dt><dd>会话与用量顶部的 <strong>Read Claude Code, Codex and Antigravity sessions</strong>，或 <code translate="no">openprogram config set usage.third_party_harnesses false</code></dd>
 </dl>
+<p>在 MCP 页展开“OpenProgram 内置服务器”，按服务器勾选使用它的客户端。Codex CLI 和 Codex App 可以分别选择；Claude Code 和 Claude Desktop 可以分别设置。已经连接的客户端会重新写入配置，其他客户端在下次连接时应用。</p>
 <p class="next"><a href="token-tracking.html">Token 统计</a> · <a href="../reference/design/integrations/third-party-harnesses.html">设计</a> · <a href="../reference/design/integrations/harness-engines.html">Harness 引擎</a></p>

@@ -2,6 +2,8 @@
   "id": "example.pdf-editor",
   "title": "PDF editor",
   "description": "Reads and edits the project's PDFs: annotate, reorganise pages, fill forms. Saves only when you say.",
+  "title_zh": "PDF 编辑器",
+  "description_zh": "阅读和编辑项目里的 PDF：批注、重排页面、填写表单。只在你说保存时保存。",
   "icon": "file-pdf",
   "version": "3.1.0",
   "scope": "project",

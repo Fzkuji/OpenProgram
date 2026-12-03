@@ -1,0 +1,118 @@
+<title>安全架构与威胁模型</title>
+<meta name="description" content="OpenProgram 的形式化安全定义、威胁模型、七层纵深防御架构、显式非目标，以及与其他 Agent Harness 的对比。">
+<h1>安全架构与威胁模型</h1>
+
+<p>OpenProgram 将“策略上允许做什么”与“运行中进程能触及什么”分离。本文档给出形式化安全定义，并将现有全部安全防护层收敛于此。</p>
+
+<dl class="pairs">
+<dt>安全模型</dt><dd>控制面认证、身份上限、显式规则、OS 进程隔离、出站 SSRF 校验与仅含元数据的审计事件构成的七层纵深防御。</dd>
+<dt>核心边界</dt><dd>共享用户内核的本地 Agent Harness 不存在“绝对安全”；策略围栏负责降低风险并收窄故障爆炸半径。</dd>
+<dt>统一决策点</dt><dd><code translate="no">openprogram/runtime/permissions/policy.py</code> 在每次工具执行前同步给出唯一裁决。</dd>
+</dl>
+
+<h2 id="security-definition">形式化安全定义与威胁模型</h2>
+<p>在系统安全工程中，“安全”只在四个要素同时明确时才有严谨定义：受保护<strong>资产</strong>、假设的<strong>攻击者与威胁向量</strong>、强制执行的<strong>信任边界</strong>，以及显式声明的<strong>非目标与剩余风险</strong>。</p>
+<p>包括 DeepSeek Harness、Claude Code 与 Codex CLI 在内的前沿 Harness，都明确不宣称本地运行“绝对安全”——应用层规则围栏与共享宿主机内核的 OS 沙箱只能降风险，不能替代虚拟机硬件隔离。</p>
+
+<table class="stack">
+<thead><tr><th scope="col">概念</th><th scope="col">形式化含义</th><th scope="col">对 Harness 架构的约束</th></tr></thead>
+<tbody>
+<tr><th scope="row">致命三要素（Lethal Trifecta）</th><td>当 Agent 同时拥有私密数据读取、不可信外部输入、以及外发通信通道时，即构成自动化的间接提示注入窃密通路。</td><td>同时触及三要素的轮次必须引入人工审批、外发暂扣（Outbound Hold）或 OS 级断网隔离。</td></tr>
+<tr><th scope="row">二选一法则（Rule of Two）</th><td>无人值守的自主 Agent 在无人类确认时，最多只能同时持有致命三要素中的两项。</td><td>常驻检查拦截敏感路径读取；后台助手和定时任务在需要询问时通过 <code translate="no">HELPER_CANNOT_ASK</code> / <code translate="no">NO_ONE_TO_APPROVE</code> 明确失败。</td></tr>
+<tr><th scope="row">控制流与数据流分离（CaMeL）</th><td>现有大模型将系统指令与不可信文本混于同一上下文窗口，因此仅靠提示词护栏或模型分类器只能提供概率性防护。</td><td>必须在模型外部建立确定性策略围栏，并用 OS 沙箱约束不可信子进程的数据流边界。</td></tr>
+<tr><th scope="row">策略围栏 vs. 内核/VM 边界</th><td>策略围栏在调度层拦截工具调用；内核沙箱或虚拟机才在系统调用层约束任意子进程与二进制程序。</td><td>必须保护自身配置与认证令牌不被沙箱内进程篡改或读取，避免其绕过围栏直接调用本地控制面提权。</td></tr>
+</tbody>
+</table>
+
+<h3>资产与威胁向量</h3>
+<table class="stack">
+<thead><tr><th scope="col">保护资产</th><th scope="col">主要威胁向量</th><th scope="col">OpenProgram 核心防线</th></tr></thead>
+<tbody>
+<tr><th scope="row">本地凭据与 Owner 令牌</th><td>提示注入诱导读取 ~/.ssh、.env.* 或 Web 会话令牌</td><td><code translate="no">openprogram/state/sandbox_settings.py</code> 的 <code translate="no">DEFAULT_DENY_READ</code>；<code translate="no">openprogram/runtime/permissions/file_safety.py</code></td></tr>
+<tr><th scope="row">宿主机启动项与 Agent 配置</th><td>篡改 Shell 启动脚本、git hooks 或 OpenProgram 配置以在下一轮逃逸</td><td>不可绕过的 <code translate="no">openprogram/host/sandbox/protected_writes.py</code>；<code translate="no">framework_permission_settings</code> 拒绝策略修改</td></tr>
+<tr><th scope="row">Worker HTTP/WebSocket 控制面</th><td>本机其他进程或恶意网页跨站伪造 Owner 指令</td><td><code translate="no">openprogram/host/security/remote_access.py</code> 的 Owner 令牌与来源白名单校验</td></tr>
+<tr><th scope="row">工作区文件与目录</th><td>复合 Shell 链、包装命令绕过、符号链接竞争、破坏性删除</td><td><code translate="no">openprogram/runtime/permissions/rule.py</code> 复合拆段；<code translate="no">openprogram/host/sandbox/recoverable_delete.py</code></td></tr>
+<tr><th scope="row">外部账号与出站网络目标</th><td>未确认发送邮件/消息，或经重定向 SSRF 访问内网与元数据服务</td><td><code translate="no">hold_outbound</code> 外发暂扣；<code translate="no">openprogram/host/security/url_policy.py</code> 与 <code translate="no">safe_http.py</code></td></tr>
+</tbody>
+</table>
+
+<h3>三层强制执行梯度</h3>
+<table class="stack">
+<thead><tr><th scope="col">执行层级</th><th scope="col">实现机制</th><th scope="col">边界与逃逸假设</th></tr></thead>
+<tbody>
+<tr><th scope="row">第一级：策略围栏（Policy Fence）</th><td>进程内身份校验、权限规则、Plan 只读模式、Safe HTTP、Auto 审查</td><td>在派生子进程前拦截越权工具调用与非法参数；不独立防住已放行二进制的任意系统调用。</td></tr>
+<tr><th scope="row">第二级：OS 进程 containment</th><td>macOS Seatbelt 与 Linux/WSL2 bubblewrap 沙箱</td><td>在内核层将命令限制于允许目录、屏蔽敏感读取并通过受管代理控制域名出站；仍与宿主机共享内核。</td></tr>
+<tr><th scope="row">第三级：强计算隔离</th><td>独立 Docker 容器或远程 SSH 虚拟机/物理机</td><td>持续处理不可信代码仓库或无人值守高危任务时使用，彻底隔离开日常工作机与用户密钥。</td></tr>
+</tbody>
+</table>
+
+<h2 id="seven-layers">纵深防御七层架构</h2>
+<p>OpenProgram 采用七层防御叠加设计，确保单层策略（例如模型分类器或可配置规则）失守时不会直接暴露宿主机控制权。</p>
+
+<table class="stack">
+<thead><tr><th scope="col">层级</th><th scope="col">核心职责</th><th scope="col">权威实现与专题文档</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. 入口与控制面认证</th><td>Owner 持票令牌、回环与跨域 Origin 拦截、禁止 Agent 通过框架命令自改权限配置</td><td><code translate="no">openprogram/host/security/remote_access.py</code>、<code translate="no">openprogram/runtime/permissions/refusal.py</code>（<a href="../../ui/remote-web-access.zh.html">远程 Web 访问</a>）</td></tr>
+<tr><th scope="row">2. 主体身份与委托降权</th><td>Principal 校验、已配对渠道能力封顶、非 Owner 与常驻检查限制、子 Agent 单调不扩权快照</td><td><code translate="no">openprogram/runtime/permissions/authority.py</code>、<code translate="no">identity.py</code>、<code translate="no">delegation.py</code></td></tr>
+<tr><th scope="row">3. 权限决策、规则与预设</th><td>唯一 13 步裁决、复合命令 deny/ask 拆段、域名与 MCP 通配符、安全预设、Auto 审查、外发暂扣</td><td><code translate="no">openprogram/runtime/permissions/policy.py</code>、<code translate="no">rule.py</code>、<code translate="no">presets.py</code>（<a href="permission-decision.zh.html">权限判定</a>、<a href="outbound-hold.zh.html">外发暂扣</a>）</td></tr>
+<tr><th scope="row">4. 文件安全、锁定写与回收站</th><td>危险文件与目录检测、Windows 路径绕过识别、只读引用保护、TOCTOU 文件锁写入、每次运行回收站</td><td><code translate="no">openprogram/runtime/permissions/file_safety.py</code>、<code translate="no">approvals/file_state.py</code>（<a href="recoverable-delete.zh.html">可恢复删除</a>）</td></tr>
+<tr><th scope="row">5. OS 进程沙箱</th><td>Seatbelt / bubblewrap 隔离、不可配置保护写路径、凭据环境变量过滤、高危守护进程 socket 屏蔽、域名代理映射与显式提权</td><td><code translate="no">openprogram/host/sandbox/__init__.py</code>、<code translate="no">protected_writes.py</code>（<a href="sandbox-architecture.zh.html">执行身份与沙箱</a>）</td></tr>
+<tr><th scope="row">6. 出站 SSRF、系统访问与依赖</th><td>50 类出站消费者注册表、固定 IP 拨号、macOS TCC 统一注册表、依赖版本边界门禁</td><td><code translate="no">openprogram/host/security/safe_http.py</code>、<code translate="no">openprogram/host/system_access/</code>（<a href="ssrf-protection.zh.html">SSRF 防护</a>、<a href="system-access.zh.html">系统访问</a>、<a href="../../security/dependency-security.zh.html">依赖安全</a>）</td></tr>
+<tr><th scope="row">7. 安全态势与元数据审计</th><td>实时安全态势体检、仅含元数据的安全事件流（<code translate="no">security.permission_denied</code>）、网页端与 CLI 审计日志面板</td><td><code translate="no">openprogram/runtime/permissions/audit.py</code>、<code translate="no">openprogram/runtime/events/registry.py</code></td></tr>
+</tbody>
+</table>
+
+<details>
+<summary>关键防御细节：规则防绕过、预设基线与控制面锁定</summary>
+<ul>
+<li><strong>控制面防自改：</strong>Agent 无法通过框架命令修改 <code translate="no">permission_mode</code>、<code translate="no">permission_rules</code>、<code translate="no">tools.default_permission_mode</code>、应用预设或改写沙箱开关（<code translate="no">openprogram/runtime/permissions/refusal.py</code> 中的 <code translate="no">framework_permission_settings</code>）；沙箱同时禁止读取 ~/.openprogram/web/** 与 ~/.openprogram-*/web/** 下的 Owner 登录令牌。</li>
+<li><strong>复合 Shell 与包装命令防绕过：</strong><code translate="no">openprogram/runtime/permissions/rule.py</code> 对 <code translate="no">deny</code> 与 <code translate="no">ask</code> 规则按分隔符、换行、子 shell 与命令替换拆段，剥离透明包装（env、command、exec、nohup、sudo、xargs）及二进制目录前缀，同时对 <code translate="no">allow</code> 保持严格不放宽。</li>
+<li><strong>默认 Auto 档与预设基线：</strong>产品开箱默认为 <code translate="no">auto</code>（后台分类审查，设置页保持无告警干扰），Owner 可在实例或项目级设为 <code translate="no">bypass</code>；<code translate="no">openprogram/runtime/permissions/presets.py</code> 提供含 deny/ask/allow 的 <code translate="no">standard</code>、<code translate="no">strict</code> 与 <code translate="no">readonly</code> 预设。</li>
+<li><strong>规则沙盘、安全态势与审计隐私：</strong><code translate="no">explain_rules</code> 驱动网页端规则沙盘测试与 <code translate="no">openprogram permissions check</code>；<code translate="no">security_posture_summary</code> 与 <code translate="no">read_security_audit_events</code> 在“设置 &gt; 通用”与 CLI（<code translate="no">status</code> / <code translate="no">audit</code>）展示安全体检与仅含元数据的 <code translate="no">security.permission_denied</code> 审计流。</li>
+<li><strong>高危守护进程 socket 与 Hook 归因：</strong>未提权沙箱屏蔽宿主机高危本地守护进程 UNIX socket（Docker、Podman、containerd、GPG/SSH agent），且命名 Gate 会在 <code translate="no">refusal.hook</code> 拒绝文本中附带触发的 Hook 名称。</li>
+</ul>
+</details>
+
+<h2 id="guarantees-and-limits">安全保证、非目标与推荐运行模式</h2>
+<table class="stack">
+<thead><tr><th scope="col">安全保证或限制</th><th scope="col">适用范围与前提条件</th></tr></thead>
+<tbody>
+<tr><th scope="row">确定性拒绝与 Plan 只读承诺</th><td>显式 <code translate="no">deny</code> 规则、<code translate="no">Plan</code> 写拦截与身份上限在 <code translate="no">bypass</code> 模式下依然生效。</td></tr>
+<tr><th scope="row">非目标：共核场景下绝对免疫</th><td>本地沙箱与宿主机共享内核；若 Owner 同时选择 <code translate="no">bypass</code> 且关闭沙箱，则等同 Owner 本地完整权限。</td></tr>
+<tr><th scope="row">非目标：单上下文提示注入绝对免疫</th><td>单一 LLM 上下文窗口仍可能被诱导误用已授权工具，需依赖规则、审批、外发暂扣与沙箱约束影响范围。</td></tr>
+<tr><th scope="row">非目标：Owner 自行信任的外部组件</th><td>Owner 配置的 MCP 服务器、第三方 CLI 与显式放行的提权命令运行在 Owner 授予的信任边界内。</td></tr>
+<tr><th scope="row">平台级实现边界</th><td>Linux bubblewrap 仅屏蔽已存在的具体路径而不支持中间通配符；可恢复删除 shim 不拦截直接系统调用或显式 /bin/rm 路径。</td></tr>
+</tbody>
+</table>
+
+<h3>推荐运行配置矩阵</h3>
+<table class="stack">
+<thead><tr><th scope="col">使用场景</th><th scope="col">推荐模式与策略预设</th><th scope="col">推荐沙箱与隔离方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">日常可信仓库开发</th><td><code translate="no">bypass</code> 或 <code translate="no">auto</code> + <code translate="no">standard</code> 预设</td><td><code translate="no">sandbox.mode = auto</code>（或按对话开启 Sandbox 开关）</td></tr>
+<tr><th scope="row">不可信开源仓库或外部 PR 审查</th><td><code translate="no">ask</code> + <code translate="no">strict</code> 或 <code translate="no">readonly</code> 预设</td><td><code translate="no">sandbox.mode = workspace-write</code>，断网或启用 macOS <code translate="no">sandbox.network_domains</code></td></tr>
+<tr><th scope="row">长时无人值守或高危自动化</th><td>全局 <code translate="no">strict</code> 预设 + 开启 <code translate="no">hold_outbound</code></td><td>专用 Docker 容器或远程 SSH 独立主机（<a href="../execution/control.zh.html">运行控制与机器</a>）</td></tr>
+</tbody>
+</table>
+
+<h2 id="peer-comparison">与其他 Agent Harness 对比</h2>
+<table class="stack">
+<thead><tr><th scope="col">框架</th><th scope="col">宣称边界模型</th><th scope="col">与 OpenProgram 的关键对比</th></tr></thead>
+<tbody>
+<tr><th scope="row">DeepSeek Harness</th><td>策略围栏（dsh-fs-sandbox / dsh-bash-sandbox），明确承认共享内核下非绝对安全</td><td>威胁模型一致；OpenProgram 额外对沙箱屏蔽 Owner Web 令牌读取，并从控制面禁止 Agent 自改权限规则。</td></tr>
+<tr><th scope="row">Claude Code</th><td>五档模式 + <code translate="no">deny &gt; ask &gt; allow</code> + Seatbelt/bubblewrap + Auto 分类</td><td>决策顺序、复合命令 deny 拆段、domain: 与 MCP 通配符对齐；OpenProgram 额外提供外发暂扣与可恢复删除。</td></tr>
+<tr><th scope="row">OpenAI Codex CLI</th><td>执行策略与审批策略分离、workspace-write 沙箱与提权重试</td><td>设计一脉相承；OpenProgram 补齐了全局/项目混合预设、规则沙盘以及 50 类注册表的出站 SSRF 防护。</td></tr>
+<tr><th scope="row">Gemini CLI / CaMeL</th><td>工具审批与控制流/数据流分离理论研究</td><td>OpenProgram 将确定性规则/SSRF 门禁与 OS 进程隔离、实时沙盘测试结合在同一运行时内。</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">实现状态</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">模块</th><th scope="col">当前状态</th></tr></thead>
+<tbody>
+<tr><th scope="row">已实现</th><td>认证 Web/WS 控制面、七层权限与身份管线、复合 Shell deny/ask 拆段、<code translate="no">web_fetch</code> 域名规则、MCP/工具通配符、<code translate="no">standard</code>/<code translate="no">strict</code>/<code translate="no">readonly</code> 预设、设置 &gt; 通用全局安全策略与态势/审计日志界面、带令牌读取与高危守护 socket 屏蔽的 Seatbelt/bubblewrap 沙箱、50 类消费端 SSRF 校验、可恢复删除、Hook 归因名称以及 <code translate="no">security.permission_denied</code> 审计。</td></tr>
+<tr><th scope="row">未完成 / 平台限制</th><td>Windows 原生 AppContainer 进程沙箱（当前依赖路径安全校验与 WSL2 委托）、Linux bubblewrap 动态深层通配符屏蔽，以及非 macOS 平台的域名代理白名单。</td></tr>
+</tbody>
+</table>
+
+<p class="next"><a href="permission-decision.zh.html">权限判定与拒绝</a> · <a href="sandbox-architecture.zh.html">执行身份与沙箱</a> · <a href="ssrf-protection.zh.html">SSRF 防护</a> · <a href="system-access.zh.html">统一系统访问</a> · <a href="outbound-hold.zh.html">外发暂扣</a> · <a href="recoverable-delete.zh.html">可恢复删除</a> · <a href="../../../../capabilities/permissions.zh.html">用户权限指南</a></p>

@@ -41,7 +41,7 @@
 <tbody>
 <tr><th scope="row">Mechanism</th><td>ZCode, the highest pass rate: before ending, check the last paragraph; if it is a plan or a promise, do that work now. The user cannot answer mid-task, so no "Want me to…?". Hermes Agent sends keep-working blocks to GLM, DeepSeek, Muse and Kimi by model name. Alma continues an unfinished turn up to 10 times</td></tr>
 <tr><th scope="row">Source</th><td>ZCode <code translate="no">CLI/core/src/context/dynamic-sections.ts</code>; Hermes Agent <code translate="no">agent/prompt_builder.py</code>; Alma <code translate="no">ALMA_MAX_AUTO_CONTINUE</code></td></tr>
-<tr><th scope="row">OpenProgram</th><td>"Finishing work" forbids stopping while work is owed, and before ending the turn the model reads its last paragraph: a plan, next steps or a promise that waits on no one is done now with tool calls. <code translate="no">runtime/context/prompt_assembly/guides/base.md</code> · <code translate="no">runtime/agent/loop/loop.py</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td>"Finishing work" forbids stopping while work is owed, and before ending the turn the model reads its last paragraph: a plan, next steps or a promise that waits on no one is done now with tool calls. <code translate="no">runtime/context/prompt_assembly/guides/base.md</code> · <code translate="no">runtime/agent/loop/runner.py</code></td></tr>
 <tr><th scope="row">Assessment</th><td>Done: ZCode's trigger, as a prompt rule; the loop still continues on its own only after a length or empty stop</td></tr>
 </tbody>
 </table>

@@ -98,7 +98,7 @@ def test_a_stored_key_a_variable_also_holds_is_listed_once_and_outlives_it(tmp_p
                                            payload=CredentialData(kind="api_key", auth_value=ENV_VALUE)))
     assert [c.id for c in store.get("openai").credentials] == [kept.id]
     monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-other-0009")
-    assert sorted(c.id for c in store.get("openai").credentials) == sorted([kept.id, "env:OPENAI_API_KEY"])
+    assert [c.id for c in store.get("openai").credentials] == [kept.id]
     monkeypatch.delenv("OPENAI_API_KEY")
     assert [c.id for c in store.get("openai").credentials] == [kept.id]
 

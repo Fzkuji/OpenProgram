@@ -40,6 +40,13 @@ def _is_root(graph: Graph, node_id: str) -> bool:
     return bool(n is not None and (n.metadata or {}).get("display") == "root")
 
 
+def is_spawn_branch_root(meta: dict | None) -> bool:
+    """Whether node metadata marks the root of an isolated spawn branch."""
+    if not isinstance(meta, dict):
+        return False
+    return bool(meta.get("spawn_branch_root")) or meta.get("source") == "agent_spawn"
+
+
 def render_spine(graph: Graph, head_id: str) -> list[str]:
     """The predecessor chain from ``head_id`` back to its branch
     terminus, oldest first (dag/overview.md §3 read invariant).
@@ -107,8 +114,7 @@ def render_path(graph: Graph, head_id: str) -> list[str]:
                 if cid in members:
                     continue
                 child = graph.nodes.get(cid)
-                if child is not None and (child.metadata or {}).get(
-                        "spawn_branch_root"):
+                if child is not None and is_spawn_branch_root(child.metadata):
                     continue
                 members.add(cid)
                 stack.append(cid)
@@ -194,7 +200,7 @@ def render_context(
         # fallback only serves single-branch graphs.
         candidates = [
             n for n in graph.nodes.values()
-            if n.seq <= head_seq and not n.caller
+            if n.seq <= head_seq and n.id != "ROOT" and (not n.caller or n.caller == "ROOT")
         ]
         if not candidates:
             return []

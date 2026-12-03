@@ -5,7 +5,7 @@ import json
 import pytest
 
 from openprogram.runtime.permissions.authority import local_owner_authority, owner_authority
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
 from openprogram.runtime.permissions import permission_state, update_permission, PermissionUpdateError
 from openprogram.models.providers.types import AgentTool, AgentToolResult

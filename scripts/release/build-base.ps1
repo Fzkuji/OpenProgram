@@ -1,10 +1,12 @@
-# The one recipe for the dependency layers: Python packages, Playwright and Git.
+# The one recipe for the dependency layers: Python packages and Git. No base
+# carries a browser: the worker downloads Playwright's Chromium on request
+# (openprogram/host/resources/background_browser.py).
 #
 #   build-base.ps1 -Dest DIR [-CloneFrom BASE]
 #     A complete base for a version store. Layers whose pins are unchanged are
 #     copied from BASE; only a changed Python pin runs `uv python install`.
 #   build-base.ps1 -EmbeddedRuntime DIR -PythonBin BIN
-#     Only the package, browser and Git layers, into a complete runtime.
+#     Only the package and Git layers, into a complete runtime.
 #     build-product-runtime.ps1 calls this.
 param(
     [string]$Dest = "",
@@ -35,7 +37,7 @@ function Install-Packages {
     param([string]$Verb, [string]$Python, [string]$Requirements)
 
     Invoke-Native $Uv export --project $RepoRoot --frozen --no-dev `
-        --extra all --extra search --no-emit-project --output-file $Requirements
+        --extra all --no-emit-project --output-file $Requirements
     # Wheels only, picked for the target rather than this runner; runtime-wheels.py
     # names the few packages this target builds from source (sourceBuilds).
     $TargetArgs = @(& $Python -I (Join-Path $RepoRoot "scripts\release\runtime-wheels.py") uv-args)
@@ -46,19 +48,6 @@ function Install-Packages {
     Invoke-Native $Uv pip $Verb --python $Python --strict --break-system-packages `
         --require-hashes @TargetArgs @Source
     Invoke-Native $Python -I (Join-Path $RepoRoot "scripts\release\trim-runtime.py") packages $Python
-}
-
-function Install-Browsers {
-    param([string]$Python, [string]$Browsers)
-
-    $PreviousBrowserPath = $env:PLAYWRIGHT_BROWSERS_PATH
-    $env:PLAYWRIGHT_BROWSERS_PATH = $Browsers
-    try {
-        # Every launch asks for the full browser first; the headless shell would ship unused.
-        Invoke-Native $Python -m playwright install chromium --no-shell
-    } finally {
-        [Environment]::SetEnvironmentVariable("PLAYWRIGHT_BROWSERS_PATH", $PreviousBrowserPath, "Process")
-    }
 }
 
 $ProductConfig = Join-Path $RepoRoot "scripts\release\product-runtime.json"
@@ -89,7 +78,6 @@ function Install-Git {
 if ($EmbeddedRuntime) {
     if (-not $PythonBin) { throw "-EmbeddedRuntime needs -PythonBin" }
     Install-Packages install $PythonBin (Join-Path $EmbeddedRuntime "product-requirements.txt")
-    Install-Browsers $PythonBin (Join-Path $EmbeddedRuntime "assets\playwright")
     Install-Git (Join-Path $EmbeddedRuntime "git") $PythonBin
     exit 0
 }
@@ -100,9 +88,6 @@ if (Test-Path -LiteralPath $Dest) { throw "base staging already exists: $Dest" }
 $PythonPin = [string]$Product.python
 $UvPin = [string]$Product.uv
 if ((& $Uv --version).Split(" ")[1] -ne $UvPin) { throw "uv version mismatch: expected $UvPin" }
-$LockText = Get-Content -LiteralPath (Join-Path $RepoRoot "uv.lock") -Raw -Encoding UTF8
-if ($LockText -notmatch '(?m)^name = "playwright"\r?\nversion = "([^"]+)"') { throw "uv.lock has no playwright" }
-$PlaywrightPin = $Matches[1]
 $Node = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
 if (-not $Node) { throw "missing build command: node.exe" }
 $NodePin = (& $Node --version)
@@ -157,12 +142,6 @@ Set-Content -LiteralPath $DocsOnly -Value $Lines -Encoding ascii
 Remove-Item -LiteralPath $DocsAll -Force
 Invoke-Native $Uv pip install --python $BasePython --break-system-packages --no-deps --require-hashes --requirements $DocsOnly
 
-$Browsers = Join-Path $Dest "assets\playwright"
-if (Test-Pin playwright $PlaywrightPin) {
-    Copy-Item -LiteralPath (Join-Path $CloneFrom "assets\playwright") -Destination $Browsers -Recurse
-} else {
-    Install-Browsers $BasePython $Browsers
-}
 Copy-Item -LiteralPath $(if (Test-Pin node $NodePin) { Join-Path $CloneFrom "bin\node.exe" } else { $Node }) -Destination (Join-Path $Dest "bin\node.exe")
 # npm sits beside node.exe, where npm.cmd looks for it.
 $NpmSource = if (Test-Pin npm $NpmPin) { Join-Path $CloneFrom "bin\node_modules\npm" } else { Join-Path (Split-Path -Parent $Node) "node_modules\npm" }
@@ -189,6 +168,6 @@ Copy-Item -LiteralPath $ProductConfig -Destination (Join-Path $Dest "product-run
 Copy-Item -LiteralPath (Join-Path $RepoRoot "uv.lock") -Destination (Join-Path $Dest "product-uv.lock")
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "verify-product-runtime.py") -Destination (Join-Path $Dest "bin\verify-product-runtime.py")
 
-@{ schema = "1"; python = $PythonPin; uv = $UvPin; playwright = $PlaywrightPin; node = $NodePin; npm = $NpmPin; git = $GitPin; gitBash = $GitBash } |
+@{ schema = "1"; python = $PythonPin; uv = $UvPin; node = $NodePin; npm = $NpmPin; git = $GitPin; gitBash = $GitBash } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Dest "base.json") -Encoding ascii
 Write-Host "Prepared base at $Dest"

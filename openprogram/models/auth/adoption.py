@@ -3,8 +3,7 @@
 Other CLIs' login files (Codex, Qwen, GitHub) are *sources*; adopting one
 adds its credential to the provider's list, or renews the row of the same
 account. ``openprogram providers adopt`` and ``/api/providers/adopt_all``
-use these functions. A provider's key environment variables need no
-adopting: each set one is already a read-only row (``store.env_rows``).
+use these functions. Environment keys are imported at profile initialization.
 """
 from __future__ import annotations
 

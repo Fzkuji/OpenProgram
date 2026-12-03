@@ -10,7 +10,7 @@ from tests.support.thread_scope import fake_threads_started_by
 
 @pytest.fixture
 def owner_turn_env(monkeypatch):
-    import openprogram.runtime.agent.turn_request as agent_turn_request
+    import openprogram.runtime.agent.turns.request as agent_turn_request
     import openprogram.runtime.conversation.turn_admission.owner_turn as owner_turn
     from openprogram.interfaces.server import server as _s
 

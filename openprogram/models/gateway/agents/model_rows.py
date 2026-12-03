@@ -31,9 +31,14 @@ def unprefixed(value: str) -> str:
 
 
 def window(model: dict[str, Any], default: int = 0) -> int:
-    """The model's context window, ``default`` when the catalog doesn't know it."""
+    """The model's context window, ``default`` when the catalog doesn't know
+    it; either held to the longest context set for every model
+    (``context_cap``, magpie ``Settings.Capped`` and ``unknownWindow``)."""
+    from . import context_cap
     value = model.get("context_window")
-    return int(value) if isinstance(value, (int, float)) and value > 0 else default
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return context_cap.capped(int(value))
+    return context_cap.unknown_window(default)
 
 
 def max_tokens(model: dict[str, Any], default: int = 0) -> int:
@@ -199,3 +204,41 @@ def choice(agent_id: str, words: Callable[[dict[str, str]], list[str]]) -> Calla
 def fixed(*words: str) -> Callable[[], list[tuple[str, str]]]:
     """A choice field's ``options`` of the same words whatever is picked."""
     return lambda: [(word, word) for word in words]
+
+
+# The models picked for one agent (magpie ``ListsModels``, ``sharedModels``)
+
+#: The key of the multi field that holds the models picked for an agent.
+LISTED_KEY = "listed_models"
+
+
+def listed_field() -> Any:
+    """The "Models" multi field: which of the enabled models the agent is shown
+    (magpie's Models button on a row whose agent ``ListsModels``). Unset, it is
+    shown every enabled model."""
+    from .base import Field
+
+    def options() -> list[tuple[str, str]]:
+        from ..conversion import enabled_model_refs
+        return [(row["id"], name(row)) for row in enabled_model_refs()]
+    return Field(LISTED_KEY, "Models", quiet=True, options=options, multi=True)
+
+
+def provider_field(note: str) -> Any:
+    """The "Provider" choice of an agent OpenProgram is turned on in as one
+    provider (magpie's ``provider`` field of Avibe and Claude Science): its
+    one option, OpenProgram, carries ``note``, what turning it on does, shown
+    before connecting (magpie ``Option.Note``)."""
+    from .base import Field
+    return Field("provider", "Provider", options=lambda: [(PROVIDER_ID, PROVIDER_NAME, note)])
+
+
+def listed(values: dict[str, str], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``rows`` as the agent is shown them: only those picked in its Models
+    field, in the catalog's order, else every row. A pick no longer enabled
+    is left out; none left of the picks is every row again."""
+    picks = [line.strip() for line in (values.get(LISTED_KEY) or "").splitlines() if line.strip()]
+    if not picks:
+        return rows
+    chosen = [row for row in rows if row["id"] in picks]
+    return chosen or rows

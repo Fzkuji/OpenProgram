@@ -137,7 +137,7 @@ class TurnBench:
         return scripted
 
     def turn(self, text: str, *replies: AssistantMessage, session_id: str = "c1", **request):
-        from openprogram.runtime.agent import turn_request
+        from openprogram.runtime.agent.turns import request as turn_request
         from openprogram.runtime.conversation import turn_runtime as D
 
         self.replies.extend(replies)

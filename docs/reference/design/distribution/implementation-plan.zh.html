@@ -64,7 +64,7 @@
 <details>
 <summary><code translate="no">verify-product-runtime.py</code> 检查什么</summary>
 <ul>
-<li>启动无头 Chromium 页面；产物只有在 <code translate="no">--allow-deferred-browser</code> 下才能把 <code translate="no">browser_probe</code> 记为 deferred。终端安装在缺少 Chromium 系统库的 Linux 上传这个参数，启动 Chromium 留到浏览器工具首次使用。</li>
+<li>启动 Playwright driver，不启动浏览器：运行时不带浏览器，Chromium 在<strong>设置 &gt; 功能</strong>里下载。</li>
 <li>每次启动都先要完整浏览器，所以 macOS 和 Windows 的运行时只带它一份；Linux 另带 headless shell，它需要的系统库更少，裸服务器上启动的就是它。</li>
 <li>构建时（<code translate="no">--write</code>、<code translate="no">--probe-only</code>）读取每个 Mach-O 和 ELF 文件的加载命令：从运行时和系统之外加载的库（例如 runner 上 Homebrew 的 OpenSSL），或要求比 <code translate="no">macosMinimum</code> 更新的 macOS 的文件，都让构建失败。它自己解析文件，不需要 <code translate="no">otool</code>。</li>
 <li>导入 channel 和 search 依赖，检查 Web 资源。</li>
@@ -94,7 +94,7 @@
 <tr><th scope="row">构建用的 profile</th><td>自更新构建有自己的 <code translate="no">HOME</code>、<code translate="no">USERPROFILE</code>、<code translate="no">LOCALAPPDATA</code> 和 <code translate="no">APPDATA</code>；缺了后两个，PowerShell 会把模块缓存写进工作树，下一次构建就以有未提交改动拒绝</td></tr>
 <tr><th scope="row">源码构建</th><td>只有 <code translate="no">product-runtime.json</code> 里 <code translate="no">sourceBuilds</code> 列出的包，各自链接所在构建线准备的静态库：Intel macOS 上的 cryptography（没有 x86_64 wheel；<code translate="no">prepare-macos-native-deps.sh</code> 用 vcpkg 为 macOS 13.5 构建静态 OpenSSL），以及 Windows on Arm 上的四个包。列出的包一旦有了 wheel，检查就失败</td></tr>
 <tr><th scope="row">最旧的 macOS</th><td>13.5，因为 Playwright 自带的 Node 需要它；App 的 <code translate="no">LSMinimumSystemVersion</code>（electron-builder 的 <code translate="no">minimumSystemVersion</code>）和安装页写的一样，终端安装程序拒绝更旧的 Mac 并说明去哪里更新</td></tr>
-<tr><th scope="row">Intel macOS 与 torch</th><td>没有打过补丁的 torch wheel，所以 <code translate="no">embedding</code> extra 排除该平台</td></tr>
+<tr><th scope="row">Intel macOS 与 embedding</th><td>语义检索用 ONNX Runtime 而不是 torch；1.23.2 是最后一个有 Intel wheel 的版本，<code translate="no">embedding</code> extra 固定它</td></tr>
 <tr><th scope="row">架构命名</th><td>运行时归档用 <code translate="no">x86_64</code>，electron-builder 用 <code translate="no">x64</code>（<code translate="no">release-matrix.py</code>）</td></tr>
 <tr><th scope="row">运行时 manifest</th><td>格式化 JSON，shell 解析容忍空白</td></tr>
 <tr><th scope="row"><code translate="no">pypdf</code>、<code translate="no">rich</code></th><td>锁定的基础依赖；Ink 启动失败时进入捆绑的 Rich REPL</td></tr>

@@ -604,7 +604,7 @@ def _run_prompt_turn(
                         context = render_context(memory_refs)
                     if context:
                         prompt = f"{prompt}\n\n{context}"
-                from openprogram.runtime.agent.turn_request import TurnRequest
+                from openprogram.runtime.agent.turns.request import TurnRequest
                 from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
                 from openprogram.runtime.conversation.surface_context import window_context
                 from openprogram.runtime.permissions.rule import load_merged_rules

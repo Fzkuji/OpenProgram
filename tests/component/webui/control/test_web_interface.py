@@ -65,7 +65,7 @@ def test_framework_web_commands_name_a_tab_of_the_browser_target(monkeypatch, st
 
 def test_a_run_with_no_window_does_not_command_the_users_window(monkeypatch):
     """A scheduled run names no window; the one open window is the user's and stays as it is."""
-    from openprogram.runtime.agent.turn_request import TurnRequest, reset_turn_request, set_turn_request
+    from openprogram.runtime.agent.turns.request import TurnRequest, reset_turn_request, set_turn_request
     sent = []
     monkeypatch.setattr('openprogram.programs._host.framework.client.require_owner', lambda: None)
     monkeypatch.setattr('openprogram.programs._authoring.application_client.request',

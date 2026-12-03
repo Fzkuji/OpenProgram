@@ -95,13 +95,15 @@ export function SettingsSection({
   children: ReactNode;
   className?: string;
 }) {
+  const heading = Boolean(title || description || action);
   return (
     <section className={cn("flex flex-col gap-4", className)}>
-      {title || description || action ? (
-        <SettingsHeading title={title} description={description} action={action} />
-      ) : null}
-      {/* As the Claude app: no box, a line only between rows. */}
-      <div className="flex flex-col divide-y divide-border [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">{children}</div>
+      {heading ? <SettingsHeading title={title} description={description} action={action} /> : null}
+      {/* As the Claude app: no box, a line only between rows. Under a heading the first row keeps its
+          top padding, so the heading stands apart from the rows it names. */}
+      <div className={cn("flex flex-col divide-y divide-border [&>*:last-child]:pb-0", !heading && "[&>*:first-child]:pt-0")}>
+        {children}
+      </div>
     </section>
   );
 }

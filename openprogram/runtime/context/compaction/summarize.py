@@ -6,11 +6,15 @@ summarized; an unavailable summarizer leaves the original history intact.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
+_log = logging.getLogger(__name__)
+
+from openprogram.runtime.context.compaction.bounded_summary import SummaryIncomplete
 from openprogram.runtime.context.compaction.prompts import (
     FORK_SUMMARY_PROMPT,
     NUDGE,
@@ -39,10 +43,6 @@ DEFAULT_MIN_PROMPT_RATIO = 0.25         # OR ≥ 25% of window — whichever sma
 #: (Claude Code's MAX_OUTPUT_TOKENS_FOR_SUMMARY). A summary that reaches its
 #: cap is incomplete and fails rather than being kept.
 DEFAULT_MAX_SUMMARY_TOKENS = 20_000
-
-
-class SummaryIncomplete(ValueError):
-    """A summary reply left out a required section, after one reminder."""
 
 
 @dataclass
@@ -134,12 +134,21 @@ class Summarizer:
         prefix_tokens = sum(_message_tokens(m) for m in prefix)
 
         try:
+            text: Optional[str] = None
             if fork is not None:
                 from openprogram.runtime.context.compaction.fork import summarize_by_fork
-                text = await summarize_by_fork(
-                    fork, model, prompt=FORK_SUMMARY_PROMPT, nudge=NUDGE,
-                    max_tokens=self.max_summary_tokens, cancel_event=cancel_event)
-            else:
+                try:
+                    text = await summarize_by_fork(
+                        fork, model, prompt=FORK_SUMMARY_PROMPT, nudge=NUDGE,
+                        max_tokens=self.max_summary_tokens, cancel_event=cancel_event)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as fork_err:  # noqa: BLE001
+                    _log.warning(
+                        "forked summary failed (%s); falling back to text summary",
+                        fork_err,
+                    )
+            if text is None:
                 text = await self._llm_summary(
                     prefix=prefix,
                     model=model,

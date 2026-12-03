@@ -40,6 +40,7 @@
 <tr><th scope="row">Partial recovery, <code translate="no">openai_codex.py</code></th><td>A transient break after content finalizes the turn; permanent failures still fail</td></tr>
 <tr><th scope="row">openai-completions retry</th><td>After <code translate="no">EventStart</code>, before content: a retryable <code translate="no">APIError</code>, including xAI's status-less <code translate="no">Internal error during token generation</code>, reopens on the same model. Otherwise the outer handler records cooldown and re-raises.</td></tr>
 <tr><th scope="row">gemini_cli</th><td>Same client and timeouts</td></tr>
+<tr><th scope="row">Remote OpenProgram addresses, <code translate="no">streaming/stream.py</code></th><td>A provider that is another computer's OpenProgram with several addresses: a turn goes first to the one that last answered and moves to the next only when no connection was made; any answer, an error included, is the remote's (<code translate="no">catalog/remote_port.py</code>)</td></tr>
 </tbody>
 </table>
 
@@ -129,6 +130,7 @@
 <tbody>
 <tr><th scope="row">Implemented</th><td>Classifier, retry and backoff, timeouts, shared client, keepalive, IPv4 switch, rate-limit parsing, opt-in failover, pre-content retry for Codex, OpenAI Responses and completions. The SDKs' own retries are off (<code translate="no">max_retries=0</code>); the credential layer retries and switches keys. Partial recovery: Codex only.</td></tr>
 <tr><th scope="row">Credentials</th><td>Every request goes through <code translate="no">streaming/credential_failover.py</code>: a limited or refused credential is held and the next is tried. A sole credential cools like any other; the request waits up to 60 s for it with a notice, else fails saying when it is back.</td></tr>
+<tr><th scope="row">Refused level, held agent</th><td>A sign-in's 400 refusing the reasoning level is no fault: the next credential that may take it is tried, and with none left the error names the levels it takes. An agent held to one credential never moves to the provider's other keys (<a href="../auth/unified-account-management.html">Provider keys and failover</a>).</td></tr>
 <tr><th scope="row">Not built</th><td>Per-request OAuth hook: Codex already resolves and refreshes the bearer per call.</td></tr>
 </tbody>
 </table>

@@ -75,6 +75,7 @@ export interface KeyHealth {
   key_tail: string;
   env_var: string | null;
   signin_name: string;
+  added_via: string | null;
   status: string;
   enabled: boolean;
   active: boolean;

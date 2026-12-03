@@ -10,7 +10,7 @@
    2. Python env (creates/reuses .\.venv unless -Python is supplied)
    3. OpenProgram (editable) + its deps
    4. Web + terminal UI: builds apps/web and the full Ink TUI in apps/cli
-   5. Default extras [all]: browser tool (Playwright + Chromium) + channels
+   5. Default extras [all]: browser tool (Playwright) + channels
 
  Programs are not bundled. Install any program package with
  openprogram programs install <directory | git URL | owner/repo>,
@@ -347,9 +347,6 @@ function Install-DefaultExtras {
   if ($Minimal) { Warn "skipping default extras (-Minimal)"; return }
   Step "installing default extras [all] (browser tool + channels)"
   Pip install -e "${HostRoot}[all]"
-  Step "fetching Playwright Chromium (~150MB)"
-  & $PY -m playwright install chromium
-  if ($LASTEXITCODE -ne 0) { Die "playwright chromium download failed (needs network)" }
 }
 
 # ---- 8. optional: program packages (-Programs) -------------------------------

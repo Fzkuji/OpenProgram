@@ -25,6 +25,8 @@ irm https://openprogram.io/install.ps1 | iex</code></pre>
 <li>Windows、Linux：在版本库里运行 <code translate="no">openprogram upgrade</code>；更新的 App 外壳随同一次更新到达，重启时换上。只有 deb 在发行版需要更新的外壳时取 App 文件。</li>
 <li>Windows App 文件：验证 release metadata、文件长度和 SHA-256。已签名的 App 还要求同一发布者的有效 Authenticode 签名；只有未签名构建的 App 才接受未签名的安装程序。</li>
 <li>下载走系统代理，断线后接着下。GitHub API 拒绝或不响应时，App 通过 GitHub 网页找到发行版。</li>
+<li>App 自己的更新出错时，同一个“下载”改为更新 App 本身，只下改动的部分，“重启以更新”时换上。OpenProgram 无法启动时，恢复页也有“下载”。不点就不下载。</li>
+<li>在旧 App 上装新 App，启动时就用它自带的新代码，旧版本留作回退。<a href="../reference/design/distribution/automatic-updates.zh.html#never-stuck">怎么做到的</a></li>
 </ul>
 </details>
 
@@ -47,6 +49,17 @@ irm https://openprogram.io/install.ps1 | iex</code></pre>
 <li>显示日志路径（同一文件夹下的 <code translate="no">recovery.log</code>）。代码文件夹为空时可恢复自带代码；绝不覆盖已有代码。</li>
 <li>自带运行时的 App 没有恢复页和菜单项：目前发布过的所有 macOS App，以及开发版 App。</li>
 </ul>
+</details>
+<details id="update-does-not-answer">
+<summary>更新一直报“the running version does not answer”</summary>
+<p>1.6.3 到 1.7.0.001 这几版在对话多时回答更新检查太慢，更新就此放弃，其实 App 运行正常。这个检查由被替换的旧版本来做，所以新的更新也修不了它。手动跨过一次，之后的更新照常安装。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">办法</th><th scope="col">怎么做</th></tr></thead>
+<tbody>
+<tr><th scope="row">重新安装</th><td>从 <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a> 下载最新的 DMG 或安装程序替换 App。对话、设置和文件都保留。</td></tr>
+<tr><th scope="row">终端</th><td>更新已经下载好时：<code translate="no">~/.openprogram/runtime/bin/openprogram versions list</code>，再用 <code translate="no">versions use</code> 加最新版本的名字</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="cli-and-server-release">CLI 和服务器 release</h2>

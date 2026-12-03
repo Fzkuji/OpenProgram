@@ -15,7 +15,7 @@ await build({
   absWorkingDir: web, entryPoints: ['components/chat/messages/bubbles/assistant-bubble.tsx'],
   external: ['react'], bundle: true, platform: 'node', format: 'esm', packages: 'external', jsx: 'automatic', outfile: file,
   plugins: [{ name: 'bubble-services', setup(b) {
-    b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/row-status','@/lib/chat/transcript/task-blocks','@/lib/chat/rewind/rewind-logic'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
+    b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/row-status','@/lib/chat/transcript/task-blocks','@/lib/chat/transcript/tool-schema-error','@/lib/chat/rewind/rewind-logic'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
     b.onLoad({ filter: /.*/, namespace: 'stub' }, a => ({ resolveDir: web, contents:
       a.path.includes('session-store') ? 'export const useSessionStore = selector => selector(globalThis.approvalState); export const selectRow = () => () => undefined, selectViewRows = () => () => (globalThis.approvalState.rows ?? {});' :
       a.path.includes('pending-steers') ? 'export const PendingSteers=()=>null;' :
@@ -76,6 +76,30 @@ test('a failed assistant retains the streamed text alongside the error notice', 
   assert.match(html, /Checking evidence/);
   assert.match(html, /Partial response/);
   assert.match(html, /provider disconnected/);
+});
+
+test('historical tool-schema errors render recovery copy while keeping diagnostics in details', () => {
+  const upstream = `API Error: HTTP 400: Invalid schema for function 'Workflow': At schema path /properties/path, schema must specify a type`;
+  const legacyDetail = `[error] LLMError: Claude Code: API Error: 502 HTTP 400: {"message":"Invalid schema for function 'Workflow': At schema path /properties/path, schema must specify a type", "type":"invalid_request_error", "param":"tools[16].parameters", "code":"invalid_function_parameters"}`;
+  globalThis.approvalState={currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{}};
+
+  for (const msg of [
+    { id:'current', role:'assistant', rowKind:'assistant', status:'error', content:upstream, errorDetail:upstream, blocks:[{type:'text',text:upstream}] },
+    { id:'legacy', role:'assistant', rowKind:'assistant', status:'error', content:legacyDetail, errorDetail:legacyDetail },
+  ]) {
+    const html = renderToStaticMarkup(createElement(AssistantBubble,{msg,sessionIdOverride:'s1'}));
+    const detailsAt = html.indexOf('<details');
+    assert.ok(detailsAt > 0, html);
+    assert.match(html.slice(0, detailsAt), /The model rejected the definition of Workflow’s path parameter before it could reply/);
+    assert.doesNotMatch(html.slice(0, detailsAt), /API Error|Invalid schema for function/);
+    assert.match(html.slice(detailsAt), /Invalid schema for function/);
+  }
+  const partial = "API Error: a 429 means the earlier request was throttled. I added backoff.";
+  const msg = { id: "partial", role: "assistant", rowKind: "assistant", status: "error",
+    content: partial, errorDetail: legacyDetail, blocks: [{ type: "text", text: partial }] };
+  const html = renderToStaticMarkup(createElement(AssistantBubble, { msg, sessionIdOverride: "s1" }));
+  assert.ok(html.slice(0, html.indexOf("<details")).includes(partial));
+
 });
 
 function renderBlocks(blocks, status='running', usage) {

@@ -30,25 +30,41 @@ Otherwise the files are written (comments and all else kept), which it reads
 when it starts. The model the agent had is kept and put back on the way out;
 since 1.0 the API takes no agent without a model, so with none kept, or one
 it no longer has, the agent goes to the first of OpenHanako's own.
+
+The models of OpenHanako's own providers, those the user added in it (the
+catalog's, while it isn't sealed, and its plugin files'), are offered beside
+OpenProgram's, each as ``<provider>:<id>`` so that one of a provider named
+like OpenProgram's is told apart; picking one steps OpenProgram out and
+makes it the primary agent's chat model (``own_pick``). Disconnecting with
+the catalog sealed and OpenHanako closed asks for it to be opened while its
+app is installed: HanaAgent.app on a Mac, ``HanaAgent\\HanaAgent.exe`` under
+``%LOCALAPPDATA%\\Programs`` or where its installer registered it on
+Windows, ``/opt/HanaAgent`` on Linux.
 """
 from __future__ import annotations
 
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
 from . import local_api
-from .base import Agent, App, Field, Live, Wiring, app_bundles
+from .base import Agent, App, Field, Live, Wiring
 
 ID = "openprogram"
 PROBE = 1.5
 WAIT = 15.0
-APP = App("com.hanako.app", ("HanaAgent.app",))
+#: OpenHanako's app as its package.json builds it (magpie ``hanakoApp``):
+#: HanaAgent.app; HanaAgent\\HanaAgent.exe under %LOCALAPPDATA%\\Programs on
+#: Windows, or where its installer registered it under the guid
+#: electron-builder makes of the appId; its deb's /opt/HanaAgent on Linux. An
+#: AppImage of it isn't found.
+APP = App("com.hanako.app", ("HanaAgent.app",), win="HanaAgent/HanaAgent.exe",
+          guid="3802e236-0c74-5d5f-a339-e8fa54299135", linux_dirs=("/opt/HanaAgent",), linux_exe="hanako",
+          linux_name="HanaAgent")
 
 
 def home() -> Path:
@@ -73,14 +89,9 @@ def plugin_file(folder: Path) -> Path:
 
 
 def _installed() -> bool:
-    """OpenHanako's desktop app is installed here (HanaAgent.app, HanaAgent.exe
-    under %LOCALAPPDATA%\\Programs, /opt/HanaAgent)."""
-    if sys.platform == "darwin":
-        return bool(app_bundles(APP))
-    if sys.platform == "win32":
-        local = os.environ.get("LOCALAPPDATA")
-        return bool(local) and (Path(local) / "Programs" / "HanaAgent" / "HanaAgent.exe").is_file()
-    return Path("/opt/HanaAgent").is_dir()
+    """OpenHanako's desktop app is installed here (magpie ``hanakoApp.installed``)."""
+    from .desktop_apps import installed as app_installed
+    return app_installed(APP)
 
 
 #: Whether the app is installed; a test can say.
@@ -453,10 +464,66 @@ def _check(at: Wiring, kept: dict[str, Any]) -> list[str]:
     return gone
 
 
+# OpenHanako's own models (magpie hanakoOwn)
+
+def own_models(folder: Path) -> list[tuple[str, str]]:
+    """The models of OpenHanako's own providers, ``(provider, id)`` by
+    provider: the catalog's (unless sealed) and its plugin files', and the
+    primary agent's chat model where it is on one of them. The providers
+    built into OpenHanako list theirs in the app, out of sight."""
+    models: dict[str, list[str]] = {}
+
+    def add(provider: Any, listed: Any) -> None:
+        if not isinstance(provider, str) or not provider or provider == ID or not isinstance(listed, list):
+            return
+        for m in listed:
+            mid = m.get("id") if isinstance(m, dict) else m
+            if isinstance(mid, str) and mid and mid not in models.setdefault(provider, []):
+                models[provider].append(mid)
+
+    if not sealed(catalog_path(folder)):
+        providers = _load("json", catalog_path(folder)).get("providers")
+        for provider, entry in (providers.items() if isinstance(providers, dict) else []):
+            if isinstance(entry, dict):
+                add(provider, entry.get("models"))
+    for file in sorted((folder / "provider-plugins").glob("*/providers/*.json")):
+        try:
+            p = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(p, dict):
+            add(p.get("id"), p.get("models"))
+    provider, mid = chat_of(folder, primary_agent(folder))
+    if provider and provider != ID and mid:
+        add(provider, [mid])
+    return [(provider, mid) for provider in sorted(models) for mid in models[provider]]
+
+
+def own_options() -> list[tuple[str, str]]:
+    """OpenHanako's own models offered beside OpenProgram's, ``<provider>:<id>``."""
+    return [(f"{provider}:{mid}", f"{mid} ({provider})") for provider, mid in own_models(home())]
+
+
+def _set_own(value: str) -> None:
+    """Make one of OpenHanako's own models the primary agent's chat model,
+    OpenProgram already out (magpie Set with a model not magpie's)."""
+    from .engine import AgentConfigError
+    folder = home()
+    aid = primary_agent(folder)
+    if not aid:
+        raise AgentConfigError("OpenHanako has no agent yet — open it once to make one")
+    provider, _, mid = value.partition(":")
+    try:
+        set_chat(folder, aid, f"{provider}/{mid}")
+    except (HanakoError, ConfigUnreadable, OSError) as exc:
+        raise _err(exc) from exc
+
+
 def agent() -> Agent:
-    return Agent(
+    from .own_pick import attach
+    return attach(Agent(
         id="hanako", name="OpenHanako", icon="hanako", kind="app", protocol="openai-chat",
         aliases=("openhanako", "hana", "hanaagent"), ua=("hanaagent",),
-        path=catalog_path, dir=home, fields=[Field("model", "Model")],
+        path=catalog_path, dir=home, fields=[Field("model", "Model", options=own_options, with_catalog=True)],
         wire=lambda at: [], live=Live(connect=_connect, disconnect=_disconnect, sync=_sync, check=_check),
-    )
+    ), _set_own)

@@ -44,12 +44,32 @@ def _index_by_id(msgs: Iterable[MessageLike]) -> dict[str, MessageLike]:
     return {m["id"]: m for m in msgs if m.get("id")}
 
 
+def _timestamp_sort_key(value: Any) -> tuple[int, float]:
+    """Return ``(missing_flag, epoch_seconds)`` so missing timestamps sort last
+    and numeric/ISO-string timestamps compare cleanly without TypeError."""
+    if value is None or value == "":
+        return (1, 0.0)
+    if isinstance(value, (int, float)):
+        return (0, float(value))
+    if isinstance(value, str):
+        try:
+            return (0, float(value))
+        except ValueError:
+            pass
+        try:
+            from datetime import datetime
+            return (0, datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            return (1, 0.0)
+    return (1, 0.0)
+
+
 def _sorted_by_created_at(items: Iterable[MessageLike]) -> list[MessageLike]:
     """Stable sort by ``created_at``; missing timestamps sort last in
     insertion order. We preserve insertion order as the tiebreaker so
     legacy messages without timestamps still render deterministically."""
     positioned = list(enumerate(items))
-    positioned.sort(key=lambda row: (row[1].get("created_at") or 0, row[0]))
+    positioned.sort(key=lambda row: (*_timestamp_sort_key(row[1].get("created_at")), row[0]))
     return [message for _position, message in positioned]
 
 
@@ -63,15 +83,16 @@ def _sibling_key(m: MessageLike) -> tuple:
 
     * parent falls back to ``caller`` (a spawned branch's root
       expresses its fork point via caller, not predecessor);
-    * a spawned branch (``source == "agent_spawn"``) never mixes with
-      organic turns, whether it starts at a new root or forks off a
-      turn — it's a branch an agent or /task opened, not an
+    * a spawned branch (``source == "agent_spawn"`` or ``spawn_branch_root``)
+      never mixes with organic turns, whether it starts at a new root or
+      forks off a turn — it's a branch an agent or /task opened, not an
       alternative the user can page to.
     """
+    from openprogram.runtime.context.session_dag.nodes import is_spawn_branch_root
     parent = m.get("predecessor") or m.get("caller") or None
     if parent == "ROOT":
         parent = None
-    return (parent, m.get("source") == "agent_spawn")
+    return (parent, is_spawn_branch_root(m))
 
 
 def _is_chat_lane(m: MessageLike) -> bool:

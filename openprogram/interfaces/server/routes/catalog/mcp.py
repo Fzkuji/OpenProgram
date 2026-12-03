@@ -179,23 +179,9 @@ async def _restart_then_publish(
 
 def _require_local_request(request: Request) -> None:
     """Allow loopback clients; browser requests must also be same-origin."""
-    from urllib.parse import urlsplit
-    from openprogram.host.security.backend_endpoint import is_loopback_host
+    from openprogram.interfaces.server.owner_auth import is_local_loopback_request
 
-    client_host = getattr(getattr(request, "client", None), "host", "")
-    host = request.headers.get("host", "").strip().lower()
-    origin = request.headers.get("origin", "").strip().lower()
-    site = request.headers.get("sec-fetch-site", "").strip().lower()
-    try:
-        origin_host = urlsplit(origin).netloc.lower()
-    except ValueError:
-        origin_host = ""
-    if (not is_loopback_host(client_host)
-            or (origin and (
-                not origin_host
-                or origin_host != host
-                or site not in ("same-origin", "none")
-            ))):
+    if not is_local_loopback_request(request, require_same_origin_site=True):
         raise HTTPException(
             status_code=403,
             detail="one-shot MCP tests require a local request",

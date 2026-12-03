@@ -1,11 +1,18 @@
 .preview { height: 100%; min-height: 0; color: var(--text-primary); background: var(--bg-primary); }
+.controls { color: var(--text-primary); background: var(--bg-primary); flex-shrink: 0; }
+.subtoolbar { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; min-height: 34px; padding: 4px 10px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-primary); font-size: var(--fs-xs); color: var(--text-secondary); overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
+.subtoolbar::-webkit-scrollbar { display: none; }
+.sep { width: 1px; height: 14px; background: var(--border-subtle); margin: 0 4px; flex-shrink: 0; }
+.meta { color: var(--text-muted); white-space: nowrap; flex-shrink: 0; font-size: var(--fs-xs); }
 /* The preview's own plain buttons. shadcn controls (a Checkbox, a Select
    trigger: every one carries data-slot) bring their own chrome and must not
    be repainted as toolbar buttons. */
-.preview button:not([data-slot]) { border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-primary); color: var(--text-secondary); padding: 4px 8px; font: inherit; font-size: var(--fs-xs); cursor: pointer; }
-.preview button:not([data-slot]):hover:not(:disabled) { background: var(--bg-tertiary); color: var(--text-primary); }
-.preview button:not([data-slot]):disabled { opacity: .45; cursor: default; }
-.preview input { border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-primary); color: var(--text-primary); padding: 4px 8px; font: inherit; font-size: var(--fs-xs); min-width: 80px; }
-.preview :is(button:not([data-slot]), input, a):focus-visible { outline: 2px solid var(--text-primary); outline-offset: 2px; }
-.preview a { color: var(--text-primary); font-size: var(--fs-xs); }
-.preview [role="alert"] { color: var(--status-error); }
+:is(.preview, .controls) button:not([data-slot]) { border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); padding: 3px 7px; min-height: var(--ui-button-h-xs); display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; flex-shrink: 0; font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+:is(.preview, .controls) button:not([data-slot]):hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+:is(.preview, .controls) button:not([data-slot])[aria-pressed="true"] { background: var(--bg-tertiary); color: var(--text-primary); border-color: var(--border-subtle); font-weight: 500; }
+:is(.preview, .controls) button:not([data-slot]):disabled { opacity: .45; cursor: default; }
+:is(.preview, .controls) input { height: var(--ui-button-h-xs); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-secondary); color: var(--text-primary); padding: 2px 8px; font: inherit; font-size: var(--fs-xs); min-width: 72px; }
+:is(.preview, .controls) :is(button:not([data-slot]), input, a):focus-visible { outline: 2px solid var(--text-primary); outline-offset: 2px; }
+:is(.preview, .controls) a { color: var(--text-secondary); font-size: var(--fs-xs); white-space: nowrap; flex-shrink: 0; }
+:is(.preview, .controls) a:hover { color: var(--text-primary); }
+:is(.preview, .controls) [role="alert"] { color: var(--status-error); }

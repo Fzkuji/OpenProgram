@@ -274,6 +274,7 @@ def _list_providers() -> list[dict[str, Any]]:
         any field computed per-tier eventually diverges — that's the bug class
         62483bac fixed twice and this helper closes for good."""
         from openprogram.models.providers.catalog.local import is_local_provider
+        from openprogram.models.providers.catalog.remote_port import is_remote
         local = is_local_provider(pid)
         custom = pcfg.get("source") == "custom"
         e: dict[str, Any] = {
@@ -283,6 +284,7 @@ def _list_providers() -> list[dict[str, Any]]:
             "label": (pcfg.get("label") or prettify_provider_id(pid)) if custom else label_for(pid),
             "kind": "api",
             "local": local,
+            "remote_openprogram": is_remote(pcfg),
             "enabled": bool(pcfg.get("enabled", False)),
             "configured": is_configured(pid),
             # The variable a key of this provider is read from (a synthesised

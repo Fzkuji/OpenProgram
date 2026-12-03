@@ -185,7 +185,7 @@ def test_a_scheduled_run_gets_its_own_branch_record_with_the_tasks_agent(store, 
 
 
 def test_plan_is_kept_per_branch():
-    from openprogram.runtime.agent.turn_request import TurnRequest, set_turn_request, reset_turn_request
+    from openprogram.runtime.agent.turns.request import TurnRequest, set_turn_request, reset_turn_request
     from openprogram.runtime.conversation.session_settings import plan_mode
     plan_mode.enter("plan-s", "a")
     try:
@@ -255,7 +255,7 @@ def test_a_permission_change_names_its_branch(store, monkeypatch):
 def test_an_always_allow_grant_belongs_to_the_turns_branch(store, monkeypatch):
     a, b = two_branches(store)
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
-    from openprogram.runtime.agent.turn_request import TurnRequest, set_turn_request, reset_turn_request
+    from openprogram.runtime.agent.turns.request import TurnRequest, set_turn_request, reset_turn_request
     from openprogram.runtime.permissions.session_facts import facts
     token = set_turn_request(TurnRequest("s", "", "alpha", "web", branch_id=a))
     try:

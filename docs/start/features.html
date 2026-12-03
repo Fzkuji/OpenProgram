@@ -81,7 +81,7 @@ openprogram providers keys openai strategy evenly</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Key handling</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Add</th><td>Paste; checked first, then joins the end of the list. A key in the provider's environment variable is listed too, read-only</td></tr>
+<tr><th scope="row">Add</th><td>Paste; checked first, then joins the end of the list. Keys imported from the environment on first use have the same controls</td></tr>
 <tr><th scope="row">Use</th><td>A conversation keeps the key it started on; sub-agents and Goal turns use the same one</td></tr>
 <tr><th scope="row">Switch</th><td>Rate limited, out of quota or refused: the next usable key takes over, with a one-line notice</td></tr>
 <tr><th scope="row">Cooldown</th><td><code translate="no">429</code> the provider's Retry-After, else 1 minute doubling to 15; quota until its reset; <code translate="no">5xx</code> retried twice on the same key</td></tr>

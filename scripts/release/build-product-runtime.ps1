@@ -92,7 +92,6 @@ $BuildSucceeded = $false
 try {
 Remove-Item -LiteralPath (Join-Path $RepoRoot "build") -Recurse -Force -ErrorAction SilentlyContinue
 foreach ($Directory in @(
-    "assets\playwright",
     "assets\tui",
     "bin",
     ".python-build",
@@ -156,7 +155,7 @@ if (-not $Wheel) {
     throw "OpenProgram wheel was not built"
 }
 
-# Packages, browsers and the pinned Git; verification below fails without Git.
+# Packages and the pinned Git; verification below fails without Git.
 $PreviousUvForBase = $env:OPENPROGRAM_UV_BIN
 $env:OPENPROGRAM_UV_BIN = $Uv
 try {

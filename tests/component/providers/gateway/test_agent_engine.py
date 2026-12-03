@@ -116,9 +116,10 @@ def test_claude_settings_keep_order_indent_and_come_back(homes) -> None:
     text = real.read_text(encoding="utf-8")
     data = json.loads(text)
     # a new key goes in as its object's first member, at the file's indent (magpie insertKey)
-    assert list(data) == ["autoCompactWindow", "model", "permissions", "env", "theme"]
-    assert text.startswith('{\n    "autoCompactWindow"')
-    assert data["model"] == "zai/glm-5"
+    assert list(data) == ["modelPicker", "autoCompactWindow", "model", "permissions", "env", "theme"]
+    assert text.startswith('{\n    "modelPicker"')
+    # on this computer's own file the model is written as its tier's alias (magpie writeTiers)
+    assert data["model"] == "sonnet"
     # the largest window of the models Claude Code may run on (deepseek-chat's)
     assert data["autoCompactWindow"] == 128000
     env = data["env"]
@@ -155,7 +156,7 @@ def test_the_codex_app_gets_the_models_and_restarts_when_the_route_changes(homes
     first = catalog["models"][0]
     assert first["context_window"] == 128000 and first["visibility"] == "list"
     assert first["model_messages"]["instructions_template"] == "You are Codex."
-    assert [p["effort"] for p in first["supported_reasoning_levels"]] == ["low", "medium", "high"]
+    assert [p["effort"] for p in first["supported_reasoning_levels"]] == ["low", "medium", "high", "ultra"]
     assert first["default_reasoning_level"] == "high"
     assert catalog["models"][1]["supported_reasoning_levels"] == []
     assert RESTARTS == [str(homes / "codex")]

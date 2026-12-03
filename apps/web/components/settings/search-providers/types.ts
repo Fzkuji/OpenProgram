@@ -16,6 +16,10 @@ export interface SearchProvider {
   signup_url?: string | null;
   docs_url?: string | null;
   setup_steps?: string[];
+  /** The description, tier and steps in Chinese, for a page in Chinese. */
+  description_zh?: string;
+  tier_zh?: string;
+  setup_steps_zh?: string[];
   priority: number;
   env_var: string | null;
   configured: boolean;

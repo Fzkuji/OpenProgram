@@ -103,6 +103,8 @@ class FakeAlma:
                 self.settings = body
             return 200, self.settings
         parts = path.split("/")
+        if len(parts) < 4:
+            return 404, {"error": "not found"}
         provider = next((p for p in self.providers if p["id"] == parts[3]), None)
         if provider is None:
             return 404, {"error": "no such provider"}
@@ -532,15 +534,17 @@ def test_alma_rewire_keeps_a_default_picked_in_alma(alma, monkeypatch) -> None:
     assert alma.settings["chat"]["defaultModel"] == "magpie:deepseek/deepseek-chat"
 
 
-def test_alma_disconnect_puts_its_default_back(alma) -> None:
+def test_alma_disconnect_leaves_no_default_on_openprogram(alma) -> None:
+    """A default on OpenProgram's provider goes back to none, as magpie's
+    ``almaSet("")`` does; one picked in Alma since stays."""
     from openprogram.models.gateway.agents import engine
     alma.providers.append({"id": "openai-x", "name": "OpenAI", "type": "openai",
                            "baseURL": "https://api.openai.com/v1", "enabled": True})
     engine.connect("alma", {"model": "openai/gpt-5"})
-    engine.connect("alma", {"model": "deepseek/deepseek-chat"})  # kept once, from the first
+    engine.connect("alma", {"model": "deepseek/deepseek-chat"})
     assert alma.settings["chat"]["defaultModel"] == "magpie:deepseek/deepseek-chat"
     engine.disconnect("alma")
-    assert alma.settings == {"chat": {"defaultModel": "openai-x:gpt-4o"}, "theme": "dark"}
+    assert alma.settings == {"chat": {"defaultModel": ""}, "theme": "dark"}
     # a default picked in Alma since stays
     engine.connect("alma", {"model": "openai/gpt-5"})
     alma.settings["chat"]["defaultModel"] = "openai-x:gpt-5"

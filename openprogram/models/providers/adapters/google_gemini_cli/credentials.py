@@ -20,8 +20,8 @@ def require_sign_in(manager: CredentialProvider) -> None:
     kinds = {c.kind for c in manager.store.get(auth_adapter.PROVIDER_ID).credentials}
     if not kinds & {"oauth", "import"}:
         raise AuthConfigError(
-            "gemini-subscription has no Google sign-in (Cloud Code Assist backend). Run "
-            "`gemini auth login` to populate ~/.gemini/oauth_creds.json, then retry.",
+            "gemini-subscription has no Google sign-in (Cloud Code Assist backend). "
+            "Sign in with Google, or run `gemini` to populate ~/.gemini/oauth_creds.json, then retry.",
             provider_id=auth_adapter.PROVIDER_ID,
         )
 
@@ -41,7 +41,7 @@ def _import_when_empty(manager: CredentialProvider) -> None:
         if imported is None:
             raise AuthConfigError(
                 f"{auth_adapter.gemini_cli_credentials_path()} not found or unusable. "
-                "Run: gemini auth login",
+                "Sign in with Google, or run `gemini` and choose \"Sign in with Google\".",
                 provider_id=auth_adapter.PROVIDER_ID,
             )
         manager.store.add_credential(imported)

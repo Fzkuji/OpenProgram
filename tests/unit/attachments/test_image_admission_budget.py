@@ -3,7 +3,7 @@ import base64
 import pytest
 from openprogram.runtime.conversation.production_driver import AgentDriverError, normalize_agent_turn_payload
 from openprogram.runtime.execution import AttemptStore, DriverRegistry, ExecutionStore, RuntimeControlService
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
 
 

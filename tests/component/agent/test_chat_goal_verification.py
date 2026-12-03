@@ -27,7 +27,7 @@ def test_complete_is_a_candidate_not_a_success(runtime):
 def test_independent_verification_uses_real_read_and_persisted_result(runtime, monkeypatch, tmp_path, outcome, automatic, fault=None, limit=None):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.execution.run_control import get_current_execution_id
     from openprogram.programs.tools.files.read import read
     from openprogram.runtime.conversation import turn_runtime as dispatcher
@@ -234,7 +234,7 @@ def test_last_admitted_verification_can_finish_but_cannot_exceed_budget(runtime,
 @pytest.mark.parametrize("limit", ["budget", "unknown_effect", "child"])
 def test_completion_prerequisites_prevent_verifier_admission(runtime, monkeypatch, limit):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from tests.component.agent.security.test_recovery_permissions import orphan
     goals, chat, store = runtime
     continuations = []

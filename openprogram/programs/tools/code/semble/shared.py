@@ -4,12 +4,156 @@ Wraps the `semble` Python library (tree-sitter chunking + Model2Vec
 static embeddings + BM25, fused with reciprocal rank fusion). Each repo
 path gets one SembleIndex, built on first call (seconds) and cached for
 the worker's lifetime (subsequent calls are millisecond-level).
+
+The packaged runtime does not carry semble (with its tree-sitter grammars,
+tokenizers and Hugging Face client, about 53 MB unpacked) nor its code
+model (about 32 MB): both are downloaded on the first search, or from
+Settings > Features, where they are the "Code search" row.
 """
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import threading
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from openprogram.state.extra_packages import (
+    HUGGINGFACE,
+    NUMPY,
+    ExtraPackages,
+    following_huggingface_download,
+    huggingface_model_blobs,
+    huggingface_model_folder,
+    huggingface_other_revisions,
+    huggingface_snapshot,
+    remove_huggingface_model,
+    remove_huggingface_other_revisions,
+)
+
+#: semble and what it pulls in, installed beside the runtime on first use.
+#: Pinned to the version in uv.lock: newer semble picks another model and API.
+PACKAGES = ExtraPackages(
+    "code_search", ("semble==0.5.5",), ("semble",), timeout_s=900, needs=(NUMPY, HUGGINGFACE))
+#: That version's default (``semble.utils.DEFAULT_MODEL_NAME``), which
+#: ``SEMBLE_MODEL_NAME`` overrides there as here.
+MODEL_ID = "minishlab/potion-code-16M-v2"
+#: The repository's commit downloaded and loaded, so a later change there
+#: reaches no one until a version pins it.
+MODEL_REVISION = "e9d2a44ca6a05ac6685f3b23709ea57eb7352d5b"
+MODEL_FILES = ("config.json", "model.safetensors", "tokenizer.json", "modules.json")
+#: What MODEL_FILES take at MODEL_REVISION, for the download's progress.
+MODEL_BYTES = 59 + 32_490_072 + 1_024_340 + 278
+
+_install_lock = threading.Lock()
+#: How far the install running now is, 0 to 1.
+_fraction: list[float | None] = [None]
+
+
+def model_id() -> str:
+    return os.environ.get("SEMBLE_MODEL_NAME", MODEL_ID)
+
+
+def _pinned() -> bool:
+    """Whether the model is this version's own, not one ``SEMBLE_MODEL_NAME`` names."""
+    return model_id() == MODEL_ID
+
+
+def model_snapshot() -> Path:
+    """The pinned revision's files."""
+    return huggingface_snapshot(model_folder(), MODEL_REVISION)
+
+
+def model_folder() -> Path:
+    """Where Hugging Face keeps the code model's snapshots."""
+    return huggingface_model_folder(model_id())
+
+
+def model_files() -> tuple[Path, ...]:
+    """What the code model takes on disk: its folder and the shared blobs it points to."""
+    folder = model_folder()
+    return (folder, *huggingface_model_blobs(folder))
+
+
+def installed() -> bool:
+    """Whether semble imports, from the runtime or from its on-demand folder."""
+    return PACKAGES.available()
+
+
+def model_ready() -> bool:
+    """Whether a complete snapshot of the code model is on disk."""
+    if _pinned():
+        return all((model_snapshot() / name).is_file() for name in MODEL_FILES)
+    snapshots = model_folder() / "snapshots"
+    if not snapshots.is_dir():
+        return False
+    return any((snapshot / "model.safetensors").is_file() for snapshot in snapshots.iterdir())
+
+
+def model_outdated() -> bool:
+    """An earlier version's revision of the code model is here and this version's is not."""
+    return _pinned() and bool(huggingface_other_revisions(model_folder(), MODEL_REVISION)) and not model_ready()
+
+
+def downloading() -> bool:
+    """Whether this process is installing semble or fetching its model now."""
+    return _install_lock.locked()
+
+
+def _announce_download() -> None:
+    """Tell an open Settings > Features page that a download started or ended."""
+    from openprogram.host._platform import changes
+    changes.signal("settings")
+
+
+def install(progress: Callable[[float], None] | None = None) -> None:
+    """Install semble and fetch its model, whichever is missing, once at a time."""
+    with _install_lock:
+        if installed() and model_ready():
+            return
+        _announce_download()
+        shown = [0.0]
+
+        def follow(done: float) -> None:
+            # Kept for Settings > Features, which shows a download the first search started.
+            _fraction[0] = done
+            if done - shown[0] >= 0.05:
+                shown[0] = done
+                _announce_download()
+            if progress is not None:
+                progress(done)
+        try:
+            if not installed():
+                PACKAGES.install()
+                if not installed():
+                    raise RuntimeError("semble was installed but cannot be imported")
+            follow(0.4)
+            if not model_ready():
+                from huggingface_hub import snapshot_download
+                from huggingface_hub.utils import disable_progress_bars
+                disable_progress_bars()
+                if _pinned():
+                    with following_huggingface_download(model_folder(), MODEL_BYTES, follow, 0.4, 0.6):
+                        snapshot_download(MODEL_ID, revision=MODEL_REVISION, allow_patterns=list(MODEL_FILES))
+                    remove_huggingface_other_revisions(model_folder(), MODEL_REVISION)
+                else:
+                    snapshot_download(model_id(), allow_patterns=list(MODEL_FILES))
+            follow(1.0)
+        finally:
+            _fraction[0] = None
+            _announce_download()
+
+
+def download_fraction() -> float | None:
+    """How far this process's install is, or ``None`` when none reported yet."""
+    return _fraction[0]
+
+
+def remove() -> None:
+    """Delete the code model and the on-demand semble; built indexes go with them."""
+    with _install_lock:
+        remove_huggingface_model(model_folder())
+        PACKAGES.remove()
+        _index_cache.clear()
 
 
 # Per-repo SembleIndex cache. Building an index is O(seconds) for a
@@ -32,16 +176,15 @@ def _resolve_path(path: Optional[str]) -> str:
 
 
 def _get_or_build_index(path: str) -> Any:
-    # semble ships as the `[search]` extra, not a base dep — a leaf tool
-    # does not get to put tree-sitter + an embedding model in every
-    # install. Absent package → answer with the install line.
+    # The first search downloads semble and its model.
     try:
-        from semble import SembleIndex
-    except ModuleNotFoundError as exc:
+        install()
+    except Exception as exc:  # noqa: BLE001
         raise RuntimeError(
-            "The bundled semantic search backend is unavailable. "
-            "Reinstall the complete OpenProgram release."
+            f"Code search could not be downloaded ({exc}). "
+            "Use grep meanwhile; Settings > Features can download it again."
         ) from exc
+    from semble import SembleIndex
 
     cached = _index_cache.get(path)
     if cached is not None:
@@ -52,7 +195,9 @@ def _get_or_build_index(path: str) -> Any:
         cached = _index_cache.get(path)
         if cached is not None:
             return cached
-        idx = SembleIndex.from_path(path)
+        # The pinned revision's folder: semble would otherwise load whatever
+        # the repository's main is when it is online.
+        idx = SembleIndex.from_path(path, model_path=str(model_snapshot()) if _pinned() else None)
         _index_cache[path] = idx
         return idx
 

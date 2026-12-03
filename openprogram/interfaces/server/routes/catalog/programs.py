@@ -78,7 +78,8 @@ class _Application:
     ``application.json`` application) or ``harness`` (a recorded clone
     analysed as a repository). ``module`` is the import path of a package.
     ``name`` is the source directory's name. ``title``, ``description``
-    and ``icon`` are what every surface shows for it (``_host.identity``).
+    and ``icon`` are what every surface shows for it (``_host.identity``),
+    with ``title_zh`` and ``description_zh`` for a page in Chinese.
     """
 
     name: str
@@ -91,6 +92,8 @@ class _Application:
     enabled: bool | None = None
     description: str = ""
     icon: str = ""
+    title_zh: str = ""
+    description_zh: str = ""
     version: str = ""
     #: The directory of the application.json whose operations it offers.
     manifest_source: Path | None = None
@@ -218,6 +221,9 @@ def _catalogued_applications() -> list[_Application]:
             continue
         watch(source)
         shown = _identity(source)
+        if definition.get("display_title"):
+            # The name the owner gave wins in every language.
+            shown.pop("title_zh", None)
         found.append(_Application(
             name=source.name, source=source, origin="installed", form="application",
             application_id=app_id, enabled=bool(definition.get("enabled", True)),
@@ -268,6 +274,9 @@ def _applications() -> dict[str, _Application]:
             found[owner] = dataclasses.replace(
                 found[owner], application_id=app.application_id,
                 title=app.title, description=app.description or found[owner].description,
+                title_zh=app.title_zh,
+                description_zh=app.description_zh or (
+                    "" if app.description else found[owner].description_zh),
                 icon=app.icon or found[owner].icon, version=app.version,
                 enabled=app.enabled, manifest_source=app.source,
             )
@@ -281,6 +290,9 @@ def _applications() -> dict[str, _Application]:
                 found[parent] = dataclasses.replace(
                     found[parent], application_id=app.application_id, title=app.title,
                     description=app.description or found[parent].description,
+                    title_zh=app.title_zh,
+                    description_zh=app.description_zh or (
+                        "" if app.description else found[parent].description_zh),
                     icon=app.icon, version=app.version, manifest_source=app.source,
                 )
             continue
@@ -1083,6 +1095,7 @@ def _application_entry(app: _Application) -> dict:
     for key, value in (
         ("title", app.title), ("application_id", app.application_id),
         ("icon", app.icon), ("version", app.version), ("form", app.form),
+        ("title_zh", app.title_zh), ("description_zh", app.description_zh),
     ):
         if value:
             entry[key] = value

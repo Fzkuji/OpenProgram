@@ -315,8 +315,8 @@ def test_iteration_exhaustion_does_not_retry_completed_tool_effects():
     stream, state = _make_stream_fn([_tool_call_msg()])
     runtime = Runtime(call=lambda *_a, **_k: 'unused', max_retries=3)
     from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.runtime.agent.turn_request import TurnRequest
-    from openprogram.runtime.agent.turn_request import (
+    from openprogram.runtime.agent.turns.request import TurnRequest
+    from openprogram.runtime.agent.turns.request import (
         set_turn_request,
         reset_turn_request,
     )

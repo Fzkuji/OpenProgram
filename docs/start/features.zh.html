@@ -81,7 +81,7 @@ openprogram providers keys openai strategy evenly</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">密钥管理</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">添加</th><td>粘贴，先检查再加到列表末尾。provider 环境变量里的 key 也会列出，只读</td></tr>
+<tr><th scope="row">添加</th><td>粘贴，先检查再加到列表末尾。首次从环境导入的密钥也可以在这里更换和删除</td></tr>
 <tr><th scope="row">使用</th><td>对话一直用开始时的 key；子 agent 和 Goal 轮次用同一个</td></tr>
 <tr><th scope="row">切换</th><td>被限流、额度用完或被拒时，下一个可用的 key 接替，并显示一行提示</td></tr>
 <tr><th scope="row">冷却</th><td><code translate="no">429</code> 按服务给的 Retry-After，否则 1 分钟起翻倍到 15 分钟；额度到重置时间；<code translate="no">5xx</code> 在同一个 key 上重试两次</td></tr>

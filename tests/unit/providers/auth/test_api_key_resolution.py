@@ -2,8 +2,7 @@
 ``openprogram/models/auth/env_api_keys.py``.
 
 A provider's keys are its credentials: the keys added in Settings or with
-``openprogram providers keys <provider> add``, and a read-only row for each of
-the provider's own environment variables that is set. config.json is never
+``openprogram providers keys <provider> add``, and keys copied from the profile's initial environment. config.json is never
 consulted. Bedrock/Vertex authenticate through the cloud SDK's chain (AWS
 SigV4 / GCP ADC), so a satisfied chain yields the ``"<authenticated>"``
 sentinel.
@@ -80,26 +79,84 @@ def test_store_key_resolves(env, monkeypatch):
 
 
 @pytest.fixture
-def real_store(tmp_path, monkeypatch):
+def real_store(tmp_path, monkeypatch, request):
     """The real resolver over an empty store (the autouse stub undone)."""
     from openprogram.models.auth.store import AuthStore, set_store_for_testing
     monkeypatch.undo()
     for n in _all_key_names() + _AWS + _VERTEX:
         monkeypatch.delenv(n, raising=False)
+    name, value = request.param
+    monkeypatch.setenv(name, value)
     set_store_for_testing(AuthStore(root=tmp_path / "state"))
     yield monkeypatch
     set_store_for_testing(None)
 
 
+@pytest.mark.parametrize("real_store", [("OPENAI_API_KEY", "sk-initial-123456")], indirect=True)
+def test_the_model_and_speech_use_the_saved_key_until_removed(real_store):
+    from openprogram.interfaces.speech.text_to_speech import _api_key
+    from openprogram.models.auth.store import get_store
+    store = get_store()
+    key, = store.get("openai").credentials
+    real_store.setenv("OPENAI_API_KEY", "sk-later-999999")
+    assert ek.resolve_provider_key("openai") == "sk-initial-123456"
+    assert _api_key("OPENAI_API_KEY") == "sk-initial-123456"
+    assert store.remove_credential("openai", key.id)
+    assert ek.resolve_provider_key("openai") is None
+    assert _api_key("OPENAI_API_KEY") is None
+
+
+@pytest.mark.parametrize("real_store", [("DEEPSEEK_API_KEY", "sk-env-key-00001")], indirect=True)
 def test_a_set_variable_is_one_of_the_provider_keys(real_store):
-    real_store.setenv("DEEPSEEK_API_KEY", "sk-env-key-00001")
     assert ek.resolve_provider_key("deepseek") == "sk-env-key-00001"
     assert ek.is_configured("deepseek") is True
 
 
+@pytest.mark.parametrize("real_store", [("ANTHROPIC_OAUTH_TOKEN", "oauth")], indirect=True)
 def test_a_sign_in_token_variable_is_not_an_anthropic_key(real_store):
-    real_store.setenv("ANTHROPIC_OAUTH_TOKEN", "oauth")
     assert ek.resolve_provider_key("anthropic") is None
+
+
+def test_google_sdk_cannot_supply_a_key_missing_from_the_profile(monkeypatch):
+    import asyncio
+    from google import genai
+    from openprogram.models.providers.adapters.google.google import stream_simple
+    from openprogram.models.providers.types import Context, Model
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "sk-later-999999")
+    monkeypatch.setattr(genai, "Client", lambda **opts: pytest.fail("SDK attempted ambient auth"))
+    model = Model(id="gemini", name="Gemini", api="google-generative-ai", provider="google",
+                  base_url="https://generativelanguage.googleapis.com")
+    with pytest.raises(ValueError, match="No API key"):
+        asyncio.run(anext(stream_simple(model, Context())))
+
+
+def test_azure_sdk_sends_the_selected_key_when_an_ad_token_is_in_the_environment(monkeypatch):
+    import asyncio
+    import httpx
+    import openai
+    from openprogram.models.providers.adapters.azure_openai_responses.azure_openai_responses import _create_client
+    from openprogram.models.providers.types import Model
+
+    seen = []
+    def receive(request):
+        seen.append(request.headers)
+        return httpx.Response(401, json={"error": {"message": "rejected"}})
+
+    monkeypatch.setenv("AZURE_OPENAI_AD_TOKEN", "unselected-token")
+    monkeypatch.setenv("AZURE_OPENAI_BASE_URL", "https://azure.example")
+    model = Model(id="test", name="test", api="azure-openai-responses", provider="azure-openai-responses",
+                  base_url="https://azure.example")
+    async def send():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as http:
+            monkeypatch.setattr("openprogram.models.providers.http_transport.http_client.get_shared_async_client",
+                                lambda *a, **kw: http)
+            with pytest.raises(openai.AuthenticationError):
+                await _create_client(model, "selected-key", {}).responses.create(model="test", input="test")
+
+    asyncio.run(send())
+    assert seen[0].get("api-key") == "selected-key"
+    assert "authorization" not in seen[0]
 
 
 def test_no_store_no_key(env):

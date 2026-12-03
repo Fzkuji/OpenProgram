@@ -36,7 +36,7 @@ class SerperProvider:
     def search(self, query: str, *, num_results: int = 8) -> list[SearchResult]:
         key = service_key("serper")
         if not key:
-            raise RuntimeError("SERPER_API_KEY not set")
+            raise RuntimeError("No Serper key is configured. Add one in Settings > Search.")
         data = post_json(
             API_URL,
             headers={"X-API-KEY": key},

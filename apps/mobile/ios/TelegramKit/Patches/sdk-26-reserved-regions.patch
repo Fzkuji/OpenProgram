@@ -1,0 +1,22 @@
+--- a/Sources/Display/ReservedArea.swift
++++ b/Sources/Display/ReservedArea.swift
+@@ -164,7 +164,7 @@
+ /// The frames of the occlusion regions the system reports as active in `view` (iPhone Duo's status corner and its
+ /// camera), in the view's coordinates. Empty before iOS 27.1.
+ func activeOcclusionFrames(in view: UIView) -> [CGRect] {
+-    #if targetEnvironment(macCatalyst)
++    #if targetEnvironment(macCatalyst) || !TELEGRAM_SDK_27
+     // Catalyst: UIView.reservedRegions(kind:) (iOS 27.1) is absent from the Catalyst SDK and a Mac has no status corner.
+     return []
+     #else
+--- a/Sources/Display/WindowContent.swift
++++ b/Sources/Display/WindowContent.swift
+@@ -427,7 +427,7 @@
+     /// Multi-display devices only: the fold while the system reports it active, in `eventView`
+     /// coordinates. Nil before iOS 27.1.
+     fileprivate var activeDivision: CGRect? {
+-        #if targetEnvironment(macCatalyst)
++        #if targetEnvironment(macCatalyst) || !TELEGRAM_SDK_27
+         // Catalyst: UIView.reservedRegions(kind:) (iOS 27.1) is absent from the Catalyst SDK and a Mac has no fold.
+         return nil
+         #else

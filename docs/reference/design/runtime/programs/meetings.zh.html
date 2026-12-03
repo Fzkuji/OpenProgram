@@ -176,7 +176,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">running</code></th><td>进行中</td></tr>
 <tr><th scope="row"><code translate="no">done</code></th><td><code translate="no">speakers</code> 是编号说话人的数量</td></tr>
-<tr><th scope="row"><code translate="no">unavailable</code></th><td><code translate="no">diarization_reason</code>：<code translate="no">not_installed</code>（没有 <code translate="no">sherpa_onnx</code>）或 <code translate="no">no_model</code>（下载或模型文件失败）</td></tr>
+<tr><th scope="row"><code translate="no">unavailable</code></th><td><code translate="no">diarization_reason</code>：<code translate="no">not_installed</code>（<code translate="no">sherpa_onnx</code> 装不上）或 <code translate="no">no_model</code>（下载或模型文件失败）</td></tr>
 <tr><th scope="row"><code translate="no">failed</code></th><td><code translate="no">diarization_reason</code> 为 <code translate="no">error</code>，文字在 <code translate="no">diarization_message</code></td></tr>
 <tr><th scope="row">空</th><td>没录电脑声音，或没从中转写到内容：跳过这一步</td></tr>
 </tbody>
@@ -200,9 +200,10 @@
 <details>
 <summary>依赖与模型下载</summary>
 <ul>
-<li><code translate="no">sherpa-onnx</code> 是可选的 <code translate="no">meetings</code> extra（含 <code translate="no">numpy</code>），也在 <code translate="no">all</code> 中，打包的 App 因此自带。只在 <code translate="no">run</code> 内导入。</li>
+<li>打包的 App 不带 <code translate="no">sherpa-onnx</code>（解开 38 MB）：<code translate="no">run</code> 第一次用时用 pip 装进 <code translate="no">&lt;state&gt;/extras/speakers</code>（<code translate="no">state/extra_packages.py</code>，和语义检索的 ONNX Runtime 同样分阶段安装），约 12 MB。<code translate="no">meetings</code> extra 让开发环境直接带上它。只在 <code translate="no">run</code> 内导入。</li>
 <li>模型首次使用时从 sherpa-onnx 的 GitHub releases 下载到 <code translate="no">&lt;state&gt;/models/diarization/</code>：<code translate="no">speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2</code>（只解出 <code translate="no">model.onnx</code>）和 <code translate="no">speaker-recongition-models/…_16k.onnx</code>。</li>
 <li>都经过临时文件，在同一把锁下原子重命名，和语音输入下载 Whisper 模型相同。</li>
+<li><strong>设置 &gt; 功能</strong>可以提前下载（有进度，可取消），也能卸载（<code translate="no">diarize.remove</code> 在同样的锁下删掉模型和按需装的包）。</li>
 </ul>
 </details>
 

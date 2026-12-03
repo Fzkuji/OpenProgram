@@ -51,7 +51,7 @@ def has_ask_user_handler() -> bool:
         return True
     if ask_user_handler() is not None:
         return True
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.state import _current_runtime
     runtime = _current_runtime.get(None)
     if runtime is not None and runtime.can_ask():
         return True
@@ -94,7 +94,7 @@ def ask_user(question: str) -> Optional[str]:
     # 2. 事件层 runtime.ask：webui 路径走这条活链路（发 question.asked
     #    事件 → 前端问题卡片 → 用户答 → resume）。仅当处于有前端的执行
     #    上下文（can_ask）时才用，否则落到 TTY / None。
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.state import _current_runtime
     rt = _current_runtime.get(None)
     if rt is not None and rt.can_ask():
         from openprogram.runtime.agent.questions import UserDeclined, AskTimeout

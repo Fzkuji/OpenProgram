@@ -16,11 +16,7 @@ from .bm25 import (
     source_line,
     topic_events,
 )
-from .embedding_model import (
-    MODEL_ID,
-    activate_packages,
-    platform_unavailable_reason,
-)
+from .embedding_model import load_encoder
 _default_encoder: Any | None = None
 _default_encoder_lock = threading.RLock()
 
@@ -31,22 +27,15 @@ def load_default_encoder(*, local_files_only: bool = True) -> Any:
     if _default_encoder is None:
         with _default_encoder_lock:
             if _default_encoder is None:
-                reason = platform_unavailable_reason()
-                if reason is not None:
-                    raise ImportError(reason)
-                activate_packages()
-                try:
-                    from sentence_transformers import SentenceTransformer
-                except ImportError as exc:
-                    raise ImportError(
-                        "semantic memory is unavailable because "
-                        "sentence-transformers is not installed"
-                    ) from exc
-
-                _default_encoder = SentenceTransformer(
-                    MODEL_ID, local_files_only=local_files_only,
-                )
+                _default_encoder = load_encoder(local_files_only=local_files_only)
     return _default_encoder
+
+
+def forget_default_encoder() -> None:
+    """Drop the loaded encoder: its files were removed, or a new copy was installed."""
+    global _default_encoder
+    with _default_encoder_lock:
+        _default_encoder = None
 
 
 def default_model_is_available() -> bool:

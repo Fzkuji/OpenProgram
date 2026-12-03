@@ -24,6 +24,7 @@ def homes(tmp_path, monkeypatch):
     from openprogram.models.gateway import codex_app
     monkeypatch.setattr(codex_app, "base_instructions", lambda _versions: "You are Codex.")
     monkeypatch.setattr(codex_app, "restart_app", lambda home: None)
+    monkeypatch.setattr(codex_app, "chatgpt_signed_in", lambda home: (False, True))
     monkeypatch.setattr(codex_app, "move_history", lambda *a: 0)
     monkeypatch.setattr("openprogram.models.gateway.conversion.enabled_model_refs", lambda: [
         {"id": "deepseek/deepseek-chat", "name": "DeepSeek Chat", "provider": "deepseek", "context_window": 128000},
@@ -72,9 +73,8 @@ def test_scope_waits_for_disconnect(homes) -> None:
     engine.disconnect("codex")
     engine.connect("codex", {"model": "deepseek/deepseek-chat", "scope": "profile"})
     assert (homes / "codex" / "openprogram.config.toml").exists()
-    field = codex_agent.agent().field("scope")
-    assert field.options() == [("profile", "codex -p openprogram only")]
-    assert engine.status("codex")["fields"][-2]["options"] == [{"value": "profile", "label": "codex -p openprogram only"}]
+    assert codex_agent.agent().field("scope") is None
+    assert all(f["key"] != "scope" for f in engine.status("codex")["fields"])
 
 
 # Subagent and memory models (codex_memories_test.go)
@@ -242,21 +242,55 @@ def test_app_crashed_reads_its_own_logs(tmp_path, monkeypatch) -> None:
     assert codex_app.app_crashed(since)[0] == since + 4
 
 
-def test_page_reopens_the_app_unless_a_turn_ran(tmp_path, monkeypatch) -> None:
+@pytest.fixture
+def watch(monkeypatch):
     from openprogram.models.gateway import codex_app
-    monkeypatch.setattr(codex_app.sys, "platform", "darwin")
+    monkeypatch.setattr(codex_app, "_watch", codex_app._Watch())
+    monkeypatch.setattr(codex_app, "app_open", lambda: (True, True))
+    monkeypatch.setattr(codex_app, "app_servers", lambda home: [7])
+    return codex_app
+
+
+def test_page_reopens_the_app_only_with_the_setting(tmp_path, watch, monkeypatch) -> None:
+    """codexAppCrashStep: the page reopens the app with Restart the Codex app
+    on; off, the row says to; a request or a turn since leaves it."""
+    codex_app = watch
     since = time.time()
     monkeypatch.setattr(codex_app, "app_crashed", lambda s: (since + 2, True))
     reopened = []
     monkeypatch.setattr(codex_app, "relaunch_app", lambda: reopened.append(1) or "")
-    assert codex_app.watch_crash(tmp_path, since, wait=0) and reopened == [1]
+    idle = lambda: (0, since - 100)  # noqa: E731
+    monkeypatch.setattr(codex_app, "relaunch_on", lambda: True)
+    codex_app._watch_crash(since)
+    codex_app.crash_step(tmp_path, since + 3, idle)
+    assert reopened == [1] and codex_app.problem() == ""
+    # off: the app is left, the row says to reopen it
+    monkeypatch.setattr(codex_app, "relaunch_on", lambda: False)
+    codex_app._watch_crash(since)
+    codex_app.crash_step(tmp_path, since + 3, idle)
+    assert reopened == [1] and "quit it and open it again" in codex_app.problem()
+    # forgotten once the app-server running then is gone
+    monkeypatch.setattr(codex_app, "app_servers", lambda home: [8])
+    codex_app.crash_step(tmp_path, since + 4, idle)
+    assert codex_app.problem() == ""
+    # a request after the page: Codex goes on, nothing done
+    monkeypatch.setattr(codex_app, "relaunch_on", lambda: True)
+    codex_app._watch_crash(since)
+    codex_app.crash_step(tmp_path, since + 3, lambda: (0, since + 5))
+    assert reopened == [1] and codex_app.problem() == ""
+    # a turn begun after the page
     rollout = tmp_path / "sessions" / "2026" / "rollout.jsonl"
     rollout.parent.mkdir(parents=True)
-    rollout.write_text("{}")
-    os.utime(rollout, (since + 10, since + 10))
-    assert not codex_app.watch_crash(tmp_path, since, wait=0) and reopened == [1]
+    stamp = datetime.fromtimestamp(since + 4, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    rollout.write_text(f'{{"timestamp":"{stamp}","type":"event_msg","payload":{{"type":"task_started"}}}}\n')
+    codex_app._watch_crash(since)
+    codex_app.crash_step(tmp_path, since + 5, idle)
+    assert reopened == [1]
+    # no page within the minute: the watch ends
     monkeypatch.setattr(codex_app, "app_crashed", lambda s: (None, True))
-    assert not codex_app.watch_crash(tmp_path, since, wait=0)
+    codex_app._watch_crash(since)
+    codex_app.crash_step(tmp_path, since + codex_app.CRASH_WAIT + 1, idle)
+    assert codex_app._watch.crash_by == 0
 
 
 # No gateway key in an agent's files
@@ -288,3 +322,147 @@ def test_codex_connected_with_the_gateway_key_gets_its_own_on_the_next_sync(home
     assert engine.owned("codex") and engine.sync("codex")
     assert agent_of_key(_toml(config)["model_providers"]["openprogram"]["experimental_bearer_token"]) == "codex"
     assert engine.owned("codex") and not engine.sync("codex")
+
+
+def test_desktop_and_terminal_route_independently(homes, monkeypatch):
+    import subprocess
+    from openprogram.models.gateway import keys
+    from openprogram.models.gateway.agents import codex_cli, engine, shellfn
+
+    monkeypatch.setenv("HOME", str(homes))
+    monkeypatch.setattr(codex_cli, "installed", lambda: True)
+    profile = homes / ".bashrc"
+    monkeypatch.setattr(shellfn, "shell_profiles", lambda: [shellfn.Profile("posix", profile, True)])
+    native = codex_agent.config_path()
+    native.write_text('model = "official"\n')
+    (native.parent / "auth.json").write_text('{"test":"private"}')
+    (native.parent / "custom.config.toml").write_text('model = "custom"\n')
+    binary = homes / "bin" / "codex"
+    binary.parent.mkdir()
+    binary.write_text('#!/bin/sh\nprintf "%s\\n" "$CODEX_HOME" "$@"\n')
+    binary.chmod(0o700)
+    monkeypatch.setenv("PATH", str(binary.parent) + os.pathsep + os.environ["PATH"])
+
+    def terminal(*args):
+        return subprocess.check_output(["/bin/sh", "-c", '. "$1"; shift; codex "$@"',
+                                        "shell", str(profile), *args], text=True).splitlines()
+
+    engine.connect("codex", {"model": "deepseek/deepseek-chat"})
+    cli = codex_cli.config_path()
+    (native.parent / "models_cache.json").write_text('{"models":[{"slug":"own","visibility":"list"}]}')
+    args = terminal("exec", "one argument")
+    assert args[0] == str(native.parent) and args[-2:] == ["exec", "one argument"]
+    assert 'model_provider="openai"' in args
+    assert terminal("login", "status") == [str(native.parent), "login", "status"]
+    assert terminal("app", ".") == [str(native.parent), "app", "."]
+    assert _toml(cli) == {"model": "official"}
+    assert _toml(native.parent / "custom.config.toml")["model"] == "custom"
+    assert not (cli.parent / "custom.config.toml").exists()
+    assert not (cli.parent / "auth.json").exists()
+    assert _toml(native)["model_provider"] == "openprogram"
+    engine.connect("codex_cli", {"model": "openrouter/x"})
+    app_doc, cli_doc = _toml(native), _toml(cli)
+    assert (app_doc["model"], cli_doc["model"]) == ("deepseek/deepseek-chat", "openrouter/x")
+    for name, doc, path in (("codex", app_doc, native), ("codex_cli", cli_doc, cli)):
+        assert doc["model_catalog_json"] == str(path.parent / "openprogram-models.json")
+        assert keys.agent_of_key(doc["model_providers"]["openprogram"]["experimental_bearer_token"]) == name
+    engine.disconnect("codex")
+    assert _toml(native)["model"] == "official" and _toml(cli)["model"] == "openrouter/x"
+    engine.disconnect("codex_cli")
+    assert "# >>> openprogram codex >>>" not in profile.read_text()
+    assert _toml(cli) == {"model": "official"}
+    assert (native.parent / "auth.json").read_text() == '{"test":"private"}'
+    native.write_text('model = "a-new-native-default"\n')
+    engine.connect("codex", {"model": "deepseek/deepseek-chat"})
+    assert 'model="a-new-native-default"' in terminal("exec", "message")
+
+
+def test_native_login_and_resume_across_routing(homes, monkeypatch):
+    """Use the real CLI, synthetic credentials, and a Responses endpoint on loopback."""
+    import json
+    import shutil
+    import subprocess
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from openprogram.models.gateway import address
+    from openprogram.models.gateway.agents import codex_cli, engine, shellfn
+
+    if not shutil.which("codex") or not shutil.which("sh"):
+        pytest.skip("requires an installed Codex CLI and POSIX shell")
+
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "127.0.0.1,localhost,::1")
+    requests = []
+
+    class Stub(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, request["model"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for state in ("created", "completed"):
+                event = {"type": f"response.{state}",
+                         "response": {"id": "resp_test", "object": "response", "output": [],
+                                      "status": "completed" if state == "completed" else "in_progress"}}
+                self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(address, "worker_base_url", lambda stable=False: base)
+    monkeypatch.setattr(codex_cli, "installed", lambda: True)
+    monkeypatch.setenv("HOME", str(homes))
+    profile = homes / ".profile"
+    profile.touch()
+    monkeypatch.setattr(shellfn, "shell_profiles", lambda: [shellfn.Profile("posix", profile, True)])
+    source = codex_agent.config_path()
+    source.write_text('model="gpt-5.4"\nmodel_provider="local_test"\n'
+                      f'[model_providers.local_test]\nname="fixture"\nbase_url="{base}/native"\nwire_api="responses"\n')
+
+    def run(*args, input=None, check=True):
+        return subprocess.run(["sh", "-c", '. "$1"; shift; codex "$@"', "_", str(profile), *args],
+                              input=input, cwd=homes, text=True, capture_output=True, timeout=30, check=check)
+
+    def thread(*args):
+        output = run("exec", "--json", "--skip-git-repo-check", *args).stdout
+        return next(event["thread_id"] for event in map(json.loads, output.splitlines())
+                    if event.get("type") == "thread.started")
+
+    try:
+        run("login", "--with-api-key", input="sk-synthetic-regression")
+        old = thread("say hi")
+        engine.connect("codex", {"model": "deepseek/deepseek-chat"})
+        assert run("login", "status").returncode == 0
+        assert thread("resume", old, "continue") == old
+        assert requests[-1] == ("/native/responses", "gpt-5.4")
+        run("logout")
+        assert run("login", "status", check=False).returncode != 0
+        run("login", "--with-api-key", input="sk-replacement-regression")
+        engine.connect("codex_cli", {"model": "openrouter/x"})
+        new = thread("--model", "one-session-choice", "say hi")
+        assert requests[-1] == ("/gateway/openai/v1/responses", "one-session-choice")
+        engine.disconnect("codex_cli")
+        engine.disconnect("codex")
+        assert thread("resume", new, "continue") == new
+        assert requests[-1][0] == "/native/responses"
+        assert run("login", "status").returncode == 0
+        assert not (codex_cli.home() / "auth.json").exists()
+        assert not (codex_cli.home() / "sessions").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+@pytest.mark.parametrize("args", [
+    ["-p", "work"], ["--profile", "work"], ["--profile=work"], ["-pwork"], ["-p=work"],
+])
+def test_explicit_cli_profile_overrides_managed_model_defaults(tmp_path, args):
+    from openprogram.models.gateway.agents.codex_cli_launch import _explicit_profile
+
+    (tmp_path / "work.config.toml").write_text('model="chosen"\nmodel_provider="my-provider"\n')
+    assert _explicit_profile(tmp_path, ["exec", *args]) == {"model": "chosen", "model_provider": "my-provider"}
+    assert _explicit_profile(tmp_path, ["exec", "--", *args]) == {}

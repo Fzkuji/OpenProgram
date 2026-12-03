@@ -11,6 +11,7 @@ See ``docs/reference/design/integrations/extensions/skills-and-plugins.html`` se
 - **`commands.py`** — Project every loaded skill into the slash-command registry
 - **`discovery.py`** — Remote skill discovery
 - **`loader.py`** — The skill registry: one loader, one prompt renderer
+- **`remote_library.py`** — The Library shared between OpenPrograms: this one's skills told, another's taken in
 - **`tool.py`** — Built-in SkillTool
 - **`watcher.py`** — Skill directory watcher
 

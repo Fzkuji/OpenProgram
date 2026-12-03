@@ -1,0 +1,88 @@
+<title>Program dependencies</title>
+<meta name="description" content="How a user Program package declares the third-party Python packages it imports, where they are installed, and why, compared with the reference frameworks.">
+<h1>Program dependencies</h1>
+<p>A Program package names the Python packages it imports; checking it installs them. Status: design, not built.</p>
+
+<figure id="flow">
+<svg class="fig-wide" viewBox="0 0 680 236" role="img" aria-label="pyproject.toml declares the packages. openprogram programs check resolves every checked Program's packages together, pinned to the runtime, wheels only, into a new layer. The layer is moved into place whole and the worker puts it on sys.path after the runtime, so the Program imports pandas like any module.">
+  <defs><marker id="pd-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text class="t-big notranslate" translate="no" x="0" y="40">pyproject.toml</text>
+  <text class="t-soft notranslate" translate="no" x="0" y="64">dependencies =</text>
+  <text class="t-soft notranslate" translate="no" x="0" y="84">["pandas&gt;=2.2"]</text>
+  <line class="ln" x1="150" y1="33" x2="218" y2="33" marker-end="url(#pd-a)"/>
+  <text class="t-big notranslate" translate="no" x="230" y="40">programs check</text>
+  <text class="t-soft" x="230" y="64">all Programs resolved together</text>
+  <text class="t-soft" x="230" y="84">runtime versions fixed, wheels only</text>
+  <line class="ln" x1="450" y1="33" x2="508" y2="33" marker-end="url(#pd-a)"/>
+  <text class="t-big" x="520" y="40">New layer</text>
+  <text class="t-soft" x="520" y="64">staged, moved in whole</text>
+  <text class="t-soft" x="520" y="84">the old one keeps serving</text>
+  <line class="ln" x1="560" y1="96" x2="560" y2="150" marker-end="url(#pd-a)"/>
+  <text class="t-big" x="520" y="174">Worker</text>
+  <text class="t-soft notranslate" translate="no" x="520" y="198">sys.path: runtime, layer</text>
+  <line class="ln" x1="508" y1="167" x2="390" y2="167" marker-end="url(#pd-a)"/>
+  <text class="t-big" x="230" y="174">Program</text>
+  <text class="t-soft notranslate" translate="no" x="230" y="198">import pandas</text>
+  <text class="t-soft" x="0" y="174">Conflict</text>
+  <text class="t-soft" x="0" y="198">check fails, names</text>
+  <text class="t-soft" x="0" y="218">the package and who pins it</text>
+  <path class="ln" d="M300 92V120H60V156" marker-end="url(#pd-a)"/>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong><code translate="no">pyproject.toml</code></strong><small>the packages the Program imports</small></li>
+  <li><strong><code translate="no">programs check</code></strong><small>all Programs resolved together, runtime versions fixed, wheels only</small></li>
+  <li><strong>New layer</strong><small>staged, moved in whole; the old one keeps serving</small></li>
+  <li><strong>Worker</strong><small><code translate="no">sys.path</code>: runtime, then the layer</small></li>
+  <li class="flow-end"><strong>Program</strong><small><code translate="no">import pandas</code></small></li>
+</ol>
+</figure>
+
+<h2 id="decisions">Decisions</h2>
+<table class="stack">
+<thead><tr><th scope="col">Question</th><th scope="col">Decision</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Where declared</th><td><code translate="no">[project].dependencies</code> in the package's <code translate="no">pyproject.toml</code>. PEP 508 names and version ranges from PyPI; no URL, Git or path requirements.</td><td>Read without importing the package, which cannot import before its packages exist. Hermes Agent reads the same field first. Agents already write it.</td></tr>
+<tr><th scope="row">When installed</th><td><code translate="no">openprogram programs check</code>, before the import probe and the tests, outside the sandbox. Loading never installs.</td><td>Hermes installs on enabling, never while discovering. Check is the one step that already makes a version callable.</td></tr>
+<tr><th scope="row">Where installed</th><td>One layer for every user Program: <code translate="no">&lt;state&gt;/extras/programs/&lt;interpreter&gt;/&lt;generation&gt;/</code>, by <code translate="no">pip --target</code> into a staging folder, then renamed into place.</td><td>Hermes publishes one shared environment per generation. The staging, receipt and borrowed-copy removal of <code translate="no">state/extra_packages.py</code> are reused.</td></tr>
+<tr><th scope="row">Isolation</th><td>Same worker interpreter, layer after the runtime and the feature extras on <code translate="no">sys.path</code>. No interpreter per Program.</td><td>Entries are imported in the worker to register, and <code translate="no">sys.modules</code> holds one version of a package anyway: separate folders would only hide a conflict. Applications keep their own environment because their backend is its own process.</td></tr>
+<tr><th scope="row">Conflicts</th><td>Every version the runtime ships is a fixed constraint. All checked Programs' requirements resolve together; a set that cannot resolve fails the check, naming the package and the Program or runtime that pins it. The previous layer keeps serving.</td><td>Hermes: core pins bind, an unsolvable plugin is refused and the old environment stays.</td></tr>
+<tr><th scope="row">Safety</th><td>Wheels only (<code translate="no">--only-binary=:all:</code>), no input, 10-minute limit.</td><td>Claude Code's install limits: nothing runs during install. The packages run as trusted code like the Program itself.</td></tr>
+<tr><th scope="row">Consent</th><td>No prompt. Checking is the consent.</td><td>Claude Code installs plugin packages without asking. Product direction: confirm only destructive deletion. The Program is already code the owner or their Agent wrote.</td></tr>
+<tr><th scope="row">An imported package changes version</th><td>Packages new to the worker load at once. A version change of a package already imported waits for the next worker start; until then the Program's previous version serves, its status says why.</td><td>A module cannot be swapped under the code that imported it. Same rule as a Program version waiting for running calls.</td></tr>
+<tr><th scope="row">Uninstall</th><td>The next layer is built without the removed Program's requirements; packages only it needed leave then.</td><td>Hermes removes them at the next rebuild.</td></tr>
+<tr><th scope="row">Runtime update</th><td>The layer's receipt names the runtime versions it borrows. When they change, the worker rebuilds it at start. A Program that no longer resolves reads <code translate="no">error</code> with the reason until it is checked again.</td><td>Hermes rebuilds on update and disables what no longer fits. Same receipt rule as Settings › Features.</td></tr>
+<tr><th scope="row">What check verifies</th><td>Requirements parse and resolve; the probe imports with the layer; tests run with it read-only and no network.</td><td>A checked version is one that imports with exactly these packages.</td></tr>
+<tr><th scope="row">Shown where</th><td>Abilities → Programs detail: the packages and their size. Not a Settings › Features row: those are the product's own parts.</td><td>See <a href="#interface">Interface</a>.</td></tr>
+</tbody>
+</table>
+
+<h2 id="interface">Interface</h2>
+<p>Two options drawn on the real page, waiting for a choice:</p>
+<figure id="option-a">
+<img src="../../../../images/program-dependencies-option-a.png" alt="Option A: a Python packages list under Agent can call with pandas 2.3.1, openpyxl 3.1.5 and numpy 2.4.6 shipped with OpenProgram, and a size row in Details" width="905" loading="lazy">
+<figcaption><strong>A.</strong> Own list: “Python packages N” after “Agent can call”; a borrowed one reads “shipped with OpenProgram”; size in Details</figcaption>
+</figure>
+<figure id="option-b">
+<img src="../../../../images/program-dependencies-option-b.png" alt="Option B: a Python packages row in Details reading pandas 2.3.1, openpyxl 3.1.5, 61 MB" width="905" loading="lazy">
+<figcaption><strong>B.</strong> One line: a “Python packages” row in Details with names, versions and size</figcaption>
+</figure>
+
+<h2 id="peers">Reference frameworks</h2>
+<p>Of the frameworks on frontierharness.org/live, these install packages an extension declares; the rest ship bundles or leave it to the author.</p>
+<table class="stack">
+<thead><tr><th scope="col">Framework</th><th scope="col">Declared</th><th scope="col">Installed</th><th scope="col">Conflicts and consent</th></tr></thead>
+<tbody>
+<tr><th scope="row">Hermes Agent</th><td><code translate="no">pyproject.toml</code>, else <code translate="no">plugin.yaml</code></td><td>One shared Python environment per generation, on enabling</td><td>Core pins bind; unsolvable is refused. Asks y/N</td></tr>
+<tr><th scope="row">Claude Code</th><td>Plugin <code translate="no">package.json</code> and lockfile</td><td><code translate="no">node_modules</code> per plugin version, staged</td><td>Exact lockfile, no scripts, 60 s. No prompt</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td><code translate="no">package.json</code>, <code translate="no">engines.dsh</code></td><td>pnpm per profile</td><td>Engine checked before download; build scripts need approval</td></tr>
+<tr><th scope="row">Pi, Oh My Pi</th><td><code translate="no">package.json</code></td><td>One shared npm project</td><td>Host packages aliased to the host's copy. No prompt</td></tr>
+<tr><th scope="row">OpenCode, Cline</th><td><code translate="no">package.json</code></td><td>Per plugin, at start or install</td><td>Host packages stripped or aliased. No prompt</td></tr>
+<tr><th scope="row">Codex CLI</th><td>None</td><td>The agent runs <code translate="no">uv pip install</code> itself</td><td>Ordinary sandbox and approvals</td></tr>
+</tbody>
+</table>
+<p class="note">Hermes is the only one loading Python extensions into the host's interpreter with host pins as constraints, which is OpenProgram's situation; its install prompt is replaced by Claude Code's silent, script-free install. Survey of 2 December 2026.</p>
+
+<h2 id="later">Follow-up</h2>
+<ul>
+<li>Application environments (<code translate="no">backend.dependencies</code>) take the same runtime constraints and wheels-only rule: today their pip may install a different version of a package the runtime ships ahead of it.</li>
+</ul>

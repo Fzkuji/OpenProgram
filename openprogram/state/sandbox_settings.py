@@ -29,13 +29,22 @@ DEFAULT_DENY_READ: tuple[str, ...] = (
     "~/.ssh/**",
     "~/.aws/**",
     "~/.gnupg/**",
+    "~/.kube/**",
+    "~/.docker/config.json",
     "~/.openprogram/auth/**",
+    "~/.openprogram/web/**",
+    "~/.openprogram-*/auth/**",
+    "~/.openprogram-*/web/**",
     "~/.claude.json",
     "~/.claude/.credentials.json",
     "~/.config/gh/**",
     "~/.netrc",
+    "~/.git-credentials",
+    "~/.npmrc",
+    "~/.pypirc",
     "~/Library/Keychains/**",
     "**/.env",
+    "**/.env.*",
 )
 
 # Extra write denials a user configures. Empty by default: the escapes of

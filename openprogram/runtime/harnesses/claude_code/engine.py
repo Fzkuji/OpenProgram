@@ -972,7 +972,7 @@ def _restore_after_plan(req: Any) -> Optional[str]:
     """The branch's permission back to what it was before Plan, as OpenProgram's own
     plan mode does when its plan is approved (``plan_mode/exit.py``); the mode now set."""
     from openprogram.runtime.events import emit_ws_frame
-    from openprogram.runtime.permissions.modes import DEFAULT_PERMISSION
+    from openprogram.runtime.permissions.modes import global_default_permission
     from openprogram.runtime.permissions.state import permission_state, update_permission
     from openprogram.state.authority import normalize_authority
 
@@ -980,7 +980,7 @@ def _restore_after_plan(req: Any) -> Optional[str]:
     state = permission_state(req.session_id, branch_id=branch_id)
     if state["mode"] != "plan":
         return None
-    updated = update_permission(req.session_id, state.get("before_plan") or DEFAULT_PERMISSION, state["version"],
+    updated = update_permission(req.session_id, state.get("before_plan") or global_default_permission(), state["version"],
                                 normalize_authority(req), branch_id=branch_id)
     # Every open window showing that branch follows, as when the owner clicks it.
     from openprogram.runtime.context.session_database import default_db

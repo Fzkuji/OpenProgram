@@ -215,12 +215,17 @@ export function refreshSettings(url: string): Promise<boolean> {
 
 /** Read `url` again as a page opens, for data that changes outside
  *  OpenProgram: joins a read already on its way (the one Settings opening or
- *  the page's own mount started) instead of sending a second one. Resolves
- *  true when an answer arrived; never rejects. */
-export function revalidateSettings(url: string): Promise<boolean> {
+ *  the page's own mount started) instead of sending a second one, and skips
+ *  re-reading when an answer arrived within `maxAgeMs`. Resolves true when
+ *  an answer is ready; never rejects. */
+export function revalidateSettings(url: string, maxAgeMs = 0): Promise<boolean> {
   const entry = cache.get(url);
-  const pending = entry?.inflight ?? (invalidate(url), load(url));
-  return pending.then(() => true, () => false);
+  if (entry?.inflight) return entry.inflight.then(() => true, () => false);
+  if (maxAgeMs > 0 && isFresh(entry) && Date.now() - entry!.ts < maxAgeMs) {
+    return Promise.resolve(true);
+  }
+  invalidate(url);
+  return load(url).then(() => true, () => false);
 }
 
 /** Replace the kept answer for `url` (an answer a change returned, a quota

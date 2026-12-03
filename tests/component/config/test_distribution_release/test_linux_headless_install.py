@@ -1,8 +1,9 @@
 """The terminal install on a Linux server or container without a desktop.
 
 Chromium's system libraries are only needed by the browser tool, so their
-absence must not stop the install: the runtime check leaves the Chromium launch
-to the browser tool's first use, and the installer says so in one line.
+absence must not stop the install: no browser comes with the install, the
+runtime check launches none, and the installer says in one line what the
+browser tool will need.
 """
 from __future__ import annotations
 
@@ -82,7 +83,7 @@ def test_install_without_chromium_libraries_completes_and_says_what_is_missing(t
 
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "bin" / "openprogram").is_file()
-    assert len(calls) == 1 and calls[0].endswith("--allow-deferred-browser")
+    assert len(calls) == 1 and "browser" not in calls[0]
     notice = [line for line in result.stderr.splitlines() if "browser tool" in line]
     assert len(notice) == 1
     assert notice[0].startswith("The browser tool will not work until")
@@ -92,11 +93,11 @@ def test_install_without_chromium_libraries_completes_and_says_what_is_missing(t
 
 
 @POSIX_SHELL_INTEGRATION
-def test_install_with_chromium_libraries_launches_the_browser_in_the_check(tmp_path: Path) -> None:
+def test_install_with_chromium_libraries_says_nothing_about_the_browser(tmp_path: Path) -> None:
     result, calls = _install(tmp_path, _FULL_CACHE)
 
     assert result.returncode == 0, result.stderr
-    assert len(calls) == 1 and "--allow-deferred-browser" not in calls[0]
+    assert len(calls) == 1 and "browser" not in calls[0]
     assert "browser tool" not in result.stderr
 
 

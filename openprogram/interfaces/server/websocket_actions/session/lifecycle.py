@@ -302,7 +302,9 @@ async def handle_update_session_flags(ws, cmd: dict):
             _close_browser_tabs(session_id)
         if "archived" in fields and fields["archived"] != was_archived:
             from openprogram.runtime.conversation.always_on.runtime import archive_changed
+            from openprogram.runtime.harnesses.archive_sync import schedule_sync
             await run_for_conversation(session_id, archive_changed, session_id, fields["archived"])
+            await run_for_conversation(session_id, schedule_sync, session_id, fields["archived"])
     _s._broadcast(json.dumps({
         "type": "session_updated",
         "data": {"id": session_id, **fields},

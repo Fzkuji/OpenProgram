@@ -10,7 +10,7 @@
 <tr><th scope="row">Sandbox</th><td>What an approved process can touch</td><td>Seatbelt (macOS) or bubblewrap (Linux). Off unless the Sandbox switch of the conversation branch the turn runs on is on.</td></tr>
 </tbody>
 </table>
-<p class="note">The same contract covers Web, CLI, ACP, channels, nested Agents, scheduled tasks and continuation.</p>
+<p class="note">The same contract covers Web, CLI, ACP, channels, nested Agents, scheduled tasks and continuation. For the formal threat model and consolidated seven-layer overview, see <a href="security-architecture.html">Security architecture and threat model</a>.</p>
 
 <h2 id="authority">Authenticated authority</h2>
 <table class="stack fixed">
@@ -46,6 +46,7 @@
 <tr><th scope="row">Relative targets</th><td>Resolved against the bound worktree; realpath containment includes file and parent-directory symlinks. The shared file-safety helper keeps its current-directory semantics for standalone relative inputs.</td></tr>
 <tr><th scope="row"><code translate="no">security.risky_tool_delegated</code></th><td>Delegated risky-tool check admitted by Bypass permissions or an allow rule</td></tr>
 <tr><th scope="row"><code translate="no">security.path_violation</code></th><td>Denied write target</td></tr>
+<tr><th scope="row"><code translate="no">security.permission_denied</code></th><td>Refused tool call (layer and reason code only)</td></tr>
 <tr><th scope="row">Event meaning</th><td>Permission checks, not completed execution; may repeat during manifest construction or reconciliation</td></tr>
 <tr><th scope="row">Payload</th><td>Session, tool, source, authority and a fixed reason. No commands, code, target paths or other argument text. Origin <code translate="no">system</code>; existing event-log routing and rotation.</td></tr>
 <tr><th scope="row">Delivery</th><td>Best effort; never authorizes or blocks</td></tr>
@@ -53,7 +54,7 @@
 </table>
 
 <h2 id="modes">Mode resolution</h2>
-<p>The setting of the conversation branch the turn runs on, then the project's default, then Bypass permissions (<code translate="no">DEFAULT_PERMISSION</code>). The resolved mode drives admission and UI acknowledgements. <a href="permission-decision.html#modes">The modes</a> are defined with the decision.</p>
+<p>The setting of the conversation branch the turn runs on, then the project's default, then <code translate="no">tools.default_permission_mode</code>, else Auto (<code translate="no">DEFAULT_PERMISSION</code>). The resolved mode drives admission and UI acknowledgements. <a href="permission-decision.html#modes">The modes</a> are defined with the decision.</p>
 
 <h2 id="permission-lifecycle">Live permission changes</h2>
 <table class="stack fixed">
@@ -222,6 +223,6 @@
 <tr><th scope="row">Windows</th><td>Approved file writes pass local regressions; native x64 and arm64 execution not verified; no process sandbox</td></tr>
 <tr><th scope="row">Question waits</th><td>End-to-end acceptance of the durable declaration</td></tr>
 <tr><th scope="row">Rule persistence</th><td>The permanent rule-save failure path is not exercised by filesystem failure injection</td></tr>
-<tr><th scope="row">Not implemented</th><td>Domain and port network allowlists (need a managed proxy and redirect checks), resource quotas, per-tool sandbox overrides, a complete background Auto-classifier interface</td></tr>
+<tr><th scope="row">Not implemented</th><td>Resource quotas, per-tool sandbox overrides, a complete background Auto-classifier interface, and non-macOS domain proxy allowlists</td></tr>
 </tbody>
 </table>

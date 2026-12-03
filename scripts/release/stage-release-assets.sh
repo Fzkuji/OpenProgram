@@ -144,9 +144,10 @@ mkdir -p "$target_dir"
 cp -R "$source_dir/." "$target_dir/"
 mkdir -p "$docs_target_dir"
 cp -R "$docs_source_dir/." "$docs_target_dir/"
-# The design pages are engineering records (66 MB); the App sends a reader
-# who follows a link to one to the public site instead.
-rm -rf "$docs_target_dir/reference/design"
+# The design pages (66 MB) and the media only the public site and the README
+# show (about 60 MB) stay out of the App; a link to a design page goes to the
+# public site.
+python3 "$repo_root/scripts/release/prune-bundled-docs.py" "$docs_target_dir"
 if test -n "$node_modules_source"; then
   # A version carries its terminal UI inside the bundle it is staged with.
   mkdir -p "$target_dir/tui"

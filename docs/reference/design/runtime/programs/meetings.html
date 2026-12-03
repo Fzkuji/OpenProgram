@@ -176,7 +176,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">running</code></th><td>In progress</td></tr>
 <tr><th scope="row"><code translate="no">done</code></th><td><code translate="no">speakers</code> is the count of numbered speakers</td></tr>
-<tr><th scope="row"><code translate="no">unavailable</code></th><td><code translate="no">diarization_reason</code>: <code translate="no">not_installed</code> (no <code translate="no">sherpa_onnx</code>) or <code translate="no">no_model</code> (download or model files failed)</td></tr>
+<tr><th scope="row"><code translate="no">unavailable</code></th><td><code translate="no">diarization_reason</code>: <code translate="no">not_installed</code> (<code translate="no">sherpa_onnx</code> could not be installed) or <code translate="no">no_model</code> (download or model files failed)</td></tr>
 <tr><th scope="row"><code translate="no">failed</code></th><td><code translate="no">diarization_reason</code> <code translate="no">error</code>, text in <code translate="no">diarization_message</code></td></tr>
 <tr><th scope="row">Empty</th><td>No computer sound recorded, or nothing transcribed from it: step skipped</td></tr>
 </tbody>
@@ -200,9 +200,10 @@
 <details>
 <summary>Dependency and model download</summary>
 <ul>
-<li><code translate="no">sherpa-onnx</code> is the optional <code translate="no">meetings</code> extra (with <code translate="no">numpy</code>), also in <code translate="no">all</code> so the packaged App carries it. Imported only inside <code translate="no">run</code>.</li>
+<li>The packaged App does not carry <code translate="no">sherpa-onnx</code> (38 MB unpacked): <code translate="no">run</code> installs it on first use with pip into <code translate="no">&lt;state&gt;/extras/speakers</code> (<code translate="no">state/extra_packages.py</code>, the same staged install as semantic search's ONNX Runtime), about 12 MB. The <code translate="no">meetings</code> extra puts it in a development environment directly. Imported only inside <code translate="no">run</code>.</li>
 <li>Models download on first use from sherpa-onnx's GitHub releases into <code translate="no">&lt;state&gt;/models/diarization/</code>: <code translate="no">speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2</code> (only <code translate="no">model.onnx</code> extracted) and <code translate="no">speaker-recongition-models/…_16k.onnx</code>.</li>
 <li>Each goes through a temporary file and an atomic rename under one lock, as voice input downloads Whisper models.</li>
+<li><strong>Settings &gt; Features</strong> downloads them ahead, with progress and Cancel, and uninstalls them (<code translate="no">diarize.remove</code> deletes the models and the on-demand package under the same locks).</li>
 </ul>
 </details>
 

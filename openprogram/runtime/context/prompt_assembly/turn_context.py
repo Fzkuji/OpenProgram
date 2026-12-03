@@ -222,7 +222,12 @@ def last_sections(graph: Any, read_ids: list[str], audience: str) -> dict[str, s
         if node is None or not node.is_user() or node.id == "ROOT":
             continue
         output = node.output
-        if not (output if isinstance(output, str) else str(output or "")).strip():
+        md = node.metadata or {}
+        if (
+            not (output if isinstance(output, str) else str(output or "")).strip()
+            and not md.get("media")
+            and not (str(md.get("model_input") or "")).strip()
+        ):
             continue
         for entry in entries(node.metadata):
             if entry["kind"] == SECTION and entry["id"] not in found and shown(entry, audience):
@@ -330,7 +335,12 @@ def turn_view(graph: Any, read_ids: list[str]) -> dict:
         if not node.is_user():
             continue
         output = node.output
-        if not (output if isinstance(output, str) else str(output or "")).strip():
+        md = node.metadata or {}
+        if (
+            not (output if isinstance(output, str) else str(output or "")).strip()
+            and not md.get("media")
+            and not (str(md.get("model_input") or "")).strip()
+        ):
             continue
         turns += 1
         for entry in entries(node.metadata):
@@ -462,11 +472,18 @@ def _fixed(blocks: list[tuple[str, str]]) -> list[tuple[str, str]]:
     return [(name, block) for name, block in blocks if name not in MOVABLE_SECTIONS]
 
 
-def _summarised_since(store: Any, session_id: str, record: Any) -> bool:
-    """Whether a compaction summary was written after the prompt ``record``."""
-    from openprogram.runtime.context.prompt_assembly.system_prompt_node import _metadata_of, _seq_of
+def _summarised_since(store: Any, session_id: str, record: Any, head_id: Optional[str] = None) -> bool:
+    """Whether a compaction summary covering the active branch was written after ``record``."""
+    from openprogram.runtime.context.prompt_assembly.system_prompt_node import (
+        _branch_anchor_ids,
+        _metadata_of,
+        _seq_of,
+    )
 
     seq = _seq_of(record)
+    branch_anchors = _branch_anchor_ids(store, session_id, head_id)
+    if branch_anchors == set():
+        return False
     try:
         nodes = store.get_nodes(session_id) or []
     except Exception:
@@ -474,11 +491,18 @@ def _summarised_since(store: Any, session_id: str, record: Any) -> bool:
     for node in nodes:
         covers = _metadata_of(node).get("covers_ids")
         if _seq_of(node) > seq and isinstance(covers, list) and covers:
-            return True
+            if branch_anchors is None or any(str(cid) in branch_anchors for cid in covers):
+                return True
     return False
 
 
-def kept_sections(store: Any, session_id: str, built: str) -> tuple[str, dict[str, Section]]:
+def kept_sections(
+    store: Any,
+    session_id: str,
+    built: str,
+    *,
+    head_id: Optional[str] = None,
+) -> tuple[str, dict[str, Section]]:
     """The system prompt a conversation's turn sends, and its movable sections.
 
     ``built`` is the prompt just assembled. When the prompt recorded on this
@@ -510,7 +534,7 @@ def kept_sections(store: Any, session_id: str, built: str) -> tuple[str, dict[st
         _output_of,
     )
 
-    node = _latest_prompt_node(store, session_id)
+    node = _latest_prompt_node(store, session_id, head_id)
     recorded = None if node is None else _output_of(node)
     if not recorded or recorded == built:
         return built, unchanged
@@ -518,7 +542,7 @@ def kept_sections(store: Any, session_id: str, built: str) -> tuple[str, dict[st
     if recorded_blocks is None or _fixed(recorded_blocks) != _fixed(built_blocks):
         return built, unchanged
     if (_of(recorded_blocks, "memory") and not _of(built_blocks, "memory")
-            and _summarised_since(store, session_id, node)):
+            and _summarised_since(store, session_id, node, head_id)):
         return built, unchanged
     return recorded, {
         ident: Section(_of(built_blocks, ident), _of(recorded_blocks, ident))

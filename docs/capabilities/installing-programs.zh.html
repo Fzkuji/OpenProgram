@@ -39,7 +39,7 @@ openprogram programs uninstall &lt;name&gt;</code></pre>
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram programs install &lt;source&gt; --upgrade</code></th><td><code translate="no">git pull --ff-only</code>，重新解析依赖</td></tr>
-<tr><th scope="row"><code translate="no">openprogram programs uninstall &lt;name&gt;</code></th><td>目录名：把克隆移到 <code translate="no">~/.openprogram/programs/.removed/</code>，可手动恢复，绝不删除。应用 id：取消注册并保留数据，兼容的重新安装可恢复。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram programs uninstall &lt;name&gt;</code></th><td>目录名：把克隆移到 <code translate="no">~/.openprogram/programs/.removed/</code>，可手动恢复，绝不删除。应用 id：取消注册并保留数据，兼容的重新安装可恢复；装依赖的 Python 环境被删除。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram programs list [--json]</code></th><td>所有 Program 及状态，含 harness</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_DEBUG_REGISTRY=1 openprogram programs list</code></th><td>显示损坏的 harness 为何没加载。PowerShell：<code translate="no">$env:OPENPROGRAM_DEBUG_REGISTRY=1; openprogram programs list</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram programs run &lt;fn&gt; -a key=value</code></th><td>运行函数；聊天中同样可调用</td></tr>

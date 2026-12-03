@@ -448,6 +448,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/function/calling/code-call.html",
             "reference/design/runtime/programs/application-runtime.html",
             "reference/design/runtime/programs/programs-architecture.html",
+            "reference/design/runtime/programs/program-dependencies.html",
             "reference/design/runtime/programs/meetings.html",
             "reference/design/runtime/workflows/workflow.html",
             "reference/design/runtime/workflows/workflow-recording.html",
@@ -703,6 +704,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/channels/chat-bots.html",
         ]),
         ('Security and permissions', '安全与权限', [
+            "reference/design/runtime/security/security-architecture.html",
             "reference/design/runtime/security/permission-decision.html",
             "reference/design/runtime/security/recoverable-delete.html",
             "reference/design/runtime/security/sandbox-architecture.html",

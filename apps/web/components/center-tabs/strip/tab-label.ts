@@ -17,7 +17,7 @@ const settingsLabels: Record<string, [string, string]> = {
   memory: ["Memory", "记忆"], machines: ["Machines", "机器"], voice: ["Voice", "语音"],
   import: ["Import", "导入对话"], versions: ["Versions and Updates", "版本与更新"],
   search: ["Web Search", "网页搜索"], usage: ["Token Usage", "Token 用量"],
-  harnesses: ["Third-Party Harnesses", "第三方 Harness"],
+  harnesses: ["Third-Party Clients", "第三方客户端"],
   auth: ["Accounts", "账户"],
 };
 

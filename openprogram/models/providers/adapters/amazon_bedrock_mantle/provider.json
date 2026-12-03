@@ -1,0 +1,17 @@
+{
+ "id": "amazon-bedrock-mantle",
+ "endpoints": {
+  "default": {
+   "api": "openai-completions",
+   "base_url": "https://bedrock-mantle.us-east-1.api.aws/v1"
+  },
+  "openai-responses": {
+   "api": "openai-responses",
+   "base_url": "https://bedrock-mantle.us-east-1.api.aws/openai/v1"
+  },
+  "anthropic-messages": {
+   "api": "anthropic-messages",
+   "base_url": "https://bedrock-mantle.us-east-1.api.aws/anthropic"
+  }
+ }
+}

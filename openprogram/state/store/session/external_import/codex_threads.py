@@ -12,7 +12,11 @@ its requests moves the person's threads with it: the ``model_provider`` of
 each ``session_meta`` in the thread's rollouts (``.zst`` ones too) and of its
 row in every ``state_*.sqlite``. A thread written to in the last
 :data:`RECENT_SECONDS`, or held open by a running Codex (its writer lock),
-is left for the next move.
+is left for the next move (:func:`busy_on` says one was), except as the
+Codex app's app-server is about to be ended: the chats it has open move by
+their rows then (:func:`retag_loaded`), as the one that starts in its place
+resumes each on its row's provider. After yetone/magpie
+``internal/sessions/codex_provider.go`` (MIT License, Copyright (c) yetone).
 """
 from __future__ import annotations
 
@@ -217,13 +221,233 @@ def _move_thread(home: Path, thread_id: str, paths: list[Path], to: str, now: fl
     return moved
 
 
+def provider_in(home: Path) -> str:
+    """The provider the Codex of ``home`` uses now, whose threads it lists:
+    config.toml's ``model_provider``, its profile's when it picks one, else
+    ``openai`` (magpie ``CodexProviderIn``)."""
+    import tomllib
+    try:
+        doc = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        doc = {}
+    profile = doc.get("profile")
+    table = (doc.get("profiles") or {}).get(profile) if isinstance(profile, str) and profile else None
+    if isinstance(table, dict) and isinstance(table.get("model_provider"), str) and table["model_provider"]:
+        return table["model_provider"]
+    provider = doc.get("model_provider")
+    return provider if isinstance(provider, str) and provider else "openai"
+
+
+_SAFE_ID = re.compile(r"^[0-9A-Za-z-]+$")
+
+
+def locked_ids(home: Path) -> set[str]:
+    """The threads of ``home`` a Codex holds open now, by lower-case id: those
+    whose lock in ``thread-writer-locks`` is held, each tried under the home's
+    coordination lock and let go at once; no lock file is made or taken away
+    (magpie ``codexLockedIDs``). None where locks can't be tried (Windows)."""
+    try:
+        import fcntl
+    except ImportError:
+        return set()
+    locks = home / "thread-writer-locks"
+    try:
+        ids = [name[:-5] for name in os.listdir(locks) if name.endswith(".lock") and _SAFE_ID.match(name[:-5])]
+    except OSError:
+        return set()
+    if not ids:
+        return set()
+    try:
+        coordination = os.open(locks / ".coordination.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return set()
+    held = set()
+    try:
+        fcntl.flock(coordination, fcntl.LOCK_EX)
+        for thread_id in ids:
+            try:
+                fd = os.open(locks / f"{thread_id}.lock", os.O_RDWR)
+            except OSError:
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                held.add(thread_id.lower())
+            finally:
+                os.close(fd)
+    finally:
+        os.close(coordination)
+    return held
+
+
+def desktop_thread_ids(home: Path, provider: str) -> set[str]:
+    """Use the desktop originator, or the legacy UI source when it was not recorded."""
+    db = state_db(home)
+    if db is None:
+        return set()
+    try:
+        with _connect(db) as connection:
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(threads)")}
+            origin = "COALESCE(originator, '')" if "originator" in columns else "''"
+            rows = connection.execute(
+                f"SELECT id, source, {origin} FROM threads WHERE model_provider = ?", (provider,)
+            )
+            return {thread_id for thread_id, source, client in rows
+                    if client.casefold().replace("_", " ") in {"codex desktop", "chatgpt desktop"}
+                    or (not client and source == "vscode")}
+    except sqlite3.Error as exc:
+        _log.info("Could not read Codex desktop threads from %s: %s", db, exc)
+        return set()
+
+
+def threads_by(home: Path, provider: str) -> tuple[dict[str, tuple[str, str]], bool]:
+    """The threads ``home``'s state databases keep on ``provider``, each id
+    with the client that started it (``originator``: "T3 Code" for T3
+    Code's) and its model; ``False`` when a database couldn't be read or
+    keeps no originator, so who started a thread is unknown (magpie
+    ``CodexThreadsBy``)."""
+    found: dict[str, tuple[str, str]] = {}
+    ok = True
+    for db in state_dbs(home):
+        try:
+            with _connect(db) as connection:
+                rows = connection.execute(
+                    "SELECT id, COALESCE(originator, ''), COALESCE(model, '') FROM threads WHERE model_provider = ?",
+                    (provider,)).fetchall()
+        except sqlite3.Error:
+            ok = False
+            continue
+        for row in rows:
+            if row[0] and _SAFE_ID.match(row[0]):
+                found[row[0]] = (row[1], row[2])
+    return found, ok
+
+
+def busy_on(home: Path, provider: str, skip=None, now: Optional[float] = None) -> bool:
+    """Whether a thread ``home`` keeps on ``provider`` was written to in the
+    last :data:`RECENT_SECONDS` or is held open by a Codex: a move of the
+    provider's threads left it, and has more to do once it is quiet and let
+    go. The Codex app holds the lock of every thread it has loaded for as
+    long as it keeps it. ``skip`` leaves out threads by id (T3 Code's);
+    a database that can't be read says nothing (magpie ``CodexThreadsBusyOnBut``)."""
+    now = time.time() if now is None else now
+    locked = locked_ids(home)
+    for db in state_dbs(home):
+        try:
+            with _connect(db) as connection:
+                rows = connection.execute("SELECT id, rollout_path FROM threads WHERE model_provider = ?",
+                                          (provider,)).fetchall()
+        except sqlite3.Error:
+            continue
+        for thread_id, rollout in rows:
+            if skip is not None and skip(thread_id):
+                continue
+            if thread_id and thread_id.lower() in locked:
+                return True
+            if rollout:
+                try:
+                    if now - os.stat(rollout).st_mtime < RECENT_SECONDS:
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
+def _relabel_head(path: Path, from_provider: str, to_provider: str) -> bool:
+    """A plain rollout's ``session_meta`` provider written over in place, at
+    one length, its time kept: safe under a Codex appending to it (magpie
+    ``relabelHead``). Whether it names ``to_provider`` now."""
+    if len(from_provider) != len(to_provider):
+        return False
+    stat = path.stat()
+    with open(path, "r+b") as fh:
+        line = fh.readline(1 << 20)
+        if not line.endswith(b"\n"):
+            return False
+        try:
+            record = json.loads(line)
+        except ValueError:
+            return False
+        payload = record.get("payload") if isinstance(record, dict) and record.get("type") == "session_meta" else None
+        was = payload.get("model_provider") if isinstance(payload, dict) else None
+        if was == to_provider:
+            return True
+        if was != from_provider:
+            return False
+        out, changed = _meta_provider(line, to_provider)
+        if not changed or len(out) != len(line):
+            return False
+        fh.seek(0)
+        fh.write(out)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    return True
+
+
+def retag_loaded(home: Path, from_provider: str, to_provider: str, keep=None) -> list[str]:
+    """Move the threads a Codex has open (their writer lock held, as the
+    Codex app holds every chat it has loaded) from ``from_provider`` to
+    ``to_provider``, which every other move leaves for later. Called as the
+    Codex app's app-server is about to be ended for a change of provider:
+    the one that starts in its place resumes each chat on its row's
+    provider, and refuses one of another ("This chat uses openai, but your
+    current provider is …"). A paginated thread moves by its row alone; a
+    plain one goes in place when the two ids are one length, its row with
+    it; a packed one or one of another length is left to the next move.
+    ``keep`` leaves threads by id where they are (T3 Code's). The ids moved
+    (magpie ``RetagLoadedCodexThreadsBut``)."""
+    if from_provider == to_provider:
+        return []
+    locked = locked_ids(home)
+    if not locked:
+        return []
+    moved: list[str] = []
+    for db in state_dbs(home):
+        try:
+            with _connect(db, write=True) as connection:
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(threads)")}
+                if not {"id", "model_provider", "rollout_path"} <= columns:
+                    continue
+                mode = "COALESCE(history_mode, '')" if "history_mode" in columns else "''"
+                rows = connection.execute(f"SELECT id, rollout_path, {mode} FROM threads WHERE model_provider = ?",
+                                          (from_provider,)).fetchall()
+                ids = []
+                for thread_id, rollout, history in rows:
+                    if not thread_id or not _SAFE_ID.match(thread_id) or thread_id.lower() not in locked:
+                        continue
+                    if keep is not None and keep(thread_id):
+                        continue
+                    if history == "paginated":
+                        ids.append(thread_id)
+                        continue
+                    path = Path(rollout or "")
+                    if not path.is_absolute() or path.name.endswith(".zst") or thread_id not in path.name \
+                            or not path.is_file() or path.is_symlink():
+                        continue
+                    try:
+                        if _relabel_head(path, from_provider, to_provider):
+                            ids.append(thread_id)
+                    except OSError as exc:
+                        _log.info("Codex thread %s not moved as it is open: %s", thread_id, exc)
+                for thread_id in ids:
+                    cursor = connection.execute(
+                        "UPDATE threads SET model_provider = ? WHERE id = ? AND model_provider = ?",
+                        (to_provider, thread_id, from_provider))
+                    if cursor.rowcount:
+                        moved.append(thread_id)
+        except sqlite3.Error as exc:
+            _log.info("Codex's open threads not moved in %s: %s", db.name, exc)
+    return moved
+
+
 def move_provider(home: Path, to_provider: str, *, from_provider: Optional[str] = None,
-                  thread_ids: Optional[Iterable[str]] = None) -> int:
+                  thread_ids: Optional[Iterable[str]] = None, force: Optional[bool] = None) -> int:
     """Save threads on ``to_provider``: those named, or every conversation on
     ``from_provider``. Each thread's rollouts and rows move together, a
     thread written to in the last :data:`RECENT_SECONDS` or held by a running
     Codex left as it is (magpie ``MoveCodexThreads``); threads named moving
-    by their rows whatever their files. How many moved."""
+    by their rows whatever their files, unless ``force`` is False (magpie
+    ``MoveCodexThreadIDs``). How many moved."""
     db = state_db(home)
     if db is None:
         return 0
@@ -250,5 +474,6 @@ def move_provider(home: Path, to_provider: str, *, from_provider: Optional[str] 
         return 0
     files = _thread_files(home, rows)
     now = time.time()
-    return sum(_move_thread(home, thread_id, files.get(thread_id, []), to_provider, now, force=named)
+    force = named if force is None else force
+    return sum(_move_thread(home, thread_id, files.get(thread_id, []), to_provider, now, force=force)
                for thread_id in rows)

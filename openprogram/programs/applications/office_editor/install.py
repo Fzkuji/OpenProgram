@@ -16,6 +16,7 @@ import stat
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import Callable, Optional
 
 
 from .assets import (
@@ -31,6 +32,8 @@ OFFICE_DOWNLOAD_BYTES = 732695641
 #: The first release that uploads the Office archive; earlier ones carry none.
 FIRST_RELEASE_WITH_OFFICE = "1.3.0"
 MAX_EXTRACTED_BYTES = 4 * 1024**3
+#: How much of the progress bar the download fills; unpacking fills the rest.
+DOWNLOAD_SHARE = 0.95
 _RELEASE_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 
@@ -77,7 +80,7 @@ def office_download_urls(version: str | None) -> list[str]:
     return urls
 
 
-def _download(client, url: str, archive: Path) -> bool:
+def _download(client, url: str, archive: Path, progress: Callable[[float], None]) -> bool:
     """Write ``url`` to ``archive`` and verify it; ``False`` when it is not there."""
     digest = hashlib.sha256()
     size = 0
@@ -92,6 +95,7 @@ def _download(client, url: str, archive: Path) -> bool:
                     raise ValueError("Office download exceeds the expected size")
                 digest.update(chunk)
                 output.write(chunk)
+                progress(DOWNLOAD_SHARE * size / OFFICE_DOWNLOAD_BYTES)
     if size != OFFICE_DOWNLOAD_BYTES or digest.hexdigest() != OFFICE_ARCHIVE_SHA256:
         raise ValueError("Office download verification failed")
     return True
@@ -108,9 +112,15 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def download_office_pack() -> OfficeAssetPack:
-    """Download only after explicit consent; publish only fully verified bytes."""
+def download_office_pack(progress: Optional[Callable[[float], None]] = None) -> OfficeAssetPack:
+    """Download only after explicit consent; publish only fully verified bytes.
+
+    ``progress`` is called with the fraction done, 0 to 1, after each megabyte
+    downloaded and each file unpacked. What it raises stops the install, and the
+    temporary folder with the partial archive goes with it.
+    """
     from openprogram.host.security import safe_http
+    report = progress or (lambda fraction: None)
 
     target = prepared_office_cache()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -119,7 +129,7 @@ def download_office_pack() -> OfficeAssetPack:
         temporary = Path(name)
         archive = temporary / "office.zip"
         with safe_http.safe_client("office.assets", timeout=30) as client:
-            if not any(_download(client, url, archive) for url in office_download_urls(version)):
+            if not any(_download(client, url, archive, report) for url in office_download_urls(version)):
                 raise OfficeArchiveUnpublished(version)
         unpacked = temporary / "pack"
         unpacked.mkdir()
@@ -128,7 +138,7 @@ def download_office_pack() -> OfficeAssetPack:
             if len(entries) > MAX_ASSETS * 2 or sum(e.file_size for e in entries) > MAX_EXTRACTED_BYTES:
                 raise ValueError("Office archive exceeds installation limits")
             seen: set[str] = set()
-            for entry in entries:
+            for number, entry in enumerate(entries, 1):
                 relative = _safe_relative(entry.filename.rstrip("/"))
                 if ":" in relative:
                     raise ValueError("Invalid Office archive path")
@@ -143,5 +153,6 @@ def download_office_pack() -> OfficeAssetPack:
                     output.parent.mkdir(parents=True, exist_ok=True)
                     with bundle.open(entry) as source, output.open("xb") as destination:
                         shutil.copyfileobj(source, destination, 1024 * 1024)
+                report(DOWNLOAD_SHARE + (1 - DOWNLOAD_SHARE) * number / len(entries))
         install_office_pack(unpacked, target)
     return validate_prepared_office_pack(target)

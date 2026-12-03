@@ -173,7 +173,7 @@ def main():
             sys.dont_write_bytecode = True
             sys.path.insert(0, request["root"])
             if "model.invoke" in definition["capabilities"]:
-                from openprogram.runtime.agent.call_state import _current_runtime
+                from openprogram.runtime.agent.scopes.state import _current_runtime
                 from openprogram.state.store import SessionStore, SessionNodeWriter, _store
                 from .catalog import home
                 session_store = SessionStore(root_path=home() / "runs")

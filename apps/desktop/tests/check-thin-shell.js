@@ -339,7 +339,6 @@ async function checkWindowsLinks() {
     tarEntry("versions/v1/python.exe", "2", Buffer.alloc(0), {
       link: `D:/a/seed/store/runtime/bases/${BASE}/python/python.exe`,
     }),
-     tarEntry("pristine-frontend/abc.zip", "0", Buffer.from("zip")),
   ]);
   const root = path.join(directory, "state", "runtime");
   const calls = [];
@@ -365,16 +364,16 @@ async function checkWindowsLinks() {
   await assert.rejects(seedModule.seed({
     root: interrupted, seedDirectory, platform: "win32", spawnProcess: fakeInstaller(interrupted, []),
     onProgress(percent) {
-      // Everything is unpacked at 92; a file where a later directory goes stops the move after the base.
+      // Everything is unpacked at 92; a file where the versions go stops the move after the base.
       if (percent >= 92 && !stopped) {
         stopped = true;
-        fs.writeFileSync(path.join(interrupted, "pristine-frontend"), "in the way");
+        fs.writeFileSync(path.join(interrupted, "versions"), "in the way");
       }
     },
   }));
   assert.ok(fs.existsSync(path.join(interrupted, "bases", BASE, "python", "python.exe")), "the base was moved");
   assert.equal(fs.existsSync(path.join(interrupted, "bases", BASE, "tools")), false);
-  fs.rmSync(path.join(interrupted, "pristine-frontend"));
+  fs.rmSync(path.join(interrupted, "versions"));
   await seedModule.seed({
     root: interrupted, seedDirectory, platform: "win32", spawnProcess: fakeInstaller(interrupted, []),
   });
@@ -406,7 +405,6 @@ function fakeSeed() {
   ]);
   archive(path.join(directory, "version.tar.zst"), [
     tarEntry("versions/v1/version.json", "0", Buffer.from("{}")),
-    tarEntry("pristine-frontend/abc.zip", "0", Buffer.from("zip")),
   ]);
   return directory;
 }
@@ -439,7 +437,8 @@ async function checkSeed() {
   assert.equal(manifest.version, "v1");
   assert.ok(fs.existsSync(path.join(root, "bases", BASE, "python", "bin", "python3")));
   assert.ok(fs.existsSync(path.join(root, "versions", "v1", "version.json")));
-  assert.ok(fs.existsSync(path.join(root, "pristine-frontend", "abc.zip")));
+  // The sealed copies are not in a seed: the installer makes them from the unpacked files.
+  assert.equal(fs.existsSync(path.join(root, "pristine-frontend")), false);
   assert.equal(fs.existsSync(path.join(root, ".seed-work")), false);
   assert.equal(calls[0].command, path.join(root, "bases", BASE, "python", "bin", "python3"));
   assert.deepEqual(calls[0].args.slice(0, 3), ["-I", "-B", path.join(seedDirectory, "bootstrap", "install_seed.py")]);
@@ -793,7 +792,11 @@ async function checkLoader() {
     if (request === "electron") return standIn.electron;
     return load.call(this, request, ...rest);
   };
+  const fullUpdateModule = require("../shell/full-update");
+  const realCreateFullUpdate = fullUpdateModule.createFullUpdate;
+  fullUpdateModule.createFullUpdate = () => ({ applyAtStart: () => false, api: { stand: "in" } });
   const { runShell, shiftHeld, addArchiveModules, moveOfferNeeded, offerMoveToApplications } = require("../shell/loader");
+  fullUpdateModule.createFullUpdate = realCreateFullUpdate;
   Module._load = load;
   await checkMoveToApplications(moveOfferNeeded, offerMoveToApplications);
 
@@ -883,6 +886,7 @@ async function checkLoader() {
     assert.equal(context.shellVersion, "1.0.0");
     assert.equal(typeof context.openRecovery, "function");
     assert.equal(typeof context.resolveWorker, "function");
+    assert.deepEqual(context.fullUpdate, { stand: "in" }, "a version gets the shell's full update");
     const handshake = JSON.parse(fs.readFileSync(path.join(root, "boot", "v1.desktop-ready"), "utf8"));
     assert.equal(handshake.main_ready, true);
     assert.equal(handshake.window_loaded, true);
@@ -924,6 +928,29 @@ async function checkLoader() {
     assert.equal(nothing.events.relaunched, 0);
     await settle();
     assert.match(nothing.windows[0].file, /recovery\.html$/);
+
+    // A newer App over this store brings its own version in, behind the progress page.
+    const seedDirectory = path.join(resources, "seed");
+    fs.mkdirSync(seedDirectory, { recursive: true });
+    fs.writeFileSync(path.join(seedDirectory, "seed.json"), JSON.stringify({
+      schema: 1, version: "v9", base: BASE, commit: "c".repeat(40), built_root: "/build/root",
+    }));
+    fs.mkdirSync(path.join(root, "versions", "v1", "desktop"), { recursive: true });
+    fs.writeFileSync(path.join(root, "versions", "v1", "desktop", "package.json"), JSON.stringify({ version: "0.9.0" }));
+    writePointer(root, { version: "v1" });
+    const newer = fakeElectron();
+    const adopting = runShell(newer.electron, { shiftHeld: noShift });
+    assert.equal(adopting.phase, "adopt");
+    assert.equal(adopting.version, "v9");
+    await settle();
+    assert.match(newer.windows[0].file, /setup\.html$/);
+    assert.equal(newer.windows[0].query.mode, "update");
+    // This seed has no archives, so bringing it in fails: counted, and the App starts on what it ran.
+    for (let waited = 0; waited < 50 && !newer.events.exited.length; waited += 1) await settle();
+    assert.deepEqual(newer.events.exited, [0]);
+    assert.equal(pointers.read(root).version, "v1");
+    assert.equal(seedModule.adoptableSeed(root, seedDirectory, "1.0.0"), null, "not tried again within hours");
+    fs.rmSync(seedDirectory, { recursive: true, force: true });
   } finally {
     process.env.HOME = previousHome;
     process.resourcesPath = previousResources;
@@ -1001,8 +1028,477 @@ function checkVersionCarriesItsOwnCode() {
   }
 }
 
+// --- a newer App over an existing store -------------------------------------------
+function newerSeed(version = "v9") {
+  const directory = temporaryDirectory("thin-newer-seed-");
+  fs.mkdirSync(path.join(directory, "bootstrap"));
+  fs.writeFileSync(path.join(directory, "bootstrap", "install_seed.py"), "");
+  fs.writeFileSync(path.join(directory, "seed.json"), JSON.stringify({
+    schema: 1, version, base: BASE, commit: "b".repeat(40), built_root: "/build/root",
+  }));
+  archive(path.join(directory, "base.tar.zst"), [
+    tarEntry(`bases/${BASE}/python/bin/python3`, "0", Buffer.from("#!/bin/sh\n"), { mode: 0o755 }),
+  ]);
+  archive(path.join(directory, "version.tar.zst"), [
+    tarEntry(`versions/${version}/version.json`, "0", Buffer.from(JSON.stringify({ id: version, base: BASE, shell_compat: 1 }))),
+    tarEntry(`versions/${version}/desktop/main.js`, "0", Buffer.from("exports.start = () => Promise.resolve();\n")),
+  ]);
+  return directory;
+}
+
+function storeRunning(release) {
+  const root = temporaryRoot();
+  writeVersion(root, "v1");
+  fs.writeFileSync(path.join(root, "versions", "v1", "desktop", "package.json"), JSON.stringify({ version: release }));
+  writePointer(root, { version: "v1", last_good: "v1" });
+  fs.mkdirSync(path.join(root, "repo"), { recursive: true });
+  fs.writeFileSync(path.join(root, "repo", "HEAD"), "ref: refs/heads/local\n");
+  return root;
+}
+
+async function checkAdopt() {
+  const seedDirectory = newerSeed();
+  const root = storeRunning("1.0.0");
+  assert.equal(seedModule.adoptableSeed(root, seedDirectory, "1.0.0"), null, "an App no newer than the code changes nothing");
+  assert.equal(seedModule.adoptableSeed(root, seedDirectory, "0.9.0"), null);
+  assert.equal(seedModule.adoptableSeed(root, seedDirectory, "1.1.0").version, "v9");
+  assert.equal(seedModule.adoptableSeed(root, seedDirectory, "1.0.0.1").version, "v9", "a four-part release is newer too");
+  fs.mkdirSync(path.join(root, "shell"), { recursive: true });
+  fs.writeFileSync(path.join(root, "shell", "activate"), "1.1.0#42");
+  assert.equal(seedModule.adoptableSeed(root, seedDirectory, "1.1.0"), null,
+    "an update that swapped this App in switches to its own prepared version");
+  fs.rmSync(path.join(root, "shell", "activate"));
+
+  // Brought in: unpacked beside the kept versions, the new code's own script runs, `current` moves.
+  const calls = [];
+  let stopped = 0;
+  const done = await seedModule.adopt({
+    root, seedDirectory, manifest: seedModule.adoptableSeed(root, seedDirectory, "1.1.0"), shellVersion: "1.1.0",
+    platform: "darwin", spawnProcess: fakeInstaller(root, calls), stopWorker: async () => { stopped += 1; },
+  });
+  assert.deepEqual(done, { adopted: true, from: "v1" });
+  assert.equal(stopped, 1, "the old version's worker stops before the move");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, path.join(root, "bases", BASE, "python", "bin", "python3"));
+  assert.ok(calls[0].args.includes(path.join(seedDirectory, "bootstrap", "install_seed.py")), "the newer seed's own script");
+  assert.deepEqual(calls[0].args.slice(-1), ["--adopt"]);
+  assert.ok(fs.existsSync(path.join(root, "versions", "v9", "desktop", "main.js")));
+  assert.ok(fs.existsSync(path.join(root, "versions", "v1", "version.json")), "the old version is kept");
+  const moved = pointers.read(root);
+  assert.equal(moved.version, "v9");
+  assert.equal(moved.writer, "shell");
+  assert.deepEqual(pointers.fallback(moved), { version: "v1", base: BASE }, "a new version that fails falls back to the old");
+  assert.equal(seedModule.adoptableSeed(root, seedDirectory, "1.1.0"), null, "brought in once");
+  // Going back to the old version afterwards is respected.
+  pointers.compareAndSet(root, moved.generation, "shell", { version: "v1" });
+  assert.equal(seedModule.adoptableSeed(root, seedDirectory, "1.1.0"), null);
+
+  // A failure changes nothing that runs, is counted, and is tried again later, three times at most.
+  const failing = storeRunning("1.0.0");
+  let clock = 1_000_000;
+  const tryOnce = () => seedModule.adopt({
+    root: failing, seedDirectory, manifest: seedModule.readSeedManifest(seedDirectory), shellVersion: "1.1.0",
+    platform: "darwin", spawnProcess: fakeInstaller(failing, [], 1), stopWorker: async () => { throw new Error("unused"); },
+    now: () => clock,
+  });
+  const first = await tryOnce();
+  assert.equal(first.adopted, false);
+  assert.match(first.error, /disk full/);
+  assert.equal(pointers.read(failing).version, "v1");
+  const later = (hours) => seedModule.adoptableSeed(failing, seedDirectory, "1.1.0", { now: clock + hours * 3600_000 });
+  assert.equal(later(1), null, "not again within six hours");
+  assert.equal(later(7).version, "v9");
+  clock += 7 * 3600_000;
+  await tryOnce();
+  clock += 7 * 3600_000;
+  await tryOnce();
+  assert.equal(later(7), null, "three failures: left to the updater");
+  assert.match(fs.readFileSync(path.join(failing, "recovery.log"), "utf8"), /could not bring in v9/);
+}
+
+// --- the shell's own full update ------------------------------------------------
+const fullUpdateModule = require("../shell/full-update");
+const layerModule = require("../shell/layer");
+
+function checkFullUpdatePieces() {
+  const { compareVersions, appTarget } = fullUpdateModule;
+  assert.equal(compareVersions("1.8.0", "1.7.0.3"), 1);
+  assert.equal(compareVersions("1.7.0", "1.7.0.0"), 0);
+  assert.equal(compareVersions("junk", "1.0.0"), -1);
+  assert.equal(appTarget({ platform: "darwin", execPath: "/Volumes/OpenProgram/OpenProgram.app/Contents/MacOS/OpenProgram" }), null,
+    "an App run from its disk image can't replace itself");
+  assert.equal(appTarget({ platform: "linux", execPath: "/opt/OpenProgram/openprogram-desktop", appImage: "" }), null,
+    "a deb under /opt is root's");
+  assert.equal(layerModule.layerPlatform("darwin", "arm64"), "macos-arm64");
+  assert.equal(layerModule.layerPlatform("win32", "x64"), "windows-x86_64");
+  assert.equal(layerModule.pointerName("preview", {}), "latest.json");
+  assert.equal(layerModule.pointerName("stable", {}), "channel.json");
+  const spans = layerModule.mergeRanges([["a", 0, 10], ["b", 20, 10], ["c", 1_000_000, 10]]);
+  assert.deepEqual(spans.map((span) => [span.start, span.end]), [[0, 30], [1_000_000, 1_000_010]], "near objects share a request");
+  assert.equal(layerModule.mergeRanges(Array.from({ length: 50 }, (_, index) => [`d${index}`, index * 1_000_000, 10])).length, 32);
+}
+
+function sortedJson(value) {
+  if (Array.isArray(value)) return `[${value.map(sortedJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${sortedJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * A layer in the published format (official/objects.py write_layer): the
+ * objects as zstd frames, then the trees, root last, in one pack.
+ */
+function packLayer(name, meta, files) {
+  const zlib = require("node:zlib");
+  const crypto = require("node:crypto");
+  const hash = (data) => crypto.createHash("sha256").update(data).digest("hex");
+  const frames = [];
+  let offset = 0;
+  const at = new Map();
+  const add = (data) => {
+    const digest = hash(data);
+    if (!at.has(digest)) {
+      const frame = zlib.zstdCompressSync(data);
+      at.set(digest, ["", offset, frame.length]);
+      frames.push(frame);
+      offset += frame.length;
+    }
+    return { digest, where: at.get(digest) };
+  };
+  const nested = {};
+  for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : 1))) {
+    const parts = file.path.split("/");
+    let node = nested;
+    for (const part of parts.slice(0, -1)) node = node[part] ||= {};
+    node[parts.at(-1)] = file;
+  }
+  for (const file of files) {
+    if (file.symlink) continue;
+    const pieces = layerModule.chunkSpans(file.data.length);
+    if (pieces.length) file.chunks = pieces.map(([start, length]) => {
+      const { digest, where } = add(file.data.subarray(start, start + length));
+      return [digest, length, where];
+    });
+    else file.at = add(file.data).where;
+  }
+  const visit = (node, top) => {
+    const entries = Object.keys(node).sort().map((key) => {
+      const value = node[key];
+      if (!value.path) {
+        const child = visit(value, false);
+        return { name: key, tree: child.digest, at: child.where };
+      }
+      if (value.symlink) return { name: key, symlink: value.symlink };
+      const item = { name: key, mode: value.mode || 0o644, size: value.data.length, sha256: hash(value.data) };
+      if (value.chunks) item.chunks = value.chunks;
+      else item.at = value.at;
+      return item;
+    });
+    const tree = top ? { entries, schema: 3, layer: name, meta } : { entries };
+    return add(Buffer.from(sortedJson(tree)));
+  };
+  const fileFrames = [...at.values()];
+  const root = visit(nested, true);
+  const bytes = Buffer.concat(frames);
+  const pack = `pack-${hash(bytes).slice(0, 12)}.pack`;
+  return { pack, bytes, fileFrames, manifest: root.digest, offset: root.where[1], length: root.where[2] };
+}
+
+/** A stand-in for the `updates` release: a signed channel.json naming one App layer, and its pack served by range. */
+function layerStandIn(version, files, { platform = "linux-x86_64", sequence = 7, tamper = false, meta = {} } = {}) {
+  const crypto = require("node:crypto");
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const key = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+  const name = `shell-${platform}`;
+  const layer = packLayer(name, { platform, version, executable: "OpenProgram.AppImage", directories: [], ...meta }, files);
+  // Every file object altered, as a corrupted or forged pack would be; the trees stay readable.
+  if (tamper) for (const [, offset, length] of layer.fileFrames) layer.bytes[offset + length - 2] ^= 0xff;
+  const signed = `${JSON.stringify({
+    schema: 2, pointer: "channel", announce: true, sequence, version, build: "a".repeat(12), commit: "a".repeat(40),
+    published_at: "2026-12-01T00:00:00Z", notes: "", shell_compat: 1,
+    layers: { [name]: { manifest: layer.manifest, pack: layer.pack, offset: layer.offset, length: layer.length, version } },
+    packs: { [layer.pack]: { bytes: layer.bytes.length, sha256: crypto.createHash("sha256").update(layer.bytes).digest("hex") } },
+  })}\n`;
+  const channel = JSON.stringify({ signed, signature: crypto.sign(null, Buffer.from(signed), privateKey).toString("hex") });
+  const baseUrl = "http://127.0.0.1:9/updates";
+  const asked = [];
+  const fetchImpl = async (url, options = {}) => {
+    const range = /^bytes=(\d+)-(\d+)$/.exec(options.headers?.Range || "");
+    asked.push({ url, range: range ? [Number(range[1]), Number(range[2]) + 1] : null });
+    if (url === `${baseUrl}/channel.json`) return new Response(channel);
+    if (url === `${baseUrl}/${layer.pack}` && range) {
+      return new Response(layer.bytes.subarray(Number(range[1]), Number(range[2]) + 1), { status: 206 });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+  const fetched = () => asked.filter((item) => item.range).reduce((sum, item) => sum + item.range[1] - item.range[0], 0);
+  return { fetchImpl, asked, fetched, keys: [key], baseUrl, layer };
+}
+
+async function checkFullUpdate() {
+  const crypto = require("node:crypto");
+  const home = temporaryDirectory("thin-full-");
+  const appImage = path.join(home, "Apps", "OpenProgram.AppImage");
+  fs.mkdirSync(path.dirname(appImage), { recursive: true });
+  // 3 MiB in 12 pieces; the new App differs in one of them.
+  const old = Buffer.concat([Buffer.from("\x7fELF", "latin1"), crypto.randomBytes(3 * 1024 * 1024 - 4)]);
+  const next = Buffer.from(old);
+  crypto.randomBytes(1000).copy(next, 5 * 256 * 1024 + 10);
+  fs.writeFileSync(appImage, old, { mode: 0o755 });
+  const root = path.join(home, "runtime");
+  fs.mkdirSync(root, { recursive: true });
+  const exits = [];
+  const spawned = [];
+  let clock = 1_000_000;
+  const app = { isPackaged: true, whenReady: () => Promise.resolve(), getPath: () => home, exit: (code) => exits.push(code) };
+  const make = (shellVersion, standIn) => fullUpdateModule.createFullUpdate({
+    app, root, shellVersion, platform: "linux", arch: "x64", execPath: appImage, appImage,
+    fetchImpl: standIn.fetchImpl, keys: standIn.keys, baseUrl: standIn.baseUrl, now: () => clock, pid: 999999,
+    updateChannel: () => "stable",
+    spawnImpl: (command, args, options) => {
+      spawned.push({ command, args, options });
+      return { unref() {} };
+    },
+  });
+  const files = () => [{ path: "OpenProgram.AppImage", data: next, mode: 0o755 }];
+
+  const github = layerStandIn("1.8.0", files());
+  const update = make("1.7.0", github);
+  assert.deepEqual(await update.api.available(), { version: "1.8.0", installsInPlace: true });
+  assert.equal(await make("1.8.0", github).api.available(), null, "an App on the latest release has nothing to take");
+  assert.equal(github.fetched(), 0, "looking for it downloads nothing");
+  assert.equal(update.api.ready(), null);
+
+  // Download: only the piece that changed, not the App.
+  const seen = [];
+  assert.deepEqual(await update.api.prepare((downloaded, total) => seen.push([downloaded, total])), { version: "1.8.0", kind: "appimage" });
+  const piece = github.fetched() - github.layer.length;
+  assert.ok(piece > 0 && piece < 300 * 1024, `one 256 KiB piece is fetched, not ${next.length} bytes (fetched ${github.fetched()})`);
+  assert.equal(seen.at(-1)[0], seen.at(-1)[1], "the progress reaches its total");
+  assert.deepEqual(update.api.ready(), { version: "1.8.0", installsInPlace: true });
+  const placed = path.join(fullUpdateModule.stagingRoot(appImage), "OpenProgram.AppImage");
+  assert.deepEqual(fs.readFileSync(placed), next, "assembled beside the App, byte for byte");
+  assert.equal(fs.statSync(placed).mode & 0o111, 0o111);
+  assert.deepEqual(fs.readFileSync(appImage), old, "nothing replaced while this App runs");
+
+  // The next start puts it in place and opens it instead of starting this App.
+  assert.equal(make("1.7.0", github).applyAtStart(), true);
+  assert.deepEqual(exits, [0]);
+  assert.equal(spawned.at(-1).command, "/bin/sh");
+  assert.deepEqual(spawned.at(-1).args.slice(-5), ["swap", "999999", appImage, placed, "1"]);
+  assert.equal(spawned.at(-1).options.detached, true);
+  // Twice it did not take its place (still 1.7.0): given up, and not assembled again.
+  assert.equal(make("1.7.0", github).applyAtStart(), true);
+  assert.equal(make("1.7.0", github).applyAtStart(), false);
+  assert.equal(fs.existsSync(placed), false);
+  await assert.rejects(make("1.7.0", github).api.prepare(), /could not be put in place/);
+  assert.match(fs.readFileSync(path.join(root, "recovery.log"), "utf8"), /did not take its place/);
+
+  // Assembled again from what is kept: nothing more is fetched. Once the new App runs, what is left goes.
+  fs.rmSync(path.join(root, "full-update"), { recursive: true, force: true });
+  const kept = layerStandIn("1.8.0", files());
+  await make("1.7.0", kept).api.prepare();
+  assert.equal(kept.fetched(), 0, "the objects are kept in <runtime>/objects");
+  assert.ok(fs.existsSync(placed));
+  assert.equal(make("1.8.0", kept).applyAtStart(), false);
+  assert.equal(fs.existsSync(placed), false);
+  assert.equal(fs.existsSync(path.dirname(path.dirname(placed))), false, "the hidden folder goes with it");
+
+  // Anything that does not check out is never staged.
+  fs.rmSync(path.join(root, "full-update"), { recursive: true, force: true });
+  fs.rmSync(path.join(root, "objects"), { recursive: true, force: true });
+  const tampered = layerStandIn("1.8.0", files(), { tamper: true });
+  await assert.rejects(make("1.7.0", tampered).api.prepare(), /does not match|decompress/);
+  assert.equal(make("1.7.0", tampered).api.ready(), null);
+  const forged = layerStandIn("1.8.0", files());
+  forged.keys = layerStandIn("1.8.0", files()).keys;
+  await assert.rejects(make("1.7.0", forged).api.prepare(), /signature/);
+  fs.writeFileSync(path.join(root, "channel-seen.json"), JSON.stringify({ sequence: 9 }));
+  await assert.rejects(make("1.7.0", layerStandIn("1.8.0", files(), { sequence: 8 })).api.prepare(), /older than 9/);
+  fs.rmSync(path.join(root, "channel-seen.json"));
+
+  // Restart to update from a version: open the new App now.
+  exits.length = 0;
+  clock += 1;
+  const restart = make("1.7.0", layerStandIn("1.8.0", files()));
+  await restart.api.prepare();
+  assert.equal(await restart.api.apply(), "");
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.deepEqual(exits, [0]);
+  assert.equal(spawned.at(-1).args.at(-1), "1");
+}
+
+/** A macOS App: a tree with links and empty folders, its unchanged files and pieces taken from the running App. */
+async function checkMacAssembly() {
+  const crypto = require("node:crypto");
+  const home = temporaryDirectory("thin-mac-");
+  const bundle = path.join(home, "Applications", "OpenProgram.app");
+  const program = crypto.randomBytes(2 * 1024 * 1024);
+  const write = (relative, data, mode = 0o644) => {
+    fs.mkdirSync(path.dirname(path.join(bundle, relative)), { recursive: true });
+    fs.writeFileSync(path.join(bundle, relative), data, { mode });
+  };
+  write("Contents/MacOS/OpenProgram", program, 0o755);
+  write("Contents/Resources/same.txt", "unchanged");
+  write("Contents/Resources/notes.txt", "old notes");
+  const nextProgram = Buffer.from(program);
+  crypto.randomBytes(100).copy(nextProgram, 7 * 256 * 1024);
+  const big = crypto.randomBytes(400_000);
+  const files = [
+    { path: "Contents/MacOS/OpenProgram", data: nextProgram, mode: 0o755 },
+    { path: "Contents/Resources/same.txt", data: Buffer.from("unchanged") },
+    { path: "Contents/Resources/notes.txt", data: Buffer.from("new notes") },
+    { path: "Contents/Resources/added.bin", data: big },
+    { path: "Contents/Frameworks/Current", symlink: "../Resources" },
+  ];
+  const github = layerStandIn("1.8.0", files, { platform: "macos-arm64",
+    meta: { executable: "Contents/MacOS/OpenProgram", directories: ["Contents/Resources/empty"] } });
+  const ran = [];
+  const update = fullUpdateModule.createFullUpdate({
+    app: { exit() {}, getPath: () => home }, root: path.join(home, "runtime"), shellVersion: "1.7.0",
+    platform: "darwin", arch: "arm64", execPath: path.join(bundle, "Contents", "MacOS", "OpenProgram"),
+    fetchImpl: github.fetchImpl, keys: github.keys, baseUrl: github.baseUrl, updateChannel: () => "stable",
+    run: (command, args) => {
+      ran.push([path.basename(command), args[0]]);
+      if (command.endsWith("codesign") && args[0] === "-dv") return { status: 0, stdout: "", stderr: "TeamIdentifier=TEAM123\n" };
+      if (command.endsWith("plutil")) return { status: 0, stdout: "1.8.0\n", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    },
+  });
+  await update.api.prepare();
+  const staged = path.join(fullUpdateModule.stagingRoot(bundle), "OpenProgram.app");
+  for (const file of files) {
+    const at = path.join(staged, ...file.path.split("/"));
+    if (file.symlink) assert.equal(fs.readlinkSync(at), file.symlink);
+    else assert.deepEqual(fs.readFileSync(at), file.data, file.path);
+  }
+  assert.equal(fs.statSync(path.join(staged, "Contents/MacOS/OpenProgram")).mode & 0o777, 0o755);
+  assert.ok(fs.statSync(path.join(staged, "Contents/Resources/empty")).isDirectory(), "empty folders are kept");
+  const fetched = github.fetched() - github.layer.length;
+  assert.ok(fetched < big.length + 300 * 1024, `only the new file, the changed one and one piece are fetched (${fetched})`);
+  assert.ok(ran.some(([tool, first]) => tool === "codesign" && first === "--verify"), "the signature is checked");
+  assert.deepEqual(fs.readFileSync(path.join(bundle, "Contents/Resources/notes.txt"), "utf8"), "old notes", "the running App is untouched");
+}
+
+/** The layer reader reads what the publisher writes (official/publish.py), where its Python is here. */
+async function checkLayerMatchesPublisher() {
+  const { spawnSync } = require("node:child_process");
+  const repository = path.resolve(__dirname, "..", "..", "..");
+  const python = process.env.OPENPROGRAM_PYTHON || "python3";
+  const probe = spawnSync(python, ["-c", "import zstandard, openprogram.operations.self_update.official.publish"],
+    { cwd: repository, encoding: "utf8" });
+  if (probe.status !== 0) return;
+  const directory = temporaryDirectory("thin-publisher-");
+  const bundle = path.join(directory, "app", "OpenProgram.app");
+  fs.mkdirSync(path.join(bundle, "Contents", "MacOS"), { recursive: true });
+  fs.writeFileSync(path.join(bundle, "Contents", "MacOS", "OpenProgram"), require("node:crypto").randomBytes(1_500_000), { mode: 0o755 });
+  fs.writeFileSync(path.join(bundle, "Contents", "Info.txt"), "hi");
+  fs.symlinkSync("../Info.txt", path.join(bundle, "Contents", "MacOS", "link"));
+  const done = spawnSync(python, ["-c", `
+import json, sys
+from pathlib import Path
+from openprogram.operations.self_update.official import objects, publish
+root = Path(sys.argv[1])
+entries, readers = objects.scan_tree(root / "app" / "OpenProgram.app")
+ref, layer, pack = publish.write_layer(root / "packs", "shell-macos-arm64", {"version": "9.0.0"}, entries, readers,
+                                       publish.Live(), level=3)
+print(json.dumps({"manifest": ref.manifest, "pack": ref.where.pack, "offset": ref.where.offset, "length": ref.where.length}))
+`, directory], { cwd: repository, encoding: "utf8" });
+  assert.equal(done.status, 0, done.stderr);
+  const ref = JSON.parse(done.stdout);
+  const transport = { range: async (pack, start, end) => fs.readFileSync(path.join(directory, "packs", pack)).subarray(start, end) };
+  const objects = new layerModule.ObjectStore(path.join(directory, "objects"));
+  const layer = await layerModule.loadLayer(transport, objects, "shell-macos-arm64",
+    { manifest: ref.manifest, where: { pack: ref.pack, offset: ref.offset, length: ref.length } });
+  assert.deepEqual(layer.entries.map((entry) => [entry.path, entry.symlink, entry.chunks.length]),
+    [["Contents/Info.txt", null, 0], ["Contents/MacOS/OpenProgram", null, 6], ["Contents/MacOS/link", "../Info.txt", 0]]);
+  const program = layer.entries[1];
+  const wanted = new Map(program.chunks.map(([digest]) => [digest, layer.objects.get(digest)]));
+  await layerModule.fetchObjects(transport, objects, wanted, new Map(program.chunks));
+  assert.equal(await objects.join(program), true);
+  assert.deepEqual(fs.readFileSync(objects.path(program.sha256)), fs.readFileSync(path.join(bundle, "Contents", "MacOS", "OpenProgram")));
+}
+
+/** The recovery page's Download: offered when there is a newer App, downloaded only on the click. */
+async function checkRecoveryDownload() {
+  const { createShellWindows } = require("../shell/recovery");
+  const root = temporaryDirectory("thin-recovery-download-");
+  const handlers = {};
+  const sent = [];
+  const windows = [];
+  class BrowserWindow {
+    constructor() { this.webContents = { send: (channel, value) => sent.push([channel, value]) }; windows.push(this); }
+    loadFile() { return Promise.resolve(); }
+    on() {}
+    isDestroyed() { return false; }
+  }
+  const calls = [];
+  const fullUpdate = {
+    ready: () => null,
+    available: async () => ({ version: "1.8.0", installsInPlace: true }),
+    prepare: async (onProgress) => { calls.push("prepare"); onProgress(5, 10); onProgress(10, 10); return { version: "1.8.0" }; },
+    apply: async () => { calls.push("apply"); return ""; },
+  };
+  const shellWindows = createShellWindows({
+    app: { whenReady: () => Promise.resolve(), getPath: () => root },
+    BrowserWindow, ipcMain: { handle: (name, fn) => { handlers[name] = fn; }, on() {} },
+    clipboard: { writeText() {} }, root, compat: { min: 1, max: 1 }, shellVersion: "1.7.0", seedDirectory: root,
+    fullUpdate,
+  });
+  await shellWindows.openRecovery("failed");
+  const event = { sender: windows[0].webContents };
+  assert.deepEqual(await handlers["shell:recovery-app-update"](event), { version: "1.8.0" });
+  assert.deepEqual(calls, [], "offering it downloads nothing");
+  assert.deepEqual(await handlers["shell:recovery-download-app"](event), { ok: true });
+  assert.deepEqual(calls, ["prepare", "apply"], "the click downloads, then restarts into it");
+  assert.deepEqual(sent.at(-1), ["shell:download", { downloaded: 10, total: 10 }]);
+  fullUpdate.prepare = async () => { throw new Error("the download stalled"); };
+  assert.deepEqual(await handlers["shell:recovery-download-app"](event), { ok: false, message: "the download stalled" });
+  fullUpdate.available = async () => null;
+  assert.equal(await handlers["shell:recovery-app-update"](event), null, "nothing newer: no row");
+  await assert.rejects(async () => handlers["shell:recovery-app-update"]({ sender: {} }), /not a shell window/);
+}
+
+/** The swap scripts, for real, on this computer's shell. */
+function checkSwapScripts() {
+  if (process.platform === "win32") return;
+  const { spawnSync } = require("node:child_process");
+  const directory = temporaryDirectory("thin-swap-");
+  // An AppImage: one rename over the file.
+  const image = path.join(directory, "OpenProgram.AppImage");
+  fs.writeFileSync(image, "old");
+  const stagedImage = path.join(fullUpdateModule.stagingRoot(image), "OpenProgram.AppImage");
+  fs.mkdirSync(path.dirname(stagedImage), { recursive: true });
+  fs.writeFileSync(stagedImage, "new");
+  let result = spawnSync("/bin/sh", ["-c", fullUpdateModule.APPIMAGE_SWAP_SCRIPT, "swap", "999999", image, stagedImage, "0"]);
+  assert.equal(result.status, 0, String(result.stderr));
+  assert.equal(fs.readFileSync(image, "utf8"), "new");
+  assert.equal(fs.existsSync(path.dirname(path.dirname(stagedImage))), false, "the hidden folder goes");
+  // A macOS App bundle: swapped whole (atomically where the disk can), the old one removed.
+  const bundle = path.join(directory, "OpenProgram.app");
+  fs.mkdirSync(path.join(bundle, "Contents"), { recursive: true });
+  fs.writeFileSync(path.join(bundle, "Contents", "version"), "old");
+  const stagedBundle = path.join(fullUpdateModule.stagingRoot(bundle), "OpenProgram.app");
+  fs.mkdirSync(path.join(stagedBundle, "Contents"), { recursive: true });
+  fs.writeFileSync(path.join(stagedBundle, "Contents", "version"), "new");
+  result = spawnSync("/bin/sh", ["-c", fullUpdateModule.MAC_SWAP_SCRIPT, "swap", "999999", bundle, stagedBundle, "0"]);
+  assert.equal(result.status, 0, String(result.stderr));
+  assert.equal(fs.readFileSync(path.join(bundle, "Contents", "version"), "utf8"), "new");
+  assert.equal(fs.existsSync(stagedBundle), false);
+  assert.deepEqual(fs.readdirSync(directory).sort(), ["OpenProgram.AppImage", "OpenProgram.app"], "nothing left beside the App");
+}
+
 (async () => {
   checkVersionCarriesItsOwnCode();
+  checkFullUpdatePieces();
+  checkSwapScripts();
+  await checkAdopt();
+  await checkFullUpdate();
+  await checkLayerMatchesPublisher();
+  await checkMacAssembly();
+  await checkRecoveryDownload();
   await checkExtraction();
   await checkSeed();
   await checkWindowsLinks();

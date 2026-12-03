@@ -27,7 +27,7 @@ def owner_authority(tmp_path, monkeypatch):
 
 
 def _request(source: str, authority: dict, **extra):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     return TurnRequest(
         session_id="s1", user_text="", agent_id="main", source=source,
         permission_mode="bypass", **authority, **extra,
@@ -108,7 +108,7 @@ def test_mcp_cannot_run_risky_or_worktree_tools_even_on_bypass(
 # --- inner AgentSession inherits the outer execution context ----------------
 
 def test_inner_request_inherits_source_and_authority(owner_authority):
-    from openprogram.runtime.agent.turn_request import (
+    from openprogram.runtime.agent.turns.request import (
         inner_turn_request,
         set_turn_request,
         reset_turn_request,
@@ -131,14 +131,14 @@ def test_inner_request_inherits_source_and_authority(owner_authority):
 
 
 def test_inner_request_is_none_without_an_outer_turn():
-    from openprogram.runtime.agent.turn_request import inner_turn_request
+    from openprogram.runtime.agent.turns.request import inner_turn_request
     assert inner_turn_request("program") is None
 
 
 def _gate(tool_names, outer_req):
     """Run Runtime._gate_inner_tools under a bound outer request."""
     from openprogram.runtime.agent.runtime import Runtime
-    from openprogram.runtime.agent.turn_request import (
+    from openprogram.runtime.agent.turns.request import (
         set_turn_request,
         reset_turn_request,
     )

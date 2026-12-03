@@ -43,7 +43,7 @@ class ContinuationSuperseded(goals.GoalConflictError):
 def _starting_branch(session_id: str) -> str | None:
     """The branch a Goal created now belongs to: the creating turn's own
     branch, else the one selected."""
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     request = get_turn_request()
     if request is not None and getattr(request, "session_id", None) == session_id \
             and getattr(request, "branch_id", None):
@@ -1511,7 +1511,7 @@ def start_from_controls(session_id: str, *, source: str = "web") -> dict:
     import asyncio
     import threading
     from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.conversation.session_settings.session_config import conversation_permission, load_session_run_config, tools_override_from_config
     from openprogram.runtime.events import emit_ws_frame

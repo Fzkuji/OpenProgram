@@ -55,8 +55,10 @@ def bundle_budget(web: Path) -> tuple[bool, str]:
     return False, message.strip()
 
 
-def run_jobs(out: Path, scales: list[str], flows: list[str], jobs: int) -> tuple[dict, list[str]]:
-    """{scale: {scenario: metrics}} and problems (page errors, unanswered requests)."""
+def run_jobs(out: Path, scales: list[str], flows: list[str], jobs: int,
+             details: dict | None = None) -> tuple[dict, list[str]]:
+    """{scale: {scenario: metrics}} and problems (page errors, unanswered requests).
+    ``details`` collects {"<scenario> [<scale>]": [what each run's step requested and wrote]}."""
     results: dict[str, dict] = {scale: {} for scale in scales}
     problems: list[str] = []
 
@@ -76,6 +78,9 @@ def run_jobs(out: Path, scales: list[str], flows: list[str], jobs: int) -> tuple
                 problems.append(f"flow {flow} [{scale}] did not finish:\n{data['error']}")
                 continue
             results[scale].update(data["results"])
+            if details is not None:
+                for name, seen in data.get("details", {}).items():
+                    details.setdefault(f"{name} [{scale}]", []).append(seen)
             for error in data["page_errors"]:
                 problems.append(f"flow {flow} [{scale}] page error: {error}")
     return results, problems
@@ -105,6 +110,24 @@ def trend(results: dict, history: Path) -> list[str]:
         stream.write(json.dumps({"at": time.time(), "wall_ms": {
             scale: {name: m.get("wall_ms") for name, m in scenarios.items()} for scale, scenarios in results.items()}}) + "\n")
     return lines
+
+
+def explain(failures: list[str], details: dict[str, list]) -> None:
+    """For a step over its request, socket or storage budget: what it requested and wrote.
+    A count that fails only now and then is otherwise gone with the run."""
+    from collections import Counter
+    shown = set()
+    for line in failures:
+        step = next((key for key in details if line.startswith(key + " ")), None)
+        metric = line[len(step) + 1:].split(" ", 1)[0] if step else ""
+        kind = {"api": "api", "ws": "ws", "storage_bytes": "storage", "storage_writes": "storage"}.get(metric)
+        if not kind or (step, kind) in shown:
+            continue
+        shown.add((step, kind))
+        for index, seen in enumerate(details[step]):
+            counted = Counter(seen.get(kind, []))
+            listed = ", ".join(f"{name} x{n}" if n > 1 else name for name, n in counted.most_common())
+            print(f"    {step} {kind}, run {index + 1} ({sum(counted.values())}): {listed or 'none'}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -147,8 +170,9 @@ def main(argv: list[str] | None = None) -> int:
     scales = args.scales.split(",")
     flows = args.flows.split(",")
     runs, problems = [], []
+    details: dict[str, list] = {}
     for index in range(args.runs):
-        results, issues = run_jobs(PROFILING_OUT, scales, flows, args.jobs)
+        results, issues = run_jobs(PROFILING_OUT, scales, flows, args.jobs, details)
         runs.append(results)
         problems += issues
         print(f"run {index + 1}: {sum(len(s) for s in results.values())} scenario results, "
@@ -188,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{len(report.failures)} scenario budget failures:")
         for line in report.failures:
             print(f"  {line}")
+        explain(report.failures, details)
         failed = True
     print(f"\nscenario gate {'FAILED' if failed else 'passed'} in {time.monotonic() - started:.0f} s "
           f"({len(expected)} scenarios x {len(scales)} scales)")

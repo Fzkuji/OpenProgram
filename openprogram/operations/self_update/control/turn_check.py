@@ -50,7 +50,7 @@ def _classify(result) -> dict:
 
 
 def run_turn_check(update_id: str, *, store: SelfUpdateStore | None = None) -> dict:
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.turn_runtime import process_user_turn
     from openprogram.runtime.permissions.authority import owner_principal_id

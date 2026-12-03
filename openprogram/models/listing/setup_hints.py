@@ -40,8 +40,7 @@ _SETUP_HINTS: dict[str, str] = {
         "\n"
         "$ open https://console.anthropic.com/settings/keys\n"
         "\n"
-        "Add it under Credentials, or set `ANTHROPIC_API_KEY` where\n"
-        "OpenProgram starts; that key is listed under Credentials too.\n"
+        "Add it under Credentials in Settings.\n"
         "OpenProgram uses Anthropic only through this official API, billed\n"
         "per token to the API account."
     ),
@@ -52,12 +51,12 @@ _SETUP_HINTS: dict[str, str] = {
         "**xAI** provider instead."
     ),
     "gemini-subscription": (
-        "Gemini CLI reuses your Gemini subscription through Google's `gemini`\n"
-        "CLI. Install it and sign in there once; OpenProgram imports\n"
-        "`~/.gemini/oauth_creds.json` from Credentials:\n"
+        "Gemini subscription uses your Google account on Cloud Code Assist.\n"
+        "Click **Sign in with Google** under Credentials and approve in the\n"
+        "browser tab that opens, or import an existing Gemini CLI login\n"
+        "(`~/.gemini/oauth_creds.json`):\n"
         "\n"
-        "$ npm install -g @google/gemini-cli\n"
-        "$ gemini\n"
+        "$ openprogram providers keys gemini-subscription add\n"
         "\n"
         "For a pay-per-token Google AI Studio key, use the **Google AI**\n"
         "provider instead."
@@ -66,6 +65,23 @@ _SETUP_HINTS: dict[str, str] = {
         "GitHub Copilot uses your Copilot subscription. Click **Sign in with\n"
         "GitHub** under Credentials, enter the code it shows on the GitHub\n"
         "page that opens, and approve. If the plan lapses, sign in again."
+    ),
+    "google-vertex": (
+        "Vertex AI accepts either a **Vertex AI API key** (Express Mode, added\n"
+        "under Credentials in Settings) or Google Cloud ADC:\n"
+        "\n"
+        "$ gcloud auth application-default login\n"
+        "\n"
+        "Set `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION` for ADC, then\n"
+        "click **Check** below to verify the endpoint."
+    ),
+    "google-vertex-anthropic": (
+        "Vertex AI (Anthropic models) uses Google Cloud ADC. Set\n"
+        "`GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, then sign in:\n"
+        "\n"
+        "$ gcloud auth application-default login\n"
+        "\n"
+        "Click **Check** below to verify the endpoint."
     ),
     "deepseek": (
         "DeepSeek takes an API key from its platform:\n"

@@ -160,6 +160,34 @@ def prepared_office_cache() -> Path:
     return get_state_dir() / "cache" / "office" / OFFICE_CACHE_KEY
 
 
+def earlier_office_packs() -> list[Path]:
+    """The folders of packs an earlier version pinned, which this one never loads."""
+    current = prepared_office_cache()
+    try:
+        return sorted(path for path in current.parent.iterdir()
+                      if path.name != current.name and not path.name.startswith(".") and path.is_dir())
+    except OSError:
+        return []
+
+
+def remove_earlier_office_packs() -> None:
+    """Delete the packs of other builds once this build's pack is in place."""
+    for folder in earlier_office_packs():
+        if folder.is_symlink():
+            folder.unlink()
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def remove_office_packs() -> None:
+    """Delete the downloaded packs of every build: the folder all of them live in."""
+    folder = prepared_office_cache().parent
+    if folder.is_symlink():
+        folder.unlink()
+    elif folder.exists():
+        shutil.rmtree(folder)
+
+
 def validate_prepared_office_pack(root: Path) -> OfficeAssetPack:
     pack = OfficeAssetPack.from_root(root)
     if not pack.available:

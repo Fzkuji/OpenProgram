@@ -52,18 +52,16 @@ const DOT_COLOR: Record<Exclude<MachineState, "connecting">, string> = {
 function StateDot({ state }: { state: MachineState }) {
   if (state === "connecting") {
     return (
-      <svg
-        className="absolute -bottom-[1px] -right-[1px] block size-[7px] animate-spin"
-        viewBox="0 0 8 8"
-        fill="none"
-        data-machine-state={state}
-      >
+      // The span turns, not the svg: an SVG element turns on the main thread, every frame.
+      <span className="absolute -bottom-[1px] -right-[1px] block size-[7px] animate-spin" data-machine-state={state}>
+      <svg className="block size-full" viewBox="0 0 8 8" fill="none" aria-hidden="true">
         <circle cx="4" cy="4" r="3" stroke="var(--text-muted)" strokeOpacity={0.3} strokeWidth={2} />
         <circle
           cx="4" cy="4" r="3" stroke="var(--text-muted)" strokeWidth={2} strokeLinecap="round"
           pathLength={100} strokeDasharray="30 70"
         />
       </svg>
+      </span>
     );
   }
   return (

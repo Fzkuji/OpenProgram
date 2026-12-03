@@ -549,6 +549,22 @@ COMPATIBILITY_FIXTURES = {
         True,
         None,
     ),
+    "provider.native_api": (
+        "configured_service",
+        "PUT",
+        "http://configured.example.test:17654",
+        17654,
+        ("http", "https"),
+        ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"),
+        None,
+        "same_origin",
+        5,
+        134_217_728,
+        ("application/", "audio/", "image/", "text/", "video/"),
+        "same_origin",
+        True,
+        None,
+    ),
     "provider.oauth.fixed": (
         "fixed_public_service",
         "POST",
@@ -614,20 +630,20 @@ COMPATIBILITY_FIXTURES = {
         "injected_transport",
     ),
     "provider.amazon_bedrock.sdk": (
-        "fixed_public_service",
+        "configured_service",
         "POST",
-        "https://bedrock-runtime.us-east-1.amazonaws.com",
-        443,
-        ("https",),
+        "http://configured.example.test:17654",
+        17654,
+        ("http", "https"),
         ("GET", "HEAD", "POST"),
-        (80, 443),
+        None,
         "same_origin",
         5,
         16_777_216,
         ("application/", "text/"),
         "same_origin",
-        False,
-        "disabled",
+        True,
+        "injected_transport",
     ),
     "mcp.configured.http": (
         "configured_service",
@@ -894,10 +910,6 @@ FIXED_ORIGIN_FIXTURES = {
         "https://github.com",
         "https://oauth2.googleapis.com",
     ),
-    "provider.amazon_bedrock.sdk": (
-        "https://bedrock.us-east-1.amazonaws.com",
-        "https://bedrock-runtime.us-east-1.amazonaws.com",
-    ),
     "tts.fixed_api": ("https://api.elevenlabs.io", "https://api.openai.com"),
     "webui.model_listing.fixed": (
         "https://api.anthropic.com",
@@ -1095,7 +1107,8 @@ def test_every_literal_allowed_scheme_and_port_reaches_policy_boundary(
 def test_each_literal_row_rejects_unapproved_method_scheme_and_origin_port(
     consumer, expected
 ) -> None:
-    trust_class, _method, origin, _port, *_rest = expected
+    trust_class, _method, origin, _port, _schemes, methods, *_rest = expected
+    unapproved = "DELETE" if "DELETE" not in methods else "OPTIONS"
     parsed = urlsplit(origin)
     kwargs = {}
     if trust_class == "configured_service":
@@ -1114,7 +1127,7 @@ def test_each_literal_row_rejects_unapproved_method_scheme_and_origin_port(
         consumer, security=OutboundSecurityConfig(resolver=resolver), **kwargs
     ) as client:
         with pytest.raises(URLPolicyError):
-            client.request("DELETE", origin + "/blocked")
+            client.request(unapproved, origin + "/blocked")
         with pytest.raises(URLPolicyError):
             client.get(wrong_scheme)
         with pytest.raises(URLPolicyError):
@@ -1157,6 +1170,7 @@ class _CompatibilityHandler(http.server.BaseHTTPRequestHandler):
     do_POST = _reply
     do_PATCH = _reply
     do_PUT = _reply
+    do_DELETE = _reply
 
     def log_message(self, *_args) -> None:
         return

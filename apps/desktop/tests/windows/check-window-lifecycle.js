@@ -113,16 +113,19 @@ function checkSecondInstanceReusesGate() {
     getFocusedWindow: () => all[0] || null,
   };
   let ensures = 0;
+  const secondArgs = [];
   const result = registerSingleMainWindow({
     app,
     BrowserWindow,
     ensureMainWindow: () => { ensures += 1; },
     recoverErroredWindows: () => { throw new Error("should not recover when empty"); },
     onReady: () => {},
+    onSecondInstance: (argv) => { secondArgs.push(argv); },
   });
   assert.equal(result.primary, true);
-  listeners.get("second-instance")();
+  listeners.get("second-instance")({}, ["OpenProgram", "--open-session=s1"]);
   assert.equal(ensures, 1);
+  assert.deepEqual(secondArgs, [["OpenProgram", "--open-session=s1"]]);
 }
 
 async function checkMacEnablesAccessibilityBeforeWindowCreation() {

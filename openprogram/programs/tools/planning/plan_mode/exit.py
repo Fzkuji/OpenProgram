@@ -29,16 +29,16 @@ Settle open questions with the user before calling this. It is for proposed code
 
 def _restore_mode(session_id: str) -> None:
     """Put the selector back on what it said before Plan; the live refresh applies it in this turn."""
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.events import emit_ws_frame
     from openprogram.runtime.permissions.state import permission_state, update_permission
-    from openprogram.runtime.permissions.modes import DEFAULT_PERMISSION
+    from openprogram.runtime.permissions.modes import global_default_permission
     from openprogram.state.authority import normalize_authority
 
     state = permission_state(session_id)
     if state["mode"] != "plan":
         return
-    updated = update_permission(session_id, state.get("before_plan") or DEFAULT_PERMISSION, state["version"],
+    updated = update_permission(session_id, state.get("before_plan") or global_default_permission(), state["version"],
                                 normalize_authority(get_turn_request()))
     # Every open window's selector follows, as when the owner clicks it.
     emit_ws_frame({"type": "permission_changed", "data": {

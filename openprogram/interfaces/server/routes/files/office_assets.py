@@ -6,8 +6,6 @@ module are not served.
 """
 from __future__ import annotations
 
-import asyncio
-
 from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
@@ -24,7 +22,6 @@ def office_editor():
 
 def register(app, office=office_editor) -> None:
     router = APIRouter()
-    install_lock = asyncio.Lock()
 
     @router.get("/api/documents/office-host")
     async def office_host(request: Request):
@@ -43,15 +40,21 @@ def register(app, office=office_editor) -> None:
         rejection = service.install_rejection(request)
         if rejection:
             return JSONResponse(rejection, status_code=403)
-        async with install_lock:
-            try:
-                await run_in_threadpool(service.install)
-            except service.UNPUBLISHED_ERRORS as error:
-                # Retrying cannot help: no release this version reads carries the files.
-                return JSONResponse({"error": str(error), "code": "office_release_missing",
-                                     "version": error.version, "updateTo": error.update_to}, status_code=503)
-            except service.INSTALL_ERRORS:
-                return JSONResponse({"error": "Office installation failed. Please retry.", "code": "office_install_failed"}, status_code=503)
+        from openprogram.interfaces.server import optional_features
+        try:
+            # The Features page's download of the same pack: it shows there with
+            # its progress and Cancel, and a second request joins it.
+            await run_in_threadpool(optional_features.install_and_wait, "office")
+        except service.UNPUBLISHED_ERRORS as error:
+            # Retrying cannot help: no release this version reads carries the files.
+            return JSONResponse({"error": str(error), "code": "office_release_missing",
+                                 "version": error.version, "updateTo": error.update_to}, status_code=503)
+        except Exception:  # noqa: BLE001 - any other failure can be retried
+            return JSONResponse({"error": "Office installation failed. Please retry.", "code": "office_install_failed"}, status_code=503)
+        if not (await run_in_threadpool(service.load)).available:
+            # Cancelled on the Features page: the document offers the install again.
+            return JSONResponse({"error": "The Office download was cancelled.", "code": "office_install_cancelled"},
+                                status_code=409)
         return JSONResponse({"installed": True})
 
     @router.get("/api/documents/office-module/{version}.js")

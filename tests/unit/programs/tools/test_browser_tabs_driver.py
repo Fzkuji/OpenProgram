@@ -44,7 +44,7 @@ def test_an_action_goes_to_the_named_tab_then_the_last_used_then_the_focused(dri
 
 
 def _turn(**fields):
-    from openprogram.runtime.agent.turn_request import TurnRequest, set_turn_request
+    from openprogram.runtime.agent.turns.request import TurnRequest, set_turn_request
 
     return set_turn_request(TurnRequest(session_id="s1", user_text="", agent_id="main", **fields))
 
@@ -58,7 +58,7 @@ def _turn(**fields):
     {"source": "agent_spawn", "detached": True, "interaction": "non-interactive"},
 ])
 def test_a_turn_with_no_window_keeps_off_the_tab_in_front_and_keeps_its_own(driver, fields):
-    from openprogram.runtime.agent.turn_request import reset_turn_request
+    from openprogram.runtime.agent.turns.request import reset_turn_request
 
     token = _turn(**fields)
     try:
@@ -79,7 +79,7 @@ def test_a_turn_with_no_window_keeps_off_the_tab_in_front_and_keeps_its_own(driv
     {"source": "hook_continue", "interaction": "non-interactive"},
 ])
 def test_a_person_s_turn_still_starts_on_the_tab_in_front(driver, fields):
-    from openprogram.runtime.agent.turn_request import reset_turn_request
+    from openprogram.runtime.agent.turns.request import reset_turn_request
 
     token = _turn(**fields)
     try:
@@ -1020,7 +1020,7 @@ def test_a_run_that_ends_closes_the_tabs_it_opened_and_no_others(driver, opened_
     ("scheduler", "runtime/scheduler", True), ("web", "runtime/always_on", True), ("web", "user", False)])
 def test_only_a_run_that_ends_with_its_answer_is_named_on_the_tab(
         driver, opened_store, monkeypatch, source, speaker, named):
-    from openprogram.runtime.agent.turn_request import TurnRequest, reset_turn_request, set_turn_request
+    from openprogram.runtime.agent.turns.request import TurnRequest, reset_turn_request, set_turn_request
     from openprogram.runtime.execution import run_control
     monkeypatch.setattr(run_control, "get_current_execution_id", lambda: "exec_7")
     _open_one_more(driver, monkeypatch)

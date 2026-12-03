@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * The schema-driven setting rows (Model Services → Behavior, General → Web
- * server) and this computer's system access (Machines). Settings opening
- * fetches both ahead (`prefetchSystemPage`): the access check asks macOS
- * about each capability and takes most of a second.
+ * This computer's system access (Machines) and the SettingRow type for
+ * schema-driven settings. Settings opening fetches system access ahead
+ * (`prefetchSystemPage`): the access check asks macOS about each capability
+ * and takes most of a second.
  */
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 
@@ -18,6 +18,9 @@ export interface SettingRow {
   widget: "number" | "toggle" | "enum" | "status" | "text" | "json";
   apply: "live" | "next_start";
   help?: string;
+  /** The label and help in Chinese; empty where the setting has none. */
+  label_zh?: string;
+  help_zh?: string;
   value?: unknown;
   choices?: string[];
   set?: boolean;
@@ -44,25 +47,17 @@ export interface AccessReport {
   capabilities: Capability[];
 }
 
-export const settingRowsQuery = queryOptions({
-  queryKey: ["settings", "rows"] as const,
-  queryFn: warnOnFailure("/api/settings", () =>
-    jsonFetch<{ settings?: SettingRow[] }>("/api/settings").then((data) => data.settings ?? [])),
-  staleTime: 0,
-  ...QUIET_QUERY,
-});
-
 export const systemAccessQuery = queryOptions({
   queryKey: ["system", "access"] as const,
   queryFn: warnOnFailure("/api/system/access", () => jsonFetch<AccessReport>("/api/system/access")),
   // Each read starts a native check (0.3 s). Settings reads it ahead as it
-  // opens; the Machines page mounting a moment later uses that answer.
-  staleTime: 2000,
+  // opens; the Machines page mounting within 30 s reuses that answer, while
+  // returning from System Settings still re-probes on focus.
+  staleTime: 30_000,
   refetchOnWindowFocus: true,
   ...QUIET_QUERY,
 });
 
 export function prefetchSystemPage(client: QueryClient) {
-  void client.prefetchQuery(settingRowsQuery);
   void client.prefetchQuery(systemAccessQuery);
 }

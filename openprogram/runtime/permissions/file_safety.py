@@ -22,10 +22,15 @@ _log = logging.getLogger(__name__)
 # 危险配置文件：改它们能改 shell 行为、git 配置、凭据等。
 DANGEROUS_FILES = frozenset({
     ".bashrc", ".bash_profile", ".bash_login", ".profile",
-    ".zshrc", ".zprofile", ".zshenv",
+    ".zshrc", ".zprofile", ".zshenv", ".zlogin",
     ".gitconfig", ".gitmodules", ".git-credentials",
-    ".npmrc", ".pypirc", ".netrc",
+    ".npmrc", ".pypirc", ".netrc", ".ripgreprc",
     ".mcp.json", ".claude.json", ".env",
+    "id_rsa", "id_ed25519", "id_ecdsa",
+})
+
+_SAFE_ENV_TEMPLATES = frozenset({
+    ".env.example", ".env.sample", ".env.template", ".env.dist",
 })
 
 # 危险目录：其内任何写入都不该自动放行。
@@ -33,6 +38,7 @@ DANGEROUS_DIRECTORIES = frozenset({
     ".git", ".hg", ".svn",
     ".vscode", ".idea",
     ".openprogram", ".claude", ".ssh", ".gnupg",
+    ".aws", ".kube", ".docker",
 })
 
 # A named profile keeps its data beside the default one, as .openprogram-<profile>.
@@ -85,7 +91,14 @@ def dangerous_path(path: str, within=(), *, unwatched_read: bool = False) -> str
 
     # 危险配置文件（按 basename）。
     names = (named, ap) if unwatched_read else (path,)
-    base = next((b for b in map(os.path.basename, names) if fold(b) in DANGEROUS_FILES), None)
+
+    def _is_dangerous_file(basename: str) -> bool:
+        folded = fold(basename)
+        if folded in DANGEROUS_FILES:
+            return True
+        return folded.startswith(".env.") and folded not in _SAFE_ENV_TEMPLATES
+
+    base = next((b for b in map(os.path.basename, names) if _is_dangerous_file(b)), None)
     if base:
         return f"dangerous config file: {base}"
 

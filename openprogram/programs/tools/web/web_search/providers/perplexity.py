@@ -38,7 +38,7 @@ class PerplexityProvider:
     def search(self, query: str, *, num_results: int = 8) -> list[SearchResult]:
         key = service_key("perplexity-search")
         if not key:
-            raise RuntimeError("PERPLEXITY_API_KEY not set")
+            raise RuntimeError("No Perplexity key is configured. Add one in Settings > Search.")
         payload = {
             "model": MODEL,
             "messages": [

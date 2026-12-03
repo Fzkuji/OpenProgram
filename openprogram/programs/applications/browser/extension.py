@@ -109,6 +109,27 @@ def installed_browsers() -> tuple[str, ...]:
     return tuple(browser for browser in catalog.NAMES if installed(browser))
 
 
+def status() -> list[dict[str, Any]]:
+    """The user's browsers found on this computer, and whether each can be reached from here.
+
+    One row per browser that is there: ``ready`` is :func:`installed`; a
+    Chromium browser that is not ready lacks the Playwright Extension, and its
+    row carries the store page to get it from. A Chromium browser is there
+    when its program is: a profile folder outlives the browser it belonged to.
+    Only files are read; no browser is started.
+    """
+    rows: list[dict[str, Any]] = []
+    for browser in catalog.BROWSERS:
+        chromium = browser.engine == "chromium"
+        present = bool(catalog.executable(browser.name)) if chromium else installed(browser.name)
+        if not present:
+            continue
+        ready = installed(browser.name)
+        rows.append({"name": browser.name, "label": browser.label, "engine": browser.engine, "ready": ready,
+                     "store_url": STORE_URL if chromium and not ready else ""})
+    return rows
+
+
 def connect(session: str, browser: str):
     """The conversation's connection to ``browser``, whatever its engine: ``tabs``, ``select`` and ``run``.
     Reaching it sends nothing to a page."""
@@ -598,20 +619,7 @@ class ExtensionBrowser:
         if action == "wait":
             return self._wait(args)
         if action == "upload_file":
-            path = str(args.get("path") or "")
-            if not path:
-                raise pa.ActionError("invalid_arguments", "upload_file needs path")
-            if args.get("field") is not None:
-                raise pa.ActionError("unsupported_option", f"upload_file(field=n) is not available in "
-                                     f"{NAMES[self.browser]}; name the upload button as element")
-            # Without an element it answers the file chooser the last click opened. A click that timed out
-            # waiting for the button to settle may still have opened the chooser: answer it before calling the
-            # click failed, or the open chooser blocks every later call.
-            clicked = call("browser_click", on) if ref else None
-            text, images, failed = call("browser_file_upload", {"paths": [str(Path(path).expanduser())]})
-            if failed and clicked is not None and clicked[2]:
-                return self._result(*clicked)
-            return self._result(text, images, failed)
+            return self._upload(args, ref)
         if action == pa.EVALUATE_ACTION:
             return self._result(*call("browser_evaluate", {**on, "function": pa.evaluate_source(args)}))
         # Playwright MCP filters the console by level only and the requests by pattern only.
@@ -674,6 +682,59 @@ class ExtensionBrowser:
                                                                 "endX": args["to_x"], "endY": args["to_y"]}))
         return {"ok": False, "reason_code": "unsupported_action",
                 "message": f"{action} is not available in {NAMES[self.browser]}"}
+
+    def _upload(self, args: dict[str, Any], ref: str) -> dict[str, Any]:
+        """The file put into the page's file field from inside the page.
+
+        Clicking the upload button opens the browser's own file chooser, which holds the extension
+        until it is answered, and Chrome refuses the extension's answer (``DOM.setFileInputFiles``:
+        "Not allowed") unless the user gave it access to file URLs. So no click: the file is read
+        here and set on the field by a page script, which fires the change the page listens for.
+        """
+        from .file_inputs import file_payload
+        payload, problem = file_payload(args.get("path"))
+        if problem:
+            return {**problem, "browser": self.browser}
+        number = None
+        if args.get("field") is not None:
+            try:
+                number = int(args["field"])
+            except (TypeError, ValueError):
+                raise pa.ActionError("invalid_arguments", "field is the number of a file field the page lists") from None
+        options = {"field": number, "name": payload["name"], "type": payload["mimeType"],
+                   "data": base64.b64encode(payload["buffer"]).decode("ascii")}
+        script = pa.bound_call(pa.FILE_DROP_SCRIPT, options, with_element=bool(ref))
+        text, images, failed = self._call("browser_evaluate", {**({"target": ref} if ref else {}), "function": script})
+        if failed:
+            return self._result(text, images, True)
+        try:
+            answer = json.loads(_evaluated(text))
+        except ValueError:
+            answer = {}
+        page = text[text.find("\n### ") + 1:] if "\n### " in text else ""
+        if answer.get("ok"):
+            field = answer.get("field") or {}
+            named = f"#{field['id']}" if field.get("id") else (f"name={field['name']}" if field.get("name") else
+                                                               f"file field {answer.get('number')}")
+            return self._result(f"put {payload['name']} into {named}"
+                                + (f" (near {field['near']!r})" if field.get("near") else "") + "\n" + page, [], False)
+        fields = answer.get("fields") or []
+        if answer.get("reason_code") == "file_not_taken":
+            message = "the file field did not take the file"
+        elif not fields:
+            message = "the page has no file field it could take. If the page is stuck in an earlier upload, reload it or remove that file first"
+        else:
+            which = ("there is no such field" if number is not None else
+                     "the element is not a file field and has no single file field around it" if ref else
+                     "the page has more than one file field")
+            rows = [f"  field {n}: " + ", ".join(fact for fact in (
+                        f"#{f['id']}" if f.get("id") else "", f"name={f['name']}" if f.get("name") else "",
+                        f"accept={f['accept']}" if f.get("accept") else "", "multiple" if f.get("multiple") else "",
+                        f"near {f['near']!r}" if f.get("near") else "") if fact)
+                    for n, f in enumerate(fields, 1)]
+            message = (f"{which}; put the file into the one it belongs to with upload_file(field=n, path):\n"
+                       + "\n".join(rows))
+        return {**self._result(message, [], True), "reason_code": "no_file_field"}
 
     def _click(self, args: dict[str, Any], ref: str) -> dict[str, Any]:
         click = pa.click_options(args)
@@ -845,4 +906,5 @@ def _evaluated(text: str) -> str:
 
 
 __all__ = ["BROWSERS", "ExtensionBrowser", "Lost", "NAMES", "STORE_URL", "Unavailable", "bundles", "close_session",
-           "connect", "connected", "engine", "installed", "installed_browsers", "label", "programs", "token"]
+           "connect", "connected", "engine", "installed", "installed_browsers", "label", "programs", "status",
+           "token"]

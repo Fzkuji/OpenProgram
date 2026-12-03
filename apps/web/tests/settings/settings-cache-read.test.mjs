@@ -94,6 +94,23 @@ test("a page reading again as it opens joins a read on its way instead of sendin
   assert.deepEqual(readCachedSettings("/visit"), { n: 2 });
 });
 
+test("revalidateSettings skips re-reading within maxAgeMs unless invalidated", async () => {
+  let now = 10_000, calls = 0;
+  Date.now = () => now;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ n: ++calls }) });
+  await cachedFetch("/recent");
+  assert.equal(calls, 1);
+  now += 5_000;
+  assert.equal(await revalidateSettings("/recent", 15_000), true);
+  assert.equal(calls, 1, "fresh within 15 s: skipped");
+  now += 15_000;
+  assert.equal(await revalidateSettings("/recent", 15_000), true);
+  assert.equal(calls, 2, "older than 15 s: re-read");
+  invalidate("/recent");
+  assert.equal(await revalidateSettings("/recent", 15_000), true);
+  assert.equal(calls, 3, "invalidated: re-read immediately");
+});
+
 test("a failed read keeps the last answer, is logged and never rejects a refresh", async () => {
   const warned = [];
   console.warn = (...args) => warned.push(args.join(" "));

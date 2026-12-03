@@ -157,19 +157,14 @@ def register(app):
 
     def _local_owner_refusal(request: Request) -> JSONResponse | None:
         """Refuse anyone but the local owner on the execution computer."""
-        from openprogram.host.security.backend_endpoint import is_loopback_host
+        from openprogram.interfaces.server.owner_auth import require_local_owner_request
         from openprogram.operations.self_update.control.projection import ProjectionAccessError
-        from ..self_updates import require_owner
         try:
-            require_owner(request)
-            from urllib.parse import urlsplit
-            origin = urlsplit(request.headers.get("origin", ""))
-            forwarded = any(key.lower() == "forwarded" or key.lower().startswith("x-forwarded-") for key in request.headers)
-            if (not request.client or not is_loopback_host(request.client.host)
-                    or not is_loopback_host(request.url.hostname or "")
-                    or origin.scheme not in {"http", "https"}
-                    or not is_loopback_host(origin.hostname or "") or forwarded):
-                raise ProjectionAccessError("Authorize on the execution computer.")
+            require_local_owner_request(
+                request,
+                require_origin=True,
+                message="Authorize on the execution computer.",
+            )
         except ProjectionAccessError:
             return JSONResponse({"error": "System access setup requires the local owner on the execution computer."}, status_code=403)
         return None

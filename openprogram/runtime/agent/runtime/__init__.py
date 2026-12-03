@@ -1,5 +1,5 @@
 """LLM calls with automatic DAG integration."""
-from .runtime import Runtime
+from .core import Runtime
 from .shared import (
     _adapt_tools,
     _build_pi_context,

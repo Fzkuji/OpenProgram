@@ -777,7 +777,7 @@ def test_new_run_passes_empty_caller_so_decorator_stamps_head(monkeypatch):
 
     monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", _Adapter)
     monkeypatch.setattr(
-        "openprogram.runtime.agent.call_state.create_pending_call_node",
+        "openprogram.runtime.agent.scopes.state.create_pending_call_node",
         lambda **k: None,
     )
     monkeypatch.setattr(

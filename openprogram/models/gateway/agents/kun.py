@@ -22,8 +22,18 @@ at the ``baseUrl`` of ``runtime.json`` in the data folder, with its
 ``openprogram``, is an HTTP one at the gateway's Chat Completions base with
 Kun's own agent key, listing the enabled models (at most 500). Picking a
 model makes it Kun's default; the default Kun had is kept and picked again
-when OpenProgram steps out, before its connection is removed. The
-connection's id is kept too, so one Kun renamed is still OpenProgram's.
+when OpenProgram steps out, before its connection is removed, whatever Kun's
+default is by then. The connection's id is kept too, so one Kun renamed is
+still OpenProgram's. Its models are the ones picked for Kun in its Models
+field (magpie ``ListsModels``), every enabled model while none is.
+
+Kun's own model, its default while that isn't OpenProgram's, is offered
+beside OpenProgram's; picking it steps OpenProgram out and leaves that model
+Kun's default (``own_pick``), and with OpenProgram connected a pick of Kun's
+own needs a provider of Kun's own to go to. Kun is here once its data folder
+is, or its app: Kun.app on a Mac, ``Kun\\Kun.exe`` under
+``%LOCALAPPDATA%\\Programs`` or where its installer registered it on Windows,
+``/opt/Kun`` or a desktop entry of its ``kun://`` scheme on Linux.
 
 The loopback helpers here (:func:`loopback`, :func:`moved`,
 :func:`same_gateway`, :func:`on_another_machine`) are shared by the other
@@ -39,7 +49,8 @@ from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
 from . import local_api
-from .base import Agent, App, Field, Live, Wiring, app_bundles
+from .base import Agent, App, Field, Live, Wiring
+from .model_rows import listed, listed_field
 
 ID = "openprogram"
 REGISTRY = "model-connections.v2.json"
@@ -48,7 +59,14 @@ PROBE = 1.5
 WAIT = 30.0
 
 DOWN = "Kun adds and changes model providers only while it runs: open Kun, then try again"
-APP = App("com.xingyuzhong.deepseekgui", ("Kun.app",))  # magpie desktopapp.go
+#: Kun's app (magpie desktopapp.go): Kun.app; on Windows a per-user
+#: assisted NSIS installer under %LOCALAPPDATA%\\Programs or a folder the
+#: user picks, registered under the guid of its appId; on Linux its deb's
+#: /opt/Kun, with the kun:// scheme.
+APP = App("com.xingyuzhong.deepseekgui", ("Kun.app",), win="Kun/Kun.exe",
+          guid="af3c880c-15f8-5a1f-a7e8-6e299ab90803", linux_dirs=("/opt/Kun",), linux_exe="kun-gui",
+          linux_name="Kun", linux_scheme="kun")
+NO_PROVIDER = "Kun has no provider of its own to use {} with: add one in Kun's Settings > Providers"
 
 
 # Loopback helpers (magpie kunLoopback, onAnotherMachine, sameGateway, avibeMoved)
@@ -245,9 +263,9 @@ def ours(s: dict[str, Any], kept: dict[str, Any], v1: str) -> Optional[dict[str,
 
 
 def models_for(at: Wiring, want: str) -> list[str]:
-    """The enabled models, as many as a connection takes, with ``want`` among them."""
+    """The models picked for Kun, as many as a connection takes, with ``want`` among them."""
     out: list[str] = []
-    for row in at.models:
+    for row in listed(at.values, at.models):
         mid = row.get("id") or ""
         if mid and len(mid) <= 512 and mid not in out:
             out.append(mid)
@@ -351,9 +369,8 @@ def _disconnect(kept: dict[str, Any]) -> None:
         prev = kept.get("prev") or {}
         if not _provider(s, prev.get("provider") or "") or prev.get("provider") == mine["id"]:
             prev = {}
-        if prev.get("provider") and prev.get("model") and s.get("defaultProviderId") == mine["id"]:
-            # Kun's default back while it is still OpenProgram's: one the
-            # user picked in Kun since stays
+        if prev.get("provider") and prev.get("model"):
+            # Kun's default goes back to what it was (magpie's unwire)
             c.select(s, prev["provider"], prev["model"])
             s = c.snapshot()
         c.remove(s, mine["id"])
@@ -404,13 +421,110 @@ def _v1() -> str:
 
 
 def _detect() -> bool:
-    return data_dir().is_dir() or bool(app_bundles(APP))
+    from .desktop_apps import installed
+    return data_dir().is_dir() or installed(APP)
+
+
+# Kun's own model (magpie kun's model Get, Set and Options)
+
+def _now() -> Optional[dict[str, Any]]:
+    """Kun's state: its registry file's, which Kun writes with every change,
+    else the running one's snapshot (magpie ``kunNow``)."""
+    folder = data_dir()
+    s = read_registry(folder)
+    if s is not None:
+        return s
+    c = live_client(folder)
+    if c is None:
+        return None
+    try:
+        return c.snapshot()
+    except KunError:
+        return None
+
+
+def _kept() -> dict[str, Any]:
+    from .. import stash
+    try:
+        return dict((stash.entry("kun") or {}).get("live") or {})
+    except stash.StashUnreadable:
+        return {}
+
+
+def own_model() -> str:
+    """Kun's default model while it isn't on OpenProgram's connection, ``""`` otherwise."""
+    s = _now()
+    if s is None:
+        return ""
+    mine = ours(s, _kept(), _v1())
+    if mine is not None and s.get("defaultProviderId") == mine.get("id"):
+        return ""
+    return str(s.get("defaultModel") or "")
+
+
+def own_options() -> list[tuple[str, str]]:
+    """Kun's own model offered beside OpenProgram's (magpie's ``group("Kun", own)``)."""
+    model = own_model()
+    return [(model, model)] if model else []
+
+
+def _is_own(value: str) -> bool:
+    """Whether ``value`` is Kun's own model, and whether it can be picked now:
+    with OpenProgram's connection in Kun, Kun must run and have a provider
+    of its own to go back to (magpie's unwire with a model)."""
+    from .engine import AgentConfigError
+    from .own_pick import catalog_ref
+    if not value or catalog_ref(value) or value not in {v for v, _label in own_options()}:
+        return False
+    folder = data_dir()
+    s = read_registry(folder)
+    kept = _kept()
+    if s is None or ours(s, kept, _v1()) is None:
+        return True
+    c = live_client(folder)
+    if c is None:
+        raise AgentConfigError(DOWN)
+    try:
+        s = c.snapshot()
+    except KunError as exc:
+        raise _err(exc) from exc
+    mine = ours(s, kept, _v1())
+    prev = (kept.get("prev") or {}).get("provider") or ""
+    if mine is not None and (not _provider(s, prev) or prev == mine.get("id")):
+        raise AgentConfigError(f"Kun had no provider of its own to use {value} with: "
+                               "add one in Kun's Settings > Providers")
+    return True
+
+
+def _set_own(value: str) -> None:
+    """Make ``value`` Kun's default on its default provider, OpenProgram
+    already out (magpie Set with a model of Kun's own)."""
+    from .engine import AgentConfigError
+    folder = data_dir()
+    s = read_registry(folder)
+    if s is not None and value == s.get("defaultModel"):
+        return
+    c = live_client(folder)
+    if c is None:
+        if s is None:
+            return
+        raise AgentConfigError(DOWN)
+    try:
+        s = c.snapshot()
+        if value == s.get("defaultModel"):
+            return
+        if not s.get("defaultProviderId"):
+            raise AgentConfigError(NO_PROVIDER.format(value))
+        c.select(s, s["defaultProviderId"], value)
+    except KunError as exc:
+        raise _err(exc) from exc
 
 
 def agent() -> Agent:
-    return Agent(
+    from .own_pick import attach
+    return attach(Agent(
         id="kun", name="Kun", icon="kun", kind="app", protocol="openai-chat",
         path=lambda: data_dir() / REGISTRY, dir=data_dir, detect_only=True, detect=_detect,
-        fields=[Field("model", "Model")],
+        fields=[Field("model", "Model", options=own_options, with_catalog=True), listed_field()],
         wire=lambda at: [], live=Live(connect=_connect, disconnect=_disconnect, sync=_sync, check=_check),
-    )
+    ), _set_own, _is_own)

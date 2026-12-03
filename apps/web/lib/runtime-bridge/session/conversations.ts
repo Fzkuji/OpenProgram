@@ -27,9 +27,8 @@ import { setWelcomeVisible } from "../helpers";
 import {
   refreshStatusSource,
   setChannelHealth,
-  updateContextStats,
 } from "../ui";
-import { loadAgentSettings, updateProviderBadge } from "../providers";
+import { loadAgentSettings } from "../providers";
 import {
   refreshHistoryContextRange,
   renderHistoryGraph,
@@ -466,16 +465,6 @@ export function newSession(draftId?: string): void {
   renderHistoryGraph([], null);
   const ctxEl = document.getElementById("contextStats");
   if (ctxEl) ctxEl.textContent = "";
-  runtimeState._hasActiveSession = false;
-  const provBadge = document.getElementById("providerBadge");
-  if (provBadge) {
-    provBadge.textContent = provBadge.textContent!.replace(" \u{1F512}", "");
-  }
-  const sessBadge = document.getElementById("sessionBadge");
-  if (sessBadge) {
-    sessBadge.textContent = "no session";
-    sessBadge.title = "";
-  }
   void loadAgentSettings();
   refreshStatusSource();
   Object.keys(branchesByConv).forEach((k) => delete branchesByConv[k]);
@@ -561,7 +550,6 @@ function refreshFocusedSession(id: string, data: LegacyConv): void {
   for (const ft of fts) {
     if (ft && (ft.path || ft.name)) runtimeState.trees.push(ft);
   }
-  if (data.provider_info) updateProviderBadge(data.provider_info as never);
   void loadAgentSettings();
   const headId = (map[id] as { head_id?: string | null }).head_id ?? null;
   const incoming = data.context_stats as { breakdown?: object } | undefined;
@@ -573,8 +561,6 @@ function refreshFocusedSession(id: string, data: LegacyConv): void {
     void import("./chat-handlers").then((m) =>
       m.handleChatResponse(data.context_stats as never),
     );
-  } else {
-    updateContextStats();
   }
   // Only hit GET /context when the session payload had no snapshot.
   if (!incoming?.breakdown) {

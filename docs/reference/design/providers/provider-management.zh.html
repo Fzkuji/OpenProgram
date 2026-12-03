@@ -9,7 +9,7 @@
 <tbody>
 <tr><th scope="row">公司和它的接入方式</th><td><code translate="no">openprogram/models/auth/login/login_method_registry.py</code> 里的 <code translate="no">COMPANIES</code>，由 <code translate="no">openprogram/models/listing/provider_status.py</code> 作为 <code translate="no">family</code>、<code translate="no">family_label</code> 和 <code translate="no">way_label</code> 发出</td></tr>
 <tr><th scope="row">常用供应商、密钥页和账单页</th><td><code translate="no">openprogram/models/providers/catalog/consoles.py</code></td></tr>
-<tr><th scope="row">环境里的密钥、本地服务</th><td><code translate="no">openprogram/models/listing/detected.py</code></td></tr>
+<tr><th scope="row">已导入的密钥与本地服务</th><td><code translate="no">openprogram/models/listing/detected.py</code></td></tr>
 <tr><th scope="row">密钥检查、连接</th><td><code translate="no">openprogram/models/listing/key_check.py</code></td></tr>
 <tr><th scope="row">选择器状态、用量、替代模型</th><td><code translate="no">openprogram/models/listing/provider_views.py</code></td></tr>
 <tr><th scope="row">模型选择器状态、额度用尽卡片</th><td><code translate="no">apps/web/lib/models/provider-state.ts</code>, <code translate="no">apps/web/lib/models/fallback.ts</code>, <code translate="no">apps/web/components/chat/top-bar/menus/agent-selector.tsx</code>, <code translate="no">apps/web/components/chat/messages/bubbles/quota-reply-card.tsx</code></td></tr>
@@ -71,7 +71,6 @@
 <h2 id="add">添加供应商</h2>
 <p>什么都没连接时，页面直接显示添加供应商里的同样选项，没有说明文字：</p>
 <ol>
-<li><strong>环境里的密钥</strong>排在最前，每个带 Use。变量按供应商的密钥名（先静态表，再 models.dev 的 <code translate="no">env</code>）匹配目录。页面只拿到变量名和打码的尾部；Use 让 Worker 自己读取并保存，密钥不经过网络传给页面。OAuth 令牌变量从不提供。</li>
 <li><strong>常用</strong>：十六个，每行四个，点一格进入第 2 步。</li>
 <li>这十六个是：OpenAI（ChatGPT 登录，旁边有 API 密钥）、Anthropic（只用 API 密钥）、Google Gemini、xAI、DeepSeek、OpenRouter、Kimi / Moonshot（附 Kimi Coding 和中国站）、Z.ai（附编程套餐和智谱）、Mistral、阿里云、MiniMax、Groq、Together AI、Fireworks AI、Perplexity、Amazon Bedrock。</li>
 <li>每格一样高，放在带边框的卡片上，标志放在厂商自己的白底或黑底上。提供多种接入方式的格子写公司名，其中任一种已接入，角上就有一个绿点。</li>
@@ -79,7 +78,7 @@
 <li><strong>全部</strong>：在搜索框旁边，搜索框搜整个目录；点“全部”按名称列出所有供应商。</li>
 <li>常用供应商在设置打开时读取；到达之前格子的位置留空，读取失败时安静重试（<a href="../ui/page-loading-performance.zh.html#no-waiting-text">等待不配文字</a>）。</li>
 </ol>
-<p>第 2 步是一个打码的密钥输入框加"Get a key"链接，或者登录。如果这个供应商的密钥已经在 Worker 的环境变量里（从图块、搜索结果或 <code translate="no">?add=&lt;id&gt;</code> 进入），第 2 步先给出它，和选择列表同样的一行（变量名、打码尾号、Use），下面是"Or paste a key"。</p>
+<p>第 2 步提供供应商的登录入口或密钥输入框。输入框隐藏密钥内容，并附有获取密钥的链接。</p>
 <p>粘贴后立即检查：先免费读取供应商的模型列表或密钥端点，只有这次读取证明不了密钥可用时才发一个 token 的测试请求。结果是一行：</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">结果</th><th scope="col">情况</th><th scope="col">保存密钥</th></tr></thead>
@@ -116,17 +115,19 @@
 <tr><th scope="row">模型</th><td>启用开关、id（悬停看元数据）、上下文、每百万 token 的输入 / 输出 / 缓存读取价格、工具、视觉和推理图标、这个供应商每个模型 30 天的花费（订阅显示 Included，悬停看 API 价）和默认星标；搜索、"N of M enabled"，⋯ 里有获取模型、全部启用、全部停用</td></tr>
 </tbody>
 </table>
-<p>移除供应商只确认一次（破坏性确认）。自定义供应商被删除；其他供应商删除保存的密钥和登录信息（环境变量里的密钥留在环境里）并停用，于是离开列表。本地和自定义供应商还能按 id 添加模型。</p>
+<p>移除供应商只确认一次（破坏性确认）。自定义供应商被删除；其他供应商删除保存的密钥和登录信息并停用，于是离开列表。本地和自定义供应商还能按 id 添加模型。</p>
 
+<p>凭据有多个时，详情页提供智能体账号分配。在 OpenRouter 模型行打开上游设置，可选择具体上游或恢复默认。</p>
+<p>连接另一个 OpenProgram 后，可在接口地址下方设置备用地址，在用量旁查看远端额度。<a href="../integrations/model-gateway.zh.html#remote-settings">共享设置</a>可选择使用远端的技能、智能体和 MCP 服务器。</p>
 <h2 id="credentials">凭据</h2>
 <p>供应商的密钥和登录组成的有序列表；请求怎样从中挑选，见 <a href="auth/unified-account-management.zh.html">Provider 的 key 与故障切换</a>。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">部分</th><th scope="col">显示</th></tr></thead>
 <tbody>
 <tr><th scope="row">标题行</th><td>有两个以上密钥时是分段选择：按顺序、平均、最少使用。按供应商的登录方式列出入口：收密钥的有添加密钥，有登录方式的有登录（已有账号后是登录另一个账号）</td></tr>
-<tr><th scope="row">行</th><td>至少 56 px 高：拖动把手（键盘也能拿起的按钮）、名称（自己起的名字，没有就是登录账号的邮箱，再没有就是“环境变量密钥”“API 密钥”或“ChatGPT 登录”；新对话会用的那个旁边标“使用中”）、打码尾部或 <code translate="no">$VAR</code> 或套餐（“Pro Lite”），然后是失败原因，或“已用 ChatGPT 登录”和今天的花费和请求数。登录账号自己的额度窗口画成两条小进度条</td></tr>
+<tr><th scope="row">行</th><td>至少 56 px 高：拖动把手（键盘也能拿起的按钮）、名称（自己起的名字，没有就是登录账号的邮箱，再没有就是“导入的 API 密钥”“API 密钥”或“ChatGPT 登录”；新对话会用的那个旁边标“使用中”）、打码尾部或 <code translate="no">$VAR</code> 或套餐（“Pro Lite”），然后是失败原因，或“已用 ChatGPT 登录”和今天的花费和请求数。登录账号自己的额度窗口画成两条小进度条</td></tr>
 <tr><th scope="row">状态</th><td>带圆点的徽章：可用、14:32 恢复、额度用完（只有窗口报了重置时间才写；余额用完没有重置时间）、密钥无效、需要重新登录、暂不使用、服务商未设置（已删除的自定义服务商的密钥）、找不到登录文件（导入的文件不在了）；等待时间过了自动显示可用。行内的修复：更换、重新登录或充值</td></tr>
-<tr><th scope="row">行菜单 ⋯</th><td>重命名（就地）、立即检查、更换密钥或重新登录、暂不使用 / 恢复使用、上移、下移、删除…。只有删除需要确认；环境变量里的密钥没有重命名和删除</td></tr>
+<tr><th scope="row">行菜单 ⋯</th><td>重命名（就地）、立即检查、更换密钥或重新登录、暂不使用 / 恢复使用、上移、下移、删除…。只有删除需要确认。</td></tr>
 <tr><th scope="row">顺序</th><td>按住把手拖动，或按空格拿起、每按一次方向键移一行（读屏会念出每行的名称和位置），或选上移 / 下移；多于一行时列表下方有一行说明</td></tr>
 <tr><th scope="row">空</th><td>“还没有密钥”（或“未登录”），说明分两行：怎么做、之后还能再加，带添加密钥和获取密钥（供应商的密钥页面）</td></tr>
 </tbody>
@@ -158,7 +159,7 @@
 <tr><th scope="row">卡片</th><td>这把密钥只显示一行，各个方式报告的信息都显示：名字下面是它答复过的每个方式（在那里用过，或在那里读到了额度），放不下就换行，不截断；圆环来自这些方式，提示里写明是哪个方式的；最后一栏取有问题的方式，否则取有金额的。圆点只标卡片当前模型所在方式正在用的那把。</td></tr>
 <tr><th scope="row">调用</th><td>走所选模型那个方式自己的地址</td></tr>
 <tr><th scope="row">在某个方式上被拒</th><td>不显示：这把密钥本来就不属于那个方式，不算问题。请求改走还没拒绝这把密钥的方式。每个方式都拒绝时，这一行显示“密钥无效”。</td></tr>
-<tr><th scope="row">移除</th><td>已存的密钥从所有方式上消失。变量的行不能移除：取消设置这个变量。</td></tr>
+<tr><th scope="row">移除</th><td>删除后，共享此密钥的所有接入点都会移除它。手动添加与首次导入的密钥都按此处理。</td></tr>
 </tbody>
 </table>
 
@@ -225,10 +226,10 @@
 <tr><th scope="row"><code translate="no">GET /api/providers/status</code></th><td>每个已连接供应商：健康、修复、密钥页、额度、30 天花费和迷你图、计费方式、套餐名、上次刷新读取的时间、默认模型</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/providers/{id}/refresh</code></th><td>立即重新读取这个供应商的登录和额度端点；返回它的状态</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/providers/{id}/usage</code></th><td>1 到 90 天内按天和模型的花费，带额度样本</td></tr>
-<tr><th scope="row"><code translate="no">GET /api/providers/detected</code></th><td>环境里的密钥、本地服务、常用供应商、目录大小</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/providers/detected</code></th><td>配置里仍然保留的导入密钥（打码）、本地服务、常用供应商和目录大小</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/providers/{id}/credentials</code></th><td>有序列表、策略、正在使用的凭据，以及添加的方式</td></tr>
-<tr><th scope="row"><code translate="no">POST /api/providers/{id}/credentials</code></th><td>保存粘贴的密钥；带 <code translate="no">validate</code> 时返回一行检查结果、余额、模型以及供应商是否被启用。被拒绝的密钥不保存。Worker 从环境读取的密钥本来就是列表里的一行</td></tr>
-<tr><th scope="row"><code translate="no">PATCH</code>、<code translate="no">DELETE /api/providers/{id}/credentials/{cid}</code></th><td>重命名、暂不使用或删除一个凭据；环境变量里的密钥不能删除</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/providers/{id}/credentials</code></th><td>保存粘贴的密钥；带 <code translate="no">validate</code> 时返回一行检查结果、余额、模型以及供应商是否被启用。被拒绝的密钥不保存。</td></tr>
+<tr><th scope="row"><code translate="no">PATCH</code>、<code translate="no">DELETE /api/providers/{id}/credentials/{cid}</code></th><td>重命名、暂不使用或删除凭据，包括首次从环境导入的密钥</td></tr>
 <tr><th scope="row"><code translate="no">POST …/credentials/check-key</code></th><td>检查粘贴的密钥但不保存（带 <code translate="no">replace</code> 时按那个已存密钥的接口检查）；随后的添加或更换沿用这个结果</td></tr>
 <tr><th scope="row"><code translate="no">POST …/credentials/{cid}/check</code>、<code translate="no">…/replace</code></th><td>重新检查一个凭据，或检查新密钥并存到它的位置</td></tr>
 <tr><th scope="row"><code translate="no">POST …/credentials/reorder</code>、<code translate="no">…/strategy</code></th><td>新的顺序；按顺序、平均或最少使用</td></tr>
@@ -245,7 +246,7 @@
 <thead><tr><th scope="col">选择</th><th scope="col">采用</th><th scope="col">原因</th></tr></thead>
 <tbody>
 <tr><th scope="row">常用列表写在代码里</th><td>OpenCode <code translate="no">popularProviders</code></td><td>目录没有热度字段；人扫一眼的是一个短的固定顺序</td></tr>
-<tr><th scope="row">按目录的密钥名识别环境密钥</th><td>OpenCode</td><td>已设好的密钥不用问就能认出，一次 Use 就能连接</td></tr>
+<tr><th scope="row">按目录的密钥名识别环境密钥</th><td>OpenCode</td><td>配置首次启动时导入可识别的密钥</td></tr>
 <tr><th scope="row">保存前免费只读检查</th><td>Hermes</td><td>坏密钥当场发现；证明不了更多时如实说"unverified"</td></tr>
 <tr><th scope="row">以选择模型结束</th><td>OpenCode</td><td>连接在开始对话的地方结束</td></tr>
 <tr><th scope="row">每个供应商的计费方式和修复</th><td>ZCode</td><td>每个状态都带着消除它的那一个动作</td></tr>
@@ -279,7 +280,7 @@
 <tbody>
 <tr><th scope="row">模型选择器</th><td>Add provider 和未配置的行打开供应商页面和该供应商的页面，还不直接打开添加供应商对话框</td></tr>
 <tr><th scope="row">套餐名</th><td>只读 OpenAI Codex 的；其他订阅写 Subscription</td></tr>
-<tr><th scope="row">环境密钥</th><td>只看 Worker 自己的环境；只在没有启动 Worker 的 shell 里设置的密钥看不到</td></tr>
+<tr><th scope="row">环境密钥</th><td>在配置首次启动时导入 OpenProgram 启动环境里受支持的 API 密钥。之后可以在设置中手动添加。</td></tr>
 <tr><th scope="row">地区或套餐拒绝</th><td>只从正文写明它的 403 识别</td></tr>
 <tr><th scope="row">密钥页和账单页</th><td>列了 15 个供应商；其他供应商不带链接</td></tr>
 <tr><th scope="row">余额</th><td>只在有已验证额度读取器的地方读取（目前是 OpenRouter）；见<a href="provider-quota.zh.html">供应商额度</a></td></tr>

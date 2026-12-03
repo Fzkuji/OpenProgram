@@ -19,17 +19,15 @@ irm https://openprogram.io/install.ps1 | iex          # Windows x64, PowerShell<
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row">App or Web: <strong>Settings → Model Services → Add provider</strong></th><td>Three steps: pick a provider, sign in or paste its key (a key already in your environment is offered), then pick its default model and <strong>Start chatting</strong></td></tr>
+<tr><th scope="row">App or Web: <strong>Settings → Model Services → Add provider</strong></th><td>Three steps: pick a provider, sign in or paste its key, then pick its default model and <strong>Start chatting</strong></td></tr>
 <tr><th scope="row"><code translate="no">openprogram</code></th><td>First run opens a setup wizard: import a Claude Code, Codex or Gemini CLI login, or paste an API key. Ends in the terminal chat</td></tr>
 <tr><th scope="row"><code translate="no">openprogram setup</code></th><td>Re-runs the wizard</td></tr>
 </tbody>
 </table>
 <details id="env-key">
 <summary>Key already in your environment</summary>
-<pre translate="no"><code>export OPENAI_API_KEY=sk-...
-openprogram restart
-openprogram providers</code></pre>
-<p>A provider's own variable is used as it is: a read-only row in <code translate="no">openprogram providers</code>, read on every use and never copied. The service sees it only when it is set where the service starts. To store the key instead, pipe it to <code translate="no">openprogram providers login &lt;provider&gt; --api-key-stdin</code>.</p>
+<pre translate="no"><code>printf %s "$OPENAI_API_KEY" | openprogram providers login openai --api-key-stdin</code></pre>
+<p>Start OpenProgram with your provider’s variable set to import its key on first use of the profile. If the profile already exists and you want to add another key, use the command above. You can manage both in <strong>Settings → Model Services</strong>.</p>
 </details>
 
 <h2 id="open-the-web-ui">3. Open the Web UI</h2>

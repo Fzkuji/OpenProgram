@@ -1,7 +1,7 @@
 """The TurnRequest in force, plus the owner's original input.
 
 The request in force and the inner request derived from it are call-core
-state: import them from ``openprogram.runtime.agent.turn_request``.
+state: import them from ``openprogram.runtime.agent.turns.request``.
 This module adds what only the conversation engine knows: the input an
 admitted owner turn started from (``OriginalOwnerInput``), captured before a
 tool runs in another process and validated against the execution store.
@@ -14,7 +14,7 @@ from typing import Any, Optional
 
 # The request in force is call-core state; this module adds the admitted
 # owner's original input on top of it.
-from openprogram.runtime.agent import turn_request as _turn_request
+from openprogram.runtime.agent.turns import request as _turn_request
 
 
 @dataclass(frozen=True)

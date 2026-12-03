@@ -70,11 +70,11 @@ test("confirmed selector sends bypass immediately and waits for write confirmati
   });
 });
 
-test("the menu lists the four modes with Bypass first and marked default", async () => {
+test("the menu lists the four modes with Auto first and marked default", async () => {
   await mounted(async ({ hook }) => {
-    assert.deepEqual(hook().options.map(o => o.value), ["bypass", "auto", "ask", "plan"]);
-    assert.deepEqual(hook().options.map(o => o.label), ["Bypass permissions", "Auto", "Manual", "Plan"]);
-    assert.deepEqual(hook().options.filter(o => o.isDefault).map(o => o.value), ["bypass"]);
+    assert.deepEqual(hook().options.map(o => o.value), ["auto", "bypass", "ask", "plan"]);
+    assert.deepEqual(hook().options.map(o => o.label), ["Auto", "Bypass permissions", "Manual", "Plan"]);
+    assert.deepEqual(hook().options.filter(o => o.isDefault).map(o => o.value), ["auto"]);
   });
 });
 
@@ -82,7 +82,7 @@ test("Accept edits appears as the last row only while it is the current mode", a
   await mounted(async ({ hook, root, Probe }) => {
     // The harness store does not notify subscribers, so render the confirmed mode explicitly.
     await act(async () => root.render(createElement(Probe)));
-    assert.deepEqual(hook().options.map(o => o.value), ["bypass", "auto", "ask", "plan", "acceptEdits"]);
+    assert.deepEqual(hook().options.map(o => o.value), ["auto", "bypass", "ask", "plan", "acceptEdits"]);
   }, { mode: "acceptEdits", version: 4 });
 });
 
@@ -106,7 +106,7 @@ test("unconfirmed sessions read before writing and ignore stale completion after
     h.settings = {};
     await act(async () => root.render(createElement(Probe)));
     await act(async () => requests[1].resolve({ mode: "plan", version: 3 }));
-    assert.equal(hook().mode, "bypass");
+    assert.equal(hook().mode, "auto");
     assert.deepEqual(h.settings, {});
   }, null);
 });

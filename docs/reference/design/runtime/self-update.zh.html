@@ -391,11 +391,11 @@ writer=controller</pre>
 <tbody>
 <tr><th scope="row">开发者</th><td>存在 <code translate="no">developer.json</code></td></tr>
 <tr><th scope="row">内嵌</th><td>存在 <code translate="no">Resources/instance.json</code> 或 <code translate="no">Resources/runtime</code>；不读 <code translate="no">&lt;root&gt;</code></td></tr>
-<tr><th scope="row">受管</th><td>需要时播种。读 <code translate="no">current</code>，加入 asar 的 <code translate="no">node_modules</code>，等待 <code translate="no">versions/&lt;id&gt;/desktop/main.js</code> 的 <code translate="no">start({runtimeRoot, versionId, shellVersion})</code>（30 秒，首个窗口加载后完成）。失败：<code translate="no">boot/&lt;id&gt;.desktop-failed</code>，备选的 <code translate="no">desktop/</code>，最后 <code translate="no">recovery.html</code>。</td></tr>
+<tr><th scope="row">受管</th><td>需要时播种；更新的 App 把自带种子并入现有 runtime，没有版本能启动时恢复页提供“下载”新 App（只下改动的部分）（<a href="../distribution/automatic-updates.zh.html#never-stuck">更新器坏了也能更新</a>）。读 <code translate="no">current</code>，加入 asar 的 <code translate="no">node_modules</code>，等待 <code translate="no">versions/&lt;id&gt;/desktop/main.js</code> 的 <code translate="no">start({runtimeRoot, versionId, shellVersion})</code>（30 秒，首个窗口加载后完成）。失败：<code translate="no">boot/&lt;id&gt;.desktop-failed</code>，备选的 <code translate="no">desktop/</code>，最后 <code translate="no">recovery.html</code>。</td></tr>
 </tbody>
 </table>
 <dl class="pairs">
-<dt>恢复页</dt><dd><code translate="no">/healthz</code> 失败 120 秒、无切换和迁移、版本不在观察期或没有备选时显示。列出和设置页相同的版本，编号来自 <code translate="no">version-numbers.json</code>，不含从未提交的候选。选择后写 <code translate="no">writer=shell</code>。可重新播种代码，绝不覆盖非空 <code translate="no">repo/</code>。不依赖 Python 和 worker。</dd>
+<dt>恢复页</dt><dd><code translate="no">/healthz</code> 失败 120 秒、无切换和迁移、版本不在观察期或没有备选时显示。列出和设置页相同的版本，编号来自 <code translate="no">version-numbers.json</code>，不含从未提交的候选。选择后写 <code translate="no">writer=shell</code>。可重新播种代码，绝不覆盖非空 <code translate="no">repo/</code>；有更新的 App 时提供“下载”。不依赖 Python 和 worker。</dd>
 <dt>停止 worker</dt><dd>在恢复页移动 <code translate="no">current</code> 之前。POSIX：<code translate="no">SIGTERM</code>。Windows：写 worker 会读取的 <code translate="no">worker.stop</code> 请求，等 8 秒让它按顺序退出，然后 <code translate="no">taskkill /T /F</code>。20 秒后 worker 仍在则什么都不改。</dd>
 <dt><code translate="no">shell_compat</code></dt><dd>一个范围：shell 声明 min 和 max，每个新 shell 接受上一个 compat。<code translate="no">spawnWorker</code> 以及恢复和撤销列表按它过滤。</dd>
 <dt>切换期间</dt><dd><code translate="no">appInstallInProgress()</code> 在所有平台读 <code translate="no">switching</code>：pid 存活且在期限内时 shell 等待，不启动也不重启。</dd>
@@ -465,7 +465,7 @@ writer=controller</pre>
 <thead class="sr"><tr><th scope="col">项</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">签名</th><td>Electron、<code translate="no">app.asar</code>（loader、恢复页、node-pty）、launcher、macOS 助手。没有 Developer ID 时 <code translate="no">local_signing.py</code> 给助手稳定身份。<code translate="no">versions/</code> 和 <code translate="no">bases/</code> 的文件不签名、不隔离。</td></tr>
-<tr><th scope="row">种子</th><td><code translate="no">Resources/seed/</code>：<code translate="no">base.tar.zst</code>、<code translate="no">version.tar.zst</code>、<code translate="no">repo.bundle</code>、launcher、助手。<code translate="no">.seeding</code> 最先写、最后删；中断的播种重新开始。非空 <code translate="no">repo/</code> 绝不覆盖。</td></tr>
+<tr><th scope="row">种子</th><td><code translate="no">Resources/seed/</code>：<code translate="no">base.tar.zst</code>、<code translate="no">version.tar.zst</code>（不带封存副本，安装时生成）、<code translate="no">repo.bundle</code>（只带发布提交）、launcher、助手。<code translate="no">.seeding</code> 最先写、最后删；中断的播种重新开始。非空 <code translate="no">repo/</code> 绝不覆盖。</td></tr>
 <tr><th scope="row">Git</th><td>macOS、Windows 用钉住的 dugite-native；<code translate="no">&lt;base&gt;/git/bin</code> 排在 <code translate="no">PATH</code> 最前，Windows 上是 <code translate="no">&lt;base&gt;\git\cmd</code></td></tr>
 <tr><th scope="row">Windows</th><td>每用户 NSIS 只装 shell。全新安装在安装前不运行 PowerShell。升级时，<code translate="no">OpenProgram.exe</code> 和 <code translate="no">resources\app.asar</code> 都在，<code translate="no">prepare-upgrade.ps1</code> 才运行，只停 shell 根目录下的进程。每个钩子都把脚本文本交给 <code translate="no">powershell.exe -Command</code>，不用 <code translate="no">-File</code>，所以只允许签名脚本的组策略拦不住它。卸载时 <code translate="no">remove-background.ps1</code> 还会停止 Worker 并移除它的登录任务；<code translate="no">&lt;root&gt;</code> 和用户数据保留。</td></tr>
 <tr><th scope="row">CLI</th><td><code translate="no">install-release.sh</code>/<code translate="no">.ps1</code> 采用 <code translate="no">&lt;root&gt;</code> 和 <code translate="no">current</code>，迁移 <code translate="no">runtime/cli/releases</code></td></tr>
@@ -478,7 +478,7 @@ writer=controller</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">项</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>状态机和 schema 2、队列、各平台切换控制器和 launcher、控制器退出监视、watchdog、保存的对话、subsystems、巡检、全部 <code translate="no">self_update</code> 动作、版本存储、指针、launcher、保留、试运行引擎、通过 <code translate="no">openprogram upgrade</code> 的发行版获取和重放、thin shell 加载器、种子、恢复页、握手、重启、CLI 种子安装器</td></tr>
+<tr><th scope="row">已实现</th><td>状态机和 schema 2、队列、各平台切换控制器和 launcher、控制器退出监视、watchdog、保存的对话、subsystems、巡检、全部 <code translate="no">self_update</code> 动作、版本存储、指针、launcher、保留、试运行引擎、通过 <code translate="no">openprogram upgrade</code> 的发行版获取和重放、thin shell 加载器、种子、种子并入、外壳的 App 更新、恢复页、握手、重启、CLI 种子安装器</td></tr>
 <tr><th scope="row">未验证</th><td>Windows：版本存储的任何部分都没在那里运行过。它的分支通过替身和交叉编译的 launcher 测试。<code translate="no">windows-desktop</code> 在 Windows 上跑 shell 检查；<code translate="no">windows-core</code> 只跑 launcher 测试。</td></tr>
 <tr><th scope="row">未完成</th><td>没有发布过 Windows App 和 Windows 更新文件：唯一一次构建它们的 Release 运行在这一步失败。Linux 的 thin App 和已签名更新文件已发布；还没有在已安装的副本上观察到切换。发行版已签名且有更新密钥时 macOS App 就是薄壳；<code translate="no">OPENPROGRAM_RELEASE_MAC_THIN=false</code> 让它保持完整。macOS 隐私授权门需要人工点击。</td></tr>
 <tr><th scope="row">暂时保留</th><td><code translate="no">legacy_app</code>、<code translate="no">delivery/bootstrap.py</code>、<code translate="no">control/supervisor.py</code> 的 App 路径、<code translate="no">repair/owner_repair.py</code>、<code translate="no">owner_terminal.py</code>，直到已发布的 App 都是 thin。<code translate="no">package_protocol.py</code> 留到 <code translate="no">native_checks.py</code> 和 <code translate="no">ui_checks.py</code> 不再读取。</td></tr>

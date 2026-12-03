@@ -17,7 +17,7 @@ from typing import Any
 
 from openprogram.models.usage import usage_scope
 from openprogram.models.usage.event import CALL_KIND_MEMORY
-from openprogram.runtime.agent.loop.loop import ITERATION_LIMIT_MESSAGE
+from openprogram.runtime.agent.loop.runner import ITERATION_LIMIT_MESSAGE
 from openprogram.runtime.agent.loop.session import AgentSession
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import (

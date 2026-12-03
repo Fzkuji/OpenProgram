@@ -277,6 +277,14 @@ def wrap_with_approval(
         """The denied result of a refusal; every denied tool result comes from here."""
         from openprogram.runtime.permissions.execution import mark_refused
         mark_refused(item.code)
+        if isinstance(item, refusal.Refusal):
+            from openprogram.runtime.permissions.audit import log_permission_denied
+            log_permission_denied(
+                getattr(req, "session_id", "") or "",
+                name,
+                item.layer,
+                item.code,
+            )
         return refusal.tool_result(item, rule=rule, mode=req.permission_mode, authority=authority)
 
     def _malformed(problem) -> "AgentToolResult":

@@ -13,7 +13,7 @@ def originals(tmp_path, monkeypatch):
     from openprogram.runtime.context import session_database
     from openprogram.runtime.permissions.authority import owner_authority
     from openprogram.runtime.agent.runtime import Runtime
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.state import _current_runtime
     from openprogram.state.store import SessionStore
 
     db = SessionStore(tmp_path / "sessions")
@@ -43,8 +43,8 @@ def originals(tmp_path, monkeypatch):
     monkeypatch.setattr(session_database, "default_db", lambda: db)
     runtime = Runtime()
     token = _current_runtime.set(runtime)
-    from openprogram.runtime.agent.turn_request import TurnRequest
-    from openprogram.runtime.agent.turn_request import (
+    from openprogram.runtime.agent.turns.request import TurnRequest
+    from openprogram.runtime.agent.turns.request import (
         set_turn_request,
         reset_turn_request,
     )
@@ -138,9 +138,9 @@ def test_prime_inherits_runtime_tool_selection(originals, monkeypatch, policy):
 def test_prime_permission_rule_never_executes_native_read(
     originals, monkeypatch, behavior
 ):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions.modes import PermissionRules
-    from openprogram.runtime.agent.turn_request import (
+    from openprogram.runtime.agent.turns.request import (
         set_turn_request,
         reset_turn_request,
     )
@@ -243,8 +243,8 @@ def test_prime_live_memory_revocation_after_listing_prevents_native_reads(
 def test_prime_current_owner_request_does_not_replace_original_discovery(
     originals, monkeypatch
 ):
-    from openprogram.runtime.agent.turn_request import TurnRequest
-    from openprogram.runtime.agent.turn_request import (
+    from openprogram.runtime.agent.turns.request import TurnRequest
+    from openprogram.runtime.agent.turns.request import (
         set_turn_request,
         reset_turn_request,
     )
@@ -362,7 +362,7 @@ def test_actual_prime_host_records_survive_reload_with_program_origin(
     db.create_session("report", agent_id="main")
     gate = EvidenceGate("2026-W40", "personal_chat")
     forwarded = []
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.state import _current_runtime
 
     _current_runtime.get().on_stream = forwarded.append
     unregister = register_tool_gate(
@@ -560,8 +560,8 @@ def test_prime_resolves_the_lazy_standalone_runtime(monkeypatch):
     lazy proxy, which must be resolved before the gate reads `session_id`
     or wraps tools (it used to raise AttributeError: session_id)."""
     from contextlib import contextmanager
-    from openprogram.runtime.agent import runtime_scope as scope_module
-    from openprogram.runtime.agent.runtime_scope import _LazyRuntime
+    from openprogram.runtime.agent.scopes import runtime as scope_module
+    from openprogram.runtime.agent.scopes.runtime import _LazyRuntime
 
     class Resolved:
         session_id = "op-standalone"

@@ -63,7 +63,7 @@ def _decode_rules(value: Any) -> Any:
 
 def encode(request: Any) -> dict[str, Any]:
     """The fields of a turn request as JSON, without what replay reloads."""
-    from openprogram.runtime.agent.turn_request import INHERIT_PARENT
+    from openprogram.runtime.agent.turns.request import INHERIT_PARENT
 
     values: dict[str, Any] = {}
     for item in fields(request):
@@ -76,7 +76,7 @@ def encode(request: Any) -> dict[str, Any]:
 
 
 def decode(values: dict[str, Any]) -> Any:
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     names = {item.name for item in fields(TurnRequest)}
     arguments = {key: value for key, value in values.items() if key in names}

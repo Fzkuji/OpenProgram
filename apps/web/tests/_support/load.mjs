@@ -46,6 +46,18 @@ export const STUBS = {
     "export const translateText = (en) => en;",
   ].join("\n"),
   /** A router whose calls land in `globalThis.__routerCalls`; the path is `window.location.pathname`. */
+  appRouter: [
+    "const calls = (globalThis.__routerCalls ??= []);",
+    "const router = {",
+    "  push: (href) => calls.push(['push', href]),",
+    "  replace: (href) => calls.push(['replace', href]),",
+    "  back: () => calls.push(['back']),",
+    "  forward: () => calls.push(['forward']),",
+    "  refresh: () => calls.push(['refresh']),",
+    "  prefetch: () => {},",
+    "};",
+    "export const useAppRouter = () => router;",
+  ].join("\n"),
   nextNavigation: [
     "const calls = (globalThis.__routerCalls ??= []);",
     "const router = {",
@@ -65,6 +77,8 @@ export const STUBS = {
 /** Stubs every test gets unless it overrides or removes them. */
 export const DEFAULT_STUBS = {
   "next/navigation": STUBS.nextNavigation,
+  // The same recorded router, reached without the route subscription.
+  "@/lib/nav/use-app-router": STUBS.appRouter,
 };
 
 const CSS_MODULE = "export default new Proxy({}, { get: (_, key) => typeof key === 'string' ? key : undefined });";

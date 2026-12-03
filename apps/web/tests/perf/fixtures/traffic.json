@@ -115,7 +115,7 @@
     "web_search": null,
     "service_tier": null,
     "thinking_effort": null,
-    "permission_mode": "bypass",
+    "permission_mode": "auto",
     "permission_version": 0,
     "additional_working_dirs": [],
     "sandbox_enabled": null,
@@ -131,7 +131,7 @@
       "web_search": true,
       "tools_override": null,
       "service_tier": null,
-      "permission_mode": "bypass",
+      "permission_mode": "auto",
       "permission_rules": null,
       "sandbox_enabled": null,
       "provider_override": "claude-code-harness",
@@ -157,7 +157,7 @@
       "web_search": true,
       "tools_override": null,
       "service_tier": null,
-      "permission_mode": "bypass",
+      "permission_mode": "auto",
       "permission_rules": null,
       "sandbox_enabled": null
      }

@@ -31,7 +31,7 @@
 <tr><th scope="row">RBAC、用户组、租户或工作区角色、项目权限</th><td>Web UI 是一个全能力的管理界面</td></tr>
 <tr><th scope="row">OAuth、OIDC、SSO、身份感知代理、Tailscale 身份</th><td>可以多加一道控制，不能替代令牌</td></tr>
 <tr><th scope="row">内置 TLS、ACME、证书存储与续期</th><td>所有者自己运行 nginx、Caddy、VPN 或 SSH</td></tr>
-<tr><th scope="row">公共中继、托管隧道、汇合服务、分享 URL</th><td>不为可达性做任何外发注册；其他设备直接和它能连到的服务器配对（<a href="#paired-devices">配对设备</a>）</td></tr>
+<tr><th scope="row">公共中继、托管隧道、汇合服务</th><td>不为可达性做任何外发注册；其他设备直接和它能连到的服务器配对（<a href="#paired-devices">配对设备</a>）。分享的 artifact 页面由本机自己在 Anywhere 地址上提供，不经任何中继（<a href="#public-routes">见下</a>）</td></tr>
 <tr><th scope="row">关闭认证、<code translate="no">--insecure</code></th><td>始终开启，回环也一样</td></tr>
 <tr><th scope="row">查询参数、<code translate="no">localStorage</code> 或公开 HTML 里的长期令牌</th><td>只有 fragment 引导和 HttpOnly cookie</td></tr>
 <tr><th scope="row">明文读取已存的 provider 凭据</th><td>只能替换</td></tr>
@@ -216,7 +216,9 @@
 <tr><th scope="row"><code translate="no">GET /api/auth/challenge</code></th><td>监听者证明，见下；不授予任何权限</td></tr>
 <tr><th scope="row"><code translate="no">GET /healthz</code></th><td>只有 <code translate="no">{"status":"ok"}</code>；详情在需认证的 <code translate="no">/api/diagnostics</code></td></tr>
 <tr><th scope="row"><code translate="no">POST /hooks/&lt;id&gt;</code></th><td>Scheduler webhook，由任务自己的密钥保护</td></tr>
-<tr><th scope="row"><code translate="no">/gateway/**</code></th><td>给外部智能体的模型网关：bearer 或 <code translate="no">x-api-key</code> 带网关密钥、智能体专属密钥或 owner 令牌（Gemini 路径上也可用 <code translate="no">x-goog-api-key</code> 或 <code translate="no">?key=</code>），或带着智能体专属密钥的地址（<code translate="no">/gateway/agent/&lt;id&gt;.&lt;mac&gt;/</code>）。不带密钥仅限本机、不经转发：Obsidian 窗口（<code translate="no">app://obsidian.md</code>，按 CORS 应答）访问 <code translate="no">/gateway/agent/obsidian/</code>，以及已连接的 Muse Code 不带 <code translate="no">Origin</code> 请求 <code translate="no">/muse-code/models</code>。网关密钥打不开别的路径（<a href="../integrations/model-gateway.zh.html">模型网关</a>）</td></tr>
+<tr><th scope="row"><code translate="no">/gateway/**</code></th><td>给外部智能体的模型网关：bearer 或 <code translate="no">x-api-key</code> 带网关密钥、智能体专属密钥、owner 令牌或已配对设备的凭据（Gemini 路径上也可用 <code translate="no">x-goog-api-key</code> 或 <code translate="no">?key=</code>），或带着智能体专属密钥的地址（<code translate="no">/gateway/agent/&lt;id&gt;.&lt;mac&gt;/</code>）。网关密钥打不开别的路径（<a href="../integrations/model-gateway.zh.html">模型网关</a>）</td></tr>
+<tr><th scope="row">不带密钥的 <code translate="no">/gateway/**</code></th><td>仅限本机、不经转发：Obsidian 窗口（<code translate="no">app://obsidian.md</code>，按 CORS 应答）访问 <code translate="no">/gateway/agent/obsidian/</code>；已连接的 Muse Code 不带 <code translate="no">Origin</code> 请求 <code translate="no">/muse-code/models</code>；<code translate="no">/gateway/artifacts/</code> 下的 artifact 页面及其运行时调用，沙箱带来的 <code translate="no">Origin: null</code> 被去掉，页面令牌由路由检查。任何地方：带 <code translate="no">t=</code> 令牌 GET <code translate="no">/gateway/mcp/openprogram/image/files/</code> 下生成的图片</td></tr>
+<tr><th scope="row"><code translate="no">/gateway/shared/**</code>、分享页面的 <code translate="no">GET /gateway/artifacts/_blob/&lt;id&gt;</code></th><td>任何地方，包括经转发：主人分享的页面、它的链接页、沙箱框架、访客登录、会话、数据和名字调用（<code translate="no">GET</code>、<code translate="no">HEAD</code>、<code translate="no">POST</code>、<code translate="no">PATCH</code>）以及房间连接；框架的 <code translate="no">Origin: null</code> 被去掉，其他网站的 Origin 被拒。每次调用带该分享自己的会话令牌，只能按规则访问这个页面的数据，别的都打不开；资源只在页面分享期间可读（<a href="../integrations/model-gateway.html">模型网关</a>，分享）</td></tr>
 <tr><th scope="row"><code translate="no">GET /application-assets/…</code></th><td>沙箱模块导入，<code translate="no">Origin: null</code>；只读一棵不可变 UI 树；仍校验 Host</td></tr>
 <tr><th scope="row">Office 主机</th><td>启用时由 <code translate="no">office_editor</code> 应用提供；拒绝 WebSocket</td></tr>
 </tbody>
@@ -352,13 +354,13 @@ server {
 <h2 id="secrets">已存密钥</h2>
 <p>所有者认证授权的是替换和使用密钥，不是读取。</p>
 <table class="stack">
-<thead><tr><th scope="col"></th><th scope="col">配置或环境变量密钥</th><th scope="col">供应商凭据</th></tr></thead>
+<thead><tr><th scope="col"></th><th scope="col">按变量名管理的密钥</th><th scope="col">供应商凭据</th></tr></thead>
 <tbody>
 <tr><th scope="row">读取</th><td><code translate="no">GET /api/config/key/{env_var}</code>：<code translate="no">{"has_value":false,"masked":""}</code> 或 <code translate="no">{"has_value":true,"masked":"sk-…abc4"}</code>；未声明的名称 <code translate="no">404</code></td><td><code translate="no">GET /api/providers/{provider}/credentials</code>：每行元数据加 <code translate="no">key_tail</code>（最后四个字符）；没有值或完整密钥</td></tr>
 <tr><th scope="row">保留</th><td>在 <code translate="no">api_keys</code> 中省略该名称</td><td>改名、停用、排序和策略都不接收也不改变密钥</td></tr>
 <tr><th scope="row">替换</th><td><code translate="no">POST /api/config</code> <code translate="no">{"api_keys":{"ENV_VAR":"new"}}</code>，一个或多个键；<code translate="no">200 {"saved":true}</code></td><td><code translate="no">POST /api/providers/{provider}/credentials/{cid}/replace</code> <code translate="no">{"api_key":"new"}</code>，先检查；<code translate="no">200 {"ok":true,"credential":…,"check":…}</code>；被拒的密钥或登录凭据 <code translate="no">400</code>；不存在 <code translate="no">404</code></td></tr>
 <tr><th scope="row">检查</th><td>不提供</td><td><code translate="no">POST /api/providers/{provider}/credentials/check-key</code> <code translate="no">{"api_key":"new","replace"?:cid}</code> 不保存任何东西，返回 <code translate="no">{"ok":true,"check":…}</code>；随后的添加或更换沿用这次检查</td></tr>
-<tr><th scope="row">删除</th><td><code translate="no">DELETE /api/config/key/{env_var}</code>，无请求体，幂等；删除已存的 key；<code translate="no">204</code>。Worker 环境里设置的变量不动，仍然提供它的 key。</td><td><code translate="no">DELETE /api/providers/{provider}/credentials/{cid}</code> 删除这一个凭据；<code translate="no">200 {"ok":true}</code>；不存在 <code translate="no">404</code>；环境变量里的密钥 <code translate="no">409</code> 并给出变量名</td></tr>
+<tr><th scope="row">删除</th><td><code translate="no">DELETE /api/config/key/{env_var}</code>，无请求体，幂等；删除已存的 key；<code translate="no">204</code>。</td><td><code translate="no">DELETE /api/providers/{provider}/credentials/{cid}</code> 删除这一个凭据；<code translate="no">200 {"ok":true}</code>；不存在 <code translate="no">404</code>。导入的密钥也通过这个接口删除</td></tr>
 <tr><th scope="row">明文查看</th><td>带 <code translate="no">reveal</code> 查询：<code translate="no">404</code></td><td>没有路由读取已存的密钥</td></tr>
 </tbody>
 </table>

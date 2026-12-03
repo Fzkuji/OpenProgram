@@ -39,7 +39,7 @@ openprogram programs uninstall &lt;name&gt;</code></pre>
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram programs install &lt;source&gt; --upgrade</code></th><td><code translate="no">git pull --ff-only</code>, re-resolves dependencies</td></tr>
-<tr><th scope="row"><code translate="no">openprogram programs uninstall &lt;name&gt;</code></th><td>A directory name moves the clone to <code translate="no">~/.openprogram/programs/.removed/</code>, restorable by hand and never deleted. An application id unregisters it and keeps data, so a compatible reinstall restores it.</td></tr>
+<tr><th scope="row"><code translate="no">openprogram programs uninstall &lt;name&gt;</code></th><td>A directory name moves the clone to <code translate="no">~/.openprogram/programs/.removed/</code>, restorable by hand and never deleted. An application id unregisters it and keeps data, so a compatible reinstall restores it; the Python environment of its dependencies is deleted.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram programs list [--json]</code></th><td>Every Program with its state, harnesses included</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_DEBUG_REGISTRY=1 openprogram programs list</code></th><td>Shows why a broken harness did not load. PowerShell: <code translate="no">$env:OPENPROGRAM_DEBUG_REGISTRY=1; openprogram programs list</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram programs run &lt;fn&gt; -a key=value</code></th><td>Runs a function; it is also callable in chat</td></tr>

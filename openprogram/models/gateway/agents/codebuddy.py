@@ -29,7 +29,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from .base import Agent, App, Wiring, Write, app_bundles
+from .base import Agent, App, Wiring, Write
 from .workbuddy import buddy_write
 
 #: The IDE's two builds (magpie ``desktopApps["codebuddy"]``).
@@ -58,7 +58,8 @@ def _notice() -> str:
 
 def ide() -> bool:
     """The IDE alone is CodeBuddy here, its CLI not installed."""
-    return any(app_bundles(app) for app in IDE_APPS)
+    from .desktop_apps import any_installed
+    return any_installed(IDE_APPS)
 
 
 def agent() -> Agent:

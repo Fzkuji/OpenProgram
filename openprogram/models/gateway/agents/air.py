@@ -26,7 +26,9 @@ started with (OPENAI_API_KEY, DEEPSEEK_API_KEY, … set, not empty), 2.0.20's
 ACP server lists that provider and none of its config's, so OpenProgram's
 models don't show.
 
-Not ported: magpie's Air in WSL (``air_wsl.go``); OpenProgram has no WSL agents.
+The OpenCode config is OpenProgram's own file: disconnecting takes it out
+whole, as magpie does, whatever was added to it since. When OpenCode isn't
+installed, the notice says how to install it.
 """
 from __future__ import annotations
 
@@ -34,9 +36,9 @@ import glob
 import os
 import sys
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, Optional
 
-from .base import Agent, Field, Wiring, Write, find_tool
+from .base import ROOT, Agent, Field, Wiring, Write, find_tool
 from .opencode_format import LEGACY_KEY, PROVIDER_ID, config_home, kept, provider_block, read_doc, ref
 
 #: The name OpenProgram's agent has in acp.json, and so in Air's agent menu.
@@ -44,6 +46,8 @@ AIR_AGENT = "OpenProgram"
 ENTRY = f"agent_servers.{AIR_AGENT}"
 #: The OpenCode config OpenProgram's agent runs on, beside acp.json.
 OPENCODE_FILE = "openprogram-opencode.json"
+#: How OpenCode is installed (magpie ``noticeAir1``).
+INSTALL = "npm i -g --allow-scripts=@opencode/cli @opencode/cli"
 
 
 def home() -> Path:
@@ -104,9 +108,10 @@ def air_opencode() -> str:
     return acp_opencode(name)
 
 
-def air_wire(acp: Path) -> Callable[[Wiring], list[Write]]:
+def air_wire(acp: Path, more: Optional[Callable[[Wiring], dict[str, Any]]] = None) -> Callable[[Wiring], list[Write]]:
     """The writes of an Air agent on the acp.json at ``acp``: OpenProgram's
-    entry there and its OpenCode config beside it."""
+    entry there and its OpenCode config beside it; ``more`` gives further
+    entries of acp.json (the IDE's, one per WSL distro)."""
     def wire(at: Wiring) -> list[Write]:
         oc_path = acp.parent / OPENCODE_FILE
         block = kept(read_doc(oc_path), provider_block(at.models, at.base("openai-chat"), at.key))
@@ -120,11 +125,12 @@ def air_wire(acp: Path) -> Callable[[Wiring], list[Write]]:
             "$schema": "https://opencode.ai/config.json",
         }
         entry = {"command": air_opencode() or "opencode", "args": ["acp"], "env": {"OPENCODE_CONFIG": str(oc_path)}}
-        # the provider is the model list a sync rewrites, the rest a write of its own
-        # the provider is OpenProgram's whole: it goes on disconnect, edited or not
+        # the provider is the model list a sync rewrites, the rest a write of
+        # its own; the file is OpenProgram's whole: it goes on disconnect,
+        # edited or not (magpie's edit.Remove of magpie-opencode.json)
         return [Write(oc_path, "json", sets={LEGACY_KEY: block}, owns=(LEGACY_KEY,), listing=True),
-                Write(oc_path, "json", sets=opencode_sets),
-                Write(acp, "json", sets={ENTRY: entry})]
+                Write(oc_path, "json", sets=opencode_sets, owns=(ROOT,)),
+                Write(acp, "json", sets={ENTRY: entry, **(more(at) if more is not None else {})})]
     return wire
 
 
@@ -132,7 +138,7 @@ def air_notice(acp: Path, done: str) -> Callable[[], str]:
     def notice() -> str:
         if not air_opencode():
             return ("Air runs OpenProgram's models through OpenCode's ACP server, and OpenCode isn't installed here: "
-                    "install OpenCode, then pick OpenProgram in a new Air task.")
+                    f"install OpenCode ({INSTALL}), then pick OpenProgram in a new Air task.")
         return done
     return notice
 

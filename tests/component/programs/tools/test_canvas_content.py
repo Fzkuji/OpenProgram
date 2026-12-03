@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.programs._host.runtime import get
-from openprogram.runtime.agent.call_state import current_tool_call_id
+from openprogram.runtime.agent.scopes.state import current_tool_call_id
 from openprogram.programs.tools.interaction import canvas
 
 

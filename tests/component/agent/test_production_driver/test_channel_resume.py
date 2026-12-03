@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.execution import AttemptStore, ExecutionStore
 from openprogram.runtime.execution.control import RuntimeControlService
 from openprogram.runtime.execution.driver import ActivationInput, DriverRegistry

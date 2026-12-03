@@ -1,0 +1,123 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { useTranslation } from "@/lib/i18n";
+import { parseUnifiedDiff } from "@/lib/documents/diff-parser";
+import previewStyles from "./preview.module.css";
+
+/** Syntax-colored unified diff / git patch preview for `.diff` and `.patch` files. */
+export function DiffPreview({
+  source,
+  fallback,
+  inDocumentWindow = false,
+  readOnly = false,
+}: {
+  source: string;
+  fallback: React.ReactNode;
+  inDocumentWindow?: boolean;
+  readOnly?: boolean;
+}) {
+  const { text } = useTranslation();
+  const [showRaw, setShowRaw] = useState(false);
+  const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
+  const parsed = useMemo(() => parseUnifiedDiff(source), [source]);
+  const showModeToggle = !(inDocumentWindow && !readOnly);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className={previewStyles.subtoolbar}>
+        {showModeToggle ? (
+          <>
+            <div className="inline-flex shrink-0 items-center gap-0.5">
+              <button type="button" aria-pressed={!showRaw} onClick={() => setShowRaw(false)}>
+                {text("Diff", "差异视图")}
+              </button>
+              <button type="button" aria-pressed={showRaw} onClick={() => setShowRaw(true)}>
+                {text("Raw", "原始文本")}
+              </button>
+            </div>
+            <span className={previewStyles.sep} aria-hidden="true" />
+          </>
+        ) : null}
+        <span className={previewStyles.meta}>
+          {text(parsed.files.length === 1 ? "1 file" : `${parsed.files.length} files`, `${parsed.files.length} 个文件`)}
+        </span>
+        <span className="font-mono text-fs-xs text-(--accent-green)">+{parsed.additions}</span>
+        <span className="font-mono text-fs-xs text-(--accent-red)">−{parsed.deletions}</span>
+      </div>
+      {showRaw || parsed.files.length === 0 ? (
+        <div className="min-h-0 flex-1 overflow-auto">{fallback}</div>
+      ) : (
+        <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
+          {parsed.files.map((file, fileIdx) => {
+            const isCollapsed = Boolean(collapsed[fileIdx]);
+            return (
+            <section key={`${file.header}-${fileIdx}`} className="overflow-hidden rounded-md border border-(--border-subtle)">
+              <button
+                type="button"
+                data-slot="diff-header"
+                aria-expanded={!isCollapsed}
+                onClick={() => setCollapsed((prev) => ({ ...prev, [fileIdx]: !prev[fileIdx] }))}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-none border-0 border-b border-(--border-subtle) bg-(--bg-secondary) px-3 py-1.5 font-mono text-fs-xs hover:bg-(--bg-hover)"
+              >
+                <span className="flex min-w-0 items-center gap-1.5 font-medium text-(--text-primary)">
+                  <span className="text-(--text-muted)">{isCollapsed ? "▸" : "▾"}</span>
+                  <span className="truncate">{file.header}</span>
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-2">
+                  <span className="text-(--accent-green)">+{file.additions}</span>
+                  <span className="text-(--accent-red)">−{file.deletions}</span>
+                </span>
+              </button>
+              {!isCollapsed ? (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse font-mono text-fs-xs">
+                  <tbody>
+                    {file.lines.map((line, lineIdx) => {
+                      const rowStyle =
+                        line.kind === "add"
+                          ? { backgroundColor: "color-mix(in srgb, var(--accent-green) 14%, transparent)" }
+                          : line.kind === "del"
+                            ? { backgroundColor: "color-mix(in srgb, var(--accent-red) 14%, transparent)" }
+                            : line.kind === "hunk"
+                              ? { backgroundColor: "color-mix(in srgb, var(--accent-blue) 10%, transparent)" }
+                              : undefined;
+                      const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "−" : line.kind === "hunk" ? "" : " ";
+                      return (
+                        <tr key={lineIdx} style={rowStyle}>
+                          <td className="w-10 select-none border-r border-(--border-subtle) px-2 py-0.5 text-right text-(--text-muted)">
+                            {line.oldLine ?? ""}
+                          </td>
+                          <td className="w-10 select-none border-r border-(--border-subtle) px-2 py-0.5 text-right text-(--text-muted)">
+                            {line.newLine ?? ""}
+                          </td>
+                          <td
+                            className={`whitespace-pre px-2 py-0.5 ${
+                              line.kind === "add"
+                                ? "text-(--accent-green)"
+                                : line.kind === "del"
+                                  ? "text-(--accent-red)"
+                                  : line.kind === "hunk" || line.kind === "meta"
+                                    ? "text-(--text-muted)"
+                                    : "text-(--text-primary)"
+                            }`}
+                          >
+                            {prefix}{line.text}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              ) : null}
+            </section>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default DiffPreview;

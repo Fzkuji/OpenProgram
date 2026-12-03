@@ -25,15 +25,6 @@ CLI is started with a system-defaults file of OpenProgram's
 defaults kept) that chooses ``gemini-api-key``. With neither, the Google API
 key set in OpenProgram's Model Services is handed to it as ``GEMINI_API_KEY``
 the same way, billed to that key's account. No credential of Gemini CLI's is read.
-
-Gemini CLI's terminal config can be put on OpenProgram's gateway
-(``models/gateway/agents/gemini.py``: ``~/.gemini/.env`` and
-``settings.json``). The chats here still run on Gemini CLI's own models and
-sign-in: while ``.env`` names the gateway, a turn's process is given the
-person's own base URL and key (the environment wins over ``.env``) and a
-system-settings file of OpenProgram's (``GEMINI_CLI_SYSTEM_SETTINGS_PATH``,
-the highest layer, the existing system settings kept) with their own auth
-type and model, as the gateway's stash recorded them.
 """
 from __future__ import annotations
 
@@ -199,64 +190,20 @@ def _chosen(settings: dict) -> Optional[str]:
     return str(chosen) if chosen else None
 
 
-#: Gemini CLI's own setup, by the keys OpenProgram's gateway wiring replaces
-#: (``models/gateway/agents/gemini.py``).
-_WIRED_KEYS = {"security.auth.selectedType": "auth", "model.name": "model",
-               "GEMINI_API_KEY": "key", "GOOGLE_GEMINI_BASE_URL": "base"}
-_GATEWAY_URL = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/gateway/")
-
-
-def gateway_own() -> Optional[dict[str, Optional[str]]]:
-    """While Gemini CLI's terminal config is on an OpenProgram gateway (its
-    ``~/.gemini/.env`` names one), what the person had before it, as
-    ``{"auth", "model", "key", "base"}`` (None for what they hadn't or this
-    instance didn't record); None while it isn't. OpenProgram's own chats keep
-    running on Gemini CLI's own models and sign-in, not on the gateway."""
-    try:
-        from openprogram.models.gateway.edit import load
-        text = (gemini_home() / ".env").read_text(encoding="utf-8")
-        base = str(load("dotenv", text).get("GOOGLE_GEMINI_BASE_URL") or "")
-    except Exception:  # noqa: BLE001 - no .env, or one that doesn't parse: not wired
-        return None
-    if not _GATEWAY_URL.match(base):
-        return None
-    own: dict[str, Optional[str]] = dict.fromkeys(_WIRED_KEYS.values())
-    try:
-        from openprogram.models.gateway import stash
-        record = stash.entry("gemini") or {}
-    except Exception:  # noqa: BLE001 - wired by another instance, or a damaged stash
-        record = {}
-    for kept in (record.get("files") or {}).values():
-        for key, original in (kept.get("originals") or {}).items():
-            value = original.get("value") if isinstance(original, dict) and original.get("had") else None
-            if key in _WIRED_KEYS and isinstance(value, str) and value:
-                own[_WIRED_KEYS[key]] = value
-    return own
-
-
 def selected_auth() -> Optional[str]:
     """The auth type chosen for Gemini CLI (``security.auth.selectedType``) in a settings
-    layer it reads for every folder: system settings, the person's, system defaults.
-    While its config is on OpenProgram's gateway, the person's is the one they had before."""
-    own = gateway_own()
+    layer it reads for every folder: system settings, the person's, system defaults."""
     for path in (_system_settings_path(), gemini_home() / "settings.json", _system_defaults_path()):
-        if own is not None and path == gemini_home() / "settings.json":
-            chosen = own["auth"]
-        else:
-            chosen = _chosen(_read_settings(path))
+        chosen = _chosen(_read_settings(path))
         if chosen:
             return chosen
     return None
 
 
 def _env_key() -> bool:
-    """Whether ``GEMINI_API_KEY`` is set for it: in the environment or in ``~/.gemini/.env``
-    (the person's own one while that names OpenProgram's gateway)."""
+    """Whether ``GEMINI_API_KEY`` is set for it: in the environment or in ``~/.gemini/.env``."""
     if os.environ.get("GEMINI_API_KEY"):
         return True
-    own = gateway_own()
-    if own is not None:
-        return bool(own["key"])
     try:
         lines = (gemini_home() / ".env").read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -324,51 +271,9 @@ def _api_key_defaults() -> str:
     return str(path)
 
 
-def _own_settings(auth: str, model: Optional[str]) -> str:
-    """OpenProgram's system-settings file (the highest settings layer, the existing
-    system settings kept) that puts back the person's own auth type and model over
-    the gateway's in their settings.json."""
-    settings = _read_settings(_system_settings_path())
-    security = settings.get("security")
-    if not isinstance(security, dict):
-        security = settings["security"] = {}
-    chosen = security.get("auth")
-    if not isinstance(chosen, dict):
-        chosen = security["auth"] = {}
-    chosen.setdefault("selectedType", auth)
-    picked = settings.get("model")
-    if not isinstance(picked, dict):
-        picked = settings["model"] = {}
-    # the gateway's provider/model means nothing to Google: the person's own, else Gemini CLI's "auto"
-    picked.setdefault("name", model or "auto")
-    path = _cache_file("system-settings.json")
-    text = json.dumps(settings, indent=2)
-    if not path.is_file() or path.read_text(encoding="utf-8") != text:
-        path.write_text(text, encoding="utf-8")
-    return str(path)
-
-
-def _gateway_launch_env(own: dict[str, Optional[str]], key: Optional[str]) -> dict[str, str]:
-    """A chat's Gemini CLI while its terminal config is on the gateway: the person's own
-    base URL and key over the ``.env`` ones (Gemini CLI loads ``.env`` only for what the
-    environment doesn't set; empty is none), and their own auth type and model."""
-    api_key = os.environ.get("GEMINI_API_KEY") or own["key"] or key or ""
-    env = {"GOOGLE_GEMINI_BASE_URL": os.environ.get("GOOGLE_GEMINI_BASE_URL") or own["base"] or "",
-           "GEMINI_API_KEY": api_key}
-    auth = (own["auth"] or _chosen(_read_settings(_system_defaults_path()))
-            or (API_KEY_AUTH if api_key else None))
-    if auth:
-        env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = _own_settings(auth, own["model"])
-    return env
-
-
 def launch_env(key: Optional[str]) -> dict[str, str]:
     """The environment a turn starts Gemini CLI with: nothing when an auth type is chosen;
-    else a chosen ``gemini-api-key`` for its own key or for ``key``, given as ``GEMINI_API_KEY``.
-    While its terminal config is on OpenProgram's gateway, the person's own setup."""
-    own = gateway_own()
-    if own is not None:
-        return _gateway_launch_env(own, key)
+    else a chosen ``gemini-api-key`` for its own key or for ``key``, given as ``GEMINI_API_KEY``."""
     if selected_auth() is not None:
         return {}
     if not key and not _env_key():

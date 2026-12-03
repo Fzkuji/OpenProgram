@@ -33,7 +33,7 @@ class TavilyProvider:
     def search(self, query: str, *, num_results: int = 8) -> list[SearchResult]:
         key = service_key("tavily")
         if not key:
-            raise RuntimeError("TAVILY_API_KEY not set")
+            raise RuntimeError("No Tavily key is configured. Add one in Settings > Search.")
         payload = {
             "api_key": key,
             "query": query,

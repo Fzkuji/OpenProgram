@@ -19,8 +19,8 @@ SessionDB = SessionStore
 
 def default_db() -> SessionStore:
     """Use the active Context store, or the process-wide conversation store."""
-    from openprogram.runtime.context.model import Context
-    context = Context.current()
+    from openprogram.runtime.context.scope import current_context
+    context = current_context()
     if context is not None and context.store is not None:
         return context.store.store
     return default_store()

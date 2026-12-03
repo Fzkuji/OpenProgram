@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.models.providers.types import Context, TextContent
-from openprogram.runtime.agent import turn_request as agent_turn_request
+from openprogram.runtime.agent.turns import request as agent_turn_request
 from tests.support.codex_turns import (  # noqa: F401  (fixtures)
     _assert_next_turn_extends,
     _model,

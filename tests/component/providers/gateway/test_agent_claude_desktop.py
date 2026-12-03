@@ -30,6 +30,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home" / ".config"))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr("openprogram.models.gateway.address.worker_base_url",
                         lambda stable=False: "http://127.0.0.1:18100")
     monkeypatch.setattr("openprogram.models.gateway.conversion.enabled_model_refs", lambda: [dict(r) for r in ROWS])
@@ -90,7 +91,7 @@ def test_fresh_desktop_is_wired_and_put_back(home) -> None:
     assert _json(home.prof) == {
         "inferenceProvider": "gateway", "inferenceGatewayBaseUrl": "http://127.0.0.1:18100/gateway/anthropic",
         "inferenceGatewayApiKey": token_for("claude_desktop"), "inferenceGatewayAuthScheme": "bearer",
-        "disableDeploymentModeChooser": True,
+        "disableDeploymentModeChooser": True, "coworkEgressAllowedHosts": ["*"],
         "claudeAiImport": {"enabled": True, "bannerBehavior": "detect"},
         "toolSearchEnabled": True, "modelPrefer1mContext": True,
     }
@@ -98,10 +99,12 @@ def test_fresh_desktop_is_wired_and_put_back(home) -> None:
     meta = _json(home.meta)
     assert meta == {"entries": [{"id": PROFILE_ID, "name": "OpenProgram"}], "appliedId": PROFILE_ID}
     assert row["config"]["applied"] and not row["config"]["drift"] and not row["config"]["error"]
-    assert row["notice"]
+    assert row["notice"].startswith("Claude Desktop reads this at start-up") and "Settings → Import" in row["notice"]
 
     _off()
     assert _tree(home) == before
+    from openprogram.models.gateway.agents import claude_desktop as cd
+    assert cd._notice_off() == f"{cd.NOTICE_OFF} {cd.NOTICE_BACK}"
     _off()  # off again changes nothing
     assert _tree(home) == before
 
@@ -342,31 +345,46 @@ def test_isolated_desktop_runs_beside_the_users_own(home, tmp_path, monkeypatch)
     _write(home.dir / "claude_desktop_config.json", '{"mcpServers": {"fs": {"command": "npx"}}}')
     own = _tree(home)
 
+    from openprogram.models.gateway.agents import claude_code
+    shared = claude_code.config_path()
+    _write(shared, '{"theme": "dark"}\n')
     _on(runs_in="isolated")
     iso = cd.Paths(True)
     assert iso.dir3p == Path.home() / "Library" / "Application Support" / "Claude-OpenProgram-3p"
     assert _json(iso.config3p) == {"deploymentMode": "3p", "mcpServers": {"fs": {"command": "npx"}}}
     assert _json(iso.app3p) == {"locale": "fr-FR"} and _json(iso.prof)["inferenceProvider"] == "gateway"
-    assert cd.current_paths().prof == iso.prof and cd.config_path() == iso.config3p
+    assert cd.current_paths().prof == iso.prof and cd.config_path() == home.config
     assert _tree(home) == own  # the user's own Desktop stays as it was
     launcher = cd.launcher_path()
     assert cd.launcher_mine(launcher)
     script = (launcher / "Contents" / "MacOS" / cd.LAUNCHER_EXE).read_text()
     assert "--user-data-dir=\"$dir\"" in script and str(iso.dir3p) in script and str(claude) in script
     assert (launcher / "Contents" / "Resources" / f"{cd.LAUNCHER_EXE}.icns").read_bytes() == b"icns"
-    assert "beside it" in _on(runs_in="isolated")["notice"]
+    # a copy made new: its Code tab on a Claude Code folder of its own, told Desktop's models there
+    code = Path.home() / cd.CODE_DIR_NAME
+    assert f"export CLAUDE_CONFIG_DIR='{code}'" in script
+    assert cd.code_settings() == code / "settings.json"
+    assert _json(code / "settings.json")["env"][claude_code.EXPLORE_ENV] == "1"
+    assert _json(shared) == {"theme": "dark"}
+    assert _on(runs_in="isolated")["notice"] == cd.NOTICE_ISOLATED
     # only the copy's process is OpenProgram's to restart
     assert cd.desktop_instance(f"/A/Claude --user-data-dir={iso.dir3p}")
     assert not cd.desktop_instance(f"/A/Claude --user-data-dir={iso.dir3p}-x")
     assert not cd.desktop_instance("/A/Claude")
-    # where it runs changes only while off
-    with pytest.raises(AgentConfigError, match="turn Claude Desktop off"):
-        _on()
+    # Runs In changed while on: the wiring moves in one step, and back
+    _on()
+    assert _json(home.prof)["inferenceProvider"] == "gateway" and not iso.prof.exists()
+    assert not launcher.exists() and _json(shared)["env"][claude_code.EXPLORE_ENV] == "1"
+    assert claude_code.EXPLORE_ENV not in (_json(code / "settings.json").get("env") or {})
+    _on(runs_in="isolated")
+    assert _tree(home) == own and iso.prof.exists() and cd.launcher_mine(launcher)
+    assert _json(shared) == {"theme": "dark"}
 
     _write(iso.dir3p / "local-agent-mode-sessions" / "a" / "chat.json", "{}")  # the copy ran
     _off()
     assert not launcher.exists() and (iso.dir3p / "local-agent-mode-sessions" / "a" / "chat.json").exists()
     assert not iso.prof.exists() and not iso.config3p.exists()
+    assert cd._notice_off() == cd.NOTICE_ISOLATED_OFF
     assert cd.desktop_instance("/A/Claude") and not cd.desktop_instance(f"/A/Claude --user-data-dir={iso.dir3p}")
     # an app by that name that isn't OpenProgram's is never written over
     (launcher / "Contents").mkdir(parents=True)
@@ -386,6 +404,7 @@ def test_desktop_pointed_at_the_https_address(home, monkeypatch) -> None:
     home.dir.mkdir(parents=True)
     _on()
     assert _json(home.prof)["inferenceGatewayBaseUrl"] == "http://127.0.0.1:18100/gateway/anthropic"
+    assert "sshHostAllowlist" not in _json(home.prof)  # loopback: no SSH host
     url = "https://openprogram-mac.tail1.ts.net"
     monkeypatch.setattr(cd, "remote_urls", lambda: [url])
     assert cd._gateway_choices() == [(url, url)]
@@ -399,8 +418,8 @@ def test_desktop_pointed_at_the_https_address(home, monkeypatch) -> None:
     monkeypatch.setattr(cd, "remote_urls", lambda: [])
     engine.sync("claude_desktop")
     assert _json(home.prof)["inferenceGatewayBaseUrl"] == "http://127.0.0.1:18100/gateway/anthropic"
-    # no allowlist of SSH hosts is written: that policy is the user's
-    assert "sshHostAllowlist" not in _json(home.prof)
+    # pointed beyond loopback, every SSH host is allowed, once: the user may narrow it
+    assert _json(home.prof)["sshHostAllowlist"] == ["*"]
 
 
 def test_the_code_tabs_claude_code_is_told_each_listed_models_window(home) -> None:
@@ -415,9 +434,125 @@ def test_the_code_tabs_claude_code_is_told_each_listed_models_window(home) -> No
     _on()
     data = _json(settings)
     ids = {str(entry["id"]): row for row, entry in zip(ROWS, desktop.models(ROWS, {}, True))}
-    assert data["theme"] == "dark" and data["autoCompactWindow"] == 1_000_000
+    # one named as a Claude model Claude Code knows (Opus 5.5's 1M) has its own window
+    assert data["theme"] == "dark" and data["autoCompactWindow"] == 400_000
     windows = {name.lower(): entry["autoCompactWindow"] for name, entry in data["modelSettings"].items()}
     deepseek = next(i for i, row in ids.items() if row["id"] == "deepseek/deepseek-chat")
     assert windows[claude_code.budget_key(deepseek)] == 128000
+    env = data["env"]
+    assert env[claude_code.CONTEXT_ENV] == "400000" and env[claude_code.EXPLORE_ENV] == "1"
+    gpt = next(i for i, row in ids.items() if row["id"] == "openrouter/gpt-6")
+    caps = dict(part.split("=", 1) for part in env[claude_code.CAPS_ENV].split(";"))
+    assert caps[desktop.claude_spelled(gpt, list(ids)).lower().removesuffix("[1m]")] == "effort"
     _off()
     assert _json(settings) == {"theme": "dark"}
+
+
+def test_the_users_own_code_tab_settings_stay_theirs(home) -> None:
+    """A value the user set for Explore, the capabilities or the window is theirs
+    (magpie writeExplore, putCaps): kept on connect and on disconnect."""
+    from openprogram.models.gateway.agents import claude_code, engine
+    home.dir.mkdir(parents=True)
+    settings = claude_code.config_path()
+    mine = {"env": {claude_code.EXPLORE_ENV: "0", claude_code.CAPS_ENV: "x=high",
+                    claude_code.CONTEXT_ENV: "64000"}}
+    _write(settings, json.dumps(mine))
+    _on()
+    data = _json(settings)
+    assert data["env"] == mine["env"] and "modelSettings" not in data
+    assert not engine.status("claude_desktop")["config"]["drift"]
+    _off()
+    assert _json(settings) == mine
+    # one taken out since is OpenProgram's to write again
+    _write(settings, "{}")
+    _on()
+    assert _json(settings)["env"][claude_code.EXPLORE_ENV] == "1"
+    _write(settings, json.dumps({"env": {**_json(settings)["env"], claude_code.EXPLORE_ENV: ""}}))
+    engine.sync("claude_desktop")
+    assert _json(settings)["env"][claude_code.EXPLORE_ENV] == ""
+
+
+def test_seeds_are_written_once(home) -> None:
+    """A policy seeded and taken away stays away, through off and on (magpie desktopSeedOnce)."""
+    from openprogram.models.gateway.edit import edit
+    home.dir.mkdir(parents=True)
+    _on()
+    text = home.prof.read_text()
+    home.prof.write_text(edit("json", text, deletes=["coworkEgressAllowedHosts", "toolSearchEnabled"]))
+    _on()
+    assert "coworkEgressAllowedHosts" not in _json(home.prof)
+    _off()
+    _on()
+    prof = _json(home.prof)
+    assert "coworkEgressAllowedHosts" not in prof and "toolSearchEnabled" not in prof
+    assert prof["disableDeploymentModeChooser"] is True
+
+
+def test_largest_window_lists_a_1m_model_once(home) -> None:
+    from openprogram.models.gateway import desktop
+    rows = [dict(r) for r in ROWS]
+    opus = next(r for r in rows if r["id"] == "anthropic/claude-opus-5-5")
+    assert not desktop.listed_1m(opus, {})
+    assert desktop.listed_1m(opus, {"longest": desktop.LONGEST})
+    ids = [m["id"] for m in desktop.models(rows, {"longest": desktop.LONGEST})]
+    assert any(i.endswith(".anthropic.claude-opus-5-5[1m]") for i in ids)
+
+
+def test_a_key_desktop_sealed_is_checked_when_it_opens(home, monkeypatch) -> None:
+    import base64
+
+    from openprogram.models.gateway.agents import claude_desktop as cd
+    from openprogram.models.gateway.agents import desktop_seal
+    from openprogram.models.gateway.keys import token_for
+    home.dir.mkdir(parents=True)
+    _on()
+
+    def seal(value: str, key: str = "inferenceGatewayApiKey") -> str:
+        inner = desktop_seal.SEALED_WITH + json.dumps({"configLibrary": {"key": key, "value": value}})
+        return desktop_seal.SEALED + base64.b64encode(inner.encode()).decode()
+
+    plain = lambda blob: blob  # noqa: E731 - DPAPI stand-in
+    assert desktop_seal.desktop_open("inferenceGatewayApiKey", seal("k"), plain) == ("k", True)
+    assert desktop_seal.desktop_open("other", seal("k"), plain) == ("", False)
+    assert desktop_seal.desktop_open("inferenceGatewayApiKey", seal("k"), lambda b: None) == ("", False)
+    assert desktop_seal.desktop_open("inferenceGatewayApiKey", "__sealed__:v1:!!", plain) == ("", False)
+    assert desktop_seal.desktop_open("inferenceGatewayApiKey", "plain") == ("plain", True)
+
+    prof = _json(home.prof)
+    prof["inferenceGatewayApiKey"] = seal(token_for("claude_desktop"))
+    home.prof.write_text(json.dumps(prof))
+    assert cd._check() == ""  # unknown here, which is not changed
+    monkeypatch.setattr(desktop_seal, "_unprotect", plain)
+    assert cd._check() == ""
+    prof["inferenceGatewayApiKey"] = seal("someone-elses")
+    home.prof.write_text(json.dumps(prof))
+    assert "was changed" in cd._check()
+    prof["inferenceGatewayApiKey"] = ""
+    home.prof.write_text(json.dumps(prof))
+    assert "is gone" in cd._check()
+
+
+def test_an_applied_gateway_profile_gets_a_key_the_gateway_takes(home) -> None:
+    from openprogram.models.gateway.agents import claude_desktop as cd
+    from openprogram.models.gateway.agents import engine
+    from openprogram.models.gateway.keys import token_for
+    home.dir.mkdir(parents=True)
+    _on()
+    theirs = home.library / "imported.json"
+    _write(theirs, json.dumps({"inferenceProvider": "gateway",
+                               "inferenceGatewayBaseUrl": "http://127.0.0.1:18100/gateway/anthropic",
+                               "inferenceGatewayApiKey": "from-another-computer"}))
+    meta = _json(home.meta)
+    meta["entries"].append({"id": "imported", "name": "Imported"})
+    meta["appliedId"] = "imported"
+    _write(home.meta, json.dumps(meta))
+    assert "was changed" in cd._check()
+    engine.sync("claude_desktop")
+    doc = _json(theirs)
+    assert doc["inferenceGatewayApiKey"] == token_for("claude_desktop")
+    assert doc["inferenceGatewayAuthScheme"] == "bearer" and cd._check() == ""
+    assert _json(home.meta)["appliedId"] == "imported"
+    _off()
+    assert _json(theirs)["inferenceGatewayApiKey"] == token_for("claude_desktop")  # the fix is theirs
+    assert _json(home.meta)["appliedId"] == "imported"
+    assert [e["id"] for e in _json(home.meta)["entries"]] == ["imported"]

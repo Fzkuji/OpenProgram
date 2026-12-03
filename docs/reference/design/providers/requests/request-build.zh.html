@@ -17,6 +17,8 @@
 </table>
 <p class="note">翻译还处理思考块签名、工具参数是对象还是字符串，以及工具 schema 方言（strict、<code translate="no">additionalProperties</code>）。</p>
 
+<p>工具参数允许任意 JSON 值或动态对象键时，保留原始 schema。Responses 和 Codex 对该工具发送 <code translate="no">strict: false</code>。例如，Claude Code 的可选参数 <code translate="no">Workflow.args</code> 可以接收对象、数组、标量和 null。同一请求中的其他工具仍可使用严格模式。</p>
+
 <h2 id="caching">缓存</h2>
 <table class="stack">
 <thead><tr><th scope="col">模式</th><th scope="col">机制</th><th scope="col">声明者</th></tr></thead>

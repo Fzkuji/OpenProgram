@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 from openprogram import Agent, Context
-from openprogram.runtime.agent.call_state import check_cancelled
+from openprogram.runtime.agent.scopes.state import check_cancelled
 from openprogram.models.providers.structured_output import JsonSchemaOutput
 
 from auto_research import stages

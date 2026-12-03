@@ -64,16 +64,21 @@ class TurnCompaction:
 
     def over_threshold(self, messages: list) -> bool:
         """Whether a request with ``messages`` passes the automatic threshold."""
+        from openprogram.models.providers.shared.tool_loads import loaded_tools
+        from openprogram.runtime import program_host
         from openprogram.runtime.context.token_accounting.tokens import real_context_window
         budgets = getattr(self.engine, "budgets", None)
         if budgets is None:
             return False
+        provider_tools, _ = program_host.host().split_tools_for_dispatch(
+            list(self.tools or []), loaded_tools(messages),
+        )
         from openprogram.runtime.context.token_accounting import measure
         budget = measure.apply(budgets.allocate(
             context_window=real_context_window(self.model),
             system_prompt=self.system_prompt or "",
             history=messages,
-            tools=list(self.tools or []),
+            tools=provider_tools,
         ), measure.latest(self.req.session_id, self.model))
         return bool(self.engine.should_auto_compact(SimpleNamespace(budget_pct=budget.input_used_pct)))
 
@@ -104,11 +109,12 @@ class TurnCompaction:
         prep = self.engine.prepare(
             agent=self.agent_profile,
             session=self.db.get_session(self.req.session_id) or {},
-            history=rendered_history(self.db, self.req.session_id, self.turn_tip),
+            history=rendered_history(self.db, self.req.session_id, head),
             model=self.model,
             tools=self.tools,
             system_prompt=self.system_prompt,
-            head_id=self.turn_tip,
+            head_id=head,
+            exclude_live_prompt=False,
             **self.render_kwargs,
         )
         prefix = list(prep.agent_messages)

@@ -1,7 +1,7 @@
 "use client";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect } from "react";
 import { usePathname } from "next/navigation";
 
 import { usePendingRunFunction } from "@/lib/execution/use-pending-run-function";
@@ -20,192 +20,12 @@ import { peerPresentsSession } from "@/lib/runtime-bridge/session/session-histor
 
 type Page = "chat" | "settings" | "chats";
 
-const PAGE_HTML: Record<Page, string> = {
-  chat: "/html/index.html",
-  settings: "/html/settings.html",
-  chats: "/html/chats.html",
-};
-
-// Only page-specific scripts — shared ones (state/helpers/sidebar/providers/
-// settings/ui/scrollbar) are loaded once by AppShell.
-const JS_FILES_BY_PAGE: Record<Page, string[]> = {
-  // Chat WS handlers are TS now — see apps/web/lib/chat-handlers.ts
-  // (imported by useWS).
-  chat: [],
-  settings: [],
-  chats: [],
-};
-
-// Page-specific scripts are re-executed on every mount — they wire listeners
-// to DOM nodes that just got rendered, so caching them would leave dead
-// references after navigation. Shared scripts live in AppShell and are
-// loaded once.
-async function fetchPageScript(src: string): Promise<{ src: string; code: string }> {
-  const res = await fetch(src, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Failed to fetch ${src}: ${res.status}`);
-  return { src, code: await res.text() };
-}
-
-function injectPageScript(src: string, code: string) {
-  const s = document.createElement("script");
-  s.setAttribute("data-page-script", "1");
-  s.setAttribute("data-src", src);
-  s.text = code + `\n//# sourceURL=${src}\n`;
-  document.head.appendChild(s);
-}
-
-function runInlineScript(code: string) {
-  const s = document.createElement("script");
-  s.setAttribute("data-inline-script", "1");
-  s.text = code;
-  document.head.appendChild(s);
-  s.remove();
-}
-
-// Extract the main content area from a page's <body>. AppShell provides the
-// outer `<div class="app">` + sidebar + sidebar-resize handle, so we strip
-// those from the per-page HTML.
-function extractMainArea(bodyHtml: string): { main: string; inlineScripts: string[] } {
-  let body = bodyHtml;
-
-  // Pull out scripts first (we execute them separately).
-  const inlineScripts: string[] = [];
-  body = body.replace(
-    /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
-    (_m, attrs: string, content: string) => {
-      if (/\bsrc\s*=/i.test(attrs)) return "";
-      inlineScripts.push(content);
-      return "";
-    }
-  );
-  body = body.replace(/<link[^>]+rel=["']stylesheet["'][^>]*>/gi, "");
-
-  // Strip the outer `<div class="app">` wrapper. The opening tag and the
-  // matching close (the last `</div>` of the body) are what AppShell
-  // already provides.
-  body = body.replace(/<div\s+class=["']app["'][^>]*>/i, "");
-  body = body.replace(/<\/div>\s*$/i, "");
-
-  // Strip sidebar placeholder + sidebar-resize handle (also provided by shell).
-  body = body.replace(/<!--\s*SIDEBAR\s*-->/gi, "");
-  body = body.replace(
-    /<div\s+class=["']col-resize["']\s+id=["']sidebarResize["'][^>]*>\s*<\/div>/gi,
-    ""
-  );
-  body = body.replace(
-    /<div\s+id=["']sidebarResize["']\s+class=["']col-resize["'][^>]*>\s*<\/div>/gi,
-    ""
-  );
-
-  return { main: body.trim(), inlineScripts };
-}
-
-/* The legacy `.input-area`, `#welcomeScreen`, and `.welcome-examples`
-   blocks all contain nested DOM that regex can't reliably balance.
-   Strip them post-injection in the DOM and drop in mount placeholders
-   so the React portals (<Composer />, <WelcomeScreen />) land in the
-   right spots inside #chatView. */
-function stripLegacyChatChrome(host: HTMLElement) {
-  const inputArea = host.querySelector(".input-area");
-  if (inputArea) {
-    const mount = document.createElement("div");
-    mount.id = "composer-mount";
-    inputArea.replaceWith(mount);
-  }
-  const welcome = host.querySelector("#welcomeScreen");
-  if (welcome) welcome.remove();
-  const welcomeExamples = host.querySelector("#welcomeExamples");
-  if (welcomeExamples) welcomeExamples.remove();
-  // Where the welcome screen used to live: inside #chatMessages. The
-  // React portal renders into a new placeholder appended there so the
-  // logo + buttons sit in roughly the same vertical region.
-  const chatMessages = host.querySelector("#chatMessages");
-  if (chatMessages) {
-    // `#messages-mount` hosts the React <MessageList /> portal — the
-    // message stream. `display: contents` lets each rendered bubble
-    // become a direct flex child of `#chatMessages`, matching the
-    // layout the legacy renderer produced. It sits BEFORE the welcome
-    // mount so messages render above the (hidden-when-non-empty)
-    // welcome panel.
-    const mmount = document.createElement("div");
-    mmount.id = "messages-mount";
-    mmount.style.display = "contents";
-    chatMessages.appendChild(mmount);
-
-    const wmount = document.createElement("div");
-    wmount.id = "welcome-mount";
-    // `display: contents` makes the mount point invisible to layout —
-    // its child (<WelcomeScreen />) becomes a direct flex child of
-    // `#chatMessages` so the welcome panel can grow to fill the
-    // remaining height (and its bottom-anchored examples row sits
-    // right above the composer).
-    wmount.style.display = "contents";
-    chatMessages.appendChild(wmount);
-  }
-}
-
 // Memoized: the shell redraws on every tab and route change, and this takes no part in those.
 export const PageShell = memo(function PageShell({ page }: { page: Page }) {
-  const hostRef = useRef<HTMLDivElement>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
   const pathname = usePathname();
 
   useEffect(() => {
-    let cancelled = false;
-    setReady(false);
-
-    async function init() {
-      try {
-        // Kick off the page HTML fetch AND all page-JS fetches in parallel.
-        // The old version awaited HTML first, then fetched scripts serially —
-        // chat page has 8 scripts so that was 9 sequential round trips.
-        const pageHtmlP = fetch(PAGE_HTML[page]).then((r) => r.text());
-        const scriptSources = JS_FILES_BY_PAGE[page].map((n) => `/js/${n}`);
-        const scriptFetchesP = Promise.all(scriptSources.map(fetchPageScript));
-
-        const pageHtml = await pageHtmlP;
-        if (cancelled) return;
-
-        const bodyMatch = pageHtml.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-        const rawBody = bodyMatch ? bodyMatch[1] : pageHtml;
-        const { main, inlineScripts } = extractMainArea(rawBody);
-
-        if (!hostRef.current || cancelled) return;
-        hostRef.current.innerHTML = main;
-        if (page === "chat") stripLegacyChatChrome(hostRef.current);
-
-        // AppShell used to publish `window.__sharedScriptsReady` from the
-        // legacy public/js bundle and this awaited it. That bundle is gone
-        // and nothing assigns the promise, so the await was a no-op.
-        if (cancelled) return;
-
-        const fetchedScripts = await scriptFetchesP;
-        if (cancelled) return;
-        // Execute in declared order: init.js must see globals defined by
-        // chat.js / chat-ws.js / tree*.js.
-        for (const f of fetchedScripts) {
-          injectPageScript(f.src, f.code);
-        }
-
-        for (const raw of inlineScripts) {
-          const code = raw.replace(
-            /document\s*\.\s*addEventListener\s*\(\s*['"]DOMContentLoaded['"]\s*,\s*(function\s*\(\s*\)\s*\{[\s\S]*?\})\s*\)/g,
-            "($1)()"
-          );
-          runInlineScript(code);
-        }
-        if (!cancelled) setReady(true);
-      } catch (e) {
-        if (!cancelled) setErr(String(e));
-      }
-    }
-
-    init();
-    const host = hostRef.current;
-
     return () => {
-      cancelled = true;
       try {
         const sock = getSocket();
         if (sock) {
@@ -219,13 +39,7 @@ export const PageShell = memo(function PageShell({ page }: { page: Page }) {
         clearTimeout(runtimeState.reconnectTimer);
         runtimeState.reconnectTimer = null;
       }
-      if (host) host.innerHTML = "";
     };
-    // Deliberately NOT depending on pathname — all chat routes (/chat,
-    // /c/:id) share the same page="chat" HTML, so re-running this
-    // effect on every conv-switch would needlessly tear down the WS,
-    // wipe the DOM, and rebuild everything. Conv switching is handled
-    // in the pathname-keyed effect below, which reuses the existing WS.
   }, [page]);
 
   // Lightweight path-change handler: on chat pages, when the URL's
@@ -237,7 +51,7 @@ export const PageShell = memo(function PageShell({ page }: { page: Page }) {
   //     chat area in place (welcome screen + cleared state)
   // SPA hand-off from /programs → /chat lives in its own hook —
   // see lib/execution/use-pending-run-function.ts.
-  usePendingRunFunction(pathname, ready);
+  usePendingRunFunction(pathname, true);
 
   // Own the chat WebSocket lifecycle (slice A of the WS-layer
   // migration). PageShell is only ever instantiated as the chat shell,
@@ -297,13 +111,19 @@ export const PageShell = memo(function PageShell({ page }: { page: Page }) {
     requestSessionLoad({ action: "load_session", session_id: target });
   }, [page, pathname]);
 
-  if (err) {
-    return (
-      <div className="p-5 text-fs-xs text-accent-red">
-        Page shell failed: {err}
+  return (
+    <div style={{ display: "contents" }}>
+      <div className="main">
+        <div id="chatView">
+          <div className="chat-area" id="chatArea">
+            <div className="chat-messages" id="chatMessages">
+              <div id="messages-mount" style={{ display: "contents" }} />
+              <div id="welcome-mount" style={{ display: "contents" }} />
+            </div>
+          </div>
+          <div id="composer-mount" />
+        </div>
       </div>
-    );
-  }
-
-  return <div ref={hostRef} style={{ display: "contents" }} />;
+    </div>
+  );
 });

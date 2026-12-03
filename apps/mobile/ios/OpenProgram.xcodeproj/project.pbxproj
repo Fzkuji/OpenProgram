@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		0A0000000000000000000001 /* web in Resources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000002 /* web */; };
+		0A0000000000000000000071 /* TelegramKit in Frameworks */ = {isa = PBXBuildFile; productRef = 0A0000000000000000000072 /* TelegramKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -41,6 +42,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0A0000000000000000000071 /* TelegramKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -83,6 +85,9 @@
 				0A0000000000000000000005 /* OpenProgram */,
 			);
 			name = OpenProgram;
+			packageProductDependencies = (
+				0A0000000000000000000072 /* TelegramKit */,
+			);
 			productName = OpenProgram;
 			productReference = 0A0000000000000000000003 /* OpenProgram.app */;
 			productType = "com.apple.product-type.application";
@@ -107,6 +112,9 @@
 			);
 			mainGroup = 0A0000000000000000000007;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				0A0000000000000000000073 /* XCLocalSwiftPackageReference "TelegramKit" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 0A0000000000000000000008 /* Products */;
 			projectDirPath = "";
@@ -116,6 +124,20 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		0A0000000000000000000073 /* XCLocalSwiftPackageReference "TelegramKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = TelegramKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		0A0000000000000000000072 /* TelegramKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TelegramKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin PBXResourcesBuildPhase section */
 		0A0000000000000000000012 /* Resources */ = {

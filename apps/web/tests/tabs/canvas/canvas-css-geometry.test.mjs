@@ -57,15 +57,16 @@ test('desktop tabs and split tabs are 240px wide, shrinking from that basis', ()
     assert.equal(finalDeclaration(selector, 'max-width'), '240px');
   }
   assert.equal(finalDeclaration('.compoundTab', 'flex'), '0 1 200px', 'browser mode keeps the 200px basis');
-  assert.equal(finalDeclaration('.compoundTab', 'min-width'), '48px');
+  assert.equal(finalDeclaration('.compoundTab', 'min-width'), '30px');
+  assert.equal(finalDeclaration('.tabsFlow[data-tab-density="compact"] .compoundTab.compoundTabActive', 'min-width'), '116px');
   assert.equal(finalDeclaration('.compoundMembers', 'display'), 'flex');
 });
 
-test('the desktop strip is a 40px band whose tab flow leaves room for add, overview and the main menu', () => {
+test('the desktop strip is a 40px band whose tab flow leaves room for add, tab list, overview and the main menu', () => {
   assert.equal(finalDeclaration(':global(html.is-desktop) .strip', 'height'), '40px');
   assert.equal(finalDeclaration(':global(html.is-desktop) .strip', 'align-items'), 'center');
   assert.equal(finalDeclaration(':global(html.is-desktop) .tabsFlow', 'align-items'), 'center');
-  assert.equal(finalDeclaration(':global(html.is-desktop) .tabsFlow', 'max-width'), 'calc(100% - 108px)');
+  assert.equal(finalDeclaration(':global(html.is-desktop) .tabsFlow', 'max-width'), 'calc(100% - 144px)');
 });
 
 test('tabs, the active tab and split tabs share the small button height and radius, without a shadow', () => {

@@ -72,6 +72,16 @@ test("built-in and installed applications are one list with one title, descripti
   assert.deepEqual(renamed.map(row => row.title), ["Paper search", "PDFs"]);
 });
 
+test("a page in Chinese shows the Chinese title and description an application gives, and the owner's name over both", () => {
+  const zh = { ...calculator, title_zh: "计算器", description_zh: "带历史记录的计算器。" };
+  const rows = applicationRows([zh, pdf], [{ ...browser, title_zh: "浏览器" }], true);
+  assert.deepEqual(new Set(rows.map(row => row.title)), new Set(["PDF editor", "计算器", "浏览器"]));
+  assert.equal(rows.find(row => row.id === zh.id).description, "带历史记录的计算器。");
+  assert.equal(rows.find(row => row.id === browser.id).description, "The built-in web browser.");
+  assert.deepEqual(applicationRows([zh], [], false).map(row => row.title), ["Calculator"]);
+  assert.deepEqual(applicationRows([{ ...zh, display_title: "Calc" }], [], true).map(row => row.title), ["Calc"]);
+});
+
 test("ONLYOFFICE and Workflow Recording open their own windows", () => {
   const off = { enabled: true, loaded: true, entries: [] };
   const rows = applicationRows([], [{ ...off, id: "office_editor", title: "ONLYOFFICE" }, { ...off, id: "workflow_recording", title: "Workflow Recording" }]);

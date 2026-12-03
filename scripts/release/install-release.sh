@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-OPENPROGRAM_VERSION="${OPENPROGRAM_VERSION:-1.7.0}"
+OPENPROGRAM_VERSION="${OPENPROGRAM_VERSION:-1.8.0}"
 OPENPROGRAM_REPOSITORY="${OPENPROGRAM_REPOSITORY:-Fzkuji/OpenProgram}"
 state_root="${OPENPROGRAM_STATE_DIR:-$HOME/.openprogram}"
 runtime_root="$state_root/runtime/cli"
@@ -131,9 +131,9 @@ linux_preflight() {
       esac
     done
   fi
-  # Only the browser tool needs these, so their absence never stops the
-  # install: the runtime check below then leaves the Chromium launch to the
-  # browser tool's first use.
+  # Only a browser started in the background needs these, so their absence
+  # never stops the install. The runtime carries no browser: Chromium is
+  # downloaded from Settings, or an installed Chrome or Edge is started.
   if [ -n "$missing_packages" ]; then
     if command -v apt-get >/dev/null 2>&1; then
       printf 'The browser tool will not work until the system libraries Chromium needs are added; everything else does. Add them any time with: sudo apt-get update && sudo apt-get install -y%s\n' "$missing_packages" >&2
@@ -487,7 +487,6 @@ run_probe_python() {
       OPENPROGRAM_WORKDIR="$probe_home" \
       OPENPROGRAM_WEB_PORT="$probe_port" \
       OPENPROGRAM_INSTALL_PROBE_PID_FILE="$probe_pid_file" \
-      PLAYWRIGHT_BROWSERS_PATH="${playwright_path:-}" \
       "$python_bin" "$@"
   )
 }
@@ -867,15 +866,9 @@ test "$manifest_version" = "$OPENPROGRAM_VERSION" || {
     "${manifest_version:-<missing>}" "$OPENPROGRAM_VERSION" >&2
   exit 1
 }
-verify_options=""
-if [ -n "${missing_packages:-}" ]; then
-  verify_options="--allow-deferred-browser"
-fi
-# shellcheck disable=SC2086 # one optional flag, or none
-"$python_bin" -I "$candidate_dir/bin/verify-product-runtime.py" "$candidate_dir" $verify_options
+"$python_bin" -I "$candidate_dir/bin/verify-product-runtime.py" "$candidate_dir"
 "$python_bin" -I -m openprogram --version
 
-playwright_path="$candidate_dir/assets/playwright"
 run_worker_probe
 
 launcher_dir="${OPENPROGRAM_BIN_DIR:-$HOME/.local/bin}"
@@ -899,7 +892,6 @@ launcher.write_text(
     f"launcher_dir={launcher_dir}\n"
     'export OPENPROGRAM_STATE_DIR="$state_root"\n'
     'export OPENPROGRAM_BIN_DIR="$launcher_dir"\n'
-    'export PLAYWRIGHT_BROWSERS_PATH="$runtime_root/current/assets/playwright"\n'
     "export OPENPROGRAM_IMMUTABLE_RUNTIME=1\n"
     'if [ -d "$runtime_root/current/git/bin" ]; then\n'
     '  export PATH="$runtime_root/current/git/bin:$PATH"\n'

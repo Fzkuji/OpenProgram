@@ -36,6 +36,36 @@ export async function runStepsBefore(testContext, name) {
   }
 }
 
+/**
+ * localStorage's contents. Tab state is written once the commits of a moment
+ * are over (center-tabs-persistence's scheduleCenterTabsPersist); a step that
+ * reads or writes storage does so after that moment, so each access writes
+ * what is still scheduled first (writing it sets nothing more to flush).
+ */
+export class StoredValues extends Map {
+  flush = () => {};
+
+  get(key) {
+    this.flush();
+    return super.get(key);
+  }
+
+  has(key) {
+    this.flush();
+    return super.has(key);
+  }
+
+  set(key, value) {
+    this.flush();
+    return super.set(key, value);
+  }
+
+  delete(key) {
+    this.flush();
+    return super.delete(key);
+  }
+}
+
 export function createWebSplitContext() {
   const testContext = { assert };
 
@@ -131,6 +161,8 @@ export function createWebSplitContext() {
   // own delta onto the rehydrated state; user edits made after the crash
   // snapshot survive, and recovery is idempotent.
   testContext.simulateRendererCrash = function simulateRendererCrash(token) {
+    // The crash comes after the moment's tab state was written, while the transfer was still pending.
+    testContext.values.flush();
     testContext.pendingProjection.unregisterPendingTransfer(token, "secondary");
     testContext.secondaryTabsModule.replaceCenterTabsPayload(
       JSON.parse(testContext.values.get("centerTabs:secondary")),

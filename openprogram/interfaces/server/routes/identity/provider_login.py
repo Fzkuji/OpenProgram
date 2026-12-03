@@ -269,8 +269,9 @@ def register(app):
                 raise
             except Exception as e:  # noqa: BLE001
                 from openprogram.models.auth.methods.pkce_oauth import OAuthExchangeError
+                from openprogram.models.auth.types import AuthConfigError
                 sess.error_code = e.category if isinstance(e, OAuthExchangeError) else None
-                sess.error = str(e) if isinstance(e, (OAuthExchangeError, TimeoutError, ValueError)) else f"{e.__class__.__name__}: {e}"
+                sess.error = str(e) if isinstance(e, (AuthConfigError, OAuthExchangeError, TimeoutError, ValueError)) else f"{e.__class__.__name__}: {e}"
             finally:
                 if not sess.done:
                     sess.done = True

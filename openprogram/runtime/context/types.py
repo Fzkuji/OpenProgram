@@ -165,3 +165,4 @@ class CompactResult:
     error: Optional[str] = None
     fell_back_to_structural: bool = False  # LLM failed → kept tail only
     no_op: bool = False  # already folded / nothing to cover — not a success compact
+    held: bool = False  # skipped because automatic compaction is on hold

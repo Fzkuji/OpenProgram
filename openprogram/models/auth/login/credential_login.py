@@ -50,7 +50,8 @@ def import_from_cli(provider: str) -> Credential:
         if cred is None:
             raise AuthConfigError(
                 f"{auth_adapter.gemini_cli_credentials_path()} not found. "
-                f"Run `gemini auth login` first."
+                "Run `gemini` and choose \"Sign in with Google\" first, "
+                "or sign in with Google directly."
             )
         return cred
     if provider == "xai-subscription":

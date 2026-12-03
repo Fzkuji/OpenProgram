@@ -58,7 +58,7 @@ from typing import Any, Callable, Optional
 
 import yaml
 
-from .base import Agent, App, Field, Wiring, Write, app_bundles, find_tool
+from .base import Agent, App, Field, Wiring, Write, find_tool
 from .model_rows import PROVIDER_ID, PROVIDER_NAME, max_tokens, name as model_name, native_api, window
 
 #: The mark on the id line of an entry OpenProgram wrote (magpie ``dshMark``).
@@ -128,7 +128,10 @@ OWN_EFFORTS = ("off", "low", "high", "max")
 #: compaction-basic's headroomTokens (magpie ``dshHeadroom``).
 HEADROOM = 65536
 
-APP = App("com.deepseek.dsh", ("DeepSeek Harness.app",))
+APP = App("com.deepseek.dsh", ("DeepSeek Harness.app",), win="DeepSeek Harness/DeepSeek Harness.exe",
+          guid="1bf39983-50d0-5fe0-9ef4-cece76f67c5e",
+          linux_dirs=("/usr/lib/deepseek-harness-desktop", "/opt/DeepSeek Harness"), linux_exe="deepseek-harness",
+          linux_name="DeepSeek Harness", linux_scheme="dsh")
 
 
 #: The dsh the desktop app ships (also runtime/harnesses/deepseek/client.py's).
@@ -197,22 +200,44 @@ def dsh_version() -> str:
 
 
 def app_version() -> str:
-    """The version of DeepSeek Harness Desktop, the oldest of those installed;
-    ``""`` when there is none, ``"unknown"`` when one doesn't say (magpie
-    ``dshAppVersion``)."""
-    import plistlib
+    """The version of dsh the desktop apps installed here run, the oldest when
+    there are several: DeepSeek Harness Desktop's own, a community shell's
+    the dsh it bundles (:func:`bundled_version`), not the shell's; ``""``
+    when there is none, ``"unknown"`` when one doesn't say (magpie
+    ``dshAppVersion``), on macOS, Windows and Linux."""
+    from .desktop_apps import apps_of, installed, version
     oldest = ""
-    for bundle in app_bundles(APP):
-        try:
-            with open(bundle / "Contents" / "Info.plist", "rb") as handle:
-                version = str(plistlib.load(handle).get("CFBundleShortVersionString") or "")
-        except (OSError, ValueError, plistlib.InvalidFileException):
-            version = ""
-        if not version:
+    for i, build in enumerate(apps_of("dsh")):
+        if not installed(build):
+            continue
+        found = version(build) if i == 0 else bundled_version(build)
+        if not found:
             return "unknown"
-        if not oldest or newer(oldest, version):
-            oldest = version
+        if not oldest or newer(oldest, found):
+            oldest = found
     return oldest
+
+
+def bundled_version(app: App) -> str:
+    """The dsh a community shell's Mac bundle runs: the @deepseek-ai/dsh its
+    Contents/Resources/app/package.json pins; ``""`` when no bundle of it
+    says, or names a range. Elsewhere that manifest is inside app.asar, so
+    it is ``""`` (magpie ``dshBundledVersion``)."""
+    from .desktop_apps import bundle_info, mac_bundles
+    if sys.platform != "darwin":
+        return ""
+    for bundle in mac_bundles(app):
+        info = bundle_info(bundle)
+        if info is None or info.get("id") != app.bundle_id:
+            continue
+        try:
+            data = json.loads((bundle / "Contents" / "Resources" / "app" / "package.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pinned = str(((data.get("dependencies") or {}) if isinstance(data, dict) else {}).get("@deepseek-ai/dsh") or "").strip()
+        if pinned and pinned[0].isdigit():
+            return pinned
+    return ""
 
 
 def speaks_gemini() -> bool:
@@ -978,7 +1003,10 @@ def web_file(dir_: Path) -> Path:
 
 
 def desktop_installed() -> bool:
-    return bool(app_bundles(APP))
+    """DeepSeek Harness Desktop or a community shell of it is installed here,
+    on any system (magpie ``HasApp``)."""
+    from .desktop_apps import apps_of, any_installed
+    return any_installed(apps_of("dsh"))
 
 
 def _read(path: Path) -> tuple[str, bool]:

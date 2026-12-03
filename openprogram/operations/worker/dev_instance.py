@@ -15,9 +15,12 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import re
 import subprocess
+import sys
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from openprogram.host._platform.filesystem import replace_file
 
 DEV_PROFILE = "dev"
@@ -28,7 +31,9 @@ DEV_APP_DEBUG_PORT = 9224
 STABLE_PORT = 18100
 DEV_BRANCH = "dev"
 APP_PATH = Path("/Applications/OpenProgram.app")
+DEV_APP_PATH = Path("/Applications/OpenProgram Dev.app")
 SOURCE_REPO_FILE = "source-repo"
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
 
 
 class InstanceError(Exception):
@@ -105,12 +110,20 @@ def dev_python() -> Path:
     return runtime / manifest["python"]
 
 
-def auth_url() -> str:
+def validate_session_id(session_id: str) -> str:
+    value = session_id.strip()
+    if not _SESSION_ID_RE.fullmatch(value):
+        raise InstanceError(f"invalid session id: {session_id!r}")
+    return value
+
+
+def auth_url(session_id: str | None = None) -> str:
     """A sign-in link for the development instance's current worker.
 
     The worker mints a new owner token every time it starts, so a browser
     signed in before a deploy has to sign in again with a fresh link.
     """
+    validated = validate_session_id(session_id) if session_id is not None else None
     result = subprocess.run(
         [str(dev_python()), "-I", "-B", "-m", "openprogram", "web", "auth-url",
          "--base-url", f"http://127.0.0.1:{DEV_PORT}"],
@@ -118,7 +131,43 @@ def auth_url() -> str:
     url = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
     if result.returncode != 0 or not url.startswith("http"):
         raise InstanceError(result.stderr.strip() or "the development instance gave no sign-in link; is it running?")
-    return url
+    if validated is None:
+        return url
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, "/chat", urlencode({"open_session": validated}), parts.fragment))
+
+
+def _dev_app_running() -> bool:
+    pattern = f"^{DEV_APP_PATH}/Contents/MacOS/OpenProgram( |$)"
+    result = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True)
+    return result.returncode == 0
+
+
+def open_dev_app(session_id: str | None = None) -> None:
+    """Open the macOS development desktop App, optionally jumping to ``session_id``."""
+    if sys.platform != "darwin":
+        raise InstanceError("the development desktop App is macOS only")
+    if not DEV_APP_PATH.exists():
+        raise InstanceError(f"{DEV_APP_PATH} is not installed; run `openprogram dev deploy`")
+    validated = validate_session_id(session_id) if session_id is not None else None
+    if _dev_app_running() and validated is not None:
+        executable = DEV_APP_PATH / "Contents" / "MacOS" / "OpenProgram"
+        try:
+            subprocess.Popen(
+                [str(executable), f"--open-session={validated}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise InstanceError(f"failed to signal {DEV_APP_PATH}: {exc}") from exc
+        return
+    command = ["open", "-a", str(DEV_APP_PATH)]
+    if validated is not None:
+        command.extend(["--args", f"--open-session={validated}"])
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise InstanceError(result.stderr.strip() or f"failed to open {DEV_APP_PATH}")
 
 
 def stable_version() -> str | None:

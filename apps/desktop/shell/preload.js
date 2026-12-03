@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld("openprogramShell", {
   useVersion: (id) => ipcRenderer.invoke("shell:recovery-use", id),
   copyLogPath: () => ipcRenderer.invoke("shell:recovery-copy-log"),
   restoreBuiltIn: () => ipcRenderer.invoke("shell:recovery-restore"),
+  appUpdate: () => ipcRenderer.invoke("shell:recovery-app-update"),
+  downloadApp: () => ipcRenderer.invoke("shell:recovery-download-app"),
+  onDownload: (listener) => ipcRenderer.on("shell:download", (_event, value) => listener(value)),
   retrySetup: () => ipcRenderer.invoke("shell:setup-retry"),
   onSetup: (listener) => {
     ipcRenderer.on("shell:setup", (_event, value) => listener(value));

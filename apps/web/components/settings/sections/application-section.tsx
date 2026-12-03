@@ -49,7 +49,14 @@ export function ApplicationSection() {
     }
   };
 
-  const failedStatusText = text("Update check failed", "更新检查失败");
+  const failedStatusText = (() => {
+    switch (updateState?.status === "error" ? updateState.errorActivity : null) {
+      case "download": return text("Download failed", "下载失败");
+      case "update":
+      case "install": return text("Update failed", "更新失败");
+      default: return text("Update check failed", "更新检查失败");
+    }
+  })();
   const statusDetail = updateActionError
     || (updateState?.status === "error" ? updateState.error : null)
     || undefined;

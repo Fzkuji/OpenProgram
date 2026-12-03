@@ -34,13 +34,13 @@ from pathlib import Path
 from typing import Any
 
 from . import model_rows
-from .base import Agent, App, Field, Members, Pick, Wiring, Write, app_bundles
+from .base import Agent, App, Field, Members, Pick, Wiring, Write
 
 PROVIDER = model_rows.PROVIDER_ID
 #: What Vibe is told of a model whose context isn't known: without one it
 #: takes a default window with a warning.
 CONTEXT = 128000
-DESKTOP = App("ai.mistral.lechat.desktop", ("Vibe.app",))
+DESKTOP = App("ai.mistral.lechat.desktop", ("Vibe.app",), win="le-chat-desktop/Vibe.exe", guid="102a3a1f-fbe2-52e4-bb21-8e6b977cc08e")
 
 
 def home() -> Path:
@@ -98,10 +98,16 @@ def _wire(at: Wiring) -> list[Write]:
     return writes
 
 
+def _desktop() -> bool:
+    """Vibe Desktop is installed here, on any system (magpie ``HasApp``)."""
+    from .desktop_apps import installed
+    return installed(DESKTOP)
+
+
 def _notice() -> str:
     # Vibe Desktop's app server reads config.toml when a chat starts and
     # doesn't watch it: a chat open before keeps what it read
-    if app_bundles(DESKTOP):
+    if _desktop():
         return ("Vibe Desktop reads its settings when a chat starts — start a new chat there to use this. "
                 "Open vibe sessions need a restart too.")
     from .running import any_running
@@ -122,6 +128,6 @@ def agent() -> Agent:
         id="vibe", name="Mistral Vibe", icon="mistral", aliases=("mistral-vibe",), kind="cli",
         protocol="openai-chat", bin="vibe", dir=home, path=config_path, fields=[Field("model", "Model")],
         # Vibe Desktop, installed but not opened yet, has made no ~/.vibe and needs no CLI
-        sign=lambda: bool(app_bundles(DESKTOP)), bin_not=avibe,
+        sign=_desktop, bin_not=avibe,
         ua=("mistral-vibe",), before_copy=True, wire=_wire, notice=_notice,
     )

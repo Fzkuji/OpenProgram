@@ -47,7 +47,7 @@ export interface VersionsOverview {
 export const versionsQuery = queryOptions({
   queryKey: ["settings", "versions"] as const,
   queryFn: warnOnFailure("/api/versions", () => jsonFetch<VersionsOverview>("/api/versions")),
-  staleTime: 0,
+  staleTime: 30_000,
   refetchOnWindowFocus: true,
   ...QUIET_QUERY,
 });

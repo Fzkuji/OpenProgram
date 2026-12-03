@@ -1,5 +1,7 @@
 import { decodeHTMLAttribute } from "entities";
-import { Marked } from "marked";
+import { Marked, type MarkedExtension } from "marked";
+import markedFootnote from "marked-footnote";
+import { codeCard } from "@/lib/chat/markdown/code-card";
 import { proseMarkdown } from "@/lib/markdown/prose";
 import { mathMarkdown } from "@/lib/markdown/math";
 import { markdownTokenDestination } from "@/lib/files/markdown-paths";
@@ -10,11 +12,15 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-/** `obsidian` adds Obsidian's reading-view syntax (callouts, highlights,
- *  tags, wikilinks) for file previews. */
+/** A parser for untrusted documents: raw HTML shows as text, links and
+ *  images follow the document URL policy, footnotes are GFM's, and fenced
+ *  code is a code card (mermaid ones become diagrams). `obsidian` adds
+ *  Obsidian's reading-view syntax (highlights, tags, comments, block IDs,
+ *  wikilinks) for file previews; callouts come with proseMarkdown. */
 export function createDocumentMarkdown(resolveImage?: (src: string) => string | null, obsidian = false): Marked {
   const headings = new Set<string>();
-  return new Marked(...proseMarkdown, mathMarkdown, {
+  // Its types name the workspace root's older `marked`.
+  return new Marked(...proseMarkdown, mathMarkdown, markedFootnote({ backRefLabel: "Back to reference" }) as unknown as MarkedExtension, {
     hooks: { preprocess(source) { headings.clear(); return source; } },
     extensions: obsidian ? obsidianExtensions(resolveImage) ?? [] : [],
     renderer: {
@@ -28,6 +34,10 @@ export function createDocumentMarkdown(resolveImage?: (src: string) => string | 
         return `<h${token.depth} data-section-key="${escapeHtml(key)}">${label}</h${token.depth}>\n`;
       },
       html(token) { return escapeHtml(token.text); },
+      code(token) {
+        const body = token.escaped ? token.text : escapeHtml(token.text);
+        return codeCard(/^\S*/.exec(token.lang ?? "")?.[0], body.replace(/\n$/, "") + "\n") + "\n";
+      },
       link(token) {
         const label = this.parser.parseInline(token.tokens);
         const destination = markdownTokenDestination(token.href);

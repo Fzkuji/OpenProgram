@@ -1,17 +1,79 @@
 """The gateway's model list, with what clients read about each model.
 
 Ported from yetone/magpie ``internal/gateway/gateway.go`` ``modelObject``,
-``toolsTold``, ``model`` and ``info`` (MIT License, Copyright (c) yetone).
-Each model is listed with its window under the names clients read it by
-(``context_window``, ``context_length``, ``max_input_tokens``), its reply
-limit, whether it reasons and at which levels (as objects and as a flat
-list, for Catwalk-schema clients), its input modalities, and that it takes
-tools (``tool_call``, ``supported_parameters``), which clients such as Cline
-read before they offer a model their tools.
+``toolsTold``, ``listModels``, ``cindyLevels``, ``cursorLocalModel``,
+``model`` and ``info``, and ``claude_discovery.go`` (MIT License, Copyright
+(c) yetone). Each model is listed with its window under the names clients
+read it by (``context_window``, ``context_length``, ``max_input_tokens``),
+its reply limit, whether it reasons and at which levels (as objects and as a
+flat list, for Catwalk-schema clients), every kind of input it takes, and
+that it takes tools (``tool_call``, ``supported_parameters``), which clients
+such as Cline read before they offer a model their tools.
+
+Some agents read a row their own way: Cindy, Dim and Claude Code's Gateway
+Model Discovery name a row by ``display_name``, DeepSeek Harness by
+``name``, so theirs is the model's name with its provider's after it
+(``conversion.label``) and one model of several providers reads apart;
+Cindy is not offered Codex's ``ultra``, which the Codex it runs sends as
+medium for a model it doesn't know; Claude Code's discovery keeps only ids
+that say claude or anthropic, so it is shown any other by the alias Claude
+Desktop is (``anthropic/openprogram-<n>``), which every client may ask by.
+The image, video, embedding and rerank models (``media.py``) are listed
+beside the chat models when ``?kind=`` asks for them, and always to Cherry
+Studio, which sorts them itself.
+
+An agent whose row has a Models field (``agents/model_rows.py``) is listed
+only the models picked there, in every protocol's list (:func:`shown_rows`).
+Each row carries its name as the agents' lists name it
+(``openprogram_label``, magpie ``magpie_label``) and, when the catalog
+knows it, its price in OpenRouter's shape (``pricing``: USD a token, as
+decimal strings, magpie ``catalog.OpenRouterPricing``).
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
+
+
+def per_token(per_million: float) -> str:
+    """A price of USD a million tokens as USD a token, a decimal written by
+    moving the point, not dividing (magpie ``catalog.PerToken``): $0.3 is
+    ``"0.0000003"``."""
+    text = format(max(float(per_million), 0.0), "f").rstrip("0").rstrip(".") or "0"
+    whole, _, frac = text.partition(".")
+    whole = whole.rjust(7, "0")
+    cut = len(whole) - 6
+    whole, frac = whole[:cut].lstrip("0") or "0", (whole[cut:] + frac).rstrip("0")
+    return f"{whole}.{frac}" if frac else whole
+
+
+def pricing(price: Any) -> Optional[dict[str, str]]:
+    """A model's price (``conversion.enabled_model_refs``' ``price``, USD a
+    million tokens) as OpenRouter's ``pricing``, which OpenRouter-shaped
+    clients read a cost from (magpie ``catalog.OpenRouterPricing``)."""
+    if not isinstance(price, dict) or price.get("input") is None or price.get("output") is None:
+        return None
+    out = {"prompt": per_token(price["input"]), "completion": per_token(price["output"])}
+    if float(price.get("cache_read") or 0) > 0:
+        out["input_cache_read"] = per_token(price["cache_read"])
+    if float(price.get("cache_write") or 0) > 0:
+        out["input_cache_write"] = per_token(price["cache_write"])
+    return out
+
+
+def shown_rows(agent: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``rows`` as ``agent`` is listed them: those picked in its row's Models
+    field (``agents/model_rows.listed``), else every one (magpie
+    ``CatalogFor``)."""
+    if not agent:
+        return rows
+    from . import stash
+    from .agents.model_rows import listed
+    try:
+        record = stash.entry(agent) or {}
+    except Exception:  # noqa: BLE001 - an unreadable stash picks nothing
+        return rows
+    return listed(dict(record.get("values") or {}), rows)
 
 
 def model_object(row: dict[str, Any]) -> dict[str, Any]:
@@ -30,7 +92,7 @@ def model_object(row: dict[str, Any]) -> dict[str, Any]:
     output = int(row.get("max_tokens") or 0)
     if output > 0:
         entry["max_output_tokens"] = min(output, window) if window else output
-    entry["modalities"] = {"input": ["text", "image"] if row.get("vision") else ["text"], "output": ["text"]}
+    entry["modalities"] = {"input": _inputs(row), "output": ["text"]}
     entry["tool_call"] = True
     entry["supported_parameters"] = ["tools", "tool_choice", *(["reasoning"] if reasoning else [])]
     return entry
@@ -46,6 +108,67 @@ _API_TYPES = {"openai-completions": "chat_completions", "openai-responses": "res
 
 def _levels(row: dict[str, Any]) -> list[str]:
     return [str(level) for level in row.get("thinking_levels") or [] if level and level != "off"]
+
+
+def _inputs(row: dict[str, Any]) -> list[str]:
+    """Every kind of input the model takes, audio, video and pdf too, not
+    image alone (magpie ``Entry.Modalities``)."""
+    inputs = [str(kind) for kind in row.get("input") or [] if kind] or ["text"]
+    if row.get("vision") and "image" not in inputs:
+        inputs.append("image")
+    return inputs
+
+
+def image_input(row: dict[str, Any]) -> Optional[bool]:
+    """Whether the model takes images: ``None`` when that isn't known (no
+    catalogue row says what it takes), as magpie's ``ImageInput`` is nil."""
+    if row.get("vision") or "image" in (row.get("input") or []):
+        return True
+    provider, _, model_id = str(row["id"]).partition("/")
+    try:
+        from openprogram.models.providers.catalog.sources import models_dev
+        meta = models_dev.lookup(row.get("provider") or provider, model_id) or {}
+    except Exception:  # noqa: BLE001 - no catalogue: not known
+        return None
+    return False if meta.get("input_modalities") else None
+
+
+#: The agents that name a row by ``display_name`` (magpie ``listModels``:
+#: Cindy's model discovery, Dim's built-in provider list).
+DISPLAY_NAMED = frozenset({"cindy", "dim"})
+#: The agent that names a row by ``name`` (DeepSeek Harness's model discovery).
+NAME_NAMED = "dsh"
+CINDY = "cindy"
+#: An id Claude Code's Gateway Model Discovery keeps (magpie ``claudeCodeKept``).
+_CLAUDE_KEPT = re.compile(r"(?i)(claude|anthropic)")
+
+
+def cindy_levels(levels: list[str]) -> list[str]:
+    """The levels Cindy is offered: all but Codex's ``ultra`` (magpie
+    ``cindyLevels``). Cindy hands the level picked to the Codex it runs,
+    which sends ``ultra`` as medium for a model it has no entry of; max is
+    still offered, which is what the gateway sends for ultra."""
+    return [level for level in levels if level != "ultra"]
+
+
+def claude_code_discovers(headers: Any) -> bool:
+    """Claude Code's Gateway Model Discovery asking for the list (magpie
+    ``claudeCodeDiscovers``): the ``anthropic-version`` header it sends, and
+    its User-Agent, ``claude-code/`` or ``claude-cli/`` as its turns say."""
+    if not headers.get("anthropic-version"):
+        return False
+    ua = headers.get("user-agent") or ""
+    return ua.startswith("claude-code/") or ua.startswith("claude-cli/")
+
+
+def claude_code_listed(model_id: str) -> str:
+    """The id Claude Code's discovery is shown a model by (magpie
+    ``claudeCodeListed``): its own when it says claude or anthropic, else the
+    alias Claude Desktop is shown it by, which no Claude model's id says."""
+    if _CLAUDE_KEPT.search(model_id):
+        return model_id
+    from .desktop import ALIAS, alias_number
+    return ALIAS + alias_number(model_id)
 
 
 def cursor_local_model(entry: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
@@ -74,21 +197,45 @@ def cursor_local_model(entry: dict[str, Any], row: dict[str, Any]) -> dict[str, 
     output = int(row.get("max_tokens") or 0)
     if output > 0:
         caps["max_output_tokens"] = min(output, window) if window else output
-    caps["supports_vision"] = bool(row.get("vision"))
+    # whether it takes images, when known: a model whose catalogue says
+    # nothing is told neither (magpie ``ImageInput`` nil)
+    images = image_input(row)
+    if images is not None:
+        caps["supports_vision"] = images
     entry["capabilities"] = caps
     return entry
 
 
-def models_list(agent: str = "") -> dict[str, Any]:
-    """The models, each as :func:`model_object` gives it; for Cursor Private
-    Inference (``agent``) with what it reads of each too."""
-    from .conversion import enabled_model_refs
+def models_list(agent: str = "", *, kinds: Optional[set[str]] = None,
+                discovers: bool = False) -> dict[str, Any]:
+    """The models, each as :func:`model_object` gives it, as ``agent`` reads
+    them (magpie ``listModels``): the chat models unless ``kinds`` (from
+    ``media.list_kinds``) leaves them out, and the image, video, embedding
+    and rerank models it names. ``discovers``: the list is Claude Code's
+    Gateway Model Discovery's (:func:`claude_code_discovers`)."""
+    from .conversion import enabled_model_refs, label
+    kinds = {"chat"} if kinds is None else kinds
     data = []
-    for row in enabled_model_refs():
+    for row in shown_rows(agent, enabled_model_refs()) if "chat" in kinds else []:
+        if agent == CINDY:
+            row = {**row, "thinking_levels": cindy_levels(list(row.get("thinking_levels") or []))}
         entry = model_object(row)
+        entry["openprogram_label"] = label(row)
+        price = pricing(row.get("price"))
+        if price:
+            entry["pricing"] = price
+        if discovers:
+            entry["id"] = claude_code_listed(row["id"])
+        if agent == NAME_NAMED:
+            entry["name"] = label(row)
+        if agent in DISPLAY_NAMED or discovers:
+            entry["display_name"] = label(row)
         if agent == CURSOR_LOCAL:
             cursor_local_model(entry, row)
         data.append(entry)
+    if kinds - {"chat"}:
+        from .media import media_objects
+        data.extend(media_objects(kinds))
     out: dict[str, Any] = {"object": "list", "data": data, "has_more": False}
     if data:
         out["first_id"], out["last_id"] = data[0]["id"], data[-1]["id"]
@@ -185,7 +332,7 @@ def _antigravity_entry(row: dict[str, Any], model_id: str, name: str) -> dict[st
     return entry
 
 
-def antigravity_list(start: str = "") -> dict[str, Any]:
+def antigravity_list(start: str = "", agent: str = "") -> dict[str, Any]:
     """``{"list": [{modelId, displayName, maxTokens, …}]}`` as Antigravity's
     app (2.29) reads a remote catalog. Its gateway discovery reads a model's
     id alone and gives one it doesn't know a 200K window whatever the
@@ -198,7 +345,7 @@ def antigravity_list(start: str = "") -> dict[str, Any]:
     listed only as far as they fit, the model it starts on (``start``, else
     the one its config names) first."""
     from .conversion import enabled_model_refs
-    rows = list(enabled_model_refs())
+    rows = shown_rows(agent, list(enabled_model_refs()))
     start = start or _antigravity_start()
     out = []
     for index, levels in antigravity_fit(rows, start):
@@ -213,8 +360,9 @@ def antigravity_list(start: str = "") -> dict[str, Any]:
 
 def find_model(model_id: str) -> Optional[dict[str, Any]]:
     """One listed model by id (a ``openprogram:`` prefix taken off), or ``None``."""
-    from .conversion import REF_PREFIX, enabled_model_refs
+    from .conversion import REF_PREFIX, enabled_model_refs, unaliased
     wanted = model_id[len(REF_PREFIX):] if model_id.startswith(REF_PREFIX) else model_id
+    wanted = unaliased(wanted) or wanted
     for row in enabled_model_refs():
         if row["id"] == wanted:
             return model_object(row)
@@ -225,9 +373,19 @@ def info() -> dict[str, Any]:
     """What ``GET /gateway/openai/v1`` answers: a client that lists a provider
     only when its base URL answers 2xx (Empryo) finds one here."""
     from .conversion import enabled_model_refs
-    return {"name": "openprogram", "models": len(enabled_model_refs()),
-            "apis": ["/v1/chat/completions", "/v1/responses", "/v1/responses/compact", "/v1/messages",
-                     "/v1beta/models/{model}:generateContent", "/api/chat"]}
+    return {"name": "openprogram", "models": len(enabled_model_refs()), "apis": list(SERVED_APIS)}
+
+
+#: The APIs the gateway serves, as ``/v1`` and an unknown path name them
+#: (magpie ``info``, ``notFound``).
+SERVED_APIS = ("/v1/chat/completions", "/v1/responses", "/v1/responses/compact", "/v1/messages",
+               "/v1beta/models/{model}:generateContent", "/v1/images/generations", "/v1/images/edits",
+               "/v1/videos", "/v1/openprogram/native/{provider}/{path}", "/v1/embeddings", "/v1/rerank",
+               "/v1/decisions", "/v1/audio/transcriptions", "/v1/audio/translations", "/v1/audio/speech",
+               "/v1/realtime", "/v1/systemone", "/v1/openprogram/quotas", "/v1/openprogram/quotas/history",
+               "/v1/openprogram/accounts", "/v1/openprogram/usage", "/v1/openprogram/usage/requests",
+               "/v1/openprogram/route", "/v1/openprogram/route-events", "/v1/openprogram/statusline",
+               "/v1/openprogram/trace", "/api/chat")
 
 
 #: What Muse Code is told of a model whose window or reply size isn't known.
@@ -235,7 +393,7 @@ MUSE_CONTEXT = 128000
 MUSE_OUTPUT = 32000
 
 
-def muse_models() -> dict[str, Any]:
+def muse_models(agent: str = "") -> dict[str, Any]:
     """Muse Code's model list (magpie ``internal/gateway/muse.go`` ``museModels``).
 
     Muse asks for it at ``/muse-code/models`` on its endpoint's host, whatever
@@ -248,7 +406,7 @@ def muse_models() -> dict[str, Any]:
     tokens: one not known is told 128K and Muse's own 32K."""
     from .conversion import enabled_model_refs
     data = []
-    for row in enabled_model_refs():
+    for row in shown_rows(agent, enabled_model_refs()):
         name = row.get("name") or row["id"]
         provider = row.get("provider") or row["id"].split("/", 1)[0]
         images = bool(row.get("vision"))

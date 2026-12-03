@@ -2,13 +2,15 @@
 
 Every surface that lists an application (the Launchpad, the Applications
 page, the Abilities detail) shows the same three things: a ``title``, a
-one-sentence ``description`` and an ``icon`` glyph name. They come from,
-in order:
+one-sentence ``description`` and an ``icon`` glyph name, with the title and
+description in Chinese too (``title_zh``, ``description_zh``) for a page in
+Chinese when the application gives them. They come from, in order:
 
-* ``application.json``: its ``title``, ``description`` and ``icon``;
+* ``application.json``: its ``title``, ``description``, ``icon``,
+  ``title_zh`` and ``description_zh``;
 * a built-in Python application's ``__init__.py``: the module-level
-  string constants ``TITLE``, ``DESCRIPTION`` and ``ICON``, read from
-  the source without importing it;
+  string constants ``TITLE``, ``DESCRIPTION``, ``ICON``, ``TITLE_ZH`` and
+  ``DESCRIPTION_ZH``, read from the source without importing it;
 * a package's ``README.md``: the first ``# Heading`` is the title and the
   first sentence of the paragraph after it is the description.
 
@@ -80,7 +82,7 @@ def _module_constants(path: Path) -> dict[str, str]:
         if (
             isinstance(node, ast.Assign) and len(node.targets) == 1
             and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id in {"TITLE", "DESCRIPTION", "ICON"}
+            and node.targets[0].id in {"TITLE", "DESCRIPTION", "ICON", "TITLE_ZH", "DESCRIPTION_ZH"}
             and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
         ):
             found[node.targets[0].id] = node.value.value
@@ -96,25 +98,30 @@ def _manifest(directory: Path) -> dict:
 
 
 def identity(directory: Path) -> dict[str, str]:
-    """``{"title", "description", "icon"}`` of the application at ``directory``."""
+    """``{"title", "description", "icon"}`` of the application at ``directory``,
+    with ``title_zh`` and ``description_zh`` when it gives them."""
     directory = Path(directory)
-    title = description = icon = ""
     manifest = _manifest(directory)
     if manifest:
-        title = str(manifest.get("title") or "")
-        description = str(manifest.get("description") or "")
-        icon = str(manifest.get("icon") or "")
+        declared = {key: str(manifest.get(key) or "")
+                    for key in ("title", "description", "icon", "title_zh", "description_zh")}
     else:
         constants = _module_constants(directory / "__init__.py")
-        title = constants.get("TITLE", "")
-        description = constants.get("DESCRIPTION", "")
-        icon = constants.get("ICON", "")
+        declared = {key.lower(): constants.get(key, "")
+                    for key in ("TITLE", "DESCRIPTION", "ICON", "TITLE_ZH", "DESCRIPTION_ZH")}
+    title, description, icon = declared["title"], declared["description"], declared["icon"]
     if not title or not description:
         readme_title, readme_description = readme_identity(directory)
         title = title or readme_title
         description = description or readme_description
-    return {
+    found = {
         "title": title or directory.name,
         "description": " ".join(description.split()),
         "icon": icon,
     }
+    # The Chinese two only when the application gives them.
+    if declared["title_zh"]:
+        found["title_zh"] = declared["title_zh"]
+    if declared["description_zh"]:
+        found["description_zh"] = " ".join(declared["description_zh"].split())
+    return found

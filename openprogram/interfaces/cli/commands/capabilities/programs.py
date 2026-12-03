@@ -607,7 +607,7 @@ def _cmd_run(name, arg_list, provider=None, model=None):
     if provider or model:
         # Agent methods reach the model through the ambient runtime, so the
         # chosen provider must be in scope for the whole call.
-        from openprogram.runtime.agent.runtime_scope import execution_scope
+        from openprogram.runtime.agent.scopes.runtime import execution_scope
         with execution_scope(runtime=_get_runtime(provider, model)):
             result = loaded_func(**kwargs)
     else:

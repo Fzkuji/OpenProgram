@@ -17,6 +17,8 @@
 </table>
 <p class="note">Translation also smooths thinking-block signatures, tool arguments as objects or strings, and tool schema dialects (strict, <code translate="no">additionalProperties</code>).</p>
 
+<p>A tool whose parameters include arbitrary JSON values or dynamic object keys keeps its original schema. Responses and Codex send that tool with <code translate="no">strict: false</code>. For example, Claude Code’s optional <code translate="no">Workflow.args</code> accepts objects, arrays, scalars and null. Other tools in the same request can still use strict mode.</p>
+
 <h2 id="caching">Caching</h2>
 <table class="stack">
 <thead><tr><th scope="col">Mode</th><th scope="col">Mechanism</th><th scope="col">Declared by</th></tr></thead>

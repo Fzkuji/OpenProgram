@@ -3,10 +3,8 @@
 // Settings → Third-Party Harnesses → the model each outside agent uses
 // (GET/PUT /api/harnesses/models, backed by the agent registry in
 // openprogram/models/gateway/agents). "Through OpenProgram" sends the
-// agent's model calls to the Worker's gateway. For Codex and Claude Code,
-// which OpenProgram also runs in its own chats, "Also in the Terminal"
-// writes that into the agent's own config; for any other agent the pick is
-// its config. An agent with only its own models (Cursor CLI, Devin) picks
+// agent's model calls to the Worker's gateway. Each client's model choice
+// applies to that client's configuration, apart from OpenProgram conversations. An agent with only its own models (Cursor CLI, Devin) picks
 // among those, its model field's choices; one that reaches models of its own
 // beside OpenProgram's (DeepSeek Harness) offers them above OpenProgram's. A
 // multi field (Kimi Code's subagent pool) is a menu of checks, its value one
@@ -19,11 +17,10 @@
 // sits under its rows until the next change, as magpie shows an agent's
 // notice after a pick.
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { SettingsRow } from "../settings-ui";
-import usage from "../token-usage/usage.module.css";
 import { ProviderIcon } from "../providers/icons/provider-icon";
 import local from "./harnesses.module.css";
 import { Badge } from "@/components/ui/badge";
@@ -40,7 +37,7 @@ import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, MoreHorizontalIcon } from "lucide-react";
 
 /** A field with `options` is a choice (Codex's "applies to", Kiro Crew's harness), not a model. */
 /** `kept`: the user's own setting (agy's fast tools), shown and set while disconnected too. */
@@ -54,27 +51,35 @@ type AgentField = {
   kept?: boolean;
   multi?: boolean;
   withCatalog?: boolean;
-  options?: SimpleSelectOption[];
+  /** `note`: what picking it does, shown before it is picked (magpie Option.Note). */
+  options?: (SimpleSelectOption & { note?: string })[];
 };
 type HarnessRow = {
   id: string;
   label: string;
   icon: string;
   /** OpenProgram also runs it in its own chats: the pick is a setting, the terminal a switch. */
-  harness: boolean;
   fields: AgentField[];
   /** Its folder is here but nothing runs it any more. */
   cliGone: boolean;
+  installed?: boolean;
   /** Its app is running on the config from before the change. */
   restart: boolean;
   /** No model to pick: it lists the gateway's models itself, and is only turned on or off. */
   switch?: boolean;
   /** It takes the gateway only through an import link of its own, confirmed in the app. */
   link?: boolean;
+  /** On OpenProgram through another app while not connected on its own row, in words (agy through the
+   *  Antigravity app; the Code tab folder of Claude Desktop's isolated copy); "" when it isn't. */
+  through?: string;
   /** Whether the app has the gateway already; null when that can't be read. */
   added?: boolean | null;
   model: string;
   terminal: boolean;
+  /** Present only for desktop clients that can follow their CLI. */
+  follow_cli_enabled?: boolean;
+  follow_cli_source?: string;
+  follow_cli_error?: string;
   tiers?: Record<string, string>;
   /** False for an agent with only its own models: `model` is one of its model field's options. */
   gateway?: boolean;
@@ -93,6 +98,7 @@ export function HarnessModels() {
     queryFn: () => jsonFetch<{ harnesses: HarnessRow[] }>("/api/harnesses/models").then((d) => d.harnesses),
   });
   const { data: picker } = useQuery({ queryKey: PICKER_QUERY_KEY, queryFn: api.listPickerModels });
+  const [expanded, setExpanded] = useState<string | null>(null);
   const [failed, setFailed] = useState<Record<string, string>>({});
   const [notices, setNotices] = useState<Record<string, string>>({});
 
@@ -109,13 +115,15 @@ export function HarnessModels() {
     return [...byProvider.values()];
   }, [picker, text]);
 
-  async function save(row: HarnessRow, patch: Partial<Pick<HarnessRow, "model" | "terminal" | "tiers">>) {
+  async function save(row: HarnessRow, patch: Partial<Pick<HarnessRow, "model" | "terminal" | "tiers" | "follow_cli_enabled">>) {
     try {
       const next = await jsonFetch<HarnessRow>("/api/harnesses/models", {
         method: "PUT",
         body: JSON.stringify({ harness: row.id, ...patch }),
       });
       client.setQueryData<HarnessRow[]>(QUERY_KEY, (rows) => rows?.map((r) => (r.id === row.id ? next : r)));
+      const followers = client.getQueryData<HarnessRow[]>(QUERY_KEY)?.some((r) => r.follow_cli_enabled && r.follow_cli_source === row.id);
+      if (patch.follow_cli_enabled !== undefined || followers) void client.invalidateQueries({ queryKey: QUERY_KEY });
       setFailed(({ [row.id]: _gone, ...rest }) => rest);
       setNotices((n) => ({ ...n, [row.id]: next.notice ?? "" }));
     } catch (e) {
@@ -146,33 +154,48 @@ export function HarnessModels() {
   }
 
   if (!data) return null;
+  const agy = data.find((row) => row.id === "agy");
+  const hasAntigravity = data.some((row) => row.id === "antigravity");
+  const installedApp = data.some((row) => row.id === "antigravity" && row.installed === true);
+  const missingAgy = !agy || (installedApp && agy.cliGone && !agy.config.applied && !agy.config.error);
+  const visible = data.filter((row) => (row.id !== "gemini") && !(hasAntigravity && row.id === "agy"))
+    .flatMap((row) => row.id === "antigravity" && agy && !missingAgy ? [row, agy] : [row]);
   return (
     <>
-      <h3 className={usage.sectionTitle}>{text("Models", "模型")}</h3>
-      <div className={local.agents}>
-        {data.map((row) => {
+      <div className={local.modelList}>
+        {visible.map((row) => {
           // An agent with only its own models (Cursor CLI, Devin) picks among them, not OpenProgram's.
           const ownModels = row.gateway === false;
+          const sourceAvailable = visible.some((source) => source.id === row.follow_cli_source && source.installed !== false && !source.cliGone);
+          const followSource = ({ codex_cli: "Codex CLI", claude_code: "Claude Code", agy: "Antigravity CLI" } as Record<string, string>)[row.follow_cli_source ?? ""] ?? "CLI";
           const own: SimpleSelectOption = {
             value: "",
-            label: ownModels
-              ? text(`${row.label}'s Default`, `${row.label} 默认`)
-              : text(`${row.label}'s Own Sign-In`, `${row.label} 自己的登录`),
+            label: row.id === "agy" && row.through
+              ? text("Use Antigravity App gateway", "使用 Antigravity 桌面网关")
+              : text("Client Default", "客户端默认"),
           };
           const modelField = row.fields.find((f) => f.key === "model");
           const beside = modelField?.withCatalog && modelField.options?.length
             ? [{ label: row.label, options: modelField.options }]
             : [];
+          // A model the field already offers as its own (Grok's rows for the account it is signed in
+          // to) is listed there alone, not again under its provider (magpie's picker folds them).
+          const offered = new Set(beside.flatMap((g) => g.options.map((o) => o.value)));
+          const through = offered.size
+            ? groups
+              .map((g) => ({ ...g, options: g.options.filter((o) => !offered.has(o.value)) }))
+              .filter((g) => g.options.length > 0)
+            : groups;
           const choices: SimpleSelectGroup[] = ownModels
             ? [{ label: row.label, options: modelField?.options ?? [] }]
-            : [...beside, ...groups];
+            : [...beside, ...through];
           const known = choices.some((g) => g.options.some((o) => o.value === row.model));
           const options: (SimpleSelectOption | SimpleSelectGroup)[] = [own, ...choices];
           if (row.model && !known) options.push({ value: row.model, label: row.model });
           const sameModel: SimpleSelectOption = { value: "", label: text("Same Model", "同一模型") };
           const drift = row.config.applied && (row.config.drift.length > 0 || !!row.config.error);
           // off the gateway only the agent's own settings (kept fields) are left to pick
-          const tiers = row.fields.filter((f) => f.quiet && (row.model || f.kept));
+          const tiers = row.fields.filter((f) => f.quiet && (row.model || row.follow_cli_enabled || f.kept));
           const tierRows = tiers.map((tier) => tier.multi ? (
             <SettingsRow key={tier.key} label={tier.label}>
               <MultiPick
@@ -189,87 +212,158 @@ export function HarnessModels() {
             </SettingsRow>
           ) : (
             <SettingsRow key={tier.key} label={tier.label}>
-              <SimpleSelect
-                aria-label={tier.label}
-                value={row.tiers?.[tier.key] ?? ""}
-                onValueChange={(value) => void save(row, { tiers: { ...(row.tiers ?? {}), [tier.key]: value } })}
-                options={tier.options ? [{ value: "", label: text("Default", "默认") }, ...tier.options]
-                  : [tier.follows ? sameModel : {
+              {tier.options ? (
+                <OptionPick field={tier} value={row.tiers?.[tier.key] ?? ""} empty={text("Default", "默认")}
+                  onChange={(value) => void save(row, { tiers: { ...(row.tiers ?? {}), [tier.key]: value } })} />
+              ) : (
+                <SimpleSelect
+                  contentClassName={local.modelMenu}
+                  aria-label={tier.label}
+                  value={row.tiers?.[tier.key] ?? ""}
+                  onValueChange={(value) => void save(row, { tiers: { ...(row.tiers ?? {}), [tier.key]: value } })}
+                  options={[tier.follows ? sameModel : {
                     value: "",
-                    label: text(`${row.label}'s Own Setting`, `${row.label} 自己的设置`),
+                    label: text("Client Default", "客户端默认"),
                   }, ...groups]}
-              />
+                />
+              )}
             </SettingsRow>
           ));
+          const providerNotes = row.fields.filter((field) => field.key === "provider" && !field.quiet)
+            .flatMap((field) => (field.options ?? []).map((option) => option.note).filter((note): note is string => Boolean(note)));
+          const hasDetails = tierRows.length > 0 || row.id === "claude_code";
+          const isExpanded = expanded === row.id;
+          const missingSourceError = row.follow_cli_enabled && !sourceAvailable
+            && row.follow_cli_error === `${row.follow_cli_source} is not installed`;
+          const canFollow = typeof row.follow_cli_enabled === "boolean" && (row.follow_cli_enabled || sourceAvailable);
+          const followLabel = row.follow_cli_enabled && !sourceAvailable
+            ? text(`${followSource} not found`, `找不到 ${followSource}`)
+            : text(`Follow ${followSource}`, `跟随 ${followSource}`);
+          // One quiet line under the name says where its model calls go, so the picker needs no prefix.
+          const status = row.follow_cli_enabled ? (sourceAvailable ? text(`Following ${followSource}`, `跟随 ${followSource}`) : followLabel)
+            : row.link ? (row.added ? text("Added", "已添加") : text("Not added yet", "尚未添加"))
+            : row.switch ? (row.terminal ? text("Through OpenProgram", "通过 OpenProgram") : text("Uses its own account", "使用它自己的账号"))
+            : row.model ? (ownModels ? text("Uses its own models", "使用它自己的模型") : text("Through OpenProgram", "通过 OpenProgram"))
+            : row.through ? row.through
+            : ownModels ? text("Uses its own models", "使用它自己的模型")
+            : text("Uses its own account", "使用它自己的账号");
+          const statusLine = row.restart ? `${status} · ${text("restart it to apply", "重启后生效")}` : status;
+          const hasMenu = canFollow || hasDetails || row.restart;
           return (
-            <div key={row.id} className={usage.card}>
-              <div className={local.agentHead}>
-                <ProviderIcon id={row.icon || row.id} size={20} />
-                <span className={local.agentName}>{row.label}</span>
-                {failed[row.id] ? (
-                  <HoverTip label={failed[row.id]}>
-                    <Badge variant="destructive" className={local.agentMeta} tabIndex={0}>{text("Not Saved", "未保存")}</Badge>
-                  </HoverTip>
-                ) : drift ? (
-                  <HoverTip label={row.config.error ?? `${row.config.path}: ${row.config.drift.join(", ")}`}>
-                    <Badge variant="warning" className={local.agentMeta} tabIndex={0}>{text("Config Changed Elsewhere", "配置已在别处修改")}</Badge>
-                  </HoverTip>
-                ) : row.cliGone ? (
-                  <Badge variant="secondary" className={local.agentMeta}>{text("Command Not Found", "找不到命令")}</Badge>
-                ) : row.link && row.added ? (
-                  <Badge variant="secondary" className={local.agentMeta}>{text("Added", "已添加")}</Badge>
-                ) : null}
-                {row.restart && (
-                  <Button variant="ghost" size="sm" onClick={() => void restart(row)}>
-                    {text(`Restart ${row.label}`, `重启 ${row.label}`)}
-                  </Button>
-                )}
-              </div>
-              {row.link ? (
-                <div className={local.modelRows}>
-                  <SettingsRow label={text("Through OpenProgram", "通过 OpenProgram")}>
+            <Fragment key={row.id}>
+            <div className={local.modelAgent}>
+              <div className={local.modelAgentRow}>
+                <div className={local.modelIdentity}>
+                  <ProviderIcon id={row.icon || row.id} size={20} />
+                  <div className={local.modelText}>
+                    <div className={local.modelNameLine}>
+                      <span className={local.agentName}>{row.label}</span>
+                      {failed[row.id] ? (
+                        <HoverTip label={failed[row.id]}>
+                          <Badge variant="destructive" tabIndex={0}>{text("Not Saved", "未保存")}</Badge>
+                        </HoverTip>
+                      ) : drift ? (
+                        <HoverTip label={row.config.error ?? `${row.config.path}: ${row.config.drift.join(", ")}`}>
+                          <Badge variant="warning" tabIndex={0}>{text("Config Changed Elsewhere", "配置已在别处修改")}</Badge>
+                        </HoverTip>
+                      ) : row.cliGone ? (
+                        <Badge variant="secondary">{text("Command Not Found", "找不到命令")}</Badge>
+                      ) : null}
+                    </div>
+                    <div className={local.modelStatus}>{statusLine}</div>
+                  </div>
+                </div>
+                <div className={local.modelPrimary}>
+                  {row.link ? (
                     <Button variant="elevated" size="sm" onClick={() => void importLink(row)}>
                       {text(`Add in ${row.label}`, `在 ${row.label} 中添加`)}
                     </Button>
-                  </SettingsRow>
+                  ) : row.switch ? (
+                    <div className={local.modelSwitch}>
+                      {text("Through OpenProgram", "通过 OpenProgram")}
+                      <Switch checked={row.terminal} aria-label={text(`${row.label} through OpenProgram`, `${row.label} 通过 OpenProgram`)} onCheckedChange={(terminal) => void save(row, { terminal })} />
+                    </div>
+                  ) : (
+                    <div className={local.modelPicker}>
+                      <SimpleSelect
+                        contentClassName={local.modelMenu}
+                        aria-label={text(`${row.label} models`, `${row.label} 模型`)}
+                        value={row.model}
+                        disabled={row.follow_cli_enabled === true}
+                        onValueChange={(model) => void save(row, { model })}
+                        options={options}
+                      />
+                    </div>
+                  )}
+                  {!row.config.applied && providerNotes.length > 0 && (
+                    <details className={local.providerNote}>
+                      <summary>{text("Connection details", "接入说明")}</summary>
+                      {providerNotes.map((note) => <FieldDescription key={note}>{note}</FieldDescription>)}
+                    </details>
+                  )}
                 </div>
-              ) : row.switch ? (
-                <div className={local.modelRows}>
-                  <SettingsRow label={text("Through OpenProgram", "通过 OpenProgram")}>
-                    <Switch
-                      checked={row.terminal}
-                      aria-label={text("Through OpenProgram", "通过 OpenProgram")}
-                      onCheckedChange={(terminal) => void save(row, { terminal })}
-                    />
-                  </SettingsRow>
-                  {row.terminal && tierRows}
+                <div className={local.modelMore}>
+                  {hasMenu && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="icon-sm" aria-label={text(`${row.label} options`, `${row.label} 选项`)}>
+                          <MoreHorizontalIcon />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className={MENU_PANEL}>
+                        {canFollow && (
+                          <DropdownMenuItem
+                            className={cn(itemCls(false), MENU_ITEM_STATES)}
+                            aria-label={text(`${row.label} follows ${followSource}`, `${row.label} 跟随 ${followSource}`)}
+                            onSelect={() => void save(row, { follow_cli_enabled: !row.follow_cli_enabled })}
+                          >
+                            <MenuRow label={followLabel} checked={row.follow_cli_enabled === true} />
+                          </DropdownMenuItem>
+                        )}
+                        {hasDetails && (
+                          <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={() => setExpanded(isExpanded ? null : row.id)}>
+                            <MenuRow label={isExpanded ? text("Hide Advanced", "收起高级设置") : text("Advanced", "高级设置")} />
+                          </DropdownMenuItem>
+                        )}
+                        {row.restart && (
+                          <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={() => void restart(row)}>
+                            <MenuRow label={text(`Restart ${row.label}`, `重启 ${row.label}`)} />
+                          </DropdownMenuItem>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                 </div>
-              ) : (
-              <div className={local.modelRows}>
-                <SettingsRow label={text("Models", "模型")}>
-                  <SimpleSelect
-                    aria-label={text(`${row.label} models`, `${row.label} 模型`)}
-                    value={row.model}
-                    onValueChange={(model) => void save(row, { model })}
-                    options={options}
-                  />
-                </SettingsRow>
-                {row.id === "claude_code" && <ClaudePlanSignIn />}
-                {tierRows}
-                {row.harness && (
-                  <SettingsRow label={text("Also in the Terminal", "也用于终端")}>
-                    <Switch
-                      checked={row.terminal}
-                      disabled={!row.model}
-                      aria-label={text("Also in the Terminal", "也用于终端")}
-                      onCheckedChange={(terminal) => void save(row, { terminal })}
-                    />
-                  </SettingsRow>
-                )}
               </div>
+              {row.follow_cli_error && !missingSourceError && (
+                <FieldDescription className={local.modelNotice} role="status">
+                  {text("Follow failed", "跟随失败")}：{row.follow_cli_error}
+                </FieldDescription>
               )}
-              {notices[row.id] ? <FieldDescription className="break-words">{notices[row.id]}</FieldDescription> : null}
+              {notices[row.id] && <FieldDescription className={local.modelNotice}>{notices[row.id]}</FieldDescription>}
+              {hasDetails && isExpanded && (
+                <div id={`harness-details-${row.id}`} className={local.modelDetails}>
+                  <div className={local.modelRows}>
+                    {row.id === "claude_code" && <ClaudePlanSignIn />}
+                    {(!row.switch || row.terminal) && tierRows}
+                  </div>
+                </div>
+              )}
             </div>
+            {row.id === "antigravity" && row.installed === true && missingAgy && (
+              <div className={local.modelAgent}>
+                <div className={local.modelAgentRow}>
+                  <div className={local.modelIdentity}>
+                    <ProviderIcon id="antigravity-color" size={20} />
+                    <div className={local.modelText}>
+                      <span className={local.agentName}>Antigravity CLI (agy)</span>
+                      <div className={local.modelStatus}>{text("Not installed", "未安装")}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+            </Fragment>
           );
         })}
       </div>
@@ -314,6 +408,32 @@ function ClaudePlanSignIn() {
   );
 }
 
+/** Choices with explanations keep each explanation next to its option. */
+function OptionPick({ field, value, empty, onChange }: {
+  field: AgentField; value: string; empty: string; onChange: (value: string) => void;
+}) {
+  const options = [{ value: "", label: empty }, ...(field.options ?? [])];
+  const selected = options.find((option) => option.value === value);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger aria-label={field.label} className={cn(SELECT_TRIGGER, local.optionTrigger, "w-full max-w-48 min-w-0")} data-size="default">
+        <span className="truncate">{selected?.label ?? value}</span><ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className={cn(MENU_PANEL, local.modelMenu)}>
+        <div className={GROUP_LABEL}>{field.label}</div>
+        {options.map((option) => (
+          <DropdownMenuItem key={option.value} className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={() => onChange(option.value)}>
+            <div className={local.optionText}>
+              <MenuRow label={typeof option.label === "string" ? option.label : option.value} checked={option.value === value} />
+              {"note" in option && option.note && <span className={local.optionNote}>{option.note}</span>}
+            </div>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /** A field picked several at once (Kimi Code's subagent pool): a menu of
  *  checks that stays open, its value the picks one per line. */
 function MultiPick({ field, value, empty, label, onChange }: {
@@ -328,11 +448,11 @@ function MultiPick({ field, value, empty, label, onChange }: {
     onChange((picked.includes(choice) ? picked.filter((c) => c !== choice) : [...picked, choice]).join("\n"));
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger aria-label={field.label} className={cn(SELECT_TRIGGER, "w-full max-w-48 min-w-0")} data-size="default">
+      <DropdownMenuTrigger aria-label={field.label} className={cn(SELECT_TRIGGER, local.optionTrigger, "w-full max-w-48 min-w-0")} data-size="default">
         <span className="truncate">{picked.length ? picked.map(label).join(", ") : empty}</span>
         <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className={MENU_PANEL}>
+      <DropdownMenuContent align="start" className={cn(MENU_PANEL, local.modelMenu)}>
         <div className={GROUP_LABEL}>{field.label}</div>
         {(field.options ?? []).map((option) => (
           <DropdownMenuItem
@@ -341,7 +461,10 @@ function MultiPick({ field, value, empty, label, onChange }: {
             // several are picked: the menu stays open
             onSelect={(e) => { e.preventDefault(); toggle(option.value); }}
           >
-            <MenuRow label={typeof option.label === "string" ? option.label : option.value} checked={picked.includes(option.value)} />
+            <div className={local.optionText}>
+              <MenuRow label={typeof option.label === "string" ? option.label : option.value} checked={picked.includes(option.value)} />
+              {option.note && <span className={local.optionNote}>{option.note}</span>}
+            </div>
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

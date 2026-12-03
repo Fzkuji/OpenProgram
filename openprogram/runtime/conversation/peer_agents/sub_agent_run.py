@@ -130,7 +130,7 @@ def _execute_agent_turn(
     (write an attach indicator, surface in chat, kick off a merge).
     """
     from openprogram.runtime.context.session_database import default_db
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter, STOPPED_BEFORE_START
 
     if source in {"self_update_verify", "self_update_diagnose", "self_update_repair"} and (
@@ -194,10 +194,10 @@ def _execute_agent_turn(
     # narrowing and, in the foreground, asks through its caller's card
     # (jobs/input.py); this direct path asks nobody, so what would ask is
     # refused instead of waiting.
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.state.authority import runtime_authority
     from openprogram.runtime.permissions.approvals.lifecycle import current_permission_request
-    from openprogram.runtime.permissions.modes import DEFAULT_PERMISSION
+    from openprogram.runtime.permissions.modes import global_default_permission
     _authority = runtime_authority(authority or {}, source)
     _parent = get_turn_request()
     if _parent is not None:
@@ -209,7 +209,7 @@ def _execute_agent_turn(
         source=source,
         branch_from=branch_from,
         history_override=[] if branch_from is None else None,
-        permission_mode=_parent.permission_mode if _parent is not None else DEFAULT_PERMISSION,
+        permission_mode=_parent.permission_mode if _parent is not None else global_default_permission(),
         permission_rules=_parent.permission_rules if _parent is not None else None,
         # New-branch (branch_from=None) root points its caller at the
         # spawning node, so the branch is an explicit spawn (see

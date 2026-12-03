@@ -32,7 +32,7 @@
 <tr><th scope="row"><code translate="no">openprogram programs check DIRECTORY</code></th><td>Validates manifest, package tree and declared backend operations; records nothing</td></tr>
 <tr><th scope="row"><code translate="no">openprogram programs disable ID</code></th><td>Removes interface, resource, services and Agent entries; cancels active operations. Saved in <code translate="no">catalog.json</code>, holds across restarts.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram programs enable ID</code></th><td>Loads it again</td></tr>
-<tr><th scope="row"><code translate="no">openprogram programs uninstall local.notes</code></th><td>Removes the entry and cancels operations; keeps data and the schema/scope identity. A compatible reinstall restores data; an incompatible one is rejected before activation.</td></tr>
+<tr><th scope="row"><code translate="no">openprogram programs uninstall local.notes</code></th><td>Removes the entry and cancels operations; keeps data and the schema/scope identity, and deletes the Python environment its dependencies were installed into. A compatible reinstall restores data; an incompatible one is rejected before activation.</td></tr>
 </tbody>
 </table>
 <p class="note">Python backends run as trusted local code with your operating-system account. <code translate="no">files.project.write</code> lets it create and replace files in the bound project. A directory placed directly in <code translate="no">~/.openprogram/programs/</code> needs no <code translate="no">install</code>: the worker records it on its next scan, and one needing trust is listed as <code translate="no">needs trust</code> until installed with <code translate="no">--trust</code>.</p>
@@ -87,10 +87,11 @@
 <tbody>
 <tr><th scope="row"><code translate="no">application.json</code></th><td>In the package root</td></tr>
 <tr><th scope="row"><code translate="no">title</code>, <code translate="no">description</code></th><td>Shown on the New tab page, Applications page and Abilities. Description: one plain sentence, one line, at most 300 characters. Without <code translate="no">application.json</code> a Program uses the first <code translate="no"># Heading</code> of its <code translate="no">README.md</code> and the first sentence below it, or its directory name.</td></tr>
+<tr><th scope="row"><code translate="no">title_zh</code>, <code translate="no">description_zh</code></th><td>Optional, the same two in Chinese, shown on a page in Chinese; the English shows where they are absent. A built-in Python application gives them as <code translate="no">TITLE_ZH</code> and <code translate="no">DESCRIPTION_ZH</code>. A name the owner gave in the App wins over both.</td></tr>
 <tr><th scope="row"><code translate="no">icon</code></th><td>Glyph on those pages and the tab. Any other name, or none: a generic tile coloured from the id.</td></tr>
 <tr><th scope="row"><code translate="no">ui.root</code>, <code translate="no">ui.entry</code></th><td>Root is relative to the package, entry to the root. Keep Python and private configuration outside <code translate="no">ui.root</code>.</td></tr>
 <tr><th scope="row"><code translate="no">backend</code></th><td>Exports a dictionary of callables taking <code translate="no">(input, context)</code> and returning JSON, sync or async</td></tr>
-<tr><th scope="row"><code translate="no">backend.dependencies</code></th><td>Exact pins, such as <code translate="no">["package-name==1.2.3"]</code>. One Python environment per set, created on first use; it also uses the installed host framework.</td></tr>
+<tr><th scope="row"><code translate="no">backend.dependencies</code></th><td>Exact pins, such as <code translate="no">["package-name==1.2.3"]</code>. One Python environment per set, created on first use; it also uses the installed host framework. Changing the set or uninstalling deletes the old environment.</td></tr>
 <tr><th scope="row"><code translate="no">operations</code></th><td>Input and output are JSON Schema. Only <code translate="no">agent: true</code> is callable through the Program client.</td></tr>
 </tbody>
 </table>

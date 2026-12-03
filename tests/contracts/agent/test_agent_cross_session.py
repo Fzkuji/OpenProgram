@@ -844,7 +844,7 @@ def _sync_spawn(store, monkeypatch, outcome):
         return outcome(request)
 
     monkeypatch.setattr(AgentProductionDriver, "_default_turn_runner", staticmethod(run_turn))
-    monkeypatch.setattr("openprogram.runtime.agent.call_state.current_tool_call_id", lambda: "call-1")
+    monkeypatch.setattr("openprogram.runtime.agent.scopes.state.current_tool_call_id", lambda: "call-1")
     session_token = _current_session_id.set("source")
     turn_token = _current_turn_id.set("source_a")
     try:

@@ -845,7 +845,7 @@ def test_the_worker_runs_a_non_interactive_chat_command_as_one_no_one_answers(
         monkeypatch, interaction, expected):
     from openprogram.interfaces.server.websocket_actions.chat import turn as chat_turn
     from openprogram.interfaces.server.websocket_actions.chat.turn_request import _ChatRequest
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation import surface_context
     from openprogram.runtime.permissions.policy import can_approve, nobody_answers
 

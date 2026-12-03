@@ -5,8 +5,9 @@
 """
 from __future__ import annotations
 
-import logging
+import asyncio
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -125,9 +126,14 @@ def register(app):
         source = str(body.get("source", ""))
         spec = str(body.get("spec", ""))
         ref = body.get("ref")
-        result = installer.install(source, spec, ref=ref)
-        # 重新扫描
-        loader.rescan()
+
+        def _install_and_rescan():
+            res = installer.install(source, spec, ref=ref)
+            # 重新扫描
+            loader.rescan()
+            return res
+
+        result = await asyncio.to_thread(_install_and_rescan)
         if result.get("success"):
             from openprogram.runtime.events import emit_ws_frame
             emit_ws_frame({"type": "plugins:changed", "data": {"plugin": result.get("name", "")}})
@@ -154,14 +160,19 @@ def register(app):
             pp.sanitize_name(name)
         except ValueError:
             return JSONResponse(content={"error": "invalid name"}, status_code=400)
-        # 卸载前先 unload
-        try:
-            loader.unload_plugin(name)
-        except Exception:
-            # The plugin may not be loaded; uninstall proceeds either way.
-            _log.debug("plugin %s unload before uninstall failed", name, exc_info=True)
-        result = installer.uninstall(name)
-        loader.rescan()
+
+        def _uninstall_and_rescan():
+            # 卸载前先 unload
+            try:
+                loader.unload_plugin(name)
+            except Exception:
+                # The plugin may not be loaded; uninstall proceeds either way.
+                _log.debug("plugin %s unload before uninstall failed", name, exc_info=True)
+            res = installer.uninstall(name)
+            loader.rescan()
+            return res
+
+        result = await asyncio.to_thread(_uninstall_and_rescan)
         return JSONResponse(content=result)
 
     @app.post("/api/plugins/{name}/toggle")
@@ -174,9 +185,9 @@ def register(app):
         enabled = bool(body.get("enabled", False))
         try:
             if enabled:
-                p = loader.load_plugin(name)
+                p = await asyncio.to_thread(loader.load_plugin, name)
             else:
-                p = loader.unload_plugin(name)
+                p = await asyncio.to_thread(loader.unload_plugin, name)
         except KeyError:
             return JSONResponse(content={"error": "not found"}, status_code=404)
         except PermissionError as e:
@@ -195,7 +206,7 @@ def register(app):
         except ValueError:
             return JSONResponse(content={"error": "invalid name"}, status_code=400)
         try:
-            p = loader.reload_plugin(name)
+            p = await asyncio.to_thread(loader.reload_plugin, name)
         except KeyError:
             return JSONResponse(content={"error": "not found"}, status_code=404)
         except Exception as e:

@@ -24,6 +24,8 @@ stops a recording in progress.
 #: (``openprogram.programs._host.identity`` reads them from the source).
 TITLE = "Workflow Recording"
 DESCRIPTION = "Record a task you demonstrate on this computer so the Agent can turn it into a workflow."
+TITLE_ZH = "录制 Workflow"
+DESCRIPTION_ZH = "录下你在这台电脑上演示的任务，让 Agent 把它变成 Workflow。"
 ICON = "recording"
 
 

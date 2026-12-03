@@ -576,9 +576,17 @@ def test_whole_prefix_request_summary_reads_no_opaque_payloads(monkeypatch):
 
     monkeypatch.setattr(bounded_summary, "summarize_text", capture)
     prepared = asyncio.run(RequestCompactor().prepare(Context(messages=messages), model, SimpleStreamOptions()))
-    assert any(m.role == "assistant" and "[Earlier execution summary]" in m.content[0].text
-               for m in prepared.messages)
-    assert [m.content for m in prepared.messages if m.role == "user"] == ["Only analyze.", "Go on."]
+    assert any(
+        m.role == "user"
+        and isinstance(m.content, list)
+        and m.content
+        and "[Earlier execution summary]" in getattr(m.content[0], "text", "")
+        for m in prepared.messages
+    )
+    assert [
+        m.content for m in prepared.messages
+        if m.role == "user" and isinstance(m.content, str)
+    ] == ["Only analyze.", "Go on."]
     assert prepared.messages[-1].content == messages[-1].content
     whole = [source for source in sources if "Only analyze." in source]
     assert whole, "the whole-prefix summary ran"

@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from openprogram.host._platform.architecture import interpreter_architecture  # noqa: E402
 PRODUCT = ROOT / "scripts" / "release" / "product-runtime.json"
-EXTRAS = ("all", "search")  # what build-base.sh exports
+EXTRAS = ("all",)  # what build-base.sh exports
 
 # target: (uv --python-platform prefix, marker environment)
 TARGETS = {

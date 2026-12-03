@@ -17,6 +17,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 BOOTSTRAP = ("install_seed.py", "versions.py", "restore_version.py", "bin-openprogram.sh", "bin-openprogram.cmd")
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -40,17 +41,40 @@ def _tar(arguments: list[str], root: Path) -> None:
     subprocess.run([_tar_program(), "-C", str(root), *arguments], check=True, env=TAR_ENVIRONMENT)
 
 
-def _pack(archive: Path, root: Path, members: list[str], compression: str) -> None:
+def _pack(archive: Path, root: Path, members: list[str], compression: str, exclude: tuple[str, ...] = ()) -> None:
+    excluded = [option for pattern in exclude for option in ("--exclude", pattern)]
     if compression == "gz":
-        _tar(["-czf", str(archive), *members], root)
+        _tar(["-czf", str(archive), *excluded, *members], root)
         return
     environment = {**os.environ, "ZSTD_CLEVEL": "19"}
-    tar = subprocess.Popen([_tar_program(), "-C", str(root), "-cf", "-", *members], stdout=subprocess.PIPE, env=TAR_ENVIRONMENT)
+    tar = subprocess.Popen([_tar_program(), "-C", str(root), "-cf", "-", *excluded, *members],
+                           stdout=subprocess.PIPE, env=TAR_ENVIRONMENT)
     with open(archive, "wb") as output:
         compressor = subprocess.run(["zstd", "-q", "-T0", "-"], stdin=tar.stdout, stdout=output, env=environment)
     tar.stdout.close()
     if tar.wait() != 0 or compressor.returncode != 0:
         raise SystemExit(f"could not pack {archive.name}")
+
+
+def _bundle_tip(repository: Path, ref: str, bundle: Path) -> None:
+    """Bundle the one commit ``ref`` names, with its whole tree and no history.
+
+    Updates, builds and undo only ever need the installed commit as the
+    ancestor every later commit shares; the history before it was most of the
+    bundle (203 MB against 87 MB in 1.7.0). ``install_seed.create_repository``
+    marks that commit shallow, so Git never looks for its parents.
+    """
+    def git(*arguments: str, cwd: Path) -> str:
+        return subprocess.run(["git", "-C", str(cwd), *arguments], check=True, capture_output=True, text=True).stdout
+
+    commit = git("rev-parse", "--verify", f"{ref}^{{commit}}", cwd=repository).strip()
+    with tempfile.TemporaryDirectory(prefix="openprogram-seed-repo-") as temporary:
+        tip = Path(temporary) / "tip.git"
+        git("init", "--quiet", "--bare", str(tip), cwd=repository)
+        # A commit is asked for by its id, which a local repository answers only when told to.
+        git("-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "--quiet", "--depth", "1", "--no-tags",
+            repository.resolve().as_uri(), f"{commit}:refs/heads/release", cwd=tip)
+        git("bundle", "create", str(bundle), "refs/heads/release", cwd=tip)
 
 
 def _macho(path: Path) -> bool:
@@ -81,16 +105,14 @@ def build(arguments: argparse.Namespace) -> Path:
     output.mkdir(parents=True, exist_ok=True)
     extension = "tar.zst" if arguments.compression == "zst" else "tar.gz"
     _pack(output / f"base.{extension}", root, [f"bases/{base}"], arguments.compression)
-    members = [f"versions/{arguments.version}"]
-    frontend = root / "pristine-frontend" / f"{manifest['frontend_sha']}.zip"
-    if frontend.is_file():
-        members.append(f"pristine-frontend/{frontend.name}")
-    _pack(output / f"version.{extension}", root, members, arguments.compression)
+    # The sealed copies a direct edit is restored from (pristine.zip and the
+    # web app's zip) stay out: they are the version's files compressed again,
+    # about 65 MB that zstd cannot shrink, and install_seed.write_pristine
+    # makes them from the unpacked files in a few seconds.
+    _pack(output / f"version.{extension}", root, [f"versions/{arguments.version}"], arguments.compression,
+          exclude=(f"versions/{arguments.version}/pristine.zip",))
 
-    subprocess.run(
-        ["git", "-C", str(arguments.repository), "bundle", "create", str(output / "repo.bundle"), arguments.ref],
-        check=True, capture_output=True,
-    )
+    _bundle_tip(arguments.repository, arguments.ref, output / "repo.bundle")
     if arguments.launcher.suffix == ".exe":
         shutil.copy2(arguments.launcher, output / "openprogram-launcher.exe")
     elif arguments.helper is None:
@@ -125,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--repository", type=Path, required=True)
-    parser.add_argument("--ref", default="HEAD", help="What the bundle carries.")
+    parser.add_argument("--ref", default="HEAD", help="The commit the bundle carries, without its history.")
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--helper", type=Path, help="The signed macOS helper bundle.")
     parser.add_argument("--compat", type=Path, default=REPOSITORY_ROOT / "apps/desktop/shell/compat.json")

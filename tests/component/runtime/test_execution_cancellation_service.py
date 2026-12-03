@@ -386,7 +386,7 @@ def test_spawn_after_ancestor_cas_is_refused_with_cancel_parent(store):
 
 
 def test_child_entry_commit_is_atomic_with_parent_cancel(store):
-    from openprogram.runtime.agent.call_state import _append_function_call_entry
+    from openprogram.runtime.agent.scopes.state import _append_function_call_entry
     from openprogram.runtime.context.scope import _call_id
     from openprogram.state.store import _store as store_context
 
@@ -487,7 +487,7 @@ def test_complete_versus_cancel_has_one_terminal_transition(store):
 
 def test_persist_assistant_message_does_not_overwrite_cancelling(store):
     from openprogram.runtime.conversation.turn_runtime.persistence import persist_assistant_message
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.state.store.session.nodes import ROLE_LLM, ROLE_USER
 
     session_id = "persist-cas"
@@ -546,7 +546,7 @@ def test_persist_assistant_message_does_not_overwrite_cancelling(store):
 
 
 def test_append_function_call_refuses_spawn_after_parent_cancelling(store):
-    from openprogram.runtime.agent import call_state as fnmod
+    from openprogram.runtime.agent.scopes import state as fnmod
     from openprogram.runtime.execution import run_control as execution_run_control
     from openprogram.state.store import _store
 

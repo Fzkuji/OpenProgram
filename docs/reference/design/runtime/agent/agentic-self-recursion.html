@@ -11,10 +11,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col"></th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row">Limit</th><td><code translate="no">_MAX_AGENTIC_RECURSION_DEPTH = 5</code>, <code translate="no">openprogram/runtime/agent/call_state.py</code></td></tr>
+<tr><th scope="row">Limit</th><td><code translate="no">_MAX_AGENTIC_RECURSION_DEPTH = 5</code>, <code translate="no">openprogram/runtime/agent/scopes/state.py</code></td></tr>
 <tr><th scope="row">Counter</th><td><code translate="no">_recursion_depth</code>, a <code translate="no">ContextVar</code> holding a map from the wrapped function to its depth</td></tr>
 <tr><th scope="row">Key</th><td>The callable, not its display name</td></tr>
-<tr><th scope="row">Check</th><td>In <code translate="no">openprogram/runtime/agent/agent_method.py</code>, on entry: depth at the limit raises, otherwise depth + 1</td></tr>
+<tr><th scope="row">Check</th><td>In <code translate="no">openprogram/runtime/agent/methods.py</code>, on entry: depth at the limit raises, otherwise depth + 1</td></tr>
 <tr><th scope="row">Restore</th><td>The token resets on return and on exception</td></tr>
 <tr><th scope="row">Scope</th><td>One process. A function started in a subprocess begins at zero.</td></tr>
 </tbody>

@@ -33,7 +33,7 @@ class FirecrawlProvider:
     def search(self, query: str, *, num_results: int = 8) -> list[SearchResult]:
         key = service_key("firecrawl")
         if not key:
-            raise RuntimeError("FIRECRAWL_API_KEY not set")
+            raise RuntimeError("No Firecrawl key is configured. Add one in Settings > Search.")
         payload = {
             "query": query,
             "limit": max(1, min(int(num_results), 20)),

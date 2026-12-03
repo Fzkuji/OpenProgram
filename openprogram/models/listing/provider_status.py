@@ -6,7 +6,7 @@ data. Its shape is the TypedDicts below; ``scripts/generators/generate_provider_
 writes them as TypeScript for the web.
 
 A provider is connected when it is enabled or has a key (a stored
-credential or an environment key); local servers count only when enabled.
+credential); local servers count only when enabled.
 Spend comes from ``usage.db`` (``UsageLedger.provider_days``); a
 subscription's calls are included in its plan, so its spend reads as
 included, with the API list price kept apart.
@@ -113,12 +113,14 @@ class KeyHealth(TypedDict):
     label: str
     #: The account's email a sign-in names; empty for a key.
     email: str
-    #: The key's last four characters; empty for a sign-in or an environment key.
+    #: The key's last four characters; empty for a sign-in.
     key_tail: str
-    #: The variable an environment key is read from; null for a stored one.
+    #: The original variable for a key imported at setup, otherwise null.
     env_var: Optional[str]
     #: What a sign-in of the provider is called ("ChatGPT").
     signin_name: str
+    #: The provider way this key was added through, if known (e.g. "google-vertex"); null otherwise.
+    added_via: Optional[str]
     status: str
     #: False for a credential set to "Not in use": listed and counted, never chosen.
     enabled: bool
@@ -209,7 +211,7 @@ class ProviderStatusPayload(TypedDict):
 
 _STATE_OF = {
     "ready": "ready", "cooling": "rate_limited", "quota": "no_credit",
-    "needs_login": "signed_out", "invalid_key": "invalid_key",
+    "needs_login": "signed_out", "no_file": "signed_out", "invalid_key": "invalid_key",
 }
 _RANK = {"ready": 0, "unknown": 1, "rate_limited": 2, "signed_out": 3, "no_credit": 4, "invalid_key": 5}
 
@@ -242,7 +244,7 @@ def _key_view(key: KeyHealth, now: float, read: Optional[dict] = None) -> tuple[
     if read and read_at is not None and read_at >= (key.get("status_at") or 0.0):
         if _refused(read, key["last_used_at"]):
             return "invalid_key", _REFUSED
-        if state == "no_credit" and not read.get("error"):
+        if state in ("no_credit", "invalid_key") and read.get("status") == 200 and not read.get("error"):
             state = "ready"
     if state in ("ready", "rate_limited"):
         cooling = bool(key["cooldown_until"] and key["cooldown_until"] > now)
@@ -292,8 +294,10 @@ def keys_of(provider: str) -> list[KeyHealth]:
     except Exception:
         return []
     from openprogram.models.auth.login.login_method_registry import signin_name
+    from openprogram.models.auth.selection import import_file_missing
     out: list[KeyHealth] = []
     for cred in creds:
+        status = "no_file" if import_file_missing(cred) else str(cred.status)
         out.append({
             "account": cred.display_label(),
             "credential_id": cred.id,
@@ -301,9 +305,10 @@ def keys_of(provider: str) -> list[KeyHealth]:
             "label": cred.label,
             "email": str(cred.identity.get("email") or ""),
             "key_tail": cred.key_tail,
-            "env_var": cred.metadata.get("env_var") if cred.source == "env" else None,
+            "env_var": cred.metadata.get("env_var") if cred.source == "imported_env" else None,
             "signin_name": signin_name(cred.provider_id),
-            "status": str(cred.status),
+            "added_via": cred.metadata.get("added_via") or None,
+            "status": status,
             "enabled": bool(cred.enabled),
             "active": cred.id == active,
             "cooldown_until": cred.cooldown_until_ms / 1000 if cred.cooldown_until_ms else None,

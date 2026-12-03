@@ -38,8 +38,10 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import shutil
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from openprogram.state.store.session.nodes import Call, ROLE_USER
@@ -98,8 +100,8 @@ def _is_chain_turn(node: Call) -> bool:
 
 
 def _is_spawn_root(node: Call) -> bool:
-    meta = node.metadata or {}
-    return bool(meta.get("spawn_branch_root")) or meta.get("source") == "agent_spawn"
+    from openprogram.runtime.context.session_dag.nodes import is_spawn_branch_root
+    return is_spawn_branch_root(node.metadata)
 
 
 def _attach_info(node: Call) -> tuple[Optional[dict], bool]:
@@ -320,17 +322,40 @@ def fork_point(session_id: str, msg_id: str, *, store: Any = None) -> Optional[d
     return None
 
 
+def _session_dir_path(store: Any, session_id: str) -> Optional[Path]:
+    from openprogram.runtime.context.session_dag.render import resolve_session_directory
+    resolved = resolve_session_directory(store, session_id)
+    if resolved is None:
+        from openprogram.state.store.session.session_store import default_store
+        resolved = resolve_session_directory(default_store(), session_id)
+    return Path(resolved) if resolved is not None else None
+
+
 def _carry_checkpoints(store: Any, source: str, target: str, id_map: dict[str, str]) -> None:
     """Keep "restore code" working on copied messages; a failure only loses that."""
     from openprogram.state.store.snapshot.checkpoint.prompt_checkpoints import carry_checkpoints
     try:
-        session_dir = getattr(store, "_session_dir", None)
-        if session_dir is None:
-            from openprogram.state.store.session.session_store import default_store
-            session_dir = default_store()._session_dir
-        carry_checkpoints(session_dir(source), session_dir(target), id_map, source_session_id=source)
+        src_dir = _session_dir_path(store, source)
+        dst_dir = _session_dir_path(store, target)
+        if src_dir is not None and dst_dir is not None:
+            carry_checkpoints(src_dir, dst_dir, id_map, source_session_id=source)
     except Exception:  # noqa: BLE001 — the conversation copy is already complete
         _log.warning("branch %s: checkpoints not carried", target, exc_info=True)
+
+
+def _carry_artifacts(store: Any, source: str, target: str) -> None:
+    """Copy per-session ``media/`` and ``tool_results/`` directories into the branch."""
+    try:
+        src_root = _session_dir_path(store, source)
+        dst_root = _session_dir_path(store, target)
+        if src_root is None or dst_root is None:
+            return
+        for subdir in ("media", "tool_results"):
+            src_sub = src_root / subdir
+            if src_sub.is_dir():
+                shutil.copytree(src_sub, dst_root / subdir, dirs_exist_ok=True)
+    except Exception:  # noqa: BLE001
+        _log.warning("branch %s: session artifacts not carried", target, exc_info=True)
 
 
 def branch_session(
@@ -540,6 +565,7 @@ def branch_session(
         ))
 
     _carry_checkpoints(store, session_id, new_session_id, id_map)
+    _carry_artifacts(store, session_id, new_session_id)
     store.set_head(new_session_id, id_map[msg_id])
     store.update_session(new_session_id, status="idle")
     try:

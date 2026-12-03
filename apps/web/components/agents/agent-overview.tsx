@@ -15,7 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { HoverTip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { AgentAvatar } from "./agent-avatar";
+import { AgentAvatar, HoverLiveSlot } from "./agent-avatar";
 import { AgentButton } from "./agent-controls";
 import { ModelPicker, selectedModel, type ModelCatalog } from "./model-picker";
 import { policyMode, type Agent, type TabId, type Text } from "./agent-types";
@@ -129,7 +129,7 @@ function AgentCard({ agent, text, active, morph, onOpen }: { agent: Agent; text:
   // on every card. The model, effort and programs are settings, and stay
   // in the quick settings panel and the editor.
   const live = agent.always_on.enabled;
-  return <div className={`${styles.morphSlot} relative flex min-w-0`}>
+  return <HoverLiveSlot className={`${styles.morphSlot} relative flex min-w-0`}>{(moving) => <>
     <motion.span aria-hidden className={cn(styles.cardFrame, live && styles.cardFrameLive, active && styles.cardFrameActive)} layoutId={morph ? agentFrame(agent.id) : undefined} transition={SETTINGS_FRAME_MOTION} style={{ borderRadius: 12 }}>
       {live ? <><i className={`${styles.sheen} ${styles.sheen0}`} /><i className={`${styles.sheen} ${styles.sheen1}`} /></> : null}
     </motion.span>
@@ -137,12 +137,12 @@ function AgentCard({ agent, text, active, morph, onOpen }: { agent: Agent; text:
         grid reflows, instead of jumping ahead of it. */}
     <motion.button type="button" className={styles.agentCard} aria-pressed={active} onClick={onOpen} layout={morph ? "position" : undefined} transition={SETTINGS_FRAME_MOTION} {...(morph ? MORPH_CONTENT : {})}>
     <span className="flex items-center gap-[10px] min-w-0">
-      <span className="grid size-[40px] flex-none place-items-center"><AgentAvatar agent={agent} size={40} /></span>
+      <span className="grid size-[40px] flex-none place-items-center"><AgentAvatar agent={agent} size={40} live={live && moving} /></span>
       <span className={`${styles.cardName} min-w-0 flex-1 flex flex-col`}><strong>{agent.name || agent.id}</strong></span>
       {agent.default ? <span className={styles.cardTag}>{text("Default", "默认")}</span> : null}
     </span>
     <span className={styles.cardDescription}>{agent.description || text("General conversations and tasks", "通用对话与任务")}</span>
-  </motion.button></div>;
+  </motion.button></>}</HoverLiveSlot>;
 }
 
 type QuickProps = {

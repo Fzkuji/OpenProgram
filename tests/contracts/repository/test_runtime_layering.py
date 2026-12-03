@@ -100,7 +100,7 @@ _RUNTIME_ENTRYPOINT_PREFIXES = (
     # The call core, before it took the name openprogram.runtime.agent. Three
     # of its modules were renamed so no current module reuses the name of a
     # submodule listed above.
-    ("openprogram.runtime.agentic_programming.agent", "openprogram.runtime.agent.agent_function"),
+    ("openprogram.runtime.agentic_programming.agent", "openprogram.runtime.agent.invoke"),
     ("openprogram.runtime.agentic_programming.continuation", "openprogram.runtime.agent.durable_steps"),
     ("openprogram.runtime.agentic_programming.session", "openprogram.state.follow_up_session"),
     ("openprogram.runtime.agentic_programming", "openprogram.runtime.agent"),

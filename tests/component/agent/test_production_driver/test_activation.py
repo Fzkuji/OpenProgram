@@ -130,7 +130,7 @@ def test_public_retry_gate_accepts_an_ordinary_agent_execution(tmp_path, monkeyp
 
 
 def test_activation_builds_existing_turn_from_immutable_input(tmp_path):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
 
     store, execution = _admitted(tmp_path)

@@ -308,6 +308,27 @@ def _mid_window(row: dict[str, Any]) -> bool:
     return TWO_HUNDRED_K < window < ONE_M and not claude_model(row)
 
 
+#: The ``longest`` choice: a model of 1M or more listed once, by its 1M entry.
+LONGEST = "on"
+
+
+def longest(picks: Mapping[str, str]) -> bool:
+    """Desktop lists a model of 1M tokens or more once, as its 1M entry (its
+    id with Claude Code's ``[1m]``), instead of twice (magpie
+    ``settings.DesktopLongest``): Desktop adds a "1M context window" entry
+    beside any gateway model of 1M or more whose id has no ``[1m]``, and none
+    to one whose id has it. Off, it shows both, the plain one at Claude
+    Code's 200K."""
+    return (picks.get("longest") or "") == LONGEST
+
+
+def listed_1m(row: dict[str, Any], picks: Mapping[str, str]) -> bool:
+    """Desktop is shown ``row`` by its ``[1m]`` id (magpie ``DesktopListed1M``):
+    a model of 1M or more under :func:`longest`, and one past 200K and under
+    1M that isn't Claude's always."""
+    return longest(picks) and int(row.get("context_window") or 0) >= ONE_M or _mid_window(row)
+
+
 def _window_said(row: dict[str, Any]) -> str:
     window = int(row.get("context_window") or 0)
     return ONE_M_SAID if window >= ONE_M else f"{(window + 500) // 1000}K context window"
@@ -348,7 +369,7 @@ def models(rows: list[dict[str, Any]], picks: Mapping[str, str], mythos: bool = 
         if not mythos and model_id.startswith(EFFORT_ALIAS):
             model_id = ALIAS + alias_number(row["id"])
         said = []
-        if _mid_window(row):
+        if listed_1m(row, picks):
             model_id += "[1m]"
             said.append(_window_said(row))
         if desktop_number(row, served) and row.get("provider"):
@@ -551,10 +572,14 @@ def _remember_picked(model: str) -> None:
 
 
 def selector_roots() -> list[Path]:
-    """Desktop's 3p folders, where its model menus keep their picks."""
-    from .agents.claude_desktop import desktop_dirs, isolated_dir
-    roots = [desktop_dirs()[2]]
-    copy = isolated_dir()
+    """Desktop's 3p folders, where its model menus keep their picks: every
+    set's (a packaged Desktop's two on Windows) and the copy's."""
+    from .agents import desktop_dirs
+    roots: list[Path] = []
+    for found in desktop_dirs.sets():
+        if found.three_p not in roots:
+            roots.append(found.three_p)
+    copy = desktop_dirs.isolated()
     if copy is not None and copy.is_dir():
         roots.append(copy)  # the copy in a folder of its own
     return roots
@@ -717,6 +742,15 @@ def move(asked: str, body: dict[str, Any], *, by_claude_code: bool, by_subagent:
         return asked
 
 
+def kept_off(headers: Mapping[str, str], pick: str) -> str:
+    """Why the subagent pick ``pick`` is kept and the turn served on the model
+    asked (magpie ``desktopSubagentPick``'s ``Kept``): the model is turned
+    off, not served now, or the request's key may not use it; ``""`` when
+    the turn moves to it."""
+    from .key_scope import key_allows
+    return key_allows(headers, pick)
+
+
 def shape(body: Any, headers: Mapping[str, str]) -> Any:
     """A Desktop Messages request put on the model meant, before it is read."""
     if not isinstance(body, dict) or not isinstance(body.get("model"), str):
@@ -734,8 +768,10 @@ def shape(body: Any, headers: Mapping[str, str]) -> Any:
     if sub and has_tools(body) and not helper:
         # every subagent turn on the model picked for subagents (magpie desktopSubagentPick)
         pick = picks.get("subagent_model") or ""
-        if pick and _serves(pick, rows):
+        if pick and _serves(pick, rows) and not kept_off(headers, pick):
             to = pick
+        # a pick kept off the model it names leaves the turn on the model
+        # asked; its effort applies all the same (magpie desktopSubagentEffort)
         effort = picks.get("subagent_effort") or ""
         if effort in EFFORTS:
             config = dict(body.get("output_config") or {}) if isinstance(body.get("output_config"), dict) else {}

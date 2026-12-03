@@ -28,6 +28,7 @@ Api = str  # KnownApi or arbitrary string
 
 KnownProvider = Literal[
     "amazon-bedrock",
+    "amazon-bedrock-mantle",
     "anthropic",
     "google",
     "gemini-subscription",
@@ -138,6 +139,11 @@ class StreamOptions(BaseModel):
     # Read via ``opts.get("web_search")``.
     web_search: bool | None = None
     response_format: JsonSchemaOutput | None = None
+    # Sequences the reply stops at, before writing them: Chat Completions'
+    # ``stop``, Anthropic's ``stop_sequences``, Gemini's and Bedrock's
+    # ``stopSequences``. OpenAI's Responses API has none, so it is left out
+    # there. ``None`` = no stop sequences.
+    stop: list[str] | None = None
     # Request-scoped effect retry contract. A key is meaningful only when the
     # resolved provider explicitly advertises support for it.
     supports_idempotency_key: bool = False
@@ -317,6 +323,9 @@ class UserMessage(BaseModel):
     # On a compaction summary rendered as user input: the deferred tools it
     # carries (see ``AssistantMessage.carried_tools``). Never stored.
     carried_tools: list[dict[str, Any]] | None = Field(default=None, exclude=True)
+    # Loop-internal or runtime-injected user notes (e.g. RuntimeNote,
+    # continuation/progress prompts) that are not user turns for compaction boundaries.
+    synthetic_note: bool = Field(default=False, exclude=True)
     timestamp: int  # Unix ms
 
 

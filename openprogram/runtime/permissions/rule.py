@@ -18,6 +18,7 @@ import os
 import re
 import shlex
 import unicodedata
+import urllib.parse
 from dataclasses import dataclass
 from typing import Optional
 
@@ -69,6 +70,7 @@ _PATH_TOOLS = frozenset({
     "list", "list_dir",
     "apply_patch",
 })
+_URL_TOOLS = frozenset({"web_fetch"})
 _PATCH_FILE_PREFIXES = (
     "*** Add File: ",
     "*** Update File: ",
@@ -461,6 +463,10 @@ def parse_command(tool_name: str, args: dict) -> Optional[str]:
         p = args.get("path") or args.get("file_path")
         if p is not None:
             return _canon_path(p)
+    if low in _URL_TOOLS:
+        url = args.get("url")
+        if isinstance(url, str) and url.strip():
+            return _normalize_text(url).strip()
     keyed = _rule_keyed(low)
     if keyed is not None:
         # One approval covers a screen, not one click on it. The tool (for
@@ -622,7 +628,245 @@ def _pattern_spellings(pattern: str) -> list[str]:
     return [pattern]
 
 
+def _extract_substitutions(text: str) -> list[str]:
+    """Return inner strings of ``$(...)`` and `` `...` `` outside single quotes."""
+    found: list[str] = []
+    i = 0
+    n = len(text)
+    in_single = False
+    in_double = False
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and not in_single and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if not in_single:
+            if ch == "$" and i + 1 < n and text[i + 1] == "(":
+                depth = 1
+                j = i + 2
+                s_q = False
+                d_q = False
+                while j < n and depth > 0:
+                    c = text[j]
+                    if c == "\\" and not s_q and j + 1 < n:
+                        j += 2
+                        continue
+                    if c == "'" and not d_q:
+                        s_q = not s_q
+                    elif c == '"' and not s_q:
+                        d_q = not d_q
+                    elif not s_q and not d_q:
+                        if c == "(":
+                            depth += 1
+                        elif c == ")":
+                            depth -= 1
+                    j += 1
+                if depth == 0:
+                    inner = text[i + 2:j - 1]
+                    if inner.strip():
+                        found.append(inner)
+                        found.extend(_extract_substitutions(inner))
+                    i = j
+                    continue
+            if ch == "`":
+                j = i + 1
+                while j < n:
+                    if text[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if text[j] == "`":
+                        break
+                    j += 1
+                if j < n:
+                    inner = text[i + 1:j]
+                    if inner.strip():
+                        found.append(inner)
+                        found.extend(_extract_substitutions(inner))
+                    i = j + 1
+                    continue
+        i += 1
+    return found
+
+
+def _split_shell_statements(command: str) -> list[str]:
+    """Quote-aware statement splitter for deny/ask matching across ``&& || ; | & \\n ( )``."""
+    out: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(command)
+
+    def _flush() -> None:
+        segment = "".join(buf).strip()
+        buf.clear()
+        if segment:
+            out.append(segment)
+
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and not in_single and i + 1 < n:
+            buf.append(command[i:i + 2])
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if command[i:i + 2] in ("&&", "||", "|&"):
+                _flush()
+                i += 2
+                continue
+            if ch in (";", "|", "&", "\n", "\r", "(", ")"):
+                _flush()
+                i += 1
+                continue
+        buf.append(ch)
+        i += 1
+    _flush()
+    return out
+
+
+_WRAPPER_FLAGS_WITH_ARG: dict[str, set[str]] = {
+    "env": _ENV_WITH_ARG,
+    "exec": {"-a"},
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "-n"},
+    "timeout": {"-k", "-s", "--signal", "--kill-after"},
+    "sudo": {"-u", "-g", "-p", "-C", "-h", "-r", "-t", "-U"},
+    "xargs": {"-I", "-i", "-n", "-P", "-L", "-l", "-d", "-E", "-s", "-a"},
+}
+_WRAPPER_COMMANDS = frozenset({
+    "env", "command", "exec", "nohup", "time", "nice", "ionice",
+    "timeout", "sudo", "xargs",
+})
+
+
+def _strip_single_wrapper(tokens: list[str]) -> list[str] | None:
+    """Strip one leading wrapper or env-assignment layer, returning remaining tokens or None."""
+    if not tokens:
+        return None
+    if _assignment_name(tokens[0]) is not None:
+        rest = list(tokens)
+        while rest and _assignment_name(rest[0]) is not None:
+            rest.pop(0)
+        return rest or None
+    cmd_name = os.path.basename(tokens[0]).lower()
+    if cmd_name not in _WRAPPER_COMMANDS:
+        return None
+    rest = tokens[1:]
+    with_arg = _WRAPPER_FLAGS_WITH_ARG.get(cmd_name, set())
+    if cmd_name == "env":
+        if rest and rest[0] == "-S":
+            return rest[1:] or None
+    while rest:
+        tok = rest[0]
+        if tok == "--":
+            rest.pop(0)
+            break
+        if _assignment_name(tok) is not None:
+            rest.pop(0)
+            continue
+        if tok.startswith("--") and "=" in tok:
+            rest.pop(0)
+            continue
+        if tok in with_arg:
+            del rest[:2]
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            rest.pop(0)
+            continue
+        break
+    if cmd_name == "timeout" and rest:
+        # timeout <duration> <command...>
+        rest = rest[1:]
+    return rest or None
+
+
+def _unwrap_segment_candidates(segment: str) -> list[str]:
+    """Emit all candidate command forms (outer, unwrapped wrappers, basename) for deny/ask."""
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(parts: list[str]) -> None:
+        joined = " ".join(parts).strip()
+        if joined and joined not in seen:
+            seen.add(joined)
+            candidates.append(joined)
+        if parts and ("/" in parts[0] or (os.name == "nt" and "\\" in parts[0])):
+            base = os.path.basename(parts[0])
+            if base:
+                base_joined = " ".join([base, *parts[1:]]).strip()
+                if base_joined and base_joined not in seen:
+                    seen.add(base_joined)
+                    candidates.append(base_joined)
+
+    try:
+        tokens = shlex.split(segment, posix=True)
+    except ValueError:
+        tokens = segment.split()
+    if not tokens:
+        return candidates
+
+    cur: list[str] | None = tokens
+    for _ in range(8):
+        if not cur:
+            break
+        _add(cur)
+        cur = _strip_single_wrapper(cur)
+    return candidates
+
+
+def _shell_deny_candidates(value: str) -> list[str]:
+    """All normalized command segments extracted from ``value`` for deny/ask matching."""
+    raw = value[len(_COMPLEX_SHELL_PREFIX):] if value.startswith(_COMPLEX_SHELL_PREFIX) else value
+    queue = [raw, *_extract_substitutions(raw)]
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for item in queue:
+        for stmt in _split_shell_statements(item):
+            for cand in _unwrap_segment_candidates(stmt):
+                if cand not in seen:
+                    seen.add(cand)
+                    candidates.append(cand)
+    return candidates
+
+
+def _domain_matches(pattern: str, value: str) -> bool:
+    """Match ``domain:<host>`` (or ``domain:*.host``) against a normalized URL."""
+    wanted = pattern[len("domain:"):].strip().lower().rstrip(".")
+    if not wanted:
+        return False
+    try:
+        host = (urllib.parse.urlsplit(value).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if any(ch in wanted for ch in "*?["):
+        return fnmatch.fnmatchcase(host, wanted)
+    return host == wanted or host.endswith("." + wanted)
+
+
 def _match_one(pattern: str, value: str, *, allow: bool) -> bool:
+    if pattern[:7].lower() == "domain:":
+        return _domain_matches(pattern, value)
+
     if pattern.endswith(":*"):
         prefix = pattern[:-2]
         candidate = _effective_shell_command(value, allow=allow)
@@ -630,11 +874,16 @@ def _match_one(pattern: str, value: str, *, allow: bool) -> bool:
             return True
         if allow:
             return False
+        wanted = prefix.casefold()
+        for seg in _shell_deny_candidates(value):
+            low_seg = seg.casefold()
+            if low_seg == wanted or low_seg.startswith(wanted + " "):
+                return True
         # A value that is not a command (``app grandma's notes``, ``app notes & co``)
         # may not survive shell parsing or come back quoted; deny and ask also
         # read it as words. This only widens them: a parsed command that failed
         # starts with a marker no rule names.
-        text, wanted = value.casefold(), prefix.casefold()
+        text = value.casefold()
         return text == wanted or text.startswith(wanted + " ")
 
     def _cmp(pat: str, val: str) -> bool:
@@ -672,8 +921,12 @@ def _match_one(pattern: str, value: str, *, allow: bool) -> bool:
         pat for spelling in spellings
         for pat in (spelling, _realpath_glob_pattern(spelling))
     ]
+    deny_inputs = _deny_values(value)
+    if value.startswith(_COMPLEX_SHELL_PREFIX):
+        raw_complex = value[len(_COMPLEX_SHELL_PREFIX):]
+        deny_inputs = [*deny_inputs, raw_complex, *_shell_deny_candidates(value)]
     for pat in patterns:
-        for val in _deny_values(value):
+        for val in deny_inputs:
             key = (pat.casefold(), val.casefold())
             if key in seen:
                 continue

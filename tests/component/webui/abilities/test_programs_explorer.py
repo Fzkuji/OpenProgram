@@ -146,7 +146,7 @@ def test_installed_programs_are_applications(tmp_path: Path, monkeypatch) -> Non
     _write(user_root / "weekly_report" / "__init__.py", "")
     _write(user_root / "weekly_report" / "steps.py", "def gather():\n    return []\n")
     calculator = tmp_path / "examples" / "calculator"
-    _write(calculator / "application.json", '{"id": "example.calculator", "title": "Calculator", "version": "2.0.0", "icon": "calculator", "description": "Adds numbers."}')
+    _write(calculator / "application.json", '{"id": "example.calculator", "title": "Calculator", "version": "2.0.0", "icon": "calculator", "description": "Adds numbers.", "title_zh": "计算器", "description_zh": "做加法。"}')
     _write(calculator / "backend.py", "def add(a, b):\n    return a + b\n")
     inner = user_root / "weekly_report" / "app"
     _write(inner / "application.json", '{"id": "local.weekly-report", "title": "Weekly report", "icon": "calendar", "description": "Drafts weekly reports."}')
@@ -234,6 +234,8 @@ def test_installed_programs_are_applications(tmp_path: Path, monkeypatch) -> Non
     assert (calculator_entry["description"], calculator_entry["icon"], calculator_entry["version"]) == (
         "Adds numbers.", "calculator", "2.0.0",
     )
+    assert (calculator_entry["title_zh"], calculator_entry["description_zh"]) == ("计算器", "做加法。")
+    assert "title_zh" not in package
     assert calculator_entry["agent_entries"] == []
     harness_title = {entry["name"]: entry for entry in _listing(client, "applications")}["gallery_harness"]["title"]
     assert harness_title == "gallery_harness"

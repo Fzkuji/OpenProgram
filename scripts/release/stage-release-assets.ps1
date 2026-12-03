@@ -133,9 +133,10 @@ Get-ChildItem -LiteralPath $SourceDir -Force |
 New-Item -ItemType Directory -Path $DocsTargetDir -Force | Out-Null
 Get-ChildItem -LiteralPath $DocsSourceDir -Force |
     Copy-Item -Destination $DocsTargetDir -Recurse -Force
-# The design pages are engineering records (66 MB); the App sends a reader
-# who follows a link to one to the public site instead.
-Remove-Item -LiteralPath (Join-Path $DocsTargetDir "reference\design") -Recurse -Force -ErrorAction SilentlyContinue
+# The design pages (66 MB) and the media only the public site and the README
+# show (about 60 MB) stay out of the App; a link to a design page goes to the
+# public site.
+Invoke-Native $Python (Join-Path $PSScriptRoot "prune-bundled-docs.py") $DocsTargetDir
 
 if ($NodeModules) {
     # A version carries its terminal UI inside the bundle it is staged with.

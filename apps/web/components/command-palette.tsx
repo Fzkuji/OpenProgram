@@ -12,11 +12,14 @@ import {
   Bot,
   Brain,
   CalendarDays,
+  Code2,
   Cpu,
   FolderKanban,
   History,
   MessageSquare,
   MessageSquarePlus,
+  Plug,
+  Puzzle,
   Settings,
   type LucideProps,
 } from "lucide-react";
@@ -78,9 +81,12 @@ export function CommandPalette() {
     [open, conversations],
   );
 
-  const pages: Array<{ id: string; label: string; path: string; icon: Icon }> = [
+  const pages: Array<{ id: string; label: string; path: string; icon: Icon; keywords?: string[] }> = [
     { id: "agents", label: t("nav.agents"), path: "/agents", icon: Bot },
+    { id: "programs", label: text("Programs", "程序"), path: "/programs", icon: Code2, keywords: ["programs", "程序"] },
     { id: "skills", label: t("nav.skills"), path: "/skills", icon: Cpu },
+    { id: "mcp", label: "MCP", path: "/mcp", icon: Plug, keywords: ["mcp"] },
+    { id: "plugins", label: text("Plugins", "插件"), path: "/plugins", icon: Puzzle, keywords: ["plugins", "插件"] },
     { id: "applications", label: text("Applications", "应用"), path: "/applications", icon: Blocks },
     { id: "projects", label: t("nav.projects"), path: "/projects", icon: FolderKanban },
     { id: "history", label: t("nav.history"), path: "/chats", icon: History },
@@ -118,7 +124,7 @@ export function CommandPalette() {
               <CommandItem
                 key={page.id}
                 value={`page:${page.id}`}
-                keywords={[page.label, page.id]}
+                keywords={[page.label, page.id, ...(page.keywords ?? [])]}
                 onSelect={() => run(() => navigate(page.path))}
               >
                 <page.icon />

@@ -69,3 +69,34 @@ test("Enter in the slash menu runs the fully typed command, not the first match"
   });
   assert.deepEqual(picked, ["/new"]);
 });
+
+test("Enter on a bare / picks nothing until a command is named or highlighted", () => {
+  const picked = [];
+  const options = (activeIndex) => ({
+    input: "/",
+    slash: { visible: true, closing: false, activeIndex, matches: [{ name: "/compact" }, { name: "/clear" }] },
+    selectSlashCommand: cmd => picked.push(cmd.name),
+  });
+  const result = keydown({}, options(-1));
+  assert.deepEqual([picked, result.modes, result.prevented], [[], [], true]);
+  keydown({}, options(1));
+  assert.deepEqual(picked, ["/clear"]);
+});
+
+test("a slash menu fading out lets Up recall history and Return submit", () => {
+  const recalled = [];
+  const picked = [];
+  const options = {
+    input: "/skill ",
+    slash: { visible: true, closing: true, activeIndex: -1, matches: [{ name: "/skill" }] },
+    selectSlashCommand: cmd => picked.push(cmd.name),
+    historyRecall: { historyIndex: -1, setHistoryIndex() {}, recallPrevious: () => { recalled.push("up"); return true; }, recallNext() {} },
+  };
+  keydown({ key: "ArrowUp", currentTarget: { selectionStart: 0, selectionEnd: 0 } }, options);
+  assert.deepEqual(recalled, ["up"]);
+  const result = keydown({}, options);
+  assert.deepEqual([picked, result.modes], [[], ["steer"]]);
+  recalled.length = 0;
+  keydown({ key: "ArrowUp" }, { ...options, slash: { ...options.slash, closing: false, move() {} } });
+  assert.deepEqual(recalled, [], "an open menu keeps the arrows");
+});

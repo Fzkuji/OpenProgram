@@ -74,7 +74,7 @@ def _move_way_keys(store) -> None:
                 value = row["payload"]["auth_value"].strip()
                 moved[row.get("id")] = store.add_company_key(
                     company, value, label=row.get("label") or "", source=row.get("source") or "web",
-                    key_id=row.get("id") or "")
+                    key_id=row.get("id") or "", added_via=provider)
 
         def _strip(raw):
             d = json.loads(raw) if raw else {}

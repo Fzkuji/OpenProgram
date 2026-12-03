@@ -6,23 +6,10 @@ from pathlib import Path
 import sys
 
 from openprogram.runtime.permissions.modes import PermissionRules
+from openprogram.runtime.permissions.policy import explain_rules
 from openprogram.runtime.permissions.rule import parse_rule
 
 _DECISIONS = {'deny', 'ask', 'allow', 'unmatched'}
-
-
-def explain_rules(rules, tool_name: str, args: dict) -> dict:
-    """Diagnose existing enforcement without changing its implementation."""
-    from openprogram.runtime.permissions.policy import match_rule
-    matches = []
-    for decision in ('deny', 'ask', 'allow'):
-        for raw in getattr(rules, decision):
-            single = PermissionRules(**{decision: [raw]})
-            if match_rule(single, tool_name, args)[0] == decision:
-                matches.append({'decision': decision, 'rule': raw})
-    winning, _rule = match_rule(rules, tool_name, args)
-    return {'scope': 'permission_rules', 'tool': tool_name,
-            'decision': winning or 'unmatched', 'matches': matches}
 
 
 def _rules(path):
@@ -48,13 +35,104 @@ def _case(rules, tool, args, expected=None):
     return result
 
 
+def _live_rules(args) -> PermissionRules:
+    from openprogram.runtime.permissions.rule import load_merged_rules
+    from openprogram.state.config import read_config
+    from openprogram.state.store.project import project_store as _projects
+
+    use_global = bool(getattr(args, "use_global", False))
+    project_id = getattr(args, "project", None)
+    session_id = getattr(args, "session", None)
+    if session_id:
+        return load_merged_rules(session_id)
+
+    merged = PermissionRules()
+    cfg = read_config() or {}
+    tools_cfg = cfg.get("tools") if isinstance(cfg, dict) else {}
+    g_raw = tools_cfg.get("permission_rules") if isinstance(tools_cfg, dict) else {}
+    if isinstance(g_raw, dict):
+        for k in ("allow", "deny", "ask"):
+            getattr(merged, k).extend(str(item) for item in (g_raw.get(k) or []) if str(item))
+
+    if project_id and not use_global:
+        if _projects.get_project(project_id) is None:
+            raise ValueError(f"Project not found: {project_id}")
+        p_raw = (_projects.load_project_settings(project_id).get("permission_rules") or {})
+        if isinstance(p_raw, dict):
+            for k in ("allow", "deny", "ask"):
+                getattr(merged, k).extend(str(item) for item in (p_raw.get(k) or []) if str(item))
+    return merged
+
+
 def run(args) -> int:
     try:
-        rules = _rules(args.rules)
-        if args.permission_action == 'check':
+        action = args.permission_action
+        if action == 'presets':
+            from openprogram.runtime.permissions.presets import list_presets
+            print(json.dumps({'scope': 'permission_rules', 'presets': list_presets()}, ensure_ascii=False, indent=2))
+            return 0
+        if action == 'status':
+            from openprogram.runtime.permissions.audit import security_posture_summary
+            print(json.dumps({'scope': 'security_posture', **security_posture_summary()}, ensure_ascii=False, indent=2))
+            return 0
+        if action == 'audit':
+            from openprogram.runtime.permissions.audit import read_security_audit_events
+            limit = int(getattr(args, 'limit', 50) or 50)
+            sid = getattr(args, 'session', None)
+            print(json.dumps({
+                'scope': 'security_audit',
+                'events': read_security_audit_events(limit=limit, session_id=sid),
+            }, ensure_ascii=False, indent=2))
+            return 0
+        if action == 'apply-preset':
+            from openprogram.runtime.permissions.presets import merge_preset_rules
+            from openprogram.state.config import read_config, update_config
+            from openprogram.state.store.project import project_store as _projects
+
+            project_id = getattr(args, 'project', None)
+            use_global = bool(getattr(args, 'use_global', False)) or not project_id
+            if not use_global:
+                if _projects.get_project(project_id) is None:
+                    raise ValueError(f'Project not found: {project_id}')
+                settings = _projects.load_project_settings(project_id)
+                merged, added_count = merge_preset_rules(settings.get('permission_rules'), args.preset_id)
+                settings['permission_rules'] = merged
+                _projects.save_project_settings(project_id, settings)
+                scope_label = f'project:{project_id}'
+            else:
+                cfg = read_config() or {}
+                tools_cfg = cfg.get('tools') if isinstance(cfg, dict) else {}
+                existing = tools_cfg.get('permission_rules') if isinstance(tools_cfg, dict) else {}
+                merged, added_count = merge_preset_rules(existing, args.preset_id)
+
+                def _mutate(doc: dict) -> None:
+                    tools = doc.get('tools')
+                    if not isinstance(tools, dict):
+                        tools = {}
+                        doc['tools'] = tools
+                    tools['permission_rules'] = merged
+
+                update_config(_mutate)
+                scope_label = 'global'
+            print(json.dumps({
+                'scope': scope_label,
+                'preset_id': args.preset_id,
+                'added_count': added_count,
+                'rules': merged,
+            }, ensure_ascii=False, indent=2))
+            return 0
+
+        if action == 'check':
+            if getattr(args, 'rules', None):
+                rules = _rules(args.rules)
+            elif getattr(args, 'use_global', False) or getattr(args, 'project', None) or getattr(args, 'session', None):
+                rules = _live_rules(args)
+            else:
+                raise ValueError('provide --rules FILE, or one of --global / --project / --session')
             result = _case(rules, args.tool, json.loads(args.args), args.expect)
             ok = result.get('passed', True)
         else:
+            rules = _rules(args.rules)
             cases = json.loads(Path(args.cases).read_text(encoding='utf-8'))
             if not isinstance(cases, list) or not cases:
                 raise ValueError('cases must be a nonempty JSON array')

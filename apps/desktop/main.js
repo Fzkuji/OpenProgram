@@ -131,6 +131,56 @@ const START_URL =
   process.env.OPENPROGRAM_DESKTOP_URL || `http://127.0.0.1:${WEB_PORT}/chat`;
 const UI_ORIGIN = new URL(START_URL).origin;
 const selfUpdateReopen = createSelfUpdateReopen({ argv: process.argv, origin: UI_ORIGIN });
+const OPEN_SESSION_FLAG = "--open-session=";
+const OPEN_SESSION_ID = /^[A-Za-z0-9_-]{1,256}$/;
+
+function parseOpenSessionArg(argv) {
+  if (!Array.isArray(argv)) return null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (typeof arg !== "string") continue;
+    let candidate = null;
+    if (arg.startsWith(OPEN_SESSION_FLAG)) {
+      candidate = arg.slice(OPEN_SESSION_FLAG.length);
+    } else if (arg === "--open-session" && typeof argv[i + 1] === "string") {
+      candidate = argv[i + 1];
+    }
+    if (candidate && OPEN_SESSION_ID.test(candidate)) return candidate;
+  }
+  return null;
+}
+
+let pendingOpenSessionId = parseOpenSessionArg(process.argv);
+
+function applyPendingOpenSession(ctx, startUrl) {
+  if (ctx.id !== "main" || !pendingOpenSessionId || isErrorPageUrl(startUrl)) return startUrl;
+  try {
+    const parsed = new URL(startUrl);
+    if (parsed.origin === UI_ORIGIN && (parsed.pathname === "/" || parsed.pathname === "/chat")) {
+      parsed.pathname = "/chat";
+      parsed.searchParams.set("open_session", pendingOpenSessionId);
+      pendingOpenSessionId = null;
+      return parsed.toString();
+    }
+  } catch {
+    /* keep original startUrl */
+  }
+  return startUrl;
+}
+
+function openSessionInMainWindow(sessionId) {
+  if (!sessionId || !OPEN_SESSION_ID.test(sessionId)) return;
+  const win = windows.get("main")?.win || BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed());
+  if (win && !win.isDestroyed() && !isErrorPageUrl(win.webContents.getURL?.())) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.send("attention:open-session", sessionId);
+    pendingOpenSessionId = null;
+    return;
+  }
+  pendingOpenSessionId = sessionId;
+}
 const HEALTH_URL = new URL("/healthz", START_URL).toString();
 const WORKER_COMMAND = "openprogram worker start";
 // A worker boot takes a couple of seconds; a probe of a port nobody listens
@@ -202,8 +252,30 @@ function updateFileFilters() {
  * ``--prepare`` downloads, builds and tries the update and stops before the
  * switch; without it a prepared update is switched to.
  */
-function runVersionStoreUpdate(extraArgs = [], updateChannel = "stable") {
+function runVersionStoreUpdate(extraArgs = [], updateChannel = "stable", { versionId = null } = {}) {
   const launch = shellContext.resolveWorker();
+  // Restart to update switches with the prepared version's own updater, so a
+  // fix to switching reaches the update that brings it. That version's Python
+  // failing to answer at all falls back to this version's.
+  const candidate = versionId && candidatePython(versionId);
+  if (candidate) {
+    const ownUpdater = () => spawnUpgrade(launch, extraArgs, updateChannel);
+    return spawnUpgrade({ ...launch, authCommand: candidate }, extraArgs, updateChannel)
+      .then((outcome) => (outcome.answered ? outcome : ownUpdater()), ownUpdater);
+  }
+  return spawnUpgrade(launch, extraArgs, updateChannel);
+}
+
+/** The Python of a sealed version on this computer, or null. */
+function candidatePython(versionId) {
+  if (!shellContext?.runtimeRoot || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(versionId)) return null;
+  const python = process.platform === "win32"
+    ? path.join(shellContext.runtimeRoot, "versions", versionId, "venv", "Scripts", "python.exe")
+    : path.join(shellContext.runtimeRoot, "versions", versionId, "venv", "bin", "python");
+  return fs.existsSync(python) ? python : null;
+}
+
+function spawnUpgrade(launch, extraArgs, updateChannel) {
   const env = { ...process.env, ...webPort.workerPortEnv(WEB_PORT_CHOICE), ...launch.env };
   // The worker lists this App among the version store's users, so the last
   // uninstaller knows whether the store is still needed; the updater also
@@ -219,14 +291,22 @@ function runVersionStoreUpdate(extraArgs = [], updateChannel = "stable") {
   else delete env.OPENPROGRAM_UPDATE_POINTER;
   return new Promise((resolve, reject) => {
     let output = "";
+    // Only the tail of stderr is kept: its last line says why an update stopped.
+    let errorOutput = "";
     const child = spawn(launch.authCommand, [...launch.authArgs, "upgrade", ...extraArgs, "--json"], {
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
       env,
       windowsHide: process.platform === "win32",
     });
     child.stdout.on("data", (data) => { output += data; });
+    child.stderr.on("data", (data) => { errorOutput = (errorOutput + data).slice(-8192); });
     child.on("error", reject);
-    child.on("close", (code) => resolve(parseUpgradeOutcome(output, code)));
+    child.on("close", (code) => {
+      const outcome = parseUpgradeOutcome(output, code, errorOutput);
+      // Whether the updater got as far as reporting: a JSON line of its own.
+      Object.defineProperty(outcome, "answered", { value: /^\s*\{/.test(String(output).trim().split(/\r?\n/).at(-1) || "") });
+      resolve(outcome);
+    });
   });
 }
 
@@ -262,7 +342,7 @@ function initializeDesktopUpdates() {
     windowsLine: readLine,
     versionStore,
     readCurrentVersion: versionStore ? runningReleaseVersion : null,
-    applyVersionUpdate: versionStore ? (channel) => runVersionStoreUpdate([], channel) : null,
+    applyVersionUpdate: versionStore ? (channel, options) => runVersionStoreUpdate([], channel, options) : null,
     prepareVersionUpdate: versionStore ? (channel) => runVersionStoreUpdate(["--prepare"], channel) : null,
     // After the switch the new version's own App code runs from the next start.
     pictureWindow: captureUpdateSnapshot,
@@ -276,6 +356,8 @@ function initializeDesktopUpdates() {
       ? () => readRunningBuild(shellContext.runtimeRoot, shellContext.versionId, shellContext.shellCompat || null)
       : null,
     shellSwap: versionStore ? desktopShellSwap(appImage) : null,
+    // The App shell's own full update, which needs nothing from this version (shell/full-update.js).
+    fullUpdate: shellContext?.fullUpdate || null,
     chooseSavePath: async (name) => {
       const result = await dialog.showSaveDialog({
         title: "Download OpenProgram Update",
@@ -864,7 +946,7 @@ async function runWindowRecoveryProbe(ctx) {
   } else if (action === "load" && !ctx.win.isDestroyed()) {
     if (state.timer !== null) clearInterval(state.timer);
     state.timer = null;
-    const startUrl = await selfUpdateReopen.resolveStartUrl(ctx, authenticated);
+    const startUrl = applyPendingOpenSession(ctx, await selfUpdateReopen.resolveStartUrl(ctx, authenticated));
     if (!ctx.win.isDestroyed()) void ctx.win.loadURL(startUrl).catch(() => {});
   }
 }
@@ -2302,7 +2384,10 @@ async function createWindow(options = {}) {
   win.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
     if (isMainFrame) selfUpdateReopen.observeNavigation(ctx, url);
   });
-  const startUrl = await selfUpdateReopen.resolveStartUrl(ctx, await resolveStartUrl());
+  const rawStartUrl = await selfUpdateReopen.resolveStartUrl(ctx, await resolveStartUrl());
+  const startUrl = typeof applyPendingOpenSession === "function"
+    ? applyPendingOpenSession(ctx, rawStartUrl)
+    : rawStartUrl;
   if (windowId === "main") startupTiming.mark("start-url");
   void win.loadURL(startUrl).catch(() => {});
   if (isErrorPageUrl(startUrl)) {
@@ -2469,6 +2554,10 @@ const registerMainWindow = () => registerSingleMainWindow({
   ensureMainWindow,
   afterFirstWindow: reopenSessionWindows,
   recoverErroredWindows,
+  onSecondInstance: (argv) => {
+    const sid = parseOpenSessionArg(argv);
+    if (sid) openSessionInMainWindow(sid);
+  },
   singleInstance: !trialSandbox.inTrial(),
   async onReady() {
     startupTiming.mark("app-ready");

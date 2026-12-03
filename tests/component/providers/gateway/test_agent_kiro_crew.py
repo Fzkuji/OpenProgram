@@ -14,8 +14,8 @@ from openprogram.models.gateway.agents import kiro_crew
 @pytest.fixture
 def crew(tmp_path, monkeypatch):
     import openprogram.models.gateway.agents as registry
-    if "kiro_crew" not in registry.MODULES:
-        monkeypatch.setattr(registry, "MODULES", (*registry.MODULES, "kiro_crew"))
+    from openprogram.models.gateway.agents import claude_code, codex
+    monkeypatch.setattr(registry, "all_agents", lambda: [kiro_crew.agent(), codex.agent(), claude_code.agent()])
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
     monkeypatch.setattr("openprogram.models.gateway.address.worker_base_url", lambda stable=False: "http://127.0.0.1:18100")
@@ -23,9 +23,12 @@ def crew(tmp_path, monkeypatch):
                         lambda: [{"id": "deepseek/deepseek-chat", "name": "DS", "provider": "deepseek"}])
     (tmp_path / "crew").mkdir()
     on: set[str] = set()
+    marked: set[str] = set()
     joined: list[tuple[str, str]] = []
-    left: list[str] = []
+    left: list[tuple[str, dict]] = []
     monkeypatch.setattr(kiro_crew, "wired", lambda agent_id: agent_id in on)
+    monkeypatch.setattr(kiro_crew, "still_joined", lambda agent_id: agent_id in marked)
+    monkeypatch.setattr(kiro_crew, "settings_before", lambda agent_id: {"model": "mine/own", "terminal": False})
     monkeypatch.setattr(kiro_crew, "has_adapter", lambda h: True)
 
     def join(agent_id, model):
@@ -33,14 +36,16 @@ def crew(tmp_path, monkeypatch):
             return False
         joined.append((agent_id, model))
         on.add(agent_id)
+        marked.add(agent_id)
         return True
 
-    def leave(agent_id):
-        left.append(agent_id)
+    def leave(agent_id, before):
+        left.append((agent_id, before))
         on.discard(agent_id)
+        marked.discard(agent_id)
     monkeypatch.setattr(kiro_crew, "join", join)
     monkeypatch.setattr(kiro_crew, "leave", leave)
-    return {"dir": tmp_path / "crew", "on": on, "joined": joined, "left": left}
+    return {"dir": tmp_path / "crew", "on": on, "marked": marked, "joined": joined, "left": left}
 
 
 MODEL = {"model": "deepseek/deepseek-chat"}
@@ -131,8 +136,74 @@ def test_connects_its_harness_and_takes_it_off_again(crew) -> None:
     assert crew["joined"] == [("claude_code", "deepseek/deepseek-chat")]
     assert "connected Claude Code too" in engine.status("kiro_crew")["notice"]
     engine.disconnect("kiro_crew")
-    assert crew["left"] == ["claude_code"]
+    assert crew["left"] == [("claude_code", {"model": "mine/own", "terminal": False})]
     assert json.loads(path.read_text()) == {"agent": {"acp_backend": "claude"}}
+
+
+def test_a_harness_the_user_disconnected_since_is_theirs(crew) -> None:
+    """magpie kiroCrewUserLeft: the user disconnecting the joined harness
+    themselves forgets that Kiro Crew put it on; connected again after, it
+    stays on when Kiro Crew is disconnected."""
+    from openprogram.models.gateway.agents import engine
+    (crew["dir"] / "config.json").write_text('{"agent": {"acp_backend": "claude"}}')
+    engine.connect("kiro_crew", MODEL)
+    assert "connected Claude Code too" in engine.status("kiro_crew")["notice"]
+    # the user disconnects Claude Code, then connects it again themselves
+    crew["on"].discard("claude_code")
+    crew["marked"].discard("claude_code")
+    crew["on"].add("claude_code")
+    assert "connected Claude Code too" not in engine.status("kiro_crew")["notice"]
+    engine.disconnect("kiro_crew")
+    assert crew["left"] == []
+    assert "claude_code" in crew["on"]
+
+
+def test_a_broken_config_joins_nothing(crew) -> None:
+    from openprogram.models.gateway.agents import engine
+    (crew["dir"] / "config.json").write_text('{"agent": ')
+    with pytest.raises(engine.AgentConfigError):
+        engine.connect("kiro_crew", MODEL)
+    assert crew["joined"] == []
+
+
+def test_the_joined_mark_lives_in_the_harness_record(crew) -> None:
+    """The real mark: Kiro Crew's join records itself in the harness agent's
+    own stash record, which the harness's disconnect forgets."""
+    from openprogram.models.gateway import stash
+    stash.put("codex", {"files": {}, "values": {"model": "a/b"}})
+    assert not kiro_crew._still_joined("codex")
+    stash.update("codex", **{kiro_crew.JOINED_BY: "kiro_crew"})
+    assert kiro_crew._still_joined("codex")
+    stash.update("codex", values={"model": "a/c"})  # a reseat keeps it
+    assert kiro_crew._still_joined("codex")
+    stash.forget("codex")  # the user's disconnect
+    assert not kiro_crew._still_joined("codex")
+
+
+def test_leave_puts_the_harness_settings_back(crew, monkeypatch) -> None:
+    """magpie keeps the user's own earlier disconnect of the joined harness:
+    its OpenProgram settings go back as they were, a model picked since kept."""
+    from openprogram.models.gateway import stash
+    from openprogram.models.gateway.agents import engine
+    saved: dict[str, object] = {"harnesses.codex.model": "deepseek/deepseek-chat", "harnesses.codex.terminal": True}
+    monkeypatch.setattr("openprogram.state.settings.setting_value", lambda key: saved.get(key))
+    monkeypatch.setattr("openprogram.state.settings.set_setting", lambda key, value: saved.__setitem__(key, value) or {})
+    gone: list[str] = []
+    monkeypatch.setattr(engine, "disconnect", lambda agent_id: gone.append(agent_id) or {})
+    monkeypatch.setattr(kiro_crew, "wired", lambda agent_id: True)
+    stash.put("codex", {"files": {}, "values": {"model": "deepseek/deepseek-chat"}})
+    kiro_crew._leave("codex", {"model": "openai/gpt-5", "terminal": False})
+    assert gone == ["codex"]
+    assert saved == {"harnesses.codex.model": "openai/gpt-5", "harnesses.codex.terminal": False}
+    saved.update({"harnesses.codex.model": "anthropic/claude", "harnesses.codex.terminal": True})
+    kiro_crew._leave("codex", {"model": "openai/gpt-5", "terminal": False})
+    assert saved["harnesses.codex.model"] == "anthropic/claude"
+
+
+def test_notice_off_says_the_pin(crew) -> None:
+    from openprogram.models.gateway.agents import find
+    (crew["dir"] / "config.local.json").write_text('{"agent": {"acp_backend": "kas"}}')
+    assert "config.local.json" in find("kiro_crew").notice_off()
 
 
 def test_a_harness_connected_before_stays(crew) -> None:

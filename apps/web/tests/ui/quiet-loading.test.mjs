@@ -36,6 +36,9 @@ describe("waiting says nothing", () => {
     assert.equal(named.getAttribute("role"), "status");
     assert.equal(named.getAttribute("aria-label"), "Importing");
     assert.equal(named.getAttribute("aria-hidden"), null);
+    // An HTML element turns, so the browser turns it off the main thread.
+    assert.equal(plain.tagName, "SPAN");
+    assert.match(plain.className, /animate-spin/);
     await view.unmount();
   });
 });

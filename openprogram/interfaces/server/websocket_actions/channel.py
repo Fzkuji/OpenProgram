@@ -89,7 +89,11 @@ async def handle_add_channel_account(ws, cmd: dict):
             "data": {"ok": False, "error": "channel/account_id/token required"},
         }))
         return
-    _acc.create(ch, acct_id)
+    try:
+        _acc.create(ch, acct_id)
+    except ValueError:
+        # already exists — fall through to credential update
+        pass
     creds = {"bot_token": token}
     _acc.save_credentials(ch, acct_id, creds)
     await ws.send_text(json.dumps({
@@ -138,7 +142,11 @@ async def handle_add_binding(ws, cmd: dict):
     if cmd.get("account_id"):
         match["account_id"] = cmd["account_id"]
     if cmd.get("peer"):
-        match["peer"] = cmd["peer"]
+        peer = cmd["peer"]
+        match["peer"] = peer if isinstance(peer, dict) else {
+            "kind": cmd.get("peer_kind") or "direct",
+            "id": str(peer),
+        }
     entry = _bindings_mod.add(cmd.get("agent_id") or "", match)
     if current_worker_pid() is None:
         spawn_detached()

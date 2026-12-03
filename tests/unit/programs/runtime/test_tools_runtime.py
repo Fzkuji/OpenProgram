@@ -634,7 +634,7 @@ def test_agentic_subprocess_failure_reaches_agent_loop_as_typed_error(
     from openprogram.runtime.conversation.turn_runtime.runtime_attach import (
         _wrap_agentic_runtime_block,
     )
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.models.providers.types import AgentTool
     from openprogram.models.providers.types import (
         AssistantMessage,
@@ -751,7 +751,7 @@ def test_worker_resident_agentic_tool_does_not_spawn(monkeypatch) -> None:
     from openprogram.runtime.conversation.turn_runtime.runtime_attach import (
         _wrap_agentic_runtime_block,
     )
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.models.providers.types import AgentTool
 
     class FakeDB:
@@ -829,9 +829,9 @@ def test_gui_agent_parent_cleanup_failure_reaches_message_result(
     from openprogram.runtime.conversation.turn_runtime.runtime_attach import (
         _wrap_agentic_runtime_block,
     )
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.models.providers.types import AgentTool
-    from openprogram.runtime.agent.call_state import create_pending_call_node
+    from openprogram.runtime.agent.scopes.state import create_pending_call_node
     from openprogram.state.store import SessionNodeWriter, SessionStore
 
     store = SessionStore(tmp_path / "sessions-git")
@@ -943,7 +943,7 @@ def test_gui_agent_parent_cleanup_failure_reaches_message_result(
 
 
 def test_approval_wrapper_preserves_worker_resident_marker() -> None:
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
     from openprogram.models.providers.types import AgentTool
 
@@ -1449,7 +1449,7 @@ def test_exposure_disabled_via_monkeypatch(monkeypatch: pytest.MonkeyPatch) -> N
 @pytest.mark.parametrize("live_permission", [True, False])
 def test_dispatcher_wrappers_preserve_tool_dag_exposure(expose, live_permission):
     from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_agentic_runtime_block
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
     from openprogram.models.providers.types import AgentTool
 

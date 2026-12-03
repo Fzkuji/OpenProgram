@@ -1,0 +1,251 @@
+"""Optional desktop defaults that follow their corresponding terminal CLI.
+
+Only the source choice (OpenProgram gateway versus the desktop's own native
+source) and its default model follow. Session model choices remain local.
+"""
+from __future__ import annotations
+
+import threading
+from typing import Any
+
+from .engine import AgentConfigError
+
+FOLLOWERS = {
+    "codex": "codex_cli",
+    "claude_desktop": "claude_code",
+    "antigravity": "agy",
+}
+
+_ERRORS: dict[str, str] = {}
+_LOCK = threading.RLock()
+
+
+def source_id(desktop_id: str) -> str | None:
+    return FOLLOWERS.get(desktop_id)
+
+
+def _available(agent_id: str) -> bool:
+    from . import find
+    agent = find(agent_id)
+    if agent is None:
+        return False
+    if agent_id == "agy":
+        try:
+            from .agy import bin_path
+            return bool(bin_path())
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        return bool(agent.installed())
+    except Exception:  # noqa: BLE001 - a missing/unreadable CLI is not available
+        return False
+
+
+def _backup(desktop_id: str) -> dict[str, Any] | None:
+    from openprogram.state.config import read_config
+    value = ((read_config().get("harnesses") or {}).get(desktop_id) or {}).get("follow_cli_backup")
+    return value if isinstance(value, dict) and value.get("source") in {"native", "openprogram"} else None
+
+
+def _save_backup(desktop_id: str, value: dict[str, Any] | None) -> None:
+    from openprogram.state.config import update_config
+
+    def update(cfg: dict) -> None:
+        harnesses = cfg.setdefault("harnesses", {})
+        row = harnesses.setdefault(desktop_id, {})
+        if value is None:
+            row.pop("follow_cli_backup", None)
+            if not row:
+                harnesses.pop(desktop_id, None)
+            if not harnesses:
+                cfg.pop("harnesses", None)
+        else:
+            row["follow_cli_backup"] = value
+
+    update_config(update)
+
+
+def _setting(desktop_id: str) -> bool:
+    from openprogram.state.settings import setting_value
+    return bool(setting_value(f"harnesses.{desktop_id}.follow_cli_enabled"))
+
+
+def _set_setting(desktop_id: str, enabled: bool) -> None:
+    from openprogram.state.settings import set_setting
+    result = set_setting(f"harnesses.{desktop_id}.follow_cli_enabled", enabled)
+    if result.get("error"):
+        raise ValueError(result["error"])
+
+
+def _source_model(source: str, *, release_followed_gateway: bool) -> str:
+    from . import find
+    if source == "agy":
+        from .agy import follow_model
+        return follow_model(release_followed_gateway=release_followed_gateway)
+    agent = find(source)
+    if agent is None:
+        raise ValueError(f"{source} is not available")
+    from .engine import status
+    row = status(source)
+    if row.get("config", {}).get("error"):
+        raise ValueError(f"Could not read {agent.name}'s model source: {row['config']['error']}")
+    if not row.get("config", {}).get("applied"):
+        # The CLI uses its own provider; the desktop must use its own native
+        # provider too. Credentials and vendor-specific config are not copied.
+        return ""
+    model = str((row.get("values") or {}).get("model") or "")
+    if not model or "/" not in model:
+        raise ValueError(f"Could not read {agent.name}'s OpenProgram model")
+    return model
+
+
+def _set_desktop_model(desktop: str, model: str) -> None:
+    from .engine import connect, disconnect, status
+    if not model:
+        row = status(desktop)
+        if row.get("config", {}).get("applied"):
+            disconnect(desktop)
+        return
+    from .lifecycle import options_for
+    row = status(desktop)
+    if row.get("config", {}).get("applied") and (row.get("values") or {}).get("model") == model:
+        return
+    backup = _backup(desktop) or {}
+    values = dict(backup.get("values") or {})
+    values.update(row.get("values") or {})
+    values["model"] = model
+    connect(desktop, values, options=options_for(desktop))
+
+
+def _restore(desktop: str) -> None:
+    from .engine import connect, disconnect, status
+    backup = _backup(desktop)
+    if backup is None:
+        return
+    row = status(desktop)
+    if backup and backup.get("source") == "openprogram" and backup.get("model"):
+        from .lifecycle import options_for
+        values = dict(backup.get("values") or {})
+        values.update(row.get("values") or {})
+        values["model"] = backup["model"]
+        if not row.get("config", {}).get("applied") or (row.get("values") or {}).get("model") != backup["model"]:
+            connect(desktop, values, options=options_for(desktop))
+    elif row.get("config", {}).get("applied"):
+        disconnect(desktop)
+
+
+def _sync(desktop: str, *, release_followed_gateway: bool = False) -> None:
+    source = FOLLOWERS[desktop]
+    if not _available(source):
+        raise ValueError(f"{source} is not installed")
+    model = _source_model(source, release_followed_gateway=release_followed_gateway)
+    _set_desktop_model(desktop, model)
+    _ERRORS.pop(desktop, None)
+
+
+def set_follow(desktop: str, enabled: bool) -> None:
+    """Apply an explicit toggle, retaining the independent source/model."""
+    from .engine import status
+    if desktop not in FOLLOWERS:
+        raise ValueError(f"{desktop} does not support following a CLI")
+    with _LOCK:
+        was_enabled = _setting(desktop)
+        if enabled:
+            if not _available(FOLLOWERS[desktop]):
+                raise ValueError(f"{FOLLOWERS[desktop]} is not installed")
+            if _backup(desktop) is None:
+                row = status(desktop)
+                config = row.get("config", {})
+                model = str((row.get("values") or {}).get("model") or "")
+                _save_backup(desktop, {
+                    "source": "openprogram" if config.get("applied") else "native",
+                    "model": model,
+                    "values": dict(row.get("values") or {}),
+                })
+            try:
+                _set_setting(desktop, True)
+                _sync(desktop)
+            except Exception as exc:
+                _ERRORS[desktop] = str(exc)
+                if not was_enabled:
+                    try:
+                        _restore(desktop)
+                    except Exception:
+                        _set_setting(desktop, False)
+                        raise
+                    else:
+                        _save_backup(desktop, None)
+                        _set_setting(desktop, False)
+                        _ERRORS.pop(desktop, None)
+                raise
+            return
+        if was_enabled:
+            try:
+                _restore(desktop)
+                _set_setting(desktop, False)
+            except Exception as exc:
+                _ERRORS[desktop] = str(exc)
+                raise
+        _save_backup(desktop, None)
+        _ERRORS.pop(desktop, None)
+
+
+def sync_source(source: str) -> list[str]:
+    """Refresh enabled desktop followers after a source CLI setting changes."""
+    refreshed = []
+    with _LOCK:
+        for desktop, source_id_ in FOLLOWERS.items():
+            if source_id_ != source or not _setting(desktop):
+                continue
+            try:
+                _sync(desktop, release_followed_gateway=True)
+                refreshed.append(desktop)
+            except (AgentConfigError, OSError, ValueError) as exc:
+                _ERRORS[desktop] = str(exc)
+    return refreshed
+
+
+def reconcile() -> None:
+    """Reapply saved follows after normal gateway rewire at Worker startup."""
+    with _LOCK:
+        for desktop, source in FOLLOWERS.items():
+            if not _setting(desktop):
+                if _backup(desktop):
+                    try:
+                        _restore(desktop)
+                        _save_backup(desktop, None)
+                        _ERRORS.pop(desktop, None)
+                    except (AgentConfigError, OSError, ValueError) as exc:
+                        _ERRORS[desktop] = str(exc)
+                continue
+            try:
+                _sync(desktop, release_followed_gateway=True)
+            except (AgentConfigError, OSError, ValueError) as exc:
+                _ERRORS[desktop] = str(exc)
+
+
+def row_fields(desktop: str) -> dict[str, Any]:
+    source = FOLLOWERS.get(desktop)
+    if source is None:
+        return {}
+    enabled = _setting(desktop)
+    available = _available(source)
+    if not available and not enabled:
+        return {}
+    fields: dict[str, Any] = {"follow_cli_enabled": _setting(desktop), "follow_cli_source": source}
+    if enabled and not available:
+        fields["follow_cli_error"] = f"{source} is not installed"
+    if desktop in _ERRORS:
+        fields["follow_cli_error"] = _ERRORS[desktop]
+    return fields
+
+
+def remember_independent_fields(desktop: str, values: dict[str, Any]) -> None:
+    """Retain explicit non-model edits while a desktop follows a CLI."""
+    with _LOCK:
+        backup = _backup(desktop)
+        if backup is None or not values:
+            return
+        previous = dict(backup.get("values") or {})
+        previous.update({key: value for key, value in values.items() if key != "model"})
+        _save_backup(desktop, {**backup, "values": previous})

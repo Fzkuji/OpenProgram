@@ -30,7 +30,7 @@ from openprogram.runtime.conversation.turn_runtime.types import (
     EventCallback,
     _subprocess_terminal_status,
 )
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 
 _log = logging.getLogger(__name__)
 
@@ -84,7 +84,7 @@ def _wrap_agentic_runtime_block(
             _call_id as _call_id_var,
             _forced_predecessor as _forced_pred_var,
         )
-        from openprogram.runtime.agent.call_state import (
+        from openprogram.runtime.agent.scopes.state import (
             _forced_node_id as _forced_node_var,
         )
         from openprogram.state.store import SessionNodeWriter

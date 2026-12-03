@@ -3,7 +3,7 @@ import json
 
 from openprogram.interfaces.server.transcript.flat_rows import HTTP_ROW_BYTES
 
-PERMISSION_COMMANDS = {'set_permission', 'add_permission_rule', 'remove_permission_rule'}
+PERMISSION_COMMANDS = {'set_permission', 'add_permission_rule', 'remove_permission_rule', 'apply_permission_preset'}
 
 
 class CommandReply:
@@ -35,8 +35,13 @@ async def invoke(request, name, arguments):
     from openprogram.interfaces.server import server
     from openprogram.interfaces.server.ws_errors import OperationError
     from openprogram.runtime.permissions import refusal
-    if name in PERMISSION_COMMANDS or 'permission_mode' in arguments or (
-            name == 'set_project_config' and arguments.get('key') == 'permission_mode'):
+    setting_key = str(arguments.get('key') or '') if name == 'set_setting' else ''
+    if (name in PERMISSION_COMMANDS
+            or 'permission_mode' in arguments
+            or (name == 'set_project_config' and arguments.get('key') == 'permission_mode')
+            or setting_key == 'tools.default_permission_mode'
+            or setting_key.startswith('tools.permission_rules')
+            or setting_key.startswith('sandbox.')):
         raise refusal.framework_permission_settings(name)
     if name not in commands():
         raise ValueError('unknown_or_internal_framework_command')

@@ -16,6 +16,7 @@ after content streamed ends with an error rather than repeating itself).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any, AsyncIterator
 
@@ -41,13 +42,21 @@ def error_of_message(message: AssistantMessage | None, provider: str = "") -> Ga
 def error_of_exception(exc: BaseException, provider: str = "") -> GatewayError:
     if isinstance(exc, GatewayError):
         return exc
-    try:
-        from openprogram.models.providers.failures.errors import classify_error
-        reason, _ = classify_error(exc)
-        value = reason.value
-    except Exception:  # noqa: BLE001 - classification is best effort
-        value = "unknown"
-    return _error_for(value, str(exc) or type(exc).__name__, provider)
+    from openprogram.models.providers.failures.errors import taxonomy_fields
+
+    reason, _, _ = taxonomy_fields(exc)
+    message = str(exc) or type(exc).__name__
+    body = getattr(exc, "error_text", None)
+    if reason == "invalid" and isinstance(body, str) and body:
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            detail = payload.get("error", payload)
+            if isinstance(detail, dict) and isinstance(detail.get("message"), str):
+                message = detail["message"] or message
+    return _error_for(reason or "unknown", message, provider)
 
 
 def _error_for(reason: str, text: str, provider: str) -> GatewayError:
@@ -65,6 +74,15 @@ def _error_for(reason: str, text: str, provider: str) -> GatewayError:
     return GatewayError(502, "api_error", text)
 
 
+def _with(options: SimpleStreamOptions, **changes: Any) -> SimpleStreamOptions:
+    """``options`` with ``changes``, the caller's copy left as it was."""
+    if hasattr(options, "model_copy"):
+        return options.model_copy(update=changes)
+    for key, value in changes.items():
+        setattr(options, key, value)
+    return options
+
+
 class UpstreamCall:
     """A running ``stream_simple`` call read event by event."""
 
@@ -77,23 +95,44 @@ class UpstreamCall:
 
     @classmethod
     async def open(cls, model: Model, context: Context, options: SimpleStreamOptions,
-                   *, harness: str, level_asked: bool = False) -> "UpstreamCall":
-        from openprogram.models.providers import stream_simple
-        from openprogram.models.usage import usage_scope
+                   *, harness: str, level_asked: bool = False, vault: Any = None) -> "UpstreamCall":
+        """The call, read to its first event; ``vault``: ``context`` was masked
+        into it before routing (``masking.py``), the reply's values restored."""
         from .agent_effort import applied
 
         # the effort picked in OpenProgram for an agent whose config can't carry one
         effort = applied(harness, model, options.reasoning, level_asked=level_asked)
         if effort != options.reasoning:
-            options = options.model_copy(update={"reasoning": effort}) if hasattr(options, "model_copy") else options
-            if options.reasoning != effort:
-                options.reasoning = effort
+            options = _with(options, reasoning=effort)
+        from .openrouter_upstream import on_payload, upstreams
+        if upstreams(model.provider):
+            # the one provider OpenRouter serves the model from, as picked
+            # (openrouter_upstream.py)
+            options = _with(options, on_payload=on_payload(options.on_payload))
+        try:
+            return await cls._open(model, context, options, harness, vault)
+        except GatewayError as error:
+            # a model refusing the client's temperature by name ("`temperature`
+            # is deprecated for this model"), one the sampling rules don't
+            # know yet, is asked once more without it (magpie
+            # ``samplingDeprecated``, #1454)
+            from .conversion import SAMPLING_DEPRECATED
+            if options.temperature is None or error.status != 400 or not SAMPLING_DEPRECATED.search(error.message):
+                raise
+        return await cls._open(model, context, _with(options, temperature=None), harness, vault)
 
+    @classmethod
+    async def _open(cls, model: Model, context: Context, options: SimpleStreamOptions,
+                    harness: str, vault: Any = None) -> "UpstreamCall":
+        from openprogram.models.providers import stream_simple
+        from openprogram.models.usage import usage_scope
+
+        from .masking import restored
         queue: asyncio.Queue = asyncio.Queue()
 
         async def produce() -> None:
             try:
-                async for event in stream_simple(model, context, options):
+                async for event in restored(stream_simple(model, context, options), vault):
                     await queue.put(event)
                 await queue.put(_END)
             except asyncio.CancelledError:
@@ -101,7 +140,10 @@ class UpstreamCall:
             except BaseException as exc:  # noqa: BLE001 - handed to the reader
                 await queue.put(exc)
 
-        with usage_scope(call_kind="harness", call_label=harness):
+        from .agent_accounts import hold
+        # the agent's own credential of a provider it is set to use, and no
+        # other of that provider's (agent_accounts.py)
+        with usage_scope(call_kind="harness", call_label=harness), hold(harness):
             task = asyncio.get_running_loop().create_task(produce())
         call = cls(model, queue, task)
         try:

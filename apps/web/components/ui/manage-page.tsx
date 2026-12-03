@@ -72,9 +72,17 @@ function ManageTabButton({
 }) {
   const iconRef = useRef<AnimatedNavIconHandle>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  // Narrow tab rows scroll horizontally; keep the selected tab visible.
+  // Narrow tab rows scroll horizontally; keep the selected tab visible. Only
+  // the row itself scrolls: scrollIntoView would also scroll the page, pulling
+  // a tab row low on the page into view whenever it mounts.
   useEffect(() => {
-    if (active) buttonRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const button = buttonRef.current;
+    const row = button?.parentElement;
+    if (!active || !button || !row || row.scrollWidth <= row.clientWidth) return;
+    const b = button.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    if (b.left < r.left) row.scrollLeft -= r.left - b.left;
+    else if (b.right > r.right) row.scrollLeft += b.right - r.right;
   }, [active]);
   const Icon = tab.icon;
   return (

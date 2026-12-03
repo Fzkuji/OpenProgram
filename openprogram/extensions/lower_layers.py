@@ -1,13 +1,19 @@
-"""What the extensions hand down to the runtime when they load.
+"""What the extensions hand down to the runtime and models when they load.
 
-``openprogram.runtime`` sits below the extensions and never imports them.
-What it needs from them arrives through ports it owns, filled in here:
+``openprogram.runtime`` and ``openprogram.models`` sit below the extensions
+and never import them. What they need from them arrives through ports they
+own, filled in here:
 
 * ``runtime.extension_link`` — the skills a prompt lists (their loader and
   the ``<available_skills>`` renderer);
 * ``runtime.commands.registry`` — the plugin and skill command sources,
   re-snapshotted on every reload. MCP servers push their prompts with
-  ``sync_mcp_prompts`` when they connect (``mcp.registry``).
+  ``sync_mcp_prompts`` when they connect (``mcp.registry``);
+* ``models.gateway.mcp_port`` — the MCP servers the gateway lends and gives
+  Claude Desktop: those turned on, their token files, which sign in with
+  OAuth over streamable HTTP and which carry a bearer token; and the tools
+  of the servers connected now, and a call of one, which the gateway's MCP
+  hub hands on to the agents.
 
 Each provider imports its extension module when it is called, never here,
 so loading this module stays cheap and a test that replaces
@@ -47,13 +53,77 @@ def _sync_skill_commands() -> None:
     commands.sync_into_registry()
 
 
+def _mcp_servers():
+    from openprogram.extensions.mcp import config
+
+    return config.load_configs()
+
+
+def _mcp_token_storage(name: str):
+    from openprogram.extensions.mcp import token_storage
+
+    return token_storage.FileTokenStorage(name)
+
+
+def _mcp_oauth_over_http(cfg) -> bool:
+    from openprogram.extensions.mcp import config
+
+    return getattr(cfg, "type", "") == config.HTTP and getattr(cfg, "auth_kind", "") == config.AUTH_OAUTH
+
+
+def _mcp_bearer_token(cfg) -> str:
+    from openprogram.extensions.mcp import config
+
+    if getattr(cfg, "auth_kind", "") != config.AUTH_BEARER:
+        return ""
+    return getattr(cfg, "bearer_token", None) or ""
+
+
+def _mcp_hub_servers():
+    from openprogram.extensions.mcp import registry
+
+    out = []
+    for client in registry.list_clients():
+        cfg = client.config
+        if not client.is_ready or not getattr(cfg, "enabled", True):
+            continue
+        out.append({
+            "name": cfg.name,
+            "url": getattr(cfg, "url", "") or "",
+            "title": str(getattr(client, "title", "") or ""),
+            "about": str(getattr(cfg, "description", "") or ""),
+            "timeout": float(getattr(cfg, "timeout_seconds", 0) or 0),
+            "tools": [tool.model_dump(by_alias=True, exclude_none=True, mode="json") for tool in client.tools],
+        })
+    return out
+
+
+async def _mcp_call_tool(server: str, tool: str, arguments):
+    from openprogram.extensions.mcp import registry
+
+    client = registry.get_client(server)
+    if client is None or not client.is_ready:
+        raise LookupError(f"OpenProgram isn't connected to an MCP server called {server}")
+    result = await client.call_tool(tool, arguments or {})
+    return result.model_dump(by_alias=True, exclude_none=True, mode="json")
+
+
 def register() -> None:
+    from openprogram.models.gateway import mcp_port
     from openprogram.runtime import extension_link
     from openprogram.runtime.commands import registry as command_registry
 
     extension_link.register_skills(_Skills())
     command_registry.register_source("plugin", _sync_plugin_commands)
     command_registry.register_source("skill", _sync_skill_commands)
+    mcp_port.register(
+        servers=_mcp_servers,
+        token_storage=_mcp_token_storage,
+        oauth_over_http=_mcp_oauth_over_http,
+        bearer_token=_mcp_bearer_token,
+        hub_servers=_mcp_hub_servers,
+        call_tool=_mcp_call_tool,
+    )
 
 
 __all__ = ["register"]

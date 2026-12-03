@@ -25,7 +25,7 @@ from openprogram.runtime.execution.run_control import (
 )
 
 if TYPE_CHECKING:
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
 _log = logging.getLogger(__name__)
 
@@ -134,7 +134,7 @@ class TurnBindings:
             _store as _store_var,
             _current_turn_id as _turn_id_var,
         )
-        from openprogram.runtime.agent.call_state import (
+        from openprogram.runtime.agent.scopes.state import (
             _current_runtime as _current_runtime_var,
             _render_range_override as _render_range_var,
         )
@@ -145,7 +145,7 @@ class TurnBindings:
         # spawned from this turn derives its own request from this one, so
         # its tools carry the same authority, source and permission mode
         # rather than running ungated (see turn_request_context).
-        from openprogram.runtime.agent.turn_request import set_turn_request
+        from openprogram.runtime.agent.turns.request import set_turn_request
         self._turn_request_token = set_turn_request(req)
         # The session half of the pair every collaboration tool reads
         # (agent, send_message, todo, worktree_*, read_conversation).
@@ -349,55 +349,58 @@ class TurnBindings:
             _store as _store_var,
             _current_turn_id as _turn_id_var,
         )
-        from openprogram.runtime.agent.call_state import (
+        from openprogram.runtime.agent.scopes.state import (
             _current_runtime as _current_runtime_var,
             _render_range_override as _render_range_var,
         )
-        try:
-            from openprogram.runtime import program_host
-            if self._open_applications_token is not None:
-                program_host.host().reset_open_applications(self._open_applications_token)
-            if self._surface_token is not None:
-                from openprogram.runtime.conversation.surface_context import (
-                    current as _current_surface,
-                    release_bindings as _release_surface_bindings,
-                    reset as _reset_surface,
+        def _safe_reset(fn, *args) -> None:
+            try:
+                fn(*args)
+            except ValueError:
+                _log.debug(
+                    "context var teardown ran in a foreign context for session %s",
+                    self._req_session_id, exc_info=True,
                 )
-                _release_surface_bindings(_current_surface())
-                _reset_surface(self._surface_token)
-            if self._context_binding is not None:
-                self._context_binding.__exit__(None, None, None)
-                self._context_binding = None
-            if self._call_id_token is not None:
-                from openprogram.runtime.context.scope import _call_id
-                _call_id.reset(self._call_id_token)
-                self._call_id_token = None
-            if self._runtime_token is not None:
-                _current_runtime_var.reset(self._runtime_token)
-            if self._store_token is not None:
-                _store_var.reset(self._store_token)
-            if self._turn_id_token is not None:
-                _turn_id_var.reset(self._turn_id_token)
-            if self._turn_request_token is not None:
-                from openprogram.runtime.agent.turn_request import reset_turn_request
-                reset_turn_request(self._turn_request_token)
-            if self._render_range_token is not None:
-                _render_range_var.reset(self._render_range_token)
-            if self._session_id_token is not None:
-                _reset_session_id(self._session_id_token)
-            if self._execution_id_token is not None:
-                _reset_execution_id(self._execution_id_token)
-            if self._worktree_token is not None:
-                from openprogram.state.worktree.context import reset_worktree
-                reset_worktree(self._worktree_token)
-            if self._sandbox_token is not None:
-                from openprogram.host.sandbox import reset_turn_policy
-                reset_turn_policy(self._sandbox_token)
-            if self._environment_token is not None:
-                from openprogram.host.machines import reset_turn_environment
-                reset_turn_environment(self._environment_token)
-        except ValueError:
-            _log.debug(
-                "context var teardown ran in a foreign context for session %s",
-                self._req_session_id, exc_info=True,
+
+        from openprogram.runtime import program_host
+        if self._open_applications_token is not None:
+            _safe_reset(program_host.host().reset_open_applications, self._open_applications_token)
+        if self._surface_token is not None:
+            from openprogram.runtime.conversation.surface_context import (
+                current as _current_surface,
+                release_bindings as _release_surface_bindings,
+                reset as _reset_surface,
             )
+            _safe_reset(_release_surface_bindings, _current_surface())
+            _safe_reset(_reset_surface, self._surface_token)
+        if self._context_binding is not None:
+            _safe_reset(self._context_binding.__exit__, None, None, None)
+            self._context_binding = None
+        if self._call_id_token is not None:
+            from openprogram.runtime.context.scope import _call_id
+            _safe_reset(_call_id.reset, self._call_id_token)
+            self._call_id_token = None
+        if self._runtime_token is not None:
+            _safe_reset(_current_runtime_var.reset, self._runtime_token)
+        if self._store_token is not None:
+            _safe_reset(_store_var.reset, self._store_token)
+        if self._turn_id_token is not None:
+            _safe_reset(_turn_id_var.reset, self._turn_id_token)
+        if self._turn_request_token is not None:
+            from openprogram.runtime.agent.turns.request import reset_turn_request
+            _safe_reset(reset_turn_request, self._turn_request_token)
+        if self._render_range_token is not None:
+            _safe_reset(_render_range_var.reset, self._render_range_token)
+        if self._session_id_token is not None:
+            _safe_reset(_reset_session_id, self._session_id_token)
+        if self._execution_id_token is not None:
+            _safe_reset(_reset_execution_id, self._execution_id_token)
+        if self._worktree_token is not None:
+            from openprogram.state.worktree.context import reset_worktree
+            _safe_reset(reset_worktree, self._worktree_token)
+        if self._sandbox_token is not None:
+            from openprogram.host.sandbox import reset_turn_policy
+            _safe_reset(reset_turn_policy, self._sandbox_token)
+        if self._environment_token is not None:
+            from openprogram.host.machines import reset_turn_environment
+            _safe_reset(reset_turn_environment, self._environment_token)

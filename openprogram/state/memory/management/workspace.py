@@ -756,14 +756,13 @@ def _previewed(files: list[tuple[str, str, str]], focus: str) -> set[str]:
         return set(sizes)
     if not focus.strip():
         return set()
-    from rank_bm25 import BM25Plus
-    from ..retrieval.bm25 import tokenize
+    from ..retrieval.bm25 import bm25plus_scores, tokenize
 
     query = tokenize(focus)
     corpus = [tokenize(key + " " + text) for key, _, text in files]
     if not query or not any(corpus):
         return set()
-    scores = BM25Plus(corpus).get_scores(query)
+    scores = bm25plus_scores(corpus, query)
     # BM25+ scores every file above zero; only a file sharing a word with
     # the conversation is about it.
     words = set(query)

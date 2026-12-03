@@ -399,6 +399,49 @@ async (element, o) => {
 }
 """
 
+# A local file put into a page's file field from inside the page, where no file chooser opens: the
+# field is the element itself, the field its label names, the only field in the nearest section of
+# the page around the element (an upload button beside its hidden input), field o.field of the
+# page's usable fields, or with neither the page's only one. When none is certain it answers the
+# page's fields to choose from by number.
+FILE_DROP_SCRIPT = r"""
+(element, o) => {
+  const isFile = n => n instanceof HTMLInputElement && n.type === "file";
+  const usable = [...document.querySelectorAll('input[type="file"]')].filter(f => !f.disabled);
+  const words = n => (n && (n.innerText || n.textContent) || "").replace(/\s+/g, " ").trim().slice(0, 60);
+  const describe = f => {
+    let near = words(f.labels && f.labels[0]);
+    for (let n = f.parentElement; !near && n && n !== document.body; n = n.parentElement) near = words(n);
+    return {id: f.id || "", name: f.name || "", accept: (f.getAttribute("accept") || "").slice(0, 80),
+            multiple: f.multiple, near};
+  };
+  let field = null;
+  if (o.field != null) field = usable[o.field - 1] || null;
+  else if (element) {
+    if (isFile(element)) field = element;
+    else if (isFile(element.control)) field = element.control;
+    else {
+      for (let n = element; n && !field; n = n.parentElement) {
+        const inside = [...n.querySelectorAll('input[type="file"]')].filter(f => !f.disabled);
+        if (inside.length > 1) break;
+        if (inside.length === 1) field = inside[0];
+      }
+    }
+  } else if (usable.length === 1) field = usable[0];
+  if (!field || field.disabled) return {ok: false, reason_code: "file_field_unknown", fields: usable.map(describe)};
+  const raw = atob(o.data);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const data = new DataTransfer();
+  data.items.add(new File([bytes], o.name, {type: o.type, lastModified: Date.now()}));
+  field.files = data.files;
+  field.dispatchEvent(new Event("input", {bubbles: true, composed: true}));
+  field.dispatchEvent(new Event("change", {bubbles: true}));
+  return {ok: field.files.length === 1 && field.files[0].name === o.name, reason_code: "file_not_taken",
+          field: describe(field), number: usable.indexOf(field) + 1};
+}
+"""
+
 INSERT_TEXT_SCRIPT = r"""
 (element, o) => {
   const doc = element ? element.ownerDocument : document;
@@ -458,7 +501,7 @@ def bound_call(script: str, options: dict[str, Any], *, with_element: bool = Tru
 
 
 __all__ = [
-    "AT_POINT", "CENTER_SCRIPT", "CHECK_SCRIPT", "DRAG_SCRIPT", "HOLD_SCRIPT", "ActionError", "EVALUATE_ACTION", "FIELD_KIND_SCRIPT", "HOVER_SCRIPT", "INSERT_TEXT_SCRIPT", "MAX_RESULT_CHARS",
+    "AT_POINT", "CENTER_SCRIPT", "CHECK_SCRIPT", "DRAG_SCRIPT", "FILE_DROP_SCRIPT", "HOLD_SCRIPT", "ActionError", "EVALUATE_ACTION", "FIELD_KIND_SCRIPT", "HOVER_SCRIPT", "INSERT_TEXT_SCRIPT", "MAX_RESULT_CHARS",
     "MAX_SCRIPT_CHARS", "PAGE_SHARE", "PASTE_SCRIPT", "POINTER_SCRIPT", "SCROLL_SCRIPT", "bound_call", "checked",
     "click_options", "evaluate_source", "evaluation_text", "find_lines", "modifiers", "mouse_options",
     "option_values", "paste_payload", "scroll_delta",

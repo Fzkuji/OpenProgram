@@ -38,7 +38,7 @@ class GoogleProvider:
         key = service_key("google-pse")
         cx = setting("GOOGLE_PSE_CX")
         if not key or not cx:
-            raise RuntimeError("GOOGLE_PSE_API_KEY + GOOGLE_PSE_CX not set")
+            raise RuntimeError("Google PSE needs a key in Settings > Search and GOOGLE_PSE_CX set to the engine id.")
         # PSE's `num` is 1-10 per page; for >10 we'd need pagination
         # via `start`. Keep this simple and cap at 10 — agents that
         # need more should run the query twice.

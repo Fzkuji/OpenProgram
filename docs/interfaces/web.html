@@ -151,6 +151,7 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Slash commands</th><td>Run as commands during a turn or waiting request. <code translate="no">/compact</code>, <code translate="no">/rewind</code> ask you to wait or stop first; <code translate="no">/task</code>, <code translate="no">/merge</code>, <code translate="no">/skill</code> queue for the next turn.</td></tr>
+<tr><th scope="row">Commands that cannot run</th><td>A warning says why and the text stays in the box: <code translate="no">/skill</code> without a name, <code translate="no">/task</code> without a prompt, a conversation command in a new chat. Return on a bare <code translate="no">/</code> runs nothing.</td></tr>
 <tr><th scope="row">Steer size</th><td>Up to 4,096 characters, counting each attachment's name line; longer stays queued</td></tr>
 <tr><th scope="row">Steer attachments</th><td>Saved like a sent message's, read by path, shown to models that take images</td></tr>
 <tr><th scope="row">Queued text</th><td>Survives reload, closed windows and restart; the next window sends it in order when idle; two windows never send the same message</td></tr>
@@ -527,9 +528,12 @@
 <table class="stack">
 <thead><tr><th scope="col">Type</th><th scope="col">Opens as</th></tr></thead>
 <tbody>
-<tr><th scope="row">Markdown</th><td>Rendered like Obsidian's reading view: title, <strong>Properties</strong> table. Relative images and links work. Raw HTML shows as text.</td></tr>
-<tr><th scope="row">Obsidian syntax</th><td>Callouts <code translate="no">&gt; [!note]</code>, folded <code translate="no">-</code>, open <code translate="no">+</code>; <code translate="no">==mark==</code>; <code translate="no">#tag</code>; <code translate="no">[[Note]]</code>, <code translate="no">[[Note#Heading]]</code>, <code translate="no">[[Note|label]]</code>; <code translate="no">![[image.png|300]]</code>. Same folder or a written path, no global search or outline.</td></tr>
-<tr><th scope="row">HTML, in the App</th><td>Web page in a browser tab through <code translate="no">file://</code>; <strong>View page</strong> and <strong>View source</strong> switch. In a browser or from a remote worker: source.</td></tr>
+<tr><th scope="row">Markdown &amp; LaTeX</th><td>Rendered like Obsidian's reading view: inline title, <strong>Properties</strong> table, clickable outline and reading time, syntax-highlighted code cards (copy button, SVG preview, Mermaid diagrams), KaTeX math, footnotes, and relative images and links. Raw HTML shows as text. Unified <strong>Preview | Split | Edit</strong> modes.</td></tr>
+<tr><th scope="row">Obsidian syntax</th><td>Callouts <code translate="no">&gt; [!note]</code> (also in chat replies; folded <code translate="no">-</code>, open <code translate="no">+</code>, lazy continuation), <code translate="no">==mark==</code>, <code translate="no">#tag</code>, hidden <code translate="no">%%comments%%</code>, <code translate="no">^block-id</code> anchors, <code translate="no">[[Note]]</code>, <code translate="no">[[Note#Heading]]</code>, <code translate="no">[[Note#^block-id]]</code>, <code translate="no">[[Note|label]]</code>, <code translate="no">![[image.png|300]]</code>, and footnotes <code translate="no">[^1]</code>. Same folder or a written path; no global vault search.</td></tr>
+<tr><th scope="row">Code &amp; Diff</th><td>Syntax-highlighted lines with line numbers, <kbd>⌘F</kbd>/<kbd>Ctrl+F</kbd> search, word wrap, and copy. Unified diffs render collapsible per-file cards with line numbers and <strong>Preview | Split | Edit</strong>.</td></tr>
+<tr><th scope="row">Data &amp; Notebooks</th><td>CSV/TSV sortable, filterable, inline-editable tables; JSON/JSONL searchable inline-editable trees with Format/Minify; Jupyter Notebooks with styled Markdown cells, syntax-highlighted code cells, and image/text outputs. Unified <strong>Preview | Split | Edit</strong>.</td></tr>
+<tr><th scope="row">Mermaid &amp; SVG</th><td>Zoom, pan, rotate, canvas backgrounds, and PNG export. Mermaid diagrams include <strong>Preview | Split | Edit</strong>; SVG includes an interactive vector canvas editor, an isolated sandbox, and <strong>Source</strong>.</td></tr>
+<tr><th scope="row">HTML</th><td>Sandboxed <strong>Page preview</strong> with responsive viewports and live <strong>Split</strong> editing. In the Desktop App, also opens natively in a browser tab through <code translate="no">file://</code>.</td></tr>
 <tr><th scope="row">PDF</th><td>Continuous reader with thumbnails, outline, fit, search, download. Project files take highlights and notes as standard annotations. Local decoder, up to 64 MiB. Copy removes layout line breaks by default.</td></tr>
 </tbody>
 </table>
@@ -548,6 +552,7 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Heading anchors</th><td>Lowercase visible text; Unicode letters and numbers kept; spaces become hyphens; duplicates get numeric suffixes</td></tr>
+<tr><th scope="row">Block IDs and footnotes</th><td>Trailing <code translate="no">^id</code> creates a hidden anchor for <code translate="no">#^id</code> or <code translate="no">[[Note#^id]]</code>; <code translate="no">[^1]</code> links to its footnote and back</td></tr>
 <tr><th scope="row"><code translate="no">#fragment</code>, <code translate="no">file.md#fragment</code></th><td>Scrolls within the document; opens the target file and scrolls once it loads. Not restored on reopening.</td></tr>
 <tr><th scope="row">Link schemes</th><td>Local files, fragments, HTTP(S), mailto. Protocol-relative links use HTTPS.</td></tr>
 <tr><th scope="row">Not loaded</th><td>Data image URLs, executable or unsupported schemes</td></tr>

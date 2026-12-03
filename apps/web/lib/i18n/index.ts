@@ -102,7 +102,7 @@ const DICT = {
   "settings.title": { en: "Settings", zh: "设置" },
   "settings.tab.providers": { en: "Model Services", zh: "模型服务" },
   "settings.tab.usage": { en: "Token Usage", zh: "Token 用量" },
-  "settings.tab.harnesses": { en: "Third-Party Harnesses", zh: "第三方 Harness" },
+  "settings.tab.harnesses": { en: "Third-Party Clients", zh: "第三方客户端" },
   "settings.tab.import": { en: "Import", zh: "导入对话" },
   "settings.tab.search": { en: "Web Search", zh: "网页搜索" },
   "settings.tab.machines": { en: "Devices", zh: "设备" },
@@ -115,6 +115,7 @@ const DICT = {
   "settings.tab.appearance": { en: "Appearance", zh: "外观" },
   "settings.tab.versions": { en: "Versions and Updates", zh: "版本与更新" },
   "settings.tab.browser": { en: "Browser", zh: "浏览器" },
+  "settings.tab.features": { en: "Features", zh: "功能" },
 
   // Token usage page
   "usage.desc": {

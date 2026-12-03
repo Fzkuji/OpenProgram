@@ -1,7 +1,8 @@
 /** The models an Agent can be given, kept across visits of the Agents page. */
 import { jsonFetch } from "@/lib/net/fetch-client";
+import { onChanged, onMissedEverything } from "@/lib/net/ws/change-bus";
 import { requestAgentSettings } from "@/lib/agents/agent-settings-request";
-import { isAbort, isPermanent, lastKept, prefetchKept, readUntilAnswered, retryDelay } from "@/lib/abilities/kept-read";
+import { forgetKey, isAbort, isPermanent, lastKept, prefetchKept, readUntilAnswered, retryDelay } from "@/lib/abilities/kept-read";
 
 export type CatalogModel = {
   provider: string; id: string; name: string; enabled?: boolean;
@@ -17,6 +18,16 @@ export type ModelList = {
   unanswered: string[];
 };
 export const MODELS_KEY = "agents:models";
+
+let watchingModels = false;
+function ensureWatchingModels(): void {
+  if (watchingModels) return;
+  watchingModels = true;
+  const invalidate = () => forgetKey(MODELS_KEY);
+  onChanged("settings", invalidate);
+  onChanged("routing", invalidate);
+  onMissedEverything(invalidate);
+}
 
 type ModelSources = {
   fetchJson: <T>(url: string) => Promise<T>;
@@ -73,6 +84,7 @@ export function watchAgentModels(
   signal: AbortSignal,
   read: () => Promise<ModelList> = readAgentModels,
 ): void {
+  ensureWatchingModels();
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
@@ -94,5 +106,6 @@ export function watchAgentModels(
 
 /** The Agents page's model list, started before the page opens. */
 export function prefetchAgentModels(): Promise<void> {
+  ensureWatchingModels();
   return lastKept(MODELS_KEY) ? Promise.resolve() : prefetchKept(MODELS_KEY, () => readAgentModels());
 }

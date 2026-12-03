@@ -70,7 +70,6 @@ docker run --rm --pull always \
     mkdir -p /tmp/openprogram-home
     export HOME=/tmp/openprogram-home
     export OPENPROGRAM_IMMUTABLE_RUNTIME=1
-    export PLAYWRIGHT_BROWSERS_PATH="$runtime/assets/playwright"
     "$python" -I -B "$runtime/bin/verify-product-runtime.py" "$runtime"
     "$runtime/bin/python" -I -B -m openprogram --version
   '

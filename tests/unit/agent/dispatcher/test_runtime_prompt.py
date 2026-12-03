@@ -1,7 +1,7 @@
 """Prompts the runtime writes are sent to the model but not drawn as a
 message from the owner."""
 from openprogram.runtime.conversation.turn_runtime.preparation import is_runtime_prompt
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 
 
 def _request(**changes):

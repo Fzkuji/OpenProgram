@@ -142,26 +142,85 @@ def test_delete_provider_does_not_report_success_when_unlink_fails(
     assert _file(tmp_path).exists()
 
 
-def test_a_set_variable_is_a_read_only_row_after_the_stored_ones(tmp_path: Path, monkeypatch):
-    s = AuthStore(root=tmp_path)
-    s.add_credential(_api_cred(key="sk-stored"))
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
-    rows = s.get("openai").credentials
-    assert [(c.id, c.source, c.read_only) for c in rows][1] == ("env:OPENAI_API_KEY", "env", True)
-    assert "sk-from-env" not in _file(tmp_path, "openai").read_text()
-    assert [c.id for c in s.stored("openai").credentials] == [rows[0].id]
+def test_environment_keys_are_managed_once_per_profile(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-first-install")
+    store = AuthStore(root=tmp_path)
+    row, = store.get("openai").credentials
+    assert row.source == "imported_env" and not row.read_only
+    assert row.metadata["env_var"] == "OPENAI_API_KEY"
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-changed")
+    assert AuthStore(root=tmp_path).find("openai", row.id).payload.auth_value == "sk-first-install"
+    assert store.remove_credential("openai", row.id)
+    assert AuthStore(root=tmp_path).get("openai").credentials == []
+    assert AuthStore(root=tmp_path / "other-profile").get("openai").credentials[0].payload.auth_value == "sk-changed"
 
 
-def test_an_environment_row_keeps_its_place_once_moved(tmp_path: Path, monkeypatch):
-    s = AuthStore(root=tmp_path)
-    stored = s.add_credential(_api_cred(key="sk-stored"))
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
-    s.mutate("openai", lambda pool: pool.credentials.reverse())
-    assert [c.id for c in s.get("openai").credentials] == ["env:OPENAI_API_KEY", stored.id]
-    monkeypatch.delenv("OPENAI_API_KEY")
-    assert [c.id for c in s.get("openai").credentials] == [stored.id]
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
-    assert [c.id for c in s.get("openai").credentials] == ["env:OPENAI_API_KEY", stored.id]
+def test_empty_first_import_is_final_and_foreign_profile_reads_do_not_import(tmp_path, monkeypatch):
+    AuthStore(root=tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-later")
+    assert AuthStore(root=tmp_path).get("openai").credentials == []
+    other = tmp_path / "other-profile"
+    assert AuthStore(root=other, carry_over=False).get("openai").credentials == []
+    assert AuthStore(root=other).get("openai").credentials[0].payload.auth_value == "sk-later"
+
+
+def test_legacy_environment_row_keeps_id_place_and_state(tmp_path, monkeypatch):
+    path = _file(tmp_path, "openai")
+    path.parent.mkdir(parents=True)
+    legacy = Credential(provider_id="openai", kind="api_key", id="env:OPENAI_API_KEY",
+                        source="env", read_only=True, enabled=False,
+                        metadata={"env_var": "OPENAI_API_KEY"}, payload=CredentialData(kind="api_key"))
+    saved = _api_cred(key="sk-existing")
+    path.write_text(json.dumps({"v": 4, "provider_id": "openai", "credentials": [legacy.to_dict(), saved.to_dict()]}))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-imported")
+    store = AuthStore(root=tmp_path)
+    imported, existing = store.get("openai").credentials
+    assert existing.id == saved.id
+    assert (imported.id, imported.enabled, imported.read_only, imported.payload.auth_value) == (
+        legacy.id, False, False, "sk-imported")
+
+
+def test_local_provider_import_survives_a_cold_catalogue(tmp_path, monkeypatch):
+    from openprogram.models.providers.catalog.sources import models_dev
+    from openprogram.models.providers.settings import config_read
+
+    monkeypatch.setattr(models_dev, "list_providers", lambda: [])
+    monkeypatch.setattr(config_read, "read_providers_config", lambda: {
+        "my-server": {"source": "custom", "local": True}})
+    monkeypatch.setenv("VLLM_API_KEY", "local-vllm-secret")
+    monkeypatch.setenv("MY_SERVER_API_KEY", "custom-local-secret")
+    store = AuthStore(tmp_path)
+    assert [r.payload.auth_value for r in store.get("vllm").credentials] == ["local-vllm-secret"]
+    assert [r.payload.auth_value for r in store.get("my-server").credentials] == ["custom-local-secret"]
+
+
+def test_profile_import_deduplicates_google_aliases(tmp_path, monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-test-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "google-test-key")
+    store = AuthStore(tmp_path)
+    assert [k["value"] for k in store.company_keys("google")] == ["google-test-key"]
+
+
+def test_interrupted_import_resumes_its_original_snapshot(tmp_path, monkeypatch):
+    from openprogram.models.auth import environment_import
+
+    apply = environment_import._apply
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-original")
+
+    def fail_after_import(store, rows):
+        apply(store, rows)
+        raise OSError("fixture interruption")
+
+    monkeypatch.setattr(environment_import, "_apply", fail_after_import)
+    with pytest.raises(OSError, match="fixture interruption"):
+        AuthStore(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-other")
+    monkeypatch.setattr(environment_import, "_apply", apply)
+    store = AuthStore(tmp_path)
+    row, = store.get("openai").credentials
+    assert row.payload.auth_value == "sk-original"
+    store.remove_credential("openai", row.id)
+    assert not _secret_on_disk(tmp_path, "sk-original")
 
 
 # ---- on disk ------------------------------------------------------------------

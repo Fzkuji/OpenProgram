@@ -27,7 +27,7 @@ from openprogram.runtime.agent import Agent
 import pytest
 import inspect
 
-from openprogram.runtime.agent.call_state import (
+from openprogram.runtime.agent.scopes.state import (
 
     _recursion_depth,
     _MAX_AGENTIC_RECURSION_DEPTH,

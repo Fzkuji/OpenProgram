@@ -44,7 +44,7 @@ def test_goal_http_controls_explain_resume_without_guessing_execution_state(runt
 
 def test_resume_rejects_a_different_active_chat_before_changing_goal(runtime, client):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     goals, _, store = runtime
     goals.apply_goal_action("goal-chat", "pause")
     CanonicalAgentAdapter(store=store).admit(TurnRequest("goal-chat", "other work", "main", "web"),
@@ -82,7 +82,7 @@ def test_verification_checks_only_managed_work_owned_by_this_goal(runtime, clien
     import asyncio
     from types import SimpleNamespace
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.host.processes import ProcessStore
     goals, _, store = runtime
     def work(*, request, cancel_event):
@@ -111,7 +111,7 @@ def test_explicit_verify_starts_one_independent_turn_not_direct_completion(runti
     import threading
     from types import SimpleNamespace
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     goals, chat, store = runtime
     def work(*, request, cancel_event):
         goals.apply_goal_action(request.session_id, "pause")

@@ -155,7 +155,7 @@ def register(app):
         elif name == _s.runtime_management._default_provider:
             return JSONResponse(content={"switched": False, "already_active": True, "provider": name})
         try:
-            _s._switch_runtime(name, session_id=session_id)
+            await asyncio.to_thread(_s._switch_runtime, name, session_id=session_id)
             return JSONResponse(content={"switched": True, "provider": name})
         except Exception as e:
             return JSONResponse(content={"error": str(e)}, status_code=400)
@@ -164,24 +164,26 @@ def register(app):
     async def list_models():
         """List available models for the current provider."""
         from openprogram.interfaces.server import server as _s
-        with _s.runtime_management._runtime_lock:
-            if _s.runtime_management._default_provider is None:
-                (_s.runtime_management._default_provider,
-                 _s.runtime_management._default_runtime) = _s._detect_default_provider()
 
-        provider = _s.runtime_management._default_provider or "none"
-        runtime = _s.runtime_management._default_runtime
-        current_model = runtime.model if runtime else None
+        def _load_models():
+            with _s.runtime_management._runtime_lock:
+                if _s.runtime_management._default_provider is None:
+                    (_s.runtime_management._default_provider,
+                     _s.runtime_management._default_runtime) = _s._detect_default_provider()
+                provider = _s.runtime_management._default_provider or "none"
+                runtime = _s.runtime_management._default_runtime
+            current_model = runtime.model if runtime else None
+            model_list = []
+            if runtime and hasattr(runtime, "list_models"):
+                try:
+                    model_list = runtime.list_models()
+                except Exception as e:
+                    _log.warning("list_models for %s failed: %s", provider, e)
+            if current_model and current_model not in model_list:
+                model_list = [current_model] + model_list
+            return provider, current_model, model_list
 
-        model_list = []
-        if runtime and hasattr(runtime, "list_models"):
-            try:
-                model_list = runtime.list_models()
-            except Exception as e:
-                _log.warning("list_models for %s failed: %s", provider, e)
-        if current_model and current_model not in model_list:
-            model_list = [current_model] + model_list
-
+        provider, current_model, model_list = await asyncio.to_thread(_load_models)
         return JSONResponse(content={
             "provider": provider,
             "current": current_model,
@@ -434,7 +436,7 @@ def register(app):
         if body and body.get("session_id") and "chat" in body:
             chat = body["chat"]
             return await switch_model({**body, "provider": chat.get("provider"), "model": chat.get("model") or ""})
-        _s._init_providers()
+        await asyncio.to_thread(_s._init_providers)
         changed = False
 
         if body and "chat" in body:

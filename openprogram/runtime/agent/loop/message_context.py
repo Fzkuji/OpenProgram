@@ -5,7 +5,7 @@ import copy
 import json
 from typing import Any
 
-from openprogram.models.providers.types import UserMessage
+from openprogram.models.providers.types import TextContent, UserMessage
 
 
 class RuntimeNote(UserMessage):
@@ -18,6 +18,8 @@ class RuntimeNote(UserMessage):
     its node. Taken for the turn's message, the note became the recall query
     and carried the block, and every next turn re-read the previous one
     from its message on."""
+
+    synthetic_note: bool = True
 
 
 def _latest_user_text(messages: list) -> str:
@@ -111,8 +113,13 @@ def _inject_memory_prefetch(llm_messages: list, block: str, anchor: str | None =
                 parts = [*content[:at], _with(part, "text", text), *content[at + 1:]]
                 llm_messages[index] = _with(msg, "content", parts)
                 return True
-            # Image/file-only turn: no text part to prefix — leave it alone
-            # rather than inventing a block ordering the provider may reject.
+            # Image/file-only turn: append the turn block after media blocks
+            # so replay (with_media inserting media at index 0) produces the
+            # identical block ordering.
+            if prefix:
+                parts = [*content, TextContent(type="text", text=prefix)]
+                llm_messages[index] = _with(msg, "content", parts)
+                return True
         return False
     return False
 

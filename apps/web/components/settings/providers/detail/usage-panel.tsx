@@ -75,12 +75,21 @@ export function UsagePanel({ providerId, status }: { providerId: string; status:
   if (limit) {
     const reset = fmtReset(limit.resets_at, now);
     limitTone = barTone(limit);
-    if (limit.unit === "percent") {
+    if (limit.unit !== "percent" && limit.remaining == null && limit.limit == null && limit.used == null && limit.used_fraction == null) {
+      limitValue = text("Unlimited", "不限");
+      limitLabel = limit.label;
+    } else if (limit.unit === "percent") {
       limitValue = fmtPercent(leftFraction(limit));
       limitLabel = text(`${limit.label} left`, `${limit.label} 剩余`) + (reset ? ` · ${reset}` : "");
+    } else if (baseKey(limit) === "credits" && limit.limit == null && limit.remaining != null) {
+      limitValue = fmtCount(limit.remaining);
+      limitLabel = text("Credits", "Credits");
     } else if (baseKey(limit) === "balance" && limit.limit == null) {
       limitValue = fmtAmount(limit.remaining, limit.unit);
       limitLabel = text("Balance", "余额");
+    } else if (limit.limit == null && limit.remaining == null && limit.used != null) {
+      limitValue = fmtAmount(limit.used, limit.unit);
+      limitLabel = text(`${limit.label} used`, `${limit.label} 已用`) + (reset ? ` · ${reset}` : "");
     } else if (limit.unit === "requests" || limit.unit === "tokens") {
       limitValue = fmtCount(limit.remaining);
       limitLabel = text(`${limit.label} left`, `${limit.label} 剩余`) + (reset ? ` · ${reset}` : "");

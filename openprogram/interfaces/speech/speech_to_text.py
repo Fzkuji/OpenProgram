@@ -10,19 +10,25 @@ Engines (one function each, same signature):
 
 * ``openai`` — ``/v1/audio/transcriptions`` with the OpenAI provider key.
 * ``groq``   — Groq's OpenAI-compatible transcription endpoint (Whisper).
-* ``local``  — whisper.cpp's ``whisper-cli`` on this computer. Audio never
-  leaves the machine. The ggml model is downloaded into the state
-  directory on first use.
+* ``local``  — whisper.cpp on this computer. Audio never leaves the
+  machine. Its ``whisper-cli`` is used when installed; otherwise
+  pywhispercpp (whisper.cpp as a Python extension, about 5 MB) is
+  installed beside the runtime on first use and run in a process of its
+  own (``whisper_runner``). The ggml model is downloaded into the state
+  directory on first use as well.
 
 ``auto`` picks a local engine whose model is already downloaded, then
 OpenAI, then Groq, then a local engine that still has to download.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -31,6 +37,7 @@ from typing import Any, Callable
 
 from openprogram.runtime.speech_link import TranscriptionError
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.state.extra_packages import NUMPY, ExtraPackages
 
 ENGINES = ("openai", "groq", "local")
 LANGUAGES = ("auto", "zh", "en", "ja", "ko", "fr", "de", "es")
@@ -54,9 +61,17 @@ MAX_AUDIO_BYTES = 20 * 1024 * 1024
 # leans simplified; a short prompt in the target script fixes that.
 _LANGUAGE_PROMPTS = {"zh": "以下是普通话的句子，使用简体中文。"}
 
+#: whisper.cpp as a Python extension, for a computer without ``whisper-cli``.
+#: PyPI has wheels for macOS arm64, Linux and Windows; none for Intel Macs.
+LOCAL_PACKAGES = ExtraPackages(
+    "whisper", ("pywhispercpp==1.5.1",), ("pywhispercpp",), timeout_s=600, needs=(NUMPY,))
+_LOCAL_PACKAGES_LOCK = threading.Lock()
+
 _LOCAL_CLI_NAMES = ("whisper-cli", "whisper-cpp")
 _LOCAL_CLI_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
-_MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{model}.bin"
+#: The model repository's commit: a later change there reaches no one until a version pins it.
+_MODEL_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
+_MODEL_URL = f"https://huggingface.co/ggerganov/whisper.cpp/resolve/{_MODEL_REVISION}/ggml-{{model}}.bin"
 
 
 class VoiceError(TranscriptionError):
@@ -113,13 +128,104 @@ def local_cli() -> str | None:
     return None
 
 
-def local_model_path(model: str) -> Path:
+def local_package_offered() -> bool:
+    """Whether pywhispercpp has a wheel for this computer."""
+    return not (sys.platform == "darwin" and platform.machine() == "x86_64")
+
+
+def local_package_installed() -> bool:
+    return LOCAL_PACKAGES.available()
+
+
+def local_runnable() -> bool:
+    """Whether whisper.cpp is here, as ``whisper-cli`` or as the installed package."""
+    return bool(local_cli()) or local_package_installed()
+
+
+def local_offered() -> bool:
+    """Whether the local engine can run here, once what it lacks is downloaded."""
+    return local_runnable() or local_package_offered()
+
+
+def install_local_package(progress: Callable[[float], None] | None = None) -> None:
+    """Install pywhispercpp once, even when phrases arrive together."""
+    if local_runnable():
+        return
+    if not local_package_offered():
+        raise VoiceError("whisper.cpp is not installed. Install it with "
+                         "`brew install whisper-cpp`, or pick another engine in Settings → Voice.")
+    with _LOCAL_PACKAGES_LOCK:
+        if local_runnable():
+            return
+        _announce_download()
+        try:
+            LOCAL_PACKAGES.install()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise VoiceError(f"Could not download whisper.cpp: {exc}") from exc
+        finally:
+            _announce_download()
+    if progress is not None:
+        progress(1.0)
+
+
+def local_package_downloading() -> bool:
+    return _LOCAL_PACKAGES_LOCK.locked()
+
+
+def remove_local_package() -> None:
+    """Delete pywhispercpp; a ``whisper-cli`` the user installed is not ours to touch."""
+    with _LOCAL_PACKAGES_LOCK:
+        LOCAL_PACKAGES.remove()
+
+
+def local_models_dir() -> Path:
+    """Where every downloaded Whisper model is kept."""
     from openprogram.state.paths import get_state_dir
-    return get_state_dir() / "voice" / "models" / f"ggml-{model}.bin"
+    return get_state_dir() / "voice" / "models"
+
+
+def local_model_path(model: str) -> Path:
+    return local_models_dir() / f"ggml-{model}.bin"
+
+
+#: Download sizes of whisper.cpp's published models, for Settings > Features.
+#: What each model at :data:`_MODEL_REVISION` hashes to (its Git LFS object id).
+LOCAL_MODEL_SHA256 = {
+    "tiny": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+    "base": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+    "small": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    "medium": "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
+    "large-v3": "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+    "large-v3-turbo": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+    "large-v3-turbo-q5_0": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+    "large-v3-turbo-q8_0": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
+}
+LOCAL_MODEL_SIZES = {
+    "tiny": 75, "base": 142, "small": 466, "medium": 1500,
+    "large-v3": 2900, "large-v3-turbo": 1600,
+    "large-v3-turbo-q5_0": 547, "large-v3-turbo-q8_0": 834,
+}
+
+
+def remove_local_models() -> None:
+    """Delete every downloaded Whisper model, waiting for a download in progress."""
+    with _DOWNLOAD_LOCKS_GUARD:
+        locks = list(_DOWNLOAD_LOCKS.values())
+    for lock in locks:
+        lock.acquire()
+    try:
+        folder = local_models_dir()
+        if folder.exists():
+            shutil.rmtree(folder)
+    finally:
+        for lock in locks:
+            lock.release()
 
 
 _DOWNLOAD_LOCKS: dict[str, threading.Lock] = {}
 _DOWNLOAD_LOCKS_GUARD = threading.Lock()
+#: How far each model being downloaded now is, 0 to 1.
+_FRACTIONS: dict[str, float] = {}
 
 
 def _download_lock(model: str) -> threading.Lock:
@@ -127,7 +233,7 @@ def _download_lock(model: str) -> threading.Lock:
         return _DOWNLOAD_LOCKS.setdefault(model, threading.Lock())
 
 
-def _download_local_model(model: str) -> Path:
+def download_local_model(model: str, progress: Callable[[float], None] | None = None) -> Path:
     """The model file, downloading it once even when phrases arrive together.
 
     One lock per model: the first caller downloads into its own temporary
@@ -139,16 +245,48 @@ def _download_local_model(model: str) -> Path:
     with _download_lock(model):
         if target.is_file() and target.stat().st_size > 0:
             return target
+        _announce_download()
+        shown = [0.0]
+
+        def follow(done: float) -> None:
+            # Kept for Settings > Features, which shows a download voice input started.
+            _FRACTIONS[model] = done
+            if done - shown[0] >= 0.05:
+                shown[0] = done
+                _announce_download()
+            if progress is not None:
+                progress(done)
         try:
-            _fetch_model(model, target)
+            _fetch_model(model, target, follow)
         except VoiceError:
             raise
         except Exception as exc:
             raise VoiceError(f"Could not download the Whisper model {model}: {exc}") from exc
+        finally:
+            _FRACTIONS.pop(model, None)
+            _announce_download()
     return target
 
 
-def _fetch_model(model: str, target: Path) -> None:
+def download_fraction(model: str) -> float | None:
+    """How far this process's download of ``model`` is, or ``None`` when none reported yet."""
+    return _FRACTIONS.get(model)
+
+
+def downloading(model: str) -> bool:
+    """Whether this process is downloading ``model`` now, for whatever asked for it."""
+    with _DOWNLOAD_LOCKS_GUARD:
+        lock = _DOWNLOAD_LOCKS.get(model)
+    return lock is not None and lock.locked()
+
+
+def _announce_download() -> None:
+    """Tell an open Settings > Features page that a download started or ended."""
+    from openprogram.host._platform import changes
+    changes.signal("settings")
+
+
+def _fetch_model(model: str, target: Path, progress: Callable[[float], None] | None = None) -> None:
     import httpx
 
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -167,9 +305,14 @@ def _fetch_model(model: str, target: Path) -> None:
                     encoded = response.headers.get("content-encoding", "identity") != "identity"
                     expected = None if encoded else response.headers.get("content-length")
                     written = 0
+                    digest = hashlib.sha256()
+                    total = int(expected) if expected and expected.isdigit() else 0
                     for chunk in response.iter_bytes(1 << 20):
                         fh.write(chunk)
+                        digest.update(chunk)
                         written += len(chunk)
+                        if progress is not None and total:
+                            progress(written / total)
             except httpx.HTTPError as exc:
                 raise VoiceError(f"Could not download the Whisper model {model}: {exc}") from exc
         if expected and expected.isdigit() and written != int(expected):
@@ -177,6 +320,10 @@ def _fetch_model(model: str, target: Path) -> None:
                              f"({written} of {expected} bytes). Try again.")
         if written == 0:
             raise VoiceError(f"The Whisper model {model} download was empty. Try again.")
+        wanted = LOCAL_MODEL_SHA256.get(model)
+        if wanted and digest.hexdigest() != wanted:
+            raise VoiceError(f"The Whisper model {model} that was downloaded is not the one this "
+                             "version was checked with. Try again.")
         replace_file(partial, target)
     finally:
         partial.unlink(missing_ok=True)
@@ -186,17 +333,23 @@ def _run_local(audio: bytes, *, model: str, language: str, timed: bool) -> str:
     """whisper.cpp's output for one WAV file: plain text, or ``[from --> to]`` lines."""
     cli = local_cli()
     if not cli:
-        raise VoiceError("whisper.cpp is not installed. Install it with "
-                         "`brew install whisper-cpp`, or pick another engine in Settings → Voice.")
-    model_file = _download_local_model(model)
+        install_local_package()
+    model_file = download_local_model(model)
+    prompt = _LANGUAGE_PROMPTS.get(language, "")
     with tempfile.TemporaryDirectory(prefix="openprogram-voice-") as tmp:
         wav = Path(tmp) / "phrase.wav"
         wav.write_bytes(audio)
-        argv = [cli, "-m", str(model_file), "-f", str(wav), "-np", "-l", language]
-        if not timed:
-            argv.append("-nt")
-        if language in _LANGUAGE_PROMPTS:
-            argv += ["--prompt", _LANGUAGE_PROMPTS[language]]
+        if cli:
+            argv = [cli, "-m", str(model_file), "-f", str(wav), "-np", "-l", language]
+            if not timed:
+                argv.append("-nt")
+            if prompt:
+                argv += ["--prompt", prompt]
+        else:
+            argv = [sys.executable, "-I", "-m", "openprogram.interfaces.speech.whisper_runner",
+                    os.pathsep.join(map(str, LOCAL_PACKAGES.paths())), str(model_file), str(wav), language, "1" if timed else "0"]
+            if prompt:
+                argv.append(prompt)
         try:
             done = subprocess.run(argv, capture_output=True, text=True, timeout=300)
         except subprocess.TimeoutExpired as exc:
@@ -326,7 +479,7 @@ _SEGMENT_RUNNERS: dict[str, Callable[..., list[dict[str, Any]]]] = {
 def engine_status(settings: VoiceSettings | None = None) -> list[dict[str, Any]]:
     """Per-engine availability, in the order ``auto`` tries them."""
     settings = settings or read_settings()
-    cli = local_cli()
+    offered = local_offered()
     local_model = model_for("local", settings)
     model_ready = local_model_path(local_model).is_file()
     return [
@@ -334,9 +487,12 @@ def engine_status(settings: VoiceSettings | None = None) -> list[dict[str, Any]]
          "detail": "API key set" if _provider_key("openai") else "no API key"},
         {"id": "groq", "available": bool(_provider_key("groq")),
          "detail": "API key set" if _provider_key("groq") else "no API key"},
-        {"id": "local", "available": bool(cli),
-         "detail": ("model ready" if model_ready else f"downloads ggml-{local_model}.bin on first use")
-         if cli else "whisper.cpp not installed", "model_ready": model_ready},
+        {"id": "local", "available": offered,
+         "detail": ("model ready" if model_ready and local_runnable()
+                    else f"downloads ggml-{local_model}.bin on first use" if local_runnable()
+                    else f"downloads whisper.cpp and ggml-{local_model}.bin on first use")
+         if offered else "whisper.cpp not installed",
+         "model_ready": model_ready and local_runnable()},
     ]
 
 

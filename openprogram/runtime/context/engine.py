@@ -43,14 +43,17 @@ subclasses commonly want to override on its own.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
+import time
 from typing import Any, Callable, Optional
 
+from openprogram.runtime.context.model import Context
 from openprogram.runtime.context.token_accounting.budget import BudgetAllocator, default_allocator
-from openprogram.runtime.context.compaction.persistence import Persister, default_persister
+from openprogram.runtime.context.compaction.persistence import Persister, covered_chain_ids, default_persister
 from openprogram.runtime.context.compaction.summarize import Summarizer, default_summarizer
-from openprogram.runtime.context.token_accounting.tokens import real_context_window
+from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens, real_context_window
 from openprogram.runtime.context.types import (
     CompactResult,
     TurnPrep,
@@ -100,6 +103,7 @@ class ContextEngine:
                 clean_history: bool = False,
                 head_id: Optional[str] = None,
                 audience: str = "own_prompt",
+                exclude_live_prompt: bool = True,
                 ) -> TurnPrep:
         raise NotImplementedError
 
@@ -165,15 +169,8 @@ def _compaction_audience() -> str:
     carry it on (``turn_context.without_recall``). Earlier turns keep what
     they were sent until then."""
     from openprogram.runtime.context.prompt_assembly.turn_context import OWN_PROMPT, without_recall
+    from openprogram.runtime.context.scope import memory_readable
     return OWN_PROMPT if memory_readable() else without_recall(OWN_PROMPT)
-
-
-def memory_readable() -> bool:
-    try:
-        from openprogram.state.memory.policy import allowed, current
-        return current() is None or allowed()
-    except Exception:
-        return False
 
 
 class DefaultContextEngine(ContextEngine):
@@ -228,6 +225,7 @@ class DefaultContextEngine(ContextEngine):
                 clean_history: bool = False,
                 head_id: Optional[str] = None,
                 audience: str = "own_prompt",
+                exclude_live_prompt: bool = True,
                 ) -> TurnPrep:
         decision: list[str] = []
         session_id = (session or {}).get("id") or ""
@@ -252,6 +250,7 @@ class DefaultContextEngine(ContextEngine):
             head_id=head_id,
             shown=shown,
             audience=audience,
+            exclude_live_prompt=exclude_live_prompt,
         )
         decision.append("input:dag render")
 
@@ -317,6 +316,250 @@ class DefaultContextEngine(ContextEngine):
 
     # ---- Compaction ----------------------------------------------------
 
+    @staticmethod
+    def _compact_no_op(
+        tokens_before: int,
+        started: float,
+        reason: str,
+        extra: str | None = None,
+        *,
+        held: bool = False,
+    ) -> CompactResult:
+        return CompactResult(
+            ok=True,
+            no_op=True,
+            held=held,
+            tokens_before=tokens_before,
+            tokens_after=tokens_before,
+            duration_ms=int((time.time() - started) * 1000),
+            reason=reason,
+            error=extra,
+        )
+
+    def _finish_compaction(
+        self,
+        on_event: Optional[EventCallback],
+        *,
+        session_id: str,
+        user_initiated: bool,
+        result: CompactResult,
+        trigger: str,
+    ) -> CompactResult:
+        self._emit_compaction_finished(
+            on_event,
+            session_id=session_id,
+            user_initiated=user_initiated,
+            result=result,
+            trigger=trigger,
+        )
+        return result
+
+    @staticmethod
+    def _emit_compaction_started(
+        on_event: Optional[EventCallback],
+        *,
+        session_id: str,
+        user_initiated: bool,
+        trigger: str,
+        tokens_before: int,
+    ) -> None:
+        if on_event:
+            on_event({"type": "chat_response", "data": {
+                "type": "compaction_started",
+                "session_id": session_id,
+                "user_initiated": user_initiated,
+                # manual, auto, mid_turn, reactive or model_downshift.
+                "trigger": trigger,
+                "tokens_before": tokens_before,
+            }})
+
+    async def _run_compaction_summary(
+        self,
+        *,
+        session_id: str,
+        history: list[dict],
+        view: Any,
+        model: Any,
+        window: int,
+        trigger: str,
+        keep_recent_tokens: Optional[int],
+        cancel_event: Optional[threading.Event],
+        held_as: Any,
+        default_hold: Any,
+        started: float,
+        tokens_before: int,
+        reason: str,
+    ) -> tuple[Any, CompactResult | None]:
+        """Select fork source when appropriate and run ``self.summarizer.summarise``."""
+        fork = None
+        if trigger != "reactive":
+            from openprogram.runtime.context.compaction.fork import fork_source
+            from openprogram.runtime.context.compaction.prompts import FORK_SUMMARY_PROMPT
+            cap = int(getattr(self.summarizer, "max_summary_tokens", 0) or 20_000)
+            fork = fork_source(
+                session_id,
+                getattr(view, "rendered_ids", None) or (),
+                model,
+                prompt=FORK_SUMMARY_PROMPT,
+                output_tokens=min(cap, int(getattr(model, "max_tokens", 0) or cap)),
+            )
+
+        try:
+            summary = await self.summarizer.summarise(
+                messages=history,
+                model=model,
+                previous_summary=None,
+                cancel_event=cancel_event,
+                keep_recent_tokens=keep_recent_tokens,
+                context_window=window,
+                **({"fork": fork} if fork is not None else {}),
+            )
+        except asyncio.CancelledError:
+            # A Stop closed the summary stream: the turn ends as stopped,
+            # not as a failed compaction, and nothing counts toward the hold.
+            if cancel_event is not None and cancel_event.is_set():
+                return None, self._compact_no_op(tokens_before, started, reason, _CANCELLED)
+            raise
+        except Exception as error:
+            default_hold.failed(held_as, f"{type(error).__name__}: {error}")
+            raise
+
+        if cancel_event is not None and cancel_event.is_set():
+            return None, self._compact_no_op(tokens_before, started, reason, _CANCELLED)
+        if summary.cut_idx <= 0 or summary.summarised_count == 0 or not summary.summary_text:
+            if summary.error:
+                default_hold.failed(held_as, summary.error)
+            return None, self._compact_no_op(tokens_before, started, reason, summary.error)
+        return summary, None
+
+    def _validate_compaction_reduction(
+        self,
+        *,
+        db: Any,
+        session_id: str,
+        view: Any,
+        history: list[dict],
+        summary: Any,
+        started: float,
+        tokens_before: int,
+        reason: str,
+        held_as: Any,
+        default_hold: Any,
+    ) -> tuple[list[str], dict, int, CompactResult | None]:
+        """Verify the branch did not move and the summary strictly shrinks the render."""
+        if not view.unchanged(db, session_id):
+            return [], {}, 0, self._compact_no_op(
+                tokens_before, started, reason,
+                "Context changed during compaction; retry with current history",
+            )
+        if not 0 < summary.cut_idx < len(history):
+            return [], {}, 0, self._compact_no_op(
+                tokens_before, started, reason, "Invalid compaction range",
+            )
+        covers = covered_chain_ids(history[:summary.cut_idx])
+        restored = self._restored_state(session_id, view, covers)
+        candidate = view.candidate_messages(
+            summary.summary_text, summary.cut_idx, restored.get("restored_state") or "",
+        )
+        saved = estimate_history_tokens(view.messages) - estimate_history_tokens(candidate)
+        if saved <= 0:
+            default_hold.failed(held_as, _NO_REDUCTION)
+            return [], {}, 0, self._compact_no_op(tokens_before, started, reason, _NO_REDUCTION)
+        return covers, restored, saved, None
+
+    def _persist_compaction_outcome(
+        self,
+        *,
+        session_id: str,
+        model: Any,
+        history: list[dict],
+        summary: Any,
+        covers: list[str],
+        restored: dict,
+        saved: int,
+        window: int,
+        trigger: str,
+        reason: str,
+        user_initiated: bool,
+        tokens_before: int,
+        started: float,
+        held_as: Any,
+        default_hold: Any,
+        branch: str,
+        on_event: Optional[EventCallback],
+    ) -> CompactResult:
+        """Write the summary node, reset holds/anchors, record usage, and emit events."""
+        covered_count = len(covers)
+        tokens_after = max(0, tokens_before - saved)
+        summary_id = self.persister.insert_summary_node(
+            session_id,
+            summary_text=summary.summary_text,
+            cut_idx=summary.cut_idx,
+            history=history,
+            facts={
+                "trigger": trigger,
+                "model": _model_name(model),
+                "tokens_before": tokens_before,
+                "tokens_after": tokens_after,
+                "summarised_count": covered_count,
+                "compacted_at": time.time(),
+                # Given to the model as context, not as its own words
+                # (Codex, Pi, OpenCode, Claude Code all do).
+                "render_role": "user",
+            },
+            context_window=window,
+            **restored,
+        )
+        if not summary_id:
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=user_initiated,
+                result=self._compact_no_op(
+                    tokens_before, started, reason, "insert_summary_node returned None",
+                ),
+                trigger=trigger,
+            )
+        default_hold.done(held_as)
+        if user_initiated:
+            default_hold.clear_for(session_id, model)
+        from openprogram.runtime.context.token_accounting import measure
+        measure.forget(session_id, branch_id=branch)
+        from openprogram.models.usage.prefix_fingerprint import expect_break
+        expect_break(session_id, "compaction")
+
+        self.usage.record_compaction(session_id)
+
+        result = self._finish_compaction(
+            on_event,
+            session_id=session_id,
+            user_initiated=user_initiated,
+            result=CompactResult(
+                ok=True,
+                summary_text=summary.summary_text,
+                summary_id=summary_id,
+                summarised_count=covered_count,
+                summarised_tokens=summary.summarised_tokens,
+                tokens_before=tokens_before,
+                tokens_after=tokens_after,
+                duration_ms=int((time.time() - started) * 1000),
+                used_previous_summary=any(m.get("covers_ids") for m in history[:summary.cut_idx]),
+                reason=("manual" if user_initiated
+                        else ("recovered" if summary.fell_back_to_structural else "auto")),
+                error=summary.error,
+                fell_back_to_structural=summary.fell_back_to_structural,
+            ),
+            trigger=trigger,
+        )
+
+        # 事件层 tap（懒 import 防循环）。emit_safe 自己吞异常，无需再包一层。
+        from openprogram.runtime.events import emit_safe
+        emit_safe("context.compacted", "system",
+                  {"ok": result.ok,
+                   "tokens_before": result.tokens_before,
+                   "tokens_after": result.tokens_after,
+                   "reason": result.reason},
+                  {"session": session_id})
+        return result
+
     async def compact(self, *,
                       agent: Any,
                       session_id: str,
@@ -338,197 +581,82 @@ class DefaultContextEngine(ContextEngine):
         written then. ``trigger`` names why it ran (``manual``, ``auto``,
         ``reactive``) on the node; it defaults from ``user_initiated``.
         """
-        import asyncio
-        import time
-
         started = time.time()
-        from openprogram.runtime.context.model import Context
         db = Context.turn_store(session_id)
         # §4 step 1: compaction consumes the RENDERED view — active
         # summary first, then the kept turns — so a re-compaction eats
         # "previous summary + more turns" instead of re-summarising raw
         # turns the previous summary already covers.
         from openprogram.runtime.context.compaction.view import load_compaction_view
-        from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens
         view = load_compaction_view(db, session_id, head_id, audience=_compaction_audience())
         history = view.history
         tokens_before = self._occupancy_tokens(session_id, history, head_id=view.head_id, model=model)
         reason = "auto" if not user_initiated else "manual"
         trigger = trigger or reason
+        _ = previous_summary  # Active branch summary is already embedded in rendered history.
 
-        def _no_op(extra: str | None = None) -> CompactResult:
-            return CompactResult(
-                ok=True,
-                no_op=True,
-                tokens_before=tokens_before,
-                tokens_after=tokens_before,
-                duration_ms=int((time.time() - started) * 1000),
-                reason=reason,
-                error=extra,
+        if len(history) < 4 or (cancel_event is not None and cancel_event.is_set()):
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=user_initiated,
+                result=self._compact_no_op(tokens_before, started, reason), trigger=trigger,
             )
-
-        def _finish(result: CompactResult) -> CompactResult:
-            self._emit_compaction_finished(
-                on_event, session_id=session_id,
-                user_initiated=user_initiated, result=result, trigger=trigger,
-            )
-            return result
-
-        if (len(history) < 4
-                or (cancel_event is not None and cancel_event.is_set())):
-            return _finish(_no_op())
 
         window = real_context_window(model) or 0
         cut = self.summarizer.find_cut_index(
-            history,
-            keep_recent_tokens=keep_recent_tokens,
-            context_window=window,
+            history, keep_recent_tokens=keep_recent_tokens, context_window=window,
         )
         if cut <= self.summarizer.protect_first_n:
-            return _finish(_no_op())
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=user_initiated,
+                result=self._compact_no_op(tokens_before, started, reason), trigger=trigger,
+            )
 
         from openprogram.runtime.context.compaction.hold import default_hold, hold_key
-        held_as = hold_key(session_id, model, _turn_branch(session_id))
-        held = None if user_initiated else default_hold.held(held_as)
+        branch = _turn_branch(session_id)
+        held_as = hold_key(session_id, model, branch)
+        held = None if (user_initiated or trigger == "reactive") else default_hold.held(held_as)
         if held is not None:
-            return _finish(_no_op(held))
-
-        # The active branch's previous summary is already in the covered
-        # input. Never inject the session-global cache from another branch.
-        previous_summary = None
-
-        if on_event:
-            on_event({"type": "chat_response", "data": {
-                "type": "compaction_started",
-                "session_id": session_id,
-                "user_initiated": user_initiated,
-                # manual, auto, mid_turn, reactive or model_downshift.
-                "trigger": trigger,
-                "tokens_before": tokens_before,
-            }})
-
-        # The conversation's last request on this chain, sent again with the
-        # summary prompt, reads its cached prefix (compaction/fork.py). Not
-        # when recovering from an overflow: that request is what did not fit.
-        fork = None
-        if trigger != "reactive":
-            from openprogram.runtime.context.compaction.fork import fork_source
-            from openprogram.runtime.context.compaction.prompts import FORK_SUMMARY_PROMPT
-            cap = int(getattr(self.summarizer, "max_summary_tokens", 0) or 20_000)
-            fork = fork_source(
-                session_id, getattr(view, "rendered_ids", None) or (), model, prompt=FORK_SUMMARY_PROMPT,
-                output_tokens=min(cap, int(getattr(model, "max_tokens", 0) or cap)))
-
-        try:
-            summary = await self.summarizer.summarise(
-                messages=history,
-                model=model,
-                previous_summary=previous_summary,
-                cancel_event=cancel_event,
-                keep_recent_tokens=keep_recent_tokens,
-                context_window=window,
-                **({"fork": fork} if fork is not None else {}),
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=user_initiated,
+                result=self._compact_no_op(tokens_before, started, reason, held, held=True),
+                trigger=trigger,
             )
-        except asyncio.CancelledError:
-            # A Stop closed the summary stream: the turn ends as stopped,
-            # not as a failed compaction, and nothing counts toward the hold.
-            if cancel_event is not None and cancel_event.is_set():
-                return _finish(_no_op(_CANCELLED))
-            raise
-        except Exception as error:
-            default_hold.failed(held_as, f"{type(error).__name__}: {error}")
-            raise
 
-        if cancel_event is not None and cancel_event.is_set():
-            return _finish(_no_op(_CANCELLED))
-        if (summary.cut_idx <= 0 or summary.summarised_count == 0
-                or not summary.summary_text):
-            if summary.error:
-                default_hold.failed(held_as, summary.error)
-            return _finish(_no_op(summary.error))
-
-        # The summary is complete when it gets here: it has every section and
-        # stopped before its output cap (the summarizer fails it otherwise).
-        # What is left to check is that the chain is the one it read and
-        # that the render gets strictly smaller.
-        saved = 0
-        if not view.unchanged(db, session_id):
-            result = _no_op("Context changed during compaction; retry with current history")
-        elif not 0 < summary.cut_idx < len(history):
-            result = _no_op("Invalid compaction range")
-        else:
-            from openprogram.runtime.context.compaction.persistence import covered_chain_ids
-            covers = covered_chain_ids(history[:summary.cut_idx])
-            restored = self._restored_state(session_id, view, covers)
-            candidate = view.candidate_messages(summary.summary_text, summary.cut_idx,
-                                                restored.get("restored_state") or "")
-            saved = estimate_history_tokens(view.messages) - estimate_history_tokens(candidate)
-            result = _no_op(_NO_REDUCTION) if saved <= 0 else None
-        if result is not None:
-            if result.error == _NO_REDUCTION:
-                default_hold.failed(held_as, result.error)
-            return _finish(result)
-
-        # Everything the node states is known before it is written, and goes
-        # in with it: one write, no stamping afterwards. ``tokens_after`` is
-        # the ring's own reading less what the summary saves on this chain.
-        covered_count = len(covers)
-        tokens_after = max(0, tokens_before - saved)
-        compacted_at = time.time()
-        summary_id = self.persister.insert_summary_node(
-            session_id,
-            summary_text=summary.summary_text,
-            cut_idx=summary.cut_idx,
-            history=history,
-            facts={
-                "trigger": trigger,
-                "model": _model_name(model),
-                "tokens_before": tokens_before,
-                "tokens_after": tokens_after,
-                "summarised_count": covered_count,
-                "compacted_at": compacted_at,
-                # Given to the model as context, not as its own words
-                # (Codex, Pi, OpenCode, Claude Code all do).
-                "render_role": "user",
-            },
-            context_window=window,
-            **restored,
+        self._emit_compaction_started(
+            on_event, session_id=session_id, user_initiated=user_initiated,
+            trigger=trigger, tokens_before=tokens_before,
         )
-        if not summary_id:
-            return _finish(_no_op("insert_summary_node returned None"))
-        default_hold.done(held_as)
-        from openprogram.models.usage.prefix_fingerprint import expect_break
-        expect_break(session_id, "compaction")
 
-        self.usage.record_compaction(session_id)
+        summary, early = await self._run_compaction_summary(
+            session_id=session_id, history=history, view=view, model=model, window=window,
+            trigger=trigger, keep_recent_tokens=keep_recent_tokens, cancel_event=cancel_event,
+            held_as=held_as, default_hold=default_hold, started=started,
+            tokens_before=tokens_before, reason=reason,
+        )
+        if early is not None:
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=user_initiated,
+                result=early, trigger=trigger,
+            )
 
-        result = _finish(CompactResult(
-            ok=True,
-            summary_text=summary.summary_text,
-            summary_id=summary_id,
-            summarised_count=covered_count,
-            summarised_tokens=summary.summarised_tokens,
-            tokens_before=tokens_before,
-            tokens_after=tokens_after,
-            duration_ms=int((time.time() - started) * 1000),
-            used_previous_summary=any(m.get("covers_ids") for m in history[:summary.cut_idx]),
-            reason=("manual" if user_initiated
-                    else ("recovered" if summary.fell_back_to_structural
-                          else "auto")),
-            error=summary.error,
-            fell_back_to_structural=summary.fell_back_to_structural,
-        ))
+        covers, restored, saved, invalid = self._validate_compaction_reduction(
+            db=db, session_id=session_id, view=view, history=history, summary=summary,
+            started=started, tokens_before=tokens_before, reason=reason,
+            held_as=held_as, default_hold=default_hold,
+        )
+        if invalid is not None:
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=user_initiated,
+                result=invalid, trigger=trigger,
+            )
 
-        # 事件层 tap（懒 import 防循环）。emit_safe 自己吞异常，无需再包一层。
-        from openprogram.runtime.events import emit_safe
-        emit_safe("context.compacted", "system",
-                  {"ok": result.ok,
-                   "tokens_before": result.tokens_before,
-                   "tokens_after": result.tokens_after,
-                   "reason": result.reason},
-                  {"session": session_id})
-
-        return result
+        return self._persist_compaction_outcome(
+            session_id=session_id, model=model, history=history, summary=summary,
+            covers=covers, restored=restored, saved=saved, window=window, trigger=trigger,
+            reason=reason, user_initiated=user_initiated, tokens_before=tokens_before,
+            started=started, held_as=held_as, default_hold=default_hold, branch=branch,
+            on_event=on_event,
+        )
 
     @staticmethod
     def _restored_state(session_id: str, view: Any, covers: list[str]) -> dict:
@@ -563,6 +691,42 @@ class DefaultContextEngine(ContextEngine):
         from openprogram.runtime.context.prompt_assembly.components import build_system_prompt
         return build_system_prompt(agent, tools=tools)
 
+    @staticmethod
+    def _resolve_dag_head(
+        db: Any,
+        graph: Any,
+        *,
+        session_id: str,
+        history: list[dict],
+        head_id: Optional[str],
+        exclude_live_prompt: bool,
+    ) -> Optional[str]:
+        """Resolve which node id to render history from, excluding the live turn."""
+        if not exclude_live_prompt:
+            return head_id
+        branch = (db.get_branch(session_id, head_id) if head_id else db.get_branch(session_id)) or history or []
+        branch_ids = [b.get("id") for b in branch if b.get("id")]
+        all_code_callers = {
+            (node.caller or "")
+            for node in graph.nodes.values()
+            if node.is_code() and node.id not in graph.retracted
+        }
+        for nid in reversed(branch_ids):
+            n = graph.nodes.get(nid)
+            if n is None:
+                continue
+            if (
+                n.is_llm()
+                and not (n.output or "").strip()
+                and (n.metadata or {}).get("function") != "attach"
+                and nid not in all_code_callers
+            ):
+                continue          # in-flight assistant placeholder
+            if n.is_user():
+                return n.predecessor   # render from before the live prompt
+            return nid                 # completed reply — nothing to exclude
+        return None
+
     def _build_messages_from_dag(
         self,
         *,
@@ -574,6 +738,7 @@ class DefaultContextEngine(ContextEngine):
         head_id: Optional[str] = None,
         shown: Optional[dict] = None,
         audience: str = "own_prompt",
+        exclude_live_prompt: bool = True,
     ) -> list:
         """Build provider Message[] via render_context + render_dag_messages —
         the SAME context pipeline runtime.exec uses (dag/overview.md
@@ -623,29 +788,19 @@ class DefaultContextEngine(ContextEngine):
         if not session_id:
             raise RuntimeError("dag render path requires session_id")
         from openprogram.runtime.context.session_dag.nodes import render_context
-        from openprogram.runtime.context.session_dag.render import render_dag_messages
+        from openprogram.runtime.context.session_dag.render import (
+            prune_abandoned_turns,
+            render_dag_messages,
+            resolve_session_directory,
+        )
         from openprogram.state.store.session.session_node_writer import SessionNodeWriter
 
-        from openprogram.runtime.context.model import Context
         db = Context.turn_store(session_id)
-        shim = SessionNodeWriter(db, session_id)
-        graph = shim.load()
-
-        branch = (db.get_branch(session_id, head_id) if head_id else db.get_branch(session_id)) or history or []
-        branch_ids = [b.get("id") for b in branch if b.get("id")]
-
-        head_id = None
-        for nid in reversed(branch_ids):
-            n = graph.nodes.get(nid)
-            if n is None:
-                continue
-            if n.is_llm() and not (n.output or "").strip():
-                continue          # in-flight assistant placeholder
-            if n.is_user():
-                head_id = n.predecessor   # render from before the live prompt
-                break
-            head_id = nid         # completed reply — nothing to exclude
-            break
+        graph = SessionNodeWriter(db, session_id).load()
+        head_id = self._resolve_dag_head(
+            db, graph, session_id=session_id, history=history,
+            head_id=head_id, exclude_live_prompt=exclude_live_prompt,
+        )
 
         read_ids = (
             render_context(graph, head_id=head_id, frame_entry_seq=-1)
@@ -656,50 +811,20 @@ class DefaultContextEngine(ContextEngine):
         if active_context is not None:
             read_ids = active_context.select_history(graph, read_ids)
 
-        # Drop abandoned assistant turns. A stream that died mid-flight
-        # (crashed worker, dropped connection) leaves an llm node with
-        # empty output sitting IN the branch, whether it still says
-        # "running" or the owner stopped it afterwards, and rendering it
-        # feeds the model a contentless assistant message between two user
-        # messages — some providers reject that outright, and it teaches
-        # the model that empty replies are acceptable.
-        # A node that owns tool calls is kept regardless: its ToolCall
-        # entries have to hang off an assistant message or the following
-        # tool_result is orphaned. An attach node is kept too: it is a
-        # sub-agent's report, which says so even with no text of its own.
-        owns_tool_call = {
-            (graph.nodes[nid].caller or "")
-            for nid in read_ids
-            if nid in graph.nodes and graph.nodes[nid].is_code()
-        }
-
-        def _is_abandoned(nid: str) -> bool:
-            n = graph.nodes.get(nid)
-            if n is None or not n.is_llm() or (n.metadata or {}).get("function") == "attach":
-                return False
-            return not (n.output or "").strip() and nid not in owns_tool_call
-
-        read_ids = [nid for nid in read_ids if not _is_abandoned(nid)]
+        # Drop abandoned empty assistant turns while preserving tool-owning or attach nodes.
+        read_ids = prune_abandoned_turns(graph, read_ids)
 
         omitted = False
         if tail_tokens is not None:
             from openprogram.runtime.context.session_dag.tail import bounded_tail
             read_ids, omitted = bounded_tail(graph, read_ids, tail_tokens)
 
-        session_directory = None
-        try:
-            _sdir_fn = getattr(db, "_session_dir", None)
-            if _sdir_fn:
-                session_directory = str(_sdir_fn(session_id))
-        except Exception:
-            session_directory = None
-
+        session_directory = resolve_session_directory(db, session_id)
         messages = render_dag_messages(graph, read_ids, session_directory,
                                        reasoning_for=model, audience=audience)
         if shown is not None:
-            from openprogram.runtime.context.prompt_assembly.turn_context import last_sections
+            from openprogram.runtime.context.prompt_assembly.turn_context import last_sections, turn_view
             shown["section_notes"] = last_sections(graph, read_ids, audience)
-            from openprogram.runtime.context.prompt_assembly.turn_context import turn_view
             shown["turn_view"] = turn_view(graph, read_ids)
         if omitted:
             messages = self._with_omitted_note(graph, read_ids, messages)
@@ -763,13 +888,14 @@ class DefaultContextEngine(ContextEngine):
         if not on_event:
             return
         on_event({"type": "chat_response", "data": {
-            "type": "compaction_failed" if result.error else "compaction_finished",
+            "type": "compaction_failed" if (result.error and not result.held) else "compaction_finished",
             "error": result.error,
             "session_id": session_id,
             "user_initiated": user_initiated,
             "trigger": trigger,
             # A stop is not a failure; the surfaces word it differently.
             "cancelled": result.error == _CANCELLED,
+            "held": result.held,
             "no_op": result.no_op,
             "summary_id": result.summary_id,
             "summarised_count": result.summarised_count,

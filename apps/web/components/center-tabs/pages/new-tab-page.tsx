@@ -12,11 +12,11 @@ import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import styles from "./pages.module.css";
 import { Launchpad, type LaunchItem } from "./launchpad/launchpad";
 import { artFor, toneFor } from "@/components/applications/application-icon";
-import { BUILTIN_TABS } from "@/components/applications/application-rows";
+import { BUILTIN_TABS, applicationTitle } from "@/components/applications/application-rows";
 import { embedAvailable } from "@/lib/desktop/embedded-window/embedded-window";
 
 export function NewTabPage() {
-  const { text } = useTranslation();
+  const { text, locale } = useTranslation();
   const openBuiltinTab = useCenterTabs((state) => state.openBuiltinTab);
   const openWindowTab = useCenterTabs((state) => state.openWindowTab);
 
@@ -54,14 +54,14 @@ export function NewTabPage() {
     ...builtin.filter(application => application.enabled && application.id !== "browser" && BUILTIN_TABS[application.id])
       .map((application): LaunchItem => ({
         id: `builtin:${application.id}`,
-        title: application.title || application.id,
+        title: applicationTitle(application, locale === "zh") || application.id,
         art: artFor(application.icon),
         tone: toneFor(application.icon, application.id),
         open: () => openBuiltinTab(BUILTIN_TABS[application.id]!),
       })),
     ...applications.filter(application => application.enabled && !application.hidden).map((application): LaunchItem => ({
       id: `app:${application.id}`,
-      title: application.display_title || application.title,
+      title: applicationTitle(application, locale === "zh"),
       art: artFor(application.icon),
       tone: toneFor(application.icon, application.id),
       open: () => void launchRef.current(application),
@@ -71,7 +71,7 @@ export function NewTabPage() {
         .then(() => refreshApplications({ fresh: true }))
         .catch(reason => setError(String(reason.message ?? reason))),
     })),
-  ], [applications, builtin, openBuiltinTab, openWindowTab, text]);
+  ], [applications, builtin, openBuiltinTab, openWindowTab, text, locale]);
 
   return (
     <div className={styles.ntp}>

@@ -13,7 +13,7 @@ def test_framework_preserves_application_agent_exposure(tmp_path, monkeypatch):
     from openprogram.interfaces.server.routes.catalog import applications
     from openprogram.interfaces.server.routes.control import framework as routes
     from openprogram.programs.tools.runtime.framework import framework
-    from openprogram.runtime.agent import turn_request as agent_turn_request
+    from openprogram.runtime.agent.turns import request as agent_turn_request
     source = tmp_path / 'notes'
     create(str(source), 'test.private', 'Private')
     manifest = source / 'application.json'

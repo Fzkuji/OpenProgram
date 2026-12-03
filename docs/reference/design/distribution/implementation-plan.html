@@ -64,7 +64,7 @@
 <details>
 <summary>What <code translate="no">verify-product-runtime.py</code> checks</summary>
 <ul>
-<li>Launches a headless Chromium page; an artifact may record <code translate="no">browser_probe</code> as deferred only under <code translate="no">--allow-deferred-browser</code>. The terminal installer passes that flag on a Linux machine without Chromium's system libraries, so the launch waits for the browser tool's first use.</li>
+<li>Starts the Playwright driver and launches no browser: the runtime carries none, and Chromium is a download in <strong>Settings &gt; Features</strong>.</li>
 <li>Every launch asks for the full browser first, so macOS and Windows runtimes ship it alone; Linux also carries the headless shell, which needs fewer system libraries and is what starts on a bare server.</li>
 <li>While building (<code translate="no">--write</code>, <code translate="no">--probe-only</code>), reads every Mach-O and ELF file's load commands: a library loaded from outside the runtime and the system (a runner's Homebrew OpenSSL, say), or a macOS file needing a newer macOS than <code translate="no">macosMinimum</code>, fails the build. It parses the files itself, so it needs no <code translate="no">otool</code>.</li>
 <li>Imports channel and search dependencies; checks Web assets.</li>
@@ -94,7 +94,7 @@
 <tr><th scope="row">Build profile</th><td>The self-update build runs with its own <code translate="no">HOME</code>, <code translate="no">USERPROFILE</code>, <code translate="no">LOCALAPPDATA</code> and <code translate="no">APPDATA</code>; without the last two PowerShell writes its module cache into the worktree, and the next build refuses it as uncommitted</td></tr>
 <tr><th scope="row">Source builds</th><td>Only what <code translate="no">sourceBuilds</code> in <code translate="no">product-runtime.json</code> names, each against a static library its leg prepares: cryptography on Intel macOS (no x86_64 wheel; <code translate="no">prepare-macos-native-deps.sh</code> builds static OpenSSL with vcpkg for macOS 13.5) and four packages on Windows on Arm. A listed package that gains a wheel fails the check</td></tr>
 <tr><th scope="row">Oldest macOS</th><td>13.5, because Playwright's bundled Node needs it; the App's <code translate="no">LSMinimumSystemVersion</code> (electron-builder <code translate="no">minimumSystemVersion</code>) and the install page say the same, and the terminal installer refuses an older Mac with where to update</td></tr>
-<tr><th scope="row">Intel macOS and torch</th><td>No patched torch wheel exists, so the <code translate="no">embedding</code> extra excludes that platform</td></tr>
+<tr><th scope="row">Intel macOS and embedding</th><td>Semantic recall runs on ONNX Runtime, not torch; 1.23.2 is the last release with Intel wheels, so the <code translate="no">embedding</code> extra pins it</td></tr>
 <tr><th scope="row">Architecture names</th><td>Runtime archives use <code translate="no">x86_64</code>; electron-builder takes <code translate="no">x64</code> (<code translate="no">release-matrix.py</code>)</td></tr>
 <tr><th scope="row">Runtime manifest</th><td>Formatted JSON; shell parsers tolerate whitespace</td></tr>
 <tr><th scope="row"><code translate="no">pypdf</code>, <code translate="no">rich</code></th><td>Locked base dependencies; an Ink startup failure enters the bundled Rich REPL</td></tr>

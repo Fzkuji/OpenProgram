@@ -108,7 +108,7 @@ def guide() -> str:
 
 def _identity() -> tuple[str, str, int, str]:
     from openprogram.runtime.execution.run_control import get_current_execution_id
-    from openprogram.runtime.agent.call_state import current_tool_call_id
+    from openprogram.runtime.agent.scopes.state import current_tool_call_id
     from openprogram.runtime.execution.control.shared import default_control_service
 
     execution_id = get_current_execution_id()
@@ -242,7 +242,7 @@ def _adapter(provider: Provider, surface: vocabulary.Surface, method: str, subje
 def _no_scripts() -> bool:
     """Whether page scripts stay out of this turn, by the permission decision's own rule: a turn nobody
     attends, or one that works from text the owner did not write."""
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions import identity
     request = get_turn_request()
     return request is not None and (identity.unattended(request) or identity.outside_text(request))
@@ -263,7 +263,7 @@ def _unrestricted(tool_args: dict) -> bool:
 
     ``tool_args`` is the whole call (device, type, app, args, code), as the permission decision reads it.
     """
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions.policy import permission_decision
     request, tool = get_turn_request(), _computer_use_tool()
     return (request is not None and tool is not None and request.permission_mode == "bypass"
@@ -273,7 +273,7 @@ def _unrestricted(tool_args: dict) -> bool:
 def _as_action_calls(provider: Provider) -> Judge:
     """The decision each step of an unrestricted call gets as an action call of its own, so the owner's deny
     and ask rules still hold for the subject a step names. Read on the call's thread."""
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions.policy import permission_decision
     request, tool = get_turn_request(), _computer_use_tool()
 
@@ -387,7 +387,7 @@ def _binding(broker, provider: Provider, subject: dict, session: str, operator: 
 def _allowed_now(provider: Provider, named: dict) -> bool:
     """Whether an action call to this target would run now without asking: its approval is held, or the turn
     is Bypass and the owner's rules allow it. Code cannot wait for an answer."""
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions.policy import permission_decision
     request, tool = get_turn_request(), _computer_use_tool()
     if request is None or tool is None:

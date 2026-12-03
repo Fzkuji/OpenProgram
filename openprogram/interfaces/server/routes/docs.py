@@ -141,16 +141,30 @@ def register(app) -> None:
     async def _docs_slash_redirect():  # noqa: ANN202
         return RedirectResponse(url="/docs/", status_code=307)
 
-    # A packaged App leaves the design pages out (engineering records); a
-    # link to one opens it on the public site. A checkout builds them.
-    if not _is_source_checkout() and not (site / "reference" / "design").is_dir():
-        @app.api_route(
-            "/docs/reference/design/{rest:path}", methods=["GET", "HEAD"],
-            include_in_schema=False)
-        async def _design_on_public_site(rest: str):  # noqa: ANN202
-            return RedirectResponse(
-                url=f"{PUBLIC_DOCS_URL}reference/design/{rest}", status_code=307)
+    # A packaged App leaves the design pages out (engineering records), and
+    # media no bundled page shows; a link to anything it does not carry,
+    # or every link when it carries no docs at all, opens on the public site.
+    # A checkout builds everything and answers 404 for what is truly missing.
+    files = StaticFiles(directory=str(site), html=True)
+    if not _is_source_checkout():
+        files = _public_site_fallback_class()(directory=str(site), html=True)
+    app.mount("/docs", files, name="docs")
 
-    # html=True → /docs/ resolves to index.html; extensionless paths fall back
-    # to <name>.html.
-    app.mount("/docs", StaticFiles(directory=str(site), html=True), name="docs")
+
+def _public_site_fallback_class():
+    from starlette.exceptions import HTTPException
+    from starlette.responses import RedirectResponse
+    from starlette.staticfiles import StaticFiles
+
+    class PublicSiteFallback(StaticFiles):
+        async def get_response(self, path, scope):  # noqa: ANN001, ANN202
+            try:
+                return await super().get_response(path, scope)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+            relative = "" if path in ("", ".") else path.lstrip("/")
+            return RedirectResponse(url=PUBLIC_DOCS_URL + relative, status_code=307)
+
+    return PublicSiteFallback
+

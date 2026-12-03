@@ -48,6 +48,7 @@ class ForkSource:
     context: Any
     session_id: Optional[str]
     recorded_at: float
+    options: Any = None
 
 
 _lock = threading.Lock()
@@ -58,11 +59,38 @@ def model_key(model: Any) -> str:
     return f"{getattr(model, 'provider', '')}/{getattr(model, 'id', '') or model}"
 
 
-def remember_request(session_id: Optional[str], anchor_id: Optional[str], model: Any, context: Any) -> None:
+def _fork_option_snapshot(options: Any) -> Optional[dict[str, Any]]:
+    if options is None:
+        return None
+    if isinstance(options, dict):
+        src = options
+    else:
+        src = {
+            key: getattr(options, key, None)
+            for key in ("api_key", "headers", "transport", "max_retry_delay_ms")
+        }
+    snap = {k: v for k, v in src.items() if v is not None}
+    return snap or None
+
+
+def remember_request(
+    session_id: Optional[str],
+    anchor_id: Optional[str],
+    model: Any,
+    context: Any,
+    options: Any = None,
+) -> None:
     """Record the request a conversation turn (its message ``anchor_id``) just sent."""
     if not session_id or not anchor_id or context is None:
         return
-    source = ForkSource(anchor_id, model_key(model), context, session_id, time.time())
+    source = ForkSource(
+        anchor_id,
+        model_key(model),
+        context,
+        session_id,
+        time.time(),
+        options=_fork_option_snapshot(options),
+    )
     with _lock:
         per = _requests.pop(session_id, None) or OrderedDict()
         per.pop(anchor_id, None)
@@ -86,7 +114,7 @@ def forget(session_id: Optional[str] = None) -> None:
 def fork_source(session_id: str, chain_ids: Iterable[str], model: Any, *,
                 prompt: str, output_tokens: int) -> Optional[ForkSource]:
     """The remembered request a summary of this chain may fork, or None."""
-    from openprogram.runtime.context.engine import memory_readable
+    from openprogram.runtime.context.scope import memory_readable
     if not memory_readable():
         # The forked request carries recalled memory; with memory off the
         # summary is built from a render that leaves it out.
@@ -98,6 +126,7 @@ def fork_source(session_id: str, chain_ids: Iterable[str], model: Any, *,
     if not candidates:
         return None
     source = max(candidates, key=lambda s: s.recorded_at)
+    from openprogram.runtime.context.token_accounting import measure
     from openprogram.runtime.context.token_accounting.budget import BudgetAllocator
     from openprogram.runtime.context.token_accounting.tokens import _text_tokens, real_context_window
     window = real_context_window(model)
@@ -107,6 +136,7 @@ def fork_source(session_id: str, chain_ids: Iterable[str], model: Any, *,
         history=list(getattr(source.context, "messages", None) or []),
         tools=list(getattr(source.context, "tools", None) or []),
     ).input_used
+    used = measure.request_size(used, measure.latest(session_id, model))
     if used + _text_tokens(prompt) + output_tokens > window - max(256, window // 20):
         return None
     return source
@@ -124,10 +154,14 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
 
     from openprogram.models.providers.types import SimpleStreamOptions, TextContent, ToolCall, UserMessage
     from openprogram.models.usage import usage_scope
-    from openprogram.runtime.context.compaction.bounded_summary import SummaryTruncated, summary_reply
+    from openprogram.runtime.context.compaction.bounded_summary import (
+        SummaryIncomplete,
+        SummaryTruncated,
+        summary_reply,
+    )
     from openprogram.runtime.context.compaction.prompts import missing_sections
-    from openprogram.runtime.context.compaction.summarize import SummaryIncomplete
 
+    opts_extra = dict(source.options) if isinstance(source.options, dict) else {}
     output = min(max_tokens, model.max_tokens)
     asks = [prompt, prompt + "\n\n" + nudge]
     text = ""
@@ -138,8 +172,12 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
             *source.context.messages,
             UserMessage(content=[TextContent(text=ask)], timestamp=int(time.time() * 1000)),
         ]})
-        options = SimpleStreamOptions(max_tokens=output, signal=cancel_event,
-                                      session_id=source.session_id)
+        options = SimpleStreamOptions(
+            max_tokens=output,
+            signal=cancel_event,
+            session_id=source.session_id,
+            **opts_extra,
+        )
         with usage_scope(call_kind="summarize"):
             response = await summary_reply(model, context, options)
         if response.stop_reason == "aborted" or (cancel_event is not None and cancel_event.is_set()):

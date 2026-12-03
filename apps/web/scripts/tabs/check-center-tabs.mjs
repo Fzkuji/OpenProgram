@@ -64,8 +64,10 @@ assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.transferHove
 assert.match(css, /\.strip\[data-transfer-hover\][\s\S]*?box-shadow: inset 0 -2px 0 var\(--accent-orange\)/);
 assert.match(css, /:global\(\.desktop-tab-row\):has\(\.strip\[data-transfer-hover\]\)/, "the traffic-light inset tints too");
 // 8. Desktop drag region: the strip controls stay clickable and the window edges resizable.
-assert.match(css, /:global\(html\.is-desktop\) \.plusBtn,\s*:global\(html\.is-desktop\) \.menuBtn \{[^}]*-webkit-app-region: no-drag;|:global\(html\.is-desktop\) \.menuBtn \{\s*-webkit-app-region: no-drag;/s);
+assert.match(css, /:global\(html\.is-desktop\) \.plusBtn,\s*:global\(html\.is-desktop\) \.tabListBtn,\s*:global\(html\.is-desktop\) \.overviewBtn,\s*:global\(html\.is-desktop\) \.menuBtn \{[^}]*-webkit-app-region: no-drag;/s);
 assert.match(baseCss, /html\.is-desktop \.desktop-resize-edge \{[\s\S]*?-webkit-app-region: no-drag;/);
 assert.match(baseCss, /html\.is-desktop \.desktop-resize-n \{ top: 0; left: 0; right: 0; height: 5px; \}/);
-// 9. The desktop tab flow scrolls sideways without a visible scrollbar.
-assert.match(css, /:global\(html\.is-desktop\) \.tabsFlow \{[^}]*overflow-x: auto;[^}]*overflow-y: hidden;[^}]*scrollbar-width: none;/s);
+// 9. The tab flow does not scroll sideways; overflow is capped per whole tab and surfaced in the tab-list menu.
+assert.match(css, /\.tabsFlow \{[^}]*overflow:\s*hidden;/s);
+assert.doesNotMatch(css, /\.tabsFlow \{[^}]*overflow-x:\s*auto;/s);
+assert.match(css, /\.tabsFlow > \.tab\[data-tab-overflow="true"\],\s*\.tabsFlow > \.compoundTab\[data-tab-overflow="true"\] \{[^}]*display:\s*none;/s);

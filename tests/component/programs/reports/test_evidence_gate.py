@@ -145,7 +145,7 @@ def test_canonical_receipt_mismatch_does_not_create_sources(records):
 
 
 def test_current_supplied_owner_is_bound_to_actual_owner_request(records, monkeypatch):
-    from openprogram.runtime.agent.turn_request import (
+    from openprogram.runtime.agent.turns.request import (
         set_turn_request,
         reset_turn_request,
     )

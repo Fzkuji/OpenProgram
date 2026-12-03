@@ -96,27 +96,76 @@ class _CacheEntry:
     expires_at: float
 
 
+import threading as _threading
+
 _cache: dict[str, _CacheEntry] = {}
+_cache_lock = _threading.Lock()
+_CACHE_MAX_ENTRIES = 512
 
 
-def _cache_key(name: str, args: dict[str, Any]) -> str:
-    payload = json.dumps({"name": name, "args": args},
-                         sort_keys=True, default=str)
+def _current_cache_scope() -> tuple[str, str]:
+    session_id = ""
+    workdir = ""
+    try:
+        from openprogram.host import runtime_facts
+        session_id = runtime_facts.current_session_id() or ""
+        if session_id:
+            workdir = runtime_facts.session_workdir(session_id) or ""
+    except Exception:
+        _log.debug("failed resolving cache scope", exc_info=True)
+    if not workdir:
+        try:
+            import os
+            workdir = os.getcwd()
+        except OSError:
+            workdir = ""
+    return session_id, workdir
+
+
+def _cache_key(
+    name: str,
+    args: dict[str, Any],
+    *,
+    session_id: Optional[str] = None,
+    workdir: Optional[str] = None,
+) -> str:
+    cur_session, cur_workdir = _current_cache_scope()
+    payload = json.dumps(
+        {
+            "name": name,
+            "args": args,
+            "session": cur_session if session_id is None else session_id,
+            "workdir": cur_workdir if workdir is None else workdir,
+        },
+        sort_keys=True,
+        default=str,
+    )
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _cache_get(key: str) -> Optional[AgentToolResult]:
-    e = _cache.get(key)
-    if e is None:
-        return None
-    if e.expires_at < time.time():
-        _cache.pop(key, None)
-        return None
-    return e.value
+    now = time.time()
+    with _cache_lock:
+        e = _cache.get(key)
+        if e is None:
+            return None
+        if e.expires_at < now:
+            _cache.pop(key, None)
+            return None
+        return e.value
 
 
 def _cache_set(key: str, value: AgentToolResult, ttl: float) -> None:
-    _cache[key] = _CacheEntry(value=value, expires_at=time.time() + ttl)
+    now = time.time()
+    with _cache_lock:
+        _cache.pop(key, None)
+        _cache[key] = _CacheEntry(value=value, expires_at=now + ttl)
+        if len(_cache) > _CACHE_MAX_ENTRIES:
+            expired = [k for k, entry in _cache.items() if entry.expires_at < now]
+            for k in expired:
+                _cache.pop(k, None)
+            while len(_cache) > _CACHE_MAX_ENTRIES:
+                _cache.pop(next(iter(_cache)))
 
 
 def _tool_results_dir() -> Path:

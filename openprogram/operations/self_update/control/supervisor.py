@@ -10,7 +10,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import signal
 import stat
 import socket
 import subprocess
@@ -106,30 +105,6 @@ def _reserve_loopback_port() -> int:
     return port
 
 
-def _rebind_runtime_manifest(resources: Path, previous_sha256: str) -> None:
-    manifest = resources / "runtime/runtime-manifest.json"
-    current_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    paths = [resources / "update/reopen-protocol.json"]
-    ui_protocol = resources / "update/ui-verification-protocol.json"
-    if ui_protocol.exists() or ui_protocol.is_symlink():
-        paths.append(ui_protocol)
-    documents = []
-    for path in paths:
-        if path.is_symlink() or not path.is_file():
-            raise RuntimeError("candidate package protocol is unavailable")
-        document = json.loads(path.read_text(encoding="utf-8"))
-        binding = (document.get("bindings") or {}).get("runtime_manifest")
-        if binding != {
-            "path": "runtime/runtime-manifest.json",
-            "sha256": previous_sha256,
-        }:
-            raise RuntimeError("candidate package protocol did not bind the prior manifest")
-        documents.append((path, document))
-    for path, document in documents:
-        document["bindings"]["runtime_manifest"]["sha256"] = current_sha256
-        atomic_write_text(path, json.dumps(document, sort_keys=True) + "\n")
-
-
 def _complete_icon_probe(
     candidate: Path,
     update_dir: Path,
@@ -188,103 +163,6 @@ def _complete_icon_probe(
                     source.name: hashlib.sha256(source.read_bytes()).hexdigest()
                     for source in sources
                 },
-                "verified_at": time.time(),
-            },
-            sort_keys=True,
-        )
-        + "\n",
-    )
-
-
-def _complete_browser_probe(
-    artifact: Path,
-    update_dir: Path,
-    *,
-    deadline: float,
-) -> None:
-    from ..delivery.controller_bundle import _load_bundle
-    from ..delivery.package_protocol import validate_reopen_package
-    from ..delivery.package_protocol import validate_ui_package
-
-    controller = update_dir / "controller"
-    trusted = _load_bundle(controller)
-    trusted_runtime = controller / "runtime"
-    resources = artifact / "Contents/Resources"
-    candidate_runtime = artifact / "Contents/Resources/runtime"
-    candidate_browsers = candidate_runtime / "assets/playwright"
-    trusted_browsers = trusted_runtime / "assets/playwright"
-    trusted_browser_sha256 = _tree_digest(trusted_browsers)
-    if _tree_digest(candidate_browsers) != trusted_browser_sha256:
-        raise RuntimeError("candidate browser assets do not match the trusted runtime input")
-    manifest_path = candidate_runtime / "runtime-manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    browser_capability = (manifest.get("capabilities") or {}).get("browser.playwright")
-    if (
-        manifest.get("schema") != 2
-        or manifest.get("browser_probe") != "deferred"
-        or browser_capability != {"present": True, "verified": False}
-    ):
-        raise RuntimeError("candidate did not preserve the deferred browser probe contract")
-    validate_reopen_package(artifact)
-    ui_protocol = resources / "update/ui-verification-protocol.json"
-    if ui_protocol.exists() or ui_protocol.is_symlink():
-        validate_ui_package(artifact)
-    previous_manifest_sha256 = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-    remaining = min(60, deadline - time.time())
-    if remaining <= 0:
-        raise RuntimeError("candidate browser probe deadline expired")
-    with tempfile.TemporaryDirectory(prefix="browser-probe-", dir=update_dir) as home:
-        code = (
-            "from playwright.sync_api import sync_playwright\n"
-            "p=sync_playwright().start()\n"
-            # The full browser; a runtime may ship without the headless shell.
-            "try: b=p.chromium.launch(headless=True, channel='chromium')\n"
-            "except Exception: b=p.chromium.launch(headless=True)\n"
-            "page=b.new_page(); page.set_content('<title>OpenProgram runtime probe</title>'); "
-            "assert page.title() == 'OpenProgram runtime probe'; b.close(); p.stop(); "
-            "print('TRUSTED_BROWSER_PROBE_OK')"
-        )
-        argv = [str(trusted.python), "-I", "-B", "-c", code]
-        proc = subprocess.Popen(
-            argv,
-            env={
-                "PATH": "/usr/bin:/bin",
-                "HOME": home,
-                "TMPDIR": home,
-                "PLAYWRIGHT_BROWSERS_PATH": str(candidate_browsers),
-            },
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-        try:
-            stdout, stderr = proc.communicate(timeout=remaining)
-        finally:
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
-        result = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
-    if result.returncode != 0 or result.stdout.strip() != "TRUSTED_BROWSER_PROBE_OK":
-        raise RuntimeError("trusted browser probe failed")
-    if (
-        _tree_digest(trusted_browsers) != trusted_browser_sha256
-        or _tree_digest(candidate_browsers) != trusted_browser_sha256
-    ):
-        raise RuntimeError("browser assets changed during the trusted probe")
-    manifest["capabilities"]["browser.playwright"] = {"present": True, "verified": True}
-    manifest["browser_probe"] = "complete"
-    atomic_write_text(manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-    _rebind_runtime_manifest(resources, previous_manifest_sha256)
-    validate_reopen_package(artifact)
-    if ui_protocol.exists():
-        validate_ui_package(artifact)
-    atomic_write_text(
-        update_dir / "browser-probe.json",
-        json.dumps(
-            {
-                "schema": 1,
-                "browser_sha256": _tree_digest(candidate_browsers),
                 "verified_at": time.time(),
             },
             sort_keys=True,
@@ -359,7 +237,6 @@ def _build_candidate(_record: UpdateRecord, _update_dir: Path) -> Artifact:
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "NEXT_TELEMETRY_DISABLED": "1",
         "NPM_CONFIG_AUDIT": "false",
-        "OPENPROGRAM_SELF_UPDATE_DEFER_BROWSER": "1",
         "OPENPROGRAM_SELF_UPDATE_DEFER_ICON_RENDER": "1",
         "OPENPROGRAM_SMOKE_PORT": str(smoke_port),
     }
@@ -408,14 +285,7 @@ def _build_candidate(_record: UpdateRecord, _update_dir: Path) -> Artifact:
                 update_dir,
                 deadline=record.request.created_at + record.request.timeout_seconds,
             )
-        if result.returncode == 0 and (not incremental or "python" in plan.components):
-            # A rebuilt runtime defers the browser probe to this trusted check.
-            _complete_browser_probe(
-                artifact,
-                update_dir,
-                deadline=record.request.created_at + record.request.timeout_seconds,
-            )
-        elif result.returncode == 0:
+        if result.returncode == 0:
             _validate_artifact_protocols(artifact)
     if result.returncode != 0:
         raise RuntimeError(f"candidate packaging failed with exit {result.returncode}")

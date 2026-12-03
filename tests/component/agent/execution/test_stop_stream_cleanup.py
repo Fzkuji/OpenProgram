@@ -252,7 +252,7 @@ def test_a_reply_the_provider_aborts_itself_ends_with_typed_text(
     _late_cancel_bridge(monkeypatch, 0.0, wake_producer=False)
     finals = []
 
-    import openprogram.runtime.agent.loop.loop as agent_loop
+    import openprogram.runtime.agent.loop.runner as agent_loop
 
     durable = agent_loop._durable_message
 

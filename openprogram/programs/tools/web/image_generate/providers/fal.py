@@ -51,7 +51,7 @@ class FalProvider:
     ) -> list[GeneratedImage]:
         key = service_key("fal")
         if not key:
-            raise RuntimeError("FAL_KEY not set")
+            raise RuntimeError("No fal.ai key is configured. Add one in Settings > Model Services.")
         mdl = model or DEFAULT_MODEL
         w, h = _parse_size(size)
         payload = {

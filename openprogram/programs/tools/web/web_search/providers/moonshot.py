@@ -38,7 +38,6 @@ DEFAULT_MODEL = "kimi-k2-0905-preview"
 THINKING_DISABLED_MODELS = {"kimi-k2.5"}
 TIMEOUT = 30.0
 MAX_ROUNDS = 3
-_KEY_ENV_VARS = ("KIMI_API_KEY", "MOONSHOT_API_KEY")
 _WEB_SEARCH_TOOL = {
     "type": "builtin_function",
     "function": {"name": "$web_search"},
@@ -91,14 +90,13 @@ class MoonshotProvider:
         return bool(_resolve_api_key())
 
     def unavailable_reason(self) -> str:
-        return f"not configured (needs one of {' / '.join(_KEY_ENV_VARS)})"
+        return "not configured (add a key in Settings > Search)"
 
     def search(self, query: str, *, num_results: int = 8) -> list[SearchResult]:
         key = _resolve_api_key()
         if not key:
             raise RuntimeError(
-                "Kimi/Moonshot web_search needs a Moonshot AI key: add one on the "
-                "Moonshot AI provider, or set KIMI_API_KEY."
+                "Kimi/Moonshot web_search needs a Moonshot AI key: add one in Settings > Search."
             )
         base_url = _resolve_base_url()
         if base_url == DEFAULT_BASE_URL and _worked_at.get(key[-8:]):

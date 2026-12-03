@@ -1,5 +1,6 @@
 // Settings → Browser: the clear-data switches need the desktop bridge and
-// say so without it; clearing sends only the kinds of data chosen.
+// say so without it; clearing sends only the kinds of data chosen; the
+// user's browsers found on the computer are listed with what each still needs.
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { installLoader, STUBS } from "../_support/load.mjs";
@@ -24,9 +25,18 @@ installDom();
 const { createElement: h } = await import("react");
 const { BrowserSettings } = await import("../../components/settings/sections/browser-settings.tsx");
 
+const { invalidateAllSettings } = await import("../../lib/prefs/settings-cache.ts");
+
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-afterEach(() => { document.body.innerHTML = ""; });
+function serveBrowsers(browsers) {
+  globalThis.fetch = async (url) => {
+    if (url === "/api/features") return new Response(JSON.stringify({ schema: 3, groups: [], features: [], browsers }), { status: 200 });
+    throw new Error(`unexpected fetch ${url}`);
+  };
+}
+
+afterEach(() => { document.body.innerHTML = ""; invalidateAllSettings(); });
 
 describe("browser settings", () => {
   test("without the desktop bridge the clear-data switches are off limits and say why", async () => {
@@ -52,6 +62,35 @@ describe("browser settings", () => {
     assert.deepEqual(cleared, [{ history: true, cookies: false }]);
     assert.equal(view.container.querySelector('[role="status"]').textContent, "Selected browsing data was cleared.");
     globalThis.browserBridge = null;
+    await view.unmount();
+  });
+
+  test("the user's browsers are listed with the extension each has or where to get it", async () => {
+    globalThis.browserBridge = null;
+    serveBrowsers([
+      { name: "chrome", label: "Google Chrome", engine: "chromium", ready: true, store_url: "" },
+      { name: "edge", label: "Microsoft Edge", engine: "chromium", ready: false, store_url: "https://chromewebstore.google.com/detail/x" },
+      { name: "safari", label: "Safari", engine: "safari", ready: true, store_url: "" },
+    ]);
+    const view = await render(h(BrowserSettings));
+    await view.act(settle);
+    const text = view.container.textContent;
+    assert.match(text, /Your browsers/);
+    assert.match(text, /Google ChromeExtension installed/);
+    assert.match(text, /Microsoft EdgeExtension not installed/);
+    assert.match(text, /SafariReady/);
+    const link = view.container.querySelector('a[href="https://chromewebstore.google.com/detail/x"]');
+    assert.equal(link.textContent, "Get the extension");
+    assert.equal(link.getAttribute("target"), "_blank");
+    await view.unmount();
+  });
+
+  test("with no browser found the section is left out", async () => {
+    globalThis.browserBridge = null;
+    serveBrowsers([]);
+    const view = await render(h(BrowserSettings));
+    await view.act(settle);
+    assert.doesNotMatch(view.container.textContent, /Your browsers/);
     await view.unmount();
   });
 });

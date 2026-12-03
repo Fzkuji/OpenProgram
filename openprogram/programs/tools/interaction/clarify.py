@@ -160,7 +160,7 @@ def ask_user_question(questions: list | None = None, **kw: Any) -> str | ToolRet
     # Bridge to the unified runtime.ask base. Needs an interactive
     # runtime in the current execution context (webui / channel / TTY).
     try:
-        from openprogram.runtime.agent.call_state import _current_runtime
+        from openprogram.runtime.agent.scopes.state import _current_runtime
         from openprogram.runtime.agent.questions import UserDeclined, AskTimeout
     except ImportError as e:  # pragma: no cover
         return ToolReturn(text=f"Error: user-input infrastructure not available: {e}", is_error=True)

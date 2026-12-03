@@ -39,6 +39,8 @@ import re
 import threading
 from typing import Callable, Optional
 
+from openprogram.runtime.context.session_dag.render import with_turn_block
+
 _log = logging.getLogger(__name__)
 
 
@@ -203,6 +205,125 @@ def compute_breakdown(
         flight.done.set()
 
 
+def _append_extra_block_texts(
+    ex: dict,
+    content: str,
+    parts: list[str],
+    session_id: Optional[str],
+) -> None:
+    """Append thinking, text, and tool call/result block strings for token estimation."""
+    has_tool_blocks = False
+    for blk in ex.get("blocks") or []:
+        if not isinstance(blk, dict):
+            continue
+        bt = blk.get("type")
+        if bt == "thinking":
+            parts.append(blk.get("text") or "")
+        elif bt == "text":
+            # blocks.text 与顶层 content 常常重复，只在 content 为空时补，避免重复计数。
+            if not content:
+                parts.append(blk.get("text") or "")
+        elif bt in {"tool", "tool_result"}:
+            has_tool_blocks = True
+            try:
+                parts.append(json.dumps(
+                    {
+                        "tool": blk.get("tool") or blk.get("name"),
+                        "input": blk.get("input"),
+                        "result": blk.get("result", blk.get("content")),
+                        "is_error": blk.get("is_error", False),
+                    },
+                    ensure_ascii=False,
+                    default=str,
+                ))
+            except (TypeError, ValueError):
+                _log.debug(
+                    "tool block not counted for session %s",
+                    session_id, exc_info=True,
+                )
+    for tc in ([] if has_tool_blocks else ex.get("tool_calls") or []):
+        try:
+            parts.append(json.dumps(tc, ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            _log.debug("tool call not counted for session %s", session_id, exc_info=True)
+
+
+def _extract_branch_message_texts(
+    branch: list,
+    audience: str,
+    has_tool_snapshot: bool,
+    latest_system: str,
+    session_id: Optional[str],
+) -> tuple[list[dict], list, str]:
+    """Render message text payloads and recover fallback tools/system prompt from branch extras."""
+    from openprogram.runtime.context.prompt_assembly.turn_context import block as _turn_block
+
+    msgs: list[dict] = []
+    latest_tools: list = []
+    for m in branch:
+        content = m.get("content") or ""
+        if m.get("role") == "user":
+            content = with_turn_block(content, _turn_block(m, audience))
+        extra = m.get("extra")
+        if extra:
+            try:
+                ex = json.loads(extra) if isinstance(extra, str) else extra
+                if isinstance(ex, dict):
+                    if not has_tool_snapshot and ex.get("tools_available"):
+                        latest_tools = ex["tools_available"]
+                    if not latest_system and ex.get("system_prompt"):
+                        latest_system = ex["system_prompt"]
+                    parts = [content]
+                    _append_extra_block_texts(ex, content, parts, session_id)
+                    content = "\n".join(p for p in parts if p)
+            except (TypeError, ValueError):
+                _log.debug("message extra not parsed for session %s", session_id, exc_info=True)
+        msgs.append({
+            "role": m.get("role") or "",
+            "content": content,
+            "metadata": {},
+        })
+    return msgs, latest_tools, latest_system
+
+
+def _fallback_tools_and_prompt(
+    sess: dict,
+    *,
+    has_tool_snapshot: bool,
+    latest_tools: list,
+    latest_system: str,
+) -> tuple[list, str, object | None]:
+    """Resolve tools and rebuild system prompt when recorded snapshots are absent."""
+    try:
+        from openprogram.runtime import program_host
+        _agent_tools = program_host.host().agent_tools
+        if has_tool_snapshot:
+            tools = []
+        elif latest_tools:
+            tools = _agent_tools(names=list(latest_tools))
+        else:
+            tools = _agent_tools(toolset="full")
+    except Exception:
+        tools = []
+
+    agent_view = None
+    if not latest_system:
+        try:
+            from openprogram.runtime.context.prompt_assembly.components import build_system_prompt
+
+            class _AgentView:
+                def __init__(self, d):
+                    self.__dict__.update(d)
+
+            prof = load_agent_profile(sess.get("agent_id") or "main")
+            if isinstance(prof, dict):
+                latest_system = build_system_prompt(_AgentView(prof))
+                agent_view = _AgentView(prof)
+        except Exception:
+            latest_system = ""
+    return tools, latest_system, agent_view
+
+
 def _compute_breakdown(
     session_id: str,
     head_id: Optional[str] = None,
@@ -226,11 +347,13 @@ def _compute_breakdown(
     from openprogram.runtime.context.compaction.persistence import rendered_history
     branch = rendered_history(db, session_id, head_id) or []
     sess = db.get_session(session_id) or {}
-    from openprogram.runtime.context.prompt_assembly.system_prompt_node import latest_recorded_prompt
+    from openprogram.runtime.context.prompt_assembly.system_prompt_node import (
+        latest_recorded_prompt,
+        latest_recorded_sections,
+    )
     from openprogram.runtime.context.prompt_assembly.tool_snapshot_node import (
         latest_recorded_tool_snapshot,
     )
-    from openprogram.runtime.context.prompt_assembly.system_prompt_node import latest_recorded_sections
     latest_system = latest_recorded_prompt(db, session_id, head_id) or ""
     recorded_sections = (
         latest_recorded_sections(db, session_id, head_id) if latest_system else None
@@ -239,131 +362,23 @@ def _compute_breakdown(
     has_tool_snapshot = tool_snapshot is not None
     recorded_tool_rows = list((tool_snapshot or {}).get("tools") or [])
 
-    # Section notes count where the requests send them: a conversation's
-    # turns render them, and the latest turn on the branch records whether
-    # its requests render the memory section's.
-    from openprogram.runtime.context.prompt_assembly.turn_context import block as _turn_block, conversation_audience
+    from openprogram.runtime.context.prompt_assembly.turn_context import conversation_audience
     audience = conversation_audience(next(
         (bool(m.get("memory_map_notes")) for m in reversed(branch)
          if isinstance(m, dict) and m.get("role") == "user"), False))
 
-    # 分支消息 + 从 extra(JSON) 里挖最近一次调用记下的原料
-    # （tools_available / system_prompt）。
-    msgs = []
-    latest_tools = []
-    for m in branch:
-        content = m.get("content") or ""
-        from openprogram.runtime.context.session_dag.render import with_turn_block
-        if m.get("role") == "user":
-            content = with_turn_block(content, _turn_block(m, audience))
-        # content 只是**可见文本**。一条 assistant 消息回填进下一轮
-        # context 时还带着 thinking 块和 tool_call 的 JSON —— 这些都
-        # 占 token。extra.blocks 里存了完整结构（thinking / text /
-        # tool_use），只算 content 会让 Messages 一档严重虚低（漏掉
-        # 往往比可见回复更长的 thinking）。这里把结构化块也拼进来估算。
-        extra = m.get("extra")
-        if extra:
-            try:
-                ex = json.loads(extra) if isinstance(extra, str) else extra
-                if isinstance(ex, dict):
-                    if not has_tool_snapshot and ex.get("tools_available"):
-                        latest_tools = ex["tools_available"]
-                    if not latest_system and ex.get("system_prompt"):
-                        latest_system = ex["system_prompt"]
-                    parts = [content]
-                    has_tool_blocks = False
-                    for blk in ex.get("blocks") or []:
-                        if not isinstance(blk, dict):
-                            continue
-                        bt = blk.get("type")
-                        if bt == "thinking":
-                            parts.append(blk.get("text") or "")
-                        elif bt == "text":
-                            # blocks.text 与顶层 content 常常重复，只在
-                            # content 为空时补，避免重复计数。
-                            if not content:
-                                parts.append(blk.get("text") or "")
-                        elif bt in {"tool", "tool_result"}:
-                            has_tool_blocks = True
-                            try:
-                                parts.append(json.dumps(
-                                    {
-                                        "tool": blk.get("tool") or blk.get("name"),
-                                        "input": blk.get("input"),
-                                        "result": blk.get("result", blk.get("content")),
-                                        "is_error": blk.get("is_error", False),
-                                    },
-                                    ensure_ascii=False,
-                                    default=str,
-                                ))
-                            except (TypeError, ValueError):
-                                _log.debug(
-                                    "tool block not counted for session %s",
-                                    session_id, exc_info=True,
-                                )
-                    for tc in ([] if has_tool_blocks else ex.get("tool_calls") or []):
-                        try:
-                            parts.append(
-                                json.dumps(tc, ensure_ascii=False, default=str)
-                            )
-                        except (TypeError, ValueError):
-                            # One unserializable call drops out of the
-                            # estimate; the ring reads slightly low.
-                            _log.debug(
-                                "tool call not counted for session %s",
-                                session_id, exc_info=True)
-                    content = "\n".join(p for p in parts if p)
-            except (TypeError, ValueError):
-                # Unparseable extra: the message counts by its visible
-                # text alone, without its thinking and tool-call blocks.
-                _log.debug("message extra not parsed for session %s",
-                           session_id, exc_info=True)
-        msgs.append({
-            "role": m.get("role") or "",
-            "content": content,
-            "metadata": {},
-        })
-
-    # The caller's window is the model the turn resolved; without one, the
-    # session row's model decides (``session_model_window``).
+    msgs, latest_tools, latest_system = _extract_branch_message_texts(
+        branch, audience, has_tool_snapshot, latest_system, session_id,
+    )
     model_id, row_window = session_model_window(sess)
     ctx_window = int(context_window or 0) or row_window or 0
 
-    # 工具集：优先用节点存的原料（精确）；没有（如 codex 等自带
-    # runtime 的 provider 没走采集路径）就回退到会话当前 toolset，
-    # 这样 /context 对所有 provider 都能显示 tools/per-tool。
-    try:
-        from openprogram.runtime import program_host
-        _agent_tools = program_host.host().agent_tools
-        if has_tool_snapshot:
-            tools = []
-        elif latest_tools:
-            tools = _agent_tools(names=list(latest_tools))
-        else:
-            tools = _agent_tools(toolset="full")
-    except Exception:
-        tools = []
-
-    agent_view = None
-    # system_prompt：优先节点原料；没有就按会话 agent 重建（identity +
-    # tool_use 指引 + skills…），让所有 provider 的 /context 都能显示
-    # System 类真实 token，而非缺省 0。
-    if not latest_system:
-        try:
-            from openprogram.runtime.context.prompt_assembly.components import (
-                build_system_prompt,
-            )
-
-            class _AgentView:
-                def __init__(self, d):
-                    self.__dict__.update(d)
-
-            prof = load_agent_profile(sess.get("agent_id") or "main")
-            if isinstance(prof, dict):
-                latest_system = build_system_prompt(_AgentView(prof))
-                agent_view = _AgentView(prof)
-        except Exception:
-            latest_system = ""
+    tools, latest_system, agent_view = _fallback_tools_and_prompt(
+        sess,
+        has_tool_snapshot=has_tool_snapshot,
+        latest_tools=latest_tools,
+        latest_system=latest_system,
+    )
 
     message_rows: list[dict] = []
     try:
@@ -385,54 +400,8 @@ def _compute_breakdown(
     )
 
 
-def _classify(
-    *,
-    session_id: Optional[str],
-    sess: dict,
-    model_id: str,
-    latest_system: str,
-    recorded_sections: Optional[list],
-    agent_view,
-    msgs: list,
-    message_rows: list,
-    branch: list,
-    tools: list,
-    latest_tools: list,
-    has_tool_snapshot: bool,
-    recorded_tool_rows: list,
-    ctx_window: int,
-) -> dict:
-    """Categories and detail rows for one prompt, history and toolset."""
-    from openprogram.runtime.context.token_accounting.breakdown import compute_call_breakdown
-
-    bd = compute_call_breakdown(
-        system_prompt=latest_system,
-        history=msgs,
-        tools=tools,
-        context_window=ctx_window,
-    )
-    bd["session_id"] = session_id
-    bd["model"] = model_id
-    # 0 means the model's window is unknown: no limit is shown.
-    bd["context_window"] = ctx_window or None
-    bd["tools_source"] = (
-        "recorded_snapshot" if has_tool_snapshot else
-        ("recorded" if latest_tools else "session_default")
-    )
-
-    # 完整 /context（对齐 Claude Code）：补 skills / memory / mcp 明细，
-    # 每项列名字 + token。best-effort，任一块失败不影响主分类。
-    from openprogram.runtime.context.token_accounting.tokens import _text_tokens
-
-    def _t(s: str) -> int:
-        # Skills / memory / deferred catalogs are substrings of the one
-        # system message. Count their text only; adding message overhead to
-        # every subcomponent would count the same envelope several times.
-        return _text_tokens(s or "")
-
-    # Skills：按 source 分组，列每个 skill。口径对齐 Claude Code——
-    # 系统提示里每个 skill 只占「name: 一行描述」的索引条目（skill
-    # 正文按需加载、不常驻），所以算 name + description 首行，而非 body 全文。
+def _classify_skills(latest_system: str, count_fn: Callable[[str], int]) -> tuple[int | None, list[dict]]:
+    """Measure available-skills index block and per-skill entries in ``latest_system``."""
     try:
         from openprogram.runtime import extension_link
         _sl = extension_link.skills()
@@ -451,35 +420,23 @@ def _classify(
             sk_items.append({
                 "name": name,
                 "source": getattr(s, "source", "") or "",
-                "tokens": _t(line),
+                "tokens": count_fn(line),
             })
         sk_items.sort(key=lambda x: -x["tokens"])
-        bd["skills_detail"] = sk_items
-        bd["skills"] = _t(skill_block)
+        return count_fn(skill_block), sk_items
     except Exception:
-        bd["skills_detail"] = []
+        return None, []
 
-    # The system prompt by component (base prompt, environment, AGENTS.md,
-    # memory, capabilities, …). The turn records each block's length next
-    # to the prompt; an older node is split by locating the blocks of a
-    # fresh build in it.
-    sections = _prompt_sections(
-        latest_system, recorded_sections, agent_view,
-        sess.get("agent_id") or "main",
-    )
 
-    # Memory files: only what is always in the system prompt — each
-    # workspace's MEMORY.md map and core.md. Topics and sources are
-    # searched on demand and are not part of the context.
-    memory_block = "\n\n".join(
-        block for name, block in sections if name == "memory")
-    bd["memory"] = _t(memory_block)
-    bd["memory_detail"] = _memory_files(session_id, memory_block, _t)
-
-    # Loaded/deferred and built-in/MCP are mutually exclusive top-level
-    # categories. compute_call_breakdown already prices each tool with the
-    # same rule used for its aggregate, so split that frozen list instead of
-    # reading the live global registry a second time.
+def _partition_tool_tokens(
+    *,
+    has_tool_snapshot: bool,
+    recorded_tool_rows: list,
+    tools: list,
+    bd_tools: list,
+) -> tuple[list[dict] | None, int, int, int, int, list[dict]]:
+    """Normalize tool rows and partition tokens into built-in vs MCP loaded/deferred."""
+    updated_tools: list[dict] | None = None
     if has_tool_snapshot:
         tool_rows = [
             {
@@ -490,17 +447,16 @@ def _classify(
             }
             for row in recorded_tool_rows if isinstance(row, dict)
         ]
-        bd["tools"] = [
+        updated_tools = [
             {key: row[key] for key in ("name", "tokens", "deferred")}
             for row in tool_rows
         ]
     else:
-        tool_rows = []
-        for tool, row in zip(tools, list(bd.get("tools") or [])):
-            tool_rows.append({
-                **row,
-                "server": str(getattr(tool, "_mcp_server", None) or ""),
-            })
+        tool_rows = [
+            {**row, "server": str(getattr(tool, "_mcp_server", None) or "")}
+            for tool, row in zip(tools, list(bd_tools or []))
+        ]
+
     system_loaded = 0
     system_deferred = 0
     mcp_loaded = 0
@@ -526,27 +482,91 @@ def _classify(
         else:
             system_loaded += tokens
     mcp_items.sort(key=lambda x: -x["tokens"])
+    return updated_tools, system_loaded, system_deferred, mcp_loaded, mcp_deferred, mcp_items
+
+
+def _classify(
+    *,
+    session_id: Optional[str],
+    sess: dict,
+    model_id: str,
+    latest_system: str,
+    recorded_sections: Optional[list],
+    agent_view,
+    msgs: list,
+    message_rows: list,
+    branch: list,
+    tools: list,
+    latest_tools: list,
+    has_tool_snapshot: bool,
+    recorded_tool_rows: list,
+    ctx_window: int,
+) -> dict:
+    """Categories and detail rows for one prompt, history and toolset."""
+    from openprogram.runtime.context.token_accounting.breakdown import compute_call_breakdown
+    from openprogram.runtime.context.token_accounting.tokens import _text_tokens
+
+    bd = compute_call_breakdown(
+        system_prompt=latest_system,
+        history=msgs,
+        tools=tools,
+        context_window=ctx_window,
+    )
+    bd["session_id"] = session_id
+    bd["model"] = model_id
+    # 0 means the model's window is unknown: no limit is shown.
+    bd["context_window"] = ctx_window or None
+    bd["tools_source"] = (
+        "recorded_snapshot" if has_tool_snapshot else
+        ("recorded" if latest_tools else "session_default")
+    )
+
+    def _t(s: str) -> int:
+        return _text_tokens(s or "")
+
+    skills_tokens, sk_items = _classify_skills(latest_system, _t)
+    bd["skills_detail"] = sk_items
+    if skills_tokens is not None:
+        bd["skills"] = skills_tokens
+
+    sections = _prompt_sections(
+        latest_system, recorded_sections, agent_view,
+        sess.get("agent_id") or "main",
+    )
+    memory_block = "\n\n".join(
+        block for name, block in sections if name == "memory")
+    bd["memory"] = _t(memory_block)
+    bd["memory_detail"] = _memory_files(session_id, memory_block, _t)
+
+    updated_tools, system_loaded, system_deferred, mcp_loaded, mcp_deferred, mcp_items = (
+        _partition_tool_tokens(
+            has_tool_snapshot=has_tool_snapshot,
+            recorded_tool_rows=recorded_tool_rows,
+            tools=tools,
+            bd_tools=bd.get("tools") or [],
+        )
+    )
+    if updated_tools is not None:
+        bd["tools"] = updated_tools
     bd["mcp_detail"] = mcp_items
     bd["tools_schema"] = system_loaded
     bd["tools_deferred_catalog"] = system_deferred
     bd["mcp_tools"] = mcp_loaded
     bd["mcp_tools_deferred"] = mcp_deferred
 
-    # The recorded system prompt already contains Skills, always-on Memory,
-    # and the deferred-tool catalog. Expose them as rows by subtracting them
-    # from the parent row; do not add them to the total a second time.
+    # Only subtract deferred catalog tokens when ``<deferred-tools`` actually sits in ``latest_system``.
     full_system = int(bd.get("system_prompt") or 0)
+    catalog_in_system = "<deferred-tools" in latest_system
+    deferred_in_system = (system_deferred + mcp_deferred) if catalog_in_system else 0
     nested_system = (
         int(bd.get("skills") or 0)
         + int(bd.get("memory") or 0)
-        + system_deferred
-        + mcp_deferred
+        + deferred_in_system
     )
     bd["system_prompt"] = max(0, full_system - nested_system)
     bd["system_detail"] = _system_rows(
         sections, _t,
-        nested={"capabilities": int(bd.get("skills") or 0)
-                + system_deferred + mcp_deferred},
+        nested={"capabilities": int(bd.get("skills") or 0) + deferred_in_system},
     )
     _describe_tools(bd.get("tools") or [], mcp_items, tools)
     bd["messages_detail"] = _message_detail(message_rows, branch)
@@ -558,7 +578,6 @@ def _classify(
     bd["input_used_pct"] = (
         round(bd["input_used"] / ctx_window, 4) if ctx_window else None
     )
-    # Free space
     bd["free_space"] = max(0, ctx_window - bd["input_used"]) if ctx_window else None
 
     return bd

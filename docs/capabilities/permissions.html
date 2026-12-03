@@ -1,13 +1,13 @@
 <title>Tool permissions</title>
 <meta name="description" content="Modes, rules, identity limits, approvals, Sandbox, deleted files, macOS access and refusals for tool calls.">
 <h1>Tool permissions</h1>
-<p>Out of the box, every well-formed tool call in work you started runs without asking, attended or not.</p>
+<p>Out of the box, safe read-only calls run immediately, while side-effect calls go through background Auto classification without normal-operation popups.</p>
 <h2 id="modes">Modes</h2>
 <table class="grid">
 <thead><tr><th scope="col">Mode</th><th scope="col">Never needs a decision</th><th scope="col">Other calls</th><th scope="col">Tools that change things</th></tr></thead>
 <tbody>
-<tr><th scope="row">Bypass permissions (default)</th><td class="run">Runs</td><td class="run">Runs</td><td class="run">Runs</td></tr>
-<tr><th scope="row">Auto</th><td class="run">Runs</td><td class="review">Model reviews</td><td class="review">Model reviews</td></tr>
+<tr><th scope="row">Auto (default)</th><td class="run">Runs</td><td class="review">Model reviews</td><td class="review">Model reviews</td></tr>
+<tr><th scope="row">Bypass permissions</th><td class="run">Runs</td><td class="run">Runs</td><td class="run">Runs</td></tr>
 <tr><th scope="row">Manual</th><td class="run">Runs</td><td class="ask">Asks you</td><td class="ask">Asks you</td></tr>
 <tr><th scope="row">Plan</th><td class="run">Runs</td><td class="ask">Asks you</td><td class="deny">Refused</td></tr>
 </tbody></table>
@@ -16,7 +16,7 @@
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Detail</th></tr></thead>
 <tbody>
 <tr><th scope="row">Pick</th><td>Web, App: bottom of the message box. Terminal: <code translate="no">/permissions</code>; <code translate="no">Shift+Tab</code> cycles the four in this order.</td></tr>
-<tr><th scope="row">Which applies</th><td>The current branch's own mode, else its project's default (project settings), else Bypass permissions. Every turn uses it, attended or not.</td></tr>
+<tr><th scope="row">Which applies</th><td>The current branch's own mode, else its project's default, else Settings <code translate="no">tools.default_permission_mode</code>, else Auto. Every turn uses it, attended or not.</td></tr>
 <tr><th scope="row">Bypass permissions</th><td>Stored as <code translate="no">bypass</code>, the word <code translate="no">--permission</code> and project settings files use. Does not override explicit deny or ask rules, <a href="#messages-an-agent-sends-for-you">held messages</a>, plugin restrictions or identity limits.</td></tr>
 <tr><th scope="row">Auto</th><td>A review that cannot run refuses the call.</td></tr>
 <tr><th scope="row">Manual</th><td>App access is asked on first touch and can be allowed for the conversation.</td></tr>
@@ -94,8 +94,8 @@
 <tr><th scope="row">Scheduled task</th><td>Its conversation's mode and Sandbox setting, read when it fires. A call that would ask is refused, so a task that must act alone needs Bypass permissions or allow rules.</td></tr>
 <tr><th scope="row">Bound chat contact, or a group member with full access</th><td>The chat session's own mode and rules; approvals arrive in the chat, answered with <code translate="no">/answer</code>. <a href="../integrations/channels.html">Chat channels</a></td></tr>
 </tbody></table>
-<h2 id="manage-project-rules-in-history">Project rules</h2>
-<p><strong>History → Projects →</strong> project <strong>→ Settings → Permission Rules</strong> holds Deny, Ask and Allow lists. Add <code translate="no">ToolName</code> or <code translate="no">ToolName(pattern)</code>; remove to revoke; replace by removing and adding. An empty list does not rule out session or global rules.</p>
+<h2 id="manage-project-rules-in-history">Global and project rules</h2>
+<p><strong>Settings → General → Global Security Policy &amp; Rules</strong> and <strong>History → Projects →</strong> project <strong>→ Settings → Permission Rules</strong> hold Deny, Ask and Allow lists, curated security presets and a dry-run rule tester. Add <code translate="no">ToolName</code>, <code translate="no">mcp__server__*</code>, <code translate="no">ToolName(pattern)</code> or <code translate="no">web_fetch(domain:host)</code>; remove to revoke.</p>
 <details>
 <summary>Saving and timing</summary>
 <ul>
@@ -220,15 +220,19 @@ Restored 3f2a… to /work/app/build</code></pre>
 </details>
 <h2 id="explain-and-test-permission-rules">Test rules</h2>
 <pre translate="no" tabindex="0"><code>openprogram permissions check --rules rules.json --tool bash --args '{"command":"git status"}' --expect allow
+openprogram permissions check --global --tool bash --args '{"command":"echo hi &amp;&amp; rm -rf /"}'
+openprogram permissions apply-preset standard --global
+openprogram permissions status
+openprogram permissions audit --limit 25
 openprogram permissions test --rules rules.json --cases cases.json</code></pre>
 <pre translate="no" tabindex="0"><code>{"allow":["bash(git:*)"],"ask":[],"deny":["bash(rm:*)"]}</code></pre>
 <pre translate="no" tabindex="0"><code>[{"tool":"bash","args":{"command":"git status"},"expected":"allow"}]</code></pre>
-<p class="note">Rule file, then cases file.</p>
+<p class="note">Rule file, then cases file. Use <code translate="no">--global</code>, <code translate="no">--project</code> or <code translate="no">--session</code> instead of <code translate="no">--rules</code> to test live rules.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>
 <tbody>
 <tr><th scope="row">Output</th><td>JSON lists matching rules in enforcement order: deny, ask, allow. <code translate="no">unmatched</code>: no supplied rule applies.</td></tr>
 <tr><th scope="row">Exit status</th><td>0 match, 1 mismatch, 2 invalid input. <code translate="no">check</code> without <code translate="no">--expect</code> returns 0 for any valid decision.</td></tr>
-<tr><th scope="row">Scope</th><td>Only the supplied rules. No live configuration, risk classifier, approval, or bypass of hard restrictions and the OS sandbox. Nothing is executed.</td></tr>
+<tr><th scope="row">Scope</th><td>Tests the supplied rules (or saved rules with <code translate="no">--global</code> / <code translate="no">--project</code> / <code translate="no">--session</code>). Does not run risk classification, approval cards or tool execution.</td></tr>
 </tbody></table>
 <p class="next"><a href="tools.html">Tools</a> · <a href="../interfaces/web.html">Web</a> · <a href="../interfaces/tui.html">Terminal</a> · <a href="../reference/design/runtime/security/sandbox-architecture.html">Sandbox architecture</a></p>

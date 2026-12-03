@@ -348,6 +348,16 @@ def ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def ps_read_env(words: str, sub: str) -> str:
+    """The PowerShell line that fills ``$start`` from ``<words> <sub> env``
+    (magpie ``psReadEnv``). The call is piped on: PowerShell runs a Windows
+    GUI program that ends its pipeline in the background, neither waiting for
+    it nor reading what it prints (``foreach ($l in @(& …))`` left ``$start``
+    empty), and never one in the middle of a pipeline."""
+    return (f"        & {words} {sub} env | ForEach-Object "
+            "{ $k, $v = \"$_\" -split '=', 2; if ($v) { $start[$k] = $v } }")
+
+
 def launch_function(kind: str, prog: list[str], sub: str, start: dict) -> str:
     """The function named ``start["bin"]`` in a shell of ``kind`` (magpie
     ``launchSpec.function``): it runs ``prog`` (this OpenProgram) ``sub
@@ -381,7 +391,7 @@ def launch_function(kind: str, prog: list[str], sub: str, start: dict) -> str:
                 f"    if (-not $real) {{ Write-Error '{bin} is not installed'; return }}\n"
                 "    $start = @{}\n"
                 f"    if (Test-Path -LiteralPath {ps_quote(exe)}) {{\n"
-                f"        foreach ($l in @(& {words} {sub} env)) {{ $k, $v = \"$l\" -split '=', 2; if ($v) {{ $start[$k] = $v }} }}\n"
+                f"{ps_read_env(words, sub)}\n"
                 "    }\n"
                 f"    if (-not $start.model{plain}) {{ & $real @args; return }}\n"
                 f"    $names = @({names})\n"

@@ -151,6 +151,7 @@
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">斜杠命令</th><td>运行中或等待请求时按命令运行。<code translate="no">/compact</code>、<code translate="no">/rewind</code> 要求等待或先停止；<code translate="no">/task</code>、<code translate="no">/merge</code>、<code translate="no">/skill</code> 排到下一轮。</td></tr>
+<tr><th scope="row">无法执行的命令</th><td>提示原因，文字留在输入框：<code translate="no">/skill</code> 没写名称、<code translate="no">/task</code> 没写内容、在新对话里用需要会话的命令。只输入 <code translate="no">/</code> 按回车不执行任何命令。</td></tr>
 <tr><th scope="row">插话长度</th><td>最多 4,096 字符，含每个附件的名称行；更长的留在队列</td></tr>
 <tr><th scope="row">插话附件</th><td>像已发送消息一样保存，按路径读取，支持图片的模型能看到</td></tr>
 <tr><th scope="row">排队文本</th><td>重新加载、关窗和重启后保留；下一个窗口在空闲时按序发送；两个窗口不会发送同一条</td></tr>
@@ -527,9 +528,12 @@
 <table class="stack">
 <thead><tr><th scope="col">类型</th><th scope="col">打开方式</th></tr></thead>
 <tbody>
-<tr><th scope="row">Markdown</th><td>类似 Obsidian 阅读视图：标题、<strong>属性</strong>表。相对图片和链接可用。原始 HTML 显示为文本。</td></tr>
-<tr><th scope="row">Obsidian 语法</th><td>标注 <code translate="no">&gt; [!note]</code>，折叠 <code translate="no">-</code>，展开 <code translate="no">+</code>；<code translate="no">==mark==</code>；<code translate="no">#tag</code>；<code translate="no">[[Note]]</code>、<code translate="no">[[Note#Heading]]</code>、<code translate="no">[[Note|label]]</code>；<code translate="no">![[image.png|300]]</code>。同文件夹或写明的路径，无全局搜索和大纲。</td></tr>
-<tr><th scope="row">HTML，在 App 中</th><td>通过 <code translate="no">file://</code> 在浏览器标签页打开网页；<strong>View page</strong> 和<strong>查看源文件</strong>切换。浏览器中或 Worker 在远程时：源文件。</td></tr>
+<tr><th scope="row">Markdown 与 LaTeX</th><td>类似 Obsidian 阅读视图：行内标题、<strong>属性</strong>表、可点击大纲与阅读时长、语法高亮代码卡片（复制按钮、SVG 预览、Mermaid 图表）、KaTeX 公式、脚注，以及相对图片和链接。原始 HTML 显示为文本。支持统一的 <strong>Preview | Split | Edit</strong>（预览 | 分屏 | 编辑）模式。</td></tr>
+<tr><th scope="row">Obsidian 语法</th><td>提示块 <code translate="no">&gt; [!note]</code>（聊天回复同样支持；折叠 <code translate="no">-</code>、展开 <code translate="no">+</code>、懒惰续行）、<code translate="no">==mark==</code>、<code translate="no">#tag</code>、隐藏的 <code translate="no">%%comments%%</code>、<code translate="no">^block-id</code> 锚点、<code translate="no">[[Note]]</code>、<code translate="no">[[Note#Heading]]</code>、<code translate="no">[[Note#^block-id]]</code>、<code translate="no">[[Note|label]]</code>、<code translate="no">![[image.png|300]]</code> 与脚注 <code translate="no">[^1]</code>。同文件夹或写明的路径，无全局库搜索。</td></tr>
+<tr><th scope="row">代码与 Diff</th><td>带行号、语法高亮、<kbd>⌘F</kbd>/<kbd>Ctrl+F</kbd> 查找、自动换行与复制的代码视图。统一差异文件以可折叠单文件卡片展示行号，支持 <strong>Preview | Split | Edit</strong>。</td></tr>
+<tr><th scope="row">数据与 Notebook</th><td>CSV/TSV 可排序、筛选并直接双击编辑单元格；JSON/JSONL 支持搜索、格式化/压缩与树节点就地编辑；Jupyter Notebook 使用统一排版渲染 Markdown 单元、语法高亮代码单元与图像/文本输出。均支持 <strong>Preview | Split | Edit</strong>。</td></tr>
+<tr><th scope="row">Mermaid 与 SVG</th><td>支持缩放、平移、旋转、画布背景切换与导出 PNG。Mermaid 图表支持 <strong>Preview | Split | Edit</strong>；SVG 提供交互矢量画布编辑器、隔离沙箱与 <strong>Source</strong> 源码编辑。</td></tr>
+<tr><th scope="row">HTML</th><td>支持沙箱 <strong>Page preview</strong>（自适应 / 768px / 390px 视口）与实时 <strong>Split</strong> 分屏编辑；在桌面 App 中也可通过 <code translate="no">file://</code> 在浏览器标签页直接打开。</td></tr>
 <tr><th scope="row">PDF</th><td>连续阅读，含缩略图、大纲、适配、搜索、下载。项目文件可加高亮和笔记，保存为标准注释。本地解码，最大 64 MiB。复制默认去掉版面换行。</td></tr>
 </tbody>
 </table>
@@ -548,6 +552,7 @@
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">标题锚点</th><td>可见文字转小写；保留 Unicode 字母和数字；空格变连字符；重复的加数字后缀</td></tr>
+<tr><th scope="row">块 ID 与脚注</th><td>行尾 <code translate="no">^id</code> 生成隐藏锚点供 <code translate="no">#^id</code> 或 <code translate="no">[[Note#^id]]</code> 跳转；<code translate="no">[^1]</code> 往返跳转对应脚注</td></tr>
 <tr><th scope="row"><code translate="no">#fragment</code>、<code translate="no">file.md#fragment</code></th><td>在文档内滚动；打开目标文件并在加载后滚动。重新打开后不恢复。</td></tr>
 <tr><th scope="row">链接协议</th><td>本地文件、页内片段、HTTP(S)、mailto。协议相对链接使用 HTTPS。</td></tr>
 <tr><th scope="row">不加载</th><td>Data 图片 URL、可执行或不支持的协议</td></tr>

@@ -6,6 +6,100 @@ import type { TabDropIntent } from "@/lib/tabs/transfer/tab-drag-coordinator";
 
 /** Flex gap between strip entries — keep in sync with .strip/.tabsFlow gap. */
 export const STRIP_GAP = 8;
+/** Tighter gap used in icon-only density when many tabs are open. */
+export const STRIP_ICON_GAP = 4;
+/** Average tab width thresholds driving Chrome-style progressive shrinking. */
+export const COMPACT_THRESHOLD_PX = 108;
+export const ICON_THRESHOLD_PX = 56;
+export const INACTIVE_ICON_MIN_WIDTH = 30;
+export const ACTIVE_ICON_MIN_WIDTH = 68;
+export const ACTIVE_COMPOUND_ICON_MIN_WIDTH = 88;
+
+export type StripDensity = "normal" | "compact" | "icon";
+
+export interface StripLayoutPlan {
+  density: StripDensity;
+  visibleIndices: number[];
+  overflowIndices: number[];
+}
+
+/**
+ * Compute Chrome-style progressive shrinking and whole-tab overflow capping.
+ * Never leaves a tab half-clipped and always keeps the active entry visible.
+ */
+export function computeStripLayout(
+  availableWidth: number,
+  entryCount: number,
+  activeIndex: number,
+  activeIsCompound = false,
+): StripLayoutPlan {
+  const allIndices = Array.from({ length: Math.max(0, entryCount) }, (_, i) => i);
+  if (entryCount <= 0 || !Number.isFinite(availableWidth) || availableWidth <= 0) {
+    return { density: "normal", visibleIndices: allIndices, overflowIndices: [] };
+  }
+  const avgNormal = (availableWidth - Math.max(0, entryCount - 1) * STRIP_GAP) / entryCount;
+  if (avgNormal >= COMPACT_THRESHOLD_PX) {
+    return { density: "normal", visibleIndices: allIndices, overflowIndices: [] };
+  }
+  if (avgNormal >= ICON_THRESHOLD_PX) {
+    return { density: "compact", visibleIndices: allIndices, overflowIndices: [] };
+  }
+
+  const activeMin = activeIsCompound ? ACTIVE_COMPOUND_ICON_MIN_WIDTH : ACTIVE_ICON_MIN_WIDTH;
+  const step = INACTIVE_ICON_MIN_WIDTH + STRIP_ICON_GAP;
+  const totalMin = activeMin + Math.max(0, entryCount - 1) * step;
+  if (totalMin <= availableWidth) {
+    return { density: "icon", visibleIndices: allIndices, overflowIndices: [] };
+  }
+
+  const maxInactive = Math.max(0, Math.floor((availableWidth - activeMin) / step));
+  const visibleCount = Math.min(entryCount, 1 + maxInactive);
+  const safeActive = activeIndex >= 0 && activeIndex < entryCount ? activeIndex : 0;
+
+  let visibleIndices: number[];
+  if (safeActive < visibleCount) {
+    visibleIndices = Array.from({ length: visibleCount }, (_, i) => i);
+  } else {
+    visibleIndices = [
+      ...Array.from({ length: Math.max(0, visibleCount - 1) }, (_, i) => i),
+      safeActive,
+    ];
+  }
+  const visibleSet = new Set(visibleIndices);
+  const overflowIndices = allIndices.filter((i) => !visibleSet.has(i));
+  return { density: "icon", visibleIndices, overflowIndices };
+}
+
+/** Measure the horizontal budget available to `.tabsFlow` inside `.strip`. */
+export function measureAvailableFlowWidth(
+  strip: HTMLElement | null,
+  flow: HTMLElement | null,
+): number {
+  if (!strip || !flow || strip.clientWidth <= 0) return 0;
+  const readStyle =
+    typeof getComputedStyle === "function" ? getComputedStyle : null;
+  const style = readStyle ? readStyle(strip) : null;
+  const padLeft = (style ? Number.parseFloat(style.paddingLeft) : 0) || 0;
+  const padRight = (style ? Number.parseFloat(style.paddingRight) : 0) || 0;
+  const parsedGap = style
+    ? Number.parseFloat(style.columnGap || style.gap)
+    : Number.NaN;
+  const gap = Number.isFinite(parsedGap) ? parsedGap : STRIP_GAP;
+
+  let fixedWidth = 0;
+  let visibleSiblings = 0;
+  for (const child of Array.from(strip.children) as HTMLElement[]) {
+    if (child === flow) continue;
+    const childStyle = readStyle ? readStyle(child) : null;
+    if (childStyle && (childStyle.position === "absolute" || childStyle.position === "fixed")) continue;
+    if (childStyle && childStyle.display === "none") continue;
+    const rect = child.getBoundingClientRect();
+    if (rect.width <= 0) continue;
+    fixedWidth += rect.width;
+    visibleSiblings += 1;
+  }
+  return Math.max(0, strip.clientWidth - padLeft - padRight - fixedWidth - visibleSiblings * gap);
+}
 
 /**
  * Chrome-style live reorder: while a drag hovers a before/after zone,
@@ -19,6 +113,7 @@ export function computeLiveShifts(
   draggedIds: ReadonlySet<string>,
   marker: TabDropIntent | null,
   dragWidth: number,
+  gap = STRIP_GAP,
 ): Map<string, number> {
   const shifts = new Map<string, number>();
   if (!marker || marker.mode === "merge" || dragWidth <= 0) return shifts;
@@ -44,7 +139,7 @@ export function computeLiveShifts(
     // Segment dragged over its own compound — internal FLIP territory.
     return shifts;
   }
-  const step = dragWidth + STRIP_GAP;
+  const step = dragWidth + gap;
   const insertion = targetIndex + (marker.mode === "after" ? 1 : 0);
   if (sourceIndex >= 0) {
     if (insertion === sourceIndex || insertion === sourceIndex + 1) return shifts;
@@ -166,8 +261,9 @@ export function collectPointerDropTargets(flow: HTMLElement): PointerDropTarget[
         `[data-tab-id="${CSS.escape(tabId)}"]`,
       );
       const root = inner?.parentElement;
-      if (!root) return;
+      if (!root || root.getAttribute("data-tab-overflow") === "true") return;
       const rect = root.getBoundingClientRect();
+      if (rect.width <= 0) return;
       const target: PointerDropTarget = entry.kind === "group"
         ? {
             tabId,

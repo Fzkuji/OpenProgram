@@ -307,3 +307,14 @@ def test_the_backend_reaches_the_host_only_through_its_context():
             names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
                      else [node.module or ""] if isinstance(node, ast.ImportFrom) and node.level == 0 else [])
             assert not any(name.split(".")[0] == "openprogram" for name in names), (path.name, names)
+
+
+def test_the_downloaded_sherpa_onnx_is_the_locked_one():
+    import re
+    from pathlib import Path
+
+    from openprogram.interfaces.speech import diarize
+
+    lock = (Path(__file__).resolve().parents[4] / "uv.lock").read_text(encoding="utf-8")
+    locked = re.search(r'name = "sherpa-onnx"\nversion = "([^"]+)"', lock).group(1)
+    assert diarize.PACKAGES.requirements == (f"sherpa-onnx=={locked}",)

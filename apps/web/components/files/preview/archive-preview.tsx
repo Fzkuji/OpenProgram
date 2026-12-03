@@ -105,7 +105,7 @@ export function ArchivePreview({ source }: { source: ArchiveSource }) {
 
   if (failed) return <div className={styles.hint}>{text("Couldn't read this archive. It may be damaged, encrypted, or too large.", "无法读取该压缩包。文件可能已损坏、已加密或过大。")}</div>;
   if (!listing) return <div className={styles.hint} />;
-  return <div className="grid h-full min-h-0 grid-cols-[minmax(220px,320px)_minmax(0,1fr)] @max-[560px]:grid-cols-1 @max-[560px]:grid-rows-[minmax(160px,40%)_1fr]">
+  return <div className="@container grid h-full min-h-0 grid-cols-[minmax(220px,320px)_minmax(0,1fr)] @max-[560px]:grid-cols-1 @max-[560px]:grid-rows-[minmax(160px,40%)_1fr]">
     <nav className={styles.tree} aria-label={text("Archive contents", "压缩包内容")}>
       <div className={styles.summary}>
         {listing.format.toUpperCase()} · {text(`${listing.total} files`, `${listing.total} 个文件`)}

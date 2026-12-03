@@ -3,10 +3,10 @@
 <h1>Runtime outbound URL protection</h1>
 
 <figure id="implementation">
-<svg class="fig-wide" viewBox="0 0 680 190" role="img" aria-label="A caller picks one immutable registry key, of 48 consumers in five trust classes, and for configured services supplies the exact origin. A pure policy decision normalizes the URL and origin, checks the complete DNS answer set and any exact exception, and returns a reason code. The managed transport dials only the approved IP, keeps the original Host, SNI and certificate name, follows redirects by hand and bounds the response. A refusal at the policy or the transport carries a sanitized reason code; there is no raw retry.">
+<svg class="fig-wide" viewBox="0 0 680 190" role="img" aria-label="A caller picks one immutable registry key, of 50 consumers in five trust classes, and for configured services supplies the exact origin. A pure policy decision normalizes the URL and origin, checks the complete DNS answer set and any exact exception, and returns a reason code. The managed transport dials only the approved IP, keeps the original Host, SNI and certificate name, follows redirects by hand and bounds the response. A refusal at the policy or the transport carries a sanitized reason code; there is no raw retry.">
   <defs><marker id="ss-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="34">Registry key</text>
-  <text class="t-soft" x="0" y="62">48 immutable consumers</text>
+  <text class="t-soft" x="0" y="62">50 immutable consumers</text>
   <text class="t-soft" x="0" y="82">five trust classes</text>
   <text class="t-soft" x="0" y="102">exact configured origin</text>
   <line class="ln" x1="170" y1="28" x2="222" y2="28" marker-end="url(#ss-a)"/>
@@ -23,7 +23,7 @@
   <text class="t-no" x="330" y="170">Refused: sanitized reason code, no raw retry</text>
 </svg>
 <ol class="flow fig-narrow">
-  <li><strong>Registry key</strong><small>48 immutable consumers, five trust classes, exact configured origin</small></li>
+  <li><strong>Registry key</strong><small>50 immutable consumers, five trust classes, exact configured origin</small></li>
   <li><strong>Policy decision</strong><small>normalized URL and origin, every A and AAAA answer, exact exception, reason code</small><p class="refused">Refused: sanitized reason code, no raw retry</p></li>
   <li class="flow-end"><strong>Managed transport</strong><small>dials the approved IP, original Host, SNI and certificate name, manual redirects, bounded body</small></li>
 </ol>
@@ -34,7 +34,7 @@
 <thead><tr><th scope="col">Component</th><th scope="col">Does</th><th scope="col">Does not</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram/host/security/url_policy.py</code></th><td>URL and origin normalization; scheme, userinfo, host and port validation; full A/AAAA classification; exact owner exceptions; stable sanitized reason codes</td><td>Send requests or infer a caller's trust class</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/host/security/safe_http.py</code></th><td>Immutable consumer registry; sync and async peer-constrained transports; Host and SNI preservation; manual redirects; credential, header, MIME, decoded-body, encoding, timeout, proxy and atomic-download enforcement</td><td>Accept caller-created policy objects or expose <code translate="no">verify=False</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram/host/security/safe_http.py</code></th><td>Immutable consumer registry; sync and async peer-constrained transports; Host and SNI preservation; manual redirects; credential, header, MIME, decoded-body, encoding, timeout, proxy and atomic-download enforcement; per-request network timings for a caller that asks (<code translate="no">observing_network</code>, from httpcore's <code translate="no">trace</code>)</td><td>Accept caller-created policy objects or expose <code translate="no">verify=False</code></td></tr>
 <tr><th scope="row">Consumer adapters</th><td>Select one registry key; for configured services or callbacks, supply the exact owner-configured origin</td><td>Implement a second private-address classifier or retry through a raw client</td></tr>
 <tr><th scope="row"><code translate="no">runtime_http_audit.py</code>, <code translate="no">doctor</code>, <code translate="no">scripts/checks/check_runtime_http.py</code></th><td>Bounded sanitized denial state, owner exception and proxy reporting, AST inventory, SDK disposition, stale exclusion detection</td><td>Display userinfo, query, fragment, credentials, peer bodies or token-bearing paths</td></tr>
 </tbody>
@@ -45,8 +45,8 @@
 <thead><tr><th scope="col">Class (<code translate="no">URLTrustClass</code>)</th><th scope="col">Targets</th><th scope="col">Consumers</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">untrusted_public</code></th><td>Arbitrary public URLs; every resolved address must be global</td><td>4</td></tr>
-<tr><th scope="row"><code translate="no">fixed_public_service</code></th><td>A service origin shipped with the product</td><td>23</td></tr>
-<tr><th scope="row"><code translate="no">configured_service</code></th><td>The exact origin the owner configured, private or local allowed</td><td>18</td></tr>
+<tr><th scope="row"><code translate="no">fixed_public_service</code></th><td>A service origin shipped with the product</td><td>24</td></tr>
+<tr><th scope="row"><code translate="no">configured_service</code></th><td>The exact origin the owner configured, private or local allowed</td><td>19</td></tr>
 <tr><th scope="row"><code translate="no">loopback_callback</code></th><td>A local callback</td><td>1</td></tr>
 <tr><th scope="row"><code translate="no">owner_tool</code></th><td><code translate="no">tool.web_fetch.owner</code>, <code translate="no">tool.image_result.download.owner</code>: no address, port or method limits. Chosen only for a turn of the owner while <code translate="no">security.outbound_url.model_tools</code> is <code translate="no">open</code>, the default.</td><td>2</td></tr>
 </tbody>
@@ -57,7 +57,7 @@
 <thead class="sr"><tr><th scope="col">Surface</th><th scope="col">Treatment</th></tr></thead>
 <tbody>
 <tr><th scope="row">Arbitrary and derived URLs</th><td><code translate="no">web_fetch</code>, attachments, generated assets, image result downloads, catalogs, marketplaces, updater metadata: managed clients, public or exact-service policy</td></tr>
-<tr><th scope="row">Fixed and configured APIs</th><td>Web search, image APIs, channel REST, TTS, provider listing, probes and OAuth, Web model listing, MCP HTTP and SSE, local probes: fixed or owner-configured exact origins</td></tr>
+<tr><th scope="row">Fixed and configured APIs</th><td>Web search, image APIs, channel REST, TTS, provider listing, probes and OAuth, Web model listing, MCP HTTP and SSE, local probes, the model gateway's native route (<code translate="no">provider.native_api</code>: any method but OPTIONS, any media type, streamed without a body deadline): fixed or owner-configured exact origins</td></tr>
 <tr><th scope="row">Third-party SDKs</th><td>See <a href="#sdk">SDK dispositions</a></td></tr>
 <tr><th scope="row">Owner control-plane liveness probes</th><td>Narrow loopback-only exclusions, inventoried; not Runtime URL fetches</td></tr>
 <tr><th scope="row">Outside this design</th><td>Browser navigation, popups, Service Workers and page subresources (browser-control design and any owner egress isolation). Sandboxed code, plugins, external provider CLIs, package managers (sandbox, plugin trust, child-process and installation boundaries).</td></tr>
@@ -83,10 +83,11 @@
 <table class="stack">
 <thead><tr><th scope="col">Disposition</th><th scope="col">Consumers</th><th scope="col">Enforcement</th></tr></thead>
 <tbody>
-<tr><th scope="row">Injected transport</th><td><code translate="no">provider.openai.sdk</code>, <code translate="no">provider.anthropic.sdk</code>, <code translate="no">provider.google.sdk</code>, <code translate="no">mcp.configured.http</code>, <code translate="no">mcp.configured.sse</code></td><td>The SDK receives a scoped managed client or factory</td></tr>
+<tr><th scope="row">Injected transport</th><td><code translate="no">provider.openai.sdk</code>, <code translate="no">provider.anthropic.sdk</code>, <code translate="no">provider.google.sdk</code>, <code translate="no">provider.amazon_bedrock.sdk</code>, <code translate="no">mcp.configured.http</code>, <code translate="no">mcp.configured.sse</code></td><td>The SDK receives a scoped managed client or factory</td></tr>
+<tr><th scope="row">Injected transport, Bedrock</th><td><code translate="no">provider.amazon_bedrock.sdk</code>, <code translate="no">provider.openai.sdk</code>, <code translate="no">provider.anthropic.sdk</code> at a Bedrock host</td><td>Bedrock's boto3 client hands each signed request to a managed client of its endpoint's origin at botocore's <code translate="no">before-send</code>: a Bedrock API key goes unsigned as a Bearer, else an access key from the environment or a profile's files signs it, never the credential chain's instance-metadata, SSO or STS calls. A managed client at a Bedrock host (Mantle's OpenAI and Anthropic APIs) signs a request handed the access-key sentinel and never sends a key with a signature (<code translate="no">shared/bedrock_auth.py</code>)</td></tr>
 <tr><th scope="row">Exact origin</th><td>Telegram, WeChat, Feishu, Matrix, Slack, Discord, fixed and configured TTS, other REST consumers</td><td>Origin frozen before credentials attach; redirects cannot move credentials</td></tr>
 <tr><th scope="row">Derived URL extraction</th><td>Attachment, generated-asset and image-result consumers</td><td>The SDK or response yields a URL; Runtime transfers it through a dedicated managed consumer</td></tr>
-<tr><th scope="row">Disabled</th><td><code translate="no">provider.amazon_bedrock.sdk</code>, <code translate="no">channel.slack.gateway_sdk</code>, <code translate="no">channel.discord.gateway_sdk</code>, <code translate="no">tts.edge_sdk</code></td><td>Fails with <code translate="no">UNMANAGED_TRANSPORT</code> before importing or using the SDK. Bedrock covers the stream and model-list entries, before any boto3 credential or client activity.</td></tr>
+<tr><th scope="row">Disabled</th><td><code translate="no">channel.slack.gateway_sdk</code>, <code translate="no">channel.discord.gateway_sdk</code>, <code translate="no">tts.edge_sdk</code></td><td>Fails with <code translate="no">UNMANAGED_TRANSPORT</code> before importing or using the SDK.</td></tr>
 </tbody>
 </table>
 

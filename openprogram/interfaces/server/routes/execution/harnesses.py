@@ -142,20 +142,13 @@ def register(app):
 
     @app.post("/api/harnesses/claude-code/sign-in")
     async def sign_in_claude_code(request: Request):
-        from openprogram.host.security.backend_endpoint import is_loopback_host
-        from openprogram.interfaces.server.routes.self_updates import require_owner
+        from openprogram.interfaces.server.owner_auth import require_local_owner_request
         from openprogram.operations.self_update.control.projection import ProjectionAccessError
         from openprogram.runtime.harnesses.claude_code.sign_in import sign_in
         from openprogram.runtime.harnesses.models import read_harness
 
-        origin = request.headers.get("origin")
-        forwarded = any(key == "forwarded" or key.startswith("x-forwarded-") for key in request.headers)
         try:
-            require_owner(request)
-            if (not request.client or not is_loopback_host(request.client.host)
-                    or not is_loopback_host(request.url.hostname or "") or forwarded
-                    or (origin is not None and origin != str(request.base_url).rstrip("/"))):
-                raise ProjectionAccessError("local owner required")
+            require_local_owner_request(request, exact_origin=True, message="local owner required")
         except ProjectionAccessError:
             return JSONResponse({"code": "local_owner_required"}, status_code=403)
 

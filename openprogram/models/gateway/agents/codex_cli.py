@@ -1,0 +1,171 @@
+"""Independent terminal model configuration on the original native Codex login and history."""
+from __future__ import annotations
+
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+from . import codex, shellfn
+from .base import Agent, Field, Wiring, Write, find_tool
+
+_lock = threading.RLock()
+
+
+def installed() -> bool:
+    return bool(find_tool("codex") or (codex.home() / "packages" / "standalone").is_dir())
+
+
+def home() -> Path:
+    return codex.home() / "openprogram-cli"
+
+
+def config_path() -> Path:
+    return home() / "config.toml"
+
+
+def _seed() -> None:
+    """Capture model settings before desktop wiring; credentials and history stay native."""
+    from .. import edit, stash
+    from .engine import AgentConfigError, _ours
+    folder = home()
+    if folder.is_symlink() or (folder.exists() and not (folder / ".openprogram-cli").is_file()):
+        raise AgentConfigError(f"Codex CLI could not use {folder}: the path is already in use")
+    source = codex.config_path()
+    record = stash.entry("codex") or {}
+    if folder.exists() and (record or stash.entry("codex_cli")):
+        return
+    native = codex._doc(source)
+    kept = (record.get("files") or {}).get(str(source)) or {}
+    settings = {}
+    for key in ("model", "model_provider", "model_catalog_json", "openai_base_url", "chatgpt_base_url"):
+        value = native.get(key)
+        written = (kept.get("wrote") or {}).get(key)
+        if written and _ours(written, key in native, value):
+            value = ((kept.get("originals") or {}).get(key) or {}).get("value")
+        if isinstance(value, str):
+            settings[key] = value
+    content = edit.edit("toml", "", sets=settings, where=str(source)).encode()
+    if folder.exists():
+        edit.write_bytes_atomic(config_path(), content, keep_mode=False)
+        return
+    folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".openprogram-cli-", dir=folder.parent) as temp:
+        stage = Path(temp) / "home"
+        stage.mkdir(mode=0o700)
+        edit.write_bytes_atomic(stage / "config.toml", content)
+        (stage / ".openprogram-cli").touch(mode=0o600)
+        try:
+            stage.rename(folder)
+        except OSError:
+            if not (folder / ".openprogram-cli").is_file():
+                raise
+
+
+def _function(kind: str, _program: list[str]) -> str:
+    program = [sys.executable, "-I", str(Path(__file__).with_name("codex_cli_launch.py")), str(codex.home())]
+    quote = {"fish": shellfn.fish_quote, "powershell": shellfn.ps_quote}.get(kind, shellfn.posix_quote)
+    words = " ".join(map(quote, program))
+    launcher = quote(program[2])
+    if kind == "fish":
+        return (f"function codex\n    if test -f {launcher}; and test -x {quote(program[0])}\n"
+                f"        {words} $argv\n    else\n        command codex $argv\n    end\nend")
+    if kind == "powershell":
+        return (f"function codex {{\n    if ((Test-Path -LiteralPath {launcher}) -and "
+                f"(Test-Path -LiteralPath {quote(program[0])})) {{ & {words} @args; return }}\n"
+                "    $real = Get-Command codex -CommandType Application -ErrorAction Stop | Select-Object -First 1\n"
+                "    & $real @args\n}")
+    return ("unalias codex 2>/dev/null || true\ncodex() {\n"
+            f'  if [ -f {launcher} ] && [ -x {quote(program[0])} ]; then {words} "$@"; '
+            'else command codex "$@"; fi\n}')
+
+
+def _markers() -> bool:
+    from .. import stash
+    enabled = False
+    for client, filename in (("codex", ".app-connected"), ("codex_cli", ".cli-connected")):
+        marker = home() / filename
+        if stash.entry(client):
+            marker.touch(mode=0o600)
+            enabled = True
+        else:
+            marker.unlink(missing_ok=True)
+    return enabled
+
+
+def prepare_split(at: Wiring) -> None:
+    # Seed from the native file before an App write can alter it. Activation
+    # of a new connection waits for the engine to commit the planned files.
+    with _lock:
+        _seed()
+        if at.previous:
+            ensure_split()
+
+
+def ensure_split() -> None:
+    from .engine import AgentConfigError
+    with _lock:
+        _seed()
+        if not shellfn.shell_function("codex", _function):
+            raise AgentConfigError("Could not configure Codex CLI in a supported terminal shell profile")
+        _markers()
+        (home() / ".active").touch(mode=0o600)
+
+
+def release_if_unused() -> None:
+    with _lock:
+        if not home().is_dir():
+            return
+        if not _markers():
+            (home() / ".active").unlink(missing_ok=True)
+            shellfn.drop_shell_function("codex")
+
+
+def _wire(at: Wiring) -> list[Write]:
+    from ..codex_app import catalog_path, catalog_text
+    prepare_split(at)
+    path = config_path()
+    sets = {"model_provider": codex.PROVIDER_ID, "model": at.model,
+            **codex._table(at.base("openai-responses"), at.key, account=False)}
+    catalog = catalog_text(at.model, list(at.options.get("codex_versions") or []), at.models)
+    writes = []
+    if catalog is not None:
+        target = catalog_path(home())
+        sets["model_catalog_json"] = str(target)
+        writes.append(Write(target, "file", content=catalog, listing=True))
+    deletes = []
+    owns = codex._own_mcp(at, path, sets, deletes)
+    return [Write(path, "toml", sets=sets, deletes=deletes, owns=owns), *writes]
+
+
+def _restore_threads(native: Path) -> None:
+    from .. import stash
+    from ..codex_app import threads_later
+    from openprogram.state.store.session.external_import import codex_threads
+    if stash.entry("codex_cli"):
+        return
+    provider = "openprogram_cli"
+    old, known = codex_threads.threads_by(native, provider)
+    if not known or not old:
+        return
+    original = codex._doc(config_path()).get("model_provider") or "openai"
+    locked = codex_threads.locked_ids(native)
+    closed = [key for key in old if key.lower() not in locked]
+    codex_threads.move_provider(native, original, from_provider=provider, thread_ids=closed, force=True)
+    if len(closed) != len(old):
+        threads_later(native, provider, again=_restore_threads)
+
+
+def _on_route(_folder: Path, connected: bool, _record: dict) -> None:
+    if connected:
+        ensure_split()
+    else:
+        _restore_threads(codex.home())
+        release_if_unused()
+
+
+def agent() -> Agent:
+    return Agent(id="codex_cli", name="Codex CLI", icon="openai", aliases=("codex-cli",),
+                 kind="cli", protocol="openai-responses", bin="codex", path=config_path,
+                 fields=[Field("model", "Model")], wire=_wire, on_route=_on_route,
+                 detect=installed, detect_only=True)

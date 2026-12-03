@@ -287,7 +287,7 @@ def test_startup_recovers_active_agent_owner_loss(
 
 def test_iteration_exhaustion_finishes_canonical_execution_as_failed(tmp_path):
     from openprogram.runtime.agent.loop import agent_loop
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
     from openprogram.models.providers.types import AgentTool, AgentToolResult

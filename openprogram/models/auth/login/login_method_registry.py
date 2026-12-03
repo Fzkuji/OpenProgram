@@ -26,6 +26,7 @@ Check styles (``models/listing/credentials.py`` runs them):
   anthropic_native  ``GET https://api.anthropic.com/v1/models`` with ``x-api-key``
   anthropic_compat  ``GET <base>/v1/models`` with ``x-api-key``
   google_query      ``GET https://generativelanguage.googleapis.com/v1beta/models?key=``
+  google_vertex     Vertex AI Express API key or GCP ADC probe against ``aiplatform.googleapis.com``
   login             the stored sign-in itself (refreshed, then its token read)
   cloud             a cloud credential chain (SigV4 / ADC), checked at first use
 """
@@ -100,12 +101,19 @@ _ENTRIES: dict[str, ProviderAuth] = {e.provider: e for e in (
     _entry("claude-code", methods=(), env_vars=(), check="login"),
     _entry("google", env_vars=("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"),
            check="google_query", keys_url="https://aistudio.google.com/apikey"),
-    _entry("gemini-subscription", methods=(LoginMethod(
-        "import_from_cli", "Import existing login", "导入已有登录",
-        "Uses the sign-in the Gemini CLI saved on this machine.",
-        "使用 Gemini CLI 在本机保存的登录。",
-        path="~/.gemini/oauth_creds.json",
-    ),), env_vars=(), check="login", signin="Gemini CLI"),
+    _entry("gemini-subscription", methods=(
+        LoginMethod(
+            "pkce_oauth", "Sign in with Google", "用 Google 登录",
+            "Opens Google in your browser to approve.",
+            "在浏览器打开 Google 完成授权。",
+        ),
+        LoginMethod(
+            "import_from_cli", "Import existing login", "导入已有登录",
+            "Uses the sign-in the Gemini CLI saved on this machine.",
+            "使用 Gemini CLI 在本机保存的登录。",
+            path="~/.gemini/oauth_creds.json",
+        ),
+    ), env_vars=(), check="login", signin="Gemini CLI"),
     _entry("openai-codex", methods=(LoginMethod(
         "pkce_oauth", "Sign in with ChatGPT", "用 ChatGPT 登录",
         "Opens ChatGPT in your browser to approve.",
@@ -183,8 +191,15 @@ _ENTRIES: dict[str, ProviderAuth] = {e.provider: e for e in (
     _entry("vercel-ai-gateway", env_vars=("AI_GATEWAY_API_KEY",)),
     _entry("atlascloud", env_vars=("ATLASCLOUD_API_KEY",)),
     _entry("azure-openai-responses", env_vars=("AZURE_OPENAI_API_KEY",), check="cloud"),
-    _entry("amazon-bedrock", methods=(), env_vars=(), check="cloud"),
-    _entry("google-vertex", methods=(), env_vars=(), check="cloud"),
+    # A Bedrock API key (AWS's own variable), else an AWS access key read
+    # from the environment or a profile's files (shared/bedrock_auth.py).
+    _entry("amazon-bedrock", env_vars=("AWS_BEARER_TOKEN_BEDROCK",), check="cloud",
+           keys_url="https://console.aws.amazon.com/bedrock/home#/api-keys"),
+    _entry("amazon-bedrock-mantle", env_vars=("AWS_BEARER_TOKEN_BEDROCK",), check="cloud",
+           keys_url="https://console.aws.amazon.com/bedrock/home#/api-keys"),
+    _entry("google-vertex", env_vars=("GOOGLE_VERTEX_API_KEY",), check="google_vertex",
+           keys_url="https://console.cloud.google.com/agent-platform/api-keys"),
+    _entry("google-vertex-anthropic", methods=(), env_vars=(), check="google_vertex"),
 )}
 
 
@@ -348,8 +363,8 @@ COMPANIES: tuple[Company, ...] = (
         _way("xai-subscription", "Grok subscription", "Grok 订阅", "Grok", "Grok", offered=True),
     )),
     Company("google", "Google", (
-        _api("google", "Gemini API", "Gemini API", "API", "API"),
-        _way("gemini-subscription", "Gemini subscription", "Gemini 订阅", "Subscription", "订阅"),
+        _api("google", "Gemini API", "Gemini API", "Gemini API", "Gemini API", offered=True),
+        _way("gemini-subscription", "Gemini subscription", "Gemini 订阅", "Subscription", "订阅", offered=True),
         _way("google-gemini-cli", "Gemini CLI sign-in", "Gemini CLI 登录", "Gemini CLI", "Gemini CLI"),
         _api("google-vertex", "Vertex AI", "Vertex AI", "Vertex", "Vertex"),
         _api("google-vertex-anthropic", "Vertex AI (Anthropic models)", "Vertex AI（Anthropic 模型）",

@@ -169,7 +169,8 @@ def test_openpencil_name_and_on_off_keep_it_owned(agent_home, monkeypatch) -> No
     _edit(path, lambda data: data["builtin_agents"][0].update(display_name="Gateway", enabled=False))
     assert engine.owned("openpencil") and engine.status("openpencil")["config"]["drift"] == []
     engine.disconnect("openpencil")
-    assert json.loads(path.read_text()) == {"version": 1, "builtin_agents": []}
+    # nothing but the version and an empty list left: the file goes (magpie openPencilUnwire)
+    assert not path.exists()
 
 
 def test_tuanjie_edits_in_the_app_keep_it_owned(agent_home, monkeypatch) -> None:
@@ -185,8 +186,9 @@ def test_tuanjie_edits_in_the_app_keep_it_owned(agent_home, monkeypatch) -> None
         data["customModels"][0].update(displayName="GPT", supportsMultimodal=False, roles=["model", "flash"])
     _edit(path, edit)
     assert engine.owned("tuanjie-cowork") and engine.status("tuanjie-cowork")["config"]["drift"] == []
+    # drift is magpie's Check alone: the provider's address no longer the gateway's
     _edit(path, lambda data: data["customModelProviders"][0].update(baseUrl="http://elsewhere/v1"))
-    assert not engine.owned("tuanjie-cowork")
+    assert "baseUrl" in (engine.status("tuanjie-cowork")["config"]["error"] or "")
 
 
 # QwenPaw

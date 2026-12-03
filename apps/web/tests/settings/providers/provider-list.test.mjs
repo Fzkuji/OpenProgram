@@ -432,7 +432,7 @@ describe("empty state", () => {
     // Only the unconnected environment key is offered.
     assert.deepEqual([...empty.querySelectorAll("[data-env]")].map((r) => r.dataset.env), ["DEEPSEEK_API_KEY"]);
     assert.deepEqual([...empty.querySelectorAll("button[data-provider]")].map((t) => t.dataset.provider), ["openai-codex", "anthropic", "deepseek", "ollama", "custom"]);
-    assert.ok(empty.textContent.indexOf("In your environment") < empty.textContent.indexOf("Popular"));
+    assert.ok(empty.textContent.indexOf("Imported keys") < empty.textContent.indexOf("Popular"));
     assert.equal(button(view.container, "Rows"), undefined, "no view switch without providers");
     await view.act(() => button(empty, "All 6").click());
     assert.deepEqual([...empty.querySelectorAll('[role="listitem"]')].map((r) => r.textContent.replace("Connected", "")),

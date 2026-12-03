@@ -129,14 +129,16 @@ class SessionNodeWriter:
         if not pair:
             return g
         _session_log, idx = pair
-        # Deep-copy so callers see a point-in-time copy; the live
-        # index keeps mutating as Agent method fills placeholders.
-        for node in idx.nodes_by_seq:
-            held = copy.deepcopy(node) if frozen else node
+        with idx._lock:
+            nodes_snapshot = list(idx.nodes_by_seq)
+            retracted = frozenset(idx.meta.get("rewind_hidden_nodes") or ())
+            if frozen:
+                nodes_snapshot = [copy.deepcopy(node) for node in nodes_snapshot]
+        for held in nodes_snapshot:
             g.nodes[held.id] = held
             if held.seq >= g._next_seq:
                 g._next_seq = held.seq + 1
-        g.retracted = frozenset(idx.meta.get("rewind_hidden_nodes") or ())
+        g.retracted = retracted
         return g
 
     def update(self, node_id: str, **fields: Any) -> None:

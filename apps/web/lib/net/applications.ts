@@ -8,6 +8,9 @@ export interface ApplicationDefinition {
   icon?: string;
   /** One plain sentence about the application (application.json). */
   description?: string;
+  /** The title and description in Chinese, when the application gives them. */
+  title_zh?: string;
+  description_zh?: string;
   digest: string;
   version: string;
   source: string;
@@ -30,6 +33,8 @@ export interface BuiltinApplication {
   entries: string[];
   title?: string;
   description?: string;
+  title_zh?: string;
+  description_zh?: string;
   icon?: string;
 }
 export interface ApplicationInstance {

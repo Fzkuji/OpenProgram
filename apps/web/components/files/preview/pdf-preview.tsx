@@ -19,7 +19,7 @@ const ROOT = "/document-assets/pdfjs/";
 type Outline = Awaited<ReturnType<PDFDocumentProxy["getOutline"]>>;
 type Runtime = { pdf: PDFDocumentProxy; viewer: PDFViewer; bus: EventBus; links: PDFLinkService };
 
-export default function PdfPreview({ sourceUrl, path, controller, saveStatus }: { sourceUrl: string; path: string; controller?: DocumentController; saveStatus?: string }) {
+export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hideDownload = false }: { sourceUrl: string; path: string; controller?: DocumentController; saveStatus?: string; hideDownload?: boolean }) {
   const { text } = useTranslation();
   const host = useRef<HTMLDivElement>(null);
   const pages = useRef<HTMLDivElement>(null);
@@ -38,6 +38,7 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus }: 
   const [cleanCopy, setCleanCopy] = useState(true);
   const cleanCopyRef = useRef(cleanCopy); cleanCopyRef.current = cleanCopy;
   const [mode, setMode] = useState(0);
+  const [inverted, setInverted] = useState(false);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -126,23 +127,24 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus }: 
       <button type="button" disabled={!ready} aria-label={text("Zoom out", "缩小")} onClick={() => zoom(String(Math.max(0.25, scale / 100 - 0.25)))}>−</button>
       <SimpleSelect size="sm" aria-label={text("Zoom", "缩放")} value="current" disabled={!ready} onValueChange={zoom} options={[{ value: "current", label: `${scale}%` }, { value: "page-width", label: text("Fit width", "适合宽度") }, { value: "page-fit", label: text("Fit page", "适合页面") }, ...[50, 75, 100, 125, 150, 200].map(value => ({ value: String(value / 100), label: `${value}%` }))]} />
       <button type="button" disabled={!ready} aria-label={text("Zoom in", "放大")} onClick={() => zoom(String(Math.min(4, scale / 100 + 0.25)))}>+</button>
-      {controller && <><span className={styles.divider} /><div className={CAPSULE_GROOVE} role="group" aria-label={text("Annotation mode", "批注模式")}><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 0} onClick={() => annotate(0)}>{text("Read", "阅读")}</button><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 9} onClick={() => annotate(9)}>{text("Highlight", "高亮")}</button><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 3} onClick={() => annotate(3)}>{text("Text note", "文字批注")}</button><SlidingThumb selector={CHOSEN_OPTION} /></div><button type="button" disabled={!ready} onClick={() => runtime.current?.bus.dispatch("editingaction", { name: "undo" })}>{text("Undo", "撤销")}</button><button type="button" disabled={!ready} onClick={() => runtime.current?.bus.dispatch("editingaction", { name: "redo" })}>{text("Redo", "重做")}</button><button type="button" disabled={!ready} onClick={() => void controller.flush().catch(() => undefined)}>{text("Save", "保存")}</button></>}
-      <form onSubmit={event => { event.preventDefault(); search(); }} className={`${styles.search} flex gap-[4px] items-center ml-[auto]`}>
+      {controller && <><span className={styles.divider} /><div className={CAPSULE_GROOVE} role="group" aria-label={text("Annotation mode", "批注模式")}><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 0} onClick={() => annotate(0)}>{text("Read", "阅读")}</button><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 9} onClick={() => annotate(9)}>{text("Highlight", "高亮")}</button><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 3} onClick={() => annotate(3)}>{text("Text note", "文字批注")}</button><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 15} onClick={() => annotate(15)}>{text("Draw", "手绘")}</button><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 13} onClick={() => annotate(13)}>{text("Stamp", "图片批注")}</button><SlidingThumb selector={CHOSEN_OPTION} /></div><button type="button" disabled={!ready} onClick={() => runtime.current?.bus.dispatch("editingaction", { name: "undo" })}>{text("Undo", "撤销")}</button><button type="button" disabled={!ready} onClick={() => runtime.current?.bus.dispatch("editingaction", { name: "redo" })}>{text("Redo", "重做")}</button><button type="button" disabled={!ready} onClick={() => void controller.flush().catch(() => undefined)}>{text("Save", "保存")}</button></>}
+      <button type="button" aria-pressed={inverted} onClick={() => setInverted((value) => !value)}>{text("Invert", "反色")}</button>
+      <form onSubmit={event => { event.preventDefault(); search(); }} className={`${styles.search} ml-auto flex shrink-0 items-center gap-1`}>
         <input aria-label={text("Search PDF", "搜索 PDF")} placeholder={text("Search", "搜索")} value={query} onChange={event => { setQuery(event.target.value); activeSearch.current = false; setMatches({ current: 0, total: 0 }); runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); }} />
         <button type="submit" disabled={!ready || !query.trim()}>{text("Find", "查找")}</button>
         <button type="button" disabled={!ready || !query.trim()} aria-label={text("Previous match", "上一个匹配")} onClick={() => search(true)}>↑</button>
         <span aria-label={text("Search results", "搜索结果")}>{matches.current} / {matches.total}</span>
       </form>
-      <a href={sourceUrl} download={path.split("/").pop()} aria-label={text("Download original PDF", "下载原始 PDF")}>↓</a>
+      {!hideDownload && <a href={sourceUrl} download={path.split("/").pop()} aria-label={text("Download original PDF", "下载原始 PDF")}>↓</a>}
     </div>
-    <div className={styles.options}>{controller && <span role="status">{saveStatus === "idle" ? text("Saved", "已保存") : saveStatus === "saving" ? text("Saving…", "保存中…") : saveStatus === "dirty" ? text("Unsaved changes", "有未保存的修改") : saveStatus === "error" || saveStatus === "conflict" ? text("Save failed", "保存失败") : ""}</span>}<label><Checkbox checked={cleanCopy} onCheckedChange={checked => setCleanCopy(checked === true)} />{text("Remove line breaks when copying", "复制时清除排版换行")}</label>{mode !== 0 && <span>{mode === 9 ? text("Select text to highlight", "选中文字添加高亮") : text("Click a page to add a text note", "点击页面添加文字批注")}</span>}</div>
     {error && <div role="alert">{error} <a href={sourceUrl} download={path.split("/").pop()}>{text("Download original", "下载原文件")}</a></div>}
     <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
       {sidebar && <aside className={styles.sidebar} aria-label={text("PDF navigation", "PDF 导航")}><div className={cn(CAPSULE_GROOVE, "mb-2 w-full")} role="group" aria-label={text("Navigation view", "导航视图")}><button type="button" className={cn(CAPSULE_OPTION, "flex-1")} aria-pressed={sidebarMode === "pages"} onClick={() => setSidebarMode("pages")}>{text("Pages", "页面")}</button><button type="button" className={cn(CAPSULE_OPTION, "flex-1")} aria-pressed={sidebarMode === "outline"} onClick={() => setSidebarMode("outline")}>{text("Outline", "目录")}</button><SlidingThumb selector={CHOSEN_OPTION} /></div>{sidebarMode === "outline" ? (outline?.length ? renderOutline(outline) : outline ? <p>{text("No outline", "没有目录")}</p> : null) : Array.from({ length: total }, (_, index) => <Thumbnail key={index} pdf={runtime.current?.pdf} page={index + 1} selected={page === index + 1} onClick={() => go(index + 1)} />)}</aside>}
       <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
-        <div ref={host} className={styles.viewport} style={{ position: "absolute", inset: 0, overflow: "auto" }} tabIndex={0} aria-label={text("PDF pages", "PDF 页面")}><div ref={pages} className="pdfViewer" /></div>
+        <div ref={host} className={`${styles.viewport} ${inverted ? styles.inverted : ""}`} style={{ position: "absolute", inset: 0, overflow: "auto" }} tabIndex={0} aria-label={text("PDF pages", "PDF 页面")}><div ref={pages} className="pdfViewer" /></div>
       </div>
     </div>
+    <div className={styles.options}>{controller && <span role="status">{saveStatus === "idle" ? text("Saved", "已保存") : saveStatus === "saving" ? text("Saving…", "保存中…") : saveStatus === "dirty" ? text("Unsaved changes", "有未保存的修改") : saveStatus === "error" || saveStatus === "conflict" ? text("Save failed", "保存失败") : ""}</span>}<label><Checkbox checked={cleanCopy} onCheckedChange={checked => setCleanCopy(checked === true)} />{text("Remove line breaks when copying", "复制时清除排版换行")}</label>{mode !== 0 && <span>{mode === 9 ? text("Select text to highlight", "选中文字添加高亮") : mode === 15 ? text("Draw freehand ink on a page", "在页面上手绘涂鸦") : mode === 13 ? text("Click a page to add an image stamp", "点击页面插入图片批注") : text("Click a page to add a text note", "点击页面添加文字批注")}</span>}</div>
   </div>;
 }
 

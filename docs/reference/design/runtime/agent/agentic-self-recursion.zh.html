@@ -11,10 +11,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col"></th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row">上限</th><td><code translate="no">_MAX_AGENTIC_RECURSION_DEPTH = 5</code>, <code translate="no">openprogram/runtime/agent/call_state.py</code></td></tr>
+<tr><th scope="row">上限</th><td><code translate="no">_MAX_AGENTIC_RECURSION_DEPTH = 5</code>, <code translate="no">openprogram/runtime/agent/scopes/state.py</code></td></tr>
 <tr><th scope="row">计数器</th><td><code translate="no">_recursion_depth</code>，一个 <code translate="no">ContextVar</code>，保存被包装函数到深度的映射</td></tr>
 <tr><th scope="row">键</th><td>可调用对象本身，不是显示名</td></tr>
-<tr><th scope="row">检查</th><td>在 <code translate="no">openprogram/runtime/agent/agent_method.py</code> 入口：已到上限则抛出，否则深度加一</td></tr>
+<tr><th scope="row">检查</th><td>在 <code translate="no">openprogram/runtime/agent/methods.py</code> 入口：已到上限则抛出，否则深度加一</td></tr>
 <tr><th scope="row">恢复</th><td>返回和异常时都重置 token</td></tr>
 <tr><th scope="row">范围</th><td>单个进程。在子进程中启动的函数从零开始。</td></tr>
 </tbody>

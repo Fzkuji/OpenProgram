@@ -110,7 +110,7 @@ def _run() -> str:
 def _untrusted() -> str:
     """Why this turn may not unlock the Mac, or ``""`` when it may: the owner attends it and wrote it."""
     try:
-        from openprogram.runtime.agent.turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         from openprogram.runtime.permissions import identity
     except Exception:
         return "this request cannot be tied to a conversation turn"

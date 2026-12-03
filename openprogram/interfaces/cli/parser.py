@@ -95,13 +95,19 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    setup           first-run setup wizard\n"
             "    providers       manage LLM providers / keys (login, available, status)\n"
             "    config          view / change settings\n"
+            "    permissions     explain, test, and apply permission rule presets\n"
             "    recordings      record, replay, inspect, and prune provider calls\n"
             "    ports           show / set the web UI ports\n"
+            "    terminal-setup  configure Shift+Enter newline in terminal UI\n"
             "    mcp             manage MCP servers\n"
             "\n"
             "  content\n"
             "    agents          manage agents (model, skills, tools per persona)\n"
             "    sessions        manage chat sessions\n"
+            "    subagent        spawn, inspect, or merge subagent sessions\n"
+            "    execution       inspect or control running executions\n"
+            "    jobs            inspect background job resource state\n"
+            "    transcript      export or inspect conversation transcripts\n"
             "    programs        list, run, check, install and enable Programs\n"
             "    skills          manage the SKILL.md registry\n"
             "    plugins         manage installed plugins\n"
@@ -114,11 +120,15 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "\n"
             "  maintenance\n"
             "    doctor          health checks\n"
+            "    diagnostics     inspect runtime diagnostics and health\n"
+            "    performance     run local performance checks\n"
+            "    features        list / install / update / uninstall optional downloads\n"
             "    rescue          diagnose problems, print fix commands\n"
+            "    versions        list kept versions or roll back\n"
             "    self-update     inspect or explicitly recover an in-chat App update\n"
             "    dev             development instance: status, deploy, sign-in\n"
             "    logs            view log files\n"
-            "    update          check for + apply updates\n"
+            "    acp             serve Agent Client Protocol on stdio\n"
             "    worker install  run as a login service (auto-start, crash-restart)\n"
             "    completion      emit a shell autocompletion script\n"
             "\n"
@@ -197,16 +207,22 @@ def _add_maintenance_commands(sub):
         help="Build a commit into the development instance and restart its worker")
     p_dev_deploy.add_argument("ref", nargs="?", default="dev",
         help="Commit or branch to deploy (default: dev)")
-    dev_sub.add_parser("open",
-        help="Open the development instance in the default browser, signed in")
+    p_dev_open = dev_sub.add_parser("open",
+        help="Open the development instance in the default browser or desktop App, signed in")
+    p_dev_open.add_argument("--app", action="store_true",
+        help="Open /Applications/OpenProgram Dev.app instead of the browser (macOS)")
+    p_dev_open.add_argument("-s", "--session", default=None,
+        help="Jump directly to this session id once opened")
     dev_sub.add_parser("copy-models",
         help="Copy the stable instance's provider settings, API keys and "
              "CLI-delegated logins to the development instance (OAuth logins "
              "are not shared)")
-    dev_sub.add_parser("auth-url",
+    p_dev_auth_url = dev_sub.add_parser("auth-url",
         help="Print a sign-in link for the development instance; a deploy "
              "restarts its worker and makes earlier links and browser "
              "sign-ins expire")
+    p_dev_auth_url.add_argument("-s", "--session", default=None,
+        help="Include ?open_session=<id> so opening the link jumps straight to the session")
     p_versions = sub.add_parser("versions",
         help="List the versions this install keeps, or go back to one; runs outside every version")
     versions_sub = p_versions.add_subparsers(dest="versions_verb", metavar="verb", required=True)
@@ -532,13 +548,25 @@ def _add_diagnostic_commands(sub):
     permission_sub = p_permissions.add_subparsers(dest="permission_action", required=True)
     for action in ("check", "test"):
         item = permission_sub.add_parser(action, help="Explain one operation" if action == "check" else "Validate expected rule decisions")
-        item.add_argument("--rules", required=True, metavar="FILE", help="JSON object containing allow, ask and deny rule lists")
+        item.add_argument("--rules", required=(action == "test"), metavar="FILE", help="JSON object containing allow, ask and deny rule lists")
         if action == "check":
+            item.add_argument("--global", dest="use_global", action="store_true", help="Read rules from global config instead of a rules file")
+            item.add_argument("--project", metavar="ID", help="Read merged global + project permission rules")
+            item.add_argument("--session", metavar="ID", help="Read merged global + project + session permission rules")
             item.add_argument("--tool", required=True, help="Exact registered tool name")
             item.add_argument("--args", required=True, help="Tool arguments as a JSON object; never executed")
             item.add_argument("--expect", choices=["deny", "ask", "allow", "unmatched"], help="Exit 1 if the rule decision differs")
         else:
             item.add_argument("--cases", required=True, metavar="FILE", help="JSON array of tool, args and expected decision cases")
+    permission_sub.add_parser("presets", help="List built-in security policy presets")
+    p_apply_preset = permission_sub.add_parser("apply-preset", help="Merge a built-in security preset into global or project rules")
+    p_apply_preset.add_argument("preset_id", choices=["standard", "strict", "readonly"], help="Security preset id to apply")
+    p_apply_preset.add_argument("--global", dest="use_global", action="store_true", help="Apply preset to global rules (default)")
+    p_apply_preset.add_argument("--project", metavar="ID", help="Apply preset to a specific project")
+    permission_sub.add_parser("status", help="Show the current security posture summary")
+    p_audit = permission_sub.add_parser("audit", help="Show recent metadata-only security audit events")
+    p_audit.add_argument("--limit", type=int, default=50, help="Maximum number of events to return")
+    p_audit.add_argument("--session", metavar="ID", help="Filter audit events by session id")
 
     # ---- doctor -----------------------------------------------------------
     p_doctor = sub.add_parser("doctor",
@@ -592,6 +620,23 @@ def _add_diagnostic_commands(sub):
     p_acp.add_argument("--permission", default=None,
                        choices=["ask", "acceptEdits", "plan", "auto", "bypass"],
                        help="Permission mode for tool calls (default: bypass)")
+
+
+def _add_features_command(sub):
+    """Add ``features``: what is downloaded only when asked (Settings > Features)."""
+    p_features = sub.add_parser(
+        "features",
+        help="List, download or uninstall optional features such as the background browser",
+    )
+    features_sub = p_features.add_subparsers(dest="features_verb", metavar="verb")
+    p_list = features_sub.add_parser("list", help="Each feature, whether it is installed, and your browsers")
+    p_list.add_argument("--json", action="store_true", help="The whole report as JSON")
+    p_install = features_sub.add_parser("install", help="Download a feature here, showing its progress")
+    p_install.add_argument("feature", help="Feature id from `features list`, e.g. background_browser")
+    features_sub.add_parser("update", help="Download again now what an earlier version installed")
+    p_uninstall = features_sub.add_parser("uninstall", help="Delete a downloaded feature")
+    p_uninstall.add_argument("feature", help="Feature id from `features list`")
+    return p_features
 
 
 def _add_trash_and_backup_commands(sub):
@@ -1423,6 +1468,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_skills, p_plugins = _add_skills_and_plugins_commands(sub)
     _add_diagnostic_commands(sub)
     p_trash, p_backup = _add_trash_and_backup_commands(sub)
+    _add_features_command(sub)
     p_sessions = _add_sessions_command(sub)
     p_execution, p_jobs = _add_execution_and_jobs_commands(sub)
     p_subagent = _add_subagent_command(sub)

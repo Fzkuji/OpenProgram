@@ -20,7 +20,7 @@
  * prepared one per task (./warm). Until its shape is ready, and on the
  * server, a character is its flat glyph in its own colours.
  */
-import { createElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { motion, useAnimation } from "framer-motion";
 import type { MountedAvatar } from "open-bot-avatar/dom";
 
@@ -94,9 +94,19 @@ export function BotAvatar({ shape, color, size, live = false, mood = "idle", lab
   const reduced = useReducedMotion();
   const moving = live && !reduced;
 
+  const still = useMemo(() => {
+    if (!runtime || !drawn || moving) return null;
+    const svg = runtime.renderStill(runtime.definition(shape), { color: hex, eyeColor: BOT_EYE_COLOR, motion: mood, reducedMotion: true });
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }, [runtime, drawn, moving, shape, hex, mood]);
+
   useBrowserLayoutEffect(() => {
     const element = host.current;
-    if (!runtime || !element || !drawn) return;
+    if (!runtime || !element || !drawn || !moving) {
+      mounted.current?.destroy();
+      mounted.current = null;
+      return;
+    }
     const options = {
       definition: runtime.definition(shape),
       color: hex,
@@ -165,7 +175,8 @@ export function BotAvatar({ shape, color, size, live = false, mood = "idle", lab
   return createElement(
     motion.span,
     slotProps,
-    createElement("span", { ref: host, style: bodyStyle, "data-bot-body": "" }),
+    still ? createElement("img", { src: still, alt: label, draggable: false, style: { ...bodyStyle, maxWidth: "none" }, "data-bot-body": "" })
+      : createElement("span", { ref: host, style: bodyStyle, "data-bot-body": "" }),
     drawn ? null : standIn(shape, hex, bodyStyle),
   );
 }

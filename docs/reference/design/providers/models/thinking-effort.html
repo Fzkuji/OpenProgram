@@ -37,6 +37,7 @@
 <li>a name outside the ladder: the model's default.</li>
 </ul>
 <p class="note">Follows Pi's <code translate="no">clampThinkingLevel</code>. Falling back to the default could turn the lightest effort into a middle one; <code translate="no">translate_reasoning</code> already maps Anthropic's <code translate="no">minimal</code> to <code translate="no">low</code> the same way.</p>
+<p>A sign-in whose plan turns away a level the model has, with a 400 naming the reasoning effort, is a credential matter: the next credential that may take the level is asked, and with none left the request fails naming the levels it takes. The level is never lowered (<code translate="no">models/auth/held_accounts.py</code>, <a href="../auth/unified-account-management.html">Provider keys and failover</a>).</p>
 
 <h2 id="deriving-levels">Which levels a model shows</h2>
 <p><code translate="no">list_models_for_provider()</code> in <code translate="no">models/listing/listing.py</code> takes the first that answers. The picker and <code translate="no">list_enabled_models</code> read through it.</p>

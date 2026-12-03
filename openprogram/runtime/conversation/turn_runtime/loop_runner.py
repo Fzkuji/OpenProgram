@@ -54,7 +54,7 @@ from openprogram.runtime.conversation.turn_runtime.continuation import _undeferr
 
 if TYPE_CHECKING:
     from openprogram.runtime.conversation.turn_runtime.types import EventCallback
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
 
 _log = logging.getLogger(__name__)
@@ -424,7 +424,7 @@ def resolve_agent_runtime(
     # runs it (request option, set by run_loop_blocking from this flag) and
     # the local web_search tool leaves this turn's tools; otherwise the local
     # tool stays. Resolved before the prompt and contract see the tools.
-    from openprogram.runtime.agent.provider_search import (
+    from openprogram.runtime.agent.runtime.provider_search import (
         no_web_tools,
         resolve_web_search,
         session_search_intent,
@@ -572,7 +572,20 @@ def with_current_location(snapshot: dict, session_id: str) -> dict:
     return {**snapshot, "request_semantics": {**semantics, "execution_location": location}}
 
 
-def _continuation_agent_context(req, continuation, *, db, model, tools, runtime_contract):
+def _continuation_agent_context(
+    req,
+    continuation,
+    *,
+    db,
+    model,
+    tools,
+    runtime_contract,
+    agent_profile=None,
+    assistant_msg_id: Optional[str] = None,
+    on_event: Optional[EventCallback] = None,
+    cancel_event: Optional[threading.Event] = None,
+    turn_compaction_out: Optional[dict] = None,
+):
     """Rebuild a resumed turn's AgentContext from its journal, without the context engine."""
     from openprogram.runtime.agent.loop.types import AgentContext
 
@@ -589,7 +602,10 @@ def _continuation_agent_context(req, continuation, *, db, model, tools, runtime_
     if durable_model.get("id") != getattr(model, "id", None):
         raise ValueError("Agent checkpoint model no longer resolves")
     from openprogram.runtime.context.session_dag.nodes import render_context
-    from openprogram.runtime.context.session_dag.render import render_dag_messages
+    from openprogram.runtime.context.session_dag.render import (
+        render_dag_messages,
+        resolve_session_directory,
+    )
     from openprogram.state.store.session.session_node_writer import SessionNodeWriter
 
     graph = SessionNodeWriter(db, req.session_id).load()
@@ -609,7 +625,28 @@ def _continuation_agent_context(req, continuation, *, db, model, tools, runtime_
     from openprogram.runtime.context.prompt_assembly.turn_context import OWN_PROMPT, conversation_audience
     audience = (conversation_audience(bool((graph.nodes[anchor].metadata or {}).get("memory_map_notes")))
                 if owns_conversation_contract(req) else OWN_PROMPT)
-    rendered = render_dag_messages(graph, read_ids, reasoning_for=model, audience=audience)
+    session_directory = resolve_session_directory(db, req.session_id)
+    rendered = render_dag_messages(
+        graph, read_ids, session_directory, reasoning_for=model, audience=audience,
+    )
+    if turn_compaction_out is not None and agent_profile is not None:
+        from openprogram.runtime.context import resolve_engine_for
+        from openprogram.runtime.conversation.turn_runtime.turn_compaction import turn_compaction_for
+        render_kwargs = {"audience": audience} if audience != OWN_PROMPT else {}
+        turn_compaction_out["compact_turn"] = turn_compaction_for(
+            req,
+            engine=resolve_engine_for(agent_profile),
+            db=db,
+            agent_profile=agent_profile,
+            model=model,
+            tools=tools,
+            system_prompt=durable_prompt,
+            render_kwargs=render_kwargs,
+            turn_tip=assistant_msg_id or anchor,
+            prefix_len=max(0, len(rendered) - (0 if req.history_override == [] else 1)),
+            on_event=on_event or (lambda _e: None),
+            cancel_event=cancel_event,
+        )
     context_messages = [
         *rendered,
         *continuation.prior_messages(),
@@ -707,6 +744,7 @@ def _auto_compact_new_turn(
                     model=model,
                     tools=tools,
                     system_prompt=system_prompt,
+                    **({"head_id": head_id} if head_id else {}),
                     **({"audience": audience} if audience != "own_prompt" else {}),
                 )
         except Exception as e:  # noqa: BLE001
@@ -1483,7 +1521,7 @@ def run_loop_blocking(
                 assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out,
                 execution_context=execution_context,
             )
-    from openprogram.runtime.agent.turn_api import _current_turn_agent
+    from openprogram.runtime.agent.turns.api import _current_turn_agent
     owner = _current_turn_agent.get()
     if stream_fn is None and owner is not None:
         stream_fn = owner._options.get('stream_fn')
@@ -1529,6 +1567,11 @@ def run_loop_blocking(
         context = _continuation_agent_context(
             req, continuation, db=db, model=model, tools=tools,
             runtime_contract=runtime_contract,
+            agent_profile=agent_profile,
+            assistant_msg_id=assistant_msg_id,
+            on_event=on_event,
+            cancel_event=cancel_event,
+            turn_compaction_out=turn_compaction,
         )
     else:
         context = _new_turn_agent_context(

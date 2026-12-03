@@ -12,7 +12,7 @@ import pytest
 def boundary(tmp_path, monkeypatch):
     from openprogram.state import paths
     from openprogram.runtime.permissions import authority
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.events import bus as event_bus
     from openprogram.state.store.session.session_store import SessionStore
     from openprogram.state.worktree.context import reset_worktree, set_worktree

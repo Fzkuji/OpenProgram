@@ -496,9 +496,15 @@ def recipe(tmp_path):
     root = tmp_path / "recipe"
     (root / "scripts/release").mkdir(parents=True)
     for name in ("build-base.sh", "runtime-wheels.py", "stage-release-assets.sh", "verify-product-runtime.py",
-                 "smoke-ink-tui-pty.py", "share-runtime-node.py"):
+                 "smoke-ink-tui-pty.py", "share-runtime-node.py", "prune-bundled-docs.py"):
         shutil.copy2(REPOSITORY / "scripts/release" / name, root / "scripts/release" / name)
     shutil.copy2(REPOSITORY / "scripts/release/product-runtime.json", root / "scripts/release/product-runtime.json")
+    # runtime-wheels.py imports the one standard-library-only helper it shares with the checkout.
+    helper = root / "openprogram/host/_platform"
+    helper.mkdir(parents=True)
+    for package in (root / "openprogram", root / "openprogram/host", helper):
+        (package / "__init__.py").write_text("")
+    shutil.copy2(REPOSITORY / "openprogram/host/_platform/architecture.py", helper / "architecture.py")
     (root / "uv.lock").write_text('[[package]]\nname = "playwright"\nversion = "1.50.0"\n')
     log = tmp_path / "recipe.log"
     log.write_text("")
@@ -532,9 +538,11 @@ def test_recipe_builds_a_complete_base(recipe, tmp_path):
     assert (dest / "lib/node_modules/npm/bin/npm-cli.js").is_file()
     assert (dest / "bin/node").is_file() and (dest / "bin/uv").is_file()
     assert (dest / "product-uv.lock").is_file() and (dest / "bin/verify-product-runtime.py").is_file()
-    assert (dest / "assets/playwright").exists() or "playwright install chromium" in log.read_text()
+    # No base carries a browser: Chromium is downloaded from Settings, on request.
+    assert not (dest / "assets/playwright").exists() and "playwright install" not in log.read_text()
     pins = json.loads((dest / "base.json").read_text())
-    assert (pins["playwright"], pins["node"], pins["npm"], pins["uv"]) == ("1.50.0", "v22.0.0", "10.0.0", "0.11.16")
+    assert "playwright" not in pins
+    assert (pins["node"], pins["npm"], pins["uv"]) == ("v22.0.0", "10.0.0", "0.11.16")
     text = log.read_text()
     assert "pip install" in text and "--require-hashes" in text and "python install" in text
     assert (dest / "docs-requirements.txt").read_text().splitlines() == [
@@ -547,6 +555,7 @@ def test_recipe_clones_unchanged_layers(recipe, tmp_path):
     previous = tmp_path / "previous"
     assert run_recipe(root, environment, "--dest", str(previous)).returncode == 0
     (previous / "python/marker").write_text("from previous")
+    # A base built when bases carried Chromium: the browser is not taken along.
     (previous / "assets/playwright").mkdir(parents=True, exist_ok=True)
     (previous / "assets/playwright/marker").write_text("browser")
     (previous / "git/bin").mkdir(parents=True, exist_ok=True)
@@ -559,7 +568,7 @@ def test_recipe_clones_unchanged_layers(recipe, tmp_path):
     assert "python install" not in text and "playwright install" not in text
     assert "pip sync" in text, "stale packages from the clone must go"
     assert (dest / "python/marker").read_text() == "from previous"
-    assert (dest / "assets/playwright/marker").read_text() == "browser"
+    assert not (dest / "assets/playwright").exists()
     assert (dest / "git/bin/marker").read_text() == "git"
     assert not (dest / "python/marker").is_symlink()
 
@@ -568,11 +577,12 @@ def test_recipe_reinstalls_a_layer_whose_pin_changed(recipe, tmp_path):
     root, log, environment = recipe
     previous = tmp_path / "previous"
     assert run_recipe(root, environment, "--dest", str(previous)).returncode == 0
-    (root / "uv.lock").write_text('[[package]]\nname = "playwright"\nversion = "1.51.0"\n')
+    product = root / "scripts/release/product-runtime.json"
+    product.write_text(re.sub(r'^  "git": "[^"]+"', '  "git": "v9.9.9"', product.read_text(), flags=re.M))
     log.write_text("")
     dest = tmp_path / "next"
     assert run_recipe(root, environment, "--dest", str(dest), "--clone-from", str(previous)).returncode == 0
-    assert "playwright install chromium" in log.read_text()
+    assert "curl https://github.com/desktop/dugite-native/releases/download/v9.9.9/" in log.read_text()
     assert "python install" not in log.read_text()
 
 
@@ -593,18 +603,19 @@ def test_recipe_refuses_an_existing_destination(recipe, tmp_path):
 def test_recipe_fills_an_embedded_runtime_with_the_same_commands(recipe, tmp_path):
     root, log, environment = recipe
     runtime = tmp_path / "runtime"
-    (runtime / "assets/playwright").mkdir(parents=True)
+    runtime.mkdir()
     python = tmp_path / "python"
-    python.write_text(f'#!/bin/sh\n{_RUN_TARGET_SCRIPT}echo "python $PLAYWRIGHT_BROWSERS_PATH $*" >> "{log}"\n')
+    python.write_text(f'#!/bin/sh\n{_RUN_TARGET_SCRIPT}echo "python $*" >> "{log}"\n')
     python.chmod(0o755)
     done = run_recipe(root, environment, "--embedded-runtime", str(runtime), "--python", str(python))
     assert done.returncode == 0, done.stderr
     text = log.read_text()
-    assert "--frozen --no-dev --extra all --extra search --no-emit-project" in text
+    # Code search is downloaded on first use, so its extra stays out of the runtime.
+    assert "--frozen --no-dev --extra all --no-emit-project" in text
     assert f"pip install --python {python} --strict --break-system-packages --require-hashes" in text
     # Wheels only, for the oldest supported system rather than this machine.
     assert "--python-platform" in text and "--only-binary :all:" in text
-    assert f"python {runtime}/assets/playwright -m playwright install chromium" in text
+    assert "playwright install" not in text
     assert "mdit-py-plugins" not in (runtime / "product-requirements.txt").read_text().split("other")[1]
     assert (runtime / "git/bin/git").is_file() and not (tmp_path / ".git-archive.tar.gz").exists()
 
@@ -669,6 +680,7 @@ def staging_repo(tmp_path):
     (root / "docs/_site").mkdir(parents=True)
     (root / "docs/_site/index.html").write_text("docs")
     shutil.copy2(REPOSITORY / "scripts/release/stage-release-assets.sh", root / "scripts/release/stage-release-assets.sh")
+    shutil.copy2(REPOSITORY / "scripts/release/prune-bundled-docs.py", root / "scripts/release/prune-bundled-docs.py")
     tools = tmp_path / "stage-tools"
     tools.mkdir()
     (tools / "npm").write_text(f"""#!/bin/sh

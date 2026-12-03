@@ -9,7 +9,7 @@
  * the previously-selected effort isn't valid for the new provider.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { harnessOf } from "@/lib/models/harnesses";
 import { runtimeState, THINKING_CONFIG_CHANGED } from "@/lib/runtime-bridge/state";
@@ -103,10 +103,12 @@ export function useThinkingEffort(): ThinkingEffortHook {
   // Its levels are not read yet: no control until they are, rather than levels it may not take.
   const waiting = outside && !!(own as { pending?: boolean } | undefined)?.pending;
   const [menuOpen, setMenuOpen] = useState(false);
+  const hasOwnRef = useRef(Boolean(own));
+  hasOwnRef.current = Boolean(own);
   // `_thinkingConfig` is replaced by providers.ts when the agent/model
   // changes, which then sends THINKING_CONFIG_CHANGED. This re-renders
-  // ONLY when the config actually changed: this hook lives inside the
-  // Composer, and a blind re-render redraws that whole subtree.
+  // ONLY when the config actually changed and no session-owned config is
+  // already subscribed reactively via `useSessionAgentSettings`.
   const [, forceTick] = useState(0);
   useEffect(() => {
     let seen = configFingerprint();
@@ -114,6 +116,7 @@ export function useThinkingEffort(): ThinkingEffortHook {
       const now = configFingerprint();
       if (now === seen) return;
       seen = now;
+      if (hasOwnRef.current) return;
       forceTick((t) => t + 1);
     };
     // It may have changed between the first render and this effect.

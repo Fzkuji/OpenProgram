@@ -8,6 +8,8 @@
               redact Context  ──────────────────────────────────────▶
               restore events  ◀──────────────────────────────────────</code></pre>
 <p class="note">Outermost, outside <a href="../reliability/llm-fault-tolerance.html">failover</a>: one vault covers every candidate and the reply is restored once. Code: <code translate="no">openprogram/models/providers/request_hygiene/redaction.py</code>.</p>
+<pre translate="no"><code>agent ─ /gateway/… ─ masked ─ route ─ UpstreamCall ─ restoring_stream ─ agent</code></pre>
+<p class="note">The <a href="../../integrations/model-gateway.html">model gateway</a> applies the same setting to an outside agent's request before routing it: <code translate="no">masked</code> redacts off the event loop, and the agent gets real values back through <code translate="no">restoring_stream</code>. Code: <code translate="no">openprogram/models/gateway/masking.py</code>.</p>
 
 <h2 id="redacting">Redacting</h2>
 <table class="stack">

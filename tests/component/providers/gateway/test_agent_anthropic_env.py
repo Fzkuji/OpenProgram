@@ -241,7 +241,7 @@ def test_paseo_additional_models(home) -> None:
     claude = doc["agents"]["providers"]["claude"]
     assert doc["daemon"]["listen"] == "127.0.0.1:6767" and claude["env"] == {"A": "b"}
     ids = [entry["id"] for entry in claude["additionalModels"]]
-    assert ids == ["mine/x", "deepseek/flash", "deepseek/pro"]  # the user's first, the pick next
+    assert ids == ["mine/x", "deepseek/pro", "deepseek/flash"]  # the user's first, then the catalog's order
     assert all(entry["label"] and entry["description"].endswith("via OpenProgram")
                for entry in claude["additionalModels"][1:])
     assert not engine.sync("paseo")  # a sync changes nothing that is in step
@@ -298,8 +298,8 @@ def test_newmax_provider_in_its_sqlite_row(home) -> None:
     assert entry["id"] == "openprogram-gateway" and entry["apiFormat"] == "anthropic"
     assert entry["baseUrl"] == GW + "/gateway/anthropic" and entry["apiKeyField"] == "ANTHROPIC_AUTH_TOKEN"
     assert entry["apiKey"].startswith("opgw-agent-newmax.") and entry["apiKeys"] == [entry["apiKey"]]
-    assert entry["models"] == entry["enabledModels"] == ["deepseek/flash", "deepseek/pro"]
-    assert entry["modelContextWindows"] == {"deepseek/flash": 64000, "deepseek/pro": 128000}
+    assert entry["models"] == entry["enabledModels"] == ["deepseek/pro", "deepseek/flash"]  # the catalog's order
+    assert entry["modelContextWindows"] == {"deepseek/pro": 128000, "deepseek/flash": 64000}
     assert doc["providerOrder"] == ["default", "openprogram-gateway"]
 
     # NewMax renamed it, turned it off and added what it tested; it then picked it
@@ -543,4 +543,4 @@ def test_registry_rows(home) -> None:
     from openprogram.models.gateway.agents import find
     assert find("mcode").id == "minimax_code" and find("z-code").id == "zcode"
     assert find("getpaseo").id == "paseo" and find("newmax-ai").id == "newmax"
-    assert [f.key for f in find("claude_code").fields][-1] == "subagent"
+    assert [f.key for f in find("claude_code").fields][:6] == ["model", "opus", "sonnet", "haiku", "fable", "subagent"]

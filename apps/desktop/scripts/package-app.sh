@@ -145,7 +145,6 @@ if [[ -n "$(git -C "$repo_root" status --porcelain --untracked-files=no)" ]]; th
   source_revision="$source_revision-dirty"
 fi
 printf '%s\n' "$source_revision" >"$built_app/Contents/Resources/openprogram-source-revision"
-OPENPROGRAM_SELF_UPDATE_DEFER_BROWSER="${OPENPROGRAM_SELF_UPDATE_DEFER_BROWSER:-}" \
 OPENPROGRAM_SMOKE_PORT="${OPENPROGRAM_SMOKE_PORT:-}" \
   bash "$repo_root/scripts/release/smoke-packaged-runtime.sh" mac "$package_dir"
 if [[ "$replace_output" == 1 ]]; then

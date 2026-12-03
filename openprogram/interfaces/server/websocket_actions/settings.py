@@ -37,10 +37,28 @@ def _settings_rows(session_id: str | None):
 
 async def handle_set_setting(ws, cmd: dict):
     from openprogram.host.worker.ports import with_port_owner_note
+    from openprogram.interfaces.server.routes.identity.credential_secrets import (
+        is_declared_credential_name,
+    )
     from openprogram.state.settings import set_setting
-    key = cmd.get("key") or ""
+
+    key = cmd.get("key")
+    if not isinstance(key, str) or not key:
+        await ws.send_text(json.dumps({
+            "type": "setting_result",
+            "data": {"key": "", "error": "Missing key"},
+        }, default=str))
+        return
+    if is_declared_credential_name(key) or "api_key" in key.lower():
+        await ws.send_text(json.dumps({
+            "type": "setting_result",
+            "data": {"key": key, "error": "credentials are not settings"},
+        }, default=str))
+        return
     value = cmd.get("value")
-    res = with_port_owner_note(key, set_setting(key, value))
+    res = await asyncio.to_thread(
+        lambda: with_port_owner_note(key, set_setting(key, value))
+    )
     await ws.send_text(json.dumps({
         "type": "setting_result", "data": {"key": key, **res},
     }, default=str))

@@ -133,7 +133,7 @@
     background: var(--bg-primary);
     border-bottom: 0.5px solid var(--border-light);
   }
-  .app [data-center-tab-strip] > :is([role="tablist"], [role="group"], [data-overview-toggle], [data-main-menu]),
+  .app [data-center-tab-strip] > :is([role="tablist"], [role="group"], [data-tab-list-toggle], [data-overview-toggle], [data-main-menu]),
   .app [data-center-tab-strip] [data-main-menu] {
     display: none !important;
   }

@@ -73,6 +73,22 @@ class CompactionHold:
         with self._lock:
             self._failures.pop(key, None)
 
+    def clear_for(self, session_id: str, model: object | None = None) -> None:
+        """Clear holds for ``session_id`` (optionally scoped to ``model`` across branches)."""
+        target_session = str(session_id)
+        target_model = None
+        if model is not None:
+            model_id = getattr(model, "id", None) or str(model)
+            provider = getattr(model, "provider", None) or ""
+            target_model = f"{provider}/{model_id}"
+        with self._lock:
+            keys = [
+                k for k in self._failures
+                if k[0] == target_session and (target_model is None or (len(k) > 1 and k[1] == target_model))
+            ]
+            for k in keys:
+                self._failures.pop(k, None)
+
     def clear(self) -> None:
         with self._lock:
             self._failures.clear()

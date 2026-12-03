@@ -99,3 +99,24 @@ def test_cowork_leaves_the_users_own_openprogram(cowork, file) -> None:
     with pytest.raises(engine.AgentConfigError, match="of its own"):
         engine.connect("tuanjie-cowork", {"model": "openai/gpt-5"})
     assert cowork.read_text() == file
+
+
+def _ours(base: str, key: str) -> str:
+    return json.dumps({"customModelProviders": [{"id": "openprogram", "name": "Gateway", "baseUrl": base,
+                                                 "apiKey": key, "authType": "openai"}],
+                       "customModels": [{"id": "openprogram", "model": "x", "providerId": "openprogram",
+                                         "roles": ["model"], "wireApi": "chat"}]})
+
+
+@pytest.mark.parametrize("base,key", [
+    ("http://localhost:18100/gateway/openai/v1/", "sk-own"),  # the gateway's address, spelled localhost
+    ("https://relay.example/v1", "gateway"),  # a key of the gateway's own
+])
+def test_cowork_knows_its_provider_by_any_key_or_address_of_the_gateway(cowork, base, key) -> None:
+    from openprogram.models.gateway.keys import gateway_key
+    cowork.parent.mkdir()
+    cowork.write_text(_ours(base, gateway_key() if key == "gateway" else key))
+    engine.connect("tuanjie-cowork", {"model": "openai/gpt-5"})
+    provider = json.loads(cowork.read_text())["customModelProviders"][0]
+    assert provider["baseUrl"] == V1 and provider["apiKey"] == token_for("tuanjie-cowork")
+    assert provider["name"] == "Gateway"

@@ -7,6 +7,7 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const zlib = require("node:zlib");
+const pointers = require("./pointer");
 const store = require("./store");
 
 const BLOCK = 512;
@@ -393,9 +394,11 @@ function assertSeedable(root) {
   }
 }
 
-function runInstaller({ python, seedDirectory, root, restoring, platform = process.platform, spawnProcess = spawn }) {
+function runInstaller({
+  python, seedDirectory, root, restoring, adopting = false, platform = process.platform, spawnProcess = spawn,
+}) {
   const script = path.join(seedDirectory, "bootstrap", "install_seed.py");
-  const options = restoring ? ["--point-at-seed"] : [];
+  const options = adopting ? ["--adopt"] : restoring ? ["--point-at-seed"] : [];
   // Windows starts every Python in UTF-8 mode, as the launcher does; -I drops PYTHONUTF8.
   const mode = platform === "win32" ? ["-X", "utf8"] : [];
   return new Promise((resolve, reject) => {
@@ -421,16 +424,11 @@ function basePython(root, base, platform = process.platform) {
 }
 
 /**
- * Unpack the built-in copy into `root`. Interrupted runs start over: `.seeding`
- * is written first and removed last, by the installer. A non-empty `repo/` is
- * never overwritten.
+ * Unpack the base and version archives this store lacks into `root`, with
+ * progress up to EXTRACTION_SHARE percent. Each lands in a work folder first
+ * and moves into place whole.
  */
-async function seed({
-  root, seedDirectory, onProgress = () => {}, platform = process.platform, spawnProcess, restoring = false,
-  statfs, retry,
-}) {
-  const manifest = readSeedManifest(seedDirectory);
-  assertSeedable(root);
+async function unpackArchives({ root, seedDirectory, manifest, onProgress, platform, statfs, retry }) {
   const archives = ["base.tar.zst", "version.tar.zst"].map((name) => path.join(seedDirectory, name));
   const work = path.join(root, WORK);
   await whenUnlocked(() => fs.rmSync(work, { recursive: true, force: true }), retry);
@@ -439,8 +437,12 @@ async function seed({
   const pending = archives.filter((_archive, index) => !(index === 0 ? haveBase : haveVersion));
   assertDiskSpace(root, manifest, pending, { statfs, partial: pending.length !== archives.length });
   fs.mkdirSync(root, { recursive: true });
-  fs.writeFileSync(path.join(root, ".seeding"), `${process.pid}\n`);
+  return { archives, work, haveBase, haveVersion };
+}
 
+async function placeArchives({
+  root, manifest, onProgress, platform, retry, archives, work, haveBase, haveVersion,
+}) {
   const total = archives.reduce((sum, archive) => sum + fs.statSync(archive).size, 0) || 1;
   let done = 0;
   let reported = -1;
@@ -477,17 +479,153 @@ async function seed({
     fs.writeFileSync(linksFile, JSON.stringify({ base: manifest.base, version: manifest.version, links }));
   }
   await moveEach(path.join(work, "bases"), path.join(root, "bases"), retry);
-  await moveEach(path.join(work, "pristine-frontend"), path.join(root, "pristine-frontend"), retry);
   await moveEach(path.join(work, "versions"), path.join(root, "versions"), retry);
   await whenUnlocked(() => fs.rmSync(work, { recursive: true, force: true }), retry);
   placeLinks(root, links, manifest.built_root);
   fs.rmSync(linksFile, { force: true });
+}
 
+/**
+ * Unpack the built-in copy into `root`. Interrupted runs start over: `.seeding`
+ * is written first and removed last, by the installer. A non-empty `repo/` is
+ * never overwritten.
+ */
+async function seed({
+  root, seedDirectory, onProgress = () => {}, platform = process.platform, spawnProcess, restoring = false,
+  statfs, retry,
+}) {
+  const manifest = readSeedManifest(seedDirectory);
+  assertSeedable(root);
+  const unpacking = await unpackArchives({ root, seedDirectory, manifest, onProgress, platform, statfs, retry });
+  fs.writeFileSync(path.join(root, ".seeding"), `${process.pid}\n`);
+  await placeArchives({ root, manifest, onProgress, platform, retry, ...unpacking });
   await runInstaller({
     python: basePython(root, manifest.base, platform), seedDirectory, root, restoring, platform, spawnProcess,
   });
   onProgress(100);
   return manifest;
+}
+
+// --- a newer App over an existing store ----------------------------------------
+//
+// Installing a newer App, by hand or by its own full update (full-update.js),
+// has to run the newer code, as with any App. The version this App carries is
+// brought into the store at start when it is newer than what `current` runs:
+// unpacked beside the kept versions, added to the code folder by its own
+// bootstrap script (the newer code, never the version being replaced), and
+// then `current` moves to it the way the recovery page moves it, so the
+// version it replaces stays the one to fall back to. Each built-in version is
+// brought in once: going back to an older one afterwards is respected.
+
+const ADOPT_ATTEMPTS = 3;
+const ADOPT_RETRY_MS = 6 * 3600_000;
+
+/** Release numbers with three or four parts; a missing fourth counts as 0. */
+function releaseParts(value) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(value || ""));
+  return match ? match.slice(1).map((part) => Number(part || 0)) : null;
+}
+
+function compareReleases(left, right) {
+  const a = releaseParts(left);
+  const b = releaseParts(right);
+  if (!a || !b) return 0;
+  for (let index = 0; index < 4; index += 1) {
+    if (a[index] !== b[index]) return a[index] > b[index] ? 1 : -1;
+  }
+  return 0;
+}
+
+function adoptedMarker(root, id) {
+  return path.join(root, "boot", `${id}.adopted`);
+}
+
+function adoptAttemptsFile(root, id) {
+  return path.join(root, "boot", `${id}.adopt-attempts`);
+}
+
+function adoptAttempts(root, id) {
+  try {
+    return fs.readFileSync(adoptAttemptsFile(root, id), "ascii").split(/\s+/).filter((line) => /^\d+$/.test(line))
+      .map(Number);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The built-in version to bring in at this start, or null. Not while an
+ * update that swapped this App in still has its own version to switch to
+ * (`shell/activate`), and not after three failed tries or within six hours of one.
+ */
+function adoptableSeed(root, seedDirectory, shellVersion, { now = Date.now(), readPointer = pointers.readOrRecover } = {}) {
+  let manifest;
+  try {
+    manifest = readSeedManifest(seedDirectory);
+  } catch {
+    return null;
+  }
+  if (!pointers.validId(manifest.version) || !pointers.validId(manifest.base)) return null;
+  if (fs.existsSync(adoptedMarker(root, manifest.version))) return null;
+  if (fs.existsSync(path.join(root, "shell", "activate"))) return null;
+  const attempts = adoptAttempts(root, manifest.version);
+  if (attempts.length >= ADOPT_ATTEMPTS || attempts.some((at) => now - at < ADOPT_RETRY_MS)) return null;
+  let pointer;
+  try {
+    pointer = readPointer(root);
+  } catch {
+    return null;
+  }
+  if (pointer.version === manifest.version) return null;
+  const running = store.runningRelease(root);
+  if (running && compareReleases(shellVersion, running) <= 0) return null;
+  return manifest;
+}
+
+/**
+ * Bring `manifest` (this App's built-in version) into the store and move
+ * `current` to it. `stopWorker` stops the running version's worker first, as
+ * the recovery page does before a move. A failure is counted and changes
+ * nothing that runs; the caller starts the version that was running.
+ */
+async function adopt({
+  root, seedDirectory, manifest, shellVersion, stopWorker, onProgress = () => {}, platform = process.platform,
+  spawnProcess, statfs, retry, now = Date.now,
+}) {
+  try {
+    const unpacking = await unpackArchives({ root, seedDirectory, manifest, onProgress, platform, statfs, retry });
+    await placeArchives({ root, manifest, onProgress, platform, retry, ...unpacking });
+    await runInstaller({
+      python: basePython(root, manifest.base, platform), seedDirectory, root, adopting: true, platform, spawnProcess,
+    });
+    const target = store.readManifest(root, manifest.version);
+    if (!target) throw new SeedError(`the new version ${manifest.version} has no readable version.json`);
+    await stopWorker();
+    const pointer = pointers.readOrRecover(root);
+    if (pointer.version !== manifest.version) {
+      pointers.compareAndSet(root, pointer.generation, "shell", {
+        version: manifest.version, base: String(target.base || manifest.base), probation: "", probation_deadline: "",
+      });
+    }
+    fs.mkdirSync(path.join(root, "boot"), { recursive: true });
+    fs.rmSync(store.failedMarker(root, manifest.version), { force: true });
+    fs.rmSync(path.join(root, "boot", `${manifest.version}.attempts`), { force: true });
+    fs.writeFileSync(adoptedMarker(root, manifest.version), `${JSON.stringify({ shell: shellVersion, at: now() })}\n`);
+    fs.rmSync(adoptAttemptsFile(root, manifest.version), { force: true });
+    store.appendRecoveryLog(root, `moved to ${manifest.version}, the version App ${shellVersion} carries, from ${pointer.version}`);
+    onProgress(100);
+    return { adopted: true, from: pointer.version };
+  } catch (error) {
+    try {
+      fs.mkdirSync(path.join(root, "boot"), { recursive: true });
+      fs.appendFileSync(adoptAttemptsFile(root, manifest.version), `${now()}\n`);
+      fs.rmSync(path.join(root, WORK), { recursive: true, force: true });
+    } catch {
+      // Counted next time instead.
+    }
+    store.appendRecoveryLog(root, `could not bring in ${manifest.version} from App ${shellVersion}: ${error.message}`);
+    return { adopted: false, error: error.message };
+  }
 }
 
 /**
@@ -507,6 +645,6 @@ async function restoreBuiltIn({ root, seedDirectory, onProgress, platform, spawn
 }
 
 module.exports = {
-  SeedError, assertDiskSpace, basePython, extractArchive, freeBytes, placeLinks, readSeedManifest, resolveLink,
-  restoreBuiltIn, seed, whenUnlocked,
+  SeedError, adopt, adoptableSeed, adoptedMarker, assertDiskSpace, basePython, compareReleases, extractArchive,
+  freeBytes, placeLinks, readSeedManifest, resolveLink, restoreBuiltIn, seed, whenUnlocked,
 };

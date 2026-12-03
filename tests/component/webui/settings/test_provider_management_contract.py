@@ -33,13 +33,15 @@ def _probe(status, *, http_status=200, kind="openrouter_key", via="GET /key", de
 
 
 @pytest.fixture
-def api(tmp_path, monkeypatch):
+def api(tmp_path, monkeypatch, request):
     from openprogram.state import config as user_config
     from openprogram.models.auth import selection
     from openprogram.models.auth.credential_provider import CredentialProvider, set_credential_provider_for_testing
     import openprogram.models.usage.ledger as ledger_module
 
     monkeypatch.setattr(user_config, "get_config_path", lambda: tmp_path / "config.json")
+    for name, value in getattr(request, "param", {}).items():
+        monkeypatch.setenv(name, value)
     store = AuthStore(root=tmp_path / "store")
     set_store_for_testing(store)
     set_credential_provider_for_testing(CredentialProvider(store=store))
@@ -89,9 +91,9 @@ def _keys(typed) -> set[str]:
     return set(typed.__annotations__)
 
 
-def test_every_route_answers_its_documented_shape(api, monkeypatch):
+@pytest.mark.parametrize("api", [{"OPENROUTER_API_KEY": _SECRET}], indirect=True)
+def test_every_route_answers_its_documented_shape(api):
     c = api.client
-    monkeypatch.setenv("OPENROUTER_API_KEY", _SECRET)
 
     found = c.get("/api/providers/detected")
     assert found.status_code == 200 and _SECRET not in found.text
@@ -105,7 +107,8 @@ def test_every_route_answers_its_documented_shape(api, monkeypatch):
     listed = c.get("/api/providers/openrouter/credentials").json()
     assert [row["id"] for row in listed["credentials"]] == ["env:OPENROUTER_API_KEY"]
     assert _SECRET not in str(listed)
-    monkeypatch.delenv("OPENROUTER_API_KEY")
+    assert c.delete("/api/providers/openrouter/credentials/env:OPENROUTER_API_KEY").status_code == 200
+    assert not any(row["env_var"] == "OPENROUTER_API_KEY" for row in c.get("/api/providers/detected").json()["env"])
 
     added = c.post("/api/providers/openrouter/credentials", json={"api_key": _SECRET, "validate": True})
     assert added.status_code == 200, added.text

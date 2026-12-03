@@ -28,7 +28,7 @@ def _ordered_block_from_content(block: object) -> dict | None:
             return None
         ordered = {"type": "text", "text": text}
         _keep_signature(ordered, getattr(block, "text_signature", None))
-        from openprogram.runtime.agent.provider_search import text_citations
+        from openprogram.runtime.agent.runtime.provider_search import text_citations
         citations = text_citations(block)
         if citations:
             ordered["citations"] = citations
@@ -36,7 +36,7 @@ def _ordered_block_from_content(block: object) -> dict | None:
     if btype == "serverToolUse":
         # A search the provider ran: shown and persisted like a tool card,
         # never executed here.
-        from openprogram.runtime.agent.provider_search import server_tool_card
+        from openprogram.runtime.agent.runtime.provider_search import server_tool_card
         card = server_tool_card(block)
         return card if card.get("tool_call_id") else None
     if btype == "thinking":

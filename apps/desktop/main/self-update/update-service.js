@@ -551,7 +551,12 @@ function releaseFromManifest(repository, version, manifest, webRoot = GITHUB_WEB
   };
 }
 
+/** The error fields of the state; `errorActivity` says what failed (check, download, update, install). */
 function updateErrorFields(error, activity) {
+  return { errorActivity: activity, ...errorDescription(error, activity) };
+}
+
+function errorDescription(error, activity) {
   const message = error instanceof Error ? error.message : String(error);
   if (error?.httpStatus === 403 || error?.httpStatus === 429) {
     return {
@@ -706,8 +711,11 @@ async function downloadVerified(fetchImpl, asset, targetPath, onProgress = () =>
   }
 }
 
-/** What `openprogram upgrade --json` reported: its last line of output. */
-function parseUpgradeOutcome(output, exitCode) {
+/**
+ * What `openprogram upgrade --json` reported: its last line of output. With
+ * no JSON line the updater's own last words on stderr say why it stopped.
+ */
+function parseUpgradeOutcome(output, exitCode, errorOutput = "") {
   const line = String(output || "").trim().split(/\r?\n/).at(-1);
   try {
     const outcome = JSON.parse(line);
@@ -715,9 +723,12 @@ function parseUpgradeOutcome(output, exitCode) {
   } catch (_error) {
     // Not the JSON line: described below.
   }
+  const said = String(errorOutput || "").trim().split(/\r?\n/).map((part) => part.trim()).filter(Boolean).at(-1) || "";
   return {
     ok: exitCode === 0,
-    detail: exitCode === 0 ? "" : `The update stopped with code ${exitCode}. Try again from Settings.`,
+    detail: exitCode === 0 ? ""
+      : said ? `The update stopped: ${said.slice(0, 400)}`
+        : `The update stopped with code ${exitCode}. Try again from Settings.`,
   };
 }
 
@@ -890,6 +901,7 @@ class DesktopUpdateService {
     updateSourceKeys = RELEASE_PUBLIC_KEYS,
     shellSwap = null,
     readRunningBuild = null,
+    fullUpdate = null,
   }) {
     // A version-store App that can replace itself (macOS, Windows, an
     // AppImage) takes a new App shell from its layer: the updater stages it,
@@ -916,6 +928,14 @@ class DesktopUpdateService {
     // shellCompat: { min, max } }, or null when it cannot be read. With it the
     // App checks the update channel instead of the stable release.
     this.readRunningBuild = versionStore ? readRunningBuild : null;
+    // The App shell's own full update (shell/full-update.js): the complete
+    // newer App, put in place by the shell. It needs nothing from this
+    // version, so it is how an update still arrives when this version's own
+    // updater fails or cannot take a release. Absent in older shells.
+    this.fullUpdate = fullUpdate;
+    // What it offered at the last check: { version, installsInPlace }, or null.
+    this.fullUpdateOffer = null;
+    this.fullUpdateError = null;
     this.source = githubSource();
     this.statePath = statePath;
     this.fetchImpl = fetchImpl;
@@ -988,6 +1008,7 @@ class DesktopUpdateService {
       progress: null,
       error: null,
       errorKind: null,
+      errorActivity: null,
       updateKind: null,
       needsNewShell: null,
       // The version prepared to swap in on restart; the sidebar's badge.
@@ -1001,7 +1022,10 @@ class DesktopUpdateService {
 
   getState() {
     // A version-store update, new App shell included, installs on restart; anything else opens an installer.
-    return { ...structuredClone(this.publicState), installsInPlace: this.takesVersion() };
+    return {
+      ...structuredClone(this.publicState),
+      installsInPlace: this.takesVersion() || Boolean(this.fullUpdateOffer?.installsInPlace),
+    };
   }
 
   publish(patch) {
@@ -1192,14 +1216,19 @@ class DesktopUpdateService {
         resolved = { release, status: release.status, needsNewShell: null };
       }
       const { release } = resolved;
+      // Where this version cannot take the release itself, the shell's full update may.
+      this.fullUpdateOffer = resolved.status !== "up-to-date" && (resolved.needsNewShell || !this.takesVersion())
+        ? await this.fullUpdateAvailable() : null;
       this.persisted.lastSuccessAt = now;
       this.persisted.release = release;
       this.persist();
-      const stillReady = resolved.status === "available" && this.prepared?.key === releaseKey(release);
+      const stillReady = (resolved.status === "available" || this.prepared?.kind === "app")
+        && this.prepared?.key === releaseKey(release);
       if (!stillReady) this.prepared = null;
+      const shown = stillReady ? "ready" : this.fullUpdateOffer && resolved.status === NOT_PUBLISHED ? "available" : resolved.status;
       this.publish({
-        status: stillReady ? "ready" : resolved.status,
-        readyVersion: stillReady ? release.latestVersion : null,
+        status: shown,
+        readyVersion: stillReady ? this.prepared.version : null,
         checkedAt: now,
         release: publicRelease(release),
         needsNewShell: resolved.needsNewShell,
@@ -1240,9 +1269,16 @@ class DesktopUpdateService {
     try { this.persist(); } catch (_error) { /* kept in memory */ }
   }
 
-  /** The prepared state: Restart to update applies ``release`` (swapping in a staged App shell first). */
-  markPrepared(release) {
-    this.prepared = { version: release.latestVersion, key: releaseKey(release), kind: "version" };
+  /**
+   * The prepared state: Restart to update applies ``release`` (swapping in a
+   * staged App shell first). ``versionId`` is the sealed version the updater
+   * built and tried: its own updater does the switch to it.
+   */
+  markPrepared(release, versionId = null) {
+    this.prepared = {
+      version: release.latestVersion, key: releaseKey(release), kind: "version",
+      versionId: typeof versionId === "string" && versionId ? versionId : null,
+    };
     this.publish({ status: "ready", readyVersion: release.latestVersion, progress: null, updateKind: null });
     return this.getState();
   }
@@ -1260,13 +1296,13 @@ class DesktopUpdateService {
       throw new Error("no verified Desktop update is available");
     }
     const takesVersion = this.versionStore && this.applyVersionUpdate && !this.publicState.needsNewShell;
-    if (!takesVersion && !release.asset) {
+    if (!takesVersion && !release.asset && !this.fullUpdateOffer) {
       this.publish({ status: NOT_PUBLISHED, error: null, errorKind: null });
       return this.getState();
     }
     const run = takesVersion
       ? (this.prepareVersionUpdate ? this.runVersionPrepare(release) : this.runVersionUpdate(release))
-      : this.runDownload(release);
+      : this.runAppUpdate(release);
     this.downloadPromise = run
       .finally(() => { this.downloadPromise = null; });
     return this.downloadPromise;
@@ -1281,19 +1317,13 @@ class DesktopUpdateService {
     try {
       const outcome = await this.applyVersionUpdate(this.persisted.updateChannel);
       this.noteShellSwap(outcome);
-      if (waitingFor(outcome, WAITING_FOR_SHELL)) {
-        this.publish({
-          status: release.asset ? "available" : NOT_PUBLISHED,
-          updateKind: null,
-          needsNewShell: outcome.detail || "This update needs a newer OpenProgram App.",
-        });
-        return this.getState();
-      }
+      if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome);
       if (!outcome.ok) throw new Error(outcome.detail || "The update could not be applied.");
       // The code needs the new App staged beside this one: it runs after Restart to update.
       if (outcome.prepared === true) return this.markPrepared(release);
       this.settleVersionOutcome(release, outcome);
     } catch (error) {
+      if (await this.runFullUpdate(release)) return this.getState();
       this.publish({ status: "error", updateKind: null, ...updateErrorFields(error, "update") });
     }
     return this.getState();
@@ -1308,22 +1338,94 @@ class DesktopUpdateService {
     try {
       const outcome = await this.prepareVersionUpdate(this.persisted.updateChannel);
       this.noteShellSwap(outcome);
-      if (waitingFor(outcome, WAITING_FOR_SHELL)) {
-        this.publish({
-          status: release.asset ? "available" : NOT_PUBLISHED,
-          updateKind: null,
-          needsNewShell: outcome.detail || "This update needs a newer OpenProgram App.",
-        });
-        return this.getState();
-      }
+      if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome);
       if (!outcome.ok) throw new Error(outcome.detail || "The update could not be prepared.");
-      if (outcome.prepared === true) return this.markPrepared(release);
+      if (outcome.prepared === true) return this.markPrepared(release, outcome.result?.version);
       // Nothing to prepare: already running it, or this computer's runtime is not published yet.
       this.settleVersionOutcome(release, outcome);
     } catch (error) {
+      if (await this.runFullUpdate(release)) return this.getState();
       this.publish({ status: "error", progress: null, updateKind: null, ...updateErrorFields(error, "download") });
     }
     return this.getState();
+  }
+
+  /**
+   * The release needs a newer App than this one. The shell's full update
+   * brings it in place where it can; otherwise the installer is offered.
+   */
+  async needNewShell(release, outcome) {
+    const needsNewShell = outcome.detail || "This update needs a newer OpenProgram App.";
+    this.publish({ needsNewShell });
+    if (await this.runFullUpdate(release)) return this.getState();
+    this.publish({ status: release.asset ? "available" : NOT_PUBLISHED, updateKind: null, needsNewShell });
+    return this.getState();
+  }
+
+  /** The shell's full update's offer, or null where there is none or it can't be read. */
+  async fullUpdateAvailable() {
+    if (!this.fullUpdate) return null;
+    try {
+      const offer = this.fullUpdate.ready() || await this.fullUpdate.available();
+      return offer && typeof offer.version === "string" ? offer : null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  /**
+   * Download the complete newer App through the shell, for Restart to update
+   * to put in place. The way an update still arrives when this version's own
+   * updater fails or the release needs a newer App. Returns null, with
+   * nothing changed, when there is no newer App this one can put in place.
+   */
+  async runFullUpdate(release) {
+    this.fullUpdateError = null;
+    const offer = await this.fullUpdateAvailable();
+    this.fullUpdateOffer = offer;
+    if (!offer?.installsInPlace) return null;
+    this.publish({ status: "downloading", progress: null, updateKind: "app", error: null, errorKind: null, errorActivity: null });
+    try {
+      let lastProgressAt = 0;
+      const ready = await this.fullUpdate.prepare((downloaded, total) => {
+        const now = Date.now();
+        if (downloaded === total || now - lastProgressAt >= 250) {
+          lastProgressAt = now;
+          this.publish({ progress: { downloaded, total } });
+        }
+      });
+      this.prepared = { version: ready.version, key: releaseKey(release), kind: "app" };
+      this.publish({ status: "ready", readyVersion: ready.version, progress: null, updateKind: null });
+      return this.getState();
+    } catch (error) {
+      // The caller reports its own failure.
+      this.fullUpdateError = error;
+      this.publish({ progress: null, updateKind: null });
+      return null;
+    }
+  }
+
+  /**
+   * An update this version does not take itself: the shell puts the new App
+   * in place from its layer, fetching only what this App lacks. A complete
+   * installer is downloaded only for an App that can't replace itself (a deb
+   * under /opt, which only root writes).
+   */
+  async runAppUpdate(release) {
+    if (await this.runFullUpdate(release)) return this.getState();
+    if (this.fullUpdate?.canReplace?.()) {
+      if (this.fullUpdateError) {
+        this.publish({ status: "error", progress: null, updateKind: null, ...updateErrorFields(this.fullUpdateError, "download") });
+      } else {
+        this.publish({ status: NOT_PUBLISHED, error: null, errorKind: null });
+      }
+      return this.getState();
+    }
+    if (!release.asset) {
+      this.publish({ status: NOT_PUBLISHED, error: null, errorKind: null });
+      return this.getState();
+    }
+    return this.runDownload(release);
   }
 
   /**
@@ -1378,14 +1480,19 @@ class DesktopUpdateService {
       }
       if (failure) {
         this.prepared = null;
-        this.publish({ status: "error", readyVersion: null, errorKind: "failed", error: failure });
+        if (await this.runFullUpdate(release)) return this.getState();
+        this.publish({ status: "error", readyVersion: null, errorKind: "failed", errorActivity: "install", error: failure });
       }
       return this.getState();
     }
     let failure = null;
     let switched = true;
     try {
-      const outcome = await this.applyVersionUpdate(this.persisted.updateChannel);
+      // The switch runs the new version's own updater, so a fix to how an
+      // update is switched to reaches the very update that brings it.
+      const outcome = await this.applyVersionUpdate(this.persisted.updateChannel, {
+        versionId: this.prepared?.versionId || null,
+      });
       this.noteShellSwap(outcome);
       // A new App was staged only now (the one prepared earlier went missing): Restart to update swaps it in.
       if (outcome.ok && outcome.prepared === true && outcome.applied === false) return this.markPrepared(release);
@@ -1401,7 +1508,8 @@ class DesktopUpdateService {
     }
     this.prepared = null;
     if (failure) {
-      this.publish({ status: "error", readyVersion: null, errorKind: "failed", error: failure });
+      if (await this.runFullUpdate(release)) return this.getState();
+      this.publish({ status: "error", readyVersion: null, errorKind: "failed", errorActivity: "install", error: failure });
       return this.getState();
     }
     this.publish({ readyVersion: null });
@@ -1428,7 +1536,24 @@ class DesktopUpdateService {
     if (!this.prepared || this.prepared.key !== releaseKey(release)) {
       throw new Error("no prepared update is ready to install");
     }
+    if (this.prepared.kind === "app") return this.installApp();
     return this.installVersion(release);
+  }
+
+  /** Restart to update with a complete App the shell downloaded: it quits, and the new App opens in its place. */
+  async installApp() {
+    this.publish({ status: "installing", error: null, errorKind: null });
+    let failure;
+    try {
+      failure = await this.fullUpdate.apply();
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    if (failure) {
+      this.prepared = null;
+      this.publish({ status: "error", readyVersion: null, errorKind: "failed", errorActivity: "install", error: failure });
+    }
+    return this.getState();
   }
 
   async runDownload(release) {

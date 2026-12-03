@@ -16,6 +16,48 @@ MODELS = [
 ]
 
 
+class FakeKeychain:
+    """The system keychain as Codex's sign-in is kept in it, for tests: no
+    test reaches the user's own (``codex_store.keychain``)."""
+
+    def __init__(self) -> None:
+        self.items: dict[tuple[str, str], bytes] = {}
+        self.dates: dict[tuple[str, str], int] = {}
+        self.finds = 0
+
+    def find(self, service: str, account: str) -> bytes:
+        from openprogram.models.gateway.codex_store import KeychainMissing
+        self.finds += 1
+        if (service, account) not in self.items:
+            raise KeychainMissing()
+        return self.items[(service, account)]
+
+    def stat(self, service: str, account: str) -> str:
+        from openprogram.models.gateway.codex_store import KeychainMissing
+        if (service, account) not in self.items:
+            raise KeychainMissing()
+        return str(self.dates.get((service, account), 0))
+
+    def put(self, service: str, account: str, secret: bytes) -> None:
+        self.items[(service, account)] = secret
+        self.dates[(service, account)] = self.dates.get((service, account), 0) + 1
+
+    def remove(self, service: str, account: str) -> None:
+        self.items.pop((service, account), None)
+
+
+@pytest.fixture(autouse=True)
+def keychain(monkeypatch) -> FakeKeychain:
+    """Codex's keychain item read from a fake, on every system."""
+    from openprogram.models.gateway import codex_store
+    fake = FakeKeychain()
+    monkeypatch.setattr(codex_store, "keychain", fake)
+    monkeypatch.setattr(codex_store, "_KEYCHAIN_HERE", True)
+    codex_store.reset()
+    yield fake
+    codex_store.reset()
+
+
 @pytest.fixture
 def agent_home(tmp_path, monkeypatch) -> Path:
     """A home of its own for an agent's files, the gateway at 127.0.0.1:18100,

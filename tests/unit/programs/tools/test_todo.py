@@ -43,7 +43,7 @@ def frames(monkeypatch):
 def turn(reply_id, *, source="web", agent_id="main"):
     """Run the calls inside as one turn: its assistant reply id and request."""
     from openprogram.state.store import _current_turn_id
-    from openprogram.runtime.agent.turn_request import reset_turn_request, set_turn_request
+    from openprogram.runtime.agent.turns.request import reset_turn_request, set_turn_request
     token = _current_turn_id.set(reply_id)
     req_token = set_turn_request(SimpleNamespace(source=source, agent_id=agent_id))
     try:

@@ -41,6 +41,7 @@ from typing import Any, Optional
 
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
+from . import context_cap
 from .base import ROOT, Agent, App, Field, Members, Pick, Wiring, Write, app_bundles, find_tool, taken
 from openprogram.host._platform.filesystem import read_json_or_none
 
@@ -379,7 +380,8 @@ def group_json(at: Wiring, vendor: str) -> dict[str, Any]:
     """OpenProgram's group in chatLanguageModels.json for ``vendor``."""
     listed = []
     for row in at.models:
-        window = int(row.get("context_window") or 0) or 128000  # what VS Code takes an unknown window for
+        # what VS Code takes a model of unknown window for
+        window = int(row.get("context_window") or 0) or context_cap.unknown_window(128000)
         # VS Code keeps the output budget out of the window the prompt fills,
         # so an output limit near the window would leave the prompt no room
         output = int(row.get("max_tokens") or 0)

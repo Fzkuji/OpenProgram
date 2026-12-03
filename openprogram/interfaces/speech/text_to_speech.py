@@ -1,20 +1,18 @@
-"""Text-to-speech playback for CLI chat replies.
+"""Text-to-speech playback for CLI chat replies and artifact pages.
 
-Minimal first pass: only the ``openai`` provider is actually wired.
-Other providers the setup lists (elevenlabs, edge-tts, playht)
-fall through to a ``[tts] not yet implemented`` notice so the user
-sees exactly what's missing instead of a silent fail.
+Supports ``openai``, ``elevenlabs``, and ``edge-tts`` when selected in Settings;
+any other provider name logs a clear warning instead of failing silently.
 
 Usage:
 
     from openprogram.interfaces.speech.text_to_speech import speak
-    speak("Hello world")          # no-op if tts.provider != 'openai'
+    speak("Hello world")          # no-op if tts.provider is unset / 'none'
 
 Playback: writes the generated audio to a temp .mp3 and invokes a
-platform-appropriate player (``afplay`` on macOS, ``mpg123`` / ``ffplay``
+platform-appropriate player (``afplay`` on macOS, ``mpg123`` / ``ffplay`` / ``mpv``
 elsewhere, and a headless WPF ``MediaPlayer`` via PowerShell on Windows
 when no CLI player is on PATH). Runs in a background thread so the REPL
-doesn't block while audio plays.
+doesn't block while audio plays, and removes temporary audio files after playback.
 """
 from __future__ import annotations
 
@@ -43,13 +41,18 @@ def _read_tts_cfg() -> dict[str, Any]:
 
 
 def _api_key(env_name: str) -> str | None:
-    """The key the variable name stands for, from the credential store
-    (``services.key_for_env_var``: the company's stored keys, then the variable)."""
-    from openprogram.models.auth.services import key_for_env_var
+    """The saved key for a speech service or provider."""
+    from openprogram.models.auth.services import SPEECH_KEYS, key_for_env_var
+    from openprogram.models.auth.store import get_store
     try:
-        return key_for_env_var(env_name) or None
+        key = key_for_env_var(env_name)
+        if key:
+            return key
+        for item in get_store().company_keys(SPEECH_KEYS):
+            if item["id"] == f"env:{env_name}":
+                return item["value"]
     except Exception:
-        return (os.environ.get(env_name) or "").strip() or None
+        return None
 
 
 def _player_argv(path: str) -> list[str] | None:
@@ -94,7 +97,7 @@ def _player_argv(path: str) -> list[str] | None:
     return None
 
 
-def _play_file(path: str) -> None:
+def _play_file(path: str, *, cleanup: bool = False) -> None:
     argv = _player_argv(path)
     if argv is None:
         hint = ("install ffplay/mpv (or run in Windows PowerShell)"
@@ -103,11 +106,21 @@ def _play_file(path: str) -> None:
         _log.warning("no mp3 player found (%s); audio written to %s", hint, path)
         return
     try:
-        subprocess.Popen(argv,
-                         stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if cleanup:
+            proc.wait()
     except Exception as e:
         _log.warning("player failed: %s", e)
+    finally:
+        if cleanup:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 
 def _openai_tts(text: str, cfg: dict[str, Any]) -> str | None:
@@ -276,7 +289,40 @@ def speak(text: str) -> None:
                          provider)
             return
         if path:
-            _play_file(path)
+            _play_file(path, cleanup=True)
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
+
+
+#: An artifact page's voices (yetone/magpie ``ttsVoices``, MIT License,
+#: Copyright (c) yetone) as OpenAI's.
+PAGE_VOICES = {"buttery": "nova", "airy": "shimmer", "glassy": "alloy", "rounded": "onyx"}
+
+
+def synthesize(text: str, voice: str = "") -> bytes | None:
+    """``text`` as MP3 with the provider chosen in Settings → Voice, or None
+    when none is chosen or it failed. ``voice`` is an artifact page's
+    (:data:`PAGE_VOICES`); OpenAI speaks it, the others use their own voice."""
+    if not text or not text.strip():
+        return None
+    cfg = dict(_read_tts_cfg())
+    provider = (cfg.get("provider") or "none").lower()
+    if provider == "openai" and voice in PAGE_VOICES:
+        cfg["voice"] = PAGE_VOICES[voice]
+    made = {"openai": _openai_tts, "elevenlabs": _elevenlabs_tts, "edge-tts": _edge_tts}.get(provider)
+    if made is None:
+        return None
+    path = made(text, cfg)
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass

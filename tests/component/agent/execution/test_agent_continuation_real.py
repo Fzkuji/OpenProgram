@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from openprogram.programs._host import runtime as program_runtime
-from openprogram.runtime.agent import call_state
+from openprogram.runtime.agent.scopes import state as call_state
 
 import asyncio
 import hashlib
@@ -104,7 +104,7 @@ class _Tools:
                             timeout=self.wait_timeout,
                         )
                     elif self.wait_kind == "approval":
-                        from openprogram.runtime.agent.turn_request import TurnRequest
+                        from openprogram.runtime.agent.turns.request import TurnRequest
                         from openprogram.runtime.permissions.approvals.approval import (
                             await_user_approval,
                         )
@@ -1887,7 +1887,7 @@ def test_chat_function_continues_original_tool_call_with_selected_code(
     import importlib
 
     importlib.import_module(
-        "openprogram.runtime.agent.call_state"
+        "openprogram.runtime.agent.scopes.state"
     )
     monkeypatch.setattr(program_runtime, "_registry", dict(program_runtime._registry))
 

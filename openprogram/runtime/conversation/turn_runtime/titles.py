@@ -43,7 +43,7 @@ import threading
 from typing import Optional
 
 from openprogram.runtime.conversation.turn_runtime.types import EventCallback, _noop
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.conversation.model_tools import (
     load_agent_profile as _load_agent_profile,
     resolve_model as _resolve_model,

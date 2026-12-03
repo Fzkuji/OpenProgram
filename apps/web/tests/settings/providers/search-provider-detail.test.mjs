@@ -42,10 +42,11 @@ const defaultButton = (container) => container.querySelector("button[aria-presse
 
 afterEach(() => { document.body.innerHTML = ""; });
 
-test("a keyed, usable backend shows its key variable, setup steps, key editor and a Set as default", async () => {
+test("a keyed, usable backend shows the managed-key editor, setup steps and Set as default", async () => {
   const { view, calls } = await renderDetail(TAVILY);
   const { container } = view;
-  assert.match(container.textContent, /API key env: TAVILY_API_KEY/);
+  assert.match(container.textContent, /API key required/);
+  assert.doesNotMatch(container.textContent, /API key env:/);
   assert.match(container.textContent, /Available/);
   assert.match(container.textContent, /Priority 2\./);
   assert.deepEqual([...container.querySelectorAll("ol li")].map((li) => li.textContent), ["Create an account", "Copy the key"]);
@@ -87,4 +88,22 @@ test("a zero-config backend says no key is needed and shows no key editor or set
   assert.equal(container.querySelector("ol"), null);
   assert.doesNotMatch(container.textContent, /Setup/);
   await view.unmount();
+});
+
+test("a page in Chinese shows the catalog's Chinese description, tier and steps", async () => {
+  localStorage.setItem("agentic_locale", "zh");
+  try {
+    const { view } = await renderDetail({
+      ...TAVILY, tier: "Free 1000 q/mo", tier_zh: "每月免费 1000 次",
+      description_zh: "为智能体做的搜索。", setup_steps_zh: ["注册账号", "复制 key"],
+    });
+    const { container } = view;
+    assert.match(container.textContent, /为智能体做的搜索。/);
+    assert.match(container.textContent, /每月免费 1000 次/);
+    assert.doesNotMatch(container.textContent, /Search built for agents|Free 1000/);
+    assert.deepEqual([...container.querySelectorAll("ol li")].map((li) => li.textContent), ["注册账号", "复制 key"]);
+    await view.unmount();
+  } finally {
+    localStorage.setItem("agentic_locale", "en");
+  }
 });

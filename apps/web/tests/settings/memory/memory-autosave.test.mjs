@@ -188,12 +188,12 @@ function memoryFetch({ status = () => ok({ embedding_available: true }), save = 
   const posts = [];
   globalThis.fetch = async (url, init = {}) => {
     if (url.startsWith("/api/memory/status")) return status();
-    if (url === "/api/settings?scope=memory") return ok(SETTINGS);
     if (url === "/api/settings" && init.method === "POST") {
       const body = JSON.parse(init.body);
       posts.push(body);
       return save(body);
     }
+    if (url === "/api/settings") return ok(SETTINGS);
     if (url === "/api/memory/embedding/install") return install();
     throw new Error(`unexpected fetch ${url}`);
   };
@@ -280,7 +280,7 @@ test("nothing shows until the settings arrive, and a revisit shows them in its f
   let answer;
   globalThis.fetch = async (url) => {
     if (url.startsWith("/api/memory/status")) return ok({ embedding_available: true });
-    if (url === "/api/settings?scope=memory") return new Promise((resolve) => { answer = () => resolve(ok(SETTINGS)); });
+    if (url === "/api/settings") return new Promise((resolve) => { answer = () => resolve(ok(SETTINGS)); });
     throw new Error(`unexpected fetch ${url}`);
   };
   let view = await render(h(MemorySettings));

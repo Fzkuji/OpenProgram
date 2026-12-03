@@ -319,15 +319,15 @@ def test_spawn_without_pick_leaves_model_to_profile(parent_store,
     assert fake_dispatcher["calls"][-1]["model_override"] is None
 
 
-def test_a_sub_agent_with_no_parent_turn_uses_the_default(parent_store, fake_dispatcher):
+def test_a_sub_agent_with_no_parent_turn_uses_the_default(parent_store, fake_dispatcher, monkeypatch):
     from openprogram.runtime.conversation.peer_agents.sub_agent_run import _execute_agent_turn
-
+    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
     _execute_agent_turn(session_id="p1", prompt="go", agent_id="main", branch_from="a1")
-    assert fake_dispatcher["calls"][-1]["permission_mode"] == "bypass"
+    assert fake_dispatcher["calls"][-1]["permission_mode"] == "auto"
 
 
 def test_a_sub_agent_inherits_its_parents_mode_and_rules(parent_store, fake_dispatcher, monkeypatch):
-    from openprogram.runtime.agent.turn_request import TurnRequest, reset_turn_request, set_turn_request
+    from openprogram.runtime.agent.turns.request import TurnRequest, reset_turn_request, set_turn_request
     from openprogram.runtime.conversation.peer_agents.sub_agent_run import _execute_agent_turn
     from openprogram.runtime.permissions.modes import PermissionRules
 

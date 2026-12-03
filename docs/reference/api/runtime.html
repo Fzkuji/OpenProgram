@@ -1,7 +1,7 @@
 <title>Runtime</title>
 <meta name="description" content="The Runtime class: constructor, exec parameters, content blocks, errors and retry behaviour.">
 <h1>Runtime</h1>
-<p>Wraps an LLM provider, computes context from the session DAG, calls the model and writes the reply back. <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/agent/runtime/runtime.py">Source</a>.</p>
+<p>Wraps an LLM provider, computes context from the session DAG, calls the model and writes the reply back. <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/agent/runtime/core.py">Source</a>.</p>
 <pre translate="no"><code>from openprogram import Agent, Runtime
 
 def my_llm(content, model="host-model", response_format=None):
@@ -33,7 +33,7 @@ finally:
 <tbody>
 <tr><th scope="row"><code translate="no">call</code></th><td><code translate="no">fn(content: list[dict], model: str, response_format: dict) -&gt; str</code>, wrapped into the standard provider path via <code translate="no">CallableModel</code>, so DAG recording and history rendering are the same. With neither <code translate="no">call</code> nor a <code translate="no">provider:model_id</code> model, subclass and override <code translate="no">_call()</code>.</td></tr>
 <tr><th scope="row"><code translate="no">model</code></th><td>Default <code translate="no">"default"</code>. <code translate="no">"provider:model_id"</code> resolves through <code translate="no">openprogram.models.providers</code>; unknown values raise <code translate="no">ValueError</code>. Any other string only works with <code translate="no">call=</code> or a subclass.</td></tr>
-<tr><th scope="row"><code translate="no">max_retries</code></th><td>Attempts including the first, at least 1. <code translate="no">None</code> reads <code translate="no">OPENPROGRAM_MAX_RETRIES</code>, default 6.</td></tr>
+<tr><th scope="row"><code translate="no">max_retries</code></th><td>Attempts including the first, at least 1. <code translate="no">None</code> reads <code translate="no">OPENPROGRAM_MAX_RETRIES</code>, default 3.</td></tr>
 <tr><th scope="row"><code translate="no">api_key</code></th><td><code translate="no">None</code> resolves from the credential store</td></tr>
 <tr><th scope="row"><code translate="no">skills</code></th><td><code translate="no">None</code>/<code translate="no">False</code> off; <code translate="no">True</code> probes default user and repo directories; <code translate="no">list[str]</code> is explicit. Appends <code translate="no">&lt;available_skills&gt;</code> to the system prompt on every <code translate="no">exec()</code>.</td></tr>
 </tbody>

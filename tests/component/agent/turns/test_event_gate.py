@@ -320,7 +320,7 @@ class _Result:
 
 
 def _stop_req():
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     return TurnRequest(session_id="sess-stop-hook", user_text="hi",
                        agent_id="default", source="web")
 

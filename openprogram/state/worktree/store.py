@@ -8,30 +8,52 @@ NOT inside any one session repo. Schema::
   {"version": 1,
    "worktrees": {<worktree_id>: <Worktree.to_dict>, ...}}
 
-Concurrency: a single ``threading.Lock`` guards every read /
-write. The file is small (one short JSON row per active worktree)
-so locking the whole file rather than per-row is acceptable.
-
-Atomic writes use the ``tmp + replace`` pattern, identical to
-``openprogram.runtime.jobs.store._write_raw``.
+Concurrency: ``_worktrees_lock`` combines an in-process ``threading.RLock``
+with a cross-process ``flock`` on ``worktrees.json.lock`` so detached
+workers and CLI commands serialize safely. Atomic writes use a unique
+temp file + fsync + ``replace_file``.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
+import os
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Optional
 
 from openprogram.state import paths
 from openprogram.state.worktree.types import Worktree, WorktreeStatus
+from openprogram.host._platform import locking
 from openprogram.host._platform.filesystem import replace_file
 
 
-_FILE_LOCK = threading.Lock()
+_FILE_LOCK = threading.RLock()
+_LOCK_STATE = threading.local()
 
 
 def _store_path() -> Path:
     return paths.get_state_dir() / "worktrees.json"
+
+
+@contextmanager
+def _worktrees_lock():
+    """Hold both the in-process RLock and cross-process flock (reentrant)."""
+    with _FILE_LOCK:
+        if getattr(_LOCK_STATE, "held", False):
+            yield
+            return
+        paths.ensure_state_dir()
+        path = _store_path()
+        lock_path = path.with_suffix(path.suffix + ".lock")
+        with open(lock_path, "a+", encoding="utf-8") as fh:
+            locking.flock(fh.fileno(), locking.LOCK_EX)
+            _LOCK_STATE.held = True
+            try:
+                yield
+            finally:
+                _LOCK_STATE.held = False
 
 
 def _load_raw() -> dict[str, dict[str, Any]]:
@@ -63,21 +85,38 @@ def _write_raw(rows: dict[str, dict[str, Any]]) -> None:
     paths.ensure_state_dir()
     path = _store_path()
     payload = {"version": 1, "worktrees": rows}
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, default=str, indent=2), encoding="utf-8")
-    replace_file(tmp, path)
+    data = json.dumps(payload, ensure_ascii=False, default=str, indent=2)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=".worktrees-",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        replace_file(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def save_worktree(wt: Worktree) -> None:
     """Idempotent — overwrites the entry for ``wt.id``."""
-    with _FILE_LOCK:
+    with _worktrees_lock():
         rows = _load_raw()
         rows[wt.id] = wt.to_dict()
         _write_raw(rows)
 
 
 def load_worktree(worktree_id: str) -> Optional[Worktree]:
-    with _FILE_LOCK:
+    with _worktrees_lock():
         rows = _load_raw()
     row = rows.get(worktree_id)
     if not row:
@@ -93,7 +132,7 @@ def delete_worktree(worktree_id: str) -> None:
     ``discarded`` for audit; this function is for tests / explicit
     cleanup. Production paths should call ``manager.discard_worktree``
     which sets the status instead of deleting the row."""
-    with _FILE_LOCK:
+    with _worktrees_lock():
         rows = _load_raw()
         if worktree_id in rows:
             rows.pop(worktree_id, None)
@@ -107,7 +146,7 @@ def list_worktrees(
     parent_job: Optional[str] = None,
 ) -> list[Worktree]:
     """Return all worktrees matching the filters, newest-first."""
-    with _FILE_LOCK:
+    with _worktrees_lock():
         rows = _load_raw()
     out: list[Worktree] = []
     for row in rows.values():

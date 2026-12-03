@@ -18,5 +18,18 @@
 
 <p class="note">Used by <code translate="no">cards/attach-card.tsx</code>, the composer environment row, the right sidebar's running panel, <code translate="no">lib/runtime-bridge/ui.ts</code> and the DAG renderer (<code translate="no">dag/render/agents.ts</code>, <code translate="no">dag/graph/nodes.css</code>).</p>
 
+<h2 id="turning-marks">Turning marks</h2>
+<p>A turning ring turns on an HTML element, never on an svg: Chromium turns an SVG element on the main thread.</p>
+<table class="stack">
+<thead><tr><th scope="col">Mark</th><th scope="col">What turns</th></tr></thead>
+<tbody>
+<tr><th scope="row">Sidebar running marker</th><td>One span, its colour cut by the ring as a mask: no extra element per row</td></tr>
+<tr><th scope="row"><code translate="no">ui/spinner.tsx</code>, connecting machine, Office install</th><td>A span holding the svg</td></tr>
+<tr><th scope="row">Compacting context ring</th><td><code translate="no">.context-ring-turn</code> around the svg</td></tr>
+<tr><th scope="row">Measured, Electron 45, 1.5 s</th><td>svg: 180 style recalculations; span: 3</td></tr>
+<tr><th scope="row">Guard</th><td><code translate="no">apps/web/tests/ui/spin-on-html.test.mjs</code></td></tr>
+</tbody>
+</table>
+
 <h2 id="implementation-status">Implementation status</h2>
 <p>Implemented. No separate dot class remains.</p>

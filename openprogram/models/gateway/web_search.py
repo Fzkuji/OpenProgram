@@ -150,7 +150,10 @@ class SearchCall:
         try:
             if searcher is None:
                 raise LookupError("no web search is set up")
-            text, hits = await asyncio.to_thread(searcher, query)
+            # OpenProgram's own ask, held as its own requests are (magpie ownHeld)
+            from .agent_accounts import own
+            with own():
+                text, hits = await asyncio.to_thread(searcher, query)
         except Exception as exc:  # noqa: BLE001 - told to the model, as magpie does
             return result(f"search failed: {exc}", True), None
         block = ServerToolUse(id=cv.new_id("srvtoolu_"), name=NAME, input={"query": query},

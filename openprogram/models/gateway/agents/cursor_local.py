@@ -19,7 +19,10 @@ key gives each model ``api_types`` and ``capabilities``
 Claude served on Anthropic Messages is asked there and keeps its thinking.
 
 Its row's effort (magpie's per-agent effort), kept for the agent, is the
-level the gateway asks a model that reasons for when a request names none.
+level the gateway asks a model that reasons for when a request names none;
+it is offered while the build is connected, the default first. Its Models
+field picks which of the gateway's models its list shows. On Linux its
+AppImage is looked for in the Downloads folder the desktop names too.
 """
 from __future__ import annotations
 
@@ -33,8 +36,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import userenv
-from ..agent_effort import effort_options
 from .base import Agent, Field, Live, Wiring
+from .model_rows import listed, listed_field
 
 ID = "cursor_local"
 NAME = "Cursor Private Inference"
@@ -57,8 +60,11 @@ def roots() -> list[Path]:
             if folder:
                 out += [Path(folder) / "Programs", Path(folder)]
         return out
+    from .user_folders import downloads
+    # the Downloads folder as the desktop names it (~/下载 on a Chinese one),
+    # then ~/Downloads
     return [Path("/opt"), Path("/usr/share"), Path("/usr/lib"), home / ".local" / "share", home / "Applications",
-            home / ".local" / "bin", home / "bin", home / "Downloads", home]
+            home / ".local" / "bin", home / "bin", downloads(home), home / "Downloads", home]
 
 
 def _product(resources: Path) -> Optional[dict[str, Any]]:
@@ -233,11 +239,42 @@ def _start(at: Wiring, kept: dict[str, Any]) -> None:
         _on(env_for(at))
 
 
+def _wiring() -> Wiring:
+    from .engine import wiring
+    return wiring(agent(), {})
+
+
 def _notice() -> str:
+    at = _wiring()
     return (f"{NAME} reads OpenProgram's gateway from {VARS[0]} and {VARS[1]}, now set for your user: quit it "
             "(the app, not only its window) and open it again, as it keeps the model list it was first given "
             "until it quits. A base URL or API key set in its Open configuration or a model's settings comes "
-            "first, so leave both empty.")
+            f"first, so leave both empty (or set the base URL to {at.base('openai-chat')} and the key to {at.key}).")
+
+
+def launch(at: Wiring) -> str:
+    """The command that starts the build on the gateway from a shell, ``""``
+    when it isn't installed (magpie ``Agent.Launch``): opened from the Dock or
+    Finder it has only what is set for the user."""
+    app = installed_app()
+    return launch_command(app, at.base("openai-chat"), at.key) if app else ""
+
+
+def effort_choices() -> list[tuple[str, str]]:
+    """The effort choices (magpie ``pickedEfforts``): none while it is off;
+    else the default first (its requests going as it asks), then the levels
+    of the models its list shows (its Models field)."""
+    from .. import stash
+    from ..agent_effort import picked_efforts
+    from ..conversion import enabled_model_refs
+    try:
+        record = stash.entry(ID)
+    except stash.StashUnreadable:
+        return []
+    if record is None:
+        return []
+    levels = picked_efforts(listed(dict(record.get("values") or {}), enabled_model_refs()))
+    return [("", "default"), *levels] if levels else []
 
 
 def agent() -> Agent:
@@ -245,8 +282,10 @@ def agent() -> Agent:
         id=ID, name=NAME, icon="cursor", aliases=("cursor-local", "cursor-private-inference"), kind="app",
         protocol="openai-chat", path=mark_path, wire=lambda at: [],
         # how hard its models reason, which its environment can't say: the
-        # gateway asks its requests for it (agent_effort, magpie's effort field)
-        fields=[Field("effort", "Effort", quiet=True, options=lambda: effort_options(ID), kept=True)],
-        detect_only=True, detect=lambda: bool(installed_app()), notice=_notice,
+        # gateway asks its requests for it (agent_effort, magpie's effort
+        # field); its model picker lists the gateway's /models as its key is
+        # shown them, which its Models field picks (magpie ``ListsModels``)
+        fields=[Field("effort", "Effort", quiet=True, options=effort_choices, kept=True), listed_field()],
+        detect_only=True, detect=lambda: bool(installed_app()), notice=_notice, launch=launch,
         live=Live(connect=_connect, disconnect=_disconnect, check=_check, start=_start),
     )

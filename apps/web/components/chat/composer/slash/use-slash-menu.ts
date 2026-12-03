@@ -332,6 +332,9 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
     [matches.length],
   );
 
+  // Set when a command writes the box itself (/help, a fallback skill or
+  // plugin command): that text is the result, so the submit must not clear it.
+  const filledRef = useRef(false);
   const slashContext = useMemo<Omit<SlashContext, keyof Submitter>>(
     () => ({
       sessionId: currentSessionId,
@@ -342,6 +345,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
         newSession(useCenterTabs.getState().openDraftSessionTab());
       },
       setInput: (value, focus) => {
+        filledRef.current = true;
         setComposerInput(value);
         if (focus) {
           requestAnimationFrame(() => textareaRef.current?.focus());
@@ -391,7 +395,9 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
         ), { tone: "warn" });
         return "failed";
       }
-      return hit.cmd.run(hit.rest, { ...slashContext, ...submitter }) ? "ran" : "failed";
+      filledRef.current = false;
+      if (!hit.cmd.run(hit.rest, { ...slashContext, ...submitter })) return "failed";
+      return filledRef.current ? "filled" : "ran";
     },
     [slashContext, resolve],
   );

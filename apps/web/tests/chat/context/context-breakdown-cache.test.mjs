@@ -9,8 +9,10 @@ import {
   readContextBreakdownCache,
   refreshContextBreakdown,
   warmContextBreakdown,
+  warmDraftContextBreakdown,
   writeContextBreakdownCache,
 } from "../../../lib/chat/context-breakdown-cache.ts";
+import { dispatchChanged } from "../../../lib/net/ws/change-bus.ts";
 
 const signal = () => new AbortController().signal;
 const response = (data) => ({ json: async () => data });
@@ -118,6 +120,26 @@ test("opening a conversation reads once, and a finished turn still reads again",
     await settle();
     assert.equal(reads, 1);
     warmContextBreakdown("focus-session", "h1");
+    await settle();
+    assert.equal(reads, 2);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("draft breakdown stays cached across navigations until a relevant topic changes", async () => {
+  const original = globalThis.fetch;
+  let reads = 0;
+  globalThis.fetch = async () => { reads += 1; return response({ total_used: 5_000, window: 100_000 }); };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  try {
+    warmDraftContextBreakdown("p-draft", "m-draft", null);
+    await settle();
+    warmDraftContextBreakdown("p-draft", "m-draft", null);
+    await settle();
+    assert.equal(reads, 1);
+    dispatchChanged("settings", null);
+    warmDraftContextBreakdown("p-draft", "m-draft", null);
     await settle();
     assert.equal(reads, 2);
   } finally {

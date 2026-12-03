@@ -5,7 +5,7 @@ OpenProgram 每个 turn 喂给 LLM 的内容由这个包决定：对话历史怎
 整个包**分两层**：
 
 ```
-数据底座（DAG）           节点定义、SQLite 存储、Session 管理、Runtime
+数据底座（DAG）           节点定义、JSONL 会话日志存储、Session 管理、Runtime
                               ↑
 上下文编排                 system_prompt / budget / aging / summarize / persistence
 ```
@@ -83,24 +83,9 @@ compute_reads(graph,                 按 expose / render_range 算出
 
 `Call` 类上还有几个 property 别名：`.content` → `.output`、`.model` / `.function_name` → `.name`、`.arguments` → `.input`、`.result` → `.output`、`.system_prompt` → `.input["system"]`。
 
-### 0.2 SQLite 存储 `storage.py`
+### 0.2 会话日志存储（`openprogram/state/store/session/`）
 
-`GraphStore(db_path, session_id)` 是一个 session 对应一个 GraphStore 实例。三张表：
-
-```
-sessions      id / title / created_at / updated_at / model / agent_id /
-              source / extra_json / last_node_id
-nodes         id / session_id / type / predecessor / created_at / seq / data_json
-              ↑                  ↑     ↑
-              所有节点 id        role   存 metadata.parent_id（legacy 消息树边）
-nodes_fts     FTS5 虚表  text / session_id / node_id  全文搜索
-```
-
-`nodes.type` 列存 role 字符串（`user` / `llm` / `code`）；`nodes.seq` 是时间排序；`data_json` 把非列字段（input / output / reads / called_by / metadata）打包成 JSON。FTS5 索引节点的可搜索文本（output + name + 等）。
-
-`nodes.predecessor` 列保留但**装的是 `metadata.parent_id`**——legacy 消息树的父 id。dispatcher / channels / webui 对消息树的依赖（fork / rewind / list_branches 等）通过这个 SQL 索引继续工作，不影响新 DAG 模型的纯净性。
-
-`append(node)` 是单调 append-only——重复 append 同 id 报错。`append` 时自动给 `node.seq` 赋值（如果 caller 没指定）。`update(node_id, **fields)` 用于 Agent method 出口填占位节点的 output，同时刷 FTS。`load()` 把整个 session 重建成内存 Graph。`search(query, limit)` 走 FTS5 在 session 内搜，模块级 `search_across_sessions(db, query)` 跨 session 搜。
+会话存储已从早期的 SQLite（`storage.py`）迁移到 `openprogram/state/store/session/` 下的 append-only JSONL 会话日志。每个会话的节点、分支头指针（`set_head`）和元数据变更都按行追加写入该会话目录的日志文件，并通过 checkpoint 加速冷启动读取；`metadata.parent_id` 继续表达 chat 消息树的父子链（fork / rewind / `list_branches`），全文搜索与检索由 `state/store/session/` 提供的索引和读取接口完成。
 
 ### 0.3 Session 抽象 `session.py`
 
@@ -112,7 +97,7 @@ nodes_fts     FTS5 虚表  text / session_id / node_id  全文搜索
 
 `DagSessionDB` 提供**跟老 `SessionDB` 同名同签名的 API**——`create_session` / `append_message` / `get_messages` / `get_branch` / `set_head` / `list_branches` / `get_branch_token_stats` / `search_messages` 等 14 个方法，但底下走 DAG schema。
 
-外部 `from openprogram.runtime.context.session_database import SessionDB` 其实是 `SessionDB = DagSessionDB` 的别名（`agent/session_db.py` 是个 16 行 re-export）。dispatcher / channels / webui 代码一行没改、全部跑在 DAG 后端上。
+外部 `from openprogram.runtime.context.session_database import SessionDB` 是 `DagSessionDB` 的兼容入口；dispatcher / channels / webui 代码继续通过这一兼容适配器读写 DAG 会话存储。
 
 message dict ↔ Call 的双向映射在这一层：
 - legacy `role="user"` ↔ `Call(role="user", output=content)`
@@ -577,34 +562,42 @@ Per-agent engine override      有            无            有         有
 
 ```
 ─── 数据底座（DAG） ─────────────────────────────────────────
-session_dag/nodes.py  基于 state/store/session/nodes.py 的 helpers (render_context 等)
-storage.py         GraphStore：SQLite 三表（sessions/nodes/nodes_fts），
-                    append + update + FTS5
-session.py         DagSession + DagSessionManager：一个 SQLite 文件多 session
-session_database.py      DagSessionDB：跟老 SessionDB 同 API 的适配器（chat msg ↔ Call 映射）
-runtime.py         DagRuntime：provider_call wrapper，exec → 写 llm-role Call
-session_dag/render.py  render_dag_messages：把 reads 节点列表渲染成 provider messages
-chat.py            chat_turn：LLM↔tool 循环 + parse_tool_call
+session_dag/nodes.py       基于 state/store/session/nodes.py 的图算法 (render_context / active_summary 等)
+session_dag/render.py      render_dag_messages：把 reads 节点列表渲染成 provider messages
+session_dag/tail.py        bounded_tail：后台检查点 / 有界渲染裁剪
+session_dag/branch_session.py  branch_session：将历史分支复制为新会话（含 checkpoints / media / tool_results）
+session_database.py        default_db：会话存储入口
 
 ─── 上下文编排 ─────────────────────────────────────────────
-__init__.py        公开 API：default_engine / resolve_engine_for / TurnPrep / CompactResult / ...
-types.py           编排 dataclass：UsageState / BudgetAllocation / TurnPrep / CompactResult
-token_accounting/tokens.py  token 估算 + real_context_window + CJK 比例
-token_accounting/usage.py   UsageTracker：provider usage 缓存 + hybrid 估算
-token_accounting/budget.py  BudgetAllocator：context_window → 四段切分
-aging.py           TurnAger：三闸门 + 保护前 N 的 tool_result redact
-prompts.py         SYSTEM / FRESH / UPDATE 三个 summariser 提示
-summarize.py       Summarizer：找切点 + LLM 调用 + structural 兜底
-compaction/persistence.py   Persister：写 compactionSummary 节点 + re-parent kept tail
-engine.py          ContextEngine ABC + DefaultContextEngine + 注册表
-prompt_assembly/components.py  系统提示段落注册表与装配（其他包可注册段落）
-scope.py           调用核心写、Context 读的任务局部状态（_call_id、Program 调用点）
+__init__.py                公开 API：default_engine / resolve_engine_for / TurnPrep / CompactResult / ...
+types.py                   编排 dataclass：UsageState / BudgetAllocation / TurnPrep / CompactResult
+engine.py                  ContextEngine ABC + DefaultContextEngine + 注册表
+scope.py                   ContextVar 作用域绑定（current_context / memory_readable）
+model.py                   Context 作用域绑定与隔离块模型
+token_accounting/tokens.py         token 估算 + real_context_window + CJK 比例
+token_accounting/usage.py          UsageTracker：per-branch provider usage 缓存与持久化
+token_accounting/measure.py        按 (session, model, branch) 校准请求总大小
+token_accounting/budget.py         BudgetAllocator：context_window → 四段切分
+token_accounting/session_stats.py  会话上下文占用与分类拆解 (/context)
+compaction/request.py              RequestCompactor：单次请求前溢出检查与 microcompact/checkpoint
+compaction/prompts.py              SYSTEM / SUMMARY / FORK_SUMMARY / NUDGE 提示
+compaction/summarize.py            Summarizer：找切点 + LLM 调用（支持 fork 缓存复用与降级）
+compaction/bounded_summary.py      流式有界摘要与空闲超时控制
+compaction/fork.py                 缓存前缀复用的 forked summarization
+compaction/hold.py                 连续失败自动暂停保护 (CompactionHold)
+compaction/restore.py              compaction 后恢复工作状态（计划 / 任务 / 文件列表）
+compaction/persistence.py          Persister：写 context/summary 节点与 rendered_history
+prompt_assembly/components.py      系统提示组件注册表、AssemblyContext 与 AssembledPrompt
+prompt_assembly/environment.py     环境块、工作目录/Git/Worktree 提示、平台格式规则与日期附注
+prompt_assembly/injection.py       运行时注册的段落注入点与加载器绑定
+prompt_assembly/turn_context.py    turn 级附注与可移动段落（catalog_beside / section_notes）
+prompt_assembly/system_prompt_node.py  按分支记录和读取 context/system_prompt 节点
 ```
 
 ## 7. 数据类型
 
 ```
-UsageState          last_prompt_tokens / last_cache_read_tokens
+UsageState          last_prompt_tokens / last_cache_read_tokens / last_cache_write_tokens
                        cumulative_prompt_tokens / cumulative_completion_tokens
                        turn_count / compaction_count
                        source: "estimate" | "provider" | "cached"
@@ -614,12 +607,13 @@ BudgetAllocation       context_window / system_prompt / history / tools_schema /
 
 TurnPrep               system_prompt: str
                        agent_messages: list[Message]      给 agent_loop 用
-                       history_dicts: list[dict]          aging 后的 dict 视图
+                       history_dicts: list[dict]          aging / render 后的 dict 视图
                        budget: BudgetAllocation
                        usage: UsageState
                        tool_results_redacted: int
-                       tokens_freed_by_aging: int
+                       tokens_freed_by_microcompact: int
                        summary_id: str | None             当前活动 summary id
+                       section_notes / turn_view
                        decision_path: list[str]           遥测：这一轮做了哪些动作
                        budget_pct: float                  budget.input_used_pct
                        context_window: int                budget.context_window
@@ -633,7 +627,8 @@ CompactResult          ok: bool
                        reason: "auto" | "manual" | "recovered"
                        error: str | None
                        fell_back_to_structural: bool
-
+                       no_op: bool
+                       held: bool
 ```
 
 **DAG 节点类型**（底座，`openprogram/state/store/session/nodes.py`）：
@@ -646,28 +641,10 @@ Call                   id: str
                        name: str                   model id / 函数名 / 用户名
                        input: Any                  prompt 信息 / arguments dict
                        output: Any                 reply text / result / None
-                       called_by: str              调起我的节点 id（嵌套关系边）
+                       caller: str                 调起我的节点 id（嵌套关系边）
+                       predecessor: str | None     对话链前驱节点 id（分支靠它区分）
                        reads: list[str]            这次 LLM 调用 prompt 包含的节点 id
-                       metadata: dict              passthrough 字段袋（source / expose / status / parent_id / ...）
-
-# backward-compat factory functions（返回 Call）：
-UserMessage(content)         → Call(role="user", output=content)
-ModelCall(model, reads,      → Call(role="llm", name=model, reads=reads, output=output,
-        output, system_prompt)         input={"system": system_prompt})
-FunctionCall(function_name,  → Call(role="code", name=function_name, input=arguments,
-            arguments, result,           output=result, called_by=called_by)
-            called_by)
-```
-
-**Backward-compat property accessors on Call**：
-
-```
-.content       → .output         (UserMessage 风格)
-.model         → .name           (ModelCall 风格)
-.system_prompt → .input["system"]
-.function_name → .name           (FunctionCall 风格)
-.arguments     → .input
-.result        → .output
+                       metadata: dict              passthrough 字段袋（source / expose / status / ...）
 ```
 
 ## 8. 与其他平台的整体对比

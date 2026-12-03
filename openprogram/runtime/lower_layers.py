@@ -15,7 +15,10 @@ through ports they own, filled in here:
   broadcast (the turn's tool policy comes from Programs,
   ``programs._host.lower_layers``);
 * ``models.providers.recording.capture`` — the named sections of a
-  system prompt the runtime composed, for the prompt-cache check.
+  system prompt the runtime composed, for the prompt-cache check;
+* ``models.gateway.claude_code_port`` — the person's Claude Code for the
+  gateway's Claude plan: which one is installed, how to start it, its
+  stream-JSON process and the error it raises once ended.
 
 Inside the runtime the parts are ordered too (``agent_registry`` < ``jobs``
 < ``conversation`` < ``scheduler`` < ``harnesses``). What a lower part needs
@@ -111,7 +114,7 @@ def _session_has_live_work(session_id: str) -> bool:
 
 
 def _turn_branch(session_id: str):
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
 
     req = get_turn_request()
     if req is not None and getattr(req, "session_id", None) == session_id:
@@ -198,19 +201,19 @@ def _foreground_turn(session_id: str):
 
 
 def _current_call_id() -> str:
-    from openprogram.runtime.agent.call_state import current_call_id
+    from openprogram.runtime.agent.scopes.state import current_call_id
 
     return current_call_id()
 
 
 def _current_tool_call_id() -> str:
-    from openprogram.runtime.agent.call_state import current_tool_call_id
+    from openprogram.runtime.agent.scopes.state import current_tool_call_id
 
     return current_tool_call_id()
 
 
 def _turn_request_source():
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
 
     return getattr(get_turn_request(), "source", None)
 
@@ -378,6 +381,32 @@ def _runs_in_harness(request) -> bool:
     return is_harness_provider(turn_provider(request))
 
 
+# ── models.gateway.claude_code_port ──────────────────────────────────────
+
+def _claude_binary():
+    from openprogram.runtime.harnesses.claude_code import client
+
+    return client.binary_path()
+
+
+def _claude_command(exe: str) -> list[str]:
+    from openprogram.runtime.harnesses.claude_code import client
+
+    return client.command(exe)
+
+
+def _claude_process(argv, *, cwd, env):
+    from openprogram.runtime.harnesses.claude_code import client
+
+    return client.ClaudeProcess(argv, cwd=cwd, env=env)
+
+
+def _claude_process_error():
+    from openprogram.runtime.harnesses.claude_code import client
+
+    return client.ClaudeError
+
+
 def _register_runtime_parts() -> None:
     from openprogram.runtime import conversation_link, harness_link, scheduler_link
 
@@ -407,9 +436,16 @@ def _register_runtime_parts() -> None:
 
 
 def register() -> None:
+    from openprogram.models.gateway import claude_code_port
     from openprogram.models.providers.recording.capture import register_system_sections
 
     register_system_sections(_system_prompt_parts)
+    claude_code_port.register(
+        binary=_claude_binary,
+        command=_claude_command,
+        process=_claude_process,
+        process_error=_claude_process_error,
+    )
     register_current_store_resolver(_current_store)
     execution_facts.register(
         current_session_id=_current_session_id,

@@ -75,12 +75,15 @@ def test_removing_a_key_takes_it_off_every_way(store):
     assert store.company_keys("minimax") == []
 
 
-def test_a_variable_is_a_row_of_every_way_that_reads_it(store, monkeypatch):
+def test_an_imported_key_is_shared_once_across_company_ways(tmp_path, monkeypatch):
     monkeypatch.setenv("MINIMAX_API_KEY", KEY)
-    assert all(store.get(w).find("env:MINIMAX_API_KEY") is not None for w in MINIMAX)
-    store.add_credential(_key("minimax"))
-    # The variable holds a stored key: that key's row is the one listed.
-    assert all(store.get(w).find("env:MINIMAX_API_KEY") is None for w in MINIMAX)
+    store = AuthStore(root=tmp_path)
+    row, = store.get("minimax").credentials
+    assert all(store.get(w).find(row.id).payload.auth_value == KEY for w in MINIMAX)
+    assert store.add_credential(_key("minimax")).id == row.id
+    assert len(store.company_keys("minimax")) == 1
+    store.remove_credential("minimax-cn", row.id)
+    assert not AuthStore(root=tmp_path).get("minimax").credentials
 
 
 def test_a_key_with_its_own_address_stays_the_ways(store):
@@ -89,6 +92,36 @@ def test_a_key_with_its_own_address_stays_the_ways(store):
     row = store.add_credential(cred)
     assert store.company_keys("minimax") == []
     assert store.get("minimax-cn").find(row.id) is None
+
+
+@pytest.mark.parametrize(("way", "name", "enabled"), [
+    ("openai", "OPENAI_API_KEY", False),
+    ("minimax-cn", "MINIMAX_API_KEY", True),
+])
+def test_import_preserves_a_provider_scoped_key(tmp_path, monkeypatch, way, name, enabled):
+    original = AuthStore(root=tmp_path, carry_over=False)
+    cred = _key(way)
+    cred.enabled = enabled
+    if enabled:
+        cred.payload.headers = {"X-Project": "local"}
+    else:
+        cred.payload.base_url = "https://proxy.example/v1"
+    original.add_credential(cred)
+    monkeypatch.setenv(name, KEY)
+
+    store = AuthStore(root=tmp_path)
+    row, = store.get(way).credentials
+    assert (row.id, row.enabled, row.payload) == (cred.id, enabled, cred.payload)
+    assert not store.company_keys("minimax" if enabled else "openai")
+    if enabled:
+        from openprogram.models.auth.services import service_key
+
+        set_store_for_testing(store)
+        try:
+            assert not store.get("minimax").credentials
+            assert not service_key("minimax-search")
+        finally:
+            set_store_for_testing(None)
 
 
 def test_keys_in_way_files_move_to_their_company(tmp_path, monkeypatch):
@@ -131,11 +164,11 @@ def test_config_keys_move_to_the_store(tmp_path, monkeypatch):
         set_store_for_testing(None)
 
 
-def test_a_service_reads_its_companys_key_then_the_variable(store, monkeypatch):
+def test_a_service_ignores_variables_set_after_the_profile_was_imported(store, monkeypatch):
     from openprogram.models.auth.services import service_key
     assert service_key("tavily") == ""
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-env")
-    assert service_key("tavily") == "tvly-env"
+    assert service_key("tavily") == ""
     store.add_company_key("tavily", "tvly-stored")
     assert service_key("tavily") == "tvly-stored"
     # A tool service is no provider: its keys list no way.
@@ -302,3 +335,52 @@ def test_a_services_setting_is_kept_with_the_settings(tmp_path, monkeypatch):
         assert setting("GOOGLE_PSE_CX") == "engine-env"
     finally:
         set_store_for_testing(None)
+
+
+def test_added_via_records_origin_channel_and_surfaces_in_status_and_rows(store):
+    from openprogram.models.listing.manage import credential_row
+    from openprogram.models.listing.provider_status import keys_of
+
+    row = store.add_credential(_key("minimax-cn-coding-plan", "sk-cp-test-minimax-0123"))
+    entries = store.company_keys("minimax")
+    assert len(entries) == 1
+    assert entries[0]["added_via"] == "minimax-cn-coding-plan"
+
+    assert store.get("minimax").find(row.id).metadata["added_via"] == "minimax-cn-coding-plan"
+    assert store.get("minimax-cn-coding-plan").find(row.id).metadata["added_via"] == "minimax-cn-coding-plan"
+
+    status_rows = keys_of("minimax")
+    assert len(status_rows) == 1
+    assert status_rows[0]["added_via"] == "minimax-cn-coding-plan"
+
+    detail_row = credential_row(store.get("minimax").find(row.id))
+    assert detail_row["added_via"] == "minimax-cn-coding-plan"
+    assert detail_row["added_via_label"] == {"short": "Token Plan China", "short_zh": "Token Plan 中国"}
+
+    # Duplicate value without added_via previously recorded (e.g. legacy entry) fills it cleanly.
+    store.update_company_keys("minimax", lambda ks: [k.pop("added_via", None) for k in ks] or True)
+    store.add_credential(_key("minimax", "sk-cp-test-minimax-0123"))
+    assert store.company_keys("minimax")[0]["added_via"] == "minimax"
+
+
+def test_google_vertex_keys_are_isolated_from_google_ai_studio(store, monkeypatch):
+    from openprogram.models.auth.company_keys import company_for, key_ways, ways_for_refused_keys
+
+    for var in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_VERTEX_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    assert company_for("google") == "google"
+    assert company_for("google-vertex") == "google-vertex"
+    assert "google-vertex" not in key_ways("google")
+    assert key_ways("google-vertex") == ["google-vertex"]
+
+    ai_row = store.add_credential(_key("google", "AIzaSyTestStudioKey0123"))
+    vertex_row = store.add_credential(_key("google-vertex", "AQ.Ab8RN6TestVertexKey0123"))
+
+    assert store.get("google").find(ai_row.id) is not None
+    assert store.get("google").find(vertex_row.id) is None
+    assert store.get("google-vertex").find(vertex_row.id) is not None
+    assert store.get("google-vertex").find(ai_row.id) is None
+
+    store.update("google-vertex", vertex_row.id, lambda c: setattr(c, "status", "invalid_key"))
+    assert ways_for_refused_keys("google-vertex") == []

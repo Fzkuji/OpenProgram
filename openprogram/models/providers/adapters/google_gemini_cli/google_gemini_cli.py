@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -151,7 +152,11 @@ def stream_google_gemini_cli(
 
             project_id = opts.get("project_id") or os.environ.get("GOOGLE_CLOUD_PROJECT") or ""
             if not project_id:
-                project_id = await _discover_project_id(headers, endpoints[0])
+                cred = opts.get("credential")
+                cache_key = getattr(cred, "credential_id", "") or (
+                    hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16] if api_key else ""
+                )
+                project_id = await _discover_project_id(headers, endpoints[0], cache_key=cache_key)
             contents = convert_messages(model, context)
             request_body = _build_request_body(model, context, opts, contents, project_id)
 
@@ -473,6 +478,8 @@ def _build_request_body(
         config["maxOutputTokens"] = opts["max_tokens"]
     if opts.get("temperature") is not None:
         config["temperature"] = opts["temperature"]
+    if opts.get("stop"):
+        config["stopSequences"] = list(opts["stop"])
 
     # Tools
     tools_list = getattr(context, "tools", None) or []
@@ -543,17 +550,19 @@ def _get_google_budget(model: "Model", effort: str, custom_budgets: dict[str, in
     return -1
 
 
-_cached_project_id: str = ""
+_cached_project_ids: dict[str, str] = {}
 
 
-async def _discover_project_id(headers: dict[str, str], base_url: str) -> str:
+async def _discover_project_id(
+    headers: dict[str, str], base_url: str, *, cache_key: str = ""
+) -> str:
     """Call loadCodeAssist to discover the cloudaicompanionProject for this OAuth token.
 
-    Result is cached in-process so the extra round-trip only happens once per session.
+    Result is cached per credential/token in-process so the extra round-trip
+    only happens once per account per session.
     """
-    global _cached_project_id
-    if _cached_project_id:
-        return _cached_project_id
+    if cache_key and cache_key in _cached_project_ids:
+        return _cached_project_ids[cache_key]
     try:
         from openprogram.host.security.safe_http import configured_safe_async_client
         from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
@@ -579,7 +588,8 @@ async def _discover_project_id(headers: dict[str, str], base_url: str) -> str:
                 data = resp.json()
                 project = data.get("cloudaicompanionProject") or ""
                 if project:
-                    _cached_project_id = project
+                    if cache_key:
+                        _cached_project_ids[cache_key] = project
                     return project
     except Exception:
         # No discovered project: the caller proceeds without one.

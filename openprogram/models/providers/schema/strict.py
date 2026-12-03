@@ -71,18 +71,31 @@ _UNSUPPORTED_KEYWORDS: frozenset[str] = frozenset({
 })
 
 
-def contains_open_mapping(schema: Any) -> bool:
-    """Whether a schema contains dynamic object keys that strict cannot preserve.
+# A schema containing only annotations accepts any JSON value. Projecting it
+# into strict mode would require inventing a type the tool never specified.
+_ANNOTATIONS = frozenset({
+    "$schema", "$id", "$comment", "title", "description", "default", "examples",
+    "deprecated", "readOnly", "writeOnly",
+})
+
+
+def requires_tool_passthrough(schema: Any) -> bool:
+    """Whether strict would narrow arbitrary values or dynamic object keys.
 
     Only schema-bearing children are inspected; examples and enum values are data.
     A top-level declared object without additionalProperties keeps the existing
     fixed-field strict conversion, while explicit open keys remain mappings.
     """
     if not isinstance(schema, dict):
-        return False
+        return schema is True
+    if schema.keys() <= _ANNOTATIONS:
+        return True
     types = schema.get("type")
-    is_object = types == "object" or isinstance(types, list) and "object" in types
-    if is_object:
+    if not isinstance(types, list):
+        types = [types]
+    if "array" in types and "items" not in schema:
+        return True
+    if "object" in types:
         additional = schema.get("additionalProperties")
         if additional is True or isinstance(additional, dict):
             return True
@@ -92,14 +105,14 @@ def contains_open_mapping(schema: Any) -> bool:
             return True
     for key in ("properties", "patternProperties", "$defs", "definitions"):
         values = schema.get(key)
-        if isinstance(values, dict) and any(contains_open_mapping(v) for v in values.values()):
+        if isinstance(values, dict) and any(requires_tool_passthrough(v) for v in values.values()):
             return True
     for key in ("items", "additionalProperties", "additionalItems", "not", "if", "then", "else"):
         value = schema.get(key)
-        if contains_open_mapping(value) or isinstance(value, list) and any(contains_open_mapping(v) for v in value):
+        if requires_tool_passthrough(value) or isinstance(value, list) and any(requires_tool_passthrough(v) for v in value):
             return True
     return any(
-        any(contains_open_mapping(v) for v in schema.get(key, []))
+        any(requires_tool_passthrough(v) for v in schema.get(key, []))
         for key in ("anyOf", "oneOf", "allOf")
         if isinstance(schema.get(key), list)
     )
@@ -129,8 +142,8 @@ def fixup_for_strict(schema: dict[str, Any]) -> dict[str, Any]:
     """
     if not isinstance(schema, dict):
         return schema
-    if contains_open_mapping(schema):
-        raise ValueError("strict tool schema cannot preserve dynamic mapping keys")
+    if requires_tool_passthrough(schema):
+        raise ValueError("strict tool schema cannot preserve dynamic mapping keys or arbitrary JSON values")
     out = copy.deepcopy(schema)
     _rewrite_in_place(out)
     if out.get("type") != "object":

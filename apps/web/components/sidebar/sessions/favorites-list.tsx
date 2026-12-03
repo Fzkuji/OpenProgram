@@ -15,7 +15,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/lib/nav/use-app-router";
 import { Reorder } from "framer-motion";
 
 import { type AgenticFunction } from "@/lib/session-store";
@@ -64,7 +64,7 @@ async function persistMeta(meta: FunctionsMeta): Promise<void> {
 
 export function FavoritesList(): React.ReactElement | null {
   const { availableFunctions, programsMeta } = useWindowGlobals();
-  const router = useRouter();
+  const router = useAppRouter();
 
   // Local copy of the favorites order. Mirror it from programsMeta;
   // updates during drag are local-only, persisted on drag end.

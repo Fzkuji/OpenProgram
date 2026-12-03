@@ -224,10 +224,16 @@ url = sys.stdin.read().strip()
 try:
     from playwright.sync_api import sync_playwright
     driver = sync_playwright().start()
-    try:  # the full browser; a runtime may ship without the headless shell
-        browser = driver.chromium.launch(headless=True, channel="chromium")
-    except Exception:
-        browser = driver.chromium.launch(headless=True)
+    browser = None
+    # A downloaded Chromium (the full browser, then the headless shell), else the user's Chrome or Edge.
+    for options in ({"channel": "chromium"}, {}, {"channel": "chrome"}, {"channel": "msedge"}):
+        try:
+            browser = driver.chromium.launch(headless=True, **options)
+            break
+        except Exception:
+            continue
+    if browser is None:
+        raise SystemExit(3)
 except Exception:
     raise SystemExit(3)
 page = browser.new_page()
@@ -246,8 +252,9 @@ def probe_browser(target: ProbeTarget, *, python: str, browsers: Path | None, ti
     counts: clicking it would leave a conversation in the instance. Only visible
     elements count, because the page also holds hidden text fields.
 
-    Returns ``passed``, or ``skipped`` when this runtime has no Chromium to
-    drive, which says nothing about the instance.
+    Returns ``passed``, or ``skipped`` when this computer has no browser to
+    drive (no downloaded Chromium, no Chrome, no Edge), which says nothing
+    about the instance.
     """
     from openprogram.host.security.backend_endpoint import build_owner_auth_url
     from openprogram.host.security.backend_endpoint import read_active_web_access, read_web_token

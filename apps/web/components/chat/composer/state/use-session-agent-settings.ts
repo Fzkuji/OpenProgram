@@ -30,9 +30,14 @@ const readFor = new Map<string, string>();
 export function useSessionAgentSettings(): AgentSettingsState {
   const { sessionId, chatKey } = useBoundChat();
   const key = sessionId ?? chatKey;
-  const own = useSessionStore((s) => (key ? s.agentSettingsBySession[key] : undefined));
   const focused = useSessionStore((s) => !key || key === (s.activeChatKey ?? s.currentSessionId));
-  const global = useSessionStore((s) => s.agentSettings);
+  const hasEntry = useSessionStore((s) => !!(key && s.agentSettingsBySession[key]));
+  const settings = useSessionStore((s) => {
+    const own = key ? s.agentSettingsBySession[key] : undefined;
+    if (own) return own;
+    const isFocused = !key || key === (s.activeChatKey ?? s.currentSessionId);
+    return isFocused || !sessionId ? s.agentSettings : EMPTY;
+  });
   const branchId = useSessionStore((s) => (sessionId ? s.composerSettingsBySession[sessionId]?.active_branch_id ?? null : null));
   const agentId = useSessionStore((s) => (sessionId ? s.conversations[sessionId]?.agent_id ?? null : null));
   // Only an unfocused pane reads again when the epoch moves; a focused one
@@ -40,7 +45,6 @@ export function useSessionAgentSettings(): AgentSettingsState {
   // model or effort change moves it, and the composer re-rendered for it).
   const epoch = useSessionStore((s) => (focused ? null : s.agentSettingsEpoch));
   const shownFor = settingsShownFor(branchId, agentId, epoch ?? useSessionStore.getState().agentSettingsEpoch);
-  const hasEntry = !!own;
   useEffect(() => {
     if (!sessionId) return;
     const needed = settingsReadNeeded(sessionId, focused, hasEntry, shownFor, readFor.get(sessionId));
@@ -49,5 +53,5 @@ export function useSessionAgentSettings(): AgentSettingsState {
     readFor.set(sessionId, shownFor);
     if (needed) void loadSessionAgentSettings(sessionId);
   }, [sessionId, focused, hasEntry, shownFor]);
-  return own ?? (focused || !sessionId ? global : EMPTY);
+  return settings;
 }

@@ -316,7 +316,7 @@ def test_build_runs_fixed_entry_in_private_network_denied_sandbox(
                         lambda app: signing_order.append(("prepare", app)))
 
     def sign_artifact(app):
-        assert browser_probes == [app]
+        assert protocol_checks == [app]
         assert validations == ["registered", "snapshot", "registered", "snapshot"]
         (app / "signature.txt").write_text("signed by trusted controller")
         signing_order.append(("sign", app))
@@ -342,17 +342,14 @@ def test_build_runs_fixed_entry_in_private_network_denied_sandbox(
             }
         ),
     )
-    browser_probes: list[Path] = []
+    protocol_checks: list[Path] = []
     icon_probes: list[Path] = []
     monkeypatch.setattr(
         supervisor,
         "_complete_icon_probe",
         lambda candidate, *_args, **_kwargs: icon_probes.append(candidate),
     )
-    monkeypatch.setattr(
-        supervisor, "_complete_browser_probe",
-        lambda artifact, *_args, **_kwargs: browser_probes.append(artifact),
-    )
+    monkeypatch.setattr(supervisor, "_validate_artifact_protocols", protocol_checks.append)
 
     artifact = supervisor._build_candidate(record, root / "su_supervisor")
     assert signing_order[-1] == ("sign", artifact.path)
@@ -380,7 +377,6 @@ def test_build_runs_fixed_entry_in_private_network_denied_sandbox(
         "UV_OFFLINE",
         "NEXT_TELEMETRY_DISABLED",
         "NPM_CONFIG_AUDIT",
-        "OPENPROGRAM_SELF_UPDATE_DEFER_BROWSER",
         "OPENPROGRAM_SELF_UPDATE_DEFER_ICON_RENDER",
         "OPENPROGRAM_SMOKE_PORT",
         "OPENPROGRAM_SELF_UPDATE_RUNTIME_BASE",
@@ -391,7 +387,8 @@ def test_build_runs_fixed_entry_in_private_network_denied_sandbox(
     assert str(tmp_path / "profile") in profile
     assert str(tmp_path / "electron.zip") in profile
     assert validations == ["registered", "snapshot", "registered", "snapshot"]
-    assert browser_probes == [artifact.path]
+    # The runtime carries no browser, so nothing about one is checked after the build.
+    assert protocol_checks == [artifact.path]
     assert icon_probes == [candidate]
     assert (root / "su_supervisor" / "artifact.json").is_file()
 
@@ -943,7 +940,6 @@ def test_incremental_build_clones_the_installed_app_and_runs_the_partial_entry(t
                             "OPENPROGRAM_SELF_UPDATE_ELECTRON_DIST": str(tmp_path / "electron.zip")}))
     probes = []
     monkeypatch.setattr(supervisor, "_complete_icon_probe", lambda *_a, **_k: probes.append("icon"))
-    monkeypatch.setattr(supervisor, "_complete_browser_probe", lambda *_a, **_k: probes.append("browser"))
     monkeypatch.setattr(supervisor, "_validate_artifact_protocols", lambda _app: probes.append("protocols"))
 
     artifact = supervisor._build_candidate(record, root / "su_supervisor")

@@ -6,7 +6,7 @@ import asyncio
 import os
 import logging
 
-from openprogram.runtime.permissions.modes import DEFAULT_PERMISSION
+from openprogram.runtime.permissions.modes import global_default_permission
 
 from ..control.maintenance import load_maintenance
 from ..control.projection import _optional
@@ -401,7 +401,7 @@ def _replan(store, record, runner, execution):
                     prompt=prompt,
                     authority=authority,
                     permission=dict(
-                        mode=values.get("permission_mode") or DEFAULT_PERMISSION,
+                        mode=values.get("permission_mode") or global_default_permission(),
                         rules=deepcopy(values.get("permission_rules")),
                     ),
                 )
@@ -472,7 +472,7 @@ def replan_permission_snapshot(executions, job):
         ):
             raise ValueError("replan owner changed")
         permission = dict(
-            mode=values.get("permission_mode") or DEFAULT_PERMISSION,
+            mode=values.get("permission_mode") or global_default_permission(),
             rules=values.get("permission_rules"),
         )
         if (

@@ -232,6 +232,20 @@ describe("credentials", () => {
     await view.unmount();
   });
 
+  test("shared company keys show which channel they were added from", async () => {
+    const shared = credential("work", {
+      label: "API key",
+      display_label: "Key ····DZaQ",
+      key_tail: "DZaQ",
+      added_via: "google",
+      added_via_label: { short: "Gemini API", short_zh: "Gemini API" },
+    });
+    serve({ [`GET ${BASE}`]: LIST([shared]) });
+    const { view } = await open();
+    assert.match(row(view, "work").textContent, /Added via Gemini API/);
+    await view.unmount();
+  });
+
   test("the row menu renames, checks, sets aside, moves and removes; only Remove asks", async () => {
     const calls = serve();
     const { view } = await open();
@@ -258,20 +272,20 @@ describe("credentials", () => {
     await view.unmount();
   });
 
-  test("an environment key that cannot be removed here says why", async () => {
-    const env = credential("env:OPENROUTER_API_KEY", { display_label: "OPENROUTER_API_KEY", source: "env", env_var: "OPENROUTER_API_KEY", read_only: true });
-    serve({
+  test("an imported key can be renamed, replaced, and removed in OpenProgram", async () => {
+    const env = credential("env:OPENROUTER_API_KEY", { source: "imported_env", env_var: "OPENROUTER_API_KEY" });
+    const calls = serve({
       [`GET ${BASE}`]: LIST([WORK, env]),
-      [`DELETE ${BASE}/env%3AOPENROUTER_API_KEY`]: { status: 409, body: { error: "Unset OPENROUTER_API_KEY to remove it", env_var: "OPENROUTER_API_KEY" } },
+      [`DELETE ${BASE}/env%3AOPENROUTER_API_KEY`]: { ok: true },
     });
-    globalThis.toasts = [];
     const { view } = await open();
-    const envRow = row(view, "env:OPENROUTER_API_KEY");
-    assert.equal(button(envRow, "Rename"), undefined, "a key read from the environment keeps its name");
-    assert.match(envRow.textContent, /\$OPENROUTER_API_KEY/);
+    const envRow = row(view, env.id);
+    assert.ok(button(envRow, "Rename"));
+    assert.ok(button(envRow, "Replace key"));
+    assert.match(envRow.textContent, /Imported API key/);
     await view.act(() => button(envRow, "Remove…").click());
     await settle(view);
-    assert.deepEqual(globalThis.toasts, ["Unset OPENROUTER_API_KEY to remove it"]);
+    assert.deepEqual(sent(calls, "DELETE"), [["/env%3AOPENROUTER_API_KEY", null]]);
     await view.unmount();
   });
 

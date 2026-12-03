@@ -18,10 +18,10 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Search, X } from "lucide-react";
 
 import { TabFavicon } from "@/components/center-tabs/strip/tab-favicon";
-import { CHECK_SLOT_PAD, itemCls, MENU_PANEL, MENU_SEPARATOR } from "@/components/ui/menu/menu-styles";
+import { CHECK_SLOT_PAD, GROUP_LABEL, itemCls, MENU_NOTE, MENU_PANEL, MENU_SEPARATOR, MENU_TAG } from "@/components/ui/menu/menu-styles";
 import { SolarIcon, SOLAR_BODIES } from "@/components/solar-icons";
 import { ActionMenuKey, MenuIcon, MenuKey, type MenuGlyph, type MenuKeys } from "@/components/ui/menu/menu-parts";
 import { MenuOptionContent } from "@/components/ui/menu/option-content";
@@ -41,6 +41,12 @@ interface ContextMenuItem {
   disabled?: boolean;
   checked?: boolean;
   separatorBefore?: boolean;
+  closeId?: string;
+  closeLabel?: string;
+  badge?: string;
+  sectionTitle?: string;
+  searchPlaceholder?: string;
+  emptyLabel?: string;
   children?: ContextMenuItem[];
 }
 
@@ -232,6 +238,9 @@ function NestedContextMenu({
 function ContextMenuOverlayPage() {
   const params = useSearchParams();
   const panelRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const hydratedRef = useRef(false);
   const initialState = useMemo<MenuState>(() => ({
     items: parseItems(params.get("items")),
     x: Number(params.get("x")) || 0,
@@ -241,16 +250,41 @@ function ContextMenuOverlayPage() {
   }), [params]);
   const [menuState, setMenuState] = useState(initialState);
   const [generation, setGeneration] = useState(0);
+  const [query, setQuery] = useState("");
   const items = menuState.items;
 
-  const firstEnabled = items.findIndex((item) => !item.disabled);
+  const isHydrateStub = items.length === 1 && items[0]?.id === "tablist:hydrate";
+  const searchPlaceholder = items.find((item) => item.searchPlaceholder)?.searchPlaceholder;
+  const emptyLabel = items.find((item) => item.emptyLabel)?.emptyLabel;
+  const searchable = Boolean(searchPlaceholder);
+
+  const visibleItems = useMemo(() => {
+    const base = items.filter((item) => item.id !== "tablist:hydrate");
+    const needle = query.trim().toLowerCase();
+    if (!searchable || !needle) return base;
+    return base.filter((item) =>
+      item.label.toLowerCase().includes(needle)
+      || Boolean(item.description?.toLowerCase().includes(needle)),
+    );
+  }, [items, query, searchable]);
+
+  const firstEnabled = visibleItems.findIndex((item) => !item.disabled);
   const [active, setActive] = useState(firstEnabled < 0 ? 0 : firstEnabled);
   const nested = params.get("cascade") === "1"
     || items.some((item) => Boolean(item.children?.length));
   const requestedWidth = menuState.width || 0;
 
+  useEffect(() => {
+    if (!isHydrateStub || hydratedRef.current) return;
+    hydratedRef.current = true;
+    mainMenuBridge()?.choose("tablist:hydrate", { keepOpen: true });
+  }, [isHydrateStub]);
+
   useEffect(() => mainMenuBridge()?.onUpdate?.((state) => {
-    if (state.reset) setGeneration(value => value + 1);
+    if (state.reset) {
+      setGeneration(value => value + 1);
+      setQuery("");
+    }
     setMenuState(previous => ({
       ...previous,
       ...state,
@@ -259,8 +293,17 @@ function ContextMenuOverlayPage() {
   }), []);
 
   useEffect(() => {
-    setActive(firstEnabled < 0 ? 0 : firstEnabled);
-  }, [firstEnabled, items]);
+    setActive((prev) => {
+      if (visibleItems.length === 0) return 0;
+      if (prev >= 0 && prev < visibleItems.length && !visibleItems[prev]?.disabled) return prev;
+      return firstEnabled < 0 ? 0 : firstEnabled;
+    });
+  }, [firstEnabled, visibleItems]);
+
+  useEffect(() => {
+    if (!searchable) return;
+    searchInputRef.current?.focus();
+  }, [searchable]);
 
   // Theme comes from the opener (query) — same contract as the
   // main-menu overlay page.
@@ -291,9 +334,10 @@ function ContextMenuOverlayPage() {
         // host resize reduce the next measurement by another 48px until the
         // menu becomes an unusable strip. scrollHeight/scrollWidth retain the
         // intrinsic menu size even while the current host clips it.
+        const rawHeight = Math.max(rect.height, panel.scrollHeight);
         mainMenuBridge()?.resize?.({
           width: Math.max(rect.width, panel.scrollWidth),
-          height: Math.max(rect.height, panel.scrollHeight),
+          height: searchable ? Math.min(rawHeight, 460) : rawHeight,
         });
       }
     };
@@ -302,7 +346,7 @@ function ContextMenuOverlayPage() {
     const observer = new ResizeObserver(report);
     observer.observe(panel);
     return () => observer.disconnect();
-  }, [items, nested, requestedWidth]);
+  }, [visibleItems, nested, requestedWidth, searchable]);
 
   const choose = (item: ContextMenuItem) => {
     if (item.disabled) return;
@@ -313,10 +357,11 @@ function ContextMenuOverlayPage() {
   useEffect(() => {
     if (nested) return;
     const step = (from: number, dir: 1 | -1) => {
+      if (visibleItems.length === 0) return 0;
       // Next enabled row, wrapping.
-      for (let n = 1; n <= items.length; n += 1) {
-        const i = (from + dir * n + items.length * n) % items.length;
-        if (!items[i]?.disabled) return i;
+      for (let n = 1; n <= visibleItems.length; n += 1) {
+        const i = (from + dir * n + visibleItems.length * n) % visibleItems.length;
+        if (!visibleItems[i]?.disabled) return i;
       }
       return from;
     };
@@ -326,13 +371,21 @@ function ContextMenuOverlayPage() {
         close();
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
-        setActive((i) => step(i, 1));
+        setActive((i) => {
+          const next = step(i, 1);
+          rowRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
+          return next;
+        });
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        setActive((i) => step(i, -1));
+        setActive((i) => {
+          const next = step(i, -1);
+          rowRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
+          return next;
+        });
       } else if (e.key === "Enter") {
         e.preventDefault();
-        const item = items[active];
+        const item = visibleItems[active];
         if (item) choose(item);
       }
     };
@@ -349,7 +402,7 @@ function ContextMenuOverlayPage() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", onDown);
     };
-  }, [active, items, nested]);
+  }, [active, visibleItems, nested]);
 
   if (nested) {
     return (
@@ -363,41 +416,23 @@ function ContextMenuOverlayPage() {
     );
   }
 
-  return (
-    // The view is 24px (gutter) wider/taller than the panel on every side
-    // for the drop shadow. Pin the panel top-LEFT at the gutter offset —
-    // main.js places the view so the panel's top-left lands on the anchor.
-    // Deliberately no right/bottom: the box must not constrain the panel's
-    // intrinsic size, since that size is what gets measured and reported.
-    <div
-      style={{
-        position: "absolute",
-        top: 24,
-        left: 24,
-        display: "flex",
-        justifyContent: "flex-start",
-        alignItems: "flex-start",
-      }}
-    >
-      {/* Generic menus keep their intrinsic width unless the caller supplies
-         a finite width. Bookmark folders use the finite form so imported
-         titles truncate instead of expanding the overlay. */}
-      <div
-        ref={panelRef}
-        className={MENU_PANEL}
-        style={{
-          width: requestedWidth || "max-content",
-          minWidth: 180,
-          maxWidth: requestedWidth ? "calc(100vw - 48px)" : undefined,
-          maxHeight: "calc(100vh - 48px)",
-          overflowY: "auto",
-        }}
-        role="menu"
-      >
-        {items.map((item, i) => (
+  const rowsBody = (
+    <>
+      {searchable && visibleItems.length === 0 && !isHydrateStub ? (
+        <div className={MENU_NOTE} style={{ padding: "12px 8px", textAlign: "center" }}>
+          {emptyLabel ?? "No matching tabs"}
+        </div>
+      ) : null}
+      {visibleItems.map((item, i) => {
+        const showSection = Boolean(item.sectionTitle) && (!searchable || !query.trim());
+        return (
           <div key={item.id}>
             {item.separatorBefore ? <div className={MENU_SEPARATOR} /> : null}
+            {showSection ? (
+              <div className={GROUP_LABEL}>{item.sectionTitle}</div>
+            ) : null}
             <div
+              ref={(node) => { rowRefs.current[i] = node; }}
               role={typeof item.checked === "boolean" ? "menuitemcheckbox" : "menuitem"}
               aria-checked={item.checked}
               aria-disabled={item.disabled || undefined}
@@ -426,12 +461,95 @@ function ContextMenuOverlayPage() {
               >
                 {item.label}
               </span>
+              {item.badge ? <span className={MENU_TAG}>{item.badge}</span> : null}
               <ItemKeys item={item} />
-              <ItemCheck item={item} /></>}
-
+              <ItemCheck item={item} />
+              {item.closeId ? (
+                <button
+                  type="button"
+                  aria-label={item.closeLabel ?? "Close"}
+                  title={item.closeLabel ?? "Close"}
+                  className="ml-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-text-muted hover:bg-bg-hover hover:text-text-bright"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    mainMenuBridge()?.choose(item.closeId!, { keepOpen: true });
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              ) : null}</>}
             </div>
           </div>
-        ))}
+        );
+      })}
+    </>
+  );
+
+  return (
+    // The view is 24px (gutter) wider/taller than the panel on every side
+    // for the drop shadow. Pin the panel top-LEFT at the gutter offset —
+    // main.js places the view so the panel's top-left lands on the anchor.
+    // Deliberately no right/bottom: the box must not constrain the panel's
+    // intrinsic size, since that size is what gets measured and reported.
+    <div
+      style={{
+        position: "absolute",
+        top: 24,
+        left: 24,
+        display: "flex",
+        justifyContent: "flex-start",
+        alignItems: "flex-start",
+      }}
+    >
+      {/* Generic menus keep their intrinsic width unless the caller supplies
+         a finite width. Bookmark folders use the finite form so imported
+         titles truncate instead of expanding the overlay. */}
+      <div
+        ref={panelRef}
+        className={MENU_PANEL}
+        style={{
+          width: requestedWidth || "max-content",
+          minWidth: 180,
+          maxWidth: requestedWidth ? "calc(100vw - 48px)" : undefined,
+          maxHeight: searchable ? "min(440px, calc(100vh - 48px))" : "calc(100vh - 48px)",
+          overflowY: searchable ? "hidden" : "auto",
+        }}
+        role="menu"
+      >
+        {searchable ? (
+          <>
+            <div className="mb-1 flex items-center gap-1.5 border-b border-[var(--border)] px-1.5 pb-1.5 pt-1">
+              <Search size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={searchPlaceholder}
+                aria-label={searchPlaceholder}
+                className="min-w-0 flex-1 bg-transparent text-fs-sm text-text-bright placeholder:text-text-muted outline-none"
+              />
+              {query ? (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-text-muted hover:text-text-bright"
+                  onClick={() => {
+                    setQuery("");
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              ) : null}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto" style={{ maxHeight: "340px" }}>
+              {rowsBody}
+            </div>
+          </>
+        ) : (
+          rowsBody
+        )}
       </div>
     </div>
   );

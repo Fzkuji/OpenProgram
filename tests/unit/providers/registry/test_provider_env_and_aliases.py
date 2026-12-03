@@ -78,10 +78,21 @@ def test_resolve_provider_key_returns_none_when_google_vertex_context_is_incompl
     assert env_api_keys.resolve_provider_key("google-vertex") is None
 
 
-def test_resolve_provider_key_detects_bedrock_credentials(monkeypatch) -> None:
+def test_resolve_provider_key_detects_bedrock_credentials(monkeypatch, tmp_path) -> None:
+    credentials = tmp_path / "credentials"
+    credentials.write_text("[default]\naws_access_key_id = AKID\naws_secret_access_key = s\n")
+    config = tmp_path / "config"
+    config.write_text("[profile sso]\nsso_start_url = https://example.awsapps.com/start\n")
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_BEARER_TOKEN_BEDROCK"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
     monkeypatch.setenv("AWS_PROFILE", "default")
 
     assert env_api_keys.resolve_provider_key("amazon-bedrock") == "<authenticated>"
+    # a profile Bedrock refuses (SSO) is no credential
+    monkeypatch.setenv("AWS_PROFILE", "sso")
+    assert env_api_keys.resolve_provider_key("amazon-bedrock") is None
 
 
 def test_resolve_provider_key_reads_the_auth_store(monkeypatch) -> None:

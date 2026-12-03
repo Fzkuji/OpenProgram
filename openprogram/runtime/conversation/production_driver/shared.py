@@ -220,7 +220,7 @@ def normalize_agent_turn_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(request, Mapping):
             raise AgentDriverError("invalid_input", "chat input requires a request object")
         request = _json_safe(copy.deepcopy(dict(request)))
-        from openprogram.runtime.agent.turn_request import TurnRequest
+        from openprogram.runtime.agent.turns.request import TurnRequest
 
         request_fields = frozenset(field.name for field in fields(TurnRequest))
         if set(request) - request_fields:
@@ -300,7 +300,7 @@ class AgentActivationService:
         # The resolver is an external durable-input boundary. Copy the full
         # payload before constructing the mutable TurnRequest so later changes
         # to a cache or transport object cannot alter the admitted turn.
-        from openprogram.runtime.agent.turn_request import TurnRequest
+        from openprogram.runtime.agent.turns.request import TurnRequest
 
         envelope = normalize_agent_turn_payload(payload)
         if envelope["kind"] != "chat":
@@ -623,7 +623,7 @@ class CanonicalAgentAdapter:
     @staticmethod
     def payload_for(request: Any) -> dict[str, Any]:
         """Build the strict durable chat envelope from a TurnRequest."""
-        from openprogram.runtime.agent.turn_request import INHERIT_PARENT
+        from openprogram.runtime.agent.turns.request import INHERIT_PARENT
 
         inherit_parent = getattr(request, "branch_from", None) is INHERIT_PARENT
         values = asdict(request) if is_dataclass(request) else dict(request)
@@ -653,7 +653,7 @@ class CanonicalAgentAdapter:
         # ``<user_msg_id>_reply`` rule. Without them an interrupted turn
         # could never continue from its checkpoint.
         from openprogram.runtime.conversation.session_settings.branch_config import freeze_branch_request
-        from openprogram.runtime.agent.turn_request import INHERIT_PARENT
+        from openprogram.runtime.agent.turns.request import INHERIT_PARENT
         values = asdict(request) if is_dataclass(request) else dict(request)
         # asdict deep-copies sentinels. Keep omission distinct from an
         # explicitly selected predecessor, as the durable envelope does.

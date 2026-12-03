@@ -9,7 +9,7 @@
   <li class="via">Worker 启动后预热了 SDK 和轮次模块</li>
   <li class="flow-end"><strong>第一轮</strong><small>到达模型的速度和之后的轮次一样</small></li>
 </ol>
-<p class="note">代码：<code translate="no">interfaces/server/prewarm.py</code>；<code translate="no">operations/worker/runner.py</code> <code translate="no">_warm_providers</code>；<code translate="no">interfaces/cli/commands/providers/parser.py</code>；<code translate="no">interfaces/cli/application.py</code> <code translate="no">_needs_first_run_setup</code>；<code translate="no">models/auth/store.py</code> <code translate="no">stored_providers</code>；<code translate="no">programs/tools/web/pdf.py</code> <code translate="no">_tool_check_fn</code>。测试：<code translate="no">tests/component/core/test_startup_latency.py</code>。</p>
+<p class="note">代码：<code translate="no">interfaces/server/prewarm.py</code>；<code translate="no">operations/worker/runner.py</code> <code translate="no">_warm_providers</code>；<code translate="no">interfaces/cli/commands/providers/parser.py</code>；<code translate="no">interfaces/cli/application.py</code> <code translate="no">_needs_first_run_setup</code>；<code translate="no">models/auth/store.py</code> <code translate="no">list_pools</code>；<code translate="no">programs/tools/web/pdf.py</code> <code translate="no">_tool_check_fn</code>。测试：<code translate="no">tests/component/core/test_startup_latency.py</code>。</p>
 
 <h2 id="measured">测了什么</h2>
 <p>隔离的试运行 Worker（<code translate="no">OPENPROGRAM_TRIAL=1</code>，独立数据目录和端口，试运行假模型），每轮重新启动，改动前后的代码树交替运行。测量期间机器负载一直在 50 到 115，单次结果相差可达一倍，表中是每个代码树 12 次 TUI 启动和 5 次 Worker 启动的中位数。</p>
@@ -17,7 +17,7 @@
 <thead><tr><th scope="col">路径</th><th scope="col">改动前</th><th scope="col">改动后</th><th scope="col">原因</th></tr></thead>
 <tbody>
 <tr><th scope="row">构建 CLI 解析器</th><td>有目录缓存 0.2–0.27 秒；没有缓存 2.6 秒</td><td>0.09 秒</td><td><code translate="no">providers/parser.py</code> 为了参数定义导入 <code translate="no">providers/keys.py</code>，后者导入 <code translate="no">models.listing</code> 并读取 models.dev 目录，没有缓存时还要联网下载。每个命令都会构建完整解析器</td></tr>
-<tr><th scope="row">首次运行检查</th><td>为每个已知 Provider 读取目录</td><td>只读已保存的密钥文件</td><td><code translate="no">store.get</code> 要经目录解析公司别名；检查改为对有文件的 Provider 调 <code translate="no">store.stored</code></td></tr>
+<tr><th scope="row">首次运行检查</th><td>为每个已知 Provider 读取目录</td><td>检查该配置的凭据列表</td><td><code translate="no">store.list_pools()</code> 判断是否打开设置向导时也会计入已导入的密钥和厂商共享密钥。首次收集凭据时读取<a href="../../providers/auth/api-key-resolution-unification.zh.html">本地目录</a>。</td></tr>
 <tr><th scope="row">TUI：CLI 到启动 Node，Worker 运行中</th><td>2.2 秒</td><td>1.2 秒</td><td>上面两项</td></tr>
 <tr><th scope="row">TUI 首帧，Worker 运行中</th><td>3.2 秒</td><td>2.0 秒</td><td>启动 Node 之后的 Ink 渲染没有变</td></tr>
 <tr><th scope="row">Worker 启动后第一轮，到发出模型请求</th><td>3.9 秒；负载较低的一次为 1.14 秒</td><td>0.84 秒；0.76 秒</td><td>轮次上的一次性导入：OpenAI SDK 0.44 秒、其 resources 0.19 秒；computer use 检查用的 AppKit、ApplicationServices 和 ScreenCaptureKit 0.12 秒；PDF 工具可用性检查用的 pypdf 0.07 秒。对这一轮采样：改动前忙 0.95 秒，改动后 0.24 秒</td></tr>

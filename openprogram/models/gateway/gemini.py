@@ -246,10 +246,11 @@ def parse_request(body: Any, model_name: str, stream: bool) -> tuple[Model, Cont
     effort = asked or (_effort(config.get("thinkingConfig")) if isinstance(config.get("thinkingConfig"), dict) else None)
     options = SimpleStreamOptions(
         max_tokens=config.get("maxOutputTokens") if isinstance(config.get("maxOutputTokens"), int) else None,
-        temperature=config.get("temperature") if isinstance(config.get("temperature"), (int, float)) else None,
+        temperature=cv.temperature(model, config.get("temperature")),
         tool_choice=choice,
         reasoning=cv.reasoning_level(model, effort) if effort else None,
         response_format=response_format,
+        stop=cv.stop_list(config.get("stopSequences")),
     )
     context = Context(system_prompt=system or None, messages=messages, tools=tools)
     return model, context, options, stream
@@ -430,10 +431,11 @@ def count_tokens(body: Any) -> dict[str, int]:
     return {"totalTokens": cv.estimate_tokens(texts, images)}
 
 
-def models_body() -> dict[str, Any]:
+def models_body(agent: str = "") -> dict[str, Any]:
     from .conversion import enabled_model_refs
+    from .model_information import shown_rows
     out = []
-    for row in enabled_model_refs():
+    for row in shown_rows(agent, enabled_model_refs()):
         entry: dict[str, Any] = {"name": f"models/{row['id']}", "displayName": row.get("name") or row["id"],
                                  "description": f"{row.get('name') or row['id']} via OpenProgram",
                                  "supportedGenerationMethods": list(_GENERATE)}

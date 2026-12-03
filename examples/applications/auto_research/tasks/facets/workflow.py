@@ -22,7 +22,7 @@ from pathlib import Path
 
 from openprogram import Agent, Context
 from openprogram.models.providers.structured_output import JsonSchemaOutput
-from openprogram.runtime.agent.call_state import check_cancelled
+from openprogram.runtime.agent.scopes.state import check_cancelled
 
 from auto_research.tasks.citations import sources
 from auto_research.tasks.ideas import workflow as ideas_wf

@@ -63,3 +63,16 @@ def test_shipped_applications_describe_themselves():
         assert found["description"].endswith("."), directory
         assert found["icon"], directory
     assert identity.identity(REPO / "openprogram" / "programs" / "applications" / "browser")["title"] == "Browser"
+
+
+def test_an_application_may_give_its_title_and_description_in_chinese(tmp_path):
+    (tmp_path / "__init__.py").write_text(
+        'TITLE = "Shop"\nDESCRIPTION = "Sells things."\nTITLE_ZH = "商店"\nDESCRIPTION_ZH = "卖东西。"\n')
+    assert identity.identity(tmp_path) == {"title": "Shop", "description": "Sells things.", "icon": "",
+                                           "title_zh": "商店", "description_zh": "卖东西。"}
+    manifest = tmp_path / "app"
+    manifest.mkdir()
+    (manifest / "application.json").write_text(json.dumps(
+        {"id": "local.shop", "title": "Shop", "title_zh": "商店", "description_zh": "卖东西。"}))
+    found = identity.identity(manifest)
+    assert found["title_zh"] == "商店" and found["description_zh"] == "卖东西。"

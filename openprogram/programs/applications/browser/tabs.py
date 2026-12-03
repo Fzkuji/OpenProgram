@@ -941,7 +941,7 @@ class Driver:
         """The named tab, else the one this agent used last, else its conversation's, else the focused one.
 
         A turn no window is attached to stops before the focused one: that tab is whatever the user is doing."""
-        from openprogram.runtime.agent.turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         from openprogram.runtime.permissions.identity import detached_from_window
 
         detached = detached_from_window(get_turn_request())
@@ -1196,7 +1196,10 @@ class Driver:
         """One Playwright for the thread: it serves the App's connection and the driver's own browser."""
         if self._playwright is None:
             from playwright.sync_api import sync_playwright
-            self._playwright = sync_playwright().start()
+            from openprogram.host.resources import background_browser
+            # The driver reads its browsers' folder once, here.
+            with background_browser.driver_environment():
+                self._playwright = sync_playwright().start()
         return self._playwright
 
     def _disconnect(self) -> None:
@@ -1973,7 +1976,7 @@ def _note_opened(tab: Tab, session: str = "") -> None:
     from .pages import BrowserResourceStore
     conversation = _conversation(session) or str(_VIEWER.get() or "").split("/", 1)[0]
     if conversation:
-        from openprogram.runtime.agent.turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         from openprogram.runtime.execution.run_control import get_current_execution_id
         from openprogram.runtime.permissions.identity import ends_with_its_run
         # Only a run that starts clean and ends with its answer is named: its pages close with it.

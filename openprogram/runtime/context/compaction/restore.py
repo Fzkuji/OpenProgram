@@ -32,7 +32,7 @@ PLAN_TOKENS = 6_000
 MAX_PATHS = 30
 
 READ_TOOLS = frozenset({"read"})
-WRITE_TOOLS = frozenset({"write", "edit"})
+WRITE_TOOLS = frozenset({"write", "edit", "apply_patch"})
 #: Metadata key of the path lists on a summary node.
 RESTORED_FILES = "restored_files"
 #: The sections Programs add after the plan, in order: ``(heading, read)``
@@ -99,6 +99,35 @@ def _path_of(call) -> str:
     return str(args.get("file_path") or args.get("path") or "").strip()
 
 
+_PATCH_HEADERS = (
+    "*** Update File:",
+    "*** Add File:",
+    "*** Delete File:",
+    "*** Move to:",
+)
+
+
+def _paths_of(call) -> list[str]:
+    if call.name == "apply_patch":
+        args = _args(call)
+        patch_text = args.get("patch") or args.get("input") or ""
+        if not patch_text and isinstance(call.input, str):
+            patch_text = call.input
+        paths: list[str] = []
+        for line in str(patch_text).splitlines():
+            stripped = line.strip()
+            for prefix in _PATCH_HEADERS:
+                if stripped.startswith(prefix):
+                    p = stripped[len(prefix):].strip()
+                    if p:
+                        paths.append(p)
+                    break
+        if paths:
+            return paths
+    single = _path_of(call)
+    return [single] if single else []
+
+
 def file_lists(calls: Iterable, covers: Iterable[str], previous: Optional[dict]) -> dict:
     """Paths read and changed in the covered turns, after the previous
     summary's own lists; each list keeps its ``MAX_PATHS`` latest."""
@@ -109,15 +138,13 @@ def file_lists(calls: Iterable, covers: Iterable[str], previous: Optional[dict])
         owner = call.caller or call.id
         if owner not in covered and call.id not in covered:
             continue
-        path = _path_of(call)
-        if not path:
-            continue
         target = modified if call.name in WRITE_TOOLS else read if call.name in READ_TOOLS else None
         if target is None:
             continue
-        if path in target:
-            target.remove(path)
-        target.append(path)
+        for path in _paths_of(call):
+            if path in target:
+                target.remove(path)
+            target.append(path)
     return {"read": read[-MAX_PATHS:], "modified": modified[-MAX_PATHS:]}
 
 

@@ -12,7 +12,9 @@ the conversation whole. ``generate: false`` is a warmup: it is answered
 ``response.created`` and ``response.completed`` with no reply, and kept.
 ``response.interrupt`` ends the turn in flight as ``incomplete``. At most
 ``PENDING`` frames wait behind a turn; one more closes the socket with an
-error frame.
+error frame. Beside Codex's ChatGPT sign-in (``codex_beside.py``) a turn on
+one of ChatGPT's own models goes on to OpenAI as the same turn's POST would,
+with the whole conversation, and its events come back a frame each.
 """
 from __future__ import annotations
 
@@ -57,12 +59,34 @@ def _input_items(raw: Any) -> Optional[list[Any]]:
     return list(raw) if isinstance(raw, list) else None
 
 
+#: A turn the gateway passes on rather than serves (Codex beside its ChatGPT
+#: sign-in, ``codex_beside.relay``): given the whole body, it answers the
+#: upstream reply, whose server-sent events go back one frame each.
+Relay = Callable[[dict[str, Any]], Awaitable[Any]]
+
+
+async def _sse_data(chunks: Any) -> Any:
+    """The ``data`` of each server-sent event in a stream of byte chunks."""
+    buffer = b""
+    async for chunk in chunks:
+        buffer += chunk.replace(b"\r\n", b"\n")
+        while b"\n\n" in buffer:
+            event, buffer = buffer.split(b"\n\n", 1)
+            lines = [line[5:].lstrip(b" ") for line in event.split(b"\n") if line.startswith(b"data:")]
+            if lines:
+                yield b"\n".join(lines).decode("utf-8", "replace")
+    lines = [line[5:].lstrip(b" ") for line in buffer.split(b"\n") if line.startswith(b"data:")]
+    if lines:
+        yield b"\n".join(lines).decode("utf-8", "replace")
+
+
 class ResponsesSocket:
     """One client's socket: the replies it keeps and the turn in flight."""
 
-    def __init__(self, send: Send, harness: str) -> None:
+    def __init__(self, send: Send, harness: str, relay: Optional[Relay] = None) -> None:
         self.send = send
         self.harness = harness
+        self.relay = relay
         self.held: "OrderedDict[str, list[Any]]" = OrderedDict()
         self.ids: list[str] = []
 
@@ -103,8 +127,62 @@ class ResponsesSocket:
         body = {k: v for k, v in frame.items() if k not in {"type", "previous_response_id", "generate"}}
         body["input"] = prior + fresh
         body["stream"] = True
+        from . import codex_app
+        # Codex's turns in flight, for the Codex app's restarts
+        end = codex_app.note_request(self.harness)
+        try:
+            await self._reply(body)
+        finally:
+            end()
+
+    async def _passed_on(self, body: dict[str, Any]) -> None:
+        """A turn on the model's own backend (:data:`Relay`): its events as they come."""
+        try:
+            upstream = await self.relay(body)
+        except GatewayError as error:
+            await self.send(_gateway_error_frame(error))
+            return
+        if upstream.status >= 400:
+            data = b"".join([chunk async for chunk in upstream.body])
+            try:
+                detail = json.loads(data)
+            except ValueError:
+                detail = None
+            error = (detail.get("error") if isinstance(detail, dict) else None) or {}
+            if not isinstance(error, dict):
+                error = {"message": str(error)}
+            await self.send(json.dumps({"type": "error", "status": upstream.status, "error": {
+                "type": error.get("type") or "upstream_error", "code": error.get("code"),
+                "message": error.get("message") or data.decode("utf-8", "replace")[:2000],
+                "param": error.get("param")}}, ensure_ascii=False))
+            return
+        response_id, output = None, None
+        async for data in _sse_data(upstream.body):
+            if data == "[DONE]":
+                continue
+            try:
+                event = json.loads(data)
+            except ValueError:
+                continue
+            kind = event.get("type") if isinstance(event, dict) else None
+            if kind == "response.created":
+                response_id = (event.get("response") or {}).get("id")
+                if response_id:
+                    self.ids.append(response_id)
+            elif kind == "response.completed":
+                output = (event.get("response") or {}).get("output") or []
+            await self.send(data)
+        if response_id and output is not None:
+            self.keep(response_id, body["input"] + output)
+
+    async def _reply(self, body: dict[str, Any]) -> None:
         from . import responses
         from .stream import UpstreamCall
+        if self.relay is not None:
+            from .codex_beside import ours
+            if not ours(body.get("model")):
+                await self._passed_on(body)
+                return
         try:
             parsed = responses.parse_request(body)
             call = await responses.open_call(parsed, lambda ctx: UpstreamCall.open(
@@ -134,13 +212,14 @@ def interrupt_reply(kind: str, response_id: str) -> str:
     return json.dumps({"type": kind, "response_id": response_id})
 
 
-async def serve(websocket, harness: str) -> None:
+async def serve(websocket, harness: str, relay: Optional[Relay] = None) -> None:
     """Read frames until the client goes; one turn runs at a time, and a
-    frame that comes during it waits, except ``response.interrupt``."""
+    frame that comes during it waits, except ``response.interrupt``. With
+    ``relay``, a turn on a model that isn't OpenProgram's is passed on."""
     from starlette.websockets import WebSocketDisconnect
 
     await websocket.accept()
-    socket = ResponsesSocket(websocket.send_text, harness)
+    socket = ResponsesSocket(websocket.send_text, harness, relay)
     inbox: asyncio.Queue = asyncio.Queue()
     queued: list[Any] = []
 

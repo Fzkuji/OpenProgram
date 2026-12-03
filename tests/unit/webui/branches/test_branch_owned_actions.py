@@ -150,7 +150,7 @@ def test_a_goal_reads_and_checks_in_on_its_own_branch(two_branches, monkeypatch)
 
 def test_a_goal_records_the_branch_it_was_started_on(two_branches):
     from openprogram.programs.tools.planning.goal import chat
-    from openprogram.runtime.agent.turn_request import TurnRequest, reset_turn_request, set_turn_request
+    from openprogram.runtime.agent.turns.request import TurnRequest, reset_turn_request, set_turn_request
 
     h = two_branches
     assert chat._starting_branch(h.sid) == h.a

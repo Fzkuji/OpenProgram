@@ -10,11 +10,11 @@ import { api } from "@/lib/net/api";
 
 export function useModelAvailability() {
   const { text } = useTranslation();
-  const { data: enabledModels } = useQuery({
+  const { data: noEnabledModels = false } = useQuery({
     // The picker's read of the same address: one request serves both.
     queryKey: PICKER_QUERY_KEY,
     queryFn: api.listPickerModels,
-    select: (picker) => picker.models,
+    select: (picker) => (picker.models ?? []).length === 0,
   });
   const promptNeedModel = useCallback(() => {
     showToast(
@@ -33,7 +33,7 @@ export function useModelAvailability() {
   }, [text]);
 
   return {
-    noEnabledModels: (enabledModels ?? []).length === 0,
+    noEnabledModels,
     promptNeedModel,
   };
 }

@@ -30,7 +30,7 @@ class Policy:
 
 
 def _read_policy() -> Policy:
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.state.config import read_config
     settings = read_config().get("computer_use") or {}
     listed = settings.get("refused_apps")

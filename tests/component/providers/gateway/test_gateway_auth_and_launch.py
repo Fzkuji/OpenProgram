@@ -58,6 +58,20 @@ def test_gateway_key_is_accepted_only_on_gateway_paths(guarded) -> None:
         assert remote.get("/gateway/openai/v1/models", headers={"Authorization": f"Bearer {key}"}).status_code == 200
 
 
+def test_self_proof_is_answered_without_a_key_and_says_nothing_else(guarded) -> None:
+    from openprogram.models.gateway import self_proof
+
+    app, _ = guarded
+    url, nonce = self_proof.ask("/gateway/openai/v1")
+    with TestClient(app, base_url="http://127.0.0.1:18100", client=("192.168.1.9", 50000)) as remote:
+        reply = remote.get(url)
+        assert reply.status_code == 200 and self_proof.answers_as_self(200, reply.json(), nonce)
+        assert set(reply.json()) == {"name", "self"}
+        # no nonce, or another path: still the key
+        assert remote.get("/gateway/openai/v1").status_code == 401
+        assert remote.get("/gateway/openai/v1/models?self=abc").status_code == 401
+
+
 def test_gateway_key_survives_and_is_private(state_dir) -> None:
     from openprogram.models.gateway.keys import gateway_key, verify_gateway_key
 

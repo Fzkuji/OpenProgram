@@ -1,4 +1,5 @@
 import type { MarkedExtension } from "marked";
+import { callouts } from "./callouts.ts";
 import { cjkBlocks } from "./cjk-blocks.ts";
 import { cjkEmphasis } from "./cjk-emphasis.ts";
 import { cjkLinks } from "./cjk-links.ts";
@@ -19,6 +20,8 @@ import { spacedPathLinks } from "./spaced-path-links.ts";
  *   - spaced-path-links: `[name](/a path/with spaces.pptx)`;
  *   - cjk-blocks: `##标题`, `1.第一项`, `-第一项`;
  *   - codex-directives: the Codex app's `:codex-file-citation{…}` and
- *     `::code-comment{…}` as file links and text.
+ *     `::code-comment{…}` as file links and text;
+ *   - callouts: Obsidian's `> [!note] title` (and GitHub's `> [!NOTE]`)
+ *     as a titled, tinted box instead of a quote starting with `[!note]`.
  */
-export const proseMarkdown: MarkedExtension[] = [cjkEmphasis, cjkLinks, spacedPathLinks, cjkBlocks, codexDirectives];
+export const proseMarkdown: MarkedExtension[] = [cjkEmphasis, cjkLinks, spacedPathLinks, cjkBlocks, codexDirectives, callouts];

@@ -1,13 +1,12 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
-import { AGENTS_KEY, readAgents } from "@/lib/agents/agents-query";
+import { AGENTS_KEY, readAgents, useAgents } from "@/lib/agents/agents-query";
 import { BotIcon, CheckIcon, MessageCircleIcon, PlusIcon, SearchIcon, SettingsIcon } from "@/components/animated-icons";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ManageEmptyState, ManagePageHeader, managePageStyles } from "@/components/ui/manage-page";
-import { isAbort, readUntilAnswered } from "@/lib/abilities/kept-read";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SECTION_BAR } from "@/components/ui/capsule";
 import { Button } from "@/components/ui/button";
@@ -20,7 +19,7 @@ import { useTranslation } from "@/lib/i18n";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { startAgentConversation } from "@/lib/agents/start-conversation";
 import settingsStyles from "../settings/settings-page.module.css";
-import { AgentAvatar } from "./agent-avatar";
+import { AgentAvatar, HoverLiveSlot } from "./agent-avatar";
 import { AgentButton } from "./agent-controls";
 import { RailBadge, RailGroupLabel, RailItem, RailSearch, RailSplit, RailToggle, SecondaryRail } from "@/components/ui/secondary-rail";
 import { Input } from "@/components/ui/input";
@@ -49,10 +48,10 @@ function errorMessage(error: unknown) { return error instanceof Error ? error.me
 export function AgentsPage() {
   const { text } = useTranslation();
   const queryClient = useQueryClient();
-  // The list the shell (or a prefetch, or an earlier visit) already read
-  // draws at once; the page reads it again behind it.
-  const [initialRows] = useState(() => queryClient.getQueryData<Agent[]>(AGENTS_KEY)?.map(normalizeAgent));
-  const [agents, setAgents] = useState<Agent[]>(() => initialRows ?? []);
+  // One shared list for Agents, the sidebar, and the composer chip; React
+  // Query keeps it warm and refreshes on the Worker's `agents` topic.
+  const { data: rawAgents, isPending: agentsPending } = useAgents();
+  const agents = useMemo(() => (rawAgents ?? []).map(normalizeAgent), [rawAgents]);
   const [baseline, setBaseline] = useState<Agent | null>(null);
   const [draft, setDraft] = useState<Agent | null>(null);
   const [tab, setTab] = useState<TabId>("overview");
@@ -62,7 +61,7 @@ export function AgentsPage() {
   const reduceMotion = useReducedMotion();
   const [search, setSearch] = useState("");
   // True only until the first list arrives; nothing is drawn in its place.
-  const [loading, setLoading] = useState(() => initialRows === undefined);
+  const loading = agentsPending && rawAgents === undefined;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
   const [pending, setPending] = useState<PendingAction | null>(null);
@@ -102,51 +101,57 @@ export function AgentsPage() {
     return () => window.removeEventListener("beforeunload", prevent);
   }, [dirty]);
 
-  const applyAgent = useCallback((raw: Agent, restore = false) => {
+  const updateCachedAgents = useCallback((updater: (rows: Agent[]) => Agent[]) => {
+    queryClient.setQueryData<Agent[]>(AGENTS_KEY, (prev) => updater((prev ?? []).map(normalizeAgent)));
+  }, [queryClient]);
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const applyAgent = useCallback((raw: Agent, restore = false, keepTab = false) => {
     const saved = normalizeAgent(clone(raw));
-    setAgents((rows) => rows.map((agent) => agent.id === saved.id ? saved : agent));
     const cached = restore ? cachedDrafts.get(saved.id) : undefined;
     if (cached && changed(cached.draft, cached.baseline)) {
       setBaseline(clone(cached.baseline)); setDraft(clone(cached.draft)); setTab(cached.tab);
       setConflict(saved.revision !== cached.baseline.revision ? saved : null);
     } else {
-      setBaseline(saved); setDraft(clone(saved)); setTab("overview"); setConflict(null);
-      cachedDrafts.set(saved.id, { draft: clone(saved), baseline: clone(saved), tab: "overview" });
+      const nextTab = keepTab ? tabRef.current : "overview";
+      setBaseline(saved); setDraft(clone(saved));
+      if (!keepTab) setTab("overview");
+      setConflict(null);
+      cachedDrafts.set(saved.id, { draft: clone(saved), baseline: clone(saved), tab: nextTab });
     }
     setNotice(null); lastSelected = saved.id;
   }, []);
   const showRows = useCallback((rows: Agent[], preferredId?: string) => {
-    setAgents(rows);
     const next = rows.find((agent) => agent.id === (preferredId || lastSelected)) || rows.find((agent) => agent.default) || rows[0];
     if (next) applyAgent(next, true);
     else { setDraft(null); setBaseline(null); setConflict(null); lastSelected = ""; }
   }, [applyAgent]);
-  // A read after a change here always asks again.
+  // A read after a mutation here always asks the server again.
   const loadAgents = useCallback(async (preferredId?: string) => {
-    const saved = (await jsonFetch<{ agents: Agent[] }>("/api/agents")).agents;
+    const saved = await queryClient.fetchQuery({ queryKey: AGENTS_KEY, queryFn: readAgents, staleTime: 0 });
     if (!mounted.current) return;
     showRows(saved.map(normalizeAgent), preferredId);
-  }, [showRows]);
-  // Everything else that names an Agent (the composer chip, a message, a
-  // binding row) reads the shared list, so a save here shows there at once.
-  useEffect(() => { if (agents.length) queryClient.setQueryData(AGENTS_KEY, agents); }, [agents, queryClient]);
-  // Opening: the kept list is selected at once, then the list is read again
-  // (sharing the request the shell's own list sends as the page opens). A
-  // failed read keeps what is shown and is tried again quietly.
+  }, [queryClient, showRows]);
+  const draftIdRef = useRef("");
+  draftIdRef.current = draft?.id ?? "";
+  const baselineRevRef = useRef<number | null>(null);
+  baselineRevRef.current = baseline?.revision ?? null;
+  const conflictRevRef = useRef<number | null>(null);
+  conflictRevRef.current = conflict?.revision ?? null;
+  // Select the initial agent when the shared list lands, and fold in live WS
+  // updates for the selected agent (preserving unsaved local drafts via conflict).
   useEffect(() => {
-    const controller = new AbortController();
-    if (initialRows) showRows(initialRows);
-    readUntilAnswered("agents-page:/api/agents", readAgents, controller.signal)
-      .then((saved) => {
-        if (!mounted.current || controller.signal.aborted) return;
-        const rows = saved.map(normalizeAgent);
-        // An unchanged list leaves the selection and any open panel alone.
-        if (!initialRows || JSON.stringify(rows) !== JSON.stringify(initialRows)) showRows(rows);
-        setLoading(false);
-      })
-      .catch((error) => { if (!isAbort(error)) console.warn("[agents] list read failed", error); });
-    return () => controller.abort();
-  }, [initialRows, showRows]);
+    if (rawAgents === undefined) return;
+    const currentId = draftIdRef.current;
+    const match = currentId ? agents.find((agent) => agent.id === currentId) : undefined;
+    if (!match) {
+      showRows(agents);
+      return;
+    }
+    if (match.revision !== baselineRevRef.current && match.revision !== conflictRevRef.current) {
+      applyAgent(match, true, true);
+    }
+  }, [agents, rawAgents, applyAgent, showRows]);
   function updateDraft(patch: Partial<Agent>) { setDraft((current) => current ? { ...current, ...patch } : current); setNotice(null); }
   function lock(value: boolean) { busyRef.current = value; if (mounted.current) setBusy(value); }
   function discard() {
@@ -170,7 +175,7 @@ export function AgentsPage() {
         cachedDrafts.set(saved.id, { draft: clone(saved), baseline: clone(saved), tab });
       }
       if (mounted.current) {
-        setAgents((rows) => rows.map((agent) => agent.id === saved.id ? saved : agent));
+        updateCachedAgents((rows) => rows.map((agent) => agent.id === saved.id ? saved : agent));
         setBaseline(clone(saved)); setDraft(clone(saved)); setConflict(null);
         setNotice({ tone: "ok", message: text("Saved", "已保存") });
       }
@@ -229,7 +234,7 @@ export function AgentsPage() {
       const body = duplicate ? { name: newName.trim() } : { name: newName.trim(), ...newModel };
       const payload = await jsonFetch<{ agent: Agent }>(url, { method: "POST", body: JSON.stringify(body) });
       if (!mounted.current) return;
-      const created = normalizeAgent(payload.agent); setAgents((rows) => [...rows, created]); applyAgent(created); setQuickOpen(true);
+      const created = normalizeAgent(payload.agent); updateCachedAgents((rows) => [...rows, created]); applyAgent(created); setQuickOpen(true);
       setDialog(null); setNewName(""); setSearch("");
     } catch (error) { if (mounted.current) setDialogError(errorMessage(error)); }
     finally { lock(false); }
@@ -241,7 +246,7 @@ export function AgentsPage() {
       const result = await jsonFetch<{ agent: Agent }>(`/api/agents/${encodeURIComponent(saved.id)}/default`, { method: "POST" });
       if (!mounted.current) return;
       const updated = normalizeAgent(result.agent);
-      setAgents((rows) => rows.map((agent) => agent.id === updated.id ? updated : { ...agent, default: false }));
+      updateCachedAgents((rows) => rows.map((agent) => agent.id === updated.id ? updated : { ...agent, default: false }));
       applyAgent(updated); setNotice({ tone: "ok", message: text("Default Agent updated", "默认 Agent 已更新") });
     } catch (error) { if (mounted.current) setNotice({ tone: "error", message: errorMessage(error) }); }
     finally { lock(false); }
@@ -273,7 +278,7 @@ export function AgentsPage() {
     if (!conflict || !draft) return;
     const current = conflict;
     setBaseline(clone(current)); setDraft({ ...draft, revision: current.revision, updated_at: current.updated_at, default: current.default });
-    setAgents((rows) => rows.map((agent) => agent.id === current.id ? current : agent)); setConflict(null);
+    updateCachedAgents((rows) => rows.map((agent) => agent.id === current.id ? current : agent)); setConflict(null);
     setNotice({ tone: "ok", message: text("Draft kept. Review the fields, then save to replace the server configuration.", "已保留草稿。确认字段后保存，将替换服务端配置。") });
   }
   const visible = agents.filter((agent) => `${agent.name} ${agent.id} ${agent.description}`.toLowerCase().includes(search.trim().toLowerCase()));
@@ -310,11 +315,11 @@ export function AgentsPage() {
         {/* The same two groups as the cards, Chat then Always-on; a group the search empties is not shown. */}
         {([[text("Chat", "对话"), visible.filter((agent) => !agent.always_on.enabled)], [text("Always-on", "常驻"), visible.filter((agent) => agent.always_on.enabled)]] as [string, Agent[]][]).map(([title, rows]) => rows.length ? <Fragment key={title}>
           <RailGroupLabel>{title}</RailGroupLabel>
-          {rows.map((agent) => <div key={agent.id} className={`${styles.morphSlot} relative flex min-w-0`}>
+          {rows.map((agent) => <HoverLiveSlot key={agent.id} className={`${styles.morphSlot} relative flex min-w-0`}>{(moving) => <>
             {/* The card's frame lands here, then fades into the plain row. */}
             {settingsFrame ? <motion.span aria-hidden className={styles.rowFrame} layoutId={agentFrame(agent.id)} transition={SETTINGS_FRAME_MOTION} style={{ borderRadius: 8 }} initial={{ opacity: 1 }} animate={{ opacity: 0, transition: { duration: 0.2, delay: 0.3 } }} /> : null}
-            <motion.div {...(settingsFrame ? MORPH_CONTENT : {})}><RailItem icon={<AgentAvatar agent={agent} size={16} />} label={agent.name || agent.id} description={agent.description || text("General conversations and tasks", "通用对话与任务")} badge={agent.default ? <RailBadge>{text("Default", "默认")}</RailBadge> : undefined} active={agent.id === draft.id} onClick={() => { if (agent.id !== draft.id) guard(() => applyAgent(agent, true)); }} /></motion.div>
-          </div>)}
+            <motion.div {...(settingsFrame ? MORPH_CONTENT : {})}><RailItem icon={<AgentAvatar agent={agent} size={16} live={agent.always_on.enabled && moving} />} label={agent.name || agent.id} description={agent.description || text("General conversations and tasks", "通用对话与任务")} badge={agent.default ? <RailBadge>{text("Default", "默认")}</RailBadge> : undefined} active={agent.id === draft.id} onClick={() => { if (agent.id !== draft.id) guard(() => applyAgent(agent, true)); }} /></motion.div>
+          </>}</HoverLiveSlot>)}
         </Fragment> : null)}
         {!visible.length ? <ManageEmptyState compact icon={<SearchIcon size={20} />} title={text("No matching Agents", "没有匹配的 Agent")} /> : null}
       </SecondaryRail>

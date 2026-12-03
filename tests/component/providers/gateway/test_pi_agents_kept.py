@@ -103,7 +103,7 @@ def test_liveagent_keeps_out_what_the_user_deleted(home, monkeypatch) -> None:
     monkeypatch.setattr(liveagent, "pids", lambda: "")
     path = home / ".liveagent" / "config.json"
     _write(path, {"providers": {}})
-    engine.connect("liveagent", {"model": "deepseek/deepseek-chat"})
+    engine.connect("liveagent", {})
     data = _json(path)
     # the user deletes a model and the whole Anthropic provider in LiveAgent
     data["providers"]["openprogram"]["models"] = [m for m in data["providers"]["openprogram"]["models"]
@@ -121,7 +121,7 @@ def test_liveagent_keeps_out_what_the_user_deleted(home, monkeypatch) -> None:
     engine.disconnect("liveagent")
     assert not any(k.startswith("openprogram") for k in _json(path)["providers"])
     # turned off and on, it starts over
-    engine.connect("liveagent", {"model": "deepseek/deepseek-chat"})
+    engine.connect("liveagent", {})
     assert "openprogram-anthropic" in _json(path)["providers"]
 
 

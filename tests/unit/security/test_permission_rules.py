@@ -136,13 +136,14 @@ def test_invalid_mode():
     assert _normalize_permission("bogus") is None
 
 
-def test_permission_from_config_defaults_to_unrestricted():
+def test_permission_from_config_defaults_to_auto(monkeypatch):
     from openprogram.runtime.conversation.session_settings.session_config import (
         SessionRunConfig, permission_from_config,
     )
+    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
     empty = SessionRunConfig()
-    assert permission_from_config(empty) == "bypass"
-    assert permission_from_config(empty, default="not-a-mode") == "bypass"
+    assert permission_from_config(empty) == "auto"
+    assert permission_from_config(empty, default="not-a-mode") == "auto"
     assert permission_from_config(empty, default="ask") == "ask"
     assert permission_from_config(SessionRunConfig(permission_mode="plan"), default="ask") == "plan"
 
@@ -152,7 +153,7 @@ def test_permission_from_config_defaults_to_unrestricted():
 import asyncio
 import pytest
 from openprogram.models.providers.types import AgentTool, AgentToolResult
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.permissions.approvals import approval as _approval
 
 

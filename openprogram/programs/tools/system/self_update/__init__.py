@@ -18,7 +18,7 @@ import tomllib
 from typing import Any, Mapping
 
 from openprogram.runtime.permissions import tool_profiles
-from openprogram.runtime.agent.turn_request import get_turn_request
+from openprogram.runtime.agent.turns.request import get_turn_request
 from openprogram.programs._host.runtime import function
 from openprogram.operations.self_update.types import DEFAULT_APP_PATH
 from openprogram.operations.self_update import (

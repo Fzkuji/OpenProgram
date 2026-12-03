@@ -168,6 +168,8 @@ test("rings: rates and key limits by their cap, unlimited full, a failed read da
   assert.deepEqual(m.ringsOf({ limits: [rpm, cap] }, NOW, text).map(ring), [["Req/m", 100, "normal", "of 8.3K"], ["Limit", 62, "normal", "of $10"]]);
   assert.deepEqual(m.ringsOf({ limits: [unlimited] }, NOW, text).map(ring), [["Premium", 100, "normal", "Unlimited"]]);
   assert.deepEqual(m.ringsOf({ limits: [], read_error: "HTTP 500", read_at: NOW - 18 * 60 }, NOW, text).map(ring), [["Unread", null, "normal", "18 m ago"]]);
+  assert.equal(m.quotaRow(limit({ limit_key: "key_limit", label: "Key limit", unit: "usd", limit: null, remaining: null, used: 3.2, used_fraction: null, left_fraction: null, window_minutes: null, resets_at: null }), NOW, text).value, "$3.20");
+  assert.equal(m.quotaRow(limit({ limit_key: "key_limit", label: "Key limit", unit: "usd", limit: null, remaining: null, used: 3.2, used_fraction: null, left_fraction: null, window_minutes: null, resets_at: null }), NOW, text).rest, " used");
   const w = (key, mins, left) => limit({ limit_key: key, label: key, window_minutes: mins, used_fraction: 1 - left, left_fraction: left });
   assert.deepEqual(m.ringsOf({ limits: [w("a", 60, 0.9), w("b", 300, 0.2), w("c", 1440, 0.5), w("d", 10080, 0.1)] }, NOW, text).map((r) => r.key), ["b", "c", "d"]);
 });
@@ -233,4 +235,38 @@ test("a company's key is one row that shows everything its ways report, and neve
   const dead = m.cardRows({ family: "minimax", label: "MiniMax", ways: group.ways.map((w) => ({ ...w, keys: [cred("a", { key_tail: "Bg5k", ...refused })] })) }, NOW, text);
   assert.deepEqual([dead[0].sub, dead[0].end.top, dead[0].end.fix], ["API key", "Invalid", "replace_key"], "refused everywhere is an invalid key");
   assert.equal(m.estimateCardHeight(group), 16 + 32 + 8 + 2 * 60 + 8 + 12);
+});
+
+test("a sign-in with no email or name is named for its way in the reader's language", () => {
+  const zh = (_en, chinese) => chinese;
+  const bare = { email: "", label: "", key_tail: "", env_var: null, account: "Gemini CLI sign-in", signin_name: "Gemini CLI" };
+  assert.equal(m.credentialName(bare, text), "Gemini CLI sign-in");
+  assert.equal(m.credentialName(bare, zh), "Gemini CLI 登录");
+  assert.equal(m.credentialName({ ...bare, email: "me@example.test" }, zh), "me@example.test");
+  assert.equal(m.credentialName({ ...bare, key_tail: "AbCd" }, zh), "····AbCd");
+});
+
+test("unused shared keys show which channel they were added from and open that channel", () => {
+  const lab = (short) => ({ title: short, title_zh: short, short, short_zh: short });
+  const k1 = cred("k1", { key_tail: "DZaQ", added_via: "google", active: true });
+  const k2 = cred("k2", { key_tail: "dvNQ", added_via: "google-vertex" });
+  const google = { ...status("google", { keys: [k1, k2] }), way_label: lab("Gemini API") };
+  const vertex = { ...status("google-vertex", { keys: [k1, k2] }), way_label: lab("Vertex") };
+  const rows = m.cardRows({ family: "google", label: "Google", ways: [google, vertex] }, NOW, text);
+  assert.deepEqual(
+    rows.map((r) => [r.name, r.sub, r.p.id]),
+    [
+      ["····DZaQ", "Gemini API · Not used yet", "google"],
+      ["····dvNQ", "Vertex · Not used yet", "google-vertex"],
+    ],
+  );
+  const zh = (_en, cn) => cn;
+  const rowsZh = m.cardRows({ family: "google", label: "Google", ways: [google, vertex] }, NOW, zh);
+  assert.deepEqual(
+    rowsZh.map((r) => [r.name, r.sub]),
+    [
+      ["····DZaQ", "Gemini API · 还没用过"],
+      ["····dvNQ", "Vertex · 还没用过"],
+    ],
+  );
 });

@@ -6,7 +6,7 @@ import threading
 import pytest
 
 from openprogram.runtime.conversation import turn_runtime as D
-from openprogram.runtime.agent import turn_request as agent_turn_request
+from openprogram.runtime.agent.turns import request as agent_turn_request
 from openprogram.operations.self_update import SelfUpdateStore, UpdatePhase, UpdateRequest
 from openprogram.operations.self_update.control.maintenance import enter_maintenance
 from openprogram.operations.self_update.control.maintenance import leave_maintenance

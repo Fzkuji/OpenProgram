@@ -46,7 +46,7 @@ def pencil(agent_home, monkeypatch):
 def test_openpencil_entry_kept_beside_the_users(pencil, models) -> None:
     pencil.parent.mkdir(parents=True)
     pencil.write_text(USER)
-    engine.connect("openpencil", {"model": "deepseek/deepseek-chat"})
+    engine.connect("openpencil", {})
     data = json.loads(pencil.read_text())
     assert data["builtin_agents"][0]["id"] == "builtin-1" and data["chat_model"].startswith("builtin:builtin-1")
     assert data["builtin_agents"][1] == {
@@ -68,7 +68,7 @@ def test_openpencil_entry_kept_beside_the_users(pencil, models) -> None:
 
 
 def test_openpencil_makes_its_file_with_version_1(pencil) -> None:
-    engine.connect("openpencil", {"model": "openai/gpt-5"})
+    engine.connect("openpencil", {})
     data = json.loads(pencil.read_text())
     assert data["version"] == 1 and data["builtin_agents"][0]["id"] == "openprogram"
     engine.disconnect("openpencil")
@@ -81,7 +81,7 @@ def test_openpencil_leaves_alone_a_file_it_would_not_read(pencil, text) -> None:
     pencil.parent.mkdir(parents=True)
     pencil.write_text(text)
     with pytest.raises(engine.AgentConfigError):
-        engine.connect("openpencil", {"model": "openai/gpt-5"})
+        engine.connect("openpencil", {})
     assert pencil.read_text() == text
 
 
@@ -89,13 +89,13 @@ def test_openpencil_refuses_while_it_runs(pencil, monkeypatch) -> None:
     from openprogram.models.gateway.agents import openpencil
     monkeypatch.setattr(openpencil, "running", lambda: True)
     with pytest.raises(engine.AgentConfigError, match="quit OpenPencil"):
-        engine.connect("openpencil", {"model": "openai/gpt-5"})
+        engine.connect("openpencil", {})
     assert not pencil.exists()
 
 
 def test_openpencil_model_cap(pencil, models) -> None:
     models([{"id": f"p/m{i}", "name": f"m{i}"} for i in range(70)])
-    engine.connect("openpencil", {"model": "p/m0"})
+    engine.connect("openpencil", {})
     assert len(json.loads(pencil.read_text())["builtin_agents"][0]["models"]) == 64
 
 
@@ -107,3 +107,43 @@ def test_openpencil_dir_per_os(monkeypatch, tmp_path) -> None:
     assert openpencil.home("darwin") == Path(tmp_path) / "Library" / "Application Support" / "openpencil"
     assert openpencil.home("win32") == tmp_path / "Roaming" / "openpencil"
     assert openpencil.home("linux") == tmp_path / "xdg" / "openpencil"
+
+
+def test_openpencil_lists_the_models_picked_for_it(pencil) -> None:
+    from openprogram.models.gateway.agents.model_rows import LISTED_KEY
+    engine.connect("openpencil", {LISTED_KEY: "openai/gpt-5"})
+    entry = json.loads(pencil.read_text())["builtin_agents"][0]
+    assert entry["model"] == "openai/gpt-5" and "models" not in entry
+
+
+def test_openpencil_keeps_version_while_other_settings_are_left(pencil) -> None:
+    """magpie openPencilUnwire: version goes only with the file, when nothing
+    else is left in it; OpenPencil reads no file without it."""
+    engine.connect("openpencil", {})
+    data = json.loads(pencil.read_text())
+    data["theme"] = "dark"  # saved by OpenPencil since
+    pencil.write_text(json.dumps(data, indent=2))
+    engine.disconnect("openpencil")
+    assert json.loads(pencil.read_text()) == {"version": 1, "theme": "dark"}
+
+
+def test_openpencil_file_of_only_version_goes(pencil) -> None:
+    pencil.parent.mkdir(parents=True)
+    pencil.write_text('{"version": 1, "builtin_agents": []}')
+    engine.connect("openpencil", {})
+    engine.disconnect("openpencil")
+    assert not pencil.exists()
+
+
+def test_openpencil_refuses_disconnect_while_it_runs_but_syncs(pencil, monkeypatch, models) -> None:
+    from openprogram.models.gateway import stash
+    from openprogram.models.gateway.agents import openpencil
+    engine.connect("openpencil", {})
+    monkeypatch.setattr(openpencil, "running", lambda: True)
+    with pytest.raises(engine.AgentConfigError, match="quit OpenPencil"):
+        engine.disconnect("openpencil")
+    assert stash.entry("openpencil") is not None
+    # a sync is written as well: a quit puts back what it read, the next sync ours again
+    models([{"id": "only/one", "name": "One"}])
+    engine.sync("openpencil")
+    assert json.loads(pencil.read_text())["builtin_agents"][0]["model"] == "only/one"

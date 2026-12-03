@@ -536,7 +536,7 @@ def test_child_entry_builds_the_session_selected_custom_runtime(
 ):
     from openprogram.runtime.conversation import process_runner
     from openprogram.state.store import _current_turn_id, _store
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.state import _current_runtime
     from openprogram.state.store.session.session_store import SessionStore
     import openprogram.runtime.context.session_database as session_db
     from openprogram.runtime.execution import run_control as execution_run_control
@@ -594,7 +594,7 @@ def test_child_entry_force_invokes_hidden_agentic_tool(monkeypatch, tmp_path, to
     from types import SimpleNamespace
 
     from openprogram.runtime.conversation import process_runner
-    from openprogram.runtime.agent.call_state import (
+    from openprogram.runtime.agent.scopes.state import (
 
         _current_runtime,
     )

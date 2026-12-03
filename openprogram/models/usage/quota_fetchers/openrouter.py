@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from ..quota import SOURCE_ENDPOINT, STATUS_OK, QuotaLimit
+from ..quota import SOURCE_ENDPOINT, STATUS_EXHAUSTED, STATUS_OK, QuotaLimit
 from . import number
 
 PROVIDERS = ("openrouter",)
@@ -53,4 +53,26 @@ def parse(payload: Any, now: float) -> list[QuotaLimit]:
         limit_key="key_limit", label=label, unit="usd", source=SOURCE_ENDPOINT, fetched_at=now,
         used=used if used is not None else (limit - remaining if remaining is not None else None),
         limit=limit, remaining=remaining,
+    )]
+
+
+def secondary_request(cred: Any) -> tuple[str, dict, Optional[str]]:
+    base = (cred.base_url or DEFAULT_BASE).rstrip("/")
+    return f"{base}/credits", {"Authorization": f"Bearer {cred.token}"}, base
+
+
+def parse_secondary(payload: Any, now: float) -> list[QuotaLimit]:
+    """Account balance from ``GET /api/v1/credits`` when ``limit`` on ``/key`` is null."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return []
+    total_credits = number(data.get("total_credits"))
+    total_usage = number(data.get("total_usage"))
+    if total_credits is None or total_usage is None:
+        return []
+    remaining = round(total_credits - total_usage, 6)
+    return [QuotaLimit(
+        limit_key="balance", label="Balance", unit="usd", source=SOURCE_ENDPOINT, fetched_at=now,
+        used=total_usage, limit=None, remaining=remaining,
+        status=STATUS_EXHAUSTED if remaining <= 0 else STATUS_OK,
     )]

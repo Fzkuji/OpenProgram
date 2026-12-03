@@ -13,6 +13,10 @@ this computer's ``codex app-server`` and its Claude Agent this computer's
 ``claude``, so both are on the gateway while Codex and Claude Code are
 connected here, and the model picked on this row is the OpenProgram agent's
 alone.
+
+On Windows, a project in a WSL distro starts Air's agent inside the distro,
+so each running distro with OpenCode gets an OpenProgram entry of its own
+(``air_wsl.py``), put, followed and taken out with the Windows one.
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ import re
 import sys
 from pathlib import Path
 
+from . import air_wsl
 from .air import ENTRY, OPENCODE_FILE, air_notice, air_wire
 from .base import Agent, Field
 from .opencode_format import config_home
@@ -79,7 +84,9 @@ def agent() -> Agent:
         id="air_ide", name="Air (JetBrains IDEs)", icon="air",
         aliases=("air-ide", "air-plugin", "air-in-ides", "jetbrains-acp"), kind="ide",
         protocol="openai-chat", dir=home, path=config_path, fields=[Field("model", "Model")],
-        detect=_detect, detect_only=True, wire=air_wire(config_path()), named_key=True,
+        detect=_detect, detect_only=True, wire=air_wire(config_path(), air_wsl.entries), named_key=True,
+        # the IDE's agent reaches WSL projects too (magpie air_wsl.go)
+        live=air_wsl.live(config_path),
         notice=air_notice(config_path(), "In your JetBrains IDE (2026.3, or 2026.2 with the Air plugin), pick "
                                          "OpenProgram in Air's agent menu — restart the IDE if it isn't listed yet."),
     )

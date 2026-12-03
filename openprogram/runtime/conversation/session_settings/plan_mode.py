@@ -49,7 +49,7 @@ current_session_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextV
 def _key(session_id: str, branch_id: Optional[str]) -> tuple[str, Optional[str]]:
     """The flag's key; the branch defaults to the running turn's own."""
     if branch_id is None:
-        from openprogram.runtime.agent.turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         req = get_turn_request()
         if getattr(req, "session_id", None) == session_id:
             branch_id = getattr(req, "branch_id", None)
@@ -160,7 +160,7 @@ def turn_session_id() -> Optional[str]:
     if session_id:
         return session_id
     with contextlib.suppress(Exception):  # noqa: BLE001 - no bound request
-        from openprogram.runtime.agent.turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         request = get_turn_request()
         if request is not None and getattr(request, "session_id", None):
             return request.session_id

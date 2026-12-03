@@ -377,7 +377,7 @@ def test_restored_session_function_run_uses_its_agent_model(monkeypatch):
 
     monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", _Adapter)
     monkeypatch.setattr(
-        "openprogram.runtime.agent.call_state.create_pending_call_node",
+        "openprogram.runtime.agent.scopes.state.create_pending_call_node",
         lambda **k: None,
     )
 

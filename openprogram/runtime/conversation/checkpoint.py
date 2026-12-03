@@ -29,7 +29,7 @@ from openprogram.runtime.execution.admission_input.runtime_contract import (
 if TYPE_CHECKING:
     from openprogram.runtime.execution.recovery.checkpoints import CheckpointManifest
     from openprogram.runtime.execution.store import ExecutionStore
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
 
 def _code_material(value: Any) -> bytes:

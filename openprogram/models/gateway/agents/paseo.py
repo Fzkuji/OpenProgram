@@ -11,11 +11,12 @@ Paseo's picker. Paseo takes more from its own config.json,
 ``agents.providers.claude.additionalModels`` (``[{id, label, description}]``),
 appended to what it finds, each id passed to Claude Code as written.
 
-So connecting writes OpenProgram's models there, marked ``via OpenProgram``
-in their description, after the user's own entries, which keep their place;
-the model picked is listed first. Disconnecting takes out only OpenProgram's
-entries, the user's staying. Claude Code itself must be connected too for
-those ids to be served.
+So the row is a switch: on writes the models picked for Paseo (its Models
+field) there, in the catalog's order, marked ``via OpenProgram`` in their
+description, after the user's own entries, which keep their place. Off takes
+out only OpenProgram's entries, the user's staying. Claude Code itself must
+be connected too for those ids to be served. Paseo reads the list when its
+daemon starts, which the notice says after either.
 """
 from __future__ import annotations
 
@@ -25,7 +26,8 @@ from typing import Any
 
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
-from .base import Agent, Field, Wiring, Write
+from .base import Agent, Wiring, Write
+from .model_rows import listed, listed_field
 
 MARK = "via OpenProgram"
 KEY = "agents.providers.claude.additionalModels"
@@ -58,8 +60,8 @@ def _listed(path: Path) -> tuple[ConfigText, list[Any]]:
 
 
 def models(at: Wiring) -> list[dict[str, Any]]:
-    """The gateway's models as Paseo's additionalModels entries, the picked one first."""
-    rows = sorted(at.models, key=lambda row: row["id"] != at.model)
+    """The models picked for Paseo as its additionalModels entries."""
+    rows = listed(at.values, at.models)
     seen: set[str] = set()
     out = []
     for row in rows:
@@ -95,8 +97,11 @@ def _unwire(record: dict[str, Any]) -> None:
 
 
 def _notice() -> str:
+    """Said while Paseo may be running: Windows can't be asked what runs
+    (magpie ``Running``)."""
+    import sys
     from .running import any_running
-    if any_running(r"(^|/)[Pp]aseo( |$|\.)", r"Paseo\.app/"):
+    if sys.platform == "win32" or any_running(r"(^|/)[Pp]aseo( |$|\.)", r"Paseo\.app/"):
         return ("Paseo reads its model list when its daemon starts — restart Paseo's daemon to see "
                 "OpenProgram's models. Claude Code must be connected to OpenProgram too.")
     return ""
@@ -105,6 +110,9 @@ def _notice() -> str:
 def agent() -> Agent:
     return Agent(
         id="paseo", name="Paseo", icon="", aliases=("getpaseo",), kind="app", protocol="anthropic",
-        dir=home, path=config_path, fields=[Field("model", "Model")], wire=_wire, unwire=_unwire,
-        notice=_notice, loose=(KEY,), detect=lambda: home().is_dir(),
+        dir=home, path=config_path,
+        # a switch: Paseo's own picker lists the models picked for it here
+        # (magpie's provider field, ListsModels)
+        fields=[listed_field()], wire=_wire, unwire=_unwire,
+        notice=_notice, notice_off=_notice, loose=(KEY,), detect=lambda: home().is_dir(),
     )

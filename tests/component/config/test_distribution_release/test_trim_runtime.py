@@ -124,3 +124,40 @@ def test_a_docs_site_with_design_pages_serves_them_itself(tmp_path, monkeypatch)
         response = client.get("/docs/reference/design/README.html")
     assert response.status_code == 200
     assert "design" in response.text
+
+
+def test_a_packaged_app_sends_whatever_its_docs_lack_to_the_public_site(tmp_path, monkeypatch):
+    from openprogram.interfaces.server.routes import docs as docs_route
+
+    site = tmp_path / "docs"
+    site.mkdir()
+    monkeypatch.setattr(docs_route, "_site_dir", lambda: site)
+    monkeypatch.setattr(docs_route, "_maybe_rebuild", lambda: None)
+    monkeypatch.setattr(docs_route, "_is_source_checkout", lambda: False)
+    app = FastAPI()
+    docs_route.register(app)
+
+    with TestClient(app) as client:
+        # No bundled docs at all, as a build without the docs component leaves it.
+        home = client.get("/docs/", follow_redirects=False)
+        _write(site / "index.html", "<html>home</html>")
+        # A medium only the public site shows, left out of the bundle.
+        video = client.get("/docs/images/openprogram-tour-light.mp4", follow_redirects=False)
+        assert client.get("/docs/").status_code == 200
+    assert (home.status_code, home.headers["location"]) == (307, docs_route.PUBLIC_DOCS_URL)
+    assert video.headers["location"] == docs_route.PUBLIC_DOCS_URL + "images/openprogram-tour-light.mp4"
+
+
+def test_a_checkout_answers_not_found_for_a_page_it_does_not_have(tmp_path, monkeypatch):
+    from openprogram.interfaces.server.routes import docs as docs_route
+
+    site = tmp_path / "docs"
+    _write(site / "index.html", "<html>home</html>")
+    monkeypatch.setattr(docs_route, "_site_dir", lambda: site)
+    monkeypatch.setattr(docs_route, "_maybe_rebuild", lambda: None)
+    monkeypatch.setattr(docs_route, "_is_source_checkout", lambda: True)
+    app = FastAPI()
+    docs_route.register(app)
+
+    with TestClient(app) as client:
+        assert client.get("/docs/missing.html", follow_redirects=False).status_code == 404

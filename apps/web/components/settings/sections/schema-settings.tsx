@@ -8,7 +8,6 @@
  * it belongs to: "Models" on Model Services → Behavior, "Ports" on General.
  */
 import { useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -16,7 +15,9 @@ import { Input } from "@/components/ui/input";
 import { SimpleSelect } from "@/components/ui/select";
 import { useTranslation } from "@/lib/i18n";
 import { errorDetailText } from "@/lib/net/error-text";
-import { settingRowsQuery, type SettingRow } from "@/lib/settings/system-page-queries";
+import { setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { SETTINGS_URL } from "@/lib/settings/settings-urls";
+import type { SettingRow } from "@/lib/settings/system-page-queries";
 import { cn } from "@/lib/utils";
 import { SettingsRow, SettingsSection } from "../settings-ui";
 
@@ -28,6 +29,8 @@ interface SaveReply {
   error?: unknown;
 }
 
+type SettingsReply = { settings?: SettingRow[] };
+
 export function SchemaSettings({
   group,
   title,
@@ -38,10 +41,9 @@ export function SchemaSettings({
   description?: ReactNode;
 }) {
   const { text } = useTranslation();
-  const client = useQueryClient();
-  const settings = useQuery(settingRowsQuery);
+  const settings = useSettingsData<SettingsReply>(SETTINGS_URL);
   const [status, setStatus] = useState<Record<string, string>>({});
-  const rows = (settings.data ?? []).filter((r) => r.group === group);
+  const rows = (settings?.settings ?? []).filter((r) => r.group === group);
 
   async function save(key: string, value: unknown) {
     let res: SaveReply;
@@ -59,8 +61,10 @@ export function SchemaSettings({
       setStatus((s) => ({ ...s, [key]: `✗ ${reason}` }));
       return;
     }
-    client.setQueryData(settingRowsQuery.queryKey, (all) =>
-      all?.map((r) => (r.key === key ? { ...r, value: res.value } : r)));
+    setCachedSettings<SettingsReply>(SETTINGS_URL, (prev) => prev && {
+      ...prev,
+      settings: (prev.settings ?? []).map((r) => (r.key === key ? { ...r, value: res.value } : r)),
+    });
     const when = res.applied === "next_start"
       ? text("Saved · takes effect on next start", "已保存 · 下次启动后生效")
       : text("Saved", "已保存");
@@ -84,7 +88,7 @@ export function SchemaSettings({
       {rows.map((r) => (
         <SettingsRow
           key={r.key}
-          label={r.label}
+          label={text(r.label, r.label_zh || r.label)}
           description={<Description row={r} status={status[r.key]} />}
         >
           <Control row={r} onSave={save} />
@@ -101,7 +105,7 @@ function Description({ row, status }: { row: SettingRow; status?: string }) {
   const tone = status?.startsWith("✗") ? "text-danger-soft" : status ? "text-accent-green" : "";
   return (
     <>
-      {row.help}
+      {text(row.help ?? "", row.help_zh || row.help || "")}
       {note ? <span className={cn("mt-1 block", tone)}>{note}</span> : null}
     </>
   );
@@ -128,7 +132,7 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
   if (row.widget === "enum") {
     return (
       <SimpleSelect
-        label={row.label}
+        label={text(row.label, row.label_zh || row.label)}
         value={String(row.value)}
         onValueChange={(value) => onSave(row.key, value)}
         options={(row.choices || []).map((c) => ({ value: c, label: c }))}

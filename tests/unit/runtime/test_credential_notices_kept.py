@@ -23,7 +23,7 @@ def _retry(reason: str, credential: dict | None) -> SimpleNamespace:
 
 
 def _req():
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     return TurnRequest(session_id="s1", user_text="hi", agent_id="main", source="web", user_msg_id="u1")
 

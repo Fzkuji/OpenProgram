@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { SettingsPage } from "../settings-ui";
 import local from "./usage.module.css";
@@ -228,11 +228,10 @@ export function TokenUsageSection() {
   // the last answer shows at once and refreshes behind.
   const urls = usageUrls();
   const summary = useSettingsData<Summary>(urls.summary);
-  const trendData: Partial<Record<Dimension, GroupedTrendResp>> = {
-    call_kind: useSettingsData<GroupedTrendResp>(urls.call_kind),
-    model_id: useSettingsData<GroupedTrendResp>(urls.model_id),
-    call_label: useSettingsData<GroupedTrendResp>(urls.call_label),
-  };
+  const curTrend = useSettingsData<GroupedTrendResp>(urls[dim]);
+  const lastTrend = useRef<GroupedTrendResp | undefined>(undefined);
+  if (curTrend) lastTrend.current = curTrend;
+  const shownTrend = curTrend ?? lastTrend.current;
 
   const totals = summary?.totals;
 
@@ -252,8 +251,7 @@ export function TokenUsageSection() {
   );
 
   // current dimension's data
-  const curTrend = trendData[dim];
-  const series = useMemo(() => curTrend?.series ?? {}, [curTrend]);
+  const series = useMemo(() => shownTrend?.series ?? {}, [shownTrend]);
   const categories = useMemo(() => Object.keys(series), [series]);
   const points = useMemo<StackPoint[]>(() => {
     const days = Object.values(series)[0]?.length ?? 0;
@@ -308,7 +306,7 @@ export function TokenUsageSection() {
             description={t("usage.empty")}
           />
         )}
-        {totals && totals.events > 0 && curTrend && (
+        {totals && totals.events > 0 && shownTrend && (
           <>
             {/* stat cards */}
             <h3 className={local.sectionTitle}>{text("Last 30 days", "最近 30 天")}</h3>

@@ -10,11 +10,15 @@ def test_local_presets_are_available_offline(provider, port):
 
 
 @pytest.fixture
-def local_server(monkeypatch):
+def local_server(monkeypatch, tmp_path):
     import json
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from openprogram.models.providers.settings import storage
+    from openprogram.models.auth import store
+
+    monkeypatch.setattr(store, "default_root", lambda: tmp_path / "credentials")
+    monkeypatch.setattr(store, "_store", None)
 
     class RequestLog(list):
         pass

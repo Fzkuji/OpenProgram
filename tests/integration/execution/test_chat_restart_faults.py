@@ -14,7 +14,7 @@ PROGRAM = r'''
 import asyncio, json, sys, threading
 from pathlib import Path
 from types import SimpleNamespace
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
 from openprogram.runtime.context.session_database import default_db
 from openprogram.runtime.permissions.authority import local_owner_authority

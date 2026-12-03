@@ -1,6 +1,6 @@
-"""Gemini CLI, Antigravity CLI (agy), Cursor CLI and Devin in the agent
+"""Antigravity CLI (agy), Cursor CLI and Devin in the agent
 registry, after yetone/magpie's tests of the same agents
-(``internal/agent/gemini_detect_test.go``, ``agy_test.go``,
+(``internal/agent/agy_test.go``,
 ``agy_effort_test.go``, ``devin_test.go``,
 ``internal/provider/devin_models_test.go``)."""
 from __future__ import annotations
@@ -40,108 +40,6 @@ def _command(home: Path, name: str) -> None:
     path = folder / name
     path.write_text("#!/bin/sh\n")
     path.chmod(0o755)
-
-
-# Gemini CLI
-
-def test_gemini_is_found_by_its_command_not_its_folder(home) -> None:
-    """Antigravity keeps its folders in ~/.gemini too (magpie gemini_detect_test.go)."""
-    from openprogram.models.gateway.agents import find
-    (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
-    (home / ".gemini" / "settings.json").write_text("{}")
-    assert not find("gemini").installed()
-    _command(home, "gemini")
-    assert find("gemini").installed()
-    assert find("gemini-cli").id == "gemini"
-
-
-def test_gemini_on_the_gateway_and_back(home) -> None:
-    from openprogram.models.gateway.agents import agent_of_ua, engine
-    folder = home / ".gemini"
-    folder.mkdir()
-    settings = folder / "settings.json"
-    settings.write_text('{\n  // mine\n  "security": {"auth": {"selectedType": "oauth-personal"}},\n  "ui": {"theme": "x"}\n}\n')
-    env = folder / ".env"
-    env.write_text("# mine\nGEMINI_API_KEY=own-key\n")
-    engine.connect("gemini", {"model": "deepseek/deepseek-chat"})
-    loaded = edit.load("jsonc", settings.read_text())
-    assert loaded["security"]["auth"]["selectedType"] == "gemini-api-key"
-    assert loaded["model"] == {"name": "deepseek/deepseek-chat"} and "// mine" in settings.read_text()
-    values = edit.load("dotenv", env.read_text())
-    from openprogram.models.gateway.keys import gateway_key, token_for
-    # a key of its own, never the gateway's
-    assert token_for("gemini") != gateway_key()
-    assert values == {"GEMINI_API_KEY": token_for("gemini"),
-                      "GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:18100/gateway/gemini"}
-    assert engine.status("gemini")["config"]["drift"] == []
-    assert agent_of_ua("GeminiCLI/0.12.0 (darwin; arm64)") == "gemini"
-
-    engine.disconnect("gemini")
-    assert edit.load("jsonc", settings.read_text()) == {"security": {"auth": {"selectedType": "oauth-personal"}},
-                                                         "ui": {"theme": "x"}}
-    assert edit.load("dotenv", env.read_text()) == {"GEMINI_API_KEY": "own-key"}
-
-
-def test_gemini_picks_it_rewrites_are_loose_and_go_back_as_a_pair(home, monkeypatch) -> None:
-    """magpie gemini.go unroute: while .env names the gateway, the user's own
-    auth and model come back whatever Gemini CLI's /model and /auth wrote."""
-    from openprogram.models.gateway import address
-    from openprogram.models.gateway.agents import engine, lifecycle
-    folder = home / ".gemini"
-    folder.mkdir()
-    settings = folder / "settings.json"
-    settings.write_text('{"security": {"auth": {"selectedType": "oauth-personal"}}, "model": {"name": "gemini-2.5-pro"}}')
-    engine.connect("gemini", {"model": "deepseek/deepseek-chat"})
-    loaded = edit.load("jsonc", settings.read_text())
-    loaded["model"]["name"] = "openai/gpt-5"  # Gemini CLI's /model
-    settings.write_text(__import__("json").dumps(loaded))
-    assert engine.status("gemini")["config"]["drift"] == []
-    # a new port reconnects on the same model: the pick made in Gemini CLI stays
-    monkeypatch.setattr(address, "worker_base_url", lambda stable=False: "http://127.0.0.1:18200")
-    assert lifecycle.rewire() == ["Gemini CLI"]
-    assert edit.load("jsonc", settings.read_text())["model"]["name"] == "openai/gpt-5"
-    engine.disconnect("gemini")
-    assert edit.load("jsonc", settings.read_text()) == {"security": {"auth": {"selectedType": "oauth-personal"}},
-                                                         "model": {"name": "gemini-2.5-pro"}}
-
-
-def test_a_gemini_chat_keeps_its_own_sign_in_while_the_terminal_is_on_the_gateway(home, monkeypatch) -> None:
-    from openprogram.models.gateway.agents import engine
-    from openprogram.runtime.harnesses.gemini_cli import client
-    system = home / "system"
-    system.mkdir()
-    (system / "settings.json").write_text('{"general": {"x": 1}}')
-    monkeypatch.setenv("GEMINI_CLI_SYSTEM_SETTINGS_PATH", str(system / "settings.json"))
-    monkeypatch.setenv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", str(system / "defaults.json"))
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_GEMINI_BASE_URL", raising=False)
-    folder = home / ".gemini"
-    folder.mkdir()
-    (folder / "settings.json").write_text('{"security": {"auth": {"selectedType": "oauth-personal"}}, "model": {"name": "gemini-2.5-pro"}}')
-    assert client.gateway_own() is None and client.launch_env(None) == {}
-
-    engine.connect("gemini", {"model": "deepseek/deepseek-chat"})
-    assert client.gateway_own() == {"auth": "oauth-personal", "model": "gemini-2.5-pro", "key": None, "base": None}
-    assert client.selected_auth() == "oauth-personal"
-    env = client.launch_env(None)
-    assert env["GOOGLE_GEMINI_BASE_URL"] == "" and env["GEMINI_API_KEY"] == ""
-    own = json.loads(Path(env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]).read_text())
-    assert own == {"general": {"x": 1}, "security": {"auth": {"selectedType": "oauth-personal"}},
-                   "model": {"name": "gemini-2.5-pro"}}
-
-
-def test_a_gemini_chat_without_a_sign_in_of_its_own_gets_the_model_services_key(home, monkeypatch) -> None:
-    from openprogram.models.gateway.agents import engine
-    from openprogram.runtime.harnesses.gemini_cli import client
-    monkeypatch.setenv("GEMINI_CLI_SYSTEM_SETTINGS_PATH", str(home / "none" / "settings.json"))
-    monkeypatch.setenv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", str(home / "none" / "defaults.json"))
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    engine.connect("gemini", {"model": "deepseek/deepseek-chat"})
-    assert not client.own_sign_in()
-    env = client.launch_env("services-key")
-    assert env["GEMINI_API_KEY"] == "services-key"
-    own = json.loads(Path(env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]).read_text())
-    assert own == {"security": {"auth": {"selectedType": "gemini-api-key"}}, "model": {"name": "auto"}}
 
 
 # Antigravity CLI
@@ -189,7 +87,7 @@ def test_agy_launch_quotes_for_each_shell() -> None:
     assert launch_command("http://g", "k", "C:\\it's.json", "m", True) == (
         '$env:GEMINI_API_KEY="k"; $env:GOOGLE_GEMINI_BASE_URL="http://g"; '
         "agy --settings 'C:\\it''s.json' --model 'm'")
-    assert levels(["high"]) == [] and levels(["HIGH", "low", "xhigh"]) == ["low", "high"]
+    assert levels(["high"]) == [] and levels(["HIGH", "low", "xhigh", "none"]) == ["low", "high", "xhigh"]
 
 
 # Cursor CLI
@@ -303,4 +201,34 @@ def test_devin_keeps_the_effort_and_puts_its_own_back(home, devin_list) -> None:
 def test_registry_lists_the_new_agents() -> None:
     from openprogram.models.gateway.agents import all_agents
     ids = [a.id for a in all_agents()]
-    assert {"gemini", "agy", "cursor", "devin"} <= set(ids)
+    assert {"agy", "cursor", "devin"} <= set(ids)
+    assert "gemini" not in ids
+
+
+def test_antigravity_follows_explicit_agy_model_and_rejects_loop(home, monkeypatch) -> None:
+    from openprogram.models.gateway.agents import agy, antigravity, engine
+
+    monkeypatch.delenv("AGY_LLM_GATEWAY_URL", raising=False)
+    monkeypatch.setattr(antigravity, "admin_path", lambda: home / "no-admin.json")
+    with pytest.raises(ValueError, match="Install Antigravity CLI"):
+        agy.follow_model()
+    _command(home, "agy")
+    assert agy.follow_model() == ""
+    engine.connect("antigravity", {"model": "openai/gpt-5"})
+    with pytest.raises(ValueError, match="desktop gateway"):
+        agy.follow_model()
+    engine.connect("agy", {"model": "deepseek/deepseek-chat"})
+    assert agy.follow_model() == "deepseek/deepseek-chat"
+    # A CLI-native pick can replace the settings page's choice and include effort.
+    config = json.loads(agy.override_path().read_text())
+    config["model"] = "openprogram/openai/gpt-5:high"
+    agy.override_path().write_text(json.dumps(config))
+    assert agy.follow_model() == "openai/gpt-5"
+    engine.disconnect("agy")
+    assert agy.follow_model(release_followed_gateway=True) == ""
+    engine.disconnect("antigravity")
+    org = agy.config_path()
+    org.parent.mkdir(exist_ok=True, parents=True)
+    org.write_text('{"modelProvider":"vertex","model":"my-custom-model"}')
+    with pytest.raises(ValueError, match="custom configuration"):
+        agy.follow_model()

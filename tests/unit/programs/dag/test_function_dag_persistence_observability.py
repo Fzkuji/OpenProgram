@@ -8,7 +8,8 @@ import logging
 import pytest
 
 from openprogram.runtime.context.scope import _call_id
-from openprogram.runtime.agent.call_state import _current_runtime, traced
+from openprogram.runtime.agent.scopes.call import traced
+from openprogram.runtime.agent.scopes.state import _current_runtime
 from openprogram.runtime.agent.runtime import Runtime
 from openprogram.state.store import _store
 
@@ -67,7 +68,7 @@ def test_entry_failure_is_logged_without_changing_sync_result(
 
     work = _WorkAgent().work
 
-    with caplog.at_level(logging.WARNING, logger="openprogram.runtime.agent.call_state"):
+    with caplog.at_level(logging.WARNING, logger="openprogram.runtime.agent.scopes.state"):
         result = _run_with_store(
             _FailingStore(fail_append=True),
             lambda: work(runtime=runtime),
@@ -93,7 +94,7 @@ def test_exit_failure_is_logged_without_changing_async_result(
 
     work = _WorkAgent().work
 
-    with caplog.at_level(logging.WARNING, logger="openprogram.runtime.agent.call_state"):
+    with caplog.at_level(logging.WARNING, logger="openprogram.runtime.agent.scopes.state"):
         result = _run_with_store(
             _FailingStore(fail_update=True),
             lambda: asyncio.run(work(runtime=runtime)),
@@ -132,7 +133,7 @@ def test_traced_uses_the_same_persistence_diagnostic(
     def work():
         return "ok"
 
-    with caplog.at_level(logging.WARNING, logger="openprogram.runtime.agent.call_state"):
+    with caplog.at_level(logging.WARNING, logger="openprogram.runtime.agent.scopes.state"):
         result = _run_with_store(_FailingStore(fail_update=True), work)
 
     assert result == "ok"
@@ -159,7 +160,7 @@ def test_hidden_and_no_store_remain_silent(
 
     standalone = _StandaloneAgent().standalone
 
-    with caplog.at_level(logging.WARNING, logger="openprogram.runtime.agent.call_state"):
+    with caplog.at_level(logging.WARNING, logger="openprogram.runtime.agent.scopes.state"):
         assert _run_with_store(_FailingStore(fail_append=True), lambda: hidden(runtime=runtime)) == "ok"
         assert standalone(runtime=runtime) == "ok"
 
@@ -271,7 +272,7 @@ def test_close_failure_does_not_replace_persistence_base_exception(
 
 
 def test_ordinary_call_failure_restores_shared_scope_without_provider(monkeypatch):
-    from openprogram.runtime.agent.call_scope import managed_function
+    from openprogram.runtime.agent.scopes.call import managed_function
     from openprogram.runtime.context.model import Context
     from types import SimpleNamespace
 

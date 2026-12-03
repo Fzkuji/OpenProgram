@@ -39,6 +39,16 @@
   white-space: pre;
 }
 
+.codeWrap .codeLine,
+.codeWrap .lineText {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.codeLineMatch {
+  background: color-mix(in srgb, var(--accent-yellow) 18%, transparent);
+}
+
 .truncatedNote {
   margin-bottom: 8px;
   font-size: var(--fs-2xs);

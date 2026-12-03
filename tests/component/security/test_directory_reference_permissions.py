@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from openprogram.models.providers.types import AgentTool, AgentToolResult
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.permissions.policy import permission_decision
 from openprogram.state import directory_references as references

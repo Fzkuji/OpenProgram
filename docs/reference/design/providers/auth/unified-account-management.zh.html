@@ -6,20 +6,28 @@
 <tbody>
 <tr><th scope="row">列表</th><td>每个 provider 一个文件 <code translate="no">~/.openprogram/auth/&lt;provider&gt;/credentials.json</code>：<code translate="no">strategy</code> 和有序的 <code translate="no">credentials</code>。API key 的密钥存在<a href="credential-model.zh.html">所属厂商的文件</a>里。每次修改（<code translate="no">AuthStore.mutate</code>）从读到写都持有文件锁，并作用在当时的文件上，所以 CLI 加的密钥、别的进程刷新的令牌都不会丢。删除或替换密钥时连同上一份好副本（<code translate="no">.bak</code>、<code translate="no">.bad-*</code>）一起去掉，密钥不留在磁盘上（<code translate="no">models/auth/store.py</code>）。</td></tr>
 <tr><th scope="row">使用次数</th><td><code translate="no">&lt;provider&gt;/usage.json</code>：每个凭据的使用次数、今天的次数、最近使用，以及 <code translate="no">evenly</code> 轮到哪里。请求只写这个文件，从不写密钥文件。</td></tr>
-<tr><th scope="row">凭据</th><td><code translate="no">id</code>、<code translate="no">label</code>、<code translate="no">kind</code>（<code translate="no">api_key</code>、<code translate="no">oauth</code>、<code translate="no">device_code</code>、<code translate="no">import</code>、<code translate="no">token</code>、<code translate="no">credential_process</code>）、<code translate="no">source</code>（<code translate="no">web</code>、<code translate="no">cli</code>、<code translate="no">import</code>、<code translate="no">env</code>）、<code translate="no">identity</code>、<code translate="no">enabled</code>、<code translate="no">status</code>、冷却、被封的模型、最近错误、最近使用</td></tr>
+<tr><th scope="row">凭据</th><td><code translate="no">id</code>、<code translate="no">label</code>、<code translate="no">kind</code>（<code translate="no">api_key</code>、<code translate="no">oauth</code>、<code translate="no">device_code</code>、<code translate="no">import</code>、<code translate="no">token</code>、<code translate="no">credential_process</code>）、<code translate="no">source</code>（<code translate="no">web</code>、<code translate="no">cli</code>、<code translate="no">import</code>、<code translate="no">imported_env</code>）、<code translate="no">identity</code>、<code translate="no">enabled</code>、<code translate="no">status</code>、冷却、被封的模型、最近错误、最近使用</td></tr>
 <tr><th scope="row">状态</th><td><code translate="no">ready</code>、<code translate="no">cooling</code>、<code translate="no">quota</code>、<code translate="no">invalid_key</code>、<code translate="no">needs_login</code></td></tr>
-<tr><th scope="row">环境变量 key</th><td>provider 读取的变量（<code translate="no">login_method_registry.env_vars</code>）已设置时，是一行只读的 <code translate="no">env:&lt;VAR&gt;</code>，使用时从环境读取；保存它的位置和状态，不保存值。一家公司几种方式共读的变量，在每个方式上都是一行（<a href="../provider-management.zh.html#shared-environment-keys">一把密钥，多种方式</a>）</td></tr>
+<tr><th scope="row">导入的 API 密钥</th><td><a href="api-key-resolution-unification.zh.html">首次导入</a>会保存密钥。列表顺序、启用状态和删除操作与手动添加的密钥相同。</td></tr>
 <tr><th scope="row">重新登录</th><td>同一个 <code translate="no">account_id</code> 或邮箱就地更新原来那一行：id、名称、位置都不变</td></tr>
 </tbody>
 </table>
 <p class="note">显示的名称：label，否则登录的邮箱（套餐另外显示），否则变量名，否则 <code translate="no">Key ····1234</code>。任何列表都不带密钥。</p>
 <h2>选哪个凭据</h2>
 <ol class="flow">
+<li><strong>Agent 指定</strong><small>Agent 被设为使用的那一个凭据，只用它</small></li>
 <li><strong>固定</strong><small>对话指定的凭据，可用时</small></li>
 <li><strong>绑定</strong><small>对话上次用的凭据</small></li>
 <li class="flow-end"><strong>策略</strong><small><code translate="no">in_order</code>、<code translate="no">evenly</code>、<code translate="no">least_used</code>（今天用得最少）</small></li>
 </ol>
 <p>绑定和固定存在会话 metadata 里（<code translate="no">credential_binding</code>、<code translate="no">credential_pin</code>）；调用先认上下文里的对话，再认 <code translate="no">Runtime</code> 发出的缓存键（<code translate="no">op-…</code>），子会话顺着 <code translate="no">parent_session_id</code> 找到所属对话，所以程序、agent 方法、子 agent 和 Goal 轮次都用对话固定或绑定的密钥。</p>
+<p>Agent 指定是提供商在 <code translate="no">config.json</code> 里的 <code translate="no">agent_accounts</code>，<code translate="no">{agent: credential id}</code>，在<a href="../../integrations/model-gateway.zh.html">模型网关</a>里设置（<code translate="no">PUT /api/gateway/agent-accounts</code>，<code translate="no">models/auth/held_accounts.py</code>）：</p>
+<ul>
+<li>Codex App（<code translate="no">codex</code>）和 Codex CLI（<code translate="no">codex_cli</code>）可以分别使用同一提供商的不同账号。升级已有的共享网关连接时，终端会沿用原先指定的账号。之后的修改仅对选中的客户端生效。</li>
+<li>外部 Agent 经网关的请求按它的指定走；其余请求都算作 Agent <code translate="no">openprogram</code>。</li>
+<li>被指定的提供商只用那个凭据：它冷却或停用时，请求走模型回退，不换该提供商的其他密钥。</li>
+<li>对话自己的固定优先于 <code translate="no">openprogram</code> 的指定；提供商已没有的凭据不生效。</li>
+</ul>
 <p>所有 adapter 的流都由同一个 <code translate="no">with_credential()</code>（<code translate="no">models/providers/streaming/credential_failover.py</code>）包住；adapter 的 SDK 自己不重试。</p>
 <h2>出错时怎么办</h2>
 <table class="stack fixed">
@@ -30,6 +38,7 @@
 <tr><th scope="row">额度或余额</th><td><code translate="no">quota</code>，到服务给的重置时间，否则 24 小时</td><td>下一个可用的</td></tr>
 <tr><th scope="row">401，或指明密钥的 403</th><td>登录先刷新一次（只在这里，adapter 不再刷新）；之后 <code translate="no">invalid_key</code> 或 <code translate="no">needs_login</code></td><td>刷新后用同一个，否则下一个；密钥全部被拒：<a href="credential-model.zh.html#request">改走同厂商的另一个接入点</a></td></tr>
 <tr><th scope="row">其他 403</th><td>关于模型的 403（验证、组织）封这个模型；关于地区或策略的不动密钥</td><td>下一个可用的，或报错</td></tr>
+<tr><th scope="row">登录账号以 400 拒绝推理强度</th><td>不冷却；一小时内在该模型上排在可能接受该强度的其他凭据之后</td><td>下一个可能接受的；都不接受：报错并列出它接受的强度，绝不暗中降低强度</td></tr>
 <tr><th scope="row">模型被拒</th><td>这个模型封 24 小时</td><td>下一个可用的</td></tr>
 <tr><th scope="row">5xx、网络</th><td>不变</td><td>同一个凭据退避重试两次</td></tr>
 <tr><th scope="row">都不可用</th><td>—</td><td>60 秒内有恢复的就等，刚失败的那个也算（只有一个密钥遇到 429 会等它冷却完）；否则走模型回退；再否则报错，列出每个凭据的状态</td></tr>
@@ -53,7 +62,7 @@
 <li>读每个旧账号文件：带 <code translate="no">credentials</code> 列表和旧账号字段的对象。别的文件不动；读不了的只按路径记日志。</li>
 <li>把 <code translate="no">auth/</code> 复制一次到 <code translate="no">auth/.carry-over-backup</code>，在沙箱不让工具读的目录里。</li>
 <li>把每个 provider 的文件展平成一个列表，按账号顺序，再按每个账号内的凭据顺序；缺 id 或重复的 id 换新的。</li>
-<li>保留每个已存的密钥。存过密钥的旧环境变量行变成换了新 id 的已存密钥；变量在不在取决于哪个进程先启动，所以这里不做判断。和某个变量值相同的已存密钥照样保存，读取时只列一次（<code translate="no">store.env_rows</code>）。只有没存值的环境变量行会去掉，日志里写服务商、行 id 和原因。</li>
+<li>保留每个已存的密钥。存过密钥的旧环境变量行变成换了新 id 的已存密钥；变量在不在取决于哪个进程先启动，所以这里不做判断。只有没存值的环境变量行会去掉，日志里写服务商、行 id 和原因。</li>
 <li>改正其余的：因余额用完被拒的密钥（HTTP 402，或 OpenCode 的 401 <code translate="no">CreditsError</code>）是额度用完，从发生时起停一天，没记时间就是可用。登录从自己的 <code translate="no">id_token</code> 取邮箱和套餐。</li>
 <li>确认每一行都到了，才删除这个 provider 的旧文件。</li>
 </ol>

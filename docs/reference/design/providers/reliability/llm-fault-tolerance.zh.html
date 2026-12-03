@@ -40,6 +40,7 @@
 <tr><th scope="row">部分恢复，<code translate="no">openai_codex.py</code></th><td>有内容后的临时断开让本轮收尾；永久失败仍失败</td></tr>
 <tr><th scope="row">openai-completions 重试</th><td><code translate="no">EventStart</code> 后、内容前：可重试的 <code translate="no">APIError</code>（含 xAI 无状态码的 <code translate="no">Internal error during token generation</code>）在同模型重开。其余由外层处理器记录冷却并重新抛出。</td></tr>
 <tr><th scope="row">gemini_cli</th><td>同一客户端和超时</td></tr>
+<tr><th scope="row">远程 OpenProgram 的地址，<code translate="no">streaming/stream.py</code></th><td>提供商是另一台电脑的 OpenProgram 且有多个地址时：一轮先发给上次应答的地址，只有连接根本没建立才换下一个；任何应答，包括报错，都算远程的（<code translate="no">catalog/remote_port.py</code>）</td></tr>
 </tbody>
 </table>
 
@@ -129,6 +130,7 @@
 <tbody>
 <tr><th scope="row">已实现</th><td>分类器、重试和退避、超时、共享客户端、keepalive、IPv4 开关、限流头解析、可选故障转移，Codex、OpenAI Responses 和 completions 的内容前重试。各 SDK 自己的重试关闭（<code translate="no">max_retries=0</code>），由凭据层重试和换 key。部分恢复：仅 Codex。</td></tr>
 <tr><th scope="row">凭据</th><td>每个请求都经过 <code translate="no">streaming/credential_failover.py</code>：被限流或被拒的凭据暂停，换下一个。只有一个凭据时也照样冷却；请求带提示最多等 60 秒，否则报错并说明何时恢复。</td></tr>
+<tr><th scope="row">被拒的强度、被指定的 Agent</th><td>登录账号以 400 拒绝推理强度不算故障：换下一个可能接受的凭据，都不接受时报错并列出它接受的强度。被指定到某个凭据的 Agent 不会换到该提供商的其他密钥（<a href="../auth/unified-account-management.zh.html">Provider 的 key 与故障切换</a>）。</td></tr>
 <tr><th scope="row">未实现</th><td>按请求的 OAuth 钩子：Codex 已按调用解析并刷新 bearer。</td></tr>
 </tbody>
 </table>

@@ -30,7 +30,7 @@ from openprogram.runtime import program_host
 _log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
 
 def load_agent_profile(agent_id: str) -> dict:

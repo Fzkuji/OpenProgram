@@ -2,6 +2,8 @@
   "id": "meeting",
   "title": "Meetings",
   "description": "Record what everyone says in a call on this computer, transcribe it and summarize the meeting.",
+  "title_zh": "会议",
+  "description_zh": "录下这台电脑上通话里每个人说的话，转成文字并总结会议。",
   "icon": "meeting",
   "version": "1.0.0",
   "scope": "global",

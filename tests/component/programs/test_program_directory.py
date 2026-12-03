@@ -28,7 +28,7 @@ def test_scan_finds_packages_and_applications_and_skips_runtime_state(tmp_path):
 
 def test_runtime_files_are_not_program_source(tmp_path, monkeypatch):
     from openprogram.state import paths
-    from openprogram.runtime.agent import program_site
+    from openprogram.runtime.agent.scopes import site as program_site
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path)
     program_site._file_cache.clear()
@@ -103,3 +103,27 @@ def test_check_validates_an_application_directory(tmp_path):
     empty.mkdir()
     with pytest.raises(CheckFailed):
         check_program(empty)
+
+
+def test_uninstalling_or_changing_dependencies_deletes_the_environment_they_were_installed_into(tmp_path, monkeypatch):
+    from openprogram.state import paths
+    from openprogram.programs._host.ui import catalog
+
+    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path)
+    monkeypatch.setattr(catalog, "check_backend",
+                        lambda root, definition: catalog.python_path(catalog.environment_key(definition)).parent.mkdir(parents=True))
+    source = _application(tmp_path / "elsewhere" / "runner", "local.runner", backend=True)
+    environments = catalog.home() / "environments"
+
+    first = catalog.install(str(source), trust=True)
+    assert [p.name for p in environments.iterdir()] == [catalog.environment_key(first)]
+
+    manifest = json.loads((source / "application.json").read_text())
+    manifest["backend"]["dependencies"] = ["six==1.16.0"]
+    (source / "application.json").write_text(json.dumps(manifest))
+    second = catalog.install(str(source), trust=True, replace=True)
+    assert [p.name for p in environments.iterdir()] == [catalog.environment_key(second)]
+
+    catalog.remove("local.runner")
+    assert list(environments.iterdir()) == []
+    assert catalog.records()[0]["uninstalled"] is True

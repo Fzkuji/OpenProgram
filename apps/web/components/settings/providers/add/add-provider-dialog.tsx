@@ -110,10 +110,7 @@ export function AddProviderDialog({
     family: family ?? [choice, ...choice.variants.map((v) => ({ ...v, variants: [] }))],
   });
 
-  /** Use on an environment key: the Worker checks the key it reads (an
-   *  environment key is always in the provider's list, read-only). From
-   *  step 2 it is stored for the provider on screen (`target`), whose ways
-   *  to connect stay as they were; from the pick list, for the row's provider. */
+  /** Check an imported key on the selected provider before choosing its model. */
   const storeEnvKey = useCallback(async (row: DetectedEnvKey, target?: { choice: Choice; family: Choice[] }) => {
     const base: Choice = target?.choice ?? { id: row.provider, label: row.label, auth: "api_key", console_url: null, env_var: row.env_var, variants: [] };
     const popular = detected?.popular.find((c) => c.id === base.id);
@@ -246,7 +243,7 @@ export function AddProviderDialog({
           </Tabs>
         ) : null}
         {step.busy && step.envVar ? (
-          <FieldDescription role="status" className="flex items-center gap-2"><Spinner />{text(`Checking the key in ${step.envVar}…`, `正在检查 ${step.envVar} 里的密钥…`)}</FieldDescription>
+          <FieldDescription role="status" className="flex items-center gap-2"><Spinner />{text("Checking the imported key…", "正在检查导入的密钥…")}</FieldDescription>
         ) : step.envVar && step.check && choice.auth !== "api_key" ? (
           <CheckLine check={step.check} consoleUrl={consoleUrl} host={hostOf(entry)} />
         ) : choice.auth === "api_key" ? (
@@ -257,7 +254,7 @@ export function AddProviderDialog({
               <CheckLine check={step.check!} consoleUrl={consoleUrl} host={hostOf(entry)} />
             ) : envKeys.length > 0 ? (
               <>
-                <FieldTitle>{text("In your environment", "环境变量里已有")}</FieldTitle>
+                <FieldTitle>{text("Imported keys", "已导入的密钥")}</FieldTitle>
                 {envKeys.map((row) => (
                   <EnvKeyRow key={row.env_var} row={row} label={choice.label} icon={choice.id} usingEnv={usingEnv}
                     onUse={(r) => { void storeEnvKey(r, { choice, family: variants }); }} />

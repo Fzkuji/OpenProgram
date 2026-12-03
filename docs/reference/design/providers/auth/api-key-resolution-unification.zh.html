@@ -1,25 +1,29 @@
 <title>API key 解析</title>
-<meta name="description" content="LLM provider 的凭据从哪来：provider 唯一的列表（已存的 key、登录、它的 key 变量），以及云端凭据链。">
+<meta name="description" content="LLM provider 的凭据从哪来：provider 唯一的列表（已存的 key、登录、首次导入的密钥），以及云端凭据链。">
 <h1>API key 解析</h1>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Provider</th><th scope="col">凭据来源</th></tr></thead>
 <tbody>
 <tr><th scope="row">有 key 或登录的 LLM provider</th><td><code translate="no">~/.openprogram</code> 下 AuthStore 里这个 provider 的列表（它的登录和所属厂商的 key），由设置页或 <code translate="no">openprogram providers keys &lt;provider&gt; add</code> 写入</td></tr>
-<tr><th scope="row">Worker 环境里的 key 变量</th><td>同一列表里的只读一行（<code translate="no">env:&lt;VAR&gt;</code>），每次使用时从环境读取；取消设置该变量即删除</td></tr>
-<tr><th scope="row">Amazon Bedrock</th><td>AWS 凭据链；哨兵值 <code translate="no">"&lt;authenticated&gt;"</code>，没有 bearer key</td></tr>
+<tr><th scope="row">启动环境</th><td>每个配置只从环境中导入一次可识别的模型和工具 API 密钥，从使用实时环境凭据的版本升级时也会导入。模型请求随后从凭据库取密钥。即使变量仍然存在，删除该凭据也会生效。</td></tr>
+<tr><th scope="row">Amazon Bedrock（运行时和 Mantle）</th><td>Bedrock API 密钥就是已保存的密钥（首次从 <code translate="no">AWS_BEARER_TOKEN_BEDROCK</code> 导入，或在设置中添加），作为 Bearer 发送，不签名。没有时用 AWS 访问密钥，来自环境变量或 profile 的配置文件，会话令牌只跟它自己的密钥走，取哨兵值 <code translate="no">"&lt;authenticated&gt;"</code>；SSO、角色或 <code translate="no">credential_process</code> profile 会被拒绝，也不算已配置（magpie <code translate="no">bedrock_sigv4.go</code>、<code translate="no">keep_secrets.go</code>）</td></tr>
 <tr><th scope="row">Google Vertex</th><td>GCP ADC 加项目和区域；同一哨兵值</td></tr>
 <tr><th scope="row"><code translate="no">config.json</code></th><td>从不读它取 key。<code translate="no">api_keys</code> 里原有的内容在启动时一次性搬进凭据库（<a href="credential-model.zh.html">厂商、接入点和凭据</a>）。</td></tr>
 </tbody>
 </table>
-<p class="note">只有一个列表，运行时、模型目录和状态页就不会说法不一，请求在已存 key 和环境 key 之间用同一种方式选择。</p>
+<p class="note">只有一个列表，运行时、模型目录和状态页就不会说法不一，请求在手动添加和首次导入的密钥 之间用同一种方式选择。</p>
+
+<p>首次导入时，凭据库根据随软件提供的定义、本地已配置的服务商和磁盘上已有的目录识别密钥变量。缓存缺失或过期时，直接用现有定义完成导入；这个过程不会下载目录或启动后台刷新。</p>
+
+<p>Gemini 模型适配器使用选定的凭据。Azure OpenAI 适配器发送选定的 API 密钥，Bedrock 选中 AWS 访问密钥时使用 SigV4 签名。即使进程环境中还有其他令牌，这些 SDK 也按配置中选定的方式认证。</p>
 
 <h2>调用</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">函数</th><th scope="col">回答</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">credential_failover.with_credential(model, opts, attempt)</code></th><td>每个模型请求：选择、准备、切换凭据（<a href="unified-account-management.zh.html">Provider 的 key 与故障切换</a>）</td></tr>
-<tr><th scope="row"><code translate="no">resolve_provider_key(provider)</code></th><td>key 形态的凭据（key、环境变量、辅助命令）或哨兵值，否则 <code translate="no">None</code>。不含登录 token，因为这些调用方发 <code translate="no">x-api-key</code> 或 Bearer，access token 会 401。</td></tr>
+<tr><th scope="row"><code translate="no">resolve_provider_key(provider)</code></th><td>key 形态的凭据（已存密钥或辅助命令）或哨兵值，否则 <code translate="no">None</code>。不含登录 token，因为这些调用方发 <code translate="no">x-api-key</code> 或 Bearer，access token 会 401。</td></tr>
 <tr><th scope="row"><code translate="no">is_configured(provider_id)</code></th><td>有 key，或云端凭据链已满足</td></tr>
 <tr><th scope="row"><code translate="no">resolve_api_key_with_auth_store(provider_id)</code></th><td>模型列表和探测：请求此刻会用的任意类型 bearer，经 <code translate="no">resolve_api_key_sync</code></td></tr>
 <tr><th scope="row"><code translate="no">env_vars_for(provider_id)</code></th><td>provider 的 key 变量，首选在前，来自它的连接条目；没有就退到 models.dev</td></tr>

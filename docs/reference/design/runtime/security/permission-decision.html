@@ -5,7 +5,7 @@
 <dl class="pairs">
 <dt>Owner</dt><dd><code translate="no">authority_tier == "owner"</code> and <code translate="no">principal_id == owner_principal_id()</code>. Whether someone is watching is not part of it.</dd>
 <dt>Can approve</dt><dd><code translate="no">can_approve(req)</code>: owner, <code translate="no">speaker_kind == "owner"</code>, <code translate="no">interaction == "interactive"</code>, capability <code translate="no">approval.request</code>; or a foreground helper whose request carries <code translate="no">asks_through</code>, asked on its caller's card (<a href="../collaboration/agent-collaboration.html#permissions">agent collaboration</a>)</dd>
-<dt>Bypass permissions</dt><dd>The mode stored and sent as <code translate="no">bypass</code>; the default</dd>
+<dt>Default mode</dt><dd><code translate="no">auto</code> (<code translate="no">DEFAULT_PERMISSION</code>); owners can set <code translate="no">tools.default_permission_mode</code> (for example <code translate="no">bypass</code>) globally or per project</dd>
 </dl>
 
 <h2 id="the-decision-path">The decision path</h2>
@@ -29,6 +29,11 @@
 </tbody>
 </table>
 <p class="note">Rules are empty by default and merge global, project and the execution branch (<code translate="no">permissions/rule.py</code>); <code translate="no">deny</code> beats <code translate="no">ask</code> beats <code translate="no">allow</code>, and source order matters only inside one behaviour.</p>
+<ul>
+<li><strong>Shell &amp; wrapper matching:</strong> for <code translate="no">deny</code> and <code translate="no">ask</code> rules, compound shell commands split across separators, subshells and command substitutions, unwrap transparent wrappers (<code translate="no">env</code>, <code translate="no">command</code>, <code translate="no">exec</code>, <code translate="no">nohup</code>, <code translate="no">time</code>, <code translate="no">nice</code>, <code translate="no">timeout</code>, <code translate="no">sudo</code>, <code translate="no">xargs</code>) and strip executable directory prefixes while leaving <code translate="no">allow</code> strict on compound chains.</li>
+<li><strong>Wildcard &amp; domain matching:</strong> tool names support glob wildcards such as <code translate="no">mcp__server__*</code>, and <code translate="no">web_fetch</code> rules support <code translate="no">domain:&lt;host&gt;</code> and URL patterns.</li>
+<li><strong>Presets &amp; auditing:</strong> built-in presets (<code translate="no">standard</code>, <code translate="no">strict</code>, <code translate="no">readonly</code>) merge curated rule sets in <code translate="no">permissions/presets.py</code>, Settings &gt; General manages global rules alongside an interactive dry-run rule tester, and every refusal emits metadata-only <code translate="no">security.permission_denied</code> via <code translate="no">permissions/audit.py</code>.</li>
+</ul>
 <p>Conversation branches share current files. Switching branches introduces no workspace-alignment permission gate; only an explicit Rewind requests file recovery.</p>
 <p>Every ask goes through <code translate="no">_ask_or_nobody</code>: if <code translate="no">can_approve(req)</code> is false the outcome is <code translate="no">deny</code> with <code translate="no">NO_ONE_TO_APPROVE</code>, or <code translate="no">HELPER_CANNOT_ASK</code> for a helper Agent started by another. No card is published for a turn that would be refused at execution; <code translate="no">APPROVAL_LOCAL_OWNER_REQUIRED</code> remains a defensive assertion at resume.</p>
 
@@ -113,7 +118,7 @@
 <tr><th scope="row"><code translate="no">APPROVAL_DENIED</code></th><td>mode or rule</td><td><code translate="no">you declined it</code>, plus the note if any</td><td>Ask again, or change the mode</td></tr>
 <tr><th scope="row"><code translate="no">AUTO_CLASSIFIER_*</code>, <code translate="no">AUTO_HISTORY_UNAVAILABLE</code></th><td>mode</td><td><code translate="no">Auto review &lt;blocked / could not run&gt;: &lt;reason&gt;</code></td><td>The mode selector, or an allow rule</td></tr>
 <tr><th scope="row"><code translate="no">SANDBOX_*</code> and sandbox policy</th><td>sandbox</td><td><code translate="no">Sandbox is on and &lt;path or network&gt; is outside it</code></td><td>The Sandbox switch for this conversation, or sandbox settings</td></tr>
-<tr><th scope="row"><code translate="no">HOOK_DENIED</code></th><td>hook</td><td><code translate="no">a hook blocked it: &lt;message&gt;</code></td><td>Hooks in Settings</td></tr>
+<tr><th scope="row"><code translate="no">HOOK_DENIED</code></th><td>hook</td><td><code translate="no">hook "&lt;name&gt;" blocked it: &lt;message&gt;</code> (or <code translate="no">a hook blocked it</code> when unnamed)</td><td>Hooks in Settings</td></tr>
 <tr><th scope="row"><code translate="no">AGENT_BUDGET</code></th><td>setting</td><td><code translate="no">this chain has reached &lt;limit&gt; &lt;generations, messages or agents&gt;</code></td><td><code translate="no">Settings &gt; Agent &gt; &lt;label&gt;</code> (<code translate="no">agent.&lt;key&gt;</code>)</td></tr>
 <tr><th scope="row"><code translate="no">COMPUTER_USE_REFUSED_APP</code></th><td>setting</td><td><code translate="no">&lt;app&gt; is on the refused list</code></td><td><code translate="no">Settings &gt; computer_use.refused_apps</code></td></tr>
 <tr><th scope="row"><code translate="no">COMPUTER_USE_OWN_WINDOW</code></th><td>mode</td><td><code translate="no">in &lt;mode&gt; the Agent may not operate OpenProgram's own window, where approval cards appear</code></td><td>The mode selector at the bottom of the message box</td></tr>
@@ -134,8 +139,7 @@
 </details>
 
 <h2 id="implementation-status">Implementation status</h2>
-<p>The decision path, <code translate="no">call_problem</code>, <code translate="no">identity.py</code>, <code translate="no">refusal.py</code>, <code translate="no">Refused</code>, the MCP table, the default mode and the selector are in place. Open:</p>
+<p>The decision path, <code translate="no">call_problem</code>, <code translate="no">identity.py</code>, <code translate="no">refusal.py</code>, <code translate="no">Refused</code>, the MCP table, hook-name attribution, the default mode and the selector are in place. Open:</p>
 <ul>
 <li><code translate="no">_DELEGATED_SOURCES</code> still marks delegated risky calls for audit.</li>
-<li>A hook denial carries the hook's message but not its name.</li>
 </ul>

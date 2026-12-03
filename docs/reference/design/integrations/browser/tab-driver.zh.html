@@ -106,7 +106,7 @@
 <tr><th scope="row">查找页面</th><td>页面通过 <code translate="no">Target.getTargetInfo</code> 与标签页的 <code translate="no">target_id</code> 匹配来找到。</td></tr>
 <tr><th scope="row">重连</th><td>一个连接不一定能得知 App 在它之后打开的标签页，所以找不到目标时驱动会重新连接再找一次；断开的连接在下一次调用时重连。</td></tr>
 <tr><th scope="row">记录</th><td>第一次接上页面监听时，驱动开始记录它的控制台、页面错误和请求（各保留最近 300 条），并统计文档导航次数和进行中的 fetch/XHR 请求。</td></tr>
-<tr><th scope="row">没有 App 窗口</th><td>没有可以开标签页的 App 窗口时（<code translate="no">open_page</code> 返回 <code translate="no">desktop_unavailable</code>：App 已关闭，或这个进程连不到它），<code translate="no">create_tab</code> 启动驱动自己的无窗口浏览器（<code translate="no">host/resources/background_browser.py</code>：运行时自带的 Chromium，否则把已安装的 Chrome 或 Edge 当程序启动，用全新的配置）。</td></tr>
+<tr><th scope="row">没有 App 窗口</th><td>没有可以开标签页的 App 窗口时（<code translate="no">open_page</code> 返回 <code translate="no">desktop_unavailable</code>：App 已关闭，或这个进程连不到它），<code translate="no">create_tab</code> 启动驱动自己的无窗口浏览器（<code translate="no">host/resources/background_browser.py</code>：在<strong>设置 &gt; 功能</strong>里下载的 Chromium，否则把已安装的 Chrome 或 Edge 当程序启动，用全新的配置）。</td></tr>
 <tr><th scope="row">自有浏览器的标签页</th><td>窗口 id 是 <code translate="no">background</code>；id、动作、锁和归属记录都相同；没有预览，也没有 App 的登录状态，<code translate="no">create_tab</code> 的结果会说明。它们只活在打开它们的进程里，和 App 连接共用一个 Playwright：最后一个标签页关闭、闲置超过 <code translate="no">OWN_IDLE_SECONDS</code>（30 分钟）或进程结束时浏览器随之关闭。App 没在运行时列表不等待；App 在运行却不应答时照常报错。</td></tr>
 </tbody>
 </table>

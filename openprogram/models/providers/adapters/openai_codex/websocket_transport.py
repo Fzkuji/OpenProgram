@@ -28,16 +28,30 @@ starts (closed while kept, ``previous_response_not_found``) is dropped and
 the turn goes whole on a new socket.
 
 Sockets are per event loop: a socket belongs to the loop that opened it.
+
+Each turn tells where its time went (``safe_http.tell_network``), as
+magpie's ``socketTrace`` tells its client trace: on a new socket the dial's
+name resolution, connect and TLS, and the handshake's round trip as the wait
+for the connection (``pool``: the socket is the connection, got once the
+handshake is answered); on a kept one none of these (``reused``); then the
+message's ``send`` and the ``wait`` to the first frame, the reply's first byte.
+The name is resolved here, with the loop's own resolver, and the socket opens
+to the addresses it found, one after another as asyncio tries them, so the
+dial makes no second lookup; through a proxy the proxy resolves it.
+
 The design follows magpie's ``codex_socket*.go`` (yetone/magpie, MIT).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
+import ipaddress
 import json
 import logging
 import os
+import socket
 import time
 import weakref
 from collections.abc import AsyncIterator
@@ -220,6 +234,19 @@ class TurnShape:
 # ---------------------------------------------------------------------------
 
 @dataclass
+class _Dialed:
+    """Where a new socket's dial went, for its first turn's timing (ms)."""
+
+    began: float
+    started: float
+    dns: float | None = None
+    connect: float | None = None
+    tls: float | None = None
+    pool: float | None = None
+    proxied: bool = False
+
+
+@dataclass
 class _Kept:
     connection: Any
     key: str
@@ -230,6 +257,7 @@ class _Kept:
     input: list[str] = field(default_factory=list)
     output: list[str] = field(default_factory=list)
     reply_id: str = ""
+    dialed: _Dialed | None = None
 
     def delta(self, body: dict[str, Any], shape: TurnShape) -> dict[str, Any] | None:
         """``body`` as its new input after ``previous_response_id``, when it carries on."""
@@ -466,6 +494,20 @@ def _connection() -> Any:
         from websockets.asyncio.client import ClientConnection
 
         class _Connection(ClientConnection):
+            # Made once the TCP connection is (asyncio makes the protocol
+            # before TLS begins); ``connection_made`` comes once TLS is done.
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self.born_at = time.monotonic()
+                self.made_at: float | None = None
+                marks = _dialing.get()
+                if marks is not None:
+                    marks.append(self)
+
+            def connection_made(self, transport: Any) -> None:
+                self.made_at = time.monotonic()
+                super().connection_made(transport)
+
             def connection_lost(self, exc: Exception | None) -> None:
                 if not hasattr(self, "recv_messages"):
                     return
@@ -536,8 +578,61 @@ def _install_proxy_protocol() -> None:
     client.HTTPProxyConnection = _ProxyConnection
 
 
-async def _dial(url: str, headers: dict[str, str], key: str, host: str) -> _Kept:
+#: The connections a dial made, in its task: one is made once its TCP
+#: connection is, so a dial that failed with none went no further than that.
+_dialing: contextvars.ContextVar[list | None] = contextvars.ContextVar("codex_socket_dialing", default=None)
+
+
+def _ms(start: float | None, end: float | None) -> float | None:
+    if start is None or end is None or end < start:
+        return None
+    return round((end - start) * 1000, 1)
+
+
+async def _connect(url: str, options: dict[str, Any], dialed: _Dialed) -> Any:
+    """The socket at ``url``: through the proxy ``options`` names, or straight
+    to the addresses its name resolves to, the resolution timed on ``dialed``."""
     from websockets.asyncio.client import connect
+
+    if options.get("proxy"):
+        dialed.proxied = True
+        return await connect(url, **options)
+    parts = urlsplit(url)
+    name = parts.hostname or ""
+    port = parts.port or (443 if parts.scheme == "wss" else 80)
+    loop = asyncio.get_running_loop()
+    try:
+        ipaddress.ip_address(name)
+        literal = True
+    except ValueError:
+        literal = False
+    infos = await loop.getaddrinfo(name, port, type=socket.SOCK_STREAM)
+    resolved = time.monotonic()
+    if not literal:
+        dialed.dns = _ms(dialed.began, resolved)
+    addresses = list(dict.fromkeys(str(info[4][0]) for info in infos))
+    if not addresses:
+        raise OSError(f"{name} resolves to no address")
+    last: OSError | None = None
+    for address in addresses:
+        left = dialed.began + DIAL_TIMEOUT_S - time.monotonic()
+        if left <= 0:
+            break
+        marks: list = []
+        token = _dialing.set(marks)
+        try:
+            # the Host header and TLS name stay the URL's own
+            return await connect(url, **{**options, "open_timeout": left}, host=address, port=port)
+        except OSError as exc:
+            if marks:
+                raise  # connected, then failed: no other address is tried
+            last = exc
+        finally:
+            _dialing.reset(token)
+    raise last or TimeoutError("the socket's dial timed out")
+
+
+async def _dial(url: str, headers: dict[str, str], key: str, host: str) -> _Kept:
     from websockets.exceptions import InvalidStatus
 
     from openprogram.host.security.http_proxy import proxy_for_url
@@ -548,19 +643,20 @@ async def _dial(url: str, headers: dict[str, str], key: str, host: str) -> _Kept
         if name.lower() not in _HTTP_ONLY_HEADERS
     }
     handshake["OpenAI-Beta"] = BETA
+    options = {
+        "additional_headers": handshake,
+        "proxy": proxy_for_url(url),
+        "open_timeout": DIAL_TIMEOUT_S,
+        "max_size": None,
+        # The backend's own pings keep the socket; ours would time out
+        # a socket parked in the pool between turns.
+        "ping_interval": None,
+        "user_agent_header": None,
+        "create_connection": _connection(),
+    }
+    dialed = _Dialed(began=time.monotonic(), started=time.time())
     try:
-        connection = await connect(
-            url,
-            additional_headers=handshake,
-            proxy=proxy_for_url(url),
-            open_timeout=DIAL_TIMEOUT_S,
-            max_size=None,
-            # The backend's own pings keep the socket; ours would time out
-            # a socket parked in the pool between turns.
-            ping_interval=None,
-            user_agent_header=None,
-            create_connection=_connection(),
-        )
+        connection = await _connect(url, options, dialed)
     except InvalidStatus as exc:
         status = exc.response.status_code
         # An account's or a passing fault is told by HTTP as it is.
@@ -573,7 +669,29 @@ async def _dial(url: str, headers: dict[str, str], key: str, host: str) -> _Kept
         _shun(host, type(exc).__name__)
         raise SocketUnavailable(str(exc)) from exc
     now = time.monotonic()
-    return _Kept(connection=connection, key=key, host=host, opened=now, used=now)
+    born, made = getattr(connection, "born_at", None), getattr(connection, "made_at", None)
+    # what came before the TCP connection: after the resolution, or the
+    # whole dial to the proxy and its tunnel
+    dialed.connect = _ms(dialed.began + (dialed.dns or 0) / 1000, born)
+    if url.startswith("wss://"):
+        dialed.tls = _ms(born, made)
+    dialed.pool = _ms(made or born, now)
+    return _Kept(connection=connection, key=key, host=host, opened=now, used=now, dialed=dialed)
+
+
+def _tell_turn(dialed: _Dialed | None, began: float, started: float, sending: float, wrote: float,
+               heard: float) -> None:
+    """Tell the try's trace where the turn's time went up to its first frame
+    (magpie ``socketTrace``): a new socket's dial and handshake, or none on a
+    kept one; the message's write; the wait for the first frame."""
+    from openprogram.host.security.safe_http import NetTiming, tell_network
+
+    timing = NetTiming(consumer="provider.openai_codex.websocket", started=started, reused=dialed is None,
+                       send=_ms(sending, wrote), wait=_ms(wrote, heard), head=_ms(began, heard))
+    if dialed is not None:
+        timing.dns, timing.connect, timing.tls, timing.pool = dialed.dns, dialed.connect, dialed.tls, dialed.pool
+        timing.proxied = dialed.proxied
+    tell_network(timing)
 
 
 async def _begin(
@@ -591,6 +709,11 @@ async def _begin(
             _refused_too_big(kept.host, len(message))
         return _Again(why) if reused else SocketUnavailable(why)
 
+    # a new socket's first turn began with its dial; a kept one's, now
+    dialed, kept.dialed = kept.dialed, None
+    began = dialed.began if dialed is not None else time.monotonic()
+    started = dialed.started if dialed is not None else time.time()
+    sending = time.monotonic()
     try:
         await kept.connection.send(message)
     except asyncio.CancelledError:
@@ -599,11 +722,14 @@ async def _begin(
     except Exception as exc:
         await kept.close()
         raise unavailable(exc, "the socket would not take the turn") from exc
+    wrote = time.monotonic()
 
     prelude: list[dict[str, Any]] = []
-    for _ in range(PRELUDE_FRAMES):
+    for index in range(PRELUDE_FRAMES):
         try:
             raw = await receive_next(kept.connection)
+            if index == 0:
+                _tell_turn(dialed, began, started, sending, wrote, time.monotonic())
         except asyncio.CancelledError:
             await kept.close()
             raise

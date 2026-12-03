@@ -594,7 +594,7 @@ def _run_turn(session_id: str, agent_id: str, text: str, tools: list[str], model
     permission mode and rules.
     """
     import asyncio
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.conversation.session_settings.session_config import load_session_run_config, resolved_permission_mode
     from openprogram.runtime.permissions.authority import local_owner_authority

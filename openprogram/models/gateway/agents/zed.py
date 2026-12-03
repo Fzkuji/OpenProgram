@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from ..edit import ConfigText, ConfigUnreadable
-from . import keychain, reach
+from . import context_cap, keychain, reach
 from .base import Agent, Field, Live, Pick, Wiring, Write, find_tool
 
 PROVIDER = "language_models.openai_compatible.openprogram"
@@ -87,7 +87,7 @@ def provider_json(at: Wiring, path: Path) -> dict[str, Any]:
     listed = []
     for row in at.models:
         window = int(row.get("context_window") or 0)
-        context = window or 128000  # Zed requires a context window for every custom model
+        context = window or context_cap.unknown_window(128000)  # Zed requires a context window for every custom model
         # Zed's max_tokens is the window a prompt and its reply share: it keeps
         # max_output_tokens of it for the reply and lets the prompt fill the rest
         entry: dict[str, Any] = {

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import threading
 
-from openprogram.runtime.agent import call_state as _call_state
+from openprogram.runtime.agent.scopes import state as _call_state
 from openprogram.host import cancellation as _cancellation
 from openprogram.runtime.execution.run_control import binding as _binding
 from openprogram.runtime.execution import run_control as _execution_run_control

@@ -16,12 +16,12 @@ __all__ = ["Runtime", "decision", "Session", "Agent", "ChatAgent", "TurnRequest"
 
 _LAZY = {
     "ChatAgent": ("openprogram.runtime.conversation.chat", "ChatAgent"),
-    "TurnRequest": ("openprogram.runtime.agent.turn_request", "TurnRequest"),
+    "TurnRequest": ("openprogram.runtime.agent.turns.request", "TurnRequest"),
     "TurnResult": ("openprogram.runtime.conversation.turn_runtime.types", "TurnResult"),
-    "Agent": ("openprogram.runtime.agent.agent_class", "Agent"),
+    "Agent": ("openprogram.runtime.agent.core", "Agent"),
     "Context": ("openprogram.runtime.context", "Context"),
-    "agent": ("openprogram.runtime.agent.agent_function", "agent"),
-    "agent_async": ("openprogram.runtime.agent.agent_function", "agent_async"),
+    "agent": ("openprogram.runtime.agent.invoke", "agent"),
+    "agent_async": ("openprogram.runtime.agent.invoke", "agent_async"),
     "Runtime": ("openprogram.runtime.agent.runtime", "Runtime"),
     "Session": ("openprogram.state.follow_up_session", "Session"),
     "decision": ("openprogram.runtime.agent.decision", None),

@@ -11,8 +11,8 @@
 <tr><th scope="row"><code translate="no">openai_codex</code></th><td>ChatGPT backend</td><td>OAuth (ChatGPT subscription), or import a <code translate="no">codex</code> login</td><td>Live model list</td></tr>
 <tr><th scope="row"><code translate="no">azure_openai_responses</code></th><td>Azure OpenAI Responses</td><td><code translate="no">AZURE_OPENAI_API_KEY</code> and your base URL</td><td></td></tr>
 <tr><th scope="row"><code translate="no">google</code></th><td>Google Generative AI</td><td><code translate="no">GEMINI_API_KEY</code>, <code translate="no">GOOGLE_API_KEY</code></td><td>Thinking by token budget</td></tr>
-<tr><th scope="row"><code translate="no">google_gemini_cli</code></th><td>Cloud Code Assist</td><td>CLI credentials: reads <code translate="no">~/.gemini/oauth_creds.json</code>; the Gemini CLI refreshes</td><td></td></tr>
-<tr><th scope="row"><code translate="no">gemini_subscription</code></th><td>Cloud Code Assist</td><td>CLI credentials: imports the same file</td><td>Aliases <code translate="no">gemini</code>, <code translate="no">gemini-cli</code></td></tr>
+<tr><th scope="row"><code translate="no">google_gemini_cli</code></th><td>Cloud Code Assist</td><td>OAuth (Google sign-in), or CLI credentials in <code translate="no">~/.gemini/oauth_creds.json</code></td><td></td></tr>
+<tr><th scope="row"><code translate="no">gemini_subscription</code></th><td>Cloud Code Assist</td><td>Browser PKCE OAuth, or import <code translate="no">~/.gemini/oauth_creds.json</code></td><td>Aliases <code translate="no">gemini</code>, <code translate="no">gemini-cli</code></td></tr>
 <tr><th scope="row"><code translate="no">amazon_bedrock</code></th><td>Bedrock Converse Stream</td><td>Cloud credential chain, detected at runtime</td><td>Explicit caching, <code translate="no">cachePoint</code></td></tr>
 <tr><th scope="row"><code translate="no">github_copilot</code></th><td>OpenAI Responses and others</td><td><a href="auth.html">GitHub device code or token import</a></td><td>No thinking effort</td></tr>
 <tr><th scope="row"><code translate="no">deepseek</code></th><td>OpenAI Completions</td><td><code translate="no">DEEPSEEK_API_KEY</code></td><td>Reasoner effort not adjustable</td></tr>
@@ -38,6 +38,14 @@
 <p class="note">API keys are imported into the credential store: <a href="auth.html">Authentication</a>. Every provider streams. Multimodal input is per model; trust the UI. Prompt caching is verified in code only where noted.</p>
 <h2>Custom providers</h2>
 <p>Settings → Model Services: a display name and base URL are required; an id is derived from the name if omitted. <code translate="no">https://api.example.com</code> resolves to <code translate="no">/v1</code>; an explicit path such as <code translate="no">/compatible-mode/v1</code> is kept. <strong>Fetch models</strong> browses the endpoint's <code translate="no">/models</code>. Stored as <code translate="no">providers.&lt;id&gt;</code> with <code translate="no">source: "custom"</code>.</p>
+<h2 id="remote-sharing">Use resources from another OpenProgram</h2>
+<p>In <strong>Settings → Model Services</strong>, open the provider for the other computer. Under <strong>Shared from</strong>, choose the resources to use on this computer.</p>
+<ul>
+<li>Use the remote skill library. Skills you have installed locally take precedence when names match. Sync the library to pick up a change immediately.</li>
+<li>Automatically connect locally installed clients that are connected on the remote computer. A client you manually disconnected here stays disconnected.</li>
+<li>Use the remote MCP hub. Its tools become available through a server named for this provider when the remote offers a hub.</li>
+</ul>
+<p>If this computer reaches the same gateway at several addresses, enter up to eight backup addresses under the endpoint. You can also check and refresh the remote computer’s quota beside this provider’s usage.</p>
 <h2>Which session uses which model</h2>
 <p>Settings → Model Services opens on <strong>Overview</strong>, a map for now, 24 hours or 7 days.</p>
 <table class="stack">

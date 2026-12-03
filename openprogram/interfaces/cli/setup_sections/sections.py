@@ -8,7 +8,6 @@ Prompts (``_choose_one``, ``_checkbox``, ``_text``, ``_confirm``,
 """
 from __future__ import annotations
 
-import os
 from typing import Any
 
 
@@ -223,7 +222,7 @@ def run_search_section() -> int:
         try:
             return bool(key_for_env_var(env_var))
         except Exception:
-            return bool(os.environ.get(env_var))
+            return False
 
     rows = ["auto  (highest-priority available)"]
     values = ["auto"]
@@ -321,7 +320,8 @@ def run_tts_section() -> int:
             "playht": "PLAYHT_API_KEY",
         }
         entry["api_key_env"] = env_map[picked]
-        if not os.environ.get(entry["api_key_env"]):
+        from openprogram.models.auth.services import key_for_env_var
+        if not key_for_env_var(entry["api_key_env"]):
             key = _password(f"{entry['api_key_env']} (leave blank to set later):")
             if key:
                 prompted_key = (entry["api_key_env"], key)

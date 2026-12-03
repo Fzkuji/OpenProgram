@@ -5,7 +5,7 @@ import pytest
 
 from openprogram.runtime.agent.loop import _execute_tool_calls
 from openprogram.runtime.permissions.authority import owner_authority
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
 from openprogram.runtime.permissions.modes import PermissionRules
 from openprogram.models.providers.types import AgentTool, AgentToolResult

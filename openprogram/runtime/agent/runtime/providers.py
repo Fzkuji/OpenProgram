@@ -11,9 +11,11 @@ import asyncio
 
 import time
 
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 
 from typing import Any
+
+from .stream_forwarding import subscribe_stream_forwarding
 
 
 from .shared import (
@@ -35,14 +37,6 @@ import logging
 
 _log = logging.getLogger(__name__)
 
-@dataclass
-class _StreamCapture:
-    """Blocks and counters the stream subscriber accumulates during one call."""
-
-    thinking_buffer: dict = field(default_factory=lambda: {"text": ""})
-    tool_index: dict = field(default_factory=dict)
-    hidden_tool_occurrences: set = field(default_factory=set)
-    iteration_count: dict = field(default_factory=lambda: {"value": 0})
 class ProvidersOperations:
     def _call(
         self, content: list[dict], model: str = "default", response_format: dict = None
@@ -82,7 +76,7 @@ class ProvidersOperations:
         """
         if not agent_tools:
             return agent_tools
-        from openprogram.runtime.agent.turn_request import get_turn_request, inner_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request, inner_turn_request
 
         if get_turn_request() is None:
             return agent_tools
@@ -154,7 +148,7 @@ class ProvidersOperations:
         if self._call_fn is None:
             # A standalone run is the profile owner's once it uses the
             # profile's model; settled before its tools are gated.
-            from openprogram.runtime.agent.runtime_scope import profile_model_in_use
+            from openprogram.runtime.agent.scopes.runtime import profile_model_in_use
             profile_model_in_use()
         session_model = self._resolve_session_model()
         agent_tools, web_search_option = self._resolve_request_tools(session_model)
@@ -325,7 +319,7 @@ class ProvidersOperations:
         # Provider-side search: an explicit ``web_search=True`` becomes the
         # request option when the session model's provider runs the search
         # itself, and the local web_search tool leaves this request's tools.
-        from openprogram.runtime.agent.provider_search import resolve_web_search
+        from openprogram.runtime.agent.runtime.provider_search import resolve_web_search
 
         web_search_option, agent_tools = resolve_web_search(
             session_model,
@@ -346,7 +340,7 @@ class ProvidersOperations:
 
         request_context = Context.current()
         request_context = request_context.derive() if request_context is not None else Context()
-        from openprogram.runtime.agent.program_site import request_doc, request_history
+        from openprogram.runtime.agent.scopes.site import request_doc, request_history
         # The docstring of the function that made this call, for this
         # request only. Read before the tool loop repoints the call frame.
         request_doc_text = request_doc()
@@ -371,7 +365,7 @@ class ProvidersOperations:
         # block stays appended here because it is exec's *own* skill dirs
         # (``Runtime(skills=...)``), which the agent-level capabilities
         # component doesn't know about.
-        from openprogram.runtime.agent.program_site import in_role_call
+        from openprogram.runtime.agent.scopes.site import in_role_call
         program_role = in_role_call() is not None
         if program_role:
             # A Program role sees its own instructions and nothing else.
@@ -620,420 +614,7 @@ class ProvidersOperations:
 
     def _subscribe_stream_forwarding(self, session, model_call_budget):
         """Subscribe to the session's events: relay them live and accumulate blocks to persist."""
-        # Forward agent stream events to self.on_stream so callers (the webui
-        # server) can relay partial text/tool-call updates to the frontend
-        # in real time. Without this the UI only sees the final result.
-        import time as _t_stream
-
-        _stream_start = _t_stream.time()
-        # Accumulate structured blocks (thinking / tool calls) for persistence.
-        # This is what the UI reloads from conv history on refresh — the
-        # streamed scaffold only exists live in the DOM.
-        self.last_blocks = []
-        capture = _StreamCapture()
-        _thinking_buf = capture.thinking_buffer
-        _tool_index = capture.tool_index
-        _hidden_tool_occurrences = capture.hidden_tool_occurrences
-        _agent_iteration_count = capture.iteration_count
-
-        def _elapsed() -> str:
-            return f"{_t_stream.time() - _stream_start:.1f}"
-
-        def _forward_server_tool(inner, inner_type, cb, _project):
-            """Project a provider-executed search as a tool step.
-
-            The provider already ran it: no local execution, but the
-            same ``tool_use`` / ``tool_result`` events, nested DAG node
-            and persisted block a function tool gets, marked
-            ``provider_executed``.
-            """
-            from openprogram.runtime.agent import provider_search as ps
-
-            block = ps.server_tool_block_at(inner)
-            if block is None:
-                return
-            call_id = str(ps._get(block, "id") or "")
-            if not call_id:
-                return
-            tool_name = ps.server_tool_name(block)
-            input_str = ps.server_tool_input(block)
-            arguments = {"query": ps.server_tool_query(block)}
-            parent_node_id = getattr(self, "_active_llm_node_id", None) or ""
-            entry = _tool_index.get(call_id)
-            if entry is None:
-                ref_node_id = self._ensure_nested_tool_node(
-                    parent_node_id=parent_node_id,
-                    tool_call_id=call_id,
-                    occurrence_id=call_id,
-                    tool_name=tool_name,
-                    arguments=arguments,
-                    expose="full",
-                )
-                _mark_provider_executed(ref_node_id)
-                entry = {
-                    "type": "tool",
-                    "tool_call_id": call_id,
-                    "occurrence_id": call_id,
-                    "tool": tool_name,
-                    "input": input_str,
-                    "expose": "full",
-                    "provider_executed": True,
-                    "result": "",
-                    "is_error": False,
-                    "ref_node_id": ref_node_id,
-                    "group_id": "",
-                    "elapsed": _elapsed(),
-                }
-                _tool_index[call_id] = entry
-                tool_ev = {
-                    "type": "tool_use",
-                    "tool_call_id": call_id,
-                    "occurrence_id": call_id,
-                    "tool": tool_name,
-                    "input": input_str,
-                    "expose": "full",
-                    "provider_executed": True,
-                    "node_id": ref_node_id,
-                    "ref_node_id": ref_node_id,
-                    "group_id": "",
-                    "elapsed": _elapsed(),
-                }
-                _project(tool_ev)
-                if cb:
-                    cb(tool_ev)
-            if inner_type != "servertool_end":
-                return
-            ref_node_id = entry.get("ref_node_id") or ""
-            if ps.server_tool_query(block) and entry.get("input") != input_str:
-                # The query of a provider search often arrives at its end.
-                entry["input"] = input_str
-                _set_node_input(ref_node_id, arguments)
-            result_str = ps.server_tool_result(block)
-            is_error = ps.server_tool_failed(block)
-            outcome = "failed" if is_error else "completed"
-            entry["result"] = result_str
-            entry["is_error"] = is_error
-            entry["elapsed_end"] = _elapsed()
-            self._finish_nested_tool_node(
-                parent_node_id=parent_node_id,
-                tool_call_id=call_id,
-                occurrence_id=call_id,
-                node_id=ref_node_id,
-                result=result_str,
-                is_error=is_error,
-                outcome=outcome,
-            )
-            result_ev = {
-                "type": "tool_result",
-                "tool_call_id": call_id,
-                "occurrence_id": call_id,
-                "tool": tool_name,
-                "input": entry["input"],
-                "result": result_str,
-                "expose": "full",
-                "provider_executed": True,
-                "is_error": is_error,
-                "outcome": outcome,
-                "node_id": ref_node_id,
-                "ref_node_id": ref_node_id,
-                "group_id": "",
-                "elapsed": _elapsed(),
-            }
-            _project(result_ev)
-            if cb:
-                cb(result_ev)
-
-        def _store_update(node_id, **fields):
-            if not node_id:
-                return
-            try:
-                from openprogram.state.store import _store
-
-                store = _store.get()
-                if store is not None:
-                    store.update(node_id, **fields)
-            except Exception:
-                # Event callback inside the agent loop: a failed write must not stop it.
-                _log.warning("node %s not updated", node_id, exc_info=True)
-
-        def _mark_provider_executed(node_id):
-            # History rendering skips these: the provider's own block in
-            # the reply carries the search, not a local ToolCall.
-            _store_update(node_id, metadata={"provider_executed": True})
-
-        def _set_node_input(node_id, arguments):
-            _store_update(node_id, input=arguments)
-
-        def _call_stream():
-            try:
-                return getattr(self._exec_state(), "call_stream", None)
-            except Exception:
-                return None
-
-        def _project(event_dict):
-            st = _call_stream()
-            if st is not None:
-                try:
-                    from openprogram.runtime.agent.runtime.execution_stream.adapter import (
-                        project_provider_event,
-                    )
-                    project_provider_event(st, event_dict)
-                except Exception:
-                    # Projection feeds the live view only; the turn continues without it.
-                    _log.warning("provider event not projected to call stream", exc_info=True)
-
-        def _on_turn_end(ev):
-            _agent_iteration_count["value"] += 1
-            # A turn that produced tool results continues the same
-            # logical attempt. Only a provider turn with no tool
-            # results closes the attempt; explicit repair and
-            # transport retry paths create attempts themselves.
-            tool_results = getattr(ev, "tool_results", None) or []
-            st = _call_stream()
-            if st is not None and not tool_results:
-                try:
-                    st.finish_attempt(
-                        status="completed", validation="pending"
-                    )
-                except Exception:
-                    # Attempt bookkeeping on the stream; the turn continues without it.
-                    _log.warning("stream attempt not finished", exc_info=True)
-
-        def _on_message_update(ev, cb):
-            inner = getattr(ev, "assistant_message_event", None)
-            inner_type = getattr(inner, "type", None)
-            if inner_type == "text_delta":
-                event = {
-                    "type": "text",
-                    "text": getattr(inner, "delta", "") or "",
-                    "elapsed": _elapsed(),
-                }
-                output_attempt = getattr(inner, "output_attempt", None)
-                if output_attempt is not None:
-                    event["output_attempt"] = output_attempt
-                _project(event)
-                if cb:
-                    cb(event)
-            elif inner_type in (
-                "structured_output_retry",
-                "structured_output_end",
-            ):
-                forward_structured_event = True
-                if inner_type == "structured_output_retry":
-                    if model_call_budget is not None:
-                        deadline = model_call_budget["deadline"]
-                        forward_structured_event = not (
-                            deadline is not None
-                            and time.monotonic() >= deadline
-                        )
-                        if forward_structured_event:
-                            from openprogram.host.cancellation import (
-                                CancelledError as _CE,
-                                check_cancelled,
-                            )
-
-                            try:
-                                check_cancelled()
-                            except _CE:
-                                forward_structured_event = False
-                    if model_call_budget is not None and forward_structured_event:
-                        model_call_budget["validation_repairs_used"] += 1
-                    _thinking_buf["text"] = ""
-                    # These are completed tool receipts, not invalid
-                    # generated text. Workflow verification still
-                    # needs them after a response-only repair.
-                    self.last_blocks.extend(dict(block) for block in _tool_index.values())
-                    _tool_index.clear()
-                    _hidden_tool_occurrences.clear()
-                if forward_structured_event:
-                    dumped = inner.model_dump(exclude_none=True)
-                    _project(dumped)
-                    if cb:
-                        cb(dumped)
-            elif inner_type == "retry" and getattr(inner, "restart", False):
-                # The request is sent again after a transport failure and
-                # what it streamed is void: the call stream starts a new
-                # attempt, as it does for a retry made by the invocation.
-                _thinking_buf["text"] = ""
-                try:
-                    from openprogram.runtime.agent.runtime.execution_stream.adapter import (
-                        note_transport_retry,
-                    )
-                    note_transport_retry(self._exec_state(), reason="transport_retry")
-                except Exception:
-                    # Attempt bookkeeping on the stream; the re-send itself proceeds.
-                    _log.debug("stream re-send not noted on call stream", exc_info=True)
-            elif inner_type == "done":
-                _project({"type": "done"})
-                if cb and getattr(
-                    inner.message, "structured_output_mode", None
-                ):
-                    cb({"type": "done"})
-            elif inner_type in ("servertool_start", "servertool_end"):
-                _forward_server_tool(inner, inner_type, cb, _project)
-            elif inner_type == "text_end":
-                from openprogram.runtime.agent.provider_search import (
-                    text_end_citations,
-                )
-
-                citations = text_end_citations(inner)
-                if citations and cb:
-                    cb({
-                        "type": "text_end",
-                        "content_index": getattr(inner, "content_index", None),
-                        "citations": citations,
-                        "elapsed": _elapsed(),
-                    })
-            elif inner_type == "thinking_delta":
-                delta = getattr(inner, "delta", "") or ""
-                _thinking_buf["text"] += delta
-                think_ev = {
-                    "type": "thinking",
-                    "text": delta,
-                    "elapsed": _elapsed(),
-                }
-                _project(think_ev)
-                if cb:
-                    cb(think_ev)
-
-        def _on_tool_execution_start(ev, cb):
-            call_id = getattr(ev, "tool_call_id", "") or ""
-            occurrence_id = getattr(ev, "occurrence_id", None) or call_id
-            tool_name = getattr(ev, "tool_name", "?") or "?"
-            raw_args = getattr(ev, "args", "") or ""
-            input_str = str(raw_args)
-            group_id = getattr(ev, "group_id", None) or ""
-            expose = getattr(ev, "expose", None) or "full"
-            # Hidden tools have no user-visible execution row. Do
-            # this before creating the index or projecting the
-            # event so the name/status cannot escape as an empty
-            # ref_node_id placeholder.
-            if expose == "hidden":
-                _hidden_tool_occurrences.add(occurrence_id)
-                return
-            parent_node_id = getattr(self, "_active_llm_node_id", None) or ""
-            ref_node_id = self._ensure_nested_tool_node(
-                parent_node_id=parent_node_id,
-                tool_call_id=call_id,
-                occurrence_id=occurrence_id,
-                tool_name=tool_name,
-                arguments=raw_args,
-                expose=expose,
-            )
-            _tool_index[occurrence_id] = {
-                "type": "tool",
-                "tool_call_id": call_id,
-                "occurrence_id": occurrence_id,
-                "tool": tool_name,
-                "input": "" if expose == "hidden" else input_str,
-                "expose": expose,
-                "result": "",
-                "is_error": False,
-                "ref_node_id": ref_node_id,
-                "group_id": group_id,
-                "elapsed": _elapsed(),
-            }
-            tool_ev = {
-                "type": "tool_use",
-                "tool_call_id": call_id,
-                "occurrence_id": occurrence_id,
-                "tool": tool_name,
-                "input": "" if expose == "hidden" else input_str,
-                "expose": expose,
-                "node_id": ref_node_id,
-                "ref_node_id": ref_node_id,
-                "group_id": group_id,
-                "elapsed": _elapsed(),
-            }
-            _project(tool_ev)
-            if cb:
-                cb(tool_ev)
-
-        def _on_tool_execution_end(ev, cb):
-            result = getattr(ev, "result", "")
-            try:
-                result_str = (
-                    result if isinstance(result, str) else str(result)
-                )
-            except Exception:
-                result_str = ""
-            call_id = getattr(ev, "tool_call_id", "") or ""
-            occurrence_id = getattr(ev, "occurrence_id", None) or call_id
-            if occurrence_id in _hidden_tool_occurrences:
-                _hidden_tool_occurrences.discard(occurrence_id)
-                return
-            is_error = bool(getattr(ev, "is_error", False))
-            block = _tool_index.get(occurrence_id)
-            event_expose = (block or {}).get("expose") or getattr(ev, "expose", None) or "full"
-            if event_expose == "hidden":
-                return
-            if block is not None:
-                block["result"] = "" if event_expose == "hidden" else result_str
-                block["is_error"] = is_error
-                block["elapsed_end"] = _elapsed()
-            parent_node_id = getattr(self, "_active_llm_node_id", None) or ""
-            ref_node_id = (block or {}).get("ref_node_id", "")
-            if not ref_node_id:
-                ref_node_id = self._ensure_nested_tool_node(
-                    parent_node_id=parent_node_id,
-                    tool_call_id=call_id,
-                    occurrence_id=occurrence_id,
-                    tool_name=getattr(ev, "tool_name", "?") or "?",
-                    arguments=None,
-                    expose=event_expose,
-                )
-            from openprogram.models.providers.shared.tool_loads import durable_details
-            self._finish_nested_tool_node(
-                parent_node_id=parent_node_id,
-                tool_call_id=call_id,
-                occurrence_id=occurrence_id,
-                node_id=ref_node_id,
-                result="" if event_expose == "hidden" else result_str,
-                is_error=is_error,
-                outcome=getattr(ev, "outcome", None),
-                details=durable_details(getattr(result, "details", None)),
-            )
-            group_id = (block or {}).get("group_id", "")
-            result_ev = {
-                "type": "tool_result",
-                "tool_call_id": call_id,
-                "occurrence_id": occurrence_id,
-                "tool": getattr(ev, "tool_name", "?") or "?",
-                "result": "" if event_expose == "hidden" else result_str,
-                "expose": event_expose,
-                "is_error": is_error,
-                "outcome": getattr(ev, "outcome", None),
-                "node_id": ref_node_id,
-                "ref_node_id": ref_node_id,
-                "group_id": group_id,
-                "elapsed": _elapsed(),
-            }
-            _project(result_ev)
-            if cb:
-                cb(result_ev)
-
-        def _forward(ev):
-            cb = self.on_stream
-            t = getattr(ev, "type", None)
-
-            try:
-                if t == "turn_end":
-                    _on_turn_end(ev)
-                if t == "message_update":
-                    _on_message_update(ev, cb)
-                elif t == "tool_execution_start":
-                    _on_tool_execution_start(ev, cb)
-                elif t == "tool_execution_end":
-                    _on_tool_execution_end(ev, cb)
-            except Exception:
-                # Subscriber callback: a forwarding failure must not break the agent loop.
-                _log.warning("agent event not forwarded", exc_info=True)
-
-        # Subscribe even if on_stream is None so persistence accumulation
-        # still runs (callers that reload history want thinking/tool blocks
-        # even when they didn't watch the live stream).
-        _unsub = session.agent.subscribe(_forward)
-        return _unsub, capture
+        return subscribe_stream_forwarding(self, session, model_call_budget)
 
 
     def _bind_llm_call_frame(self):
@@ -1066,7 +647,7 @@ class ProvidersOperations:
         for _blk in _tool_index.values():
             self.last_blocks.append(_blk)
         if final is not None:
-            from openprogram.runtime.agent import provider_search as _ps
+            from openprogram.runtime.agent.runtime import provider_search as _ps
 
             for _content_block in final.content or []:
                 if _ps.is_server_tool_block(_content_block):

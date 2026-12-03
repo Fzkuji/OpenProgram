@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -193,13 +194,16 @@ def test_settings_status_skips_complete_workspace_inspection(
         "workspace_path": str(memory.resolve()),
         "embedding_available": True,
         "embedding_packages": True,
+        # Installed: nothing to download.
+        "embedding_size": "",
+        "embedding_size_zh": "",
     }
 
 
 def test_settings_status_needs_the_packages_not_only_the_model(
     client, monkeypatch, memory,
 ):
-    """A product runtime has no torch: cached model files alone are not enough."""
+    """A product runtime has no ONNX Runtime: cached model files alone are not enough."""
     from openprogram.state.memory import store
     from openprogram.state.memory.retrieval import embedding_model
 
@@ -211,67 +215,40 @@ def test_settings_status_needs_the_packages_not_only_the_model(
 
     assert payload["embedding_available"] is False
     assert payload["embedding_packages"] is False
+    # The Install button states what the Features page does.
+    from openprogram.interfaces.server import optional_features
+    assert (payload["embedding_size"], payload["embedding_size_zh"]) == (
+        optional_features.row("memory_embedding")["size"], optional_features.row("memory_embedding")["size_zh"])
+    assert payload["embedding_size"].startswith("about ")
 
 
-@pytest.mark.parametrize("cached", [True, False])
-def test_settings_status_reports_intel_macos_unavailable(
-    client, monkeypatch, memory, cached,
-):
-    import platform
-    import sys
+@pytest.fixture
+def embedding_job(monkeypatch):
+    """The Features page's download, which the memory page's Install joins."""
+    import threading
 
-    from openprogram.state.memory import store
+    from openprogram.interfaces.server import optional_features
     from openprogram.state.memory.retrieval import embedding_model
 
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(store, "root", lambda: memory)
-    monkeypatch.setattr(
-        embedding_model, "default_model_is_cached", lambda: cached,
-    )
-
-    response = client.get("/api/memory/status?settings=true")
-
-    assert response.status_code == 200
-    assert response.json()["embedding_available"] is False
+    monkeypatch.setattr(optional_features, "_jobs", {})
+    monkeypatch.setattr(optional_features, "_announce", lambda: None)
+    monkeypatch.setattr(optional_features, "_measure", lambda feature: None)
+    monkeypatch.setattr(embedding_model, "packages_available", lambda: True)
+    model = []
+    monkeypatch.setattr(embedding_model, "default_model_is_cached", lambda: bool(model))
+    threads = []
+    monkeypatch.setattr(embedding_model, "install_packages", lambda: threads.append(threading.current_thread()))
+    return SimpleNamespace(model=model, threads=threads)
 
 
 def test_embedding_install_downloads_snapshot_without_loading_encoder(
-    client, monkeypatch,
+    client, monkeypatch, embedding_job,
 ):
-    import asyncio
+    import threading
 
     from openprogram.state.memory.retrieval import embedding, embedding_model
 
-    calls = []
-    inside_worker = False
-
-    async def fake_to_thread(func, *args, **kwargs):
-        nonlocal inside_worker
-        inside_worker = True
-        try:
-            return func(*args, **kwargs)
-        finally:
-            inside_worker = False
-
-    monkeypatch.setattr(asyncio, "to_thread", fake_to_thread)
-    monkeypatch.setattr(
-        embedding_model,
-        "install_packages",
-        lambda: calls.append(("packages", inside_worker)),
-    )
-    monkeypatch.setattr(embedding_model, "packages_available", lambda: True)
-    monkeypatch.setattr(
-        embedding_model,
-        "install_default_model",
-        lambda: calls.append(("install", inside_worker)),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        embedding_model,
-        "default_model_is_cached",
-        lambda: calls.append(("verify", inside_worker)) or True,
-    )
+    monkeypatch.setattr(embedding_model, "install_default_model", lambda: embedding_job.model.append(1))
     monkeypatch.setattr(
         embedding,
         "load_default_encoder",
@@ -284,47 +261,19 @@ def test_embedding_install_downloads_snapshot_without_loading_encoder(
 
     assert response.status_code == 200
     assert response.json() == {"embedding_available": True}
-    assert calls == [("packages", True), ("install", True), ("verify", True)]
+    # The Features page's job ran it, off the server's thread.
+    assert embedding_job.model == [1]
+    assert [thread.name for thread in embedding_job.threads] == ["feature-memory_embedding"]
+    assert embedding_job.threads[0] is not threading.main_thread()
 
 
-def test_embedding_install_rejects_intel_macos_before_download(
-    client, monkeypatch,
-):
-    import platform
-    import sys
-
+def test_embedding_install_returns_a_retryable_error(client, monkeypatch, embedding_job):
     from openprogram.state.memory.retrieval import embedding_model
-
-    calls = []
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(
-        embedding_model, "install_default_model", lambda: calls.append("install"),
-    )
-    monkeypatch.setattr(
-        embedding_model, "default_model_is_cached", lambda: True,
-    )
-
-    response = client.post("/api/memory/embedding/install")
-
-    assert response.status_code == 502
-    assert response.json()["embedding_available"] is False
-    assert "Intel macOS" in response.json()["error"]
-    assert "use BM25" in response.json()["error"]
-    assert calls == []
-
-
-def test_embedding_install_returns_a_retryable_error(client, monkeypatch):
-    from openprogram.state.memory.retrieval import embedding_model
-
-    monkeypatch.setattr(embedding_model, "install_packages", lambda: None)
-    monkeypatch.setattr(embedding_model, "packages_available", lambda: True)
 
     monkeypatch.setattr(
         embedding_model,
         "install_default_model",
         lambda: (_ for _ in ()).throw(OSError("offline")),
-        raising=False,
     )
 
     response = client.post("/api/memory/embedding/install")
@@ -336,23 +285,17 @@ def test_embedding_install_returns_a_retryable_error(client, monkeypatch):
     }
 
 
-def test_embedding_install_rejects_an_unverified_download(client, monkeypatch):
+def test_embedding_install_rejects_an_unverified_download(client, monkeypatch, embedding_job):
     from openprogram.state.memory.retrieval import embedding_model
 
-    monkeypatch.setattr(embedding_model, "install_packages", lambda: None)
-    monkeypatch.setattr(embedding_model, "packages_available", lambda: True)
-
     monkeypatch.setattr(embedding_model, "install_default_model", lambda: None)
-    monkeypatch.setattr(
-        embedding_model, "default_model_is_cached", lambda: False,
-    )
 
     response = client.post("/api/memory/embedding/install")
 
     assert response.status_code == 502
     assert response.json() == {
         "embedding_available": False,
-        "error": "Embedding model download could not be verified",
+        "error": "The embedding model could not be verified after the download.",
     }
 
 

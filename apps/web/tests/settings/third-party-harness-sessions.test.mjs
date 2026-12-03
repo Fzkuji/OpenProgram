@@ -14,9 +14,12 @@ installLoader({
   stubs: { "@/lib/i18n": STUBS.i18n },
   replace: {
     "/components/ui/tooltip.tsx": UI_STUBS["/components/ui/tooltip.tsx"],
+    "/components/ui/toggle-group.tsx": UI_STUBS["/components/ui/toggle-group.tsx"],
     "/components/ui/checkbox.tsx": "import { createElement as h } from 'react'; export const Checkbox = ({ checked, onCheckedChange, disabled, ...rest }) => h('button', { type: 'button', role: 'checkbox', 'aria-checked': String(checked), disabled, onClick: () => onCheckedChange?.(checked !== true), ...rest });",
     "/components/ui/confirm-dialog.tsx": "import { createElement as h } from 'react'; export const ConfirmDialog = ({ title, confirmLabel, onConfirm, onCancel }) => h('div', { role: 'alertdialog' }, h('h2', null, title), h('button', { onClick: onCancel }, 'Cancel'), h('button', { onClick: onConfirm }, confirmLabel));",
     "/third-party-harnesses/harness-models.tsx": "export const HarnessModels = () => null;",
+    // A switch of its own, read through React Query; not what these tests are about.
+    "/third-party-harnesses/restore-on-quit.tsx": "export const RestoreOnQuit = () => null;",
     "/sections/schema-settings.tsx": "export const SchemaSettings = () => null;",
     "/token-usage/stacked-bar-chart.tsx": "export const StackedBarChart = () => null;",
     "/lib/format-utils/toast.ts": "export const showToast = (message, opts) => (globalThis.toasts ??= []).push({ message, ...opts });",
@@ -39,6 +42,7 @@ const sess = (id, cwd, title, minutes, extra = {}) => ({
 
 let store;
 let posts;
+let reads;
 function serve() {
   store = {
     enabled: true,
@@ -52,11 +56,12 @@ function serve() {
     trash: [],
   };
   posts = [];
+  reads = 0;
   globalThis.toasts = [];
-  globalThis.fetch = async (url) => ({
-    ok: true,
-    json: async () => (url.startsWith("/api/usage/harnesses/session") ? { messages: 6, files: 2, size: 2048, paths: [] } : structuredClone(store)),
-  });
+  globalThis.fetch = async (url) => {
+    reads++;
+    return { ok: true, json: async () => (url.startsWith("/api/usage/harnesses/session") ? { messages: 6, files: 2, size: 2048, paths: [] } : structuredClone(store)) };
+  };
   globalThis.post = async (url, body) => {
     posts.push([url, body]);
     if (url.endsWith("/delete")) {
@@ -89,6 +94,10 @@ async function open() {
   serve();
   const view = await render(h(ThirdPartyHarnessesSection));
   await settle(view);
+  assert.equal(button(view.container, "Clients").getAttribute("aria-pressed"), "true");
+  assert.equal(view.container.querySelector(".sessionTitle"), null);
+  assert.equal(reads, 0);
+  await view.act(async () => { button(view.container, "Sessions and Usage").click(); await settle(view); });
   return view;
 }
 
@@ -163,6 +172,7 @@ async function openTrash() {
   await view.unmount();
   const again = await render(h(ThirdPartyHarnessesSection));
   await settle(again);
+  await again.act(async () => { button(again.container, "Sessions and Usage").click(); await settle(again); });
   const tab = [...again.container.querySelectorAll("[role=tab]")].find((t) => t.textContent.startsWith("Trash"));
   assert.match(tab.textContent, /1/);
   await again.act(async () => { tab.click(); await settle(again); });

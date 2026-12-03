@@ -16,8 +16,8 @@ and asked for the same UX.
 
 Design:
   - Parent calls ``run_agent_method_in_subprocess(...)``.
-  - We fork (mp.get_context("fork")) so we inherit ContextVars,
-    registry state, loaded modules — no re-import latency.
+  - We spawn (mp.get_context("spawn")) and pass snapshotted ContextVars,
+    registry/sandbox/usage state explicitly so Cocoa/libomp/libdispatch stay safe.
   - Child puts itself in its own process group (``os.setpgrp``) so
     ``os.killpg(pgid, SIGKILL)`` reaches every grandchild (e.g. a
     Playwright browser, an mcp server) the tool spawned.
@@ -37,6 +37,7 @@ import multiprocessing as mp
 import os
 import pickle
 import queue
+import shutil
 import tempfile
 import threading
 import time
@@ -468,16 +469,15 @@ def _child_entry(
         # The tool may still run; a missing registry shows up as an unknown tool.
         _log.warning("agent tool registry warm-up failed in subprocess", exc_info=True)
 
-    # Re-install the session-scoped ContextVars. fork inherits the
-    # snapshot, but we set them explicitly anyway so a spawn fallback
-    # would still work.
+    # Subprocesses use ``spawn`` and start with empty ContextVars;
+    # re-install the session-scoped values explicitly in the child.
     try:
         from openprogram.state.store import (
             SessionNodeWriter,
             _store as _store_var,
             _current_turn_id as _turn_id_var,
         )
-        from openprogram.runtime.agent.call_state import (
+        from openprogram.runtime.agent.scopes.state import (
             _current_runtime as _current_runtime_var,
         )
         from openprogram.runtime.context.session_database import default_db
@@ -487,21 +487,11 @@ def _child_entry(
         from openprogram.runtime.conversation.turn_runtime import (
             _wrap_agentic_runtime_block,
         )
-        from openprogram.runtime.agent.turn_request import TurnRequest
+        from openprogram.runtime.agent.turns.request import TurnRequest
         from openprogram.runtime.execution.run_control import (
             set_current_session_id as _set_cid,
             set_current_execution_id as _set_eid,
         )
-
-        # Start from a session store of this process's own, not one
-        # inherited from the parent.
-        try:
-            import openprogram.runtime.context.session_database as _sdb_mod
-            for attr in ("_default_db", "_DB_SINGLETON", "_db"):
-                if hasattr(_sdb_mod, attr):
-                    setattr(_sdb_mod, attr, None)
-        except Exception:
-            _log.debug("inherited session DB handle not reset in subprocess", exc_info=True)
 
         db = default_db()
         _store_var.set(SessionNodeWriter(db, session_id))
@@ -570,7 +560,7 @@ def _child_entry(
                 pickle.dump({"error": f"tool not found: {tool_name}"}, f)
             return
 
-        from openprogram.runtime.permissions.modes import DEFAULT_PERMISSION
+        from openprogram.runtime.permissions.modes import global_default_permission
         req = TurnRequest(
             session_id=session_id,
             user_text="",
@@ -580,7 +570,7 @@ def _child_entry(
             render_range=render_range,
             surface_context=surface_context_snapshot,
             detached=detached,
-            permission_mode=DEFAULT_PERMISSION if permission_mode_snapshot is None else permission_mode_snapshot,
+            permission_mode=global_default_permission() if permission_mode_snapshot is None else permission_mode_snapshot,
             permission_rules=_permission_rules_from_snapshot(
                 permission_rules_snapshot
             ),
@@ -588,7 +578,7 @@ def _child_entry(
         )
         # Same context the dispatcher binds in-process: an inner
         # AgentSession created inside this tool inherits it.
-        from openprogram.runtime.agent.turn_request import set_turn_request
+        from openprogram.runtime.agent.turns.request import set_turn_request
         set_turn_request(req)
         from openprogram.runtime.conversation.turn_admission.turn_request_context import set_original_owner_input
         set_original_owner_input(original_owner_input)
@@ -643,7 +633,7 @@ def _child_entry(
         wrapped = _wrap_agentic_runtime_block(tool, req, _on_event, anchor_msg_id)
 
         import asyncio
-        from openprogram.runtime.agent.call_state import (
+        from openprogram.runtime.agent.scopes.state import (
             _render_range_override,
         )
         loop = asyncio.new_event_loop()
@@ -854,7 +844,7 @@ def run_agent_method_in_subprocess(
     permission_mode_snapshot: Optional[str] = None,
     detached: bool = False,
 ) -> dict:
-    """Run a single Agent method tool in a fork()'d subprocess.
+    """Run a single Agent method tool in a spawned subprocess.
 
     Blocks until the child exits (normally, via the optional wall-clock
     timeout, or via SIGKILL from ``kill_active_subprocess``). Returns whatever
@@ -866,7 +856,8 @@ def run_agent_method_in_subprocess(
     only shapes the message of a timeout, which also carries the progress
     the child reported.
     """
-    result_path = tempfile.mktemp(prefix="op_subproc_", suffix=".pkl")
+    result_dir = tempfile.mkdtemp(prefix="op_subproc_")
+    result_path = os.path.join(result_dir, "result.pkl")
     # ``spawn`` (not fork) because the parent worker has already loaded
     # PyTorch/libomp + (potentially) Cocoa frameworks; fork()'ing leaves
     # libdispatch / libomp in an unsafe state and the child SIGSEGVs the
@@ -1228,10 +1219,10 @@ def run_agent_method_in_subprocess(
                 "killed": True,
             }
     try:
-        os.unlink(result_path)
+        shutil.rmtree(result_dir, ignore_errors=True)
     except OSError:
-        # Leaves a temp file behind; nothing else depends on it.
-        _log.debug("result file %s not removed", result_path, exc_info=True)
+        # Leaves a temp dir behind; nothing else depends on it.
+        _log.debug("result dir %s not removed", result_dir, exc_info=True)
 
     if p.exitcode is not None and p.exitcode < 0:
         # Killed by signal (negative exitcode = -signum on POSIX).

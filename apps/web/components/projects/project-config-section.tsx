@@ -27,12 +27,16 @@ function wsSend(payload: unknown): boolean {
 export function ProjectConfigSection({ projectId }: { projectId: string }) {
   const { text } = useTranslation();
   const [cfg, setCfg] = useState<Config>({});
+  const [defaultMode, setDefaultMode] = useState<string>("auto");
 
   const refresh = useCallback(async () => {
-    const d = await wsRequest<{ config: Config }>(
+    const d = await wsRequest<{ config: Config; default_permission_mode?: string }>(
       "get_project_config", { project_id: projectId }, "project_config",
     );
-    if (d) setCfg(d.config || {});
+    if (d) {
+      setCfg(d.config || {});
+      if (d.default_permission_mode) setDefaultMode(d.default_permission_mode);
+    }
   }, [projectId]);
 
   useEffect(() => { refresh(); }, [refresh]);
@@ -49,11 +53,11 @@ export function ProjectConfigSection({ projectId }: { projectId: string }) {
     {
       key: "permission_mode",
       label: text("Default permission mode", "默认权限模式"),
-      // 无 "Not set"——没设就是内置默认档 Bypass。
-      fallback: "bypass",
+      // 无 "Not set"——没设就是全局/产品默认档（产品默认 Auto）。
+      fallback: defaultMode || "auto",
       opts: [
-        { v: "bypass", label: "Bypass permissions" },
         { v: "auto", label: "Auto" },
+        { v: "bypass", label: "Bypass permissions" },
         { v: "ask", label: "Manual" },
         { v: "plan", label: "Plan" },
         ...(cfg.permission_mode === "acceptEdits"

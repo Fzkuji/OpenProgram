@@ -25,7 +25,7 @@ export type Choice = {
   label: string;
   auth: AuthKind;
   console_url: string | null;
-  /** A key for it found in the Worker's environment. */
+  /** The original variable name of a saved import for this provider. */
   env_var: string | null;
   /** Other ways to connect the same vendor (sign-in beside API key, another region, a plan). */
   variants: ProviderChoice[];
@@ -47,8 +47,7 @@ export function choiceOf(p: Provider, detected?: DetectedPayload | null): Choice
   return { id: p.id, label: p.label, auth: authOf(p), console_url: null, env_var: env?.env_var ?? null, variants: [] };
 }
 
-/** Keys in the Worker's environment that `providerId` reads and that are not
- *  stored for it yet: step 2 offers them before the paste field. */
+/** Saved imports from other provider variants available at this step. */
 export function envKeysFor(detected: DetectedPayload | null | undefined, providerId: string): DetectedEnvKey[] {
   return (detected?.env ?? []).filter((row) =>
     row.providers.includes(providerId) && !(row.connected && row.provider === providerId));

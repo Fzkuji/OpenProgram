@@ -10,7 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from openprogram.runtime.agent.call_state import check_cancelled
+from openprogram.runtime.agent.scopes.state import check_cancelled
 
 from auto_research.trail import Trail
 

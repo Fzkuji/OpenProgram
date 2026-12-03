@@ -144,7 +144,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <li>macOS, Linux: installs under <code translate="no">~/.openprogram/runtime/cli/releases/&lt;version&gt;</code>, creates <code translate="no">~/.local/bin/openprogram</code>, and adds that directory to <code translate="no">PATH</code> with one marked line in the shell profile.</li>
 <li>Windows: installs under <code translate="no">%USERPROFILE%\.openprogram\runtime\cli\releases</code>, creates <code translate="no">%LOCALAPPDATA%\OpenProgram\bin\openprogram.cmd</code> and adds it to the user <code translate="no">PATH</code>. The default script policy is left alone.</li>
 <li>Serialized by a per-user lock. It resolves no product dependencies, clones no repository and builds no JavaScript.</li>
-<li>Before switching <code translate="no">current</code> it verifies the architecture-matched manifest and bundled Ink TUI, then Web, providers, MCP, memory, channels, search, Ink and Chromium (the Chromium launch is left to the browser tool when the machine lacks its libraries), then cold-starts the worker and checks health on an OS-assigned loopback port. <a href="upgrade.html#cli-and-server-release">Activation and failure</a>.</li>
+<li>Before switching <code translate="no">current</code> it verifies the architecture-matched manifest and bundled Ink TUI, then Web, providers, MCP, memory, channels, search, Ink and the Playwright driver, then cold-starts the worker and checks health on an OS-assigned loopback port. <a href="upgrade.html#cli-and-server-release">Activation and failure</a>.</li>
 <li><code translate="no">openprogram doctor</code> reports what is still missing, such as provider credentials.</li>
 </ul>
 </details>
@@ -153,7 +153,8 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row">Included</th><td>Managed CPython, OpenProgram, prebuilt Web UI, private Node.js, compiled Ink app, providers, channels, search, Playwright Chromium; Desktop adds Electron. Every release contains the same product runtime; only the launch shell differs.</td></tr>
+<tr><th scope="row">Included</th><td>Managed CPython, OpenProgram, prebuilt Web UI, private Node.js, compiled Ink app, providers, channels, search, Playwright; Desktop adds Electron. No browser: the background browser's Chromium is a download in <strong>Settings &gt; Features</strong>, and Chrome or Edge on the computer is used until then. Every release contains the same product runtime; only the launch shell differs.</td></tr>
+<tr><th scope="row">Downloaded later</th><td><strong>Settings &gt; Features</strong> downloads, and uninstalls again, what only some people use: the background browser's Chromium, code search, Office editing, semantic memory search, local speech recognition and speaker separation. After an update, one an earlier version downloaded is downloaded again by itself when the new version needs other files (<code translate="no">openprogram features update</code> does it at once). On a server without a window: <code translate="no">openprogram features install background_browser</code>.</td></tr>
 <tr><th scope="row">Excluded</th><td>PyTorch, OpenCV, and EasyOCR are not in the product runtime. It bundles no Programs.</td></tr>
 <tr><th scope="row">Not needed</th><td>System Python, Node.js, npm</td></tr>
 <tr><th scope="row">Git</th><td>Included, for session and Memory history.</td></tr>

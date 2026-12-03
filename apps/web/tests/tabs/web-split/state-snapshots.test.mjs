@@ -4,12 +4,12 @@
  * steps before it (see _fixtures.mjs).
  */
 import { test } from "node:test";
-import { createWebSplitContext, isEntry, runStepsBefore } from "./_fixtures.mjs";
+import { createWebSplitContext, isEntry, runStepsBefore, StoredValues } from "./_fixtures.mjs";
 
 export async function run(testContext) {
 
 
-  (testContext.values = new Map());
+  (testContext.values = new StoredValues());
 
   globalThis.window = {
     addEventListener: () => {},
@@ -22,6 +22,8 @@ export async function run(testContext) {
     setItem: (key, value) => testContext.values.set(key, String(value)),
     removeItem: (key) => testContext.values.delete(key),
   };
+
+  testContext.values.flush = (await import("../../../lib/tabs/center-tabs-persistence.ts")).flushCenterTabsPersist;
 
 
   (testContext.emptyCenterPayload = {

@@ -9,7 +9,9 @@ gateway's address>``. Such an address is kept when OpenProgram writes the
 agent again, once the gateway has answered through it (its
 ``GET /gateway/openai/v1`` info, ``{"name": "openprogram"}``); a bili lane in
 front of the gateway's own address on an older port goes on through the lane
-to where the gateway is now.
+to where the gateway is now. The info is asked with a nonce and must carry
+this gateway's proof for it (``self_proof.py``): another OpenProgram
+answering at the address is not this one.
 """
 from __future__ import annotations
 
@@ -31,28 +33,32 @@ _answers: dict[str, tuple[float, bool, bool]] = {}  # key -> (at, ok, busy)
 
 
 def _probe(base: str, path: str, key: str) -> bool:
-    """``base`` answers as the gateway: its info is 200 with the gateway's name.
-    The address is the one the user's own agent config sends this key to: a
-    proxy on this machine is asked as a local app's API is, one elsewhere
-    under the outbound policy of a configured provider's address."""
+    """``base`` answers as this gateway: its info, asked with a nonce, is 200
+    with the gateway's name and this gateway's proof for the nonce
+    (``self_proof.py``), so another OpenProgram behind the same kind of
+    address is not taken for it. The address is the one the user's own agent
+    config sends this key to: a proxy on this machine is asked as a local
+    app's API is, one elsewhere under the outbound policy of a configured
+    provider's address."""
+    from .. import self_proof
+    url, nonce = self_proof.ask(base.rstrip("/") + path)
     headers = {"Authorization": f"Bearer {key}"} if key else None
     if not on_another_machine(base):
         from . import local_api
         try:
-            info = local_api.request("GET", base + path, headers=headers, timeout=3.0)
+            info = local_api.request("GET", url, headers=headers, timeout=3.0)
         except (local_api.NotRunning, local_api.ApiError):
             return False
-        return isinstance(info, dict) and info.get("name") == NAME
+        return self_proof.answers_as_self(200, info, nonce)
     from openprogram.host.security.safe_http import safe_client
     from openprogram.host.security.url_policy import normalize_origin
     try:
         with safe_client("provider.configured_api", configured_origin=normalize_origin(base),
                          timeout=3.0, overall_timeout=5.0) as client:
-            reply = client.get(base + path, headers=headers)
-        info = reply.json() if reply.status_code == 200 else None
-    except Exception:  # noqa: BLE001 - refused by policy, unreachable or not JSON: not the gateway
+            reply = client.get(url, headers=headers)
+    except Exception:  # noqa: BLE001 - refused by policy or unreachable: not the gateway
         return False
-    return isinstance(info, dict) and info.get("name") == NAME
+    return self_proof.answers_as_self(reply.status_code, reply.content, nonce)
 
 
 #: Asks ``base`` whether it is the gateway; tests stand in an answer.

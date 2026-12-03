@@ -12,8 +12,9 @@ import { useTranslation } from "@/lib/i18n";
  * when both fields are empty (e.g. zero-config DuckDuckGo).
  */
 export function SearchProviderSetup({ provider }: { provider: SearchProvider }) {
-  const { text } = useTranslation();
-  const steps = provider.setup_steps || [];
+  const { text, locale } = useTranslation();
+  const chinese = provider.setup_steps_zh || [];
+  const steps = locale === "zh" && chinese.length ? chinese : provider.setup_steps || [];
   return (
     <div className="flex flex-col gap-[10px]">
       <div className={styles.detailSectionTitle}>

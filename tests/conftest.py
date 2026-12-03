@@ -129,13 +129,14 @@ def _no_browser_of_its_own(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_provider_keys_from_the_shell(monkeypatch):
-    """A provider key variable set in the developer's shell would show up as
-    a read-only credential row (``models/auth/store.py`` ``env_rows``); tests
-    start without any and set the ones they need."""
+    """Keep the first-run import from copying developer keys into test profiles."""
     import os as _os
     from openprogram.models.auth.login.login_method_registry import listed_providers, provider_auth
 
+    from openprogram.models.auth.services import SERVICES
+
     names = {n for p in listed_providers() for n in (provider_auth(p).env_vars or ())}
+    names.update(name for service in SERVICES for name in service.env_vars)
     for name in list(_os.environ):
         if name in names or name.endswith("_API_KEY"):
             monkeypatch.delenv(name, raising=False)
@@ -489,7 +490,8 @@ def _forget_learned_provider_limits():
     """Clear what the process learned about providers and conversations.
 
     A provider's byte cap (body_limit), a model's prefill refusal (prefill),
-    a conversation's compaction failures
+    the prefix Mantle serves a model at (bedrock_auth), a conversation's
+    compaction failures
     (compaction.hold) and a conversation's credential (its binding) are
     kept for the process's life on purpose. Under pytest every test shares
     that process, so one test's refusals would hold another's compaction
@@ -498,10 +500,12 @@ def _forget_learned_provider_limits():
     yield
     from openprogram.models.auth.selection import forget_bindings
     from openprogram.models.providers.failures import body_limit, prefill
+    from openprogram.models.providers.shared import bedrock_auth
     from openprogram.runtime.context.compaction.hold import default_hold
 
     body_limit.forget()
     prefill.forget()
+    bedrock_auth.forget_mantle_routes()
     default_hold.clear()
     forget_bindings()
 

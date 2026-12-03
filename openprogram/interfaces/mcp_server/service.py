@@ -610,7 +610,7 @@ class MCPService:
         session_id: str | None,
         request_id: str,
     ) -> AgentToolResult:
-        from openprogram.runtime.agent.turn_request import TurnRequest
+        from openprogram.runtime.agent.turns.request import TurnRequest
         from openprogram.runtime.permissions.rule import load_merged_rules
 
         selected_session_id = session_id
@@ -935,7 +935,7 @@ class MCPService:
                 "invalid underlying Runtime tool arguments",
             )
 
-        from openprogram.runtime.agent.turn_request import TurnRequest
+        from openprogram.runtime.agent.turns.request import TurnRequest
         from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
         from openprogram.runtime.permissions.rule import load_merged_rules
 

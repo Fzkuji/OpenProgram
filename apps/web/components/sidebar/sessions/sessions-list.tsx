@@ -27,7 +27,7 @@
 
 import { copyText } from "@/lib/clipboard";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/lib/nav/use-app-router";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useCurrentSessionId } from "../use-window-globals";
 import { useSessionStore } from "@/lib/session-store";
@@ -104,7 +104,7 @@ const sameSet = (a: Set<string>, b: Set<string>) =>
   a.size === b.size && [...a].every((item) => b.has(item));
 
 export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewChat: (options?: { fresh?: boolean }) => string }) {
-  const router = useRouter();
+  const router = useAppRouter();
   const { t, text, locale } = useTranslation();
   // Recents only cares about list fields + which ids are running. Other
   // summary writes (workspace_alignment, running-task payloads) must not

@@ -5,9 +5,33 @@ import { useTranslation } from "@/lib/i18n";
 
 import { PreviewReadError, readPreviewBytes } from "@/lib/documents/read-preview-bytes";
 import { isPermanent, retryDelay } from "@/lib/abilities/kept-read";
+import { ImageZoomShell } from "./image-zoom-shell";
+import previewStyles from "../preview.module.css";
+
 const MAX_PIXELS = 16_000_000;
 
-type PreviewData = { width: number; height: number; pixels: Uint8ClampedArray; layers: string[]; label: string };
+type UtifModule = {
+  decode: (value: ArrayBuffer) => Array<Record<string, unknown>>;
+  decodeImage: (value: ArrayBuffer, ifd: Record<string, unknown>) => void;
+  toRGBA8: (ifd: Record<string, unknown>) => ArrayLike<number>;
+};
+
+type TiffSession = {
+  kind: "tiff";
+  buffer: ArrayBuffer;
+  utif: UtifModule;
+  ifds: Array<Record<string, unknown>>;
+};
+
+type PreviewData = {
+  width: number;
+  height: number;
+  pixels: Uint8ClampedArray;
+  layers: string[];
+  label: string;
+  pageCount: number;
+  tiff?: TiffSession;
+};
 
 function errorCode(code: "UNSUPPORTED_IMAGE" | "IMAGE_RESOURCE_LIMIT" | "CORRUPT_IMAGE") {
   return code;
@@ -34,6 +58,20 @@ function tiffNumber(ifd: Record<string, unknown>, key: string): number {
   return typeof n === "number" && Number.isFinite(n) ? n : 0;
 }
 
+function decodeTiffPage(session: TiffSession, pageIndex: number): { width: number; height: number; pixels: Uint8ClampedArray } {
+  const ifd = session.ifds[pageIndex];
+  const width = tiffNumber(ifd ?? {}, "t256");
+  const height = tiffNumber(ifd ?? {}, "t257");
+  const bits = tiffNumber(ifd ?? {}, "t258");
+  const samples = tiffNumber(ifd ?? {}, "t277");
+  if (!ifd || width < 1 || height < 1 || width * height > MAX_PIXELS || bits !== 8 || (samples !== 0 && samples > 4)) {
+    throw new Error(errorCode("UNSUPPORTED_IMAGE"));
+  }
+  session.utif.decodeImage(session.buffer, ifd);
+  const pixels = imagePixels(session.utif.toRGBA8(ifd), width, height);
+  return { width, height, pixels };
+}
+
 async function decode(buffer: ArrayBuffer, path: string): Promise<PreviewData> {
   const ext = path.split(".").pop()?.toLowerCase();
   if (ext === "psd") {
@@ -54,38 +92,24 @@ async function decode(buffer: ArrayBuffer, path: string): Promise<PreviewData> {
       }
     };
     visit(parsed.children);
-    return { width: header.width, height: header.height, pixels, layers, label: "PSD composite" };
+    return { width: header.width, height: header.height, pixels, layers, label: "PSD composite", pageCount: 1 };
   }
   if (ext === "tif" || ext === "tiff") {
-    // Keep UTIF lazy and constrain the small public surface used here.
     const mod = await import("utif");
-    const UTIF = (mod as unknown as { default?: {
-      decode: (value: ArrayBuffer) => Array<Record<string, unknown>>;
-      decodeImage: (value: ArrayBuffer, ifd: Record<string, unknown>) => void;
-      toRGBA8: (ifd: Record<string, unknown>) => ArrayLike<number>;
-    } }).default ?? mod as unknown as {
-      decode: (value: ArrayBuffer) => Array<Record<string, unknown>>;
-      decodeImage: (value: ArrayBuffer, ifd: Record<string, unknown>) => void;
-      toRGBA8: (ifd: Record<string, unknown>) => ArrayLike<number>;
-    };
+    const UTIF = (mod as unknown as { default?: UtifModule }).default ?? (mod as unknown as UtifModule);
     const ifds = UTIF.decode(buffer) as Array<Record<string, unknown>>;
-    const first = ifds?.[0];
-    const width = tiffNumber(first ?? {}, "t256");
-    const height = tiffNumber(first ?? {}, "t257");
-    const bits = tiffNumber(first ?? {}, "t258");
-    const samples = tiffNumber(first ?? {}, "t277");
-    if (!first || width < 1 || height < 1 || width * height > MAX_PIXELS || bits !== 8 || (samples !== 0 && samples > 4)) throw new Error(errorCode("UNSUPPORTED_IMAGE"));
-    UTIF.decodeImage(buffer, first);
-    const pixels = imagePixels(UTIF.toRGBA8(first), width, height);
-    return { width, height, pixels, layers: [], label: "TIFF first page" };
+    const session: TiffSession = { kind: "tiff", buffer, utif: UTIF, ifds: ifds ?? [] };
+    const page = decodeTiffPage(session, 0);
+    return { ...page, layers: [], label: "TIFF first page", pageCount: session.ifds.length, tiff: session };
   }
   throw new Error(errorCode("UNSUPPORTED_IMAGE"));
 }
 
-export function LayeredImagePreview({ sourceUrl, path }: { sourceUrl: string; path: string }) {
+export function LayeredImagePreview({ sourceUrl, path, hideDownload = false }: { sourceUrl: string; path: string; hideDownload?: boolean }) {
   const { text } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [data, setData] = useState<PreviewData | null>(null);
+  const [pageIndex, setPageIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -93,10 +117,8 @@ export function LayeredImagePreview({ sourceUrl, path }: { sourceUrl: string; pa
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     setData(null);
+    setPageIndex(0);
     setError(null);
-    // Reading the bytes and decoding them fail for different reasons: a read
-    // that failed in transit is asked again, quietly, with backoff; what the
-    // file itself is (too large, undecodable, refused by the server) is shown.
     const attempt = async (n: number) => {
       let bytes: Uint8Array;
       try {
@@ -134,9 +156,78 @@ export function LayeredImagePreview({ sourceUrl, path }: { sourceUrl: string; pa
     return () => { canvas.width = 0; canvas.height = 0; };
   }, [data]);
 
-  if (error) return <div role="alert" style={{ padding: 16 }}><p>{text("This image cannot be previewed.", "无法预览此图片。")}</p><p>{error === "PREVIEW_RESOURCE_LIMIT" ? text("The file exceeds the 64 MiB preview limit.", "文件超过 64 MiB 预览限制。") : error === "UNSUPPORTED_IMAGE" ? text("This image uses unsupported color settings or exceeds 16 million pixels.", "图片颜色设置不受支持，或超过 1600 万像素。") : text("The file could not be read or decoded.", "无法读取或解码文件。")}</p><p><a href={sourceUrl} download={path.split("/").pop()}>{text("Download original", "下载原文件")}</a></p></div>;
+  const switchPage = (next: number) => {
+    if (!data?.tiff || next < 0 || next >= data.pageCount) return;
+    try {
+      const page = decodeTiffPage(data.tiff, next);
+      setPageIndex(next);
+      setData({ ...data, ...page });
+    } catch {
+      setError("UNSUPPORTED_IMAGE");
+    }
+  };
+
+  if (error) {
+    return (
+      <div role="alert" className="p-4">
+        <p>{text("This image cannot be previewed.", "无法预览此图片。")}</p>
+        <p>
+          {error === "PREVIEW_RESOURCE_LIMIT"
+            ? text("The file exceeds the 64 MiB preview limit.", "文件超过 64 MiB 预览限制。")
+            : error === "UNSUPPORTED_IMAGE"
+              ? text("This image uses unsupported color settings or exceeds 16 million pixels.", "图片颜色设置不受支持，或超过 1600 万像素。")
+              : text("The file could not be read or decoded.", "无法读取或解码文件。")}
+        </p>
+        <p><a href={sourceUrl} download={path.split("/").pop()}>{text("Download original", "下载原文件")}</a></p>
+      </div>
+    );
+  }
   if (!data) return null;
-  return <div style={{ overflow: "auto", padding: 16 }}><p>{data.label === "PSD composite" ? text("PSD composite", "PSD 合成图") : text("TIFF first page", "TIFF 首页")} · {data.width} × {data.height}</p><canvas ref={canvasRef} aria-label={path} style={{ maxWidth: "100%", height: "auto", imageRendering: "auto" }} />{data.layers.length ? <div><p>{text("Layers", "图层")}</p><ul>{data.layers.map((layer, index) => <li key={`${layer}-${index}`}>{layer}</li>)}</ul></div> : null}</div>;
+
+  const title = data.label === "PSD composite"
+    ? text("PSD composite", "PSD 合成图")
+    : pageIndex === 0
+      ? text("TIFF first page", "TIFF 首页")
+      : text(`TIFF page ${pageIndex + 1}`, `TIFF 第 ${pageIndex + 1} 页`);
+
+  const extraToolbar = data.tiff && data.pageCount > 1 ? (
+    <span className="inline-flex shrink-0 items-center gap-0.5">
+      <button type="button" disabled={pageIndex <= 0} aria-label={text("Previous page", "上一页")} onClick={() => switchPage(pageIndex - 1)}>‹</button>
+      <span className={previewStyles.meta}>{pageIndex + 1} / {data.pageCount}</span>
+      <button type="button" disabled={pageIndex >= data.pageCount - 1} aria-label={text("Next page", "下一页")} onClick={() => switchPage(pageIndex + 1)}>›</button>
+    </span>
+  ) : null;
+
+  return (
+    <ImageZoomShell
+      meta={`${title} · ${data.width} × ${data.height}`}
+      downloadUrl={hideDownload ? undefined : sourceUrl}
+      downloadName={path.split("/").pop()}
+      extraToolbar={extraToolbar}
+    >
+      {({ fit, scale }) => (
+        <div className="flex flex-col items-center gap-3">
+          <canvas
+            ref={canvasRef}
+            aria-label={path}
+            style={
+              fit
+                ? { maxWidth: "100%", height: "auto", imageRendering: "auto", display: "block" }
+                : { width: Math.max(1, Math.round(data.width * scale)), maxWidth: "none", height: "auto", imageRendering: "auto", display: "block" }
+            }
+          />
+          {data.layers.length ? (
+            <div className="w-full max-w-md rounded-md border border-(--border-subtle) bg-(--bg-secondary) p-3 text-fs-xs">
+              <p className="mb-1 font-medium text-(--text-primary)">{text("Layers", "图层")}</p>
+              <ul className="list-disc space-y-0.5 pl-4 text-(--text-secondary)">
+                {data.layers.map((layer, index) => <li key={`${layer}-${index}`}>{layer}</li>)}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </ImageZoomShell>
+  );
 }
 
 export default LayeredImagePreview;

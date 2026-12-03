@@ -6,7 +6,8 @@ events (``message_start``, ``content_block_start/delta/stop`` for text,
 thinking and ``tool_use`` with ``input_json_delta``, ``message_delta`` with
 the stop reason and usage, ``message_stop``) and :func:`message_body` writes
 a whole reply. ``count_tokens`` is estimated locally. Anthropic's web search
-tool is told as :mod:`.web_search` says.
+tool is told as :mod:`.web_search` says, Claude Code's advisor tool as
+:mod:`.advisor` says (:func:`open_call`).
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from openprogram.models.providers.types import (
     UserMessage,
 )
 
+from . import advisor
 from . import conversion as cv
 from . import web_search
 from .conversion import GatewayError
@@ -135,7 +137,7 @@ class _SystemTurns:
         return [TextContent(text=f"<system-reminder>\n{text}\n</system-reminder>")]
 
 
-def _messages(model: Model, raw: list[Any], system: _SystemTurns | None = None) -> list[Any]:
+def _messages(model: Model, raw: list[Any], system: _SystemTurns | None = None, advised: bool = False) -> list[Any]:
     out: list[Any] = []
     names: dict[str, str] = {}
     system = system or _SystemTurns()
@@ -201,7 +203,13 @@ def _messages(model: Model, raw: list[Any], system: _SystemTurns | None = None) 
                     names[call_id] = str(block.get("name") or "")
                     parts.append(ToolCall(id=call_id, name=names[call_id],
                                           arguments=cv.json_arguments(block.get("input"))))
-            if parts:
+                elif advised and kind == "server_tool_use" and block.get("name") == advisor.TOOL:
+                    parts.append(advisor.call_of(block))  # the advisor the gateway ran
+                elif advised and kind in ("advisor_tool_result", "advisor_tool_result_error"):
+                    parts.append(advisor.result_of(block))
+            if advised:
+                out.extend(advisor.apart(model, parts))
+            elif parts:
                 out.append(cv.assistant_message(model, parts))
         else:
             raise GatewayError(400, "invalid_request", f"unknown message role {role!r}")
@@ -263,17 +271,22 @@ def _reasoning(model: Model, body: dict[str, Any], asked: str = "") -> str | Non
     return None
 
 
-def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool]:
-    """``(model, context, options, stream)`` of a Messages request."""
+def parse_request(body: Any, *, model: Model | None = None) -> tuple[Model, Context, SimpleStreamOptions, bool]:
+    """``(model, context, options, stream)`` of a Messages request; ``model``
+    the one it goes to when the caller settled that (Claude Code's Claude
+    plan, ``claude_plan.model_for``), else the one it names."""
     if not isinstance(body, dict):
         raise GatewayError(400, "invalid_request", "the request body must be a JSON object")
     if not isinstance(body.get("messages"), list):
         raise GatewayError(400, "invalid_request", "messages must be a list")
-    model, asked = cv.resolve_model_at(body.get("model"))
+    model, asked = (model, "") if model is not None else cv.resolve_model_at(body.get("model"))
     turns = _SystemTurns()
-    messages = _messages(model, body["messages"], turns)
+    advised = advisor.advisor_model(body.get("tools")) is not None
+    messages = _messages(model, body["messages"], turns, advised)
     tools = [*(_tools(body.get("tools")) or []), *turns.tools]
     context = Context(system_prompt=_system(body.get("system")), messages=messages, tools=tools or None)
+    if not advised and advisor.asks(body.get("tools")):
+        advisor.void(context)  # an advisor not served here: its instructions said to be void
     if turns.effort and not asked:
         config = body.get("output_config") if isinstance(body.get("output_config"), dict) else {}
         body = {**body, "output_config": {**config, "effort": turns.effort}}
@@ -285,14 +298,31 @@ def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool]
     metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else {}
     options = SimpleStreamOptions(
         max_tokens=body.get("max_tokens") if isinstance(body.get("max_tokens"), int) else None,
-        temperature=body.get("temperature") if isinstance(body.get("temperature"), (int, float)) else None,
+        temperature=cv.temperature(model, body.get("temperature")),
         tool_choice=choice, parallel_tool_calls=parallel,
         reasoning=_reasoning(model, body, asked), session_id=cv.session_key(metadata.get("user_id")),
         # Anthropic's web_search server tool (ZCode's native web search,
         # Claude Code's WebSearch): the provider searches, where it can
         web_search=True if search and cv.searches(model) else None,
+        stop=cv.stop_list(body.get("stop_sequences")),
     )
     return model, context, options, bool(body.get("stream"))
+
+
+async def open_call(body: Any, model: Model, context: Context, options: SimpleStreamOptions, open_round, *,
+                    harness: str = "anthropic") -> Any:
+    """The reply's call: rounds whose advisor calls (:class:`.advisor.AdvisedCall`)
+    or web searches (``web_search.SearchCall``) OpenProgram answers, where
+    the request asks for them and its model's provider can't run them, else
+    the one call ``open_round(context)`` opens."""
+    searching = web_search.ours(body, model)
+    adviser = advisor.advisor_model(body.get("tools") if isinstance(body, dict) else None)
+    if adviser is not None:
+        return await advisor.AdvisedCall(model, context, open_round, adviser, search=searching, harness=harness,
+                                         session_id=options.session_id).start()
+    if searching:
+        return await web_search.SearchCall(model, context, open_round).start()
+    return await open_round(context)
 
 
 def count_tokens(body: Any) -> dict[str, int]:
@@ -359,6 +389,8 @@ def message_body(model: Model, message: AssistantMessage, message_id: str | None
             content.append({"type": "server_tool_use", "id": web_search.server_id(block), "name": "web_search",
                             "input": web_search.query_of(block)})
             content.append(web_search.result_block(block))
+        elif advisor.renders(block):
+            content.extend(advisor.blocks(block))
     return {"id": message_id or cv.new_id("msg_"), "type": "message", "role": "assistant",
             "model": cv.model_ref(model), "content": content,
             "stop_reason": _STOP.get(message.stop_reason, "end_turn"), "stop_sequence": None,
@@ -438,6 +470,13 @@ async def stream_events(call) -> AsyncIterator[bytes]:
                 out.append(delta({"type": "input_json_delta",
                                   "partial_json": json.dumps(web_search.query_of(found), ensure_ascii=False)}))
                 out += open_("server_result", event.content_index, web_search.result_block(found)) + close()
+            elif kind == "servertool_end" and advisor.renders(event.server_tool):
+                # as Anthropic's own advisor tells it: its call, then its result
+                used: ServerToolUse = event.server_tool
+                out += open_("server", event.content_index, {"type": "server_tool_use", "id": used.id,
+                                                             "name": advisor.TOOL, "input": {}})
+                out.append(delta({"type": "input_json_delta", "partial_json": ""}))
+                out += open_("server_result", event.content_index, advisor.result_block(used)) + close()
             elif kind == "done":
                 message = event.message
                 out += start_message() + close()

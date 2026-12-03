@@ -30,6 +30,8 @@ section; disposing the application's context removes both.
 #: (``openprogram.programs._host.identity`` reads them from the source).
 TITLE = "Browser"
 DESCRIPTION = "The built-in web browser. The Agent uses it to read pages, fill forms and take screenshots."
+TITLE_ZH = "浏览器"
+DESCRIPTION_ZH = "内置的网页浏览器。Agent 用它读网页、填表单、截图。"
 ICON = "browser"
 
 

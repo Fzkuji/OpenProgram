@@ -6,20 +6,28 @@
 <tbody>
 <tr><th scope="row">List</th><td>One file per provider, <code translate="no">~/.openprogram/auth/&lt;provider&gt;/credentials.json</code>: <code translate="no">strategy</code> and the ordered <code translate="no">credentials</code>. An API key's secret is in <a href="credential-model.html">its company's file</a>. Every change (<code translate="no">AuthStore.mutate</code>) holds the file's lock from the read to the write and applies to the file as it is then, so a key the CLI added or a token another process refreshed is never lost. Removing or replacing a key also drops the last good copy (<code translate="no">.bak</code>, <code translate="no">.bad-*</code>), so its secret leaves the disk (<code translate="no">models/auth/store.py</code>).</td></tr>
 <tr><th scope="row">Use counts</th><td><code translate="no">&lt;provider&gt;/usage.json</code>: each credential's uses, uses today, last use, and where <code translate="no">evenly</code> continues. A request writes only this file, never the secrets file.</td></tr>
-<tr><th scope="row">Credential</th><td><code translate="no">id</code>, <code translate="no">label</code>, <code translate="no">kind</code> (<code translate="no">api_key</code>, <code translate="no">oauth</code>, <code translate="no">device_code</code>, <code translate="no">import</code>, <code translate="no">token</code>, <code translate="no">credential_process</code>), <code translate="no">source</code> (<code translate="no">web</code>, <code translate="no">cli</code>, <code translate="no">import</code>, <code translate="no">env</code>), <code translate="no">identity</code>, <code translate="no">enabled</code>, <code translate="no">status</code>, cooldown, blocked models, last error, last use</td></tr>
+<tr><th scope="row">Credential</th><td><code translate="no">id</code>, <code translate="no">label</code>, <code translate="no">kind</code> (<code translate="no">api_key</code>, <code translate="no">oauth</code>, <code translate="no">device_code</code>, <code translate="no">import</code>, <code translate="no">token</code>, <code translate="no">credential_process</code>), <code translate="no">source</code> (<code translate="no">web</code>, <code translate="no">cli</code>, <code translate="no">import</code>, <code translate="no">imported_env</code>), <code translate="no">identity</code>, <code translate="no">enabled</code>, <code translate="no">status</code>, cooldown, blocked models, last error, last use</td></tr>
 <tr><th scope="row">Status</th><td><code translate="no">ready</code>, <code translate="no">cooling</code>, <code translate="no">quota</code>, <code translate="no">invalid_key</code>, <code translate="no">needs_login</code></td></tr>
-<tr><th scope="row">Environment key</th><td>A set variable the provider reads (<code translate="no">login_method_registry.env_vars</code>) is a read-only row <code translate="no">env:&lt;VAR&gt;</code>, read from the environment at use; its place and state are kept, its value never. A variable several ways of a company read is a row on each of them (<a href="../provider-management.html#shared-environment-keys">One key, several ways</a>)</td></tr>
+<tr><th scope="row">Imported API key</th><td>The <a href="api-key-resolution-unification.html">initial import</a> creates a saved key. Its position, enabled state and removal follow the same rules as for a pasted key.</td></tr>
 <tr><th scope="row">Sign in again</th><td>The same <code translate="no">account_id</code> or email renews its row in place: same id, name and place</td></tr>
 </tbody>
 </table>
 <p class="note">The name shown: the label, else the sign-in's email (the plan is shown beside it), else the variable, else <code translate="no">Key ····1234</code>. No listing carries a secret.</p>
 <h2>Choosing a credential</h2>
 <ol class="flow">
+<li><strong>Agent hold</strong><small>the one credential an agent is set to use, alone</small></li>
 <li><strong>Pin</strong><small>the conversation's chosen credential, if usable</small></li>
 <li><strong>Binding</strong><small>the credential the conversation last used</small></li>
 <li class="flow-end"><strong>Strategy</strong><small><code translate="no">in_order</code>, <code translate="no">evenly</code>, <code translate="no">least_used</code> (fewest uses today)</small></li>
 </ol>
 <p>The binding and the pin live in the session's metadata (<code translate="no">credential_binding</code>, <code translate="no">credential_pin</code>); a call reads the conversation in its context before the cache key a <code translate="no">Runtime</code> sends (<code translate="no">op-…</code>), and a child session follows its <code translate="no">parent_session_id</code> up to the conversation, so programs, agent methods, sub-agents and Goal turns spend the conversation's pinned or bound key.</p>
+<p>An agent hold is the provider's <code translate="no">agent_accounts</code> in <code translate="no">config.json</code>, <code translate="no">{agent: credential id}</code>, set from the <a href="../../integrations/model-gateway.html">model gateway</a> (<code translate="no">PUT /api/gateway/agent-accounts</code>, <code translate="no">models/auth/held_accounts.py</code>):</p>
+<ul>
+<li>Codex App (<code translate="no">codex</code>) and Codex CLI (<code translate="no">codex_cli</code>) can each use a different account with the same provider. When an existing shared gateway connection is migrated, the terminal starts with its previous account assignments. Later changes apply only to the selected client.</li>
+<li>An outside agent's request through the gateway is held to its picks; every other request is held as the agent <code translate="no">openprogram</code>.</li>
+<li>A held provider is served by that credential alone: while it rests or is off, the request goes to the model fallback, never the provider's other keys.</li>
+<li>A conversation's own pin wins over <code translate="no">openprogram</code>'s; a credential the provider no longer has holds nothing.</li>
+</ul>
 <p>One <code translate="no">with_credential()</code> (<code translate="no">models/providers/streaming/credential_failover.py</code>) wraps every adapter's stream; adapter SDKs do not retry on their own.</p>
 <h2>What a failure does</h2>
 <table class="stack fixed">
@@ -30,6 +38,7 @@
 <tr><th scope="row">Quota or balance</th><td><code translate="no">quota</code> until the reset the provider reports, else 24 h</td><td>next usable one</td></tr>
 <tr><th scope="row">401, or 403 naming the key</th><td>a sign-in is refreshed once (only here, not again in the adapter); then <code translate="no">invalid_key</code> or <code translate="no">needs_login</code></td><td>same after refresh, else next; every key refused: <a href="credential-model.html#request">another way of the company</a></td></tr>
 <tr><th scope="row">Other 403</th><td>a 403 about a model (verification, organization) blocks that model; one about a region or policy leaves the key alone</td><td>next usable one, or the error</td></tr>
+<tr><th scope="row">400 refusing the reasoning level, from a sign-in</th><td>not cooled down; asked after the others that may take that level on that model for an hour</td><td>next one that may take it; none left: an error naming the levels it takes, the level never lowered</td></tr>
 <tr><th scope="row">Model refused</th><td>that model blocked for 24 h</td><td>next usable one</td></tr>
 <tr><th scope="row">5xx, network</th><td>unchanged</td><td>two backoff retries on the same credential</td></tr>
 <tr><th scope="row">None usable</th><td>—</td><td>wait if one is back within 60 s, the one that just failed included (one key and a 429 waits out its cooldown); else the model fallback; else an error listing each credential's state</td></tr>
@@ -53,7 +62,7 @@
 <li>Read every old account file: an object with a <code translate="no">credentials</code> list and the old account fields. Any other file is left alone; an unreadable one is logged by path.</li>
 <li>Copy <code translate="no">auth/</code> once to <code translate="no">auth/.carry-over-backup</code>, inside the folder the sandbox never lets a tool read.</li>
 <li>Flatten each provider's files into one list, in account order and then each account's credentials; a missing or repeated id gets a new one.</li>
-<li>Keep every stored key. An old environment row that stored its key becomes a stored key with a new id, whatever the starting process's environment holds. A key a variable also holds is listed once at read time (<code translate="no">store.env_rows</code>). An environment row with no stored value is left out and logged.</li>
+<li>Keep every stored key. An old environment row that stored its key becomes a stored key with a new id, whatever the starting process's environment holds. An environment row with no stored value is left out and logged.</li>
 <li>Correct the rest: a key refused for a spent balance (HTTP 402, or OpenCode's 401 <code translate="no">CreditsError</code>) is out of quota for a day from when it was seen, ready when no time is recorded. A sign-in takes its email and plan from its <code translate="no">id_token</code>.</li>
 <li>Check every row arrived, and only then remove that provider's old files.</li>
 </ol>

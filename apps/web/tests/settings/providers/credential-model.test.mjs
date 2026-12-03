@@ -99,7 +99,7 @@ test("a row is named by its label, then its email, then what it is", () => {
   const name = (fields) => M.credentialName(credential("a1b2", fields), en);
   assert.equal(name({ label: "Personal", identity: { email: "a@example.com" } }), "Personal");
   assert.equal(name({ identity: { email: "a@example.com" }, kind: "oauth" }), "a@example.com");
-  assert.equal(name({ env_var: "OPENAI_API_KEY", source: "env" }), "Environment key");
+  assert.equal(name({ env_var: "OPENAI_API_KEY", source: "imported_env" }), "Imported API key");
   assert.equal(name({}), "API key");
   assert.equal(name({ kind: "oauth", signin_name: "ChatGPT" }), "ChatGPT sign-in");
   assert.equal(name({ kind: "oauth" }), "Sign-in");

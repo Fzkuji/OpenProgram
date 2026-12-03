@@ -69,6 +69,10 @@ def test_release_asset_staging_invokes_locked_docs_builder(tmp_path) -> None:
         encoding="utf-8",
     )
     script.chmod(0o755)
+    (release_scripts / "prune-bundled-docs.py").write_text(
+        (ROOT / "scripts" / "release" / "prune-bundled-docs.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
 
     # Office preparation has separate public install tests. This test isolates
     # the docs builder invocation while staging still calls its dependency.
@@ -101,8 +105,11 @@ fi
     fake_uv.write_text(
         """#!/bin/sh
 printf '%s\\n' "$*" > "$UV_LOG"
-mkdir -p "$PWD/docs/_site"
-printf '<html>docs</html>\\n' > "$PWD/docs/_site/index.html"
+mkdir -p "$PWD/docs/_site/images" "$PWD/docs/_site/reference/design"
+printf '<html>docs <img src="images/shown.png"></html>\\n' > "$PWD/docs/_site/index.html"
+printf 'png' > "$PWD/docs/_site/images/shown.png"
+printf 'mp4' > "$PWD/docs/_site/images/landing-tour.mp4"
+printf '<html>design</html>\\n' > "$PWD/docs/_site/reference/design/page.html"
 """,
         encoding="utf-8",
     )
@@ -129,6 +136,11 @@ printf '<html>docs</html>\\n' > "$PWD/docs/_site/index.html"
     )
     assert 'id="sidebar"' in staged_chat.read_text(encoding="utf-8")
     assert (repo / "openprogram/interfaces/cli/dist/index.mjs").is_file()
+    # The App's docs keep what a page shows and leave out the design pages and media only the public site shows.
+    docs = repo / "openprogram" / "interfaces" / "server" / "_frontend" / "docs"
+    assert (docs / "images" / "shown.png").is_file()
+    assert not (docs / "images" / "landing-tour.mp4").exists()
+    assert not (docs / "reference" / "design").exists()
 
     fake_npm.write_text(
         """#!/bin/sh

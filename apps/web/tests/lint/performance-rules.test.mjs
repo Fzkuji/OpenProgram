@@ -20,7 +20,6 @@ const rule = (name) => plugin.rules[name];
 
 tester.run("no-shell-route-subscription", rule("no-shell-route-subscription"), {
   valid: [
-    `import { useRouter } from "next/navigation"; function Nav() { const router = useRouter(); return null; }`,
     `function usePathname() { return "/"; } function Nav() { usePathname(); return null; }`,
     `import { usePathname } from "next/navigation";
      function Leaf() {
@@ -29,6 +28,7 @@ tester.run("no-shell-route-subscription", rule("no-shell-route-subscription"), {
        return pathname;
      }`,
     `import { useSearchParams as q } from "next/navigation"; function A() { q(); /* shell-route: query picks the pane */ }`,
+    `import { useAppRouter } from "@/lib/nav/use-app-router"; function Menu() { return useAppRouter(); }`,
   ],
   invalid: [
     {
@@ -45,6 +45,9 @@ tester.run("no-shell-route-subscription", rule("no-shell-route-subscription"), {
              // shell-route:
              function A() { usePathname(); }`,
       errors: [{ messageId: "route" }],
+    },    {
+      code: `import { useRouter } from "next/navigation"; function Menu() { const router = useRouter(); return router; }`,
+      errors: [{ messageId: "router" }],
     },
   ],
 });

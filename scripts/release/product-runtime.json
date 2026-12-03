@@ -25,6 +25,9 @@
     "reviewedNpmLockSha256": "aa72a0c6b7259945cbda7aa7fa8ba75d5fa709080cc62b2b08fe300ee3de6293",
     "optional": true
   },
+  "browser": {
+    "optional": true
+  },
   "capabilities": [
     "web",
     "providers",

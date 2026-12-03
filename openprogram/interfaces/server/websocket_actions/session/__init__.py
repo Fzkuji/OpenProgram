@@ -29,6 +29,11 @@ from .run_state import handle_follow_up_answer
 from .permission_rules import handle_list_permission_rules
 from .permission_rules import handle_add_permission_rule
 from .permission_rules import handle_remove_permission_rule
+from .permission_rules import handle_list_permission_presets
+from .permission_rules import handle_apply_permission_preset
+from .permission_rules import handle_test_permission_rule
+from .permission_rules import handle_get_security_posture
+from .permission_rules import handle_list_security_audit_events
 from .computer_use import handle_computer_use_apps
 from .run_config import handle_set_working_dirs
 from .run_config import handle_set_sandbox
@@ -65,6 +70,11 @@ ACTIONS = {
     "list_permission_rules": handle_list_permission_rules,
     "add_permission_rule": handle_add_permission_rule,
     "remove_permission_rule": handle_remove_permission_rule,
+    "list_permission_presets": handle_list_permission_presets,
+    "apply_permission_preset": handle_apply_permission_preset,
+    "test_permission_rule": handle_test_permission_rule,
+    "get_security_posture": handle_get_security_posture,
+    "list_security_audit_events": handle_list_security_audit_events,
     "computer_use_apps": handle_computer_use_apps,
     "set_message_chapter": handle_set_message_chapter,
 }
@@ -91,6 +101,11 @@ __all__ = [
     "handle_list_permission_rules",
     "handle_add_permission_rule",
     "handle_remove_permission_rule",
+    "handle_list_permission_presets",
+    "handle_apply_permission_preset",
+    "handle_test_permission_rule",
+    "handle_get_security_posture",
+    "handle_list_security_audit_events",
     "handle_computer_use_apps",
     "handle_set_working_dirs",
     "handle_set_sandbox",

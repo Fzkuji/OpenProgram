@@ -720,6 +720,7 @@ def test_wheel_contains_both_runtime_shims(tmp_path):
         "openprogram/host/lower_layers.py",
         "openprogram/models/__init__.py",
         "openprogram/models/lower_layers.py",
+        "openprogram/models/catalogue_read.py",
         "openprogram/models/part_ports.py",
         "openprogram/state/__init__.py",
         "openprogram/state/host_facts.py",

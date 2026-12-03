@@ -31,6 +31,10 @@ def is_supported() -> bool:
 def install() -> int:
     backend = _backend()
     if backend is not None:
+        # The service manager starts with a filtered environment. Capture keys
+        # from the installing process before handing the profile to the worker.
+        from openprogram.models.auth.store import get_store
+        get_store()
         return backend.install()
     print("openprogram worker install: no service adapter for this platform.")
     print("Use `openprogram worker start` to run the worker manually.")

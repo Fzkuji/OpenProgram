@@ -22,7 +22,7 @@
 <tr><th scope="row">写入频率</th><td><code translate="no">memory.writer.trigger_tokens</code></td><td>8K、<strong>16K</strong>、32K</td></tr>
 <tr><th scope="row">写入后校验</th><td><code translate="no">memory.writer.verify</code></td><td><strong>关</strong></td></tr>
 <tr><th scope="row">检索方法</th><td><code translate="no">memory.retrieval.method</code></td><td>Agent、<strong>关键词（BM25）</strong>、语义、混合</td></tr>
-<tr><th scope="row">Embedding 模型</th><td></td><td>状态；缺失时有 <strong>Install</strong>：含依赖约 1 GB，不含约 90 MB</td></tr>
+<tr><th scope="row">Embedding 模型</th><td></td><td>状态；缺失时有 <strong>Install</strong>：含依赖约 110 MB，不含约 90 MB</td></tr>
 <tr><th scope="row">混合权重</th><td><code translate="no">memory.retrieval.hybrid.weighting</code></td><td>权重见<a href="../../../capabilities/memory-settings.zh.html">记忆设置</a>。默认<strong>自动</strong>。仅混合。</td></tr>
 <tr><th scope="row">同主题加权</th><td><code translate="no">memory.retrieval.hybrid.file_boost</code></td><td><strong>开</strong>。仅混合。</td></tr>
 <tr><th scope="row">检索数量</th><td><code translate="no">memory.retrieval.top_k</code></td><td>3、<strong>5</strong>、8、10。Agent 模式下禁用。</td></tr>
@@ -45,9 +45,9 @@
 
 <h2 id="embedding-install">Embedding 安装</h2>
 <ol>
-<li><code translate="no">POST /api/memory/embedding/install</code> 在 Intel macOS 上立即拒绝，提示使用 BM25 或受支持的平台。</li>
-<li>在工作线程中安装 <code translate="no">sentence-transformers</code> 和 torch，再下载固定的编码器配置、分词器和 safetensors 权重。</li>
-<li>验证依赖可解析、每个必需文件存在且非空，不构造编码器。</li>
+<li><code translate="no">POST /api/memory/embedding/install</code> 启动功能页对 <code translate="no">memory_embedding</code> 的下载（已在下载就加入它）并等它结束，两个页面不会同时跑两次安装，两边都能看到进度。Python 包组另有跨进程锁，防止别的进程同时安装。</li>
+<li>下载在工作线程中安装 ONNX Runtime、tokenizers 和 huggingface_hub，删掉 ONNX Runtime 声明但检索用不到的 sympy，再下载模型自带的 ONNX 导出、分词器和 sentence-transformers 配置。</li>
+<li>验证依赖可解析、每个必需文件存在且非空，不构造编码器。编码器按注意力掩码做均值池化再归一化，得到的向量和 sentence-transformers 对这个模型给出的一致。</li>
 </ol>
 <p>失败返回 502 和错误，不改变检索方法。依赖和快照都就绪前，语义和混合保持禁用；保存这两项时会重新做完整可用性检查。见<a href="overview.zh.html#recall">检索</a>。</p>
 
@@ -56,7 +56,7 @@
 <thead><tr><th scope="col">进入时的请求</th><th scope="col">约定</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">GET /api/settings?scope=memory</code></th><td><code translate="no">memory.*</code> 各行。失败时显示错误，控件保持禁用。</td></tr>
-<tr><th scope="row"><code translate="no">GET /api/memory/status?settings=true</code></th><td><code translate="no">workspace_path</code>、<code translate="no">embedding_available</code>、<code translate="no">embedding_packages</code>。跳过 <code translate="no">store.ensure()</code> 和工作区检查；只查文件和包 spec，不导入数值计算代码，不加载权重。</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/memory/status?settings=true</code></th><td><code translate="no">workspace_path</code>、<code translate="no">embedding_available</code>、<code translate="no">embedding_packages</code>，以及 Install 按钮标的下载大小 <code translate="no">embedding_size</code> / <code translate="no">embedding_size_zh</code>，取自功能页那一行。跳过 <code translate="no">store.ensure()</code> 和工作区检查；只查文件和包 spec，不导入数值计算代码，不加载权重。</td></tr>
 <tr><th scope="row"><code translate="no">/api/models/enabled</code></th><td>写入模型选项。在 FastAPI 工作线程运行，不占事件循环。</td></tr>
 </tbody>
 </table>

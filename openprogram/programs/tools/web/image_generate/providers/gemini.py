@@ -50,7 +50,7 @@ class GeminiImagenProvider:
     ) -> list[GeneratedImage]:
         key = self._resolve_key()
         if not key:
-            raise RuntimeError("GEMINI_API_KEY or GOOGLE_API_KEY not set")
+            raise RuntimeError("No Google AI key is configured. Add one in Settings > Model Services.")
         mdl = model or DEFAULT_MODEL
         # Imagen uses `aspectRatio` strings, not WxH. Translate the
         # common sizes; the model rejects unknown aspect ratios with a

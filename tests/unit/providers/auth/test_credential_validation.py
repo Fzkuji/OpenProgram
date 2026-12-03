@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 from openprogram.models.listing import credentials as cr
+from openprogram.models.listing import key_check
 from openprogram.models.providers.settings import storage as st
 import openprogram.models.auth.env_api_keys as ek
 
@@ -30,6 +31,8 @@ import openprogram.models.auth.env_api_keys as ek
     ("xai-subscription", "oauth"),
     ("github-copilot", "oauth"),
     ("amazon-bedrock", "cloud"),
+    ("google-vertex", "google_vertex"),
+    ("google-vertex-anthropic", "google_vertex"),
     ("azure-openai-responses", "cloud"),
     ("deepseek", "openai_bearer"),
     ("openai", "openai_bearer"),
@@ -430,3 +433,184 @@ def test_layer2_401_credits_error_is_no_balance(monkeypatch):
     _patch_layer2(monkeypatch, _FakeResp(401, _CREDITS_401))
     r = cr.validate_credential("deepseek", model="deepseek-chat", api_key="k", use_cache=False)
     assert r.status == cr.VALID_NO_BALANCE
+
+
+def test_vertex_express_api_key_validation(monkeypatch):
+    calls = {}
+    expected_model = cr._vertex_ping_model("google-vertex", None)
+    assert expected_model != "gemini-2.5-flash"
+
+    def fake_post(url, *, headers, json_body, timeout, configured_url, params=None):
+        calls["url"] = url
+        calls["headers"] = headers
+        return (200, '{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}', 14)
+
+    monkeypatch.setattr(st, "_resolve_base_url", lambda pid: "")
+    monkeypatch.setattr(cr, "_layer2_post", fake_post)
+    r = cr.validate_credential("google-vertex", api_key="AQ.test-vertex-key", use_cache=False)
+    assert r.status == cr.VALID and r.ok and cr.probe_proves_usable(r)
+    assert calls["url"] == f"https://aiplatform.googleapis.com/v1beta1/publishers/google/models/{expected_model}:generateContent"
+    assert calls["headers"]["x-goog-api-key"] == "AQ.test-vertex-key"
+
+    monkeypatch.setattr(
+        cr, "_layer2_post",
+        lambda *_a, **_kw: (400, '{"error":{"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}', 9),
+    )
+    bad = cr.validate_credential("google-vertex", api_key="AQ.bad", use_cache=False)
+    assert bad.status == cr.INVALID_CREDENTIAL and not bad.ok
+
+    monkeypatch.setattr(cr, "_layer2_post", lambda *_a, **_kw: (403, '{"error":{"message":"Permission denied"}}', 9))
+    denied = cr.validate_credential("google-vertex", api_key="AQ.denied", use_cache=False)
+    assert denied.status == cr.INVALID_CREDENTIAL and not denied.ok
+
+
+def test_vertex_adc_validation_regional_and_global(monkeypatch):
+    seen = []
+    expected_model = cr._vertex_ping_model("google-vertex", None)
+
+    def fake_post(url, *, headers, json_body, timeout, configured_url, params=None):
+        seen.append((url, headers, json_body))
+        return (200, '{"candidates":[]}', 12)
+
+    monkeypatch.setattr(st, "_resolve_base_url", lambda pid: "")
+    monkeypatch.setattr(ek, "resolve_provider_key", lambda pid: "<authenticated>")
+    monkeypatch.setattr(cr, "_vertex_adc_token", lambda: ("ya29.adc", None))
+    monkeypatch.setattr(cr, "_layer2_post", fake_post)
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "proj-1")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+
+    r = cr.validate_credential("google-vertex", use_cache=False)
+    assert r.status == cr.VALID and r.ok
+    assert seen[0][0] == f"https://us-central1-aiplatform.googleapis.com/v1beta1/projects/proj-1/locations/us-central1/publishers/google/models/{expected_model}:generateContent"
+    assert seen[0][1]["Authorization"] == "Bearer ya29.adc"
+
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+    r2 = cr.validate_credential("google-vertex", use_cache=False)
+    assert r2.status == cr.VALID and r2.ok
+    assert seen[1][0] == f"https://aiplatform.googleapis.com/v1beta1/projects/proj-1/locations/global/publishers/google/models/{expected_model}:generateContent"
+
+
+def test_vertex_anthropic_adc_validation(monkeypatch):
+    calls = {}
+    expected_model = cr._vertex_ping_model("google-vertex-anthropic", None)
+
+    def fake_post(url, *, headers, json_body, timeout, configured_url, params=None):
+        calls["url"] = url
+        calls["headers"] = headers
+        calls["body"] = json_body
+        return (200, '{"content":[{"text":"pong"}]}', 15)
+
+    monkeypatch.setattr(st, "_resolve_base_url", lambda pid: "")
+    monkeypatch.setattr(ek, "resolve_provider_key", lambda pid: "<authenticated>")
+    monkeypatch.setattr(cr, "_vertex_adc_token", lambda: ("ya29.adc", None))
+    monkeypatch.setattr(cr, "_layer2_post", fake_post)
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "proj-1")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-east5")
+
+    r = cr.validate_credential("google-vertex-anthropic", use_cache=False)
+    assert r.status == cr.VALID and r.ok
+    assert calls["url"] == f"https://us-east5-aiplatform.googleapis.com/v1/projects/proj-1/locations/us-east5/publishers/anthropic/models/{expected_model}:rawPredict"
+    assert calls["body"]["anthropic_version"] == "vertex-2023-10-16"
+
+
+def test_vertex_missing_credentials_returns_missing(monkeypatch):
+    monkeypatch.setattr(st, "_resolve_base_url", lambda pid: "")
+    monkeypatch.setattr(ek, "resolve_provider_key", lambda pid: None)
+    r = cr.validate_credential("google-vertex", use_cache=False)
+    assert r.status == cr.MISSING and not r.ok
+
+
+def test_vertex_ping_models_prefers_active_catalog_models(monkeypatch):
+    import openprogram.models.providers as providers_mod
+    import openprogram.models.listing.listing as listing_mod
+
+    monkeypatch.setattr(providers_mod, "get_models", lambda pid: [])
+    monkeypatch.setattr(
+        listing_mod,
+        "list_models_for_provider",
+        lambda pid, cached_only=False: [
+            {"id": "gemini-3-pro", "release_date": "2026-09-01"},
+            {"id": "gemini-3-flash-preview", "release_date": "2025-12-17"},
+            {"id": "gemini-2.5-flash-tts", "release_date": "2025-09-30"},
+            {"id": "gemini-3.8-flash", "release_date": "2026-09-02"},
+            {"id": "gemini-3.5-flash-lite", "release_date": "2026-07-21"},
+            {"id": "gemini-2.5-flash-image", "release_date": "2025-10-02"},
+        ],
+    )
+    assert cr._vertex_ping_models("google-vertex", None) == [
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+    ]
+
+
+def test_vertex_express_retries_second_candidate_on_404(monkeypatch):
+    urls = []
+
+    def fake_post(url, *, headers, json_body, timeout, configured_url, params=None):
+        urls.append(url)
+        if len(urls) == 1:
+            return (404, '{"error":{"message":"Publisher Model not found"}}', 8)
+        return (200, '{"candidates":[]}', 11)
+
+    monkeypatch.setattr(st, "_resolve_base_url", lambda pid: "")
+    monkeypatch.setattr(cr, "_vertex_ping_models", lambda pid, m: ["gemini-3.5-flash-lite", "gemini-3.8-flash"])
+    monkeypatch.setattr(cr, "_layer2_post", fake_post)
+    r = cr.validate_credential("google-vertex", api_key="AQ.test", use_cache=False)
+    assert r.status == cr.VALID and r.ok and r.model == "gemini-3.8-flash"
+    assert len(urls) == 2
+
+
+def test_vertex_404_publisher_model_maps_to_model_unavailable_only_on_vertex_host(monkeypatch):
+    monkeypatch.setattr(st, "_resolve_base_url", lambda pid: "")
+    monkeypatch.setattr(cr, "_vertex_ping_models", lambda pid, m: ["gemini-3.5-flash-lite"])
+    monkeypatch.setattr(
+        cr, "_layer2_post",
+        lambda *_a, **_kw: (
+            404,
+            '{"error":{"code":404,"message":"Publisher Model `projects/123/locations/global/publishers/google/models/gemini-3.5-flash-lite` was not found."}}',
+            10,
+        ),
+    )
+
+    vertex = cr.validate_credential("google-vertex", api_key="AQ.test", use_cache=False)
+    assert vertex.status == cr.VALID_MODEL_UNAVAILABLE and not vertex.ok
+    assert key_check.result_of(vertex) == "works"
+
+    custom = cr.validate_credential(
+        "google-vertex", api_key="AQ.test", base_url="https://proxy.example.com/v1", use_cache=False
+    )
+    assert custom.status == cr.UNKNOWN and not custom.ok
+    assert key_check.result_of(custom) == "unverified"
+
+
+def test_vertex_transport_failure_maps_to_unreachable(monkeypatch):
+    monkeypatch.setattr(st, "_resolve_base_url", lambda pid: "")
+    monkeypatch.setattr(cr, "_layer2_post", lambda *_a, **_kw: None)
+
+    r = cr.validate_credential("google-vertex", api_key="AQ.test", use_cache=False)
+    assert r.status == cr.UNKNOWN and r.model is None
+    assert key_check.result_of(r) == "unreachable"
+
+    monkeypatch.setattr(ek, "resolve_provider_key", lambda pid: "<authenticated>")
+    monkeypatch.setattr(cr, "_vertex_adc_token", lambda: ("ya29.adc", None))
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "proj-1")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+    r_adc = cr.validate_credential("google-vertex", use_cache=False)
+    assert r_adc.status == cr.UNKNOWN and r_adc.model is None
+    assert key_check.result_of(r_adc) == "unreachable"
+
+
+def test_google_query_respects_custom_base_url(monkeypatch):
+    seen = {}
+
+    def fake_get(url, *, headers=None, params=None, timeout=15.0, configured_url=None):
+        seen["url"] = url
+        seen["configured_url"] = configured_url
+        return (200, '{"models":[]}', 5)
+
+    monkeypatch.setattr(st, "_resolve_base_url", lambda pid: "https://gemini-proxy.example/v1beta")
+    monkeypatch.setattr(cr, "_http_get", fake_get)
+    r = cr.validate_credential("google", api_key="AIza-test", use_cache=False)
+    assert r.status == cr.VALID
+    assert seen["url"] == "https://gemini-proxy.example/v1beta/models"
+    assert seen["configured_url"] == "https://gemini-proxy.example/v1beta"

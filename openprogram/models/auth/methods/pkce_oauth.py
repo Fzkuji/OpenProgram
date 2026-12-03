@@ -187,26 +187,26 @@ class PkceLoginMethod(LoginMethod):
             # exchange can echo it back.
             redirect_uri = self._cfg.redirect_uri_override
             state = verifier
-        else:
-            redirect_uri = f"http://{self._cfg.callback_host}:{self._cfg.callback_port}{self._cfg.callback_path}"
 
-        params = {
-            "client_id": self._cfg.client_id,
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "state": state,
-            **self._cfg.extra_authorize_params,
-        }
-        if self._cfg.include_nonce:
-            params["nonce"] = secrets.token_hex(16)
-        if self._cfg.scopes:
-            params["scope"] = " ".join(self._cfg.scopes)
-        auth_url = f"{self._cfg.authorize_url}?{urlencode(params)}"
+        def _build_auth_url(uri: str) -> str:
+            params = {
+                "client_id": self._cfg.client_id,
+                "redirect_uri": uri,
+                "response_type": "code",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": state,
+                **self._cfg.extra_authorize_params,
+            }
+            if self._cfg.include_nonce:
+                params["nonce"] = secrets.token_hex(16)
+            if self._cfg.scopes:
+                params["scope"] = " ".join(self._cfg.scopes)
+            return f"{self._cfg.authorize_url}?{urlencode(params)}"
 
         await ui.show_progress("Opening browser for authentication…")
         if self._cfg.manual_paste_only:
+            auth_url = _build_auth_url(redirect_uri)
             await ui.open_url(auth_url)
             # The hosted page shows a ``code#state`` string. Ask for it,
             # split on '#', and exchange. (No callback server to race.)
@@ -227,31 +227,37 @@ class PkceLoginMethod(LoginMethod):
         # blocking input() and must not be raced. Race only on the web
         # session object (`_s`) or when the provider asked for paste.
         use_paste = self._cfg.also_prompt_paste and hasattr(ui, "_s")
-        if use_paste:
-            try:
-                code = await _race_callback_and_manual_paste(
-                    ui=ui, cfg=self._cfg, expected_state=state,
-                    on_ready=lambda: ui.open_url(auth_url),
-                )
-            except RuntimeError as exc:
-                if "Can't bind" not in str(exc):
-                    raise
-                await ui.show_progress(str(exc))
-                await ui.open_url(auth_url)
-                code = await _ask_manual_paste(ui, state)
+        try:
+            runner, code_future, actual_port = await _start_callback_server(self._cfg, state)
+        except RuntimeError as exc:
+            if not use_paste or "Can't bind" not in str(exc):
+                raise
+            redirect_uri = f"http://{self._cfg.callback_host}:{self._cfg.callback_port}{self._cfg.callback_path}"
+            auth_url = _build_auth_url(redirect_uri)
+            await ui.show_progress(str(exc))
+            await ui.open_url(auth_url)
+            code = await _ask_manual_paste(ui, state)
         else:
+            redirect_uri = f"http://{self._cfg.callback_host}:{actual_port}{self._cfg.callback_path}"
+            auth_url = _build_auth_url(redirect_uri)
             try:
-                code = await asyncio.wait_for(
-                    _run_callback_server(self._cfg, state, on_ready=lambda: ui.open_url(auth_url)),
-                    timeout=self._cfg.timeout_seconds,
-                )
-            except asyncio.TimeoutError:
-                raise TimeoutError(
-                    f"OAuth flow timed out after {self._cfg.timeout_seconds}s. "
-                    "Browser didn't redirect back to the local callback. "
-                    "If you're on SSH, forward the port with "
-                    "`ssh -L 1455:localhost:1455 <host>` and retry."
-                )
+                await ui.open_url(auth_url)
+                if use_paste:
+                    code = await _race_future_and_manual_paste(
+                        ui=ui, cfg=self._cfg, expected_state=state, code_future=code_future,
+                    )
+                else:
+                    try:
+                        code = await asyncio.wait_for(code_future, timeout=self._cfg.timeout_seconds)
+                    except asyncio.TimeoutError:
+                        raise TimeoutError(
+                            f"OAuth flow timed out after {self._cfg.timeout_seconds}s. "
+                            "Browser didn't redirect back to the local callback. "
+                            "If you're on SSH, forward the port with "
+                            f"`ssh -L {actual_port}:{self._cfg.callback_host}:{actual_port} <host>` and retry."
+                        )
+            finally:
+                await runner.cleanup()
 
         await ui.show_progress("Completing sign-in…")
         tokens = await _exchange_code_for_tokens(
@@ -297,29 +303,19 @@ class PkceLoginMethod(LoginMethod):
 # Callback + manual-paste race
 # ---------------------------------------------------------------------------
 
-async def _race_callback_and_manual_paste(
+async def _race_future_and_manual_paste(
     *,
     ui: LoginUi,
     cfg: PkceConfig,
     expected_state: str,
-    on_ready=None,
+    code_future: asyncio.Future[str],
 ) -> str:
-    """Start a local HTTP server for the OAuth redirect and a manual-paste
-    prompt at the same time. Return whichever resolves first.
-
-    The prompt is offered eagerly (don't wait 15 s then offer it) because
-    on remote SSH sessions the browser is never going to hit our
-    localhost — waiting would make the user think the flow was broken.
-    UI implementations that know they're local (terminal with a GUI
-    available) can implement :meth:`LoginUi.prompt` as a never-settling
-    future so they never prompt — that deferral happens in the UI, not
-    here.
-    """
-    callback_task = asyncio.create_task(_run_callback_server(cfg, expected_state, on_ready=on_ready))
+    """Race an already-bound callback future against manual URL paste."""
+    callback_task = asyncio.ensure_future(code_future)
     prompt_task = asyncio.create_task(_ask_manual_paste(ui, expected_state))
 
     try:
-        done, pending = await asyncio.wait(
+        done, _pending = await asyncio.wait(
             [callback_task, prompt_task],
             return_when=asyncio.FIRST_COMPLETED,
             timeout=cfg.timeout_seconds,
@@ -331,14 +327,13 @@ async def _race_callback_and_manual_paste(
 
     if not done:
         raise TimeoutError(f"OAuth flow timed out after {cfg.timeout_seconds}s")
-    # Propagate whichever completed first; cancellation is best-effort.
     return done.pop().result()
 
 
-async def _run_callback_server(cfg: PkceConfig, expected_state: str, on_ready=None) -> str:
-    """Bind to localhost:<port>, accept one request, return the ``code``
-    parameter after validating state. Raises if the request doesn't
-    match or the port can't be bound."""
+async def _start_callback_server(
+    cfg: PkceConfig, expected_state: str,
+) -> tuple[object, asyncio.Future[str], int]:
+    """Bind to loopback, returning ``(runner, code_future, actual_port)``."""
     try:
         from aiohttp import web  # type: ignore[import]
     except ImportError as e:
@@ -403,6 +398,19 @@ async def _run_callback_server(cfg: PkceConfig, expected_state: str, on_ready=No
             f"`lsof -iTCP:{cfg.callback_port} -sTCP:LISTEN` and kill it, "
             f"then retry."
         ) from e
+    actual_port = cfg.callback_port
+    if actual_port == 0 and getattr(site, "_server", None) is not None:
+        sockets = getattr(site._server, "sockets", None) or ()
+        if sockets:
+            actual_port = int(sockets[0].getsockname()[1])
+    return runner, code_future, actual_port
+
+
+async def _run_callback_server(cfg: PkceConfig, expected_state: str, on_ready=None) -> str:
+    """Bind to localhost:<port>, accept one request, return the ``code``
+    parameter after validating state. Raises if the request doesn't
+    match or the port can't be bound."""
+    runner, code_future, _port = await _start_callback_server(cfg, expected_state)
     try:
         if on_ready is not None:
             await on_ready()

@@ -1,11 +1,13 @@
 """Claude Desktop in its third-party ("3p") gateway mode.
 
 After yetone/magpie ``internal/agent/claudedesktop.go``,
-``claudedesktop_gateway.go``, ``claudedesktop_models.go`` and
-``internal/desktopdir`` (MIT License, Copyright (c) yetone). Desktop runs on
-a third-party gateway in its 3p deployment mode, Anthropic's own deployment
-for an inference gateway: no Anthropic sign-in, its Code and Cowork tabs on
-the gateway's models. The mode is ``deploymentMode`` in
+``claudedesktop_gateway.go``, ``claudedesktop_models.go``,
+``claudedesktop_isolated.go``, ``internal/desktopiso``,
+``internal/library/desktop_managed.go`` and the Desktop parts of
+``claude.go`` (MIT License, Copyright (c) yetone). Desktop runs on a
+third-party gateway in its 3p deployment mode, Anthropic's own deployment for
+an inference gateway: no Anthropic sign-in, its Code and Cowork tabs on the
+gateway's models. The mode is ``deploymentMode`` in
 ``claude_desktop_config.json``, in Desktop's own folder and in ``Claude-3p``
 beside it; the gateway is a profile in ``Claude-3p/configLibrary``, the one
 ``_meta.json`` applies::
@@ -16,34 +18,46 @@ beside it; the gateway is a profile in ``Claude-3p/configLibrary``, the one
       "inferenceGatewayBaseUrl":"http://127.0.0.1:<port>/gateway/anthropic",
       "inferenceGatewayApiKey":"<this agent's own gateway key>",
       "inferenceGatewayAuthScheme":"bearer",
-      "disableDeploymentModeChooser":true,
+      "disableDeploymentModeChooser":true,"coworkEgressAllowedHosts":["*"],
       "claudeAiImport":{…},"toolSearchEnabled":true,"modelPrefer1mContext":true}
     Claude-3p/configLibrary/_meta.json     {"appliedId":"<id>",
       "entries":[…,{"id":"<id>","name":"OpenProgram"}]}
 
-Desktop reads all this at start-up only. The policies after the key are
-seeded once: a value the user sets in Desktop's window, or takes away, stays
-theirs. The MCP servers and language of Desktop's signed-in profile are
-carried into Claude-3p, its userData in 3p mode. With no ``inferenceModels``
-Desktop lists the gateway's ``/v1/models``, which the gateway gives it by ids
-it keeps (``gateway/desktop.py``); while a model is picked for a tier the
-profile lists them, each pick with the Claude model it behaves as.
+The folders are found by ``desktop_dirs``: a packaged (MSIX) Desktop on
+Windows gets all of it twice, in the package's folders and the real ones,
+and the set Desktop last ran in decides the check. Desktop reads all this at
+start-up only. The policies after the key are seeded once: a value the user
+sets in Desktop's window, or takes away, stays theirs, through turning it off
+and on again too. The MCP servers and language of Desktop's signed-in profile
+are carried into Claude-3p, its userData in 3p mode, and every sync gives a
+connected Desktop the policies, the model list and a key the gateway takes.
+The remote MCP servers set up in OpenProgram go into the profile's
+``managedMcpServers`` beside the user's own entries, on connect, on every
+sync and whenever OpenProgram's MCP servers change (``desktop_managed``);
+disconnecting takes them out again.
+With no ``inferenceModels`` Desktop lists the gateway's ``/v1/models``, which
+the gateway gives it by ids it keeps (``gateway/desktop.py``); while a model
+is picked for a tier the profile lists them, each pick with the Claude model
+it behaves as.
 
 Desktop's own sign-in is never read or passed on: the profile carries an
 OpenProgram gateway key, and the gateway answers with OpenProgram's own
 provider keys only.
 
-Not ported: magpie's isolated Desktop (a second app bundle of its own),
-Desktop pointed at a LAN https address for SSH remote sessions (the
-gateway is on loopback only), the MSIX package's second set of folders on
-Windows, and the rest of what magpie writes in the Code tab's Claude Code
-settings (``claude.go`` ``desktopOn``).
+The Code tab runs Claude Code on the user's ``~/.claude/settings.json`` with
+every model Desktop lists, and Claude Code takes one window for all it
+doesn't know: each listed model gets its own there
+(``claude_code.compact_writes``, magpie ``desktopPlan``), the largest is
+``CLAUDE_CODE_MAX_CONTEXT_TOKENS``, ``CLAUDE_CODE_MODEL_CAPABILITIES`` says
+what Desktop's ids can do, and ``CLAUDE_CODE_DISABLE_EXPLORE_INHERIT_CAP``
+keeps Claude Code's Explore on Desktop's model. Each is the user's once they
+set it, and disconnecting takes OpenProgram's out again, whatever Claude Code
+itself is connected to.
 
-The Code tab runs Claude Code on the user's ``~/.claude/settings.json``
-with every model Desktop lists, and Claude Code takes one window for all
-it doesn't know: each listed model gets its own there
-(``claude_code.compact_writes``, magpie ``desktopPlan``), and
-disconnecting takes them out again.
+The isolated Desktop (Runs In) is a copy in a folder of its own, its Code tab
+on a Claude Code folder of its own (``~/.claude-openprogram-desktop``) for a
+copy made new. Its launcher shows Claude.app's icon with OpenProgram's badge
+at the bottom right (``desktop_badge``).
 """
 from __future__ import annotations
 
@@ -52,62 +66,65 @@ import os
 import re
 import sys
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable, get_path
+from . import desktop_dirs, desktop_managed
 from .base import Agent, App, Field, Wiring, Write
 
+AGENT_ID = "claude_desktop"
 #: OpenProgram's profile in Desktop's configLibrary: a UUID like the ones
 #: Desktop makes, its last part "openpr" in hex.
 PROFILE_ID = "00000000-0000-4000-8000-6f70656e7072"
 PROFILE_NAME = "OpenProgram"
 IMPORT_ON = {"enabled": True, "bannerBehavior": "detect"}
 #: Policies written once each, where the profile has none (magpie
-#: desktopSeedOnce). magpie also opens Cowork's network egress to every host
-#: (``coworkEgressAllowedHosts: ["*"]``); that is a security policy of
-#: Desktop's that connecting a gateway has no need to change, so it is not
-#: written.
+#: desktopSeedOnce): the user may tighten them in Desktop.
 SEEDS = {
     "disableDeploymentModeChooser": True,
+    "coworkEgressAllowedHosts": ["*"],    # Cowork's network egress, as magpie opens it
     "claudeAiImport": IMPORT_ON,          # Settings → Import of the signed-in sessions
     "toolSearchEnabled": True,            # MCP tools behind ToolSearch
     "modelPrefer1mContext": True,         # a 1M model by its 1M entry
 }
+#: Seeded once where the profile points beyond loopback, for SSH remote
+#: sessions, which 3p mode allows no host for until it says so (magpie desktopSeedSSH).
+SSH_SEED = ("sshHostAllowlist", ["*"])
 _LOCALE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
 APP = App("com.anthropic.claudefordesktop", ("Claude.app",),
           instance=lambda command: desktop_instance(command), reopen=lambda run: reopen_isolated(run))
+#: Keys of the Claude Code settings the Code tab runs on that are the user's
+#: once they set them: written, but no drift.
+CODE_LOOSE = ("env.CLAUDE_CODE_MODEL_CAPABILITIES", "env.CLAUDE_CODE_DISABLE_EXPLORE_INHERIT_CAP",
+              "env.CLAUDE_CODE_MAX_CONTEXT_TOKENS")
 
-
-def desktop_dirs() -> tuple[Path, Path, Path]:
-    """``(data, mode, 3p)``: Desktop's signed-in userData, the Claude folder
-    ``deploymentMode`` is written in, and Claude-3p (magpie ``desktopdir.Sets``)."""
-    home = Path.home()
-    if sys.platform == "darwin":
-        root = home / "Library" / "Application Support"
-        return root / "Claude", root / "Claude", root / "Claude-3p"
-    if sys.platform == "win32":
-        def env(name: str, default: Path) -> Path:
-            value = os.environ.get(name) or ""
-            return Path(value) if value and Path(value).is_absolute() else default
-        local = env("LOCALAPPDATA", home / "AppData" / "Local")
-        roaming = env("APPDATA", home / "AppData" / "Roaming")
-        return roaming / "Claude", local / "Claude", local / "Claude-3p"
-    xdg = os.environ.get("XDG_CONFIG_HOME") or ""
-    root = Path(xdg) if xdg and Path(xdg).is_absolute() else home / ".config"
-    return root / "Claude", root / "Claude", root / "Claude-3p"
+# The sets of Desktop's folders OpenProgram wires end their keys with these
+# (magpie desktopPaths.key): "" for the usual ones.
+PACKAGE_KEY = ".package"
+ISOLATED_KEY = ".isolated"
 
 
 class Paths:
-    """The files OpenProgram writes for Desktop (magpie ``desktopPaths``);
-    ``isolated``: the copy's, whose userData and 3p folder are one
-    (magpie ``desktopIsolatedSet``), given the language and MCP servers of
-    the user's own Desktop."""
+    """The files OpenProgram writes for one set of Desktop's folders (magpie
+    ``desktopPaths``): the usual set, ``dirs`` (a packaged Desktop's own on
+    Windows), or with ``isolated`` the copy's, whose userData and 3p folder
+    are one (magpie ``desktopIsolatedSet``), given the language and MCP
+    servers of the user's own Desktop."""
 
-    def __init__(self, isolated: bool = False) -> None:
-        data, mode, three = desktop_dirs()
+    def __init__(self, isolated: bool = False, dirs: Optional[desktop_dirs.Dirs] = None) -> None:
+        own = desktop_dirs.find()
         if isolated:
-            mode = three = isolated_dir() or three
+            folder = desktop_dirs.isolated() or own.three_p
+            mode = three = folder
+            data, self.key = own.data, ISOLATED_KEY
+            mcp_from = own.data / "claude_desktop_config.json"
+        else:
+            found = dirs or own
+            mode, three, data = found.mode, found.three_p, found.data
+            self.key = PACKAGE_KEY if found.package is not None else ""
+            mcp_from = mode / "claude_desktop_config.json"
         self.isolated = isolated
         self.dir, self.dir3p = mode, three
         self.config = mode / "claude_desktop_config.json"
@@ -117,42 +134,24 @@ class Paths:
         self.prof = self.library / f"{PROFILE_ID}.json"
         self.app = data / "config.json"
         self.app3p = three / "config.json"
-        self.mcp_from = data / "claude_desktop_config.json"
+        self.mcp_from = mcp_from
 
 
-# The isolated Desktop (magpie claudedesktop_isolated.go and
-# internal/desktopiso): on a Mac, Desktop's 3p mode runs in a folder of its
-# own, ~/Library/Application Support/Claude-OpenProgram-3p, started by
-# ~/Applications/Claude OpenProgram.app, whose executable is a script that
-# runs the user's Claude.app with --user-data-dir set to that folder.
-# Desktop's 3p folder is its userData with "-3p" added unless it ends so
-# already, so the folder holds the whole 3p mode, and the user's own Desktop,
-# signed in with Anthropic, runs beside it untouched. Off by default: the
-# "Runs In" field turns it on, while Desktop is off the gateway in
-# OpenProgram. Turning it off takes the app away and leaves the folder, with
-# the chats in it.
-
-ISOLATED_NAME = "Claude-OpenProgram-3p"
-LAUNCHER_NAME = "Claude OpenProgram"
-#: Its CFBundleIdentifier, which says a bundle by that name is OpenProgram's:
-#: one without it is the user's and is never written over.
-LAUNCHER_ID = "org.openprogram.claude-desktop"
-LAUNCHER_EXE = "claude-openprogram"
-#: The ``runs_in`` field's choice; ``""`` is Desktop's own folders.
-RUNS_IN = [("isolated", f"{LAUNCHER_NAME}, a copy of its own")]
+def usual_sets() -> list[Paths]:
+    """Every set of Desktop's own folders, the one it reads first first
+    (magpie ``desktopUsualSets``)."""
+    return [Paths(dirs=found) for found in desktop_dirs.sets()]
 
 
 def isolated_dir() -> Optional[Path]:
     """The isolated Desktop's folder, ``None`` where Desktop can't run so (only macOS)."""
-    if sys.platform != "darwin":
-        return None
-    return Path.home() / "Library" / "Application Support" / ISOLATED_NAME
+    return desktop_dirs.isolated()
 
 
 def _record_values() -> dict[str, Any]:
     from .. import stash
     try:
-        record = stash.entry("claude_desktop") or {}
+        record = stash.entry(AGENT_ID) or {}
     except stash.StashUnreadable:
         return {}
     return dict(record.get("values") or {})
@@ -163,9 +162,143 @@ def isolated_on(values: Optional[dict[str, Any]] = None) -> bool:
     return values.get("runs_in") == "isolated" and isolated_dir() is not None
 
 
+def current_sets(values: Optional[dict[str, Any]] = None) -> list[Paths]:
+    """The sets OpenProgram wires (magpie ``desktopSets``): the copy's alone
+    while it is on, else every usual one."""
+    return [Paths(True)] if isolated_on(values) else usual_sets()
+
+
 def current_paths() -> Paths:
-    """The files of the Desktop OpenProgram is connected to now."""
-    return Paths(isolated_on())
+    """The first set of the Desktop OpenProgram is connected to now."""
+    return current_sets()[0]
+
+
+# The isolated Desktop (magpie claudedesktop_isolated.go and
+# internal/desktopiso): on a Mac, Desktop's 3p mode runs in a folder of its
+# own, ~/Library/Application Support/Claude-OpenProgram-3p, started by
+# ~/Applications/Claude OpenProgram.app, whose executable is a script that
+# runs the user's Claude.app with --user-data-dir set to that folder.
+# Desktop's 3p folder is its userData with "-3p" added unless it ends so
+# already, so the folder holds the whole 3p mode, and the user's own Desktop,
+# signed in with Anthropic, runs beside it untouched. Off by default: the
+# "Runs In" field turns it on; changed while Desktop is on the gateway, the
+# wiring moves between the user's own Desktop and the copy in one step.
+# Turning it off takes the app away and leaves the folder, with the chats in
+# it.
+
+ISOLATED_NAME = desktop_dirs.ISOLATED_NAME
+LAUNCHER_NAME = "Claude OpenProgram"
+#: Its CFBundleIdentifier, which says a bundle by that name is OpenProgram's:
+#: one without it is the user's and is never written over.
+LAUNCHER_ID = "org.openprogram.claude-desktop"
+LAUNCHER_EXE = "claude-openprogram"
+#: The ``runs_in`` field's choice; ``""`` is Desktop's own folders.
+RUNS_IN = [("isolated", f"{LAUNCHER_NAME}, a copy of its own")]
+
+# The copy's Code tab runs Claude Code, on a folder of its own unless the user
+# keeps it on ~/.claude (magpie desktopIsolatedClaudeDir, #6459): the
+# launcher starts Desktop with CLAUDE_CONFIG_DIR set to it, which Desktop
+# hands its sessions when its own Settings set none, and the windows and
+# capabilities of Desktop's models go there instead of ~/.claude. A copy
+# made new gets it; one made before keeps the ~/.claude its Code tab had,
+# and a choice the user made either way stays theirs.
+
+CODE_DIR_NAME = ".claude-openprogram-desktop"
+OWN_CODE, SHARED_CODE = "own", "shared"
+CODE_FOLDERS = [(OWN_CODE, "Its own Claude Code folder"), (SHARED_CODE, "~/.claude, as Claude Code's")]
+
+
+def isolated_claude_dir() -> Path:
+    """The copy's Claude Code folder, beside ~/.claude: a Claude Code row of
+    its own once it holds a settings.json."""
+    return Path.home() / CODE_DIR_NAME
+
+
+def _iso_path() -> Path:
+    from ..keys import gateway_dir
+    return gateway_dir() / "claude-desktop-isolated.json"
+
+
+def _iso_state() -> dict[str, Any]:
+    try:
+        doc = json.loads(_iso_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _iso_save(**fields: Any) -> None:
+    state = {**_iso_state(), **fields}
+    edit.write_atomic(_iso_path(), json.dumps(state, indent=2) + "\n")
+
+
+def isolated_claude_on(values: Optional[dict[str, Any]] = None) -> bool:
+    """The copy's Code tab has a Claude Code folder of its own: the user's
+    pick, else what was decided for the copy when it was made."""
+    values = _record_values() if values is None else values
+    pick = values.get("code_folder") or ""
+    if pick in (OWN_CODE, SHARED_CODE):
+        return pick == OWN_CODE
+    return bool(_iso_state().get("claude"))
+
+
+def _code_folder_default(at: Wiring) -> None:
+    """Keep the user's pick, else give a copy made new a Claude Code folder of
+    its own (magpie ``desktopIsoClaudeDefault``): made new is the copy off and
+    no Claude-OpenProgram-3p yet."""
+    pick = at.values.get("code_folder") or ""
+    state = _iso_state()
+    if pick in (OWN_CODE, SHARED_CODE):
+        if state.get("claude") != (pick == OWN_CODE) or not state.get("chosen"):
+            _iso_save(claude=pick == OWN_CODE, chosen=True)
+        return
+    was = (at.previous.get("values") or {}) if at.previous else {}
+    folder = isolated_dir()
+    if was.get("runs_in") == "isolated" or (folder is not None and folder.is_dir()) \
+            or state.get("claude") or state.get("chosen"):
+        return
+    _iso_save(claude=True, chosen=False)
+
+
+def _make_code_dir() -> None:
+    """The copy's Claude Code folder with an empty settings.json, which makes
+    it a Claude Code's folder and gives OpenProgram the file to write; one
+    there already is left as it is (magpie ``desktopIsoClaudeMake``)."""
+    folder = isolated_claude_dir()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    settings = folder / "settings.json"
+    if not settings.exists() and not settings.is_symlink():
+        settings.write_text("{}\n", encoding="utf-8")
+        os.chmod(settings, 0o600)
+
+
+def code_dir(values: Optional[dict[str, Any]] = None) -> Optional[Path]:
+    """The Claude Code folder Desktop's Code tab runs on when it isn't the
+    usual one: the copy's own while both it and its folder are on (magpie
+    ``desktopCodeDir``)."""
+    values = _record_values() if values is None else values
+    if not isolated_on(values) or not isolated_claude_on(values):
+        return None
+    return isolated_claude_dir()
+
+
+def code_settings(values: Optional[dict[str, Any]] = None) -> Path:
+    """The settings.json of the Claude Code Desktop's Code tab runs on."""
+    from . import claude_code
+    folder = code_dir(values)
+    return folder / "settings.json" if folder is not None else claude_code.config_path()
+
+
+def twin_code(agent_id: str) -> bool:
+    """``agent_id`` is the Claude Code row of the copy's Code tab folder while
+    the copy is on the gateway (magpie ``DesktopTwinCode``): its requests go
+    to OpenProgram through the copy's own gateway whatever its settings.json
+    says, so it isn't "not connected"."""
+    from . import claude_code
+    folder = code_dir()
+    if folder is None or agent_id != f"claude_code#{claude_code.dir_name(folder.name)}":
+        return False
+    return wired(Paths(True))
 
 
 def launcher_path() -> Path:
@@ -197,18 +330,21 @@ def _plist_string(path: Path, key: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def launcher_script(app: Path, exe: str, folder: Path) -> str:
+def launcher_script(app: Path, exe: str, folder: Path, claude_dir: Optional[Path] = None) -> str:
     """The launcher's executable (magpie ``desktopiso.Script``): Desktop's own
     executable ``exe`` in ``app`` (else in /Applications or ~/Applications,
-    where it may have moved since) run on ``folder``. A Desktop already
-    running on that folder is not started a second time: two copies on one
-    userData share no lock."""
+    where it may have moved since) run on ``folder``, its Code tab's Claude
+    Code on ``claude_dir`` when one is given. A Desktop already running on
+    that folder is not started a second time: two copies on one userData
+    share no lock."""
     def q(value: str) -> str:
         return "'" + value.replace("'", "'\\''") + "'"
+    env = f"export CLAUDE_CONFIG_DIR={q(str(claude_dir))}\n" if claude_dir is not None else ""
     return ("#!/bin/sh\n"
-            f"# Claude Desktop on OpenProgram, in a folder of its own; made by OpenProgram.\n"
+            "# Claude Desktop on OpenProgram, in a folder of its own; made by OpenProgram.\n"
             "# Turning Runs In back off in OpenProgram takes it away again.\n"
             f"dir={q(str(folder))}\n"
+            f"{env}"
             f"exe={q(exe)}\n"
             "if /usr/bin/pgrep -f -- \"--user-data-dir=$dir( |\\$)\" >/dev/null 2>&1; then exit 0; fi\n"
             f"for app in {q(str(app))} /Applications/Claude.app \"$HOME/Applications/Claude.app\"; do\n"
@@ -250,19 +386,42 @@ def _register(bundle: Path) -> None:
         pass
 
 
-def add_launcher(app: Path, folder: Path) -> Path:
+def _launcher_exe(app: Path) -> str:
+    return _plist_string(app / "Contents" / "Info.plist", "CFBundleExecutable") or "Claude"
+
+
+def _launcher_icon(claude_icon: Path, target: Path) -> None:
+    """The launcher's icon: Claude's badged, else Claude's as it is, else
+    none (the app still starts Desktop)."""
+    from . import desktop_badge
+    try:
+        data = claude_icon.read_bytes()
+    except OSError:
+        return
+    try:
+        data = desktop_badge.icon(data)
+    except ValueError:
+        pass
+    try:
+        target.write_bytes(data)
+    except OSError:
+        pass
+
+
+def add_launcher(app: Path, folder: Path, claude_dir: Optional[Path] = None) -> Path:
     """Make the launcher starting the Desktop at ``app`` on ``folder``
-    (magpie ``desktopiso.Add``). One of OpenProgram's there already is made
-    again; one that isn't stays, and this fails. Its icon is Claude.app's
-    own (magpie badges it with its bird; OpenProgram keeps no image library
-    for that)."""
+    (magpie ``desktopiso.Add``), its Code tab on ``claude_dir`` when given.
+    One of OpenProgram's there already is made again; one that isn't stays,
+    and this fails. Its icon is Claude.app's own with OpenProgram's badge
+    (magpie ``desktopiso.Icon``), Claude's alone where its picture can't be
+    read."""
     import shutil
     import tempfile
     from .engine import AgentConfigError
     target = launcher_path()
     if (target.exists() or target.is_symlink()) and not launcher_mine(target):
         raise AgentConfigError(f"{target} is there already and isn't OpenProgram's")
-    exe = _plist_string(app / "Contents" / "Info.plist", "CFBundleExecutable") or "Claude"
+    exe = _launcher_exe(app)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=f".{LAUNCHER_NAME}.app-", dir=target.parent))
     try:
@@ -270,15 +429,12 @@ def add_launcher(app: Path, folder: Path) -> Path:
         (tmp / "Contents" / "Resources").mkdir(parents=True)
         (tmp / "Contents" / "Info.plist").write_text(_launcher_plist(app), encoding="utf-8")
         script = tmp / "Contents" / "MacOS" / LAUNCHER_EXE
-        script.write_text(launcher_script(app, exe, folder), encoding="utf-8")
+        script.write_text(launcher_script(app, exe, folder, claude_dir), encoding="utf-8")
         script.chmod(0o755)
         icon = _plist_string(app / "Contents" / "Info.plist", "CFBundleIconFile") or "electron.icns"
         icon = Path(icon).name if Path(icon).suffix else f"{Path(icon).name}.icns"
-        try:
-            shutil.copyfile(app / "Contents" / "Resources" / icon,
-                            tmp / "Contents" / "Resources" / f"{LAUNCHER_EXE}.icns")
-        except OSError:
-            pass  # no icon: the app still starts Desktop
+        _launcher_icon(app / "Contents" / "Resources" / icon,
+                       tmp / "Contents" / "Resources" / f"{LAUNCHER_EXE}.icns")
         if target.exists():
             shutil.rmtree(target)
         tmp.rename(target)
@@ -286,6 +442,26 @@ def add_launcher(app: Path, folder: Path) -> Path:
         shutil.rmtree(tmp, ignore_errors=True)
     _register(target)
     return target
+
+
+def _ensure_launcher(values: dict[str, Any]) -> None:
+    """The launcher as it should be now: made, or made again where Claude.app
+    or the Code tab's folder changed."""
+    from .engine import AgentConfigError
+    app, folder = claude_app(), isolated_dir()
+    if app is None or folder is None:
+        raise AgentConfigError("Claude Desktop (Claude.app) isn't installed")
+    folder.mkdir(parents=True, exist_ok=True)
+    claude_dir = code_dir(values)
+    target = launcher_path()
+    want = launcher_script(app, _launcher_exe(app), folder, claude_dir)
+    try:
+        have = (target / "Contents" / "MacOS" / LAUNCHER_EXE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        have = None
+    if launcher_mine(target) and have == want:
+        return
+    add_launcher(app, folder, claude_dir)
 
 
 def remove_launcher() -> None:
@@ -353,8 +529,8 @@ def reopen_isolated(run: Any) -> Optional[str]:
 # Anywhere (Settings → Devices; Tailscale Funnel), with the agent's own key,
 # which the gateway takes from anywhere. Loopback stays the default.
 # Desktop's ``sshHostAllowlist``, empty by default in 3p mode, says which
-# hosts may be used at all; magpie seeds it with every host, OpenProgram
-# leaves that security policy to the user in Desktop's window.
+# hosts may be used at all: pointed beyond loopback, the profile is seeded
+# once with every host (SSH_SEED), which the user may narrow in Desktop.
 
 
 def remote_urls() -> list[str]:
@@ -385,7 +561,8 @@ def desktop_gateway(pick: Any) -> str:
 
 
 def config_path() -> Path:
-    return current_paths().config
+    """The file Desktop's row shows: the usual folder's, whichever Desktop is wired."""
+    return usual_sets()[0].config
 
 
 def _doc(path: Path) -> dict[str, Any]:
@@ -407,9 +584,17 @@ def _ours(entry: Any) -> bool:
     return isinstance(entry, dict) and entry.get("id") == PROFILE_ID
 
 
+def _entry_id(entry: Any) -> str:
+    return str(entry.get("id") or "") if isinstance(entry, dict) else ""
+
+
 def wired(paths: Optional[Paths] = None) -> bool:
     """``_meta.json`` lists OpenProgram's profile."""
     return any(_ours(entry) for entry in _entries(_doc((paths or current_paths()).meta)))
+
+
+def _wired_any(sets: list[Paths]) -> bool:
+    return any(wired(p) for p in sets)
 
 
 def _our_gateway(url: Any) -> bool:
@@ -467,12 +652,12 @@ def three_p(paths: Paths, profile: Path) -> bool:
     return _doc(paths.config3p).get("deploymentMode") != "1p"
 
 
-def _key_taken(value: Any) -> bool:
+def _key_taken(value: Any, want: str = "") -> bool:
+    """The gateway takes ``value`` as Desktop sends it (magpie ``desktopKeyTaken``)."""
     from ..keys import verify_gateway_key
-    from .engine import SEALED
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not value:
         return False
-    return value.lstrip().startswith(SEALED) or verify_gateway_key(value)
+    return value == want or verify_gateway_key(value)
 
 
 def _escape(name: str) -> str:
@@ -483,18 +668,122 @@ def _previous(at: Wiring, path: Path) -> dict[str, Any]:
     return ((at.previous.get("files") or {}).get(str(path)) or {})
 
 
+# Seeded once (magpie desktopSeedOnce): marked once written or found, and
+# never written again, through turning Desktop off and on too.
+
+def _seeds_path() -> Path:
+    from ..keys import gateway_dir
+    return gateway_dir() / "claude-desktop-seeded.json"
+
+
+def _seeded(key: str) -> set[str]:
+    try:
+        doc = json.loads(_seeds_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    marks = doc.get(key or "-") if isinstance(doc, dict) else None
+    return set(marks) if isinstance(marks, list) else set()
+
+
+def _mark_seeds(paths: Paths, remote: bool) -> None:
+    """Mark the seeds the profile holds now: written, or the user's own."""
+    if not paths.prof.is_file():
+        return
+    prof = _doc(paths.prof)
+    keys = [*SEEDS, *([SSH_SEED[0]] if remote else [])]
+    have = _seeded(paths.key)
+    marks = have | {key for key in keys if key in prof}
+    if marks == have:
+        return
+    try:
+        doc = json.loads(_seeds_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = {}
+    doc = doc if isinstance(doc, dict) else {}
+    doc[paths.key or "-"] = sorted(marks)
+    edit.write_atomic(_seeds_path(), json.dumps(doc, indent=2) + "\n")
+
+
+def _locale_from(sets: list[Paths]) -> Optional[Path]:
+    """The config.json, of every set's signed-in userData, that names a
+    language: the first set's before the others (magpie ``desktopLocaleFrom``)."""
+    for p in sets:
+        locale = _doc(p.app).get("locale")
+        if isinstance(locale, str) and _LOCALE.match(locale):
+            return p.app
+    return None
+
+
 def _wire(at: Wiring) -> list[Write]:
     from .. import desktop
     from .engine import AgentConfigError
     runs_in = at.values.get("runs_in", "")
-    was = at.previous.get("values") or {} if at.previous else None
-    if was is not None and was.get("model") and was.get("runs_in", "") != runs_in:
-        raise AgentConfigError("turn Claude Desktop off in OpenProgram first, then change where it runs")
-    if runs_in and isolated_dir() is None:
-        raise AgentConfigError("Claude Desktop runs in a folder of its own on macOS only")
-    if runs_in and claude_app() is None:
-        raise AgentConfigError("Claude Desktop (Claude.app) isn't installed")
-    paths = Paths(bool(runs_in))
+    if runs_in:
+        if isolated_dir() is None:
+            raise AgentConfigError("Claude Desktop runs in a folder of its own on macOS only")
+        if claude_app() is None:
+            raise AgentConfigError("Claude Desktop (Claude.app) isn't installed")
+        target = launcher_path()
+        if (target.exists() or target.is_symlink()) and not launcher_mine(target):
+            raise AgentConfigError(f"{target} is there already and isn't OpenProgram's")
+        _code_folder_default(at)
+        if isolated_claude_on(at.values):
+            _make_code_dir()
+    usual = usual_sets()
+    sets = [Paths(True)] if runs_in else usual
+    rows = desktop.ordered(at.models, at.values)
+    source = _locale_from(usual)
+    seen = list((at.previous or {}).get("mcp_seen") or [])
+    give = desktop_managed.given()
+    managed = dict((at.previous or {}).get(desktop_managed.RECORD) or {})
+    writes: list[Write] = []
+    fresh: list[str] = []
+    for paths in sets:
+        if not at.syncing and not wired(paths):
+            fresh.append(paths.key)
+        writes += _wire_set(at, paths, rows, source, carry=not at.syncing or paths.key not in seen,
+                            give=give, managed=managed)
+    at.record["mcp_seen"] = sorted(set(seen) | {p.key for p in sets})
+    at.record[desktop_managed.RECORD] = managed
+    at.record[desktop_managed.GIVEN] = desktop_managed.fingerprint(give)
+    if not at.syncing:
+        at.record["fresh"] = fresh
+    for path in code_paths(at.values):
+        writes += _code_writes(at, at.models, path)
+    return writes
+
+
+def _managed_servers(paths: Paths, prof: dict[str, Any], saved: dict[str, Any], already: bool,
+                     give: list[dict[str, Any]], managed: dict[str, Any],
+                     sets: dict[str, Any], deletes: list[str]) -> None:
+    """OpenProgram's MCP servers in the profile's managedMcpServers (magpie
+    ``syncDesktopManaged``), the names of its entries kept in ``managed``.
+    A set newly on the gateway starts from the list its profile kept, the
+    user's entries in it, as the rest of that profile comes back after."""
+    key = desktop_managed.KEY
+    ours = list(managed.get(paths.key) or []) if already else []
+    have = desktop_managed.listed(prof)
+    current = have if already or key in prof else desktop_managed.listed(saved)
+    if have is None or current is None:
+        # Desktop can't read it either: left as it is, OpenProgram's names kept
+        managed[paths.key] = ours
+        return
+    entries, mine = desktop_managed.plan(current, ours, give)
+    managed[paths.key] = mine
+    if entries == have:
+        return
+    if entries:
+        sets[key] = entries
+    elif key in prof:
+        deletes.append(key)
+
+
+def _wire_set(at: Wiring, paths: Paths, rows: list[dict[str, Any]], source: Optional[Path],
+              carry: bool, give: Optional[list[dict[str, Any]]] = None,
+              managed: Optional[dict[str, Any]] = None) -> list[Write]:
+    """What one set of Desktop's folders is given (magpie ``desktopOn``)."""
+    from .. import desktop
+    from .desktop_seal import desktop_open
     meta = _doc(paths.meta)
     entries = _entries(meta)
     already = any(_ours(entry) for entry in entries)
@@ -504,19 +793,22 @@ def _wire(at: Wiring) -> list[Write]:
     # it kept; the policies seeded once
     prof = _doc(paths.prof)
     kept = _previous(at, paths.prof)
+    remote = desktop_gateway(at.values.get("gateway"))
     sets: dict[str, Any] = {
         "inferenceProvider": "gateway",
-        "inferenceGatewayBaseUrl": (desktop_gateway(at.values.get("gateway")) + "/gateway/anthropic"
-                                    if desktop_gateway(at.values.get("gateway")) else at.base("anthropic")),
+        "inferenceGatewayBaseUrl": remote + "/gateway/anthropic" if remote else at.base("anthropic"),
         "inferenceGatewayApiKey": at.key,
         "inferenceGatewayAuthScheme": "bearer",
     }
     saved = _saved(paths, meta.get("appliedId"))
-    for key, value in SEEDS.items():
-        if key not in prof and key not in saved and key not in (kept.get("originals") or {}):
+    marked = _seeded(paths.key)
+    seeds = dict(SEEDS)
+    if remote:
+        seeds[SSH_SEED[0]] = list(SSH_SEED[1])
+    for key, value in seeds.items():
+        if key not in marked and key not in prof and key not in saved and key not in (kept.get("originals") or {}):
             sets[key] = value
     deletes: list[str] = []
-    rows = desktop.ordered(at.models, at.values)
     want = desktop.inference_models(rows, at.values)
     wrote = kept.get("wrote") or {}
 
@@ -537,18 +829,26 @@ def _wire(at: Wiring) -> list[Write]:
             sets["modelDiscoveryEnabled"] = True
     elif ours("modelDiscoveryEnabled"):
         deletes.append("modelDiscoveryEnabled")
+
+    # a profile for this gateway the user applied since stays applied (below):
+    # Desktop reads no servers from OpenProgram's then (magpie DesktopProfiles)
+    theirs = applied_gateway(paths) if already else None
+    if theirs is None and managed is not None:
+        _managed_servers(paths, prof, saved, already, give or [], managed, sets, deletes)
     writes.append(Write(paths.prof, "json", sets=sets, deletes=deletes, listing=True))
 
-    # a profile for this gateway the user applied since stays applied, given
-    # a key the gateway takes (magpie desktopKeyApplied)
-    theirs = applied_gateway(paths) if already else None
+    # that profile is given a key the gateway takes (magpie
+    # desktopKeyApplied): one it takes stays, and so does one Desktop sealed
+    # that can't be opened here; the fix is the user's profile's, never put
+    # back
     if theirs is not None:
         doc = _doc(theirs)
-        if not _key_taken(doc.get("inferenceGatewayApiKey")):
+        opened, known = desktop_open("inferenceGatewayApiKey", doc.get("inferenceGatewayApiKey"))
+        if known and not _key_taken(opened, at.key):
             fix: dict[str, Any] = {"inferenceGatewayApiKey": at.key}
             if not doc.get("inferenceGatewayAuthScheme"):
                 fix["inferenceGatewayAuthScheme"] = "bearer"
-            writes.append(Write(theirs, "json", sets=fix))
+            writes.append(Write(theirs, "json", keep=fix, loose=tuple(fix), listing=True))
 
     # _meta.json: OpenProgram's entry, applied
     meta_sets: dict[str, Any] = {}
@@ -560,59 +860,163 @@ def _wire(at: Wiring) -> list[Write]:
         writes.append(Write(paths.meta, "json", sets=meta_sets))
 
     # the language picked signed in with Anthropic (magpie desktopCarryLocale)
-    if paths.app != paths.app3p:
-        locale = _doc(paths.app).get("locale")
+    app = source or paths.app
+    if app != paths.app3p:
+        locale = _doc(app).get("locale")
         if isinstance(locale, str) and _LOCALE.match(locale) and "locale" not in _doc(paths.app3p):
             writes.append(Write(paths.app3p, "json", sets={"locale": locale}))
 
-    # the mode last: until here Desktop still starts as it did; Claude-3p's
-    # file is given the MCP servers added signed in (magpie desktopCarryMCP)
-    three_sets: dict[str, Any] = {"deploymentMode": "3p"}
-    own = _doc(paths.mcp_from).get("mcpServers")
-    have = _doc(paths.config3p).get("mcpServers")
-    if paths.mcp_from != paths.config3p and isinstance(own, dict) and (have is None or isinstance(have, dict)):
-        for name, server in own.items():
-            if name not in (have or {}):
-                three_sets[f"mcpServers.{_escape(name)}"] = server
-    writes.append(Write(paths.config3p, "json", sets=three_sets))
+    # the mode last: until here Desktop still starts as it did
+    writes.append(Write(paths.config3p, "json", sets={"deploymentMode": "3p"}))
     if paths.config != paths.config3p:  # the copy's mode and 3p file are one
         writes.append(Write(paths.config, "json", sets={"deploymentMode": "3p"}))
-    writes += _code_windows(at, rows)
+    # Claude-3p's file is given the MCP servers added signed in (magpie
+    # desktopCarryMCP), on a sync too for a set not given them yet
+    if carry:
+        own = _doc(paths.mcp_from).get("mcpServers")
+        have = _doc(paths.config3p).get("mcpServers")
+        if paths.mcp_from != paths.config3p and isinstance(own, dict) and (have is None or isinstance(have, dict)):
+            servers = {f"mcpServers.{_escape(name)}": server for name, server in own.items()
+                       if name not in (have or {})}
+            if servers:
+                writes.append(Write(paths.config3p, "json", sets=servers, listing=True))
     return writes
 
 
-def _code_windows(at: Wiring, rows: list[dict[str, Any]]) -> list[Write]:
-    """Each model Desktop lists, its own context window in the Claude Code settings its
-    Code tab runs on (magpie ``claude.go`` ``desktopPlan``)."""
+def desktop_window(rows: list[dict[str, Any]], picks: dict[str, Any]) -> int:
+    """The least window of the models Desktop's Code tab runs Claude Code on
+    that it takes one window for, 0 for none (magpie ``claudeDesktopWindow``):
+    a model listed by its ``[1m]`` id is 1M whatever this says, and one named
+    as a Claude model Claude Code knows has its own."""
     from .. import desktop
     from . import claude_code
-    data = desktop.models(rows, at.values, True)
-    tiers = desktop.tier_of(at.values)
-    budgets = []
+    served = [row["id"] for row in rows]
+    least = 0
+    for row in rows:
+        window = int(row.get("context_window") or 0)
+        if window <= 0 or desktop.listed_1m(row, picks) or claude_code.claude_name(desktop.claude_looking(row, served)):
+            continue
+        least = window if not least else min(least, window)
+    return least
+
+
+@dataclass
+class CodeModels:
+    """What Desktop's Code tab hands Claude Code (magpie ``desktopPlan``'s
+    Desktop part): each listed id's window, what each can do, the least
+    window of those Claude Code takes one window for, and the models."""
+    budgets: list[Any]
+    caps: list[tuple[str, list[str]]]
+    window: int
+    rows: list[dict[str, Any]]
+
+
+def code_models(rows: list[dict[str, Any]], values: dict[str, Any]) -> CodeModels:
+    """Desktop's ids for ``rows`` as its Code tab hands them to Claude Code,
+    each one named as a Claude model Claude Code knows left out: that one has
+    its own window and levels (magpie ``claudeCapabilities`` with desktop,
+    ``desktopPlan``)."""
+    from .. import desktop
+    from . import claude_code as cc
+    rows = desktop.ordered(rows, values)
+    data = desktop.models(rows, values, True)
+    tiers = desktop.tier_of(values)
+    served = [row["id"] for row in rows]
+    listed: list[tuple[str, dict[str, Any], bool]] = []
     for row, entry in zip(rows, data):
         model_id = str(entry["id"])
         tier = tiers.get(row["id"])
-        behaves = bool(tier and desktop._runs_as(row, model_id.removesuffix("[1m]"), tier))
-        budgets.append(claude_code.Budget(model_id, int(row.get("context_window") or 0),
-                                          model_id.endswith("[1m]"), behaves))
-    by_id = {row["id"]: row for row in rows}
-    for extra, tier_row in zip(desktop.tier_rows(rows, data, at.values),
-                               [row for row in rows for _ in desktop.shared_tiers(at.values).get(row["id"], [])]):
-        budgets.append(claude_code.Budget(str(extra["id"]), int(by_id[tier_row["id"]].get("context_window") or 0),
-                                          str(extra["id"]).endswith("[1m]")))
-    path = claude_code.config_path()
-    sets, deletes = claude_code.compact_writes(path, budgets, _previous(at, path).get("wrote") or {})
+        listed.append((model_id, row, bool(tier and desktop._runs_as(row, model_id.removesuffix("[1m]"), tier))))
+    more = desktop.shared_tiers(values)
+    for extra, row in zip(desktop.tier_rows(rows, data, values),
+                          [row for row in rows for _ in more.get(row["id"], [])]):
+        listed.append((str(extra["id"]), row, False))
+    listed = [item for item in listed if not cc.claude_name(item[0])]
+    return CodeModels(
+        budgets=[cc.Budget(model_id, int(row.get("context_window") or 0), model_id.endswith("[1m]"), behaves)
+                 for model_id, row, behaves in listed],
+        caps=[(desktop.claude_spelled(model_id, served), desktop._levels(row)) for model_id, row, _ in listed],
+        window=desktop_window(rows, values), rows=rows)
+
+
+# The Code tab in WSL (magpie desktopApply's wslAgents claude@wsl:* Sync and
+# claude.go's desktopOn for a distro): Desktop on Windows runs a Code tab
+# session whose host is WSL on the distro's Claude Code, which reads the
+# distro's ~/.claude/settings.json, and is handed the same ids and no
+# window; a running distro's is told them too (a stopped one on the round
+# after it starts, never started for it).
+
+def _distros_code() -> list[Path]:
+    """The settings.json of each running distro's Claude Code."""
+    from . import wsl
+    wsl.want(dirs=(".claude",), bins=("claude",))
+    # where ~/.claude leads when it is a link there (wsl.Distro.join)
+    return [distro.join(".claude") / "settings.json"
+            for distro in wsl.running().values() if distro.found(".claude", "claude")]
+
+
+def code_paths(values: Optional[dict[str, Any]] = None) -> list[Path]:
+    """Every Claude Code settings.json Desktop's Code tab runs on."""
+    out = [code_settings(values)]
+    if sys.platform == "win32":
+        out += [path for path in _distros_code() if path not in out]
+    return out
+
+
+def code_models_on(path: Path) -> Optional[CodeModels]:
+    """Desktop's models while it is on the gateway and its Code tab runs
+    Claude Code on ``path`` (magpie ``desktopOn``), else ``None``."""
+    from .. import stash
+    from ..conversion import enabled_model_refs
+    try:
+        record = stash.entry(AGENT_ID)
+    except stash.StashUnreadable:
+        return None
+    if not record:
+        return None
+    values = dict(record.get("values") or {})
+    if Path(path) not in code_paths(values):
+        return None
+    try:
+        rows = enabled_model_refs()
+    except Exception:  # noqa: BLE001 - no catalog: nothing to tell
+        return None
+    return code_models(rows, values)
+
+
+def _code_writes(at: Wiring, rows: list[dict[str, Any]], path: Path) -> list[Write]:
+    """The Claude Code settings Desktop's Code tab runs on, told what Desktop's
+    models are (magpie ``claude.go`` ``desktopOnly``, ``desktopPlan``,
+    ``putCaps``, ``writeExplore``): each listed model's own context window
+    under the largest, which is the window Claude Code is told; what each of
+    Desktop's ids can do; and Explore kept off the inherit cap. While Claude
+    Code itself is on the gateway at the same file its own models are told
+    alike, as it tells Desktop's. A value the user set is theirs."""
+    from . import claude_code as cc
+    own = None
+    for _agent_id, record in cc.connected_on(path):
+        if (record.get("values") or {}).get("model"):
+            own = cc.own_models(dict(record["values"]), rows)
+            break
+    written = cc.written_here(path)
+    for key, value in (_previous(at, path).get("wrote") or {}).items():
+        if isinstance(value, dict) and "set" in value:
+            written.setdefault(key, []).append(value["set"])
+    sets, deletes = cc.plan_writes(path, rows, own, code_models(rows, at.values), written)
     if not sets and not deletes:
         return []
-    return [Write(path, "json", sets=sets, deletes=deletes, listing=True)]
+    cc.adopt_originals(AGENT_ID, path, [*sets, *deletes])
+    return [Write(path, "json", sets=sets, deletes=deletes, listing=True, shared=True)]
 
 
 def _keep_path(paths: Paths) -> Path:
-    """Where OpenProgram's profile is kept while Desktop (or its copy) is off
-    the gateway, the settings the user made in it from Desktop's window among them."""
+    """Where OpenProgram's profile is kept while a set of Desktop's folders is
+    off the gateway, the settings the user made in it from Desktop's window
+    among them."""
     from ..keys import gateway_dir
-    return gateway_dir() / ("claude-desktop-isolated-profile.json" if paths.isolated
-                            else "claude-desktop-profile.json")
+    name = {ISOLATED_KEY: "claude-desktop-isolated-profile.json",
+            PACKAGE_KEY: "claude-desktop-package-profile.json"}.get(paths.key, "claude-desktop-profile.json")
+    return gateway_dir() / name
 
 
 def _saved(paths: Paths, applied: Any) -> dict[str, Any]:
@@ -628,71 +1032,203 @@ def _saved(paths: Paths, applied: Any) -> dict[str, Any]:
 
 def _merge_absent(path: Path, extra: dict[str, Any]) -> None:
     doc = _doc(path)
-    sets = {_escape(key): value for key, value in extra.items() if key not in doc}
+    # each key goes in ahead of the others: last first keeps the order kept
+    sets = {_escape(key): value for key, value in reversed(list(extra.items())) if key not in doc}
     if not sets:
         return
     text = ConfigText.read(path)
     text.write(edit.edit("json", text.text or "{}\n", sets=sets, where=str(path)))
 
 
-def _on_route(_home: Path, connected: bool, record: dict[str, Any]) -> None:
-    from .engine import AgentConfigError, remove_made
-    paths = Paths(isolated_on(dict(record.get("values") or {})))
-    if paths.isolated:
-        if connected:
-            app = claude_app()
-            if app is None:
-                raise AgentConfigError("Claude Desktop (Claude.app) isn't installed")
-            paths.dir3p.mkdir(parents=True, exist_ok=True)
-            add_launcher(app, paths.dir3p)
-        else:
-            remove_launcher()
-    if connected:
-        # the profile as it was turned off, else the user's own profile for
-        # this gateway applied before: its settings start OpenProgram's
-        original = ((record.get("files") or {}).get(str(paths.meta)) or {}).get("originals") or {}
-        saved = _saved(paths, (original.get("appliedId") or {}).get("value"))
-        if saved:
-            _merge_absent(paths.prof, saved)
-        keep = _keep_path(paths)
-        keep.unlink(missing_ok=True)
-        try:
-            os.chmod(paths.prof, 0o600)
-        except OSError:
-            pass
+def _files(record: dict[str, Any]) -> dict[str, Any]:
+    return dict(record.get("files") or {})
+
+
+def _keep_profile(paths: Paths, record: dict[str, Any]) -> None:
+    """Keep OpenProgram's profile as it is before it goes, what OpenProgram
+    wrote in it left out but for the policies seeded, which are the user's:
+    the settings and MCP servers the user made from Desktop's window come
+    back with it (magpie desktopProfile)."""
+    from .engine import _ours as written_ours
+    doc = _doc(paths.prof)
+    if not doc:
         return
-    # off: OpenProgram's entry out of _meta.json where the list changed since
+    wrote = (_files(record).get(str(paths.prof)) or {}).get("wrote") or {}
+    for key, written in wrote.items():
+        if key in SEEDS or key == SSH_SEED[0] or key == desktop_managed.KEY:
+            continue
+        if written_ours(written, *get_path(doc, key)):
+            edit.delete_path(doc, key)
+    # OpenProgram's MCP servers out, the user's own staying (magpie desktopManagedDel)
+    desktop_managed.take_out(doc, list((record.get(desktop_managed.RECORD) or {}).get(paths.key) or []))
+    if doc:
+        # it may hold a key: only its owner may read it
+        edit.write_atomic(_keep_path(paths), json.dumps(doc, indent=2) + "\n", keep_mode=False)
+
+
+def _profile_on(paths: Paths, record: dict[str, Any]) -> None:
+    """A set newly on the gateway: the profile as it was turned off, else the
+    user's own profile for this gateway applied before, starts OpenProgram's."""
+    original = (_files(record).get(str(paths.meta)) or {}).get("originals") or {}
+    saved = _saved(paths, (original.get("appliedId") or {}).get("value"))
+    if saved and paths.prof.exists():
+        _merge_absent(paths.prof, saved)
+    _keep_path(paths).unlink(missing_ok=True)
+
+
+def _set_off(paths: Paths, record: dict[str, Any]) -> None:
+    """What is left of one set's wiring once its files are put back (magpie
+    ``desktopOff``): OpenProgram's entry out of _meta.json where the list
+    changed since, the profile applied before (else the first one left, else
+    none) applied again, a _meta.json OpenProgram made gone once it holds
+    nothing, and the profile gone."""
+    from .engine import remove_made
+    files = _files(record)
+    kept_meta = files.get(str(paths.meta)) or {}
     meta = _doc(paths.meta)
     entries = _entries(meta)
     sets: dict[str, Any] = {}
     deletes: list[str] = []
     if any(_ours(entry) for entry in entries):
         entries = [entry for entry in entries if not _ours(entry)]
-        sets["entries"] = entries
-    if meta.get("appliedId") == PROFILE_ID:
-        if entries and isinstance(entries[0], dict) and entries[0].get("id"):
-            sets["appliedId"] = entries[0]["id"]
+        if not entries and kept_meta.get("absent"):
+            deletes.append("entries")
+        else:
+            sets["entries"] = entries
+    applied = meta.get("appliedId")
+    original = (kept_meta.get("originals") or {}).get("appliedId") or {}
+    before = original.get("value") if original.get("had") else None
+    ids = [_entry_id(entry) for entry in entries]
+    if applied == PROFILE_ID or (applied is not None and applied == before and applied not in ids):
+        following = before if before and before != PROFILE_ID and before in ids else (ids[0] if ids else "")
+        if following:
+            sets["appliedId"] = following
         else:
             deletes.append("appliedId")
     if sets or deletes:
         text = ConfigText.read(paths.meta)
         text.write(edit.edit("json", text.text, sets=sets, deletes=deletes, where=str(paths.meta)))
-    # the profile goes; what is left in it is kept for the next on
-    doc = _doc(paths.prof)
-    if doc:
-        # it holds the agent's key: only its owner may read it
-        edit.write_atomic(_keep_path(paths), json.dumps(doc, indent=2) + "\n", keep_mode=False)
+        if kept_meta.get("absent") and not _doc(paths.meta):
+            paths.meta.unlink(missing_ok=True)
+            remove_made(kept_meta)
     if paths.prof.exists():
         paths.prof.unlink(missing_ok=True)
-        remove_made(((record.get("files") or {}).get(str(paths.prof))) or {})
+    remove_made(files.get(str(paths.prof)) or {})
 
 
-def _check() -> str:
-    """What keeps Desktop off the gateway, ``""`` for nothing (magpie ``desktopCheck``)."""
-    paths = current_paths()
-    if not wired(paths):
-        return ""
-    profile = paths.prof
+def _unwire(record: dict[str, Any]) -> None:
+    """Before the files are put back: each profile kept as it is, and a
+    stopped distro's Claude Code settings left as they are, the distro never
+    started for them (magpie's WSL Sync skips a stopped one)."""
+    from .. import stash
+    from . import wsl
+    for paths in current_sets(dict(record.get("values") or {})):
+        _keep_profile(paths, record)
+    up = {distro.root.lower() for distro in wsl.running().values()} if wsl.on() else set()
+    for path in _files(record):
+        if path.lower().startswith("\\\\wsl.localhost\\") and \
+                not any(path.lower().startswith(root + "\\") for root in up):
+            stash.forget_file(AGENT_ID, path)
+
+
+def _move_off(record: dict[str, Any], values: dict[str, Any]) -> None:
+    """Runs In changed while Desktop is on the gateway: what the other
+    Desktop was given is put back, its profile kept for the next time (magpie
+    ``SetDesktopIsolated``: desktopOff on the one, desktopOn on the other),
+    and the Code tab's settings follow it."""
+    from .. import stash
+    from .engine import _restore_file
+    from . import claude_code
+    current = current_sets(values)
+    others = usual_sets() if isolated_on(values) else ([Paths(True)] if isolated_dir() is not None else [])
+    others = [p for p in others if all(p.dir3p != c.dir3p for c in current)]
+    code_now = code_settings(values)
+    codes = {claude_code.config_path(), isolated_claude_dir() / "settings.json"} - {code_now}
+    files = _files(record)
+
+    def under(path: Path, p: Paths) -> bool:
+        return any(path == root or root in path.parents for root in {p.dir, p.dir3p})
+
+    stale = [path for path in files if Path(path) in codes or any(under(Path(path), p) for p in others)]
+    if not stale:
+        return
+    leaving = [p for p in others if any(under(Path(path), p) for path in stale)]
+    for p in leaving:
+        _keep_profile(p, record)
+    for path in stale:
+        kept = files[path]
+        _restore_file(Path(path), kept, kept.get("format") or "json")
+        stash.forget_file(AGENT_ID, path)
+    for p in leaving:
+        _set_off(p, record)
+
+
+def _on_route(_home: Path, connected: bool, record: dict[str, Any]) -> None:
+    values = dict(record.get("values") or {})
+    if connected:
+        if isolated_on(values):
+            _ensure_launcher(values)
+        return
+    for paths in current_sets(values):
+        _set_off(paths, record)
+    off_isolated = isolated_on(values)
+    if off_isolated:
+        remove_launcher()
+    try:
+        _iso_save(off_isolated=off_isolated)
+    except OSError:
+        pass
+
+
+def _after(connected: bool, record: dict[str, Any]) -> None:
+    """After every write: the wiring moved where Runs In says, a set newly on
+    given the profile it had, the profile kept to its owner, the seeds marked
+    and the launcher as it should be."""
+    from .. import stash
+    from .claude_code import sync_beside
+    values = dict(record.get("values") or {})
+    if not connected:
+        # Claude Code at the same file tells it its own models alone again
+        for path in _files(record):
+            sync_beside(Path(path), AGENT_ID)
+        return
+    _move_off(record, values)
+    fresh = list(record.get("fresh") or [])
+    remote = bool(desktop_gateway(values.get("gateway")))
+    for paths in current_sets(values):
+        if paths.key in fresh:
+            _profile_on(paths, record)
+        try:
+            os.chmod(paths.prof, 0o600)
+        except OSError:
+            pass
+        _mark_seeds(paths, remote)
+    if fresh:
+        stash.update(AGENT_ID, fresh=[])
+    if isolated_on(values):
+        _ensure_launcher(values)
+    else:
+        remove_launcher()
+    for path in code_paths(values):
+        sync_beside(path, AGENT_ID)
+
+
+def _read(sets: list[Paths]) -> list[Paths]:
+    """The sets whose wiring counts (magpie ``desktopRead``): the one whose
+    Claude-3p Desktop ran in last, or every set when it has run in none."""
+    newest, at = 0.0, []
+    for p in sets:
+        when = desktop_dirs.last_run(p.dir3p)
+        if when > newest:
+            newest, at = when, [p]
+    return at or sets
+
+
+def _check_set(paths: Paths) -> str:
+    """What keeps one set of Desktop's folders off the gateway (magpie ``desktopCheck``)."""
+    from ..keys import token_for
+    from .desktop_seal import desktop_open
+    profile: Optional[Path] = paths.prof
     if _doc(paths.meta).get("appliedId") != PROFILE_ID:
         profile = applied_gateway(paths)
         if profile is None:
@@ -701,19 +1237,96 @@ def _check() -> str:
     if not three_p(paths, profile):
         return ("Claude Desktop's deploymentMode (Claude-3p/claude_desktop_config.json) is 1p now, "
                 "so it signs in with Anthropic rather than using OpenProgram")
+    # Desktop seals the key at rest: the one it opens to is the one it sends;
+    # one that can't be opened here is unknown, and not said to be changed
+    value = _doc(profile).get("inferenceGatewayApiKey")
+    opened, known = desktop_open("inferenceGatewayApiKey", value)
+    if known and not _key_taken(opened, token_for(AGENT_ID)):
+        where = f"Claude Desktop's inferenceGatewayApiKey ({profile.name})"
+        if not opened:
+            return f"{where} is gone, so it no longer reaches OpenProgram"
+        return f"{where} was changed, so OpenProgram's gateway won't take its requests"
     return ""
+
+
+def _check() -> str:
+    """What keeps Desktop off the gateway, ``""`` for nothing (magpie ``Check``)."""
+    sets = current_sets()
+    if not _wired_any(sets):
+        return ""
+    for paths in _read(sets):
+        message = _check_set(paths)
+        if message:
+            return message + (f" ({paths.dir3p})" if len(sets) > 1 else "")
+    return ""
+
+
+def _detect() -> bool:
+    """Desktop is here (magpie ``detect``): on Windows only its installed
+    program says so, as its uninstall leaves %APPDATA%\\Claude behind (one
+    still on the gateway stays listed, to be turned off); elsewhere its
+    folders, the copy's while it is on, or its app (``desktop_apps``)."""
+    from . import desktop_apps
+    if sys.platform == "win32":
+        return desktop_dirs.installed() or _wired_any(current_sets())
+    for found in desktop_dirs.sets():
+        if any(folder.is_dir() for folder in found.all()):
+            return True
+    folder = isolated_dir()
+    if folder is not None and isolated_on() and folder.is_dir():
+        return True
+    return desktop_apps.installed(APP)
+
+
+# What it says after a change (magpie noticeClaudedesktop1–5, Isolated, IsolatedOff)
+NOTICE_ON = "Claude Desktop reads this at start-up — quit and reopen it to run on OpenProgram (Code and Cowork, no Anthropic sign-in)."
+NOTICE_OFF = "Claude Desktop reads this at start-up — quit and reopen it to sign in with Anthropic again."
+NOTICE_KEPT = ("Chats and projects from your Anthropic sign-in stay in Desktop's own profile, not shown on "
+               "OpenProgram; nothing is deleted, and turning this off brings them back.")
+NOTICE_BACK = "Your chats and projects from before are back there."
+NOTICE_IMPORT = ("To go on with them on OpenProgram, open Settings → Import in Desktop: it can copy in your "
+                 "Claude.ai chats and projects and this computer's earlier sessions, and leaves the originals "
+                 "as they are.")
+NOTICE_ISOLATED = (f"Open {LAUNCHER_NAME} from Applications to use Claude Desktop on OpenProgram. "
+                   "Your own Claude Desktop stays signed in with Anthropic.")
+NOTICE_ISOLATED_OFF = f"Quit {LAUNCHER_NAME} if it is open: it no longer runs on OpenProgram."
 
 
 def _notice() -> str:
     if isolated_on():
-        return (f"{LAUNCHER_NAME} in ~/Applications starts a copy of Claude Desktop on OpenProgram, in a "
-                "folder of its own; your own Claude stays signed in with Anthropic and runs beside it. "
-                f"Open {LAUNCHER_NAME} (quit and reopen it when it is open).")
-    return ("Claude Desktop reads this at start-up — quit and reopen it to run on OpenProgram "
-            "(Code and Cowork, no Anthropic sign-in). Chats and projects from your Anthropic sign-in stay "
-            "in Desktop's own profile, not shown here; nothing is deleted, and turning this off brings "
-            "them back. To go on with them, open Settings → Import in Desktop: it copies in your Claude.ai "
-            "chats and projects and this computer's earlier sessions, and leaves the originals as they are.")
+        return NOTICE_ISOLATED
+    return f"{NOTICE_ON} {NOTICE_KEPT} {NOTICE_IMPORT}"
+
+
+def _notice_off() -> str:
+    if _iso_state().get("off_isolated"):
+        return NOTICE_ISOLATED_OFF
+    return f"{NOTICE_OFF} {NOTICE_BACK}"
+
+
+def _keep() -> None:
+    """While Desktop is on the gateway, a change to OpenProgram's MCP
+    servers reaches its profile (magpie ``changeMCP`` syncing each agent
+    the library changed for): the servers given now, compared with those
+    given last, are written by a sync when they differ."""
+    import logging
+    from .. import stash
+    from .engine import AgentConfigError, owned, sync
+    try:
+        record = stash.entry(AGENT_ID)
+    except stash.StashUnreadable:
+        return
+    if not record:
+        return
+    now = desktop_managed.fingerprint(desktop_managed.given())
+    if record.get(desktop_managed.GIVEN) == now:
+        return
+    try:
+        if owned(AGENT_ID):
+            sync(AGENT_ID)
+    except AgentConfigError as exc:
+        logging.getLogger(__name__).info("Claude Desktop's MCP servers not written: %s", exc)
+    stash.update(AGENT_ID, **{desktop_managed.GIVEN: now})
 
 
 def _efforts() -> list[tuple[str, str]]:
@@ -721,25 +1334,37 @@ def _efforts() -> list[tuple[str, str]]:
     return [(level, level) for level in EFFORTS]
 
 
+def _longest() -> list[tuple[str, str]]:
+    from ..desktop import LONGEST
+    return [(LONGEST, "Only each model's largest window")]
+
+
 def agent() -> Agent:
     from ..desktop import TIER_NAMES
     return Agent(
-        id="claude_desktop", name="Claude Desktop", icon="anthropic", kind="app",
+        id=AGENT_ID, name="Claude Desktop", icon="anthropic", kind="app",
         aliases=("claude-desktop", "claude-app"), protocol="anthropic",
-        dir=lambda: desktop_dirs()[1], path=config_path,
+        dir=lambda: usual_sets()[0].dir, path=config_path,
         fields=[Field("model", "Model"),
                 *(Field(tier, tier.capitalize(), quiet=True) for tier in TIER_NAMES),
                 Field("subagent_model", "Subagent model", quiet=True),
                 Field("subagent_effort", "Subagent effort", quiet=True, options=_efforts),
+                # a model of 1M or more listed once, by its 1M entry
+                Field("longest", "Largest Window", quiet=True, options=_longest),
                 # this computer, or its https address for SSH remote sessions
                 Field("gateway", "Gateway", quiet=True, options=_gateway_choices),
-                *([Field("runs_in", "Runs In", quiet=True, options=lambda: list(RUNS_IN))]
+                *([Field("runs_in", "Runs In", quiet=True, options=lambda: list(RUNS_IN)),
+                   Field("code_folder", "Code Folder", quiet=True, options=lambda: list(CODE_FOLDERS))]
                   if sys.platform == "darwin" else [])],
-        named_key=True, before_copy=True, wire=_wire, on_route=_on_route, notice=_notice,
-        app=APP, check=_check,
+        named_key=True, before_copy=True, wire=_wire, on_route=_on_route, unwire=_unwire, after=_after,
+        notice=_notice, notice_off=_notice_off, app=APP, check=_check, detect=_detect, detect_only=True,
+        keep=_keep,
         # Desktop drops Claude-3p's deploymentMode itself at start, never
         # reads the Claude folder's, and applies a profile the user imports
         # for this gateway: _check says what keeps it off. The policies
-        # seeded and a model list the user changes are theirs.
-        loose=("deploymentMode", "appliedId", "entries", "inferenceModels", "modelDiscoveryEnabled", *SEEDS),
+        # seeded, a model list the user changes, the MCP servers the user
+        # adds beside OpenProgram's and the Code tab's settings the user sets
+        # are theirs.
+        loose=("deploymentMode", "appliedId", "entries", "inferenceModels", "modelDiscoveryEnabled",
+               desktop_managed.KEY, *SEEDS, SSH_SEED[0], *CODE_LOOSE),
     )

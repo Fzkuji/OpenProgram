@@ -2,8 +2,8 @@
 
 :func:`resolve_connection` turns a :class:`Credential` into the bearer
 string, base URL and headers a request carries: an imported login is read
-from the other tool's file, a helper command is run, an environment
-variable's key is read from the environment. Model requests get their
+from the other tool's file, a helper command is run, and a saved key is read
+from the profile. Model requests get their
 credential through :func:`openprogram.models.providers.streaming.credential_failover.with_credential`;
 the two ``resolve_*_sync`` helpers serve the callers outside a model request
 (probes, tools, model listing), choosing the same way without counting a use.
@@ -14,7 +14,6 @@ who set up the helper sees the helper's error, not another key.
 """
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Optional
 
@@ -43,9 +42,7 @@ def resolve_connection(cred: Credential) -> Optional[ResolvedConnection]:
     ):
         return None
     auth_value = p.auth_value
-    if cred.source == "env":
-        auth_value = os.environ.get(cred.metadata.get("env_var") or "", "").strip()
-    elif cred.kind == "import":
+    if cred.kind == "import":
         auth_value = _read_delegated_token(p) or auth_value
     elif cred.kind == "credential_process" or payload_kind == "credential_process":
         from .methods.credential_process import token_for_payload
@@ -72,6 +69,10 @@ def _token(provider_id: str, *, keys_only: bool) -> Optional[str]:
     except (AuthConfigError, AuthError):
         return None
     order = [first] + [c for c in pool.credentials if c.id != first.id and usable(c)]
+    from .held_accounts import held
+    if held(provider_id)[1] == first.id:
+        # an outside agent set to this credential is sent on no other
+        order = [first]
     for cred in order:
         if keys_only and cred.kind not in ("api_key", "credential_process"):
             continue
@@ -87,8 +88,8 @@ def _token(provider_id: str, *, keys_only: bool) -> Optional[str]:
 
 
 def has_key(provider_id: str) -> bool:
-    """Whether ``provider_id`` has a key-shaped credential (an API key, an
-    environment variable, a helper command) in its list, whatever its state
+    """Whether ``provider_id`` has a key-shaped credential (an API key or a
+    helper command) in its list, whatever its state
     now. For a check at setup; the key a request sends is chosen then."""
     from .store import canonical_provider, get_store
     return any(c.kind in ("api_key", "credential_process")
@@ -106,8 +107,8 @@ def resolve_api_key_sync(provider_id: str) -> Optional[str]:
 
 
 def resolve_store_api_key_sync(provider_id: str) -> Optional[str]:
-    """The key of the first usable key-shaped credential (an API key, an
-    environment variable, a helper command), or ``None``. Sign-in tokens are
+    """The key of the first usable key-shaped credential (an API key or a
+    helper command), or ``None``. Sign-in tokens are
     left out: callers put this value in an ``x-api-key`` style header."""
     return _token(provider_id, keys_only=True)
 

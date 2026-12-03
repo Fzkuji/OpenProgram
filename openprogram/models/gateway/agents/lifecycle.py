@@ -1,7 +1,7 @@
 """Keeping connected agents in step with the providers and the Worker's port.
 
-After yetone/magpie ``internal/agent/sync.go``, ``reseat.go``, ``rewire.go``
-and ``mark.go`` (MIT License, Copyright (c) yetone):
+After yetone/magpie ``internal/agent/sync.go``, ``reseat.go``, ``rewire.go``,
+``quitrestore.go`` and ``mark.go`` (MIT License, Copyright (c) yetone):
 
 * :func:`catalog_changed` runs in the Worker after every change to the
   enabled models (``providers/catalog/enabled_models.reload``, whose port
@@ -16,6 +16,10 @@ and ``mark.go`` (MIT License, Copyright (c) yetone):
 * :func:`rewire` runs as the Worker starts: an agent whose config names the
   gateway at another address than the profile's port now is written again
   (magpie ``Rewire``), its originals kept.
+* :func:`restore_on_quit` runs as the Worker stops, with the user's switch
+  on (off by default): every connected agent's settings go back as they
+  were before OpenProgram, and :func:`rewire_after_quit`, at the next
+  start, connects them again (magpie ``RestoreOnQuit``, ``RewireOnStart``).
 
 Each only touches an agent whose files still point at this instance as it
 wrote them (``engine.owned``): the stable and the dev instance share
@@ -128,6 +132,15 @@ def _connected() -> dict[str, dict[str, Any]]:
         return {}
 
 
+def _own_pick(ref: str) -> bool:
+    """A pick beside the catalog that is the agent's own model, not a catalog
+    ref (``provider/model``): one with no ``/``, or one that names its own
+    provider first, ``<providerId>:<model>`` (Alma's, whose model may hold a
+    ``/``: ``openrouter:anthropic/claude``)."""
+    head = ref.split("/", 1)[0]
+    return "/" not in ref or ":" in head
+
+
 def reseat(served: list[str]) -> list[Move]:
     """Move every connected agent this instance owns off models not in
     ``served`` (magpie ``Reseat``): to the same model from a provider still
@@ -148,7 +161,7 @@ def reseat(served: list[str]) -> list[Move]:
             ref = values[key]
             option = agent.field(key)
             if ref in served or (option is not None and option.options is not None
-                                 and (not option.with_catalog or "/" not in ref)):
+                                 and (not option.with_catalog or _own_pick(ref))):
                 continue  # a choice (Codex's "applies to"), or a model of the agent's own, is no model to move
             to = same_model(ref, served)
             if to:
@@ -261,6 +274,9 @@ def catalog_changed() -> None:
     per actual change, behind the caller on a thread the interpreter waits
     for, so a write is never cut off half way."""
     global _last_catalog
+    # another OpenProgram waiting at this one's list looks at it now
+    from .. import remote_share
+    remote_share.list_changed()
     try:
         if not _connected():
             return
@@ -301,18 +317,86 @@ def _start_live(agent_id: str, record: dict[str, Any]) -> None:
         _log.info("%s not set again at start: %s", agent.name, exc)
 
 
+def restore_on_quit() -> list[str]:
+    """With the user's switch on (``marks.restore_on_quit``, off by default),
+    put back every agent this instance connected, as its Disconnect does, as
+    OpenProgram quits: its gateway is gone then, and the agents with it
+    (magpie ``RestoreOnQuit``). Each is recorded with its picks for the next
+    start to connect again (:func:`rewire_after_quit`), and none is marked
+    disconnected, which would keep it off. One another OpenProgram owns now
+    is left to it; one that can't be put back is logged and left as it is.
+    The ids put back."""
+    from . import marks
+    from .engine import AgentConfigError, disconnect, owned
+    if not marks.restore_on_quit():
+        return []
+    restored: dict[str, dict[str, str]] = {}
+    for agent_id, record in _connected().items():
+        try:
+            if not owned(agent_id):
+                continue
+            values = {str(k): str(v) for k, v in (record.get("values") or {}).items()}
+            disconnect(agent_id, mark=False)
+        except AgentConfigError as exc:
+            _log.warning("%s not put back on quit: %s", agent_id, exc)
+            continue
+        restored[agent_id] = values
+        marks.keep_quit_restored(restored)
+    if restored:
+        _log.info("put back on quit: %s", ", ".join(restored))
+    return list(restored)
+
+
+def rewire_after_quit(*, keep_codex: bool = False) -> list[str]:
+    """Connect again, as the Worker starts, the agents the last quit put back
+    (magpie ``RewireOnStart``), with the picks they had. One connected by
+    hand meanwhile, or disconnected by the user since, is left as it is. The
+    record is taken out first: one that can't be connected is logged, not
+    tried at every start. The names of those connected."""
+    from . import find, marks
+    from .engine import AgentConfigError, connect
+    done = []
+    for agent_id, values in marks.take_quit_restored(keep_codex=keep_codex).items():
+        agent = find(agent_id)
+        try:
+            if agent is None or agent.id != agent_id or stash.entry(agent_id) is not None:
+                continue
+        except stash.StashUnreadable:
+            continue
+        if marks.disconnected_at(agent_id) is not None:
+            continue
+        try:
+            connect(agent_id, values, options=options_for(agent_id))
+            done.append(agent.name)
+        except AgentConfigError as exc:
+            _log.info("%s not connected again after the quit: %s", agent.name, exc)
+    if done:
+        _log.info("connected again after the quit: %s", ", ".join(done))
+    return done
+
+
 def rewire() -> list[str]:
-    """Write the gateway's address again into owned agents that name another
-    one, set again what a connected agent's live wiring keeps only until a
-    restart, and take OpenProgram out of an app back after being uninstalled;
-    the names of those moved."""
+    """Connect again the agents the last quit put back, write the gateway's
+    address again into owned agents that name another one, set again what a
+    connected agent's live wiring keeps only until a restart, and take
+    OpenProgram out of an app back after being uninstalled; the names of
+    those moved."""
     from . import find
     from ..address import worker_base_url
     from .engine import AgentConfigError, connect, key_stale, owned
     now = worker_base_url(stable=True)
     moved = []
+    from ..codex_bindings import migrate_codex_cli
+    try:
+        migrated = migrate_codex_cli()
+    except (AgentConfigError, OSError, stash.StashUnreadable) as exc:
+        _log.warning("Could not migrate the previous Codex connection: %s", exc)
+        migrated = False
     take_out()
+    rewire_after_quit(keep_codex=not migrated)
     for agent_id, record in _connected().items():
+        if not migrated and agent_id == "codex":
+            continue
         if record.get("address") in (None, now):
             _start_live(agent_id, record)
         agent = find(agent_id)
@@ -354,6 +438,19 @@ def keep_once() -> None:
 
 
 def keep_running(stop: threading.Event) -> None:
-    """:func:`keep_once` every :data:`KEEP_EVERY` seconds until ``stop`` is set (the Worker)."""
+    """As the Worker starts, the Codex app's watcher (it keeps the app on its
+    provider and its chats readable, magpie ``KeepCodexAppOnItsProvider``);
+    then :func:`keep_once` every :data:`KEEP_EVERY` seconds until ``stop`` is
+    set (the Worker), and what is due of the remote OpenPrograms
+    (``remote_openprogram.keep_due``)."""
+    try:
+        from .. import codex_app
+        codex_app.ensure_watching(codex_app.codex_home())
+    except Exception:  # noqa: BLE001 - the rest is kept without it
+        _log.exception("the Codex app's watcher didn't start")
     while not stop.wait(KEEP_EVERY):
         keep_once()
+        # the remote OpenPrograms' lists, Libraries and agents' picks, each
+        # when due, on a thread of their own (remote_openprogram.py)
+        from .. import remote_openprogram
+        remote_openprogram.keep_due()

@@ -164,18 +164,21 @@ def register(app):
         from openprogram.state.memory import store
 
         if settings:
+            from openprogram.interfaces.server import optional_features
             from openprogram.state.memory.retrieval import inspect
             from openprogram.state.memory.retrieval.embedding_model import (
                 packages_available,
             )
 
             root = store.root()
+            # What the Install button downloads, as the Features page says it.
+            offered = optional_features.row("memory_embedding")
             return JSONResponse(content={
                 "workspace_path": str(root.resolve()),
                 "embedding_available": inspect.embedding_is_available(),
-                # Without the packages, installing also fetches torch,
-                # which is the size the Install button has to state.
                 "embedding_packages": packages_available(),
+                "embedding_size": offered["size"],
+                "embedding_size_zh": offered["size_zh"],
             })
 
         from openprogram.state.memory.retrieval import inspect
@@ -189,23 +192,13 @@ def register(app):
 
     @router.post("/api/memory/embedding/install")
     async def install_embedding_model():
-        from openprogram.state.memory.retrieval.embedding_model import (
-            install_default_model,
-            install_packages,
-            platform_unavailable_reason,
-            semantic_available,
-        )
+        from openprogram.interfaces.server import optional_features
+        from openprogram.state.memory.retrieval.embedding_model import semantic_available
 
-        reason = platform_unavailable_reason()
-        if reason is not None:
-            return JSONResponse(content={
-                "embedding_available": False,
-                "error": reason,
-            }, status_code=502)
-
+        # The Features page's download of the same thing, so the two pages
+        # never run two at once and both show it.
         def install_and_verify() -> bool:
-            install_packages()
-            install_default_model()
+            optional_features.install_and_wait("memory_embedding")
             return semantic_available()
 
         try:

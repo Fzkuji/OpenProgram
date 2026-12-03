@@ -190,7 +190,6 @@ def _probe(
     product: dict,
     expected_openprogram_version: object,
     *,
-    browser: bool = True,
     tui: Path | None = None,
 ) -> dict[str, dict[str, object]]:
     _verify_openprogram_version(expected_openprogram_version)
@@ -202,9 +201,6 @@ def _probe(
             raise RuntimeError(
                 "stable managed Python launcher does not select this runtime"
             )
-    playwright_root = _relative_dir(root, "assets/playwright", "Playwright data")
-
-    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(playwright_root)
     _reject_excluded_runtime_wheels()
 
     importlib.import_module("openprogram")
@@ -218,7 +214,6 @@ def _probe(
         "qrcode",
         "discord",
         "slack_sdk",
-        "semble",
         "pypdf",
         "rich",
     ):
@@ -233,30 +228,16 @@ def _probe(
     if (product.get("office") and not product["office"].get("optional")) or (root / "assets" / "office").is_dir():
         _probe_office(root)
 
-    if browser:
-        from playwright.sync_api import sync_playwright
+    # No runtime carries a browser: Chromium is downloaded from Settings, or the
+    # user's Chrome or Edge is started. What ships is Playwright and its driver,
+    # which runs on the runtime's Node.
+    from playwright.sync_api import sync_playwright
 
-        with sync_playwright() as playwright:
-            browser_executable = Path(playwright.chromium.executable_path).resolve()
-            try:  # the full browser; macOS and Windows runtimes ship without the headless shell
-                chromium = playwright.chromium.launch(headless=True, channel="chromium")
-            except Exception:  # noqa: BLE001 - a bare Linux server starts only the shell
-                chromium = playwright.chromium.launch(headless=True)
-            page = chromium.new_page()
-            page.set_content("<title>OpenProgram runtime probe</title>")
-            if page.title() != "OpenProgram runtime probe":
-                raise RuntimeError("Playwright Chromium page probe failed")
-            chromium.close()
-        if not browser_executable.is_file():
-            raise RuntimeError(f"Playwright Chromium is missing: {browser_executable}")
-        try:
-            browser_executable.relative_to(playwright_root.resolve())
-        except ValueError as exc:
-            raise RuntimeError("Playwright Chromium resolved outside the runtime") from exc
+    with sync_playwright() as playwright:
+        if playwright.chromium.name != "chromium":
+            raise RuntimeError("Playwright driver probe failed")
 
-    result = {capability: {"present": True, "verified": browser or capability != "browser.playwright"}
-              for capability in product["capabilities"]}
-    return result
+    return {capability: {"present": True, "verified": True} for capability in product["capabilities"]}
 
 
 def _git_launch_environment(root: Path) -> dict[str, str]:
@@ -523,8 +504,6 @@ def main() -> int:
     parser.add_argument("--python-relative")
     parser.add_argument("--openprogram-version")
     parser.add_argument("--uv-version")
-    parser.add_argument("--defer-browser", action="store_true")
-    parser.add_argument("--allow-deferred-browser", action="store_true")
     parser.add_argument("--probe-only", action="store_true",
                         help="Probe a base through a version's venv; write and require no manifest")
     parser.add_argument("--tui", type=Path, help="The version's terminal UI bundle")
@@ -566,15 +545,13 @@ def main() -> int:
         ):
             parser.error("--write requires Python, OpenProgram, and uv versions")
         _relative_file(root, args.python_relative, "managed Python")
-        if args.allow_deferred_browser:
-            parser.error("--allow-deferred-browser is only valid while checking an artifact")
         # A release build always requires Git. An installed runtime refreshed in
         # place predates it and keeps using the machine's Git until it is rebuilt.
         bundled_git = args.require_git or (root / "git").is_dir()
         if bundled_git:
             _probe_git(root)
         _check_native_files(root, product)
-        capabilities = _probe(root, product, args.openprogram_version, browser=not args.defer_browser)
+        capabilities = _probe(root, product, args.openprogram_version)
         node_relative = "bin/node.exe" if os.name == "nt" else "bin/node"
         tui_relative = "assets/tui/index.cjs"
         manifest = {
@@ -590,14 +567,12 @@ def main() -> int:
             ).hexdigest(),
             "product_lock_sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest(),
             "capabilities": capabilities,
-            "browser_probe": "deferred" if args.defer_browser else "complete",
             "distributions": {
                 distribution.metadata["Name"]: distribution.version
                 for distribution in importlib.metadata.distributions()
                 if distribution.metadata["Name"]
             },
             "assets": {
-                "playwright": "assets/playwright",
                 "node": node_relative,
                 "tui": tui_relative,
             },
@@ -641,15 +616,9 @@ def main() -> int:
         expected = set(product["capabilities"])
         actual = manifest.get("capabilities", {})
         complete = {"present": True, "verified": True}
-        deferred = {"present": True, "verified": False}
-        if (set(actual) != expected
-                or any(value != complete for key, value in actual.items() if key != "browser.playwright")
-                or actual.get("browser.playwright") not in ((complete, deferred) if args.allow_deferred_browser else (complete,))
-                or manifest.get("browser_probe", "complete") != ("deferred" if actual.get("browser.playwright") == deferred else "complete")):
+        if set(actual) != expected or any(value != complete for value in actual.values()):
             raise RuntimeError("runtime capability manifest is incomplete")
-        if args.defer_browser:
-            parser.error("--defer-browser is only valid while writing an artifact")
-        _probe(root, product, manifest.get("openprogram"), browser=not args.allow_deferred_browser)
+        _probe(root, product, manifest.get("openprogram"))
 
     print(f"verified complete OpenProgram runtime: {root}")
     return 0

@@ -802,7 +802,7 @@ def test_an_older_home_conversation_keeps_its_state(agent, world):
 def test_report_tools_are_offered_only_in_always_on_conversations(monkeypatch, home, spawned, background):
     from openprogram.runtime.conversation import turn_runtime as dispatcher
     from openprogram.runtime.conversation.turn_runtime import loop_runner
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.models.providers.types import AgentTool
     from openprogram.models.providers.types import Model
 
@@ -831,7 +831,7 @@ def test_report_tools_are_offered_only_in_always_on_conversations(monkeypatch, h
 def test_a_scheduled_run_is_not_offered_the_report_or_preference_tool(monkeypatch):
     from openprogram.runtime.conversation import turn_runtime as dispatcher
     from openprogram.runtime.conversation.turn_runtime import loop_runner
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.models.providers.types import AgentTool, Model
 
     model = Model(id="fake", name="fake", api="openai-completions", provider="openai",
@@ -865,7 +865,7 @@ def test_a_scheduled_run_is_not_offered_the_report_or_preference_tool(monkeypatc
 def test_a_turn_with_no_person_behind_it_is_not_offered_the_question_tool(monkeypatch):
     from openprogram.runtime.conversation import turn_runtime as dispatcher
     from openprogram.runtime.conversation.turn_runtime import loop_runner
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.models.providers.types import AgentTool, Model
     from openprogram.runtime.permissions import authority
     from openprogram.state.authority import runtime_authority
@@ -1014,7 +1014,7 @@ def test_a_handoff_stops_polling_once_its_conversation_is_archived(monkeypatch):
 def test_a_stopped_turn_says_so_on_its_result(tmp_path, monkeypatch):
     import threading
     from unittest.mock import patch
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation import turn_runtime
     from openprogram.state.store import SessionStore
 
@@ -1633,7 +1633,7 @@ def test_only_the_turn_receiving_a_handoff_stays_out_of_the_bound_channel(agent,
 
 
 def test_what_a_handoff_message_starts_still_reaches_the_bound_channel(agent, world, handoffs):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation import bound_reply
     from openprogram.runtime.permissions import identity
     phone = _channel_conversation(world, agent)
@@ -1895,7 +1895,7 @@ OWNER_ID = "owner/install/0123456789abcdef"
 
 def _permission_turn(monkeypatch, *, check_in: bool, mode: str = "ask", **extra):
     from openprogram.models.providers.types import AgentTool
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions import authority as authority_module
     from openprogram.state.authority import runtime_authority
 
@@ -1983,7 +1983,7 @@ def test_a_check_in_is_judged_by_the_file_the_disk_opens(monkeypatch, tmp_path):
 
 def test_a_search_with_no_path_keeps_a_default_folder_under_a_dot_directory(monkeypatch, tmp_path):
     from openprogram.programs.tools.files import _read_denier as read_scope
-    from openprogram.runtime.agent.turn_request import current_turn_request
+    from openprogram.runtime.agent.turns.request import current_turn_request
 
     project = tmp_path / ".claude" / "w"
     project.mkdir(parents=True)
@@ -2011,14 +2011,14 @@ def test_the_write_gate_of_normal_turns_keeps_its_exact_names(tmp_path):
 
 
 def _in_turn(request):
-    from openprogram.runtime.agent.turn_request import current_turn_request
+    from openprogram.runtime.agent.turns.request import current_turn_request
     return current_turn_request.set(request)
 
 
 def test_a_search_from_a_parent_directory_leaves_dangerous_files_out(monkeypatch, tmp_path):
     import importlib
     from openprogram.programs.tools.files import _read_denier as read_scope
-    from openprogram.runtime.agent.turn_request import current_turn_request
+    from openprogram.runtime.agent.turns.request import current_turn_request
     from openprogram.state.worktree import context as worktree_context
 
     grep_module = importlib.import_module("openprogram.programs.tools.files.grep")
@@ -2051,7 +2051,7 @@ def test_a_search_from_a_parent_directory_leaves_dangerous_files_out(monkeypatch
 
 def test_a_check_in_fetches_on_the_strict_client(monkeypatch):
     from openprogram.programs.tools.web import _owner_fetch
-    from openprogram.runtime.agent.turn_request import current_turn_request
+    from openprogram.runtime.agent.turns.request import current_turn_request
 
     monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
     for is_check_in, expected in ((False, True), (True, False)):
@@ -2065,7 +2065,7 @@ def test_a_check_in_fetches_on_the_strict_client(monkeypatch):
 
 def test_a_check_in_is_refused_a_local_address_by_the_fetch_itself(monkeypatch):
     from openprogram.programs.tools.web import web_fetch
-    from openprogram.runtime.agent.turn_request import current_turn_request
+    from openprogram.runtime.agent.turns.request import current_turn_request
     from openprogram.runtime.permissions import refusal
 
     request, _tool = _permission_turn(monkeypatch, check_in=True)
@@ -2177,7 +2177,7 @@ def test_other_conversations_titles_are_quoted_only_with_picked_channels(agent, 
 def _turn(monkeypatch, sid, **fields):
     """Make ``fields`` the running turn's request, for tools that read it."""
     request = SimpleNamespace(session_id=sid, **fields)
-    monkeypatch.setattr("openprogram.runtime.agent.turn_request.get_turn_request", lambda: request)
+    monkeypatch.setattr("openprogram.runtime.agent.turns.request.get_turn_request", lambda: request)
     monkeypatch.setattr("openprogram.runtime.execution.run_control.get_current_session_id", lambda: sid)
     return request
 
@@ -2477,7 +2477,7 @@ def test_a_goal_already_out_of_budget_ends_instead_of_retrying_forever(agent, wo
 
 
 def test_the_mark_survives_admission():
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver.shared import normalize_agent_turn_payload
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     payload = CanonicalAgentAdapter.payload_for(TurnRequest("s", "x", "a", "web", automation="handoff"))
@@ -2485,7 +2485,7 @@ def test_the_mark_survives_admission():
 
 
 def _decide(tool, args, **fields):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions import identity
     from openprogram.runtime.permissions.authority import local_owner_authority
     request = TurnRequest("a", "x", "scout", "web", permission_mode="bypass", **local_owner_authority(), **fields)
@@ -2527,7 +2527,7 @@ def test_the_standing_goal_and_a_person_s_turn_are_not_outside_text(monkeypatch,
 @pytest.mark.parametrize("tool,args", GUARDED_CALLS)
 def test_what_outside_text_work_starts_stays_guarded(monkeypatch, handoffs, tool, args, fields):
     import openprogram.programs.tools.planning.goal as goals
-    from openprogram.runtime.agent import turn_request
+    from openprogram.runtime.agent.turns import request as turn_request
     from openprogram.runtime.jobs.input import JobAgentInputV1
     from openprogram.runtime.jobs.types import Job
     from openprogram.runtime.permissions import identity
@@ -2553,7 +2553,7 @@ def test_what_outside_text_work_starts_stays_guarded(monkeypatch, handoffs, tool
 
 
 def test_a_job_is_admitted_with_the_mark_of_the_turn_that_spawned_it(monkeypatch, handoffs):
-    from openprogram.runtime.agent import turn_request
+    from openprogram.runtime.agent.turns import request as turn_request
     from openprogram.runtime.jobs.runner.admission import AdmissionOperations
     from openprogram.runtime.jobs.types import Job
     from openprogram.runtime.permissions.authority import local_owner_authority
@@ -2579,7 +2579,7 @@ def test_a_job_is_admitted_with_the_mark_of_the_turn_that_spawned_it(monkeypatch
 
 
 def test_nothing_is_inherited_from_a_person_s_turn(handoffs):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions import identity
     assert identity.inherited_automation(None) is None
     assert identity.inherited_automation(TurnRequest("a", "x", "scout", "web")) is None
@@ -2746,7 +2746,7 @@ def _text_stream(seen):
 
 
 def _background_request(head, **fields):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     return TurnRequest(session_id="long", user_text="look", agent_id="main", source="always_on",
                        branch_from=head, advance_head=False, background=True, quiet_finish=True,
                        **fields)
@@ -2944,7 +2944,7 @@ def test_overflowed_check_in_is_recorded_as_interrupted(world, monkeypatch):
 
 
 def test_a_normal_over_budget_turn_still_compacts(tmp_path, monkeypatch):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.context import engine
     from openprogram.runtime.context.compaction.summarize import Summarizer
     from openprogram.runtime.conversation import turn_runtime
@@ -3542,7 +3542,7 @@ def test_a_due_self_set_wake_is_used_up_by_its_check_in(agent, world):
 
 
 def _user_row_of_a_real_turn(tmp_path, monkeypatch, **fields) -> dict:
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.conversation import turn_runtime
 

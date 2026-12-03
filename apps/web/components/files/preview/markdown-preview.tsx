@@ -7,6 +7,7 @@ import { absRawFileUrl, rawFileUrl } from "@/lib/files/files-shared";
 import { markdownDestination, resolveMarkdownFile } from "@/lib/files/markdown-paths";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { useTranslation } from "@/lib/i18n";
+import { DocumentOutlineBar, estimateReadingMinutes, extractMarkdownHeadings } from "./document-outline";
 import styles from "./markdown-preview.module.css";
 
 /** A markdown file read as a document, laid out like Obsidian's reading
@@ -22,6 +23,8 @@ export function MarkdownPreview({ source, projectId, path, abs = false, sessionI
 }) {
   const { text } = useTranslation();
   const { properties, body } = useMemo(() => splitFrontmatter(source), [source]);
+  const headings = useMemo(() => extractMarkdownHeadings(body), [body]);
+  const readMinutes = useMemo(() => estimateReadingMinutes(body), [body]);
   const title = (path.split(/[\\/]/).pop() ?? path).replace(/\.(md|markdown|mdx)$/i, "");
   const article = useRef<HTMLElement>(null);
   const [missing, setMissing] = useState(false);
@@ -29,8 +32,10 @@ export function MarkdownPreview({ source, projectId, path, abs = false, sessionI
     let key: string;
     try { key = decodeURIComponent(fragment.replace(/^#/, "")).normalize("NFC"); }
     catch { setMissing(true); return; }
+    // A heading or block ID by its key; a footnote and its way back by id.
     const heading = Array.from(article.current?.querySelectorAll<HTMLElement>("[data-section-key]") ?? [])
-      .find(element => element.getAttribute("data-section-key") === key);
+      .find(element => element.getAttribute("data-section-key") === key)
+      ?? Array.from(article.current?.querySelectorAll<HTMLElement>(".md-rendered [id]") ?? []).find(element => element.id === key);
     setMissing(!heading);
     heading?.scrollIntoView({ block: "start" });
   }, []);
@@ -63,7 +68,9 @@ export function MarkdownPreview({ source, projectId, path, abs = false, sessionI
     else if (sessionId) tabs.openFilePreview(sessionId, { projectId, path: target.path, readOnly: true, ...(target.fragment ? { section: target.fragment } : {}) });
   }
 
-  return <div className={styles.scroll} onClick={onClick}>
+  return <div className="flex h-full min-h-0 flex-col">
+    <DocumentOutlineBar headings={headings} readMinutes={readMinutes} onSelect={navigate} />
+    <div className={`${styles.scroll} min-h-0 flex-1`} onClick={onClick}>
     <article ref={article} className={styles.document}>
       <h1 className={styles.inlineTitle}>{title}</h1>
       {properties.length > 0 && <section className={styles.properties} aria-label={text("Properties", "属性")}>
@@ -80,5 +87,6 @@ export function MarkdownPreview({ source, projectId, path, abs = false, sessionI
       {missing && <p role="status" className={styles.missing}>{text("Section not found.", "未找到章节。")}</p>}
       <Markdown source={body} escapeRawHtml obsidian resolveImage={resolveImage} />
     </article>
+  </div>
   </div>;
 }

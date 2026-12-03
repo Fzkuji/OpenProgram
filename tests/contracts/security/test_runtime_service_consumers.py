@@ -159,6 +159,25 @@ def test_telegram_get_me_uses_fixed_managed_service_client(managed_service_clien
     )
 
 
+@pytest.fixture
+def imported_speech_key(tmp_path, monkeypatch):
+    from openprogram.models.auth import store
+    from openprogram.state import config
+    monkeypatch.setattr("openprogram.models.providers.catalog.sources.models_dev._load", lambda: {})
+
+    def import_key(provider, name):
+        profile = tmp_path / "speech-profile"
+        profile.mkdir()
+        path = profile / "config.json"
+        path.write_text(json.dumps({"tts": {"provider": provider, "api_key_env": name}}))
+        monkeypatch.setattr(config, "get_config_path", lambda: path)
+        monkeypatch.setenv(name, "secret")
+        monkeypatch.setattr(store, "_store", store.AuthStore(root=profile))
+        monkeypatch.setenv(name, "late-key")
+
+    return import_key
+
+
 @pytest.mark.parametrize(
     ("provider", "config", "consumer"),
     [
@@ -178,11 +197,11 @@ def test_telegram_get_me_uses_fixed_managed_service_client(managed_service_clien
     ],
 )
 def test_tts_http_providers_use_declared_managed_service(
-    monkeypatch, managed_service_clients, provider, config, consumer
+    imported_speech_key, managed_service_clients, provider, config, consumer
 ):
     import openprogram.interfaces.speech.text_to_speech as tts
 
-    monkeypatch.setenv("TTS_TEST_KEY", "secret")
+    imported_speech_key(provider, "TTS_TEST_KEY")
     result = (
         tts._openai_tts("hello", config)
         if provider == "openai"
@@ -415,7 +434,7 @@ def test_pkce_token_failure_never_exposes_code_or_peer_envelope(monkeypatch):
 
 
 
-def test_local_tts_reaches_real_managed_socket(monkeypatch):
+def test_local_tts_reaches_real_managed_socket(imported_speech_key):
     import openprogram.interfaces.speech.text_to_speech as tts
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -423,6 +442,7 @@ def test_local_tts_reaches_real_managed_socket(monkeypatch):
 
         def do_POST(self):
             self.paths.append(self.path)
+            assert self.headers["Authorization"] == "Bearer secret"
             length = int(self.headers.get("content-length", "0"))
             self.rfile.read(length)
             body = b"managed-audio"
@@ -438,7 +458,7 @@ def test_local_tts_reaches_real_managed_socket(monkeypatch):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    monkeypatch.setenv("TTS_LOCAL_KEY", "secret")
+    imported_speech_key("openai", "TTS_LOCAL_KEY")
     result = None
     try:
         result = tts._openai_tts(

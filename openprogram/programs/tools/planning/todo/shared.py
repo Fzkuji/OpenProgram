@@ -84,7 +84,7 @@ def current_branch_id(session_id: str) -> Optional[str]:
     """The branch a board read or write belongs to: the running turn's own
     branch when the turn is in this conversation, else the selected one."""
     try:
-        from openprogram.runtime.agent.turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         req = get_turn_request()
     except Exception:
         req = None
@@ -273,7 +273,7 @@ def scope_of(req: Any, anchor: Optional[str] = None) -> str:
 def current_scope() -> str:
     """The running turn's :func:`scope_of`."""
     try:
-        from openprogram.runtime.agent.turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         return scope_of(get_turn_request(), current_anchor())
     except Exception:
         return ""

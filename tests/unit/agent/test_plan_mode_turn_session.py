@@ -2,7 +2,7 @@
 import contextvars
 from types import SimpleNamespace
 
-from openprogram.runtime.agent import turn_request
+from openprogram.runtime.agent.turns import request as turn_request
 from openprogram.runtime.conversation.session_settings import plan_mode
 
 

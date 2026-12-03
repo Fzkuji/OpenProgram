@@ -1,13 +1,13 @@
 <title>工具权限</title>
 <meta name="description" content="工具调用的模式、规则、身份限制、审批、Sandbox、删掉的文件、macOS 权限和拒绝信息。">
 <h1>工具权限</h1>
-<p>默认情况下，你发起的工作里每个格式正确的工具调用都直接执行，有人看着与否都一样。</p>
+<p>开箱即用时，只读调用直接放行，其余副作用调用由后台 Auto 分类器审查，日常操作不弹确认框。</p>
 <h2 id="modes">模式</h2>
 <table class="grid">
 <thead><tr><th scope="col">模式</th><th scope="col">不需要判定</th><th scope="col">其他调用</th><th scope="col">会改动内容的工具</th></tr></thead>
 <tbody>
-<tr><th scope="row">Bypass permissions（默认）</th><td class="run">执行</td><td class="run">执行</td><td class="run">执行</td></tr>
-<tr><th scope="row">Auto</th><td class="run">执行</td><td class="review">模型审查</td><td class="review">模型审查</td></tr>
+<tr><th scope="row">Auto（默认）</th><td class="run">执行</td><td class="review">模型审查</td><td class="review">模型审查</td></tr>
+<tr><th scope="row">Bypass permissions</th><td class="run">执行</td><td class="run">执行</td><td class="run">执行</td></tr>
 <tr><th scope="row">Manual</th><td class="run">执行</td><td class="ask">询问你</td><td class="ask">询问你</td></tr>
 <tr><th scope="row">Plan</th><td class="run">执行</td><td class="ask">询问你</td><td class="deny">拒绝</td></tr>
 </tbody></table>
@@ -16,7 +16,7 @@
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">说明</th></tr></thead>
 <tbody>
 <tr><th scope="row">选择</th><td>Web、App：输入框底部。终端：<code translate="no">/permissions</code>；<code translate="no">Shift+Tab</code> 按此顺序循环四个模式。</td></tr>
-<tr><th scope="row">生效顺序</th><td>当前分支自己的模式，其次项目默认模式（项目设置），最后 Bypass permissions。每一轮都用它，有人看着与否都一样。</td></tr>
+<tr><th scope="row">生效顺序</th><td>当前分支自己的模式，其次项目默认模式，其次全局设置 <code translate="no">tools.default_permission_mode</code>，最后 Auto。每一轮都用它，有人看着与否都一样。</td></tr>
 <tr><th scope="row">Bypass permissions</th><td>存储值是 <code translate="no">bypass</code>，<code translate="no">--permission</code> 和项目设置文件写的就是这个词。不覆盖显式 deny 或 ask 规则、<a href="#agent-替你发出的消息">暂存的消息</a>、插件限制和身份限制。</td></tr>
 <tr><th scope="row">Auto</th><td>审查无法进行时拒绝该调用。</td></tr>
 <tr><th scope="row">Manual</th><td>首次操作某个应用时询问，可以在本对话内允许。</td></tr>
@@ -94,8 +94,8 @@
 <tr><th scope="row">定时任务</th><td>所在对话的模式和 Sandbox 设置，以触发时为准。需要询问的调用被拒绝，所以要它自己完成就用 Bypass permissions 或允许规则。</td></tr>
 <tr><th scope="row">绑定的聊天联系人、群里有完全访问的人</th><td>聊天会话自己的模式和规则；审批发到聊天里，用 <code translate="no">/answer</code> 回答。<a href="../integrations/channels.zh.html">聊天渠道</a></td></tr>
 </tbody></table>
-<h2 id="manage-project-rules-in-history">项目规则</h2>
-<p><strong>History → Projects →</strong> 项目 <strong>→ Settings → Permission Rules</strong> 里有拒绝、询问、允许三个列表。添加 <code translate="no">ToolName</code> 或 <code translate="no">ToolName(pattern)</code>；删除即撤销；修改就是先删后加。列表为空时，会话和全局规则仍可能生效。</p>
+<h2 id="manage-project-rules-in-history">全局与项目规则</h2>
+<p><strong>设置 → 通用 → 全局安全策略与权限规则</strong> 以及 <strong>History → Projects →</strong> 项目 <strong>→ Settings → Permission Rules</strong> 提供拒绝、询问、允许列表、内置安全预设与规则沙盘测试。支持 <code translate="no">ToolName</code>、<code translate="no">mcp__server__*</code>、<code translate="no">ToolName(pattern)</code> 与 <code translate="no">web_fetch(domain:host)</code>。</p>
 <details>
 <summary>保存与生效时机</summary>
 <ul>
@@ -220,15 +220,19 @@ Restored 3f2a… to /work/app/build</code></pre>
 </details>
 <h2 id="explain-and-test-permission-rules">测试规则</h2>
 <pre translate="no" tabindex="0"><code>openprogram permissions check --rules rules.json --tool bash --args '{"command":"git status"}' --expect allow
+openprogram permissions check --global --tool bash --args '{"command":"echo hi &amp;&amp; rm -rf /"}'
+openprogram permissions apply-preset standard --global
+openprogram permissions status
+openprogram permissions audit --limit 25
 openprogram permissions test --rules rules.json --cases cases.json</code></pre>
 <pre translate="no" tabindex="0"><code>{"allow":["bash(git:*)"],"ask":[],"deny":["bash(rm:*)"]}</code></pre>
 <pre translate="no" tabindex="0"><code>[{"tool":"bash","args":{"command":"git status"},"expected":"allow"}]</code></pre>
-<p class="note">依次是规则文件和样例文件。</p>
+<p class="note">依次是规则文件和样例文件。将 <code translate="no">--rules</code> 替换为 <code translate="no">--global</code>、<code translate="no">--project</code> 或 <code translate="no">--session</code> 可测试已保存的实时规则。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">说明</th></tr></thead>
 <tbody>
 <tr><th scope="row">输出</th><td>JSON 按实际顺序 deny、ask、allow 列出命中规则。<code translate="no">unmatched</code>：均未命中。</td></tr>
 <tr><th scope="row">退出码</th><td>0 匹配，1 不匹配，2 输入无效。<code translate="no">check</code> 不带 <code translate="no">--expect</code> 时任何有效判断都返回 0。</td></tr>
-<tr><th scope="row">范围</th><td>只看传入的规则。不合并实时配置，不运行风险分类器，不批准，也不绕过硬性限制和系统沙箱。不执行任何工具。</td></tr>
+<tr><th scope="row">范围</th><td>测试传入规则文件（或通过 <code translate="no">--global</code> / <code translate="no">--project</code> / <code translate="no">--session</code> 读取已保存规则）。不运行风险分类器、审批卡或实际工具执行。</td></tr>
 </tbody></table>
 <p class="next"><a href="tools.zh.html">工具</a> · <a href="../interfaces/web.zh.html">Web</a> · <a href="../interfaces/tui.zh.html">终端</a> · <a href="../reference/design/runtime/security/sandbox-architecture.zh.html">沙箱架构</a></p>

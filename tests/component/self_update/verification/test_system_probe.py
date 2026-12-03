@@ -354,7 +354,7 @@ def test_supervisor_real_gate_controls_startup_job(store_fixture, live, monkeypa
         if goal_case:
             import asyncio
             from openprogram.programs import get_agent_tool
-            from openprogram.runtime.agent.turn_request import (
+            from openprogram.runtime.agent.turns.request import (
                 set_turn_request,
                 reset_turn_request,
             )

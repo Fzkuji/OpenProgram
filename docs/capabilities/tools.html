@@ -14,7 +14,7 @@
 <tr><th scope="row"><code translate="no">list</code></th><td>List directory contents</td></tr>
 <tr><th scope="row"><code translate="no">glob</code></th><td>Find files by name pattern</td></tr>
 <tr><th scope="row"><code translate="no">grep</code></th><td>Content search: ripgrep when present (faster), else Python <code translate="no">re</code></td></tr>
-<tr><th scope="row"><code translate="no">semble_search</code>, <code translate="no">semble_find_related</code></th><td>Semantic and lexical code search returning ranked blocks. In every supported release; source developers install the <code translate="no">search</code> extra through the locked environment.</td></tr>
+<tr><th scope="row"><code translate="no">semble_search</code>, <code translate="no">semble_find_related</code></th><td>Semantic and lexical code search returning ranked blocks. The first search downloads semble and its code model (about 85 MB), as Settings &gt; Features does; source developers install the <code translate="no">search</code> extra through the locked environment.</td></tr>
 <tr><th scope="row"><code translate="no">lsp_diagnostics</code>, <code translate="no">lsp_references</code>, <code translate="no">lsp_definition</code></th><td>Type-checker errors, real call sites, true definitions: <a href="lsp.html">language server tools</a>. Needs <code translate="no">pyright</code> (Python) or <code translate="no">typescript-language-server</code> (TypeScript); the tools name the install command when missing.</td></tr>
 </tbody></table>
 <h3 id="document-versions">Files, previews and versions</h3>
@@ -122,7 +122,7 @@
 <tr><th scope="row"><code translate="no">web_fetch</code></th><td>URL to readable text; <code translate="no">trafilatura</code> gives cleaner extraction</td></tr>
 </tbody></table>
 <table class="stack fixed">
-<thead><tr><th scope="col">Backend</th><th scope="col">Key</th></tr></thead>
+<thead><tr><th scope="col">Backend</th><th scope="col">Setup</th></tr></thead>
 <tbody>
 <tr><th scope="row">DuckDuckGo, arXiv</th><td>None, always available</td></tr>
 <tr><th scope="row">Brave</th><td><code translate="no">BRAVE_API_KEY</code></td></tr>
@@ -146,7 +146,7 @@
 <li>Per message. Providers with their own search (ChatGPT subscription, OpenAI Responses API, Anthropic) search through the provider: one "Searched the web" step per search with sources, a sources row on the answer, and no local <code translate="no">web_search</code>.</li>
 <li>Other providers, Gemini included (its grounding cannot combine with function tools), get the local tool.</li>
 <li>Off excludes both, even in automatic tool mode. On makes the schema available immediately, including when Tools is off, and still respects disabled tools and permissions. Tool profiles belong to each conversation and survive tab changes and refreshes.</li>
-<li>Keys apply to the next call without restart. An unavailable saved default falls back; a named unavailable provider gives the reason and lists usable ones.</li>
+<li>Supported search API keys are imported when a profile first opens. To add or change a key later, open <strong>Settings → Search</strong>. Changes apply to the next call. An unavailable saved default falls back; a named unavailable provider gives the reason and lists usable ones.</li>
 <li>An unpinned search tries the saved default, then every other available web backend (arXiv only when named). When all fail with no key configured, the error points to <strong>Settings > Search</strong>.</li>
 <li>DuckDuckGo reads its no-JavaScript page and returns about ten first-page hits; a bot challenge or unreadable page is an error, not an empty search.</li>
 <li><code translate="no">combine="race"</code> returns the first nonempty success; unrunnable <code translate="no">providers</code> are skipped, and if none runs the error lists each reason. <code translate="no">combine="rrf"</code> keeps results completed before the deadline. Total failure is an error, distinct from an empty search. Running requests finish under their transport timeouts.</li>

@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from openprogram.runtime.agent.turn_request import INHERIT_PARENT
+from openprogram.runtime.agent.turns.request import INHERIT_PARENT
 from openprogram.runtime.jobs.types import Job, JobStatus
 
 

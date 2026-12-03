@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from openprogram.runtime.conversation import turn_runtime as D
-from openprogram.runtime.agent import turn_request as agent_turn_request
+from openprogram.runtime.agent.turns import request as agent_turn_request
 from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.agent import Agent
 from openprogram.runtime.agent.runtime import Runtime
@@ -61,7 +61,7 @@ def _stub_loop(text: str):
         planner = _PlannerAgent().planner
 
         # Grab the selected fake runtime installed by the dispatcher.
-        from openprogram.runtime.agent.call_state import (
+        from openprogram.runtime.agent.scopes.state import (
             _current_runtime,
         )
         rt = _current_runtime.get(None)
@@ -124,7 +124,7 @@ def test_dispatcher_detaches_runtime_on_exception(tmp_db):
     """Even when _run_loop_blocking raises, dispatcher must detach the
     runtime / reset the ContextVar — otherwise the next turn would
     inherit a stale runtime."""
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.state import _current_runtime
 
     def _explode(*, req, history, on_event, cancel_event, **_extra):
         raise RuntimeError("boom")

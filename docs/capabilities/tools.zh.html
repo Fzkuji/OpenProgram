@@ -13,7 +13,7 @@
 <tr><th scope="row"><code translate="no">list</code></th><td>列出目录内容</td></tr>
 <tr><th scope="row"><code translate="no">glob</code></th><td>按文件名模式查找</td></tr>
 <tr><th scope="row"><code translate="no">grep</code></th><td>内容搜索：有 ripgrep 就用（更快），否则用 Python <code translate="no">re</code></td></tr>
-<tr><th scope="row"><code translate="no">semble_search</code>、<code translate="no">semble_find_related</code></th><td>语义加词法代码搜索，返回排序后的代码块。所有支持的发行版都包含；源码开发者通过锁定环境安装 <code translate="no">search</code> extra。</td></tr>
+<tr><th scope="row"><code translate="no">semble_search</code>、<code translate="no">semble_find_related</code></th><td>语义加词法代码搜索，返回排序后的代码块。第一次搜索时下载 semble 和它的代码模型（约 85 MB），设置 &gt; 功能里也能下载；源码开发者通过锁定环境安装 <code translate="no">search</code> extra。</td></tr>
 <tr><th scope="row"><code translate="no">lsp_diagnostics</code>、<code translate="no">lsp_references</code>、<code translate="no">lsp_definition</code></th><td>类型错误、真实调用点、真实定义：<a href="lsp.zh.html">语言服务器工具</a>。需要 <code translate="no">pyright</code>（Python）或 <code translate="no">typescript-language-server</code>（TypeScript）；缺失时工具会给出安装命令。</td></tr>
 </tbody></table>
 <h3 id="document-versions">文件、预览和版本</h3>
@@ -121,7 +121,7 @@
 <tr><th scope="row"><code translate="no">web_fetch</code></th><td>URL 转可读文本；<code translate="no">trafilatura</code> 提取更干净</td></tr>
 </tbody></table>
 <table class="stack fixed">
-<thead><tr><th scope="col">后端</th><th scope="col">密钥</th></tr></thead>
+<thead><tr><th scope="col">后端</th><th scope="col">配置</th></tr></thead>
 <tbody>
 <tr><th scope="row">DuckDuckGo、arXiv</th><td>无，始终可用</td></tr>
 <tr><th scope="row">Brave</th><td><code translate="no">BRAVE_API_KEY</code></td></tr>
@@ -145,7 +145,7 @@
 <li>按消息生效。自带搜索的服务商（ChatGPT 订阅、OpenAI Responses API、Anthropic）通过服务商搜索：每次搜索一个“Searched the web”步骤和来源，回答带来源行，不提供本地 <code translate="no">web_search</code>。</li>
 <li>其他服务商，包括 Gemini（其 grounding 不能与函数工具同用），使用本地工具。</li>
 <li>关闭时两者都排除，自动工具模式也一样。打开后 schema 立即可用，包括 Tools 关闭时，并仍遵守禁用工具和权限。工具配置属于每个对话，切标签和刷新后保留。</li>
-<li>密钥在下次调用生效，无需重启。保存的默认不可用时回退；点名的不可用服务商给出原因并列出可用的。</li>
+<li>首次使用配置时会导入支持的搜索 API 密钥。之后可以在<strong>设置 → 搜索</strong>中添加或更换密钥，下次调用生效。保存的默认不可用时回退；点名的不可用服务商给出原因并列出可用的。</li>
 <li>未指定时先试保存的默认，再试其他可用的网络后端（arXiv 只在点名时）。全部失败且没有配置密钥时，错误指向 <strong>Settings > Search</strong>。</li>
 <li>DuckDuckGo 读取无 JavaScript 页面，返回第一页约十条；机器人验证或无法读取时是错误，不是空结果。</li>
 <li><code translate="no">combine="race"</code> 返回第一个非空成功结果；不能运行的 <code translate="no">providers</code> 被跳过，全部不能运行时列出原因。<code translate="no">combine="rrf"</code> 保留截止时间前完成的结果。全部失败是错误，和空结果不同。已发出的请求按传输超时结束。</li>

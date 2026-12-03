@@ -76,3 +76,11 @@ test("a send the socket refused keeps the command in the box", async () => {
   assert.equal(outcome, "failed");
   await view.unmount();
 });
+
+test("/help writes the box itself, so the submit keeps that text and the menu opens", async () => {
+  const { hook, view } = await mountMenu("B");
+  const submitter = { busy: false, sendChat: () => true, sendCommand: () => true };
+  assert.equal(hook.current.runCommand("/help", submitter), "filled");
+  assert.equal(hook.current.runCommand("/context", submitter), "ran", "a command that leaves the box alone still ran");
+  await view.unmount();
+});

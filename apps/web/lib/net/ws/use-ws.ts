@@ -64,12 +64,14 @@ import { showToast } from "@/lib/format-utils/toast";
 import { notifyDesktopSessionLoaded } from "@/lib/desktop/self-update-reopen";
 import { translateText } from "@/lib/i18n";
 import { getQueryClient } from "@/lib/query-client";
-import { applyProviderQuotaFrame } from "@/lib/models/provider-state";
+import { applyProviderQuotaFrame, applyStatusQuotaFrame } from "@/lib/models/provider-state";
+import { invalidate as invalidateSettings, setCachedSettings } from "@/lib/prefs/settings-cache";
+import { PROVIDER_STATUS_URL } from "@/lib/settings/settings-urls";
+import type { ProviderStatusPayload } from "@/lib/settings/provider-status.generated";
 import {
   agentSettingsChanged,
   loadAgentSettings,
   updateAgentBadges,
-  updateProviderBadge,
 } from "@/lib/runtime-bridge/providers";
 import { loadProgramsMeta } from "@/lib/runtime-bridge/actions/functions-panel";
 import { refreshStatusSource, setRunning, updateStatus } from "@/lib/runtime-bridge/ui";
@@ -514,7 +516,6 @@ export function useWS(): void {
         }
         case "provider_info":
         case "provider_changed":
-          updateProviderBadge(d as never);
           return true;
         case "agent_settings_changed": {
           // The frame names no conversation: whose model it carries only a
@@ -530,9 +531,13 @@ export function useWS(): void {
         }
         case "provider_quota": {
           // One key's new quota and its provider's picker state: the model
-          // picker and its trigger follow it without a request. Settings
-          // surfaces listen to the same frame through the window event.
+          // picker and its trigger follow it without a request. Update
+          // settings-cache directly too so Settings > Providers stays warm
+          // even when unmounted, and keep the custom event for active listeners.
           applyProviderQuotaFrame(getQueryClient(), d as never);
+          setCachedSettings<ProviderStatusPayload>(PROVIDER_STATUS_URL, (prev) =>
+            prev ? applyStatusQuotaFrame(prev, d as never) : prev,
+          );
           window.dispatchEvent(new CustomEvent("op:provider-quota", { detail: d }));
           return true;
         }
@@ -541,6 +546,11 @@ export function useWS(): void {
           // cooling, refused): its Credentials section, the card counts and
           // the model menu's key row read it again.
           const provider = typeof d?.provider === "string" ? d.provider : "";
+          invalidateSettings(
+            provider
+              ? `/api/providers/${encodeURIComponent(provider)}/credentials`
+              : /\/api\/providers\/[^/]+\/credentials$/,
+          );
           const queryClient = getQueryClient();
           queryClient?.invalidateQueries({ queryKey: ["provider-credentials", provider] });
           window.dispatchEvent(new CustomEvent("op:provider-credentials-changed", { detail: { provider } }));
@@ -556,10 +566,6 @@ export function useWS(): void {
           const provider = typeof d?.provider === "string" ? d.provider : "";
           const queryClient = getQueryClient();
           queryClient?.invalidateQueries({ queryKey: ["models-enabled"] });
-          queryClient?.invalidateQueries({ queryKey: ["providers"] });
-          if (provider) {
-            queryClient?.invalidateQueries({ queryKey: ["models", provider] });
-          }
           // The current settings surface still owns its provider-model rows
           // as local component state.  Give it the same invalidation signal;
           // this can disappear once that surface is migrated to React Query.

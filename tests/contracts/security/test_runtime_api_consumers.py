@@ -16,6 +16,24 @@ from openprogram.host.security import safe_http
 from openprogram.host.security.safe_http import OutboundSecurityConfig
 
 
+@pytest.fixture(autouse=True)
+def _isolated_auth_profile(monkeypatch, tmp_path):
+    """Let each test's initial environment be imported into a temporary profile.
+
+    The API-key contract is a one-time profile import: environment changes
+    after the first store use are not live credential updates. Reset the
+    singleton per test so tests that set keys before their first use exercise
+    the real import path without touching the developer's profile.
+    """
+    from openprogram.models.auth import store as auth_store
+
+    previous = auth_store.get_store() if auth_store._store is not None else None
+    auth_store.set_store_for_testing(None)
+    monkeypatch.setattr(auth_store, "default_root", lambda: tmp_path / "profile")
+    yield
+    auth_store.set_store_for_testing(previous)
+
+
 def _reset_models_dev_cache(models_dev) -> None:
     with models_dev._cache_lock:
         models_dev._cache.update({

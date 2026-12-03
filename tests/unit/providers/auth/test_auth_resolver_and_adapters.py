@@ -16,7 +16,9 @@ from openprogram.models.providers.adapters.google_gemini_cli import auth_adapter
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch, request):
+    for name, value in getattr(request, "param", {}).items():
+        monkeypatch.setenv(name, value)
     s = AuthStore(root=tmp_path / "store")
     set_store_for_testing(s)
     # Reset the module-level CredentialProvider so its _store ref points at our fresh store.
@@ -49,8 +51,8 @@ def test_resolver_skips_a_turned_off_key(store, monkeypatch):
     assert resolve_api_key_sync("openai") == "sk-SECOND"
 
 
-def test_resolver_reads_a_set_variable_as_a_key(store, monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-ENV")
+@pytest.mark.parametrize("store", [{"OPENAI_API_KEY": "sk-ENV"}], indirect=True)
+def test_resolver_reads_a_set_variable_as_a_key(store):
     assert resolve_api_key_sync("openai") == "sk-ENV"
 
 
@@ -106,11 +108,10 @@ def test_copilot_oauth_wrapper():
     assert cred.payload.data["client_id"] == "Iv1.b507a08c87ecfe98"
 
 
+@pytest.mark.parametrize("store", [{"GITHUB_TOKEN": "ghp-general", "COPILOT_GITHUB_TOKEN": "ghu-copilot",
+                                    "GH_TOKEN": ""}], indirect=True)
 def test_copilot_reads_its_token_variables_in_order(store, monkeypatch):
-    for var in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]:
-        monkeypatch.delenv(var, raising=False)
-    assert resolve_api_key_sync("github-copilot") is None
-    monkeypatch.setenv("GITHUB_TOKEN", "ghp-general")
-    monkeypatch.setenv("COPILOT_GITHUB_TOKEN", "ghu-copilot")
     rows = store.get("github-copilot").credentials
-    assert [c.id for c in rows] == ["env:COPILOT_GITHUB_TOKEN", "env:GITHUB_TOKEN"]
+    assert [c.payload.auth_value for c in rows] == ["ghu-copilot", "ghp-general"]
+    monkeypatch.delenv("COPILOT_GITHUB_TOKEN")
+    assert store.get("github-copilot").credentials[0].payload.auth_value == "ghu-copilot"

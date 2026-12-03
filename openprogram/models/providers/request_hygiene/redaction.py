@@ -163,72 +163,78 @@ def redact_context(context: Any, vault: Vault) -> Any:
 def redacting_stream_fn(base_stream_fn: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a ``stream_fn`` so each call sends a redacted context and streams
     back restored events. A request with nothing to redact passes through."""
-    from ..streams.event_stream import AssistantMessageEventStream, close_stream
-    import asyncio
 
     def _fn(model: Any, context: Any, options: Any):
         vault = Vault()
         redacted = redact_context(context, vault)
         if not vault:
             return base_stream_fn(model, context, options)
-        inner = base_stream_fn(model, redacted, options)
-        out = AssistantMessageEventStream()
-        deltas = _DeltaRestorer(vault)
-        restore = vault.restore
-
-        def restored(ev: Any) -> Any:
-            etype = getattr(ev, "type", None)
-            update: dict[str, Any] = {}
-            for name in ("partial", "message", "error", "tool_call"):
-                if hasattr(ev, name):
-                    update[name] = map_strings(getattr(ev, name), restore)
-            if hasattr(ev, "content") and isinstance(ev.content, str):
-                update["content"] = vault.restore(ev.content)
-            if etype in ("text_delta", "thinking_delta", "toolcall_delta"):
-                update["delta"] = deltas.feed(etype.split("_")[0], ev.content_index, ev.delta)
-                update["partial"] = _without_unfinished_tail(update["partial"], ev.content_index)
-            return ev.model_copy(update=update) if isinstance(ev, BaseModel) else ev
-
-        async def _run() -> None:
-            try:
-                async for ev in inner:
-                    etype = getattr(ev, "type", None)
-                    if etype == "retry" and getattr(ev, "restart", False):
-                        # The reply starts over: a placeholder half received
-                        # from the failed attempt belongs to nothing.
-                        deltas.reset()
-                    if etype in ("text_end", "thinking_end", "toolcall_end"):
-                        tail = deltas.flush(etype.split("_")[0], ev.content_index)
-                        if tail:
-                            kind = etype.split("_")[0]
-                            delta_cls = {
-                                "text": "EventTextDelta",
-                                "thinking": "EventThinkingDelta",
-                                "toolcall": "EventToolCallDelta",
-                            }[kind]
-                            from openprogram.models.providers import types as _types
-
-                            partial = map_strings(ev.partial, restore)
-                            out.push(getattr(_types, delta_cls)(
-                                content_index=ev.content_index, delta=tail, partial=partial,
-                            ))
-                    out.push(restored(ev))
-                    if etype in ("done", "error"):
-                        return
-                out.fail(RuntimeError("stream ended without a final message"))
-            except BaseException as exc:  # noqa: BLE001
-                out.fail(exc)
-                if isinstance(exc, asyncio.CancelledError):
-                    # A stop: the provider request under this wrapper ends with it.
-                    await close_stream(inner, timeout=0.5)
-                    raise
-
-        # Owned by the stream: a consumer that stops reading cancels this
-        # task through ``close_stream``, and the task closes the provider's.
-        out.attach_producer(asyncio.ensure_future(_run()))
-        return out
+        return restoring_stream(base_stream_fn(model, redacted, options), vault)
 
     return _fn
+
+
+def restoring_stream(inner: Any, vault: Vault) -> Any:
+    """``inner``'s events, a request redacted into ``vault`` already, with the
+    real values put back (the model gateway redacts before it routes)."""
+    from ..streams.event_stream import AssistantMessageEventStream, close_stream
+    import asyncio
+
+    out = AssistantMessageEventStream()
+    deltas = _DeltaRestorer(vault)
+    restore = vault.restore
+
+    def restored(ev: Any) -> Any:
+        etype = getattr(ev, "type", None)
+        update: dict[str, Any] = {}
+        for name in ("partial", "message", "error", "tool_call"):
+            if hasattr(ev, name):
+                update[name] = map_strings(getattr(ev, name), restore)
+        if hasattr(ev, "content") and isinstance(ev.content, str):
+            update["content"] = vault.restore(ev.content)
+        if etype in ("text_delta", "thinking_delta", "toolcall_delta"):
+            update["delta"] = deltas.feed(etype.split("_")[0], ev.content_index, ev.delta)
+            update["partial"] = _without_unfinished_tail(update["partial"], ev.content_index)
+        return ev.model_copy(update=update) if isinstance(ev, BaseModel) else ev
+
+    async def _run() -> None:
+        try:
+            async for ev in inner:
+                etype = getattr(ev, "type", None)
+                if etype == "retry" and getattr(ev, "restart", False):
+                    # The reply starts over: a placeholder half received
+                    # from the failed attempt belongs to nothing.
+                    deltas.reset()
+                if etype in ("text_end", "thinking_end", "toolcall_end"):
+                    tail = deltas.flush(etype.split("_")[0], ev.content_index)
+                    if tail:
+                        kind = etype.split("_")[0]
+                        delta_cls = {
+                            "text": "EventTextDelta",
+                            "thinking": "EventThinkingDelta",
+                            "toolcall": "EventToolCallDelta",
+                        }[kind]
+                        from openprogram.models.providers import types as _types
+
+                        partial = map_strings(ev.partial, restore)
+                        out.push(getattr(_types, delta_cls)(
+                            content_index=ev.content_index, delta=tail, partial=partial,
+                        ))
+                out.push(restored(ev))
+                if etype in ("done", "error"):
+                    return
+            out.fail(RuntimeError("stream ended without a final message"))
+        except BaseException as exc:  # noqa: BLE001
+            out.fail(exc)
+            if isinstance(exc, asyncio.CancelledError):
+                # A stop: the provider request under this wrapper ends with it.
+                await close_stream(inner, timeout=0.5)
+                raise
+
+    # Owned by the stream: a consumer that stops reading cancels this
+    # task through ``close_stream``, and the task closes the provider's.
+    out.attach_producer(asyncio.ensure_future(_run()))
+    return out
 
 
 def redaction_enabled() -> bool:
@@ -246,4 +252,5 @@ __all__ = [
     "redact_context",
     "redacting_stream_fn",
     "redaction_enabled",
+    "restoring_stream",
 ]

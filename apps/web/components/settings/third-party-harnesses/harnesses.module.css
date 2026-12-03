@@ -319,3 +319,68 @@
 .modelRows > * + * {
   border-top: 1px solid var(--border);
 }
+
+/* Compact client list: name and a status line | one fixed-width picker | a ⋯ menu
+ * (follow the CLI, Advanced, Restart). Every picker sits flush right at the
+ * same x; secondary choices open under their own row. */
+.modelList {
+  border: 1px solid var(--border);
+  border-radius: var(--ui-list-radius);
+  container-type: inline-size;
+}
+.modelAgent + .modelAgent { border-top: 1px solid var(--border); }
+.modelAgentRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px var(--ui-button-h-sm);
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 8px;
+  padding: 10px 10px 10px 14px;
+}
+.modelIdentity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.modelText { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.modelNameLine { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.modelStatus { font-size: var(--fs-xs); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modelSwitch { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); color: var(--text-secondary); white-space: nowrap; }
+.modelPrimary, .modelPicker { min-width: 0; }
+.modelPicker { display: flex; flex-direction: column; gap: 4px; }
+.modelPicker > button { width: 100%; max-width: none; min-width: 0; }
+.modelPrimary > button { width: 100%; }
+.modelMore { display: flex; justify-content: flex-end; }
+.modelDetails { padding: 0 14px 14px 44px; }
+.modelDetails .modelRows { max-width: 720px; }
+.modelNotice { margin: 0 14px 12px 44px; }
+@container (max-width: 520px) {
+  .modelAgentRow { grid-template-columns: minmax(0, 1fr) var(--ui-button-h-sm); }
+  .modelIdentity { grid-column: 1; grid-row: 1; }
+  .modelMore { grid-column: 2; grid-row: 1; }
+  .modelPrimary { grid-column: 1 / -1; grid-row: 2; padding-left: 30px; }
+  .modelDetails { padding-left: 14px; }
+  .modelNotice { margin-left: 14px; }
+}
+
+.optionText { min-width: 0; max-width: 380px; }
+.optionNote { display: block; white-space: normal; color: var(--text-secondary); font-size: var(--fs-xs); }
+
+.modelMenu { max-width: min(480px, calc(100vw - 24px)); }
+.modelMenu [data-slot="select-item"] span { white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; }
+
+.modelDetails [data-slot="select-trigger"], .optionTrigger {
+  width: min(280px, 45cqi) !important;
+  max-width: none;
+  height: auto;
+  min-height: var(--ui-button-h);
+}
+.modelDetails [data-slot="select-value"], .optionTrigger > span {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+  -webkit-line-clamp: unset;
+}
+
+
+
+.providerNote { margin-top: 5px; color: var(--text-secondary); font-size: var(--fs-xs); }
+.providerNote summary { cursor: pointer; }

@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The one recipe for the dependency layers: Python packages, Playwright and Git.
+# The one recipe for the dependency layers: Python packages and Git. No base
+# carries a browser: the worker downloads Playwright's Chromium on request
+# (openprogram/host/resources/background_browser.py).
 #
 #   build-base.sh --dest DIR [--clone-from BASE]
 #     A complete base for a version store. Layers whose pins are unchanged are
 #     cloned from BASE; only a changed Python pin runs `uv python install`.
 #   build-base.sh --embedded-runtime DIR --python BIN
-#     Only the package, browser and Git layers, into a complete runtime.
+#     Only the package and Git layers, into a complete runtime.
 #     build-product-runtime.sh calls this.
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -50,7 +52,7 @@ clone_tree() {
 install_packages() {
   local verb="$1" python="$2" requirements="$3" target_args=()
   "$uv_bin" export --project "$repo_root" --frozen --no-dev \
-    --extra all --extra search --no-emit-project \
+    --extra all --no-emit-project \
     --output-file "$requirements" >/dev/null
   while IFS= read -r argument; do target_args+=("$argument"); done < <(
     "$python" -I "$repo_root/scripts/release/runtime-wheels.py" uv-args)
@@ -63,24 +65,6 @@ install_packages() {
     "$uv_bin" pip "$verb" --python "$python" --strict --break-system-packages \
       --require-hashes "${target_args[@]}" "${source[@]}"
   "$python" -I "$repo_root/scripts/release/trim-runtime.py" packages "$python"
-}
-
-# Seal each browser bundle once here. Packaging leaves this tree untouched
-# (signIgnore), so every later build ships these exact bytes.
-install_browsers() {
-  local python="$1" browsers="$2" shell=()
-  # Every launch asks for the full browser first, and on macOS it always
-  # starts, so the headless shell (190 MB) would ship unused. Linux keeps it:
-  # it needs fewer system libraries and is what starts on a bare server.
-  test "$(uname -s)" != Darwin || shell=(--no-shell)
-  PLAYWRIGHT_BROWSERS_PATH="$browsers" "$python" -m playwright install chromium ${shell[@]+"${shell[@]}"}
-  if test "$(uname -s)" = Darwin; then
-    find "$browsers" -type d -name '*.app' -prune -print0 |
-      while IFS= read -r -d '' browser_app; do
-        codesign --force --deep --sign - --timestamp=none "$browser_app"
-        codesign --verify --deep --strict "$browser_app"
-      done
-  fi
 }
 
 # A pinned Git, so a new machine needs none installed and nothing reaches the
@@ -126,7 +110,6 @@ install_git() {
 if test -n "$embedded_runtime"; then
   test -n "$python_bin" || { printf -- '--embedded-runtime needs --python\n' >&2; exit 2; }
   install_packages install "$python_bin" "$embedded_runtime/product-requirements.txt"
-  install_browsers "$python_bin" "$embedded_runtime/assets/playwright"
   install_git "$embedded_runtime/git" "$python_bin"
   "$python_bin" -I "$repo_root/scripts/release/trim-runtime.py" git "$embedded_runtime/git"
   exit 0
@@ -140,7 +123,6 @@ pin_of() { # base.json field of the base being cloned from
 }
 python_pin="$(read_pin python)"
 uv_pin="$(read_pin uv)"
-playwright_pin="$(awk '/^name = "playwright"$/ { getline; gsub(/version = |"/, ""); print; exit }' "$repo_root/uv.lock")"
 actual_uv="$("$uv_bin" --version | awk '{print $2}')"
 test "$actual_uv" = "$uv_pin" || {
   printf 'uv version mismatch: expected %s, got %s\n' "$uv_pin" "$actual_uv" >&2
@@ -207,12 +189,6 @@ rm -f "$docs_all"
 "$uv_bin" pip install --python "$base_python" --break-system-packages --no-deps \
   --require-hashes --requirements "$docs_only"
 
-if test -n "$(pin_of playwright)" && test "$(pin_of playwright)" = "$playwright_pin"; then
-  clone_tree "$clone_from/assets/playwright" "$dest/assets/playwright"
-else
-  install_browsers "$base_python" "$dest/assets/playwright"
-fi
-
 if test -n "$(pin_of node)" && test "$(pin_of node)" = "$node_pin"; then
   clone_tree "$clone_from/bin/node" "$dest/bin/node"
 else
@@ -253,7 +229,6 @@ cat > "$dest/base.json" <<JSON
   "schema": "1",
   "python": "$python_pin",
   "uv": "$uv_pin",
-  "playwright": "$playwright_pin",
   "node": "$node_pin",
   "npm": "$npm_pin",
   "git": "$git_pin"

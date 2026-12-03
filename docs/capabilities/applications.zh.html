@@ -32,7 +32,7 @@
 <tr><th scope="row"><code translate="no">openprogram programs check DIRECTORY</code></th><td>校验 manifest、包结构和声明的后端操作，不记录</td></tr>
 <tr><th scope="row"><code translate="no">openprogram programs disable ID</code></th><td>移除界面、资源、服务和 Agent 入口，取消活动操作。保存在 <code translate="no">catalog.json</code>，重启后保持。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram programs enable ID</code></th><td>重新加载</td></tr>
-<tr><th scope="row"><code translate="no">openprogram programs uninstall local.notes</code></th><td>移除入口并取消操作，保留数据和 schema/作用域身份。兼容的重新安装恢复数据；不兼容的在激活前拒绝。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram programs uninstall local.notes</code></th><td>移除入口并取消操作，保留数据和 schema/作用域身份，删除装依赖的 Python 环境。兼容的重新安装恢复数据；不兼容的在激活前拒绝。</td></tr>
 </tbody>
 </table>
 <p class="note">Python 后端以你的操作系统账号运行受信任的本地代码。<code translate="no">files.project.write</code> 允许它在绑定项目里创建和替换文件。直接放在 <code translate="no">~/.openprogram/programs/</code> 的目录不用 <code translate="no">install</code>：worker 下次扫描时记录；需要信任的显示为 <code translate="no">needs trust</code>，直到用 <code translate="no">--trust</code> 安装。</p>
@@ -87,10 +87,11 @@
 <tbody>
 <tr><th scope="row"><code translate="no">application.json</code></th><td>放在包根目录</td></tr>
 <tr><th scope="row"><code translate="no">title</code>、<code translate="no">description</code></th><td>显示在新标签页、应用页和能力页。描述写成一句平实的话、一行、最多 300 字符。没有 <code translate="no">application.json</code> 的 Program 用 <code translate="no">README.md</code> 的第一个 <code translate="no"># 标题</code> 和下面第一句，或目录名。</td></tr>
+<tr><th scope="row"><code translate="no">title_zh</code>、<code translate="no">description_zh</code></th><td>可选，上面两项的中文，中文页面显示；没有时显示英文。内置的 Python 应用写成 <code translate="no">TITLE_ZH</code> 和 <code translate="no">DESCRIPTION_ZH</code>。用户在 App 里起的名字优先于两者。</td></tr>
 <tr><th scope="row"><code translate="no">icon</code></th><td>这些页面和标签页上的图标。其他名称或不填时，显示按 id 取色的通用方块。</td></tr>
 <tr><th scope="row"><code translate="no">ui.root</code>、<code translate="no">ui.entry</code></th><td>root 相对于包，entry 相对于 root。Python 和私密配置放在 <code translate="no">ui.root</code> 之外。</td></tr>
 <tr><th scope="row"><code translate="no">backend</code></th><td>导出可调用对象的字典，接收 <code translate="no">(input, context)</code>，同步或异步返回 JSON</td></tr>
-<tr><th scope="row"><code translate="no">backend.dependencies</code></th><td>精确版本，如 <code translate="no">["package-name==1.2.3"]</code>。每组依赖一个 Python 环境，首次使用时创建，也使用已安装的宿主框架。</td></tr>
+<tr><th scope="row"><code translate="no">backend.dependencies</code></th><td>精确版本，如 <code translate="no">["package-name==1.2.3"]</code>。每组依赖一个 Python 环境，首次使用时创建，也使用已安装的宿主框架。换一组依赖或卸载时删除旧环境。</td></tr>
 <tr><th scope="row"><code translate="no">operations</code></th><td>输入输出为 JSON Schema。只有 <code translate="no">agent: true</code> 能通过 Program 客户端调用。</td></tr>
 </tbody>
 </table>

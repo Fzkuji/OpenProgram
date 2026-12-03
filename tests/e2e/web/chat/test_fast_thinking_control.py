@@ -45,7 +45,7 @@ function App(){const[open,setOpen]=useState(false),[fast,setFast]=useState(false
 def test_actual_tier_survives_save_reload_and_assistant_render(tmp_path):
     import json
     from openprogram.runtime.conversation.turn_runtime.persistence import persist_assistant_message
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.event_parsing import extract_usage
     from openprogram.models.providers.types import Usage
     from openprogram.state.store.session.session_store import SessionStore

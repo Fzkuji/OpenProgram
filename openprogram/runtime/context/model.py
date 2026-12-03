@@ -3,14 +3,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from contextlib import ExitStack, contextmanager
-from contextvars import ContextVar
 from copy import deepcopy
 import inspect
 from typing import Any
 
+from openprogram.runtime.context.scope import _current_context
+
 UNSET = object()
 DELETE = object()
-_current: ContextVar[Context | None] = ContextVar("openprogram_context", default=None)
+_current = _current_context
 
 
 HISTORY_MODES = (None, "thread", "chat")
@@ -182,15 +183,37 @@ class Context(MutableMapping[str, Any]):
             if self.store is not None:
                 if not isinstance(self.store, SessionNodeWriter):
                     raise TypeError("Context store must be a SessionNodeWriter.")
-                if writer is not None and writer is not self.store:
+                if writer is not None and (
+                    writer is not self.store
+                    and (
+                        getattr(writer, "store", None) is not getattr(self.store, "store", None)
+                        or getattr(writer, "session_id", None) != getattr(self.store, "session_id", None)
+                    )
+                ):
                     raise ValueError("Context store differs from the active session writer.")
                 if writer is None:
                     writer = self.store
                     token = _store.set(writer)
                     stack.callback(_store.reset, token)
             if self.head_id is not None:
-                if writer is None or self.head_id not in writer.load().nodes:
+                if writer is None:
                     raise ValueError(f"Context head {self.head_id!r} does not exist.")
+                msg_exists = getattr(getattr(writer, "store", None), "message_exists", None)
+                sid = getattr(writer, "session_id", None)
+                head_ok: bool | None = None
+                if callable(msg_exists) and sid:
+                    try:
+                        if msg_exists(sid, self.head_id):
+                            head_ok = True
+                    except Exception:
+                        head_ok = None
+                if not head_ok:
+                    try:
+                        nodes = writer.load(frozen=False).nodes
+                    except TypeError:
+                        nodes = writer.load().nodes
+                    if self.head_id not in nodes:
+                        raise ValueError(f"Context head {self.head_id!r} does not exist.")
                 if not _call_id.get() and _forced_predecessor.get() != self.head_id:
                     token = _forced_predecessor.set(self.head_id)
                     stack.callback(_forced_predecessor.reset, token)

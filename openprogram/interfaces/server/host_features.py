@@ -89,9 +89,13 @@ def _clipboard() -> dict:
 def _background_browser() -> dict:
     from openprogram.host.resources import background_browser
     if background_browser.available():
+        missing = background_browser.missing_libraries()
+        if missing:
+            return {"available": False, "reason": background_browser.libraries_warning(missing)[0]}
         return {"available": True, "reason": ""}
     return {"available": False,
-            "reason": "No browser to start: install Playwright's Chromium, Google Chrome or Microsoft Edge."}
+            "reason": "No browser to start: download Chromium in Settings > Features, or install Google Chrome "
+                      "or Microsoft Edge."}
 
 
 def _worker_service() -> dict:

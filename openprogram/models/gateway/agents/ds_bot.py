@@ -9,6 +9,13 @@ and its new Bots start on that dsh's ``agent-default-model``, so that home is
 wired as ``~/.dsh`` is: OpenProgram's routes in each profile's patch list,
 the key in ``.env`` and dsh's key store, and the start. Its requests can't
 be told from dsh's, so it has no User-Agent of its own.
+
+The app is found wherever it is installed (``desktop_apps``: its bundle, on
+Windows its per-user installer's folder or the one registered under its
+guid), which alone tells DS Bot is here while its data folder can't be
+worked out. magpie's notice that DS Bot's web search has nothing to search
+with is never true here: a search the gateway is asked for is answered by
+OpenProgram's own web search, which always has a keyless engine.
 """
 from __future__ import annotations
 
@@ -16,12 +23,12 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from .base import Agent, App, Field, app_bundles, user_config_dir
+from .base import Agent, App, Field, user_config_dir
 from .dsh import Home, effort_field, notice_for
 from .model_rows import env_dir
 
 PROFILE = "ds-bot"
-APP = App("io.github.fei2411.dsbot", ("DS Bot.app", "DeepSeek Bot.app"))
+APP = App("io.github.fei2411.dsbot", ("DS Bot.app", "DeepSeek Bot.app"), win="DS Bot/DS Bot.exe", guid="32c46dfc-ed78-5d41-85a4-a3c7f083f2e0")
 
 
 def data_dir() -> Optional[Path]:
@@ -65,7 +72,9 @@ def profile_file(dir_: Path) -> Path:
 
 
 def _app() -> bool:
-    return bool(app_bundles(APP))
+    """The app is installed here (magpie ``HasApp``)."""
+    from .desktop_apps import installed
+    return installed(APP)
 
 
 def _notice() -> str:

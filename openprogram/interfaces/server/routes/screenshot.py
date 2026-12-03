@@ -23,19 +23,10 @@ MAX_EXCLUDED = 32
 
 
 def _local_owner(request: Request) -> JSONResponse | None:
-    from urllib.parse import urlsplit
-    from openprogram.host.security.backend_endpoint import is_loopback_host
+    from openprogram.interfaces.server.owner_auth import require_local_owner_request
     from openprogram.operations.self_update.control.projection import ProjectionAccessError
-    from .self_updates import require_owner
     try:
-        require_owner(request)
-        origin = request.headers.get("origin", "")
-        forwarded = any(key.lower() == "forwarded" or key.lower().startswith("x-forwarded-")
-                        for key in request.headers)
-        if (not request.client or not is_loopback_host(request.client.host)
-                or not is_loopback_host(request.url.hostname or "") or forwarded
-                or (origin and not is_loopback_host(urlsplit(origin).hostname or ""))):
-            raise ProjectionAccessError("Screenshots are taken on this computer.")
+        require_local_owner_request(request, message="Screenshots are taken on this computer.")
     except ProjectionAccessError:
         return JSONResponse({"error": "Screenshots are only available to the local owner on this computer."},
                             status_code=403)

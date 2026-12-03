@@ -179,6 +179,11 @@ EVENTS: dict[str, EventSpec] = {
         payload_doc="{session_id, tool, reason} — a delegated write-target "
                     "check denied access; fixed reason, no path or argument content",
     ),
+    "security.permission_denied": EventSpec(
+        kind="notify",
+        payload_doc="{session_id, tool, layer, reason_code} — a permission check "
+                    "refused a tool call; metadata only, no argument content",
+    ),
     "agents.listed": EventSpec(
         kind="notify",
         payload_doc="{sessions, branches} — an agent enumerated available "

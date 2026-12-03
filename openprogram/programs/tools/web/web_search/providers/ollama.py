@@ -89,7 +89,7 @@ class OllamaProvider:
             if status == 401:
                 raise RuntimeError(
                     "Ollama web search auth failed (401). Run `ollama signin` "
-                    "on the host or set OLLAMA_API_KEY."
+                    "on the host or add its key in Settings > Search."
                 ) from e
             if status == 403:
                 raise RuntimeError(

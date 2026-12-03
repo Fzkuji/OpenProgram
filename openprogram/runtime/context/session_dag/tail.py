@@ -52,8 +52,13 @@ def bounded_tail(graph: Any, read_ids: list[str], max_tokens: int) -> tuple[list
 
     def locate(node_id: str) -> tuple[str, str]:
         chain = [node_id]
+        seen = {node_id}
         while not is_top(graph.nodes[chain[-1]]):
-            chain.append(graph.nodes[chain[-1]].caller)
+            parent = graph.nodes[chain[-1]].caller
+            if parent in seen:
+                break
+            seen.add(parent)
+            chain.append(parent)
         owner = chain[-1]
         return owner, (chain[-2] if len(chain) > 1 else owner)
 

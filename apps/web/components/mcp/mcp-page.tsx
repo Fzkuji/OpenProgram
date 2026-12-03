@@ -23,6 +23,7 @@ import { jsonFetch, type HttpError } from "@/lib/net/fetch-client";
 import { useChanged } from "@/lib/net/ws/changes";
 import { isAbort, keep, lastKept, readKept, readUntilAnswered } from "@/lib/abilities/kept-read";
 
+import { BuiltinServers } from "./builtin-servers";
 import { CatalogPanel } from "./mcp-catalog-panel";
 import {
   DetailView,
@@ -352,6 +353,7 @@ export function McpPage({
               />
             </div>
             )}
+            <BuiltinServers filter={filterValue} />
             <div className="space-y-1">
             {/* Nothing until the first list arrives: an empty state then would be untrue. */}
             {!ready ? null : shownServers.length === 0 ? (
@@ -360,7 +362,7 @@ export function McpPage({
                 : <ManageEmptyState
                     compact
                     icon={<PlugZapIcon size={20} />}
-                    title={text("No MCP servers yet", "还没有 MCP 服务器")}
+                    title={text("No external MCP servers yet", "还没有外部 MCP 服务器")}
                     description={text("Add a server, or install one from Discover, to make its tools available.", "添加服务器，或在“发现”中安装，即可使用其工具。")}
                   />
             ) : (

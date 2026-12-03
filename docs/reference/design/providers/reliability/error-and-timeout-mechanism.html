@@ -66,8 +66,7 @@
 <p>boto3 blocks, so Bedrock reads on a thread of its own:</p>
 <ul>
 <li>The request and each event-stream read run there; each event is handed to the loop, so a stall never pauses other sessions.</li>
-<li>Closing the stream shuts its socket. botocore's own 60 s read timeout also applies to each read.</li>
-<li>The Bedrock SDK transport is disabled in the product until its network path is managed.</li>
+<li>Closing the stream shuts its socket. Each request goes through the managed transport, whose read timeout applies to each read (<code translate="no">managed_client.py</code>).</li>
 </ul>
 <p>A server-requested wait longer than <code translate="no">OPENPROGRAM_RETRY_AFTER_CAP_S</code> is not slept through: Gemini subscription fails at once with the rate-limit error, as <code translate="no">retry_stream</code> does.</p>
 <h2 id="resend">Re-sending a failed reply</h2>

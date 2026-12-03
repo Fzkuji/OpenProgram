@@ -639,7 +639,7 @@ def installed_builtins() -> set[str]:
 
 def record_builtins(agent_ids) -> None:
     """Remember ``agent_ids`` as installed built-ins (idempotent)."""
-    with _lock:
+    with configuration_lock():
         idx = _read_index()
         known = {str(agent_id) for agent_id in idx.get("builtins") or []}
         merged = sorted(known | {str(agent_id) for agent_id in agent_ids})

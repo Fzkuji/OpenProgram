@@ -3,6 +3,13 @@
 <h1>Engineering backlog</h1>
 <p>Proposals awaiting a decision. Delivery status: <a href="implementation-status.html">Implementation status and handoff</a>. Validate each against current source first; remove it once its decision is in its canonical design.</p>
 
+<h2 id="open-implementation-tasks">Open implementation and verification tasks</h2>
+<ol>
+<li><strong>Program dependencies.</strong> The shared checkout holds the uncommitted installer, CLI, tests and docs. The session reports that pip installation and conflict recovery passed. The layout test caught a missing module in its expected list. After correction, the rerun exited with code 137. Rerun layout and affected tests before committing. Choose between the two <a href="../runtime/programs/program-dependencies.html">dependency display designs</a>.</li>
+<li><strong>iOS navigation and TestFlight.</strong> The phone-telegram-native branch has 11 commits outside dev, including page transitions, scroll indicators, attachments and interrupted sends. The TestFlight archive log ends with <code translate="no">BUILD INTERRUPTED</code>. Resume the build, confirm the uploaded build is available, check transitions and scrollbar flicker on a phone, and integrate the verified changes into dev.</li>
+<li><strong>Sidebar activity indicator.</strong> The animation and element-count fixes are committed to dev. Two deployment checks stopped early, and the installed development build lacks the element-count fix. Run the scenario performance checks with both fixes, then verify the running indicator in the development app.</li>
+</ol>
+
 <h2 id="frontend-state-consolidation">Frontend state consolidation</h2>
 <p>Two state paths exist beside the store: untyped <code translate="no">window.dispatchEvent</code> events, and <code translate="no">apps/web/lib/net/ws/use-ws.ts</code> rebroadcasting store frames as CustomEvents (<code translate="no">op:dag-nodes</code>, <code translate="no">op:execution-update</code>, <code translate="no">op:job-status</code> and others). Review them together, along with module-level <code translate="no">runtimeState</code>.</p>
 
@@ -29,18 +36,14 @@
 <thead><tr><th scope="col">Area</th><th scope="col">Behavior to verify</th><th scope="col">Source or entry</th></tr></thead>
 <tbody>
 <tr><th scope="row">Command delivery</th><td>A closed WebSocket neither counts as success nor clears the draft</td><td><code translate="no">wsSend</code>, composer submit</td></tr>
-<tr><th scope="row">Slash commands</th><td>Opening <code translate="no">/</code> does not run compact; missing <code translate="no">/skill</code> names and <code translate="no">/task</code> prompts are rejected with feedback</td><td><code translate="no">slash-commands.ts</code></td></tr>
-<tr><th scope="row">Command menu</th><td>Closing animation neither consumes Return nor blocks history Up/Down; required arguments stay editable</td><td><code translate="no">selectSlashCommand</code>, composer key handlers</td></tr>
-<tr><th scope="row">Session requirement</th><td>Commands without a session give feedback instead of clearing input</td><td>Composer, slash commands</td></tr>
-<tr><th scope="row">Compaction</th><td>Busy, suggested, completed, failed and no-op are visible; reactive events get UI feedback</td><td><code translate="no">loop_runner.py</code>, <code translate="no">reactive.py</code>, <code translate="no">chat-handlers.ts</code></td></tr>
+<tr><th scope="row">Compaction</th><td>Busy, suggested, completed, failed and no-op are visible; reactive events get UI feedback</td><td><code translate="no">loop_runner.py</code>, <code translate="no">models/providers/failures/overflow.py</code>, <code translate="no">chat-handlers.ts</code></td></tr>
 <tr><th scope="row">Context history</th><td>Compaction keeps old turns and the DAG head; summary expansion verified visibly</td><td>Context details, transcript</td></tr>
-<tr><th scope="row">Help and doctor</th><td>Help exposes and focuses the command menu; doctor presents a result with and without a session</td><td><code translate="no">/help</code>, <code translate="no">/doctor</code></td></tr>
 <tr><th scope="row">Overlapping controls</th><td>Jump-to-latest and slash menu usable where they are; observe, not inferred from z-index</td><td>Chat UI</td></tr>
 <tr><th scope="row">Attachments</th><td>Unsupported or oversized files give explicit feedback</td><td><code translate="no">image-attach.ts</code></td></tr>
 <tr><th scope="row">Desktop startup</th><td>Window appears at its layout, not resizing from the corner</td><td>Installed desktop App</td></tr>
 <tr><th scope="row">CLI resume</th><td>Argument reaches the Ink runtime with the intended session</td><td><code translate="no">openprogram/interfaces/cli/ink.py</code>, <code translate="no">apps/cli/src/index.tsx</code></td></tr>
 <tr><th scope="row">SSO, speech, plugin isolation</th><td>Docs separate implemented methods and providers from unimplemented entries; community plugin execution matches its isolation contract</td><td><code translate="no">models/auth/methods/sso.py</code>, <code translate="no">interfaces/speech/text_to_speech.py</code>, plugin loader</td></tr>
-<tr><th scope="row">Function recovery</th><td>Same-frame resume differs from a sibling retry; indirect cycles follow the recursion policy</td><td><code translate="no">websocket_actions/chat/retry.py</code>, <code translate="no">agent/call_state.py</code></td></tr>
+<tr><th scope="row">Function recovery</th><td>Same-frame resume differs from a sibling retry; indirect cycles follow the recursion policy</td><td><code translate="no">websocket_actions/chat/retry.py</code>, <code translate="no">agent/scopes/state.py</code></td></tr>
 <tr><th scope="row">Function metadata</th><td>Dynamic metadata and literal source declarations follow the form contract</td><td>Function forms, metadata docs</td></tr>
 <tr><th scope="row">Distribution</th><td>Linux desktop artifacts, upgrade failure recovery, manual workflow publication and sandbox gates match the install docs</td><td>Installation, source upgrades, Workflow publishing</td></tr>
 <tr><th scope="row">Command registry</th><td>Duplicate names have a defined lookup order and an unambiguous menu</td><td><code translate="no">runCommand</code>, command menu</td></tr>

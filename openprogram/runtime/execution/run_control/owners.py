@@ -540,7 +540,7 @@ def mark_execution_terminal(
             return False
         if current == "cancelling":
             return False
-        if current not in _ACTIVE_STATUSES and current is not None:
+        if current not in _ACTIVE_STATUSES and current != "paused" and current is not None:
             return False
         store.update_node(
             session_id,

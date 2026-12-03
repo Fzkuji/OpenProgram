@@ -20,14 +20,15 @@ Both are best-effort and fully guarded: a project/git failure must never
 break a chat turn. Ad-hoc (default-project) sessions are no-ops — they
 have no bound directory, their entity memory is the session repo itself.
 
-**On by default.** When the agent edits files in a bound folder, the
-turn-end commit records them. If the folder isn't a git repo yet,
-auto-init turns it into one — safely: a baseline commit of the user's
-pre-existing files first (so agent commits are honest diffs, not a bulk
-"agent added your whole project"), and a refusal if a dep/build dir
-(node_modules, .venv, …) would bloat that first commit. Opt out via
-``project_auto_commit: false`` in ``~/.openprogram/config.json`` (or env
-``OPENPROGRAM_PROJECT_AUTOCOMMIT=0``).
+**Off by default (deprecated).** Prefer Shadow git (independent session store)
+so user repositories are not polluted with automatic commits. Re-enable only
+when explicitly desired via ``project_auto_commit: true`` in
+``~/.openprogram/config.json`` (or env ``OPENPROGRAM_PROJECT_AUTOCOMMIT=1``).
+If enabled on a folder that isn't a git repo yet, auto-init turns it into
+one — safely: a baseline commit of the user's pre-existing files first (so
+agent commits are honest diffs, not a bulk "agent added your whole
+project"), and a refusal if a dep/build dir (node_modules, .venv, …) would
+bloat that first commit.
 
 Rule B: when the session has an active git worktree, the agent's edits
 live in the worktree copy, so this yields entirely (the worktree has its

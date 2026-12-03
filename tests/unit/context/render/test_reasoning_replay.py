@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 
 from openprogram.models.providers.types import Context, TextContent, ThinkingContent, ToolCall
-from openprogram.runtime.agent import turn_request as agent_turn_request  # noqa: F401
+from openprogram.runtime.agent.turns import request as agent_turn_request  # noqa: F401
 from tests.support.codex_turns import (  # noqa: F401  (fixtures)
     _model_and_profile,
     _reply,

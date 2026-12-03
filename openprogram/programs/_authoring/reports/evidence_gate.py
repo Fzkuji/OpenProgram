@@ -93,7 +93,7 @@ class EvidenceGate:
         if self.primed:
             return
         self.primed = True
-        from openprogram.runtime.agent.runtime_scope import runtime_scope
+        from openprogram.runtime.agent.scopes.runtime import runtime_scope
         from openprogram.runtime.agent.runtime.shared import _run_async, _current_tool_policy
         from openprogram.runtime.permissions.attended import denied_ask_tools
         from openprogram.programs._authoring.reports import tool_port
@@ -116,7 +116,7 @@ class EvidenceGate:
         from uuid import uuid4
         from collections import deque
         from openprogram.runtime.agent.loop import _execute_tool_calls, _create_agent_stream
-        from openprogram.runtime.agent.call_state import _run_pre_invocation_hooks
+        from openprogram.runtime.agent.scopes.state import _run_pre_invocation_hooks
         from openprogram.host.cancellation import run_cancellation_check
         from openprogram.models.providers.http_transport.deadline import remaining
         from openprogram.models.providers.types import AssistantMessage, ToolCall

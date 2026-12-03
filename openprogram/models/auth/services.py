@@ -2,9 +2,8 @@
 
 A key is stored once, for the company that issued it (``store.company_keys``);
 where it can be used is the services' own business. A tool asks for its
-service's key here and never reads the process environment for it: the
-company's stored keys first, then the variables the service (or one of the
-company's ways) names, read where they are set and never written.
+service's key here from the company's stored keys. The profile imports
+recognized environment keys when it is first initialized.
 
 A company that also serves models shares its keys with its search: the
 MiniMax search reads MiniMax's keys, Kimi's search Moonshot AI's, so a key
@@ -13,7 +12,9 @@ added on the provider card works for the search too, and the other way round.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 
@@ -86,6 +87,24 @@ def save_setting(name: str, value: str) -> None:
 SERVICE_ONLY: frozenset[str] = frozenset(s.company for s in SERVICES if s.company == s.id)
 
 
+# A custom speech endpoint can have its own secret, separate from OpenAI's.
+SPEECH_KEYS = "speech"
+
+
+def speech_key_binding(root: Path) -> Optional[tuple[str, str]]:
+    """An owner's custom speech key name to capture when this profile starts."""
+    from openprogram.state.config import get_config_path, read_config_value
+    if get_config_path().parent.resolve() != root.resolve():
+        return None
+    cfg = read_config_value("tts")
+    if not isinstance(cfg, dict) or cfg.get("provider") not in {"openai", "elevenlabs", "playht"}:
+        return None
+    name = cfg.get("api_key_env")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name):
+        return None
+    return None if company_for_env_var(name) else (name, SPEECH_KEYS)
+
+
 def service(service_id: str) -> Service:
     return _BY_ID[service_id]
 
@@ -110,18 +129,6 @@ def company_for_env_var(name: str) -> Optional[str]:
     return company_for(provider)
 
 
-def _company_env_vars(company: str) -> list[str]:
-    """The key variables the company's ways read."""
-    from openprogram.models.auth.login.login_method_registry import companies, env_vars
-    for c in companies():
-        if c.id == company:
-            out: list[str] = []
-            for way in c.ways:
-                out.extend(n for n in env_vars(way.provider) if n not in out and "OAUTH" not in n.upper())
-            return out
-    return []
-
-
 def _first_usable(company: str, keys: list[dict]) -> str:
     """The first of ``keys``, in their stored order, that some way of the
     company has not refused (all of them refused: the first, so the service
@@ -139,34 +146,15 @@ def _first_usable(company: str, keys: list[dict]) -> str:
 
 
 def service_key(service_id: str) -> str:
-    """The key ``service_id`` sends now, or ``""``: the company's first
-    stored key, else the first variable set among the service's own and its
-    company's ways'."""
+    """The first usable key in the service's company store."""
     svc = _BY_ID[service_id]
     from .store import get_store
-    try:
-        keys = get_store().company_keys(svc.company)
-    except Exception:
-        keys = []
-    value = _first_usable(svc.company, keys)
-    if value:
-        return value
-    for name in svc.env_vars:
-        value = (os.environ.get(name) or "").strip()
-        if value:
-            return value
-    if svc.company in SERVICE_ONLY:
-        return ""  # no way of a company reads its key: the catalogue is not asked
-    for name in _company_env_vars(svc.company):
-        value = (os.environ.get(name) or "").strip()
-        if value:
-            return value
-    return ""
+    return _first_usable(svc.company, get_store().company_keys(svc.company))
 
 
 def key_for_env_var(name: str) -> str:
     """The key a variable name stands for: its company's stored key (a
-    service's, or a provider's through the request path), else the variable.
+    service's, or a provider's through the request path).
     A service setting's name gives the setting."""
     if name in SETTINGS:
         return setting(name)
@@ -181,15 +169,8 @@ def key_for_env_var(name: str) -> str:
             value = resolve_provider_key(provider)
         except Exception:
             value = None
-        if value and value != "<authenticated>":
-            return value
-    company = company_for_env_var(name)
-    if company:
-        from .store import get_store
-        value = _first_usable(company, get_store().company_keys(company))
-        if value:
-            return value
-    return (os.environ.get(name) or "").strip()
+        return value if value and value != "<authenticated>" else ""
+    return ""
 
 
 def stored_key(name: str) -> str:

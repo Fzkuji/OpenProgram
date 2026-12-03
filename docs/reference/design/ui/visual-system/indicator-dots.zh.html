@@ -18,5 +18,18 @@
 
 <p class="note">使用方：<code translate="no">cards/attach-card.tsx</code>、输入框环境行、右侧栏运行面板、<code translate="no">lib/runtime-bridge/ui.ts</code> 和 DAG 渲染器（<code translate="no">dag/render/agents.ts</code>、<code translate="no">dag/graph/nodes.css</code>）。</p>
 
+<h2 id="turning-marks">旋转标记</h2>
+<p>转圈的标记由 HTML 元素旋转，不转 svg：Chromium 在主线程上旋转 SVG 元素。</p>
+<table class="stack">
+<thead><tr><th scope="col">标记</th><th scope="col">旋转的元素</th></tr></thead>
+<tbody>
+<tr><th scope="row">侧边栏运行标记</th><td>一个 span，用圆环遮罩裁出颜色：每行不多加元素</td></tr>
+<tr><th scope="row"><code translate="no">ui/spinner.tsx</code>、连接中的机器、Office 安装</th><td>包住 svg 的 span</td></tr>
+<tr><th scope="row">压缩中的上下文圆环</th><td>包住 svg 的 <code translate="no">.context-ring-turn</code></td></tr>
+<tr><th scope="row">实测，Electron 45，1.5 秒</th><td>svg：样式重算 180 次；span：3 次</td></tr>
+<tr><th scope="row">防回退</th><td><code translate="no">apps/web/tests/ui/spin-on-html.test.mjs</code></td></tr>
+</tbody>
+</table>
+
 <h2 id="implementation-status">实现状态</h2>
 <p>已实现。不再有其他圆点类。</p>

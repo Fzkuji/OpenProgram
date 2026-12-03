@@ -84,6 +84,28 @@ _SECRET_NAME = re.compile(
 _CHAR_DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom",
                  "/dev/tty")
 
+# Privileged local agent/daemon UNIX sockets that would let a sandboxed process
+# act on host containers or agent keys even when file writes are confined.
+_PRIVILEGED_DAEMON_SOCKET_REGEX = (
+    r"(/docker\.sock|/podman\.sock|/containerd\.sock|/S\.gpg-agent|/ssh-agent\.sock)$"
+)
+_LINUX_DAEMON_SOCKETS = (
+    "/var/run/docker.sock",
+    "/run/docker.sock",
+    "/var/run/podman/podman.sock",
+    "/run/containerd/containerd.sock",
+)
+
+
+def _blocked_daemon_sockets(policy: SandboxPolicy) -> list[str]:
+    """Host UNIX sockets that a non-escalated sandbox should mask/deny."""
+    paths: list[str] = []
+    if "SSH_AUTH_SOCK" not in policy.pass_env:
+        sock = os.environ.get("SSH_AUTH_SOCK", "").strip()
+        if sock:
+            paths.append(os.path.realpath(sock))
+    return paths
+
 # Node needs hardware sysctls during startup; uname-based Python tooling
 # needs these four stable kernel names.  A blanket sysctl grant also exposes
 # unrelated kernel state, while a blanket mach-lookup grant makes services
@@ -978,6 +1000,15 @@ def _seatbelt_profile(cwd: str, policy: SandboxPolicy, *, private_tmp: bool = Fa
             lines.append(f'(allow network-outbound (remote tcp "localhost:{proxy_port}"))')
         else:
             lines.append("(allow network*)")
+    protect = not protected_writes.lifted(policy.writable_roots)
+    if protect and policy.network and policy.network_domains is None:
+        lines.append(
+            f'(deny network-outbound (remote unix-socket (regex #"{_PRIVILEGED_DAEMON_SOCKET_REGEX}")))'
+        )
+        for sock_path in _blocked_daemon_sockets(policy):
+            lines.append(
+                f'(deny network-outbound (remote unix-socket (literal {_sbpl_str(sock_path)})))'
+            )
     # Deny rules last — SBPL takes the last match, so these have to come
     # after the blanket read and write grants above.
     for rx in _regexes_for(policy.deny_read):
@@ -986,7 +1017,6 @@ def _seatbelt_profile(cwd: str, policy: SandboxPolicy, *, private_tmp: bool = Fa
         # Otherwise a denied path is still probeable by unlinking it:
         # the error distinguishes "exists" from "no such file".
         lines.append(f'(deny file-write-unlink (regex #"{lit}"))')
-    protect = not protected_writes.lifted(policy.writable_roots)
     if protect:
         for rx in _regexes_for(tuple(tree + "/**" for tree in protected_writes.home_trees())):
             lit = rx.replace('"', '\\"')
@@ -1073,6 +1103,10 @@ def _bwrap_args(command: str, cwd: str, policy: SandboxPolicy, *,
     for path in (*_concrete_paths(policy.deny_write), *names):
         if os.path.exists(path):
             args += ["--ro-bind", path, path]
+    if protect:
+        for sock in (*_LINUX_DAEMON_SOCKETS, *_blocked_daemon_sockets(policy)):
+            if os.path.exists(sock):
+                args += ["--ro-bind", "/dev/null", sock]
     args += ["--", "/bin/bash", "-c", command]
     return args
 

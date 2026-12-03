@@ -129,7 +129,7 @@ export function ChannelsSection() {
 
   // Pairing codes arrive from outside (a sender messages the bot), so access
   // is read again on every visit; the kept list shows meanwhile.
-  useEffect(() => { void revalidateSettings(CHANNEL_ACCESS_URL); }, []);
+  useEffect(() => { void revalidateSettings(CHANNEL_ACCESS_URL, 15_000); }, []);
   useEffect(() => { void refreshStatuses(accounts, false); }, [accounts, refreshStatuses]);
 
   // After a change (add/delete account, add/remove binding, approve a sender).

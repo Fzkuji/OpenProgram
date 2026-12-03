@@ -20,8 +20,9 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from . import appdb
-from .base import Agent, App, Wiring, mac_app_removed, user_config_dir
+from .base import Agent, App, Wiring, user_config_dir
 from .cindy import gateway_root
+from .desktop_apps import removed as app_removed
 
 SCHEME = "aionui://add-provider?"
 APP = App("com.aionui.app", ("AionUi.app",))
@@ -55,6 +56,6 @@ def agent() -> Agent:
     return Agent(
         id="aionui", name="AionUi", icon="aionui", kind="app", fields=[],
         path=folder, dir=folder, wire=lambda at: [],
-        detect_only=True, detect=lambda: (folder() / "aionui").is_dir() and not mac_app_removed(APP),
+        detect_only=True, detect=lambda: (folder() / "aionui").is_dir() and not app_removed(APP),
         link=link, added=lambda at: _status.read(folder() / "aionui" / "aionui-backend.db", gateway_root(at)),
     )

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.models.providers.types import AgentTool, AgentToolResult
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
 from openprogram.runtime.permissions.policy import permission_decision
 
@@ -131,7 +131,7 @@ def test_the_tool_list_of_a_turn_is_not_cut_by_its_starting_mode():
 
 def test_a_saved_rule_does_not_put_unrestricted_back_inside_the_grant(owner, monkeypatch):
     from openprogram.programs.tools.computer_use.computer_use.code_mode import calls as code
-    from openprogram.runtime.agent import turn_request
+    from openprogram.runtime.agent.turns import request as turn_request
     from openprogram.runtime.permissions.modes import PermissionRules
 
     calls = []
@@ -197,7 +197,7 @@ class _SessionRow:
 @pytest.mark.parametrize("row,project,before", [
     ({}, "ask", "ask"),
     ({"permission_mode": "ask"}, None, "ask"),
-    ({}, None, "bypass"),
+    ({}, None, "auto"),
     ({}, "plan", None),
 ])
 def test_picking_plan_remembers_the_mode_a_conversation_inherited(monkeypatch, row, project, before):

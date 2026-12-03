@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
+import logging
+import os
 import re
 import time
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
-import logging
+from urllib.parse import urlparse
 
 from openprogram.models.usage.probe_log import KIND_CREDENTIAL, probe
 
@@ -207,6 +209,15 @@ def _is_no_balance(status: int, body: str) -> bool:
     return is_billing_exhausted(body)
 
 
+def _is_invalid_google_key(status: int, body: str) -> bool:
+    """Google AI Studio and Vertex AI return HTTP 400 with ``API_KEY_INVALID``
+    for a malformed or rejected API key."""
+    if status != 400:
+        return False
+    low = (body or "").lower()
+    return "api key not valid" in low or "api_key_invalid" in low
+
+
 # auth-only HTTP probe
 def _http_get(
     url: str, *, headers: dict | None = None, params: dict | None = None,
@@ -323,7 +334,7 @@ def _interpret(
     if _is_not_available(status, body):
         return _result(provider_id, NOT_AVAILABLE, kind=kind, via=via, http_status=status,
                        latency_ms=latency, detail=_NOT_AVAILABLE_DETAIL)
-    if status in (401, 403):
+    if status in (401, 403) or _is_invalid_google_key(status, body):
         # The provider's own reason ("This API key has expired") says more
         # than the status does.
         return _result(provider_id, INVALID_CREDENTIAL, kind=kind, via=via,
@@ -359,8 +370,15 @@ def _layer1_probe(provider_id: str, kind: str, api_key: str, base: str | None,
                         timeout=timeout, configured_url=base)
         return _interpret(provider_id, kind, res, via="GET /v1/models")
     if kind == "google_query":
-        res = _http_get("https://generativelanguage.googleapis.com/v1beta/models",
-                        params={"key": api_key, "pageSize": 1}, timeout=timeout)
+        from openprogram.host.security.url_policy import normalize_origin
+        if base and normalize_origin(base) != "https://generativelanguage.googleapis.com":
+            url = base.rstrip("/") + "/models"
+            configured_url = base
+        else:
+            url = "https://generativelanguage.googleapis.com/v1beta/models"
+            configured_url = None
+        res = _http_get(url, params={"key": api_key, "pageSize": 1}, timeout=timeout,
+                        configured_url=configured_url)
         return _interpret(provider_id, kind, res, via="GET /v1beta/models")
     # openai_bearer (default)
     res = _http_get(base.rstrip("/") + "/models",
@@ -403,7 +421,7 @@ def _layer2_response(
     if _is_not_available(status, text):
         return _result(provider_id, NOT_AVAILABLE, kind=kind, via=via, http_status=status,
                        latency_ms=latency, model=model, detail=_NOT_AVAILABLE_DETAIL)
-    if status in (401, 403):
+    if status in (401, 403) or _is_invalid_google_key(status, text):
         return _result(provider_id, INVALID_CREDENTIAL, kind=kind, via=via,
                        http_status=status, latency_ms=latency, model=model,
                        detail=_with_reason(f"Key rejected (HTTP {status}).", text))
@@ -524,10 +542,15 @@ def _layer2_ping(provider_id: str, kind: str, api_key: str, base: str | None,
 
     if kind == "google_query":
         mid = model[7:] if model.startswith("models/") else model
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{mid}:generateContent"
-        )
+        if base and normalize_origin(base) != "https://generativelanguage.googleapis.com":
+            url = base.rstrip("/") + f"/models/{mid}:generateContent"
+            configured_url = base
+        else:
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{mid}:generateContent"
+            )
+            configured_url = None
         res = _layer2_post(
             url,
             headers={"Content-Type": "application/json"},
@@ -536,13 +559,13 @@ def _layer2_ping(provider_id: str, kind: str, api_key: str, base: str | None,
                 "generationConfig": {"maxOutputTokens": 4},
             },
             timeout=timeout,
-            configured_url=None,
+            configured_url=configured_url,
             params={"key": api_key},
         )
         if res is None:
             return _result(
                 provider_id, UNKNOWN, kind=kind, model=model,
-                detail="Request failed for generativelanguage.googleapis.com",
+                detail=f"Request failed for {normalize_origin(url)}",
             )
         status, text, latency = res
         return _layer2_response(
@@ -782,6 +805,253 @@ def _maybe_layer2_usable(
     return ping
 
 
+_VERTEX_EXCLUDED_TOKENS = ("image", "tts", "embedding", "live", "nano-banana")
+
+
+def _is_vertex_candidate(provider_id: str, model_id: str) -> bool:
+    low = model_id.lower()
+    if provider_id == "google-vertex-anthropic":
+        return "claude" in low
+    return low.startswith("gemini-") and not any(tok in low for tok in _VERTEX_EXCLUDED_TOKENS)
+
+
+def _vertex_catalog_sort_key(provider_id: str, model_id: str) -> tuple[int, ...]:
+    low = model_id.lower()
+    if provider_id == "google-vertex-anthropic":
+        return (0 if "haiku" in low else 1,)
+    is_preview = 1 if "preview" in low else 0
+    tier = 0 if "flash-lite" in low else 1 if "flash" in low else 2
+    return (is_preview, tier)
+
+
+def _vertex_ping_models(provider_id: str, model: str | None) -> list[str]:
+    """Return up to two active candidate models for a Vertex validation probe."""
+    if model:
+        return [model]
+    candidates: list[str] = []
+    try:
+        from openprogram.models.providers import get_models
+        for m in get_models(provider_id):
+            mid = getattr(m, "id", None)
+            if mid and _is_vertex_candidate(provider_id, mid):
+                candidates.append(mid)
+    except Exception:
+        _log.debug("enabled models unavailable for %s", provider_id, exc_info=True)
+
+    try:
+        from openprogram.models.listing.listing import list_models_for_provider
+        rows = [
+            (str(row.get("id")), str(row.get("release_date") or ""))
+            for row in list_models_for_provider(provider_id, cached_only=True)
+            if isinstance(row, dict) and row.get("id") and _is_vertex_candidate(provider_id, str(row.get("id")))
+        ]
+        rows.sort(key=lambda item: item[1], reverse=True)
+        rows.sort(key=lambda item: _vertex_catalog_sort_key(provider_id, item[0]))
+        candidates.extend(mid for mid, _ in rows)
+    except Exception:
+        _log.debug("model listing unavailable for %s", provider_id, exc_info=True)
+
+    if not candidates:
+        candidates.extend(
+            ["claude-haiku-4-5@20251001"]
+            if provider_id == "google-vertex-anthropic"
+            else ["gemini-3.5-flash-lite", "gemini-3-flash-preview"]
+        )
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for mid in candidates:
+        if mid not in seen:
+            seen.add(mid)
+            deduped.append(mid)
+            if len(deduped) >= 2:
+                break
+    return deduped
+
+
+def _vertex_ping_model(provider_id: str, model: str | None) -> str:
+    return _vertex_ping_models(provider_id, model)[0]
+
+
+def _is_vertex_model_not_found(url: str, status: int, body: str) -> bool:
+    """True when an official Vertex host rejected the model id (after authenticating)."""
+    if status != 404:
+        return False
+    host = (urlparse(url).hostname or "").lower()
+    if host != "aiplatform.googleapis.com" and not host.endswith(".aiplatform.googleapis.com"):
+        return False
+    return "publisher model" in (body or "").lower()
+
+
+def _probe_vertex_candidates(
+    provider_id: str,
+    candidates: list[str],
+    timeout: float,
+    build_request: Any,
+) -> CredentialResult:
+    from openprogram.host.security.url_policy import normalize_origin
+
+    for idx, ping_model in enumerate(candidates):
+        url, headers, json_body, configured_url, via = build_request(ping_model)
+        res = _layer2_post(
+            url,
+            headers=headers,
+            json_body=json_body,
+            timeout=timeout,
+            configured_url=configured_url,
+        )
+        if res is None:
+            return _result(
+                provider_id, UNKNOWN, kind="google_vertex",
+                detail=f"Request failed for {normalize_origin(url)}",
+            )
+        status, text, latency = res
+        if status == 404 and idx + 1 < len(candidates):
+            continue
+        if _is_vertex_model_not_found(url, status, text):
+            return _result(
+                provider_id,
+                VALID_MODEL_UNAVAILABLE,
+                kind="google_vertex",
+                via=via,
+                http_status=status,
+                latency_ms=latency,
+                model=ping_model,
+                detail=_with_reason(f"Key accepted; model {ping_model} not found on Vertex (HTTP 404).", text),
+            )
+        return _layer2_response(provider_id, "google_vertex", via, ping_model, status, text, latency)
+    return _result(provider_id, UNKNOWN, kind="google_vertex", detail="No Vertex probe model available.")
+
+
+def _vertex_adc_token() -> tuple[str | None, str | None]:
+    """Acquire and refresh a GCP ADC bearer token for Vertex AI validation."""
+    try:
+        import google.auth
+        from google.auth.transport.requests import Request
+
+        creds, _project = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+        if not creds.valid or not creds.token:
+            creds.refresh(Request())
+        return (creds.token or None, None if creds.token else "ADC returned no token")
+    except Exception as exc:
+        return (None, str(exc))
+
+
+def _validate_google_vertex(
+    provider_id: str,
+    *,
+    api_key: str | None,
+    model: str | None,
+    timeout: float,
+    base_url: str | None,
+) -> CredentialResult:
+    """Validate Google Vertex AI via Express Mode API key or GCP ADC."""
+    base = (base_url or "").strip() or None
+    if base is None:
+        try:
+            from openprogram.models.providers.settings.storage import _resolve_base_url
+            base = (_resolve_base_url(provider_id) or "").strip() or None
+        except Exception:
+            base = None
+
+    if api_key is None:
+        from openprogram.models.auth.env_api_keys import resolve_provider_key
+        api_key = resolve_provider_key(provider_id)
+
+    candidates = _vertex_ping_models(provider_id, model)
+
+    if api_key and api_key != "<authenticated>" and provider_id == "google-vertex":
+        token_ctx = _KEY_IN_CHECK.set(api_key)
+        try:
+            host_base = (base or "https://aiplatform.googleapis.com/v1beta1").rstrip("/")
+            return _probe_vertex_candidates(
+                provider_id,
+                candidates,
+                timeout,
+                lambda ping_model: (
+                    f"{host_base}/publishers/google/models/{ping_model}:generateContent",
+                    {"Content-Type": "application/json", "x-goog-api-key": api_key},
+                    {
+                        "contents": [{"role": "user", "parts": [{"text": "PING"}]}],
+                        "generationConfig": {"maxOutputTokens": 4},
+                    },
+                    host_base,
+                    "POST /v1beta1/publishers/google/models:generateContent",
+                ),
+            )
+        finally:
+            _KEY_IN_CHECK.reset(token_ctx)
+
+    if api_key == "<authenticated>":
+        project = (
+            os.environ.get("GOOGLE_CLOUD_PROJECT")
+            or os.environ.get("GCLOUD_PROJECT")
+            or os.environ.get("GOOGLE_VERTEX_PROJECT")
+            or ""
+        ).strip()
+        location = (
+            os.environ.get("GOOGLE_CLOUD_LOCATION")
+            or os.environ.get("GOOGLE_VERTEX_LOCATION")
+            or ""
+        ).strip()
+        if not project or not location:
+            return _result(
+                provider_id, MISSING, kind="google_vertex",
+                detail="Set GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION for Vertex AI ADC.",
+            )
+        bearer, err = _vertex_adc_token()
+        if not bearer:
+            return _result(
+                provider_id, INVALID_CREDENTIAL, kind="google_vertex",
+                detail=f"Google ADC authentication failed: {err or 'no token'}",
+            )
+        version = "v1" if provider_id == "google-vertex-anthropic" else "v1beta1"
+        if base:
+            host = base.rstrip("/")
+        elif location == "global":
+            host = f"https://aiplatform.googleapis.com/{version}"
+        else:
+            host = f"https://{location}-aiplatform.googleapis.com/{version}"
+
+        def _build_adc_request(ping_model: str) -> tuple[str, dict[str, str], dict[str, Any], str, str]:
+            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {bearer}"}
+            if provider_id == "google-vertex-anthropic":
+                return (
+                    f"{host}/projects/{project}/locations/{location}/publishers/anthropic/models/{ping_model}:rawPredict",
+                    headers,
+                    {
+                        "anthropic_version": "vertex-2023-10-16",
+                        "max_tokens": 4,
+                        "messages": [{"role": "user", "content": "PING"}],
+                    },
+                    host,
+                    "POST /v1/publishers/anthropic/models:rawPredict",
+                )
+            return (
+                f"{host}/projects/{project}/locations/{location}/publishers/google/models/{ping_model}:generateContent",
+                headers,
+                {
+                    "contents": [{"role": "user", "parts": [{"text": "PING"}]}],
+                    "generationConfig": {"maxOutputTokens": 4},
+                },
+                host,
+                "POST /v1beta1/publishers/google/models:generateContent",
+            )
+
+        return _probe_vertex_candidates(provider_id, candidates, timeout, _build_adc_request)
+
+    if provider_id == "google-vertex-anthropic":
+        detail = ("No GCP ADC configured — set GOOGLE_CLOUD_PROJECT, "
+                  "GOOGLE_CLOUD_LOCATION and run `gcloud auth application-default login`.")
+    else:
+        detail = ("No Vertex AI API key or GCP ADC configured — add a Vertex API key, "
+                  "or set GOOGLE_CLOUD_PROJECT, GOOGLE_CLOUD_LOCATION and run "
+                  "`gcloud auth application-default login`.")
+    return _result(provider_id, MISSING, kind="google_vertex", detail=detail)
+
+
 # public API
 @probe(KIND_CREDENTIAL)
 def validate_credential(
@@ -803,6 +1073,10 @@ def validate_credential(
 
     if kind == "oauth":
         return _oauth_check(provider_id, kind)
+    if kind == "google_vertex":
+        return _validate_google_vertex(
+            provider_id, api_key=api_key, model=model, timeout=timeout, base_url=base_url,
+        )
     if kind == "cloud":
         return _result(provider_id, NOT_APPLICABLE, kind=kind,
                        detail=("Cloud credential (SigV4 / ADC / deployment-keyed) — not "
@@ -847,10 +1121,10 @@ def _validate_key(provider_id: str, kind: str, api_key: str, *, model: str | Non
             return hit
 
     base = None
-    if kind in ("openai_bearer", "openrouter_key", "anthropic_compat"):
+    if kind in ("openai_bearer", "openrouter_key", "anthropic_compat", "google_query"):
         from openprogram.models.providers.settings.storage import _resolve_base_url
         base = base_url or _resolve_base_url(provider_id)
-        if not base:
+        if not base and kind != "google_query":
             return _result(provider_id, UNKNOWN, kind=kind, detail=NO_BASE_URL)
 
     if model is not None:

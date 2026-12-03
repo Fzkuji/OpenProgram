@@ -323,7 +323,7 @@ def test_legacy_totals_migrate_without_assigning_past_requests(runtime):
 @pytest.mark.parametrize("mid_turn", [False, True])
 def test_canonical_turn_freezes_actual_execution_and_mid_turn_goal(runtime, tmp_path, monkeypatch, mid_turn):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.execution import ExecutionStore, AttemptStore
     from openprogram.runtime.execution.driver import DriverRegistry
     from openprogram.runtime.execution.control import RuntimeControlService

@@ -47,11 +47,11 @@ openprogram logs tail runtime    # worker、runtime 或 ink</code></pre>
 <h2 id="providers">Provider</h2>
 <details id="no-provider">
 <summary>Provider 没被检测到，或 "No provider available"</summary>
-<pre translate="no"><code>openprogram providers            # 凭据，含环境变量里的 key
+<pre translate="no"><code>openprogram providers            # 已保存的凭据
 openprogram providers discover   # Codex、GitHub CLI 和 Qwen CLI 的登录
 openprogram providers doctor     # 过期、刷新、冷却、冲突
 openprogram setup                # 重新运行向导</code></pre>
-<p>环境中的 key 只有在服务启动的环境里设置了才算数：<a href="GETTING_STARTED.zh.html#env-key">环境中已有 key</a>。</p>
+<p>如果首次设置后才在 shell 中设置了密钥，见<a href="GETTING_STARTED.zh.html#env-key">环境中已有 key</a>。</p>
 </details>
 <details>
 <summary>同一 provider 有多个账户或密钥</summary>
@@ -89,7 +89,7 @@ openprogram setup                # 重新运行向导</code></pre>
 </details>
 <details>
 <summary>为什么 release 下载较大</summary>
-<p>包含托管 Python 和 Playwright Chromium，不包含 PyTorch 或 EasyOCR。正常安装不再单独下载产品组件。</p>
+<p>包含托管 Python，不包含 PyTorch、EasyOCR 和浏览器：<a href="../install/install.zh.html#included-product-and-additional-extensions">一个版本包含什么</a>。</p>
 </details>
 
 <h2 id="extending">扩展</h2>
@@ -99,7 +99,7 @@ openprogram setup                # 重新运行向导</code></pre>
 </details>
 <details id="browser-extensions">
 <summary>Chrome 或 Edge 浏览器扩展</summary>
-<p>不支持：商店页面作为普通网页打开，没有安装按钮、CRX 下载、导入或扩展管理器。Electron/Chromium 只支持部分 Chrome Extensions API，OpenProgram 不为此维护分支。随附的 Playwright Chromium 只是自动化后端，不是 Browser Pane。</p>
+<p>不支持：商店页面作为普通网页打开，没有安装按钮、CRX 下载、导入或扩展管理器。Electron/Chromium 只支持部分 Chrome Extensions API，OpenProgram 不为此维护分支。在功能里下载的 Chromium 只是自动化后端，不是 Browser Pane。</p>
 <p>要扩展 OpenProgram 本身：<a href="../capabilities/plugins.zh.html">插件</a>、Skill、MCP 服务器、Program 或 agent 工具。</p>
 </details>
 

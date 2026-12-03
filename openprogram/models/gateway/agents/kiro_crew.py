@@ -33,7 +33,11 @@ how to install it when it isn't there, and installs nothing.
 Connecting keeps the harness Kiro Crew is set to when it is one of these,
 and connects that agent too, on the model picked here, when it isn't yet;
 disconnecting takes that agent off again only when this connect is what put
-it on. On a harness OpenProgram doesn't wire (KAS, kiro-cli, deepseek) it
+it on and the user hasn't disconnected it since (magpie ``kiroCrewUserLeft``:
+connected again after, it is theirs and stays on), and puts back the
+agent's own OpenProgram settings (its model in OpenProgram's chats, on or
+off) as the user had them before (magpie keeps the user's own earlier
+disconnect of it). On a harness OpenProgram doesn't wire (KAS, kiro-cli, deepseek) it
 picks the first connected one, one whose adapter is here first. A harness
 set in ``config.local.json`` is the user's: nothing is written over it.
 """
@@ -46,7 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .base import Agent, App, Field, Wiring, Write, app_bundles, find_tool
+from .base import Agent, App, Field, Wiring, Write, find_tool
 
 BACKEND = "agent.acp_backend"
 MEMBER = "agent.member_acp_backend"
@@ -202,9 +206,17 @@ def finds(harness: Harness, user_home: Optional[Path] = None, getenv: Callable[[
 has_adapter: Callable[[Harness], bool] = finds
 
 
+#: The mark in a joined agent's own stash record that Kiro Crew's connect
+#: put it on. Disconnecting that agent forgets its record and the mark with
+#: it, so a mark gone says the user disconnected it themselves since
+#: (magpie ``kiroCrewUserLeft``); a reconnect, a rewire or a reseat keeps it.
+JOINED_BY = "joined_by"
+
+
 def _join(agent_id: str, model: str) -> bool:
     """Connect a registry agent on ``model`` for Kiro Crew; False for one not
     here (magpie ``kiroCrewJoin``)."""
+    from .. import stash
     from . import find
     from .engine import connect
     from .lifecycle import options_for
@@ -213,7 +225,42 @@ def _join(agent_id: str, model: str) -> bool:
         return False
     connect(agent.id, {"model": model}, options=options_for(agent.id))
     _harness_setting(agent, model)
+    stash.update(agent.id, **{JOINED_BY: "kiro_crew"})
     return True
+
+
+def _still_joined(agent_id: str) -> bool:
+    """The agent Kiro Crew's connect put on is still on from that connect:
+    the user hasn't disconnected it since."""
+    from .. import stash
+    try:
+        return (stash.entry(agent_id) or {}).get(JOINED_BY) == "kiro_crew"
+    except stash.StashUnreadable:
+        return False
+
+
+#: Whether the joined agent is still on from Kiro Crew's connect; a module value for tests.
+still_joined: Callable[[str], bool] = _still_joined
+
+
+def _settings_before(agent_id: str) -> dict[str, Any]:
+    """A harness agent's own OpenProgram settings as they are before it is
+    joined (its model and whether it runs on the gateway); ``{}`` for an
+    agent with none."""
+    from . import find
+    agent = find(agent_id)
+    if agent is None or not agent.harness:
+        return {}
+    from openprogram.state.settings import setting_value
+    try:
+        return {"model": setting_value(f"harnesses.{agent.id}.model") or "",
+                "terminal": bool(setting_value(f"harnesses.{agent.id}.terminal"))}
+    except KeyError:
+        return {}
+
+
+#: What a harness agent's settings were before it was joined; a module value for tests.
+settings_before: Callable[[str], dict[str, Any]] = _settings_before
 
 
 def _harness_setting(agent: Agent, model: str) -> None:
@@ -230,42 +277,68 @@ def _harness_setting(agent: Agent, model: str) -> None:
 join: Callable[[str, str], bool] = _join
 
 
-def _leave(agent_id: str) -> None:
-    """Take the agent connected along with Kiro Crew off again (magpie ``kiroCrewLeave``)."""
+def _leave(agent_id: str, before: dict[str, Any]) -> None:
+    """Take the agent connected along with Kiro Crew off again, its own
+    OpenProgram settings as they were before (magpie ``kiroCrewLeave``):
+    the model the user had there stays theirs, unless they picked another
+    since, and it is on or off as it was."""
     from . import find
     from .engine import disconnect
     agent = find(agent_id)
     if agent is None or not wired(agent.id):
         return
+    record = _record_of(agent.id)
     disconnect(agent.id)
-    _harness_setting(agent, "")
+    # A join recorded before the Codex client split may still own a saved
+    # conversation preference. A new desktop join has no such snapshot.
+    legacy_codex = agent.id == "codex" and "terminal" in before
+    if not agent.harness and not legacy_codex:
+        return
+    if not before:
+        _harness_setting(agent, "")
+        return
+    from openprogram.state.settings import set_setting, setting_value
+    joined_on = str((record.get("values") or {}).get("model") or "")
+    if setting_value(f"harnesses.{agent.id}.model") == joined_on and before.get("model") != joined_on:
+        set_setting(f"harnesses.{agent.id}.model", before.get("model") or "")
+    set_setting(f"harnesses.{agent.id}.terminal", bool(before.get("terminal")))
 
 
-leave: Callable[[str], None] = _leave
+def _record_of(agent_id: str) -> dict[str, Any]:
+    from .. import stash
+    try:
+        return stash.entry(agent_id) or {}
+    except stash.StashUnreadable:
+        return {}
 
 
-def _pick(at: Wiring) -> tuple[Harness, bool]:
+leave: Callable[[str, dict[str, Any]], None] = _leave
+
+
+def _pick(at: Wiring) -> tuple[Harness, dict[str, Any] | None]:
     """The harness to run: the one asked for; else the one Kiro Crew is set
     to when it is one of OpenProgram's, connected now if it isn't yet
-    (joined); else the first connected, one whose adapter is here first."""
+    (joined: the agent's own settings before, ``None`` for none joined);
+    else the first connected, one whose adapter is here first."""
     from .engine import AgentConfigError
     asked = at.values.get("harness", "")
     if asked:
         harness = harness_of(asked)
         if harness is None or not wired(harness.agent):
             raise AgentConfigError("that harness isn't connected to OpenProgram: connect it first")
-        return harness, False
+        return harness, None
     current = harness_of(backend())
     if current is not None:
         if wired(current.agent):
-            return current, False
+            return current, None
+        before = settings_before(current.agent)
         if join(current.agent, at.model):
-            return current, True
+            return current, before
     ready = connected()
     if not ready:
         raise AgentConfigError("Kiro Crew runs on a harness: connect Codex, Claude Code, OpenCode, Pi or Goose "
                                "to OpenProgram first, then connect Kiro Crew")
-    return next((h for h in ready if has_adapter(h)), ready[0]), False
+    return next((h for h in ready if has_adapter(h)), ready[0]), None
 
 
 def _wire(at: Wiring) -> list[Write]:
@@ -274,9 +347,13 @@ def _wire(at: Wiring) -> list[Write]:
         raise AgentConfigError("Kiro Crew's config.local.json sets its harness, and that wins over config.json: "
                                "OpenProgram leaves it alone. Change agent.acp_backend there, or take it out, "
                                "then connect again")
-    harness, joined = _pick(at)
-    if joined:
+    # a config.json that can't be written is said before a harness is
+    # joined for it (magpie takes a joined harness off again then)
+    _read(config_path())
+    harness, before = _pick(at)
+    if before is not None:
         at.record["joined"] = harness.agent
+        at.record["joined_before"] = before
     sets: dict[str, Any] = {BACKEND: harness.id}
     if harness.dispatch:
         sets[MEMBER] = harness.id
@@ -284,9 +361,21 @@ def _wire(at: Wiring) -> list[Write]:
 
 
 def _on_route(_folder: Path, connected_now: bool, record: dict[str, Any]) -> None:
+    """Disconnected: the agent this connect put on goes off again, unless
+    the user has disconnected it themselves since, which makes it theirs."""
     joined = record.get("joined")
-    if not connected_now and isinstance(joined, str) and joined:
-        leave(joined)
+    if not connected_now and isinstance(joined, str) and joined and still_joined(joined):
+        leave(joined, dict(record.get("joined_before") or {}))
+
+
+def _joined_now() -> str:
+    """The agent Kiro Crew's connect put on, while it is still on from it."""
+    from .. import stash
+    try:
+        joined = (stash.entry("kiro_crew") or {}).get("joined")
+    except stash.StashUnreadable:
+        return ""
+    return joined if isinstance(joined, str) and joined and still_joined(joined) else ""
 
 
 def _on() -> Optional[Harness]:
@@ -302,16 +391,11 @@ def _on() -> Optional[Harness]:
 
 
 def _notice() -> str:
-    from .. import stash
     harness = _on()
     if harness is None:
         return PINNED if pinned() else ""
     notes = ["Kiro Crew takes the new harness for new sessions; sessions already open keep theirs."]
-    try:
-        joined = (stash.entry("kiro_crew") or {}).get("joined")
-    except stash.StashUnreadable:
-        joined = None
-    if joined == harness.agent:
+    if _joined_now() == harness.agent:
         notes.append(f"Kiro Crew runs on {harness.name}, so OpenProgram connected {harness.name} too; "
                      "turning Kiro Crew off disconnects it again.")
     if harness.adapter and not has_adapter(harness):
@@ -323,9 +407,10 @@ def _notice() -> str:
 def _detect() -> bool:
     """Its app, or its command where its installer puts it; never ~/.kiro
     alone, which is Kiro's and kiro-cli's."""
+    from .desktop_apps import installed
     user = Path.home()
     venv = user / ".kirocrew-app" / ".venv"
-    return bool(app_bundles(APP)) or (venv / "bin" / "kirocrew").is_file() or (
+    return installed(APP) or (venv / "bin" / "kirocrew").is_file() or (
         sys.platform == "win32" and (venv / "Scripts" / "kirocrew.exe").is_file())
 
 
@@ -340,5 +425,5 @@ def agent() -> Agent:
         kind="app", protocol="openai-responses", bin="kirocrew", path=config_path,
         fields=[Field("model", "Model"),
                 Field("harness", "Harness", quiet=True, options=_harness_options)],
-        wire=_wire, on_route=_on_route, notice=_notice, detect=_detect, before_copy=True,
+        wire=_wire, on_route=_on_route, notice=_notice, notice_off=_notice, detect=_detect, before_copy=True,
     )

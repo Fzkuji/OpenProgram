@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import atexit
 
 import pytest
-from openprogram.runtime.agent import turn_request as agent_turn_request
+from openprogram.runtime.agent.turns import request as agent_turn_request
 
 
 @pytest.fixture

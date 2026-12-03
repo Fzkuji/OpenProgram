@@ -564,6 +564,15 @@ def create_custom_provider(
             validate_local_url(base_url)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
+        remote: dict[str, Any] = {}
+    else:
+        # another computer's OpenProgram: its gateway, every API at its
+        # address (models/gateway/remote_openprogram.py)
+        from openprogram.models.providers.catalog import remote_port
+        remote = remote_port.describe(base_url)
+        if remote.get("error"):
+            return {"ok": False, "error": remote["error"]}
+        base_url = remote.get("base_url") or base_url
     with _cache_lock:
 
         def create(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -609,14 +618,23 @@ def create_custom_provider(
                 "base_url": base_url,
                 "models": [],
             }
+            if remote.get("kind"):
+                cfg[pid]["kind"] = remote["kind"]
             return {
                 "ok": True,
                 "id": pid,
                 "label": cfg[pid]["label"],
                 "base_url": base_url,
+                **({"kind": remote["kind"]} if remote.get("kind") else {}),
             }
 
-        return _update_providers_cfg(create)
+        result = _update_providers_cfg(create)
+    if result.get("ok") and remote.get("kind"):
+        # a paired computer's address: its device credential opens its
+        # gateway, so no key is copied by hand
+        from openprogram.models.providers.catalog import remote_port
+        remote_port.added(result["id"], remote)
+    return result
 
 
 def delete_custom_provider(provider_id: str) -> dict[str, Any]:

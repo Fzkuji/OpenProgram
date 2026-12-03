@@ -228,13 +228,13 @@ def test_aionui_has_and_rereads_on_change(tmp_path) -> None:
 def test_aionui_detect(state, monkeypatch) -> None:
     from openprogram.models.gateway.agents import aionui
     monkeypatch.setattr(aionui, "user_config_dir", lambda: state / "cfg")
-    monkeypatch.setattr(aionui, "mac_app_removed", lambda *apps: False)
+    monkeypatch.setattr(aionui, "app_removed", lambda app: False)
     assert not aionui.agent().installed()
     (state / "cfg" / "AionUi").mkdir(parents=True)
     assert not aionui.agent().installed()  # Electron's folder alone, before its database folder
     (state / "cfg" / "AionUi" / "aionui").mkdir()
     assert aionui.agent().installed()
-    monkeypatch.setattr(aionui, "mac_app_removed", lambda *apps: True)
+    monkeypatch.setattr(aionui, "app_removed", lambda app: True)
     assert not aionui.agent().installed()
 
 
@@ -270,7 +270,7 @@ def test_cherry_studio_unreadable_and_moved_user_data(state, monkeypatch) -> Non
     home = state / "home"
     default = state / "cfg" / "CherryStudio"
     monkeypatch.setattr(cherry_studio, "user_config_dir", lambda: state / "cfg")
-    monkeypatch.setattr(cherry_studio, "mac_app_removed", lambda *apps: False)
+    monkeypatch.setattr(cherry_studio, "app_removed", lambda app: False)
     status = cherry_studio.Status()
     assert status.read(home, GW) == (False, True) and not cherry_studio.agent().installed()
     (default / "Local Storage").mkdir(parents=True)  # 1.x only: no database to read

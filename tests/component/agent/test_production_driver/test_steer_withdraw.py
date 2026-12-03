@@ -8,7 +8,7 @@ from ._support import AttemptStore, _admitted, threading
 
 def _running_turn(tmp_path, execution_id):
     from openprogram.models.providers.types import Model
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.execution.control import RuntimeControlService

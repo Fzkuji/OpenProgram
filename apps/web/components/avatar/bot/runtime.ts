@@ -8,6 +8,7 @@ import { BOT_SHAPES, DEFAULT_BOT_SHAPE, type BotShape } from "./catalog";
 export interface BotRuntime {
   mountAvatar: typeof mountAvatar;
   definition(shape: string): AvatarDefinition;
+  renderStill: typeof import("open-bot-avatar").renderAvatarSvg;
   /** Prepare a shape's volume, the renderer's costly first step for it
    *  (./warm.ts spreads these out). */
   prepare(shape: string): void;
@@ -36,6 +37,7 @@ export function loadBotRuntime(): Promise<BotRuntime> {
     const definition = (shape: string) => byId.get(shape as BotShape) ?? fallback;
     ready = {
       mountAvatar: dom.mountAvatar,
+      renderStill: core.renderAvatarSvg,
       definition,
       // The renderer keeps a prepared shape for the page's life; drawing it
       // once still is what prepares it.

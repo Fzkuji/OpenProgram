@@ -9,9 +9,10 @@ model on the provider's ``openai-completions`` at the gateway's ``/v1``: a
 model's own api and baseUrl, which Pi reads but Pencil's editor never
 writes, are left out. Each model carries every field Pencil writes for one,
 Pi's defaults where nothing better is known (a 128K window, 16K out) and no
-cost. The model is picked in Pencil's agent composer, not in a file, so
-connecting puts OpenProgram's models in that picker; the user's other
-providers stay as they are. Its requests carry a key that names Pencil, as
+cost. The model is picked in Pencil's agent composer, not in a file, so the
+row is a switch: on puts the models picked for Pencil (its Models field) in
+that picker; the user's other providers stay as they are. Pencil reads them
+at start-up, so the restart it needs is said after turning it off too. Its requests carry a key that names Pencil, as
 its User-Agent isn't known.
 """
 from __future__ import annotations
@@ -20,7 +21,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .base import Agent, Field, Wiring, Write
+from . import context_cap
+from .base import Agent, Wiring, Write
+from .model_rows import listed, listed_field
 from .pi_like import PROVIDER_ID, model_entry, read_doc, theirs_kept
 
 
@@ -35,10 +38,10 @@ def config_path() -> Path:
 def provider_block(at: Wiring) -> dict[str, Any]:
     """OpenProgram's provider in Pencil's models.json (magpie ``pencilProviderJSON``)."""
     models = []
-    for row in at.models:
+    for row in listed(at.values, at.models):
         entry = model_entry(row, at, native=False)
         entry.setdefault("input", ["text"])
-        entry.setdefault("contextWindow", 128000)
+        entry.setdefault("contextWindow", context_cap.unknown_window(128000))
         entry.setdefault("maxTokens", min(16384, entry["contextWindow"]))
         entry["cost"] = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
         entry["compat"] = {}
@@ -72,8 +75,11 @@ def _notice() -> str:
 def agent() -> Agent:
     return Agent(
         id="pencil", name="Pencil", icon="pencil", aliases=("pen.dev", "pen-dev", "pendev"), kind="app",
-        protocol="openai-chat", dir=folder, path=config_path, fields=[Field("model", "Model")],
-        named_key=True, wire=_wire, notice=_notice,
+        protocol="openai-chat", dir=folder, path=config_path,
+        # a switch: the model is picked in Pencil's composer, which lists the
+        # models picked for it here (magpie's provider field, ListsModels)
+        fields=[listed_field()],
+        named_key=True, wire=_wire, notice=_notice, notice_off=_notice,
         # ~/.pencil once it has run, else its app; no command: `pencil` and
         # `pen` are common names
         detect=lambda: folder().is_dir() or _app(), detect_only=True,

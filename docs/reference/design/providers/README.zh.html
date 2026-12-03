@@ -5,7 +5,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">当前设计</th></tr></thead>
 <tbody>
-<tr><th scope="row">厂商</th><td>每个厂商一个适配目录，在 <code translate="no">openprogram/models/providers/adapters/</code> 下，由 <code translate="no">provider.json</code> 声明模型、线路 API 和登录方式。包括 Anthropic、OpenAI、Google Gemini、Amazon Bedrock、Azure OpenAI、xAI、DeepSeek、Mistral、Groq、OpenRouter、GitHub Copilot 等，以及本地的 Ollama、LM Studio、vLLM、llama.cpp。</td></tr>
+<tr><th scope="row">厂商</th><td>每个厂商一个适配目录，在 <code translate="no">openprogram/models/providers/adapters/</code> 下，由 <code translate="no">provider.json</code> 声明模型、线路 API 和登录方式。包括 Anthropic、OpenAI、Google Gemini、Amazon Bedrock（运行时和 Mantle）、Azure OpenAI、xAI、DeepSeek、Mistral、Groq、OpenRouter、GitHub Copilot 等，以及本地的 Ollama、LM Studio、vLLM、llama.cpp。</td></tr>
 <tr><th scope="row">请求</th><td>运行时交来完整的 <code translate="no">Context</code>（system、messages、tools）。适配器翻译成线路请求，并应用该厂商的提示缓存。上层不知道厂商格式。</td></tr>
 <tr><th scope="row">Key</th><td>每个 provider 一个有序的 key 和登录列表。对话固定用一个；被限流或被拒时换到下一个。</td></tr>
 <tr><th scope="row">失败</th><td>所有错误映射到同一分类，按类别重试或故障转移，受超时约束，以结构化错误到达界面。</td></tr>

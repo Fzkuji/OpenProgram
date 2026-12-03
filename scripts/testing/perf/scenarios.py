@@ -34,7 +34,7 @@ CPU_THROTTLE = 4
 VIEWPORT = {"width": 1512, "height": 900}
 CHROMIUM_ARGS = ["--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests,"
                  "PrivateNetworkAccessSendPreflights", "--js-flags=--expose-gc"]
-SETTINGS_TABS = ["general", "appearance", "providers", "usage", "memory", "machines", "versions",
+SETTINGS_TABS = ["general", "features", "appearance", "providers", "usage", "memory", "machines", "versions",
                  "browser", "channels", "harnesses", "import", "keyboard", "search", "voice"]
 # Shell routes opened by the route scenarios; Settings and the chat have their own.
 PAGE_ROUTES = ["agents", "applications", "chats", "functions", "history", "mcp", "memory", "pending",
@@ -85,6 +85,8 @@ class Page:
     backend: Backend
     world: World
     results: dict = field(default_factory=dict)
+    # Per step: the requests, socket actions and storage keys behind its counts.
+    details: dict = field(default_factory=dict)
     trace: list = field(default_factory=list)
 
     # -- page state -------------------------------------------------------
@@ -133,6 +135,7 @@ class Page:
                 load: bool = False) -> dict:
         """``load``: the action opens a new document, measured from its navigation start."""
         before = EMPTY if load else self.snapshot()
+        keys_before = 0 if load else self.page.evaluate("() => (window.__opPerf.storageKeys || []).length")
         started = time.monotonic()
         self.trace_start()
         if not load:
@@ -149,6 +152,8 @@ class Page:
         record["dom_nodes"] = self.page.evaluate("() => document.getElementsByTagName('*').length")
         record["wall_ms"] = round(wall)
         self.results[name] = record
+        self.details[name] = dict(self.backend.requests_since(started), storage=self.page.evaluate(
+            "n => (window.__opPerf.storageKeys || []).slice(n)", keys_before))
         return record
 
     # -- actions -----------------------------------------------------------------
@@ -372,4 +377,5 @@ def run_flow(flow: str, scale: str, out: Path, headless: bool = True) -> dict:
             raise
         finally:
             browser.close()
-    return {"results": state.results, "page_errors": errors, "unhandled": sorted(backend.unhandled)}
+    return {"results": state.results, "details": state.details, "page_errors": errors,
+            "unhandled": sorted(backend.unhandled)}

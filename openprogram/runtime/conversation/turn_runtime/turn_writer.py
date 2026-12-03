@@ -91,7 +91,7 @@ def beside_conversation(req: Any) -> bool:
     background check-in or a person's turn on a branch that is not the
     selected one. Neither sets the conversation's status, unread dot, head,
     model, token count or title, or replies to its channel."""
-    from openprogram.runtime.agent.turn_request import owns_conversation_effects
+    from openprogram.runtime.agent.turns.request import owns_conversation_effects
     return not owns_conversation_effects(req)
 
 
@@ -138,7 +138,7 @@ class TurnWriter:
         messages go under that branch's tip (``prep._own_branch_tip``) and
         carry that branch's record; written as a head move they would each
         open a new branch beside the selected one."""
-        from openprogram.runtime.agent.turn_request import _InheritParent
+        from openprogram.runtime.agent.turns.request import _InheritParent
         branch = getattr(self.req, "branch_id", None)
         if not branch or not isinstance(getattr(self.req, "branch_from", None), _InheritParent):
             return False

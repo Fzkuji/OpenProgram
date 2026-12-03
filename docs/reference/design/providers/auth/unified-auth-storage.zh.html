@@ -10,7 +10,7 @@
 <tr><th scope="row"><code translate="no">github-copilot</code></th><td><code translate="no">device_code</code></td><td>副本</td><td>OpenProgram</td></tr>
 <tr><th scope="row"><code translate="no">xai-subscription</code></th><td><code translate="no">pkce_oauth</code>、<code translate="no">import_from_cli</code>（<code translate="no">~/.grok/auth.json</code>）、<code translate="no">paste_token</code></td><td>存储</td><td>视方式而定</td></tr>
 <tr><th scope="row"><code translate="no">anthropic</code></th><td><code translate="no">api_key</code></td><td>副本</td><td>无。订阅凭据会被拒绝。</td></tr>
-<tr><th scope="row"><code translate="no">gemini-subscription</code></th><td><code translate="no">import_from_cli</code>（<code translate="no">~/.gemini/oauth_creds.json</code>）</td><td>委托指针</td><td>外部 CLI；过期时 <code translate="no">gemini auth login</code></td></tr>
+<tr><th scope="row"><code translate="no">gemini-subscription</code></th><td><code translate="no">pkce_oauth</code>，或 <code translate="no">import_from_cli</code>（<code translate="no">~/.gemini/oauth_creds.json</code>）</td><td>副本，或委托指针</td><td>OAuth 副本由 OpenProgram 刷新；导入指针由外部 CLI 刷新</td></tr>
 <tr><th scope="row">其他 key 供应商</th><td><code translate="no">api_key</code></td><td>副本</td><td>无</td></tr>
 </tbody>
 </table>
@@ -27,7 +27,7 @@
 </table>
 <p class="note"><code translate="no">methods/cli_import.py</code> 有 <code translate="no">mode="link"</code>（默认）和 <code translate="no">mode="copy"</code>，后者生成可写、归存储所有的 <code translate="no">oauth</code> 凭据。</p>
 <h2>登录注册表</h2>
-<p><code translate="no">auth/login/login_method_registry.py</code> 是唯一的 <code translate="no">provider → [method]</code> 表；第一项为默认，CLI、网页、TUI 都按它显示。处理器在 <code translate="no">auth/methods/</code> 和 <code translate="no">auth/login/</code>。Google Code-Assist OAuth 内嵌 OpenProgram 不能分发的 client secret，所以该供应商保持委托；Anthropic 没有公开第三方 OAuth client。</p>
+<p><code translate="no">auth/login/login_method_registry.py</code> 是唯一的 <code translate="no">provider → [method]</code> 表；第一项为默认，CLI、网页、TUI 都按它显示。处理器在 <code translate="no">auth/methods/</code> 和 <code translate="no">auth/login/</code>。Anthropic 没有公开第三方 OAuth client。</p>
 <p>每种方式带中英文的标题和一行说明，导入还写明它读取的文件；网页的接入对话框据此列出各种接入方式。</p>
 <h2 id="refresh">刷新</h2>
 <p>refresh token 会轮换：第一个用掉它的持有者拿到新的一对，之后再用旧的会被拒绝（<code translate="no">invalid_grant</code>），这个持有者就被登出。所以同一时间只有一个进程花掉 refresh token，每个进程拿到锁后先重读登录。</p>

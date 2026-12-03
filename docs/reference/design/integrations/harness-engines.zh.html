@@ -170,7 +170,6 @@
 <tbody>
 <tr><th scope="row">为什么用默认设置文件</th><td>它的 ACP 服务只有选了登录方式才能打开保存的会话。ACP 的 <code translate="no">authenticate</code> 会把选择写进用户的 <code translate="no">~/.gemini/settings.json</code>（换方式时还会清掉缓存的 Google 登录），所以不用；改由最低一层设置来选，用户自己的文件不动。</td></tr>
 <tr><th scope="row">重放</th><td>0.71 起重放在打开会话的回答之前，更早的版本在回答之后。提示要等更新停一会儿再发，只有重放才会发的用户消息和已完成的工具调用直接丢掉。</td></tr>
-<tr><th scope="row">终端接到网关时</th><td>终端里的 Gemini CLI 接到 OpenProgram 网关时（<a href="model-gateway.zh.html#registry">模型网关</a>），这里的对话仍用用户原来的设置：进程拿回原来的地址和密钥，再加 OpenProgram 自己的系统设置文件（<code translate="no">GEMINI_CLI_SYSTEM_SETTINGS_PATH</code>）放回原来的登录方式和模型。</td></tr>
 <tr><th scope="row">它自己的对话</th><td>Gemini CLI 写明了会话存在哪里，但没有写明格式，所以不同步到这里。</td></tr>
 </tbody>
 </table>
@@ -284,6 +283,8 @@
 <tr><th scope="row">Cursor 和 Hermes</th><td>Cursor 的智能体对话（编辑器里的和 <code translate="no">cursor-agent</code> 的，<code translate="no">cursor.py</code>）和 Hermes Agent 的（<code translate="no">hermes.py</code>）也这样进来，按 magpie 的读法。<code translate="no">cursor-agent</code> 的对话和 Hermes 的对话在它们的智能体里接着聊（<a href="#cursor">Cursor 和 Hermes</a>）；编辑器里的对话 <code translate="no">cursor-agent</code> 接不上，用 OpenProgram 自己的引擎</td><td>magpie</td></tr>
 <tr><th scope="row">互不重复</th><td>引擎在这里新建或分叉的会话不会再作为另一个对话导入。引擎正在跑一轮的会话，等这一轮结束再读；还在写入的，停几秒后再读。App 里回退时，这里已有的内容不变。App 后来生成的标题会替换最初的标题，除非这里改过名</td><td>Codex 的自有轮次 id</td></tr>
 <tr><th scope="row">App 轮次的去处</th><td>DeepSeek Harness、Antigravity、Hermes 或 <code translate="no">cursor-agent</code> 的引擎在这里新建的会话里，App 之后的轮次接到持有它的对话里；Claude Code 的分叉开头复制了这里已有的轮次，不读。显示的是另一个分支时，接在这个线程自己的分支上，显示的分支不变</td><td>Codex 在这里开的线程</td></tr>
+<tr><th scope="row">出站归档同步</th><td>由 <code translate="no">harnesses.sync_archive</code> 控制（<code translate="no">runtime/harnesses/archive_sync.py</code>）：Codex 走 <code translate="no">thread/archive</code> 与 <code translate="no">thread/unarchive</code> RPC；Antigravity App 运行中走 <code translate="no">UpdateConversation</code>；Claude Desktop 与 DeepSeek Harness 空闲时分别更新 <code translate="no">local_*.json</code> 与 <code translate="no">workspace.json</code>。CLI、Cursor 与 Hermes 仅本地归档</td><td>T3 Code</td></tr>
+<tr><th scope="row">入站归档与重试</th><td>Antigravity App（<code translate="no">conversations_fts.archived</code>）与 Cursor 编辑器（<code translate="no">composerData.isArchived</code>）连同 Codex、Claude Desktop 与 DeepSeek 支持入站归档同步。待同步的出站状态会阻止 <code translate="no">app_removals</code> 回弹，并在巡检周期自动重试</td><td>T3 Code</td></tr>
 <tr><th scope="row">历史页</th><td>和 OpenProgram 的对话混在一起，每行同样的标；有别的智能体的对话时出现“来源”筛选</td><td>T3 Code</td></tr>
 </tbody>
 </table>

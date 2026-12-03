@@ -15,6 +15,9 @@ export type ProgramExplorerEntry = {
   /** Applications whose setting the host tracks. */
   enabled?: boolean;
   title?: string;
+  /** The title and description in Chinese, when the application gives them. */
+  title_zh?: string;
+  description_zh?: string;
   application_id?: string;
   /** Installed packages: load state, error, and what to do next. */
   load_state?: "loaded" | "pending" | "error";

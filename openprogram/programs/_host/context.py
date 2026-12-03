@@ -206,7 +206,7 @@ class ProgramContext:
                 return None
             return str(verdict) if verdict else None
 
-        dispose = get_event_bus().subscribe_gate(event_type, decide)
+        dispose = get_event_bus().subscribe_gate(event_type, decide, name=f"plugin:{self.name}")
         self._record("gates", event_type)
         return self.effect(dispose, f"gate {event_type}")
 

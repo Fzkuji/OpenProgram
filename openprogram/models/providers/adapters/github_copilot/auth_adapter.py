@@ -20,9 +20,8 @@ transparently inside :mod:`providers.shared.github_copilot_headers`
 lived api_token is never persisted in the credential store, only the
 long-lived GitHub token is.
 
-A GitHub token can also be pasted (:func:`import_pasted_token`) or read from
-``COPILOT_GITHUB_TOKEN`` / ``GH_TOKEN`` / ``GITHUB_TOKEN``, which show as
-read-only credential rows (``models/auth/store.py`` ``env_rows``).
+A GitHub token can also be pasted (:func:`import_pasted_token`) or imported at profile initialization
+from ``COPILOT_GITHUB_TOKEN``, ``GH_TOKEN``, or ``GITHUB_TOKEN``.
 """
 from __future__ import annotations
 

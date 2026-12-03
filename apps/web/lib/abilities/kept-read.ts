@@ -22,6 +22,14 @@ export function keep<T>(key: string, value: T): void {
   kept.set(key, value);
 }
 
+/** Forget one kept answer and cancel any pending retry for it. */
+export function forgetKey(key: string): void {
+  kept.delete(key);
+  const entry = retries.get(key);
+  if (entry?.timer) clearTimeout(entry.timer);
+  retries.delete(key);
+}
+
 /** Forget every kept answer (tests). */
 export function forgetKept(): void {
   kept.clear();

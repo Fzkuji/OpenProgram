@@ -29,12 +29,16 @@ Disconnecting puts back each stashed value whose key still holds what
 OpenProgram wrote; a key changed since is the user's and stays. A parent
 object OpenProgram had to add goes again once it is empty, a file that was
 not there before goes again once nothing is left in it, and a copy taken
-whole is put back where what is left reads the same.
+whole is put back where what is left reads the same. The agent is then
+marked disconnected here (``marks.py``) until its next connect: its row
+says what to do now it is off (``Agent.notice_off``) and offers a restart
+of an app still running on what it read before.
 """
 from __future__ import annotations
 
 import copy
 import hashlib
+import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,6 +47,8 @@ from typing import Any, Optional
 from .. import edit, stash
 from ..edit import ConfigText, ConfigUnreadable, get_path
 from .base import ROOT, Agent, AppGone, Wiring, Write
+
+_log = logging.getLogger(__name__)
 
 
 class AgentConfigError(Exception):
@@ -466,11 +472,16 @@ def _keep_live(agent: Agent, kept: dict[str, Any]) -> None:
 def connect(agent_id: str, values: dict[str, str], *, options: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Point the agent's own config at the gateway with ``values`` (field → model ref)."""
     agent = _find(agent_id)
+    linked = _linked(agent)
     picks = {key: strip_ref(value) for key, value in (values or {}).items() if strip_ref(value or "")}
     if agent.link is not None:
         raise AgentConfigError(f"{agent.name} takes OpenProgram only through its own import link")
     if agent.field("model") is not None and not picks.get("model"):
         raise AgentConfigError("pick a model first")
+    hook = agent.pick_own
+    if hook is not None and picks.get("model") and hook(picks["model"]):
+        # one of the agent's own models: it is off OpenProgram and set there
+        return status(agent.id)
     kept_keys = [f.key for f in agent.fields if f.kept]
     if kept_keys:
         # the user's own choices outlive disconnecting (magpie Field.Own)
@@ -501,6 +512,8 @@ def connect(agent_id: str, values: dict[str, str], *, options: Optional[dict[str
             stash.update(agent.id, at=time.time())
         stash.update(agent.id, values=picks, address=context.worker, key=key_mark(context.key), **context.record)
         stash.keep_take_out(agent.id, None)  # on OpenProgram again: nothing left to take out
+        from . import marks
+        marks.forget_disconnected(agent.id)  # its off-state advice goes with the change
     except (ConfigUnreadable, stash.StashUnreadable) as exc:
         raise AgentConfigError(f"{exc}; it was left unchanged") from exc
     if not was and agent.on_route is not None:
@@ -509,13 +522,13 @@ def connect(agent_id: str, values: dict[str, str], *, options: Optional[dict[str
         except AgentConfigError:
             # the route could not be taken (Claude Science's daemon would not
             # start): what was written goes again, the agent stays off
-            disconnect(agent.id)
+            disconnect(agent.id, mark=False)
             raise
     # a choice its files don't carry (agy's fast tools) is a change too
     repicked = was and dict(previous.get("values") or {}) != picks
     if (changed or not was or repicked) and agent.after is not None:
         agent.after(True, stash.entry(agent.id) or {})
-    return status(agent.id)
+    return _with_linked(status(agent.id), linked)
 
 
 def set_kept(agent_id: str, picks: dict[str, str]) -> dict[str, Any]:
@@ -794,13 +807,35 @@ def _picked_ours(doc: Any, pick: dict[str, Any]) -> bool:
     return present and matches(value, {"": pick.get("want")})
 
 
-def disconnect(agent_id: str) -> dict[str, Any]:
-    """Put back the values OpenProgram replaced, except ones changed since."""
+def disconnect(agent_id: str, *, mark: bool = True) -> dict[str, Any]:
+    """Put back the values OpenProgram replaced, except ones changed since.
+
+    The agent is then marked disconnected here, with the time (magpie
+    ``disconnectedKey``): its row shows its off-state advice
+    (``Agent.notice_off``) and offers a restart of an app still on what it
+    read before, until it is connected again. A quit putting it back
+    (``mark=False``, ``lifecycle.restore_on_quit``) leaves no mark, which
+    would keep the next start from connecting it again."""
     agent = _find(agent_id)
     try:
         record = stash.entry(agent.id)
         if record is None:
+            if agent.on is not None and agent.on():
+                # on through agents of the user's own it runs (Orca): only
+                # their rows take it off (magpie FollowsError)
+                from .along import follows
+                refused = follows(agent)
+                if refused:
+                    raise AgentConfigError(refused)
+            if agent.wired is not None and agent.live is not None and agent.wired():
+                # on with no record of OpenProgram's (a source added by hand):
+                # taken out as it is (magpie Unwire of an unwired agent)
+                agent.live.disconnect({})
+                if mark:
+                    from . import marks
+                    marks.mark_disconnected(agent.id, time.time())
             return status(agent.id)
+        linked = _linked(agent)
         formats = _formats(agent, record)
         if agent.live is not None:
             try:
@@ -840,13 +875,16 @@ def disconnect(agent_id: str) -> dict[str, Any]:
         if agent.unwired is not None:
             agent.unwired(record)
         stash.forget(agent.id)
+        if mark:
+            from . import marks
+            marks.mark_disconnected(agent.id, time.time())
     except (ConfigUnreadable, stash.StashUnreadable) as exc:
         raise AgentConfigError(f"{exc}; the original settings are kept to restore later") from exc
     if agent.on_route is not None:
         agent.on_route(agent.path().parent, False, record)
     if agent.after is not None:
         agent.after(False, record)
-    return status(agent.id)
+    return _with_linked(status(agent.id), linked)
 
 
 def _shared_record(agent_id: str, path: str) -> Optional[dict[str, Any]]:
@@ -950,14 +988,115 @@ def _field_row(f: Any) -> dict[str, Any]:
         row["withCatalog"] = True
     if f.options is not None:
         try:
-            row["options"] = [{"value": value, "label": label} for value, label in f.options()]
+            row["options"] = [{"value": option[0], "label": option[1], **({"note": option[2]} if len(option) > 2 and option[2] else {})}
+                              for option in f.options()]
         except Exception:  # noqa: BLE001 - a choice that cannot be listed now offers none
             row["options"] = []
     return row
 
 
+def _runner_agents() -> list[Agent]:
+    """The agents that run others on those agents' own settings (``along.RUNNERS``: Orca)."""
+    import importlib
+    from .along import RUNNERS
+    out = []
+    for agent_id in list(RUNNERS):
+        try:
+            out.append(importlib.import_module(f"{__package__}.{agent_id}").agent())
+        except (ImportError, AttributeError):
+            continue
+    return out
+
+
+def _linked(agent: Agent) -> Any:
+    """What switching ``agent`` can switch along with it, as it is before the
+    change (magpie ``LinkedOf``); ``None`` when that can't be read."""
+    from .along import linked_of
+    try:
+        return linked_of(agent, _runner_agents())
+    except Exception:  # noqa: BLE001 - nothing linked is said, the change goes on
+        return None
+
+
+def _with_linked(result: dict[str, Any], linked: Any) -> dict[str, Any]:
+    """``result`` with what switched along with the change added to its
+    notice (magpie ``withLinked``: "Orca runs Codex on Codex's own settings,
+    so Orca is off OpenProgram too")."""
+    said = linked.said() if linked is not None else ""
+    if said:
+        result["notice"] = f"{result.get('notice') or ''} {said}".strip()
+    return result
+
+
+def _along(agent: Agent) -> list[str]:
+    """The names of what ``agent``'s disconnect takes off OpenProgram with it
+    (magpie ``Along``), for its row to say before it is turned off."""
+    from .along import RUNNERS, along, ran_by
+    if not RUNNERS:
+        return []
+    try:
+        return [other.name for other in along(agent, ran_by(_runner_agents()))]
+    except Exception:  # noqa: BLE001 - said as nothing rather than failing the row
+        return []
+
+
+def changed_at(agent_id: str) -> Optional[float]:
+    """When OpenProgram last changed what the agent's app reads at start: its
+    last connect's write, or its disconnect here (magpie ``AppBehind``'s
+    ``Wired() || Disconnected()``); ``None`` for neither. The Antigravity
+    app also reads agy's sign-in at start, so a switch of agy's account
+    counts for it (magpie ``AgySwitchedAt``), whichever is later."""
+    from . import marks
+    record = stash.entry(agent_id)
+    at = record.get("at") if record is not None else marks.disconnected_at(agent_id)
+    if agent_id == "antigravity":
+        from .agy_accounts import switched_at
+        switched = switched_at()
+        if switched is not None:
+            stamp = switched.timestamp()
+            at = stamp if at is None else max(float(at), stamp)
+    return at
+
+
+def _applied(agent: Agent, record: Optional[dict[str, Any]]) -> bool:
+    """Whether the row is connected: its record here, or what the agent says
+    where that isn't it (``Agent.on``: Orca; ``Agent.wired``: a source the
+    user added by hand, magpie ``Wired``)."""
+    if agent.on is not None:
+        return bool(agent.on())
+    if record is not None:
+        return True
+    if agent.wired is not None:
+        try:
+            return bool(agent.wired())
+        except Exception:  # noqa: BLE001 - not known to be on
+            return False
+    return False
+
+
+def _desktop_copy(agent: Agent, result: dict[str, Any], record: Optional[dict[str, Any]]) -> None:
+    """Claude Desktop's isolated copy in ``result`` (magpie ``state()``):
+    while Desktop runs in the copy its row is named after the copy, the only
+    app it wires then; and the Claude Code row of the copy's Code tab folder,
+    not wired itself, is on OpenProgram through the copy while the copy is
+    (``twinCode``, magpie ``DesktopTwinCode``)."""
+    from . import claude_desktop
+    if agent.id == claude_desktop.AGENT_ID:
+        if claude_desktop.isolated_on(dict(result["values"])):
+            result["label"] = claude_desktop.LAUNCHER_NAME
+    elif record is None and agent.id.startswith("claude_code#") and claude_desktop.twin_code(agent.id):
+        result["twinCode"] = True
+        result["through"] = f"On OpenProgram through {claude_desktop.LAUNCHER_NAME}"
+
+
 def status(agent_id: str) -> dict[str, Any]:
-    """The agent as its row shows it: here or not, connected, its picks, drift."""
+    """The agent as its row shows it: here or not, connected, its picks,
+    drift, its desktop app's version. After a disconnect here, until the next
+    change, it carries the agent's off-state advice (magpie's notice after
+    any pick, Disconnect too) and a restart of an app still on what it read
+    before."""
+    from . import marks
+    from .desktop_apps import app_version
     from .running import app_behind
     agent = _find(agent_id)
     if agent.link is not None:
@@ -976,12 +1115,13 @@ def status(agent_id: str) -> dict[str, Any]:
         "protocol": agent.protocol, "harness": agent.harness,
         # a choice with nothing to choose now (no https address for Desktop) is not shown
         "fields": [row for row in map(_field_row, agent.fields) if row.get("options", True) != [] or row.get("withCatalog")],
-        "installed": agent.installed(), "cliGone": agent.cli_gone(),
-        "config": {"path": path, "applied": record is not None, "drift": [], "error": unreadable},
+        "installed": agent.installed(), "cliGone": agent.cli_gone(), "appVersion": app_version(agent),
+        "config": {"path": path, "applied": _applied(agent, record), "drift": [], "error": unreadable},
         "values": dict((record or {}).get("values") or {}),
         "notice": agent.notice() if agent.notice and record is not None else "",
+        "along": [],
         "restart": False, "gateway": agent.gateway, "launch": "",
-        "switch": agent.switch, "link": False,
+        "switch": agent.switch, "link": False, "through": "",
     }
     kept_keys = [f.key for f in agent.fields if f.kept]
     if kept_keys:
@@ -992,7 +1132,30 @@ def status(agent_id: str) -> dict[str, Any]:
             result["values"].pop(key, None)
             if saved.get(key):
                 result["values"][key] = saved[key]
+    if agent.read_back is not None:
+        # the picks as the agent has them now (magpie Field.Get)
+        try:
+            result["values"].update({k: v for k, v in (agent.read_back() or {}).items() if v})
+        except Exception:  # noqa: BLE001 - what OpenProgram set stands
+            _log.debug("%s's picks not read back", agent.id, exc_info=True)
+    if result["config"]["applied"]:
+        result["along"] = _along(agent)
+    _desktop_copy(agent, result, record)
+    if record is None and not result["config"]["applied"] and agent.through_app is not None:
+        try:
+            result["through"] = agent.through_app() or ""
+        except Exception:  # noqa: BLE001 - not said, not on
+            result["through"] = ""
+    if result["config"]["applied"] and agent.launch is not None and (
+            result["values"].get("model") or agent.field("model") is None):
+        result["launch"] = agent.launch(wiring(agent, result["values"]))
     if record is None:
+        off = marks.disconnected_at(agent.id) if unreadable is None else None
+        if off is not None:
+            result["notice"] = agent.notice_off() if agent.notice_off else ""
+        at = changed_at(agent.id) if unreadable is None else None
+        if at is not None:
+            result["restart"] = app_behind(agent, at) is not None
         return result
     result["config"]["drift"], result["config"]["error"] = drift(agent, record)
     if agent.check is not None and not result["config"]["error"]:
@@ -1003,15 +1166,14 @@ def status(agent_id: str) -> dict[str, Any]:
         except AgentConfigError as exc:
             gone, result["config"]["error"] = [], str(exc)
         result["config"]["drift"] += [item for item in gone if item not in result["config"]["drift"]]
-    result["restart"] = app_behind(agent, record.get("at")) is not None
-    if agent.launch is not None and result["values"].get("model"):
-        result["launch"] = agent.launch(wiring(agent, result["values"]))
+    result["restart"] = app_behind(agent, changed_at(agent.id)) is not None
     return result
 
 
 def _link_status(agent: Agent) -> dict[str, Any]:
     """An import-link app's row (magpie ``Import``/``Added``): whether it has
     the gateway, ``None`` when that is unknown or cannot be read."""
+    from .desktop_apps import app_version
     added: Optional[bool] = None
     if agent.added is not None:
         try:
@@ -1026,7 +1188,7 @@ def _link_status(agent: Agent) -> dict[str, Any]:
     return {
         "id": agent.id, "label": agent.name, "icon": agent.icon, "kind": agent.kind,
         "protocol": agent.protocol, "harness": False, "fields": [],
-        "installed": agent.installed(), "cliGone": False,
+        "installed": agent.installed(), "cliGone": False, "appVersion": app_version(agent),
         "config": {"path": path, "applied": bool(added), "drift": [], "error": None},
         "values": {}, "notice": agent.notice() if agent.notice else "", "restart": False,
         "switch": False, "link": True, "added": added, "gateway": True, "launch": "",

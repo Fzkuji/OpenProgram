@@ -4,7 +4,7 @@
 
 <h2>斜杠命令</h2>
 <p>输入以 <code translate="no">/</code> 开头且没有空格时，菜单从 <code translate="no">/</code> 处向上弹出，和 <code translate="no">@</code> 菜单是同一种玻璃浮层，每条命令一行，带图标、参数和说明；内置命令各有图标，技能、插件和用户命令用各自来源的默认图标；出现空格立即收起。</p>
-<p>Enter 执行已注册的首词，否则发送聊天。正在关闭的菜单不拦截 Enter。技能、插件和用户命令来自 <code translate="no">/api/commands</code>；内置命令派发优先。</p>
+<p>Enter 执行已注册的首词，否则发送聊天。正在关闭的菜单不拦截 Enter，也不拦截翻历史的方向键。只有 <code translate="no">/</code> 时 Enter 不执行任何命令，直到输入或选中一个。技能、插件和用户命令来自 <code translate="no">/api/commands</code>；内置命令派发优先。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">命令</th><th scope="col">选择或 Enter</th></tr></thead>
 <tbody>
@@ -13,11 +13,11 @@
 <tr><th scope="row"><code translate="no">/branch [name]</code></th><td>立即执行</td></tr>
 <tr><th scope="row"><code translate="no">/context</code></th><td>打开圆环面板</td></tr>
 <tr><th scope="row"><code translate="no">/clear</code>、<code translate="no">/new</code></th><td>新对话</td></tr>
-<tr><th scope="row"><code translate="no">/task</code>、<code translate="no">/skill</code>、<code translate="no">/merge</code></th><td>填入前缀，等待必填参数</td></tr>
-<tr><th scope="row"><code translate="no">/help</code></th><td>把输入设为 <code translate="no">/</code>，重新显示菜单；没有单独页面</td></tr>
+<tr><th scope="row"><code translate="no">/task</code>、<code translate="no">/skill</code>、<code translate="no">/merge</code></th><td>填入前缀，等待必填参数；没写名称或内容就发送时提示并保留输入</td></tr>
+<tr><th scope="row"><code translate="no">/help</code></th><td>把输入设为 <code translate="no">/</code>，重新显示菜单；没有单独页面。自己写入输入框的命令，提交后保留写入的文字</td></tr>
 <tr><th scope="row"><code translate="no">/sandbox</code></th><td>开关系统沙箱</td></tr>
 <tr><th scope="row"><code translate="no">/memory</code></th><td>打开记忆页</td></tr>
-<tr><th scope="row"><code translate="no">/doctor</code></th><td>运行健康检查，在本地显示报告，不发给模型</td></tr>
+<tr><th scope="row"><code translate="no">/doctor</code></th><td>运行健康检查，在本地显示报告，不发给模型：对话里显示为回复，新对话里显示为提示</td></tr>
 </tbody>
 </table>
 <p class="note">可选参数（只有 <code translate="no">[…]</code>）立即执行。没有会话时，会话命令保留输入并提示“先开始一段对话再执行此命令”。</p>
@@ -46,7 +46,7 @@
 <tr><th scope="row">手动 <code translate="no">/compact</code></th><td>从输入框执行，可选保留最近 N token。是选中分支的前台操作（<code translate="no">op_kind: compact</code>）：每个客户端都在运行指示处显示“正在压缩上下文…”和停止按钮，刷新后也一样；停止发带 <code translate="no">op_id</code> 的 <code translate="no">operation.cancel</code>。该分支忙时被拒绝，并写明正在运行的是什么；其他分支照常运行。结束帧在槽释放后才发出，释放时发 <code translate="no">running_task_clear</code>。终端界面显示进度和结果。</td><td><code translate="no">action: compact</code>、<code translate="no">handle_compact</code></td></tr>
 <tr><th scope="row">自动，轮次开始前</th><td>预算达到 <code translate="no">context.auto_compact_percent</code>（默认 80）。压缩这一轮所在的链，任何分支都一样；head 不动。后台轮次跳过。</td><td><code translate="no">loop_runner.py</code></td></tr>
 <tr><th scope="row">自动，轮次之中</th><td>一轮工具结果越过同一阈值：每轮一次（<code translate="no">mid_turn</code>），然后继续这一轮。分支换到窗口更小的模型时，下一轮开始前由窗口更大的模型压缩（<code translate="no">model_downshift</code>）</td><td><code translate="no">loop_runner.py</code></td></tr>
-<tr><th scope="row">溢出恢复</th><td>模型返回 413 或 <code translate="no">prompt_too_long</code>：在 agent 循环里压缩，再发同一个请求；每个请求一次、每轮两次，这一轮不会从头重跑</td><td><code translate="no">reactive.py</code></td></tr>
+<tr><th scope="row">溢出恢复</th><td>模型返回 413 或 <code translate="no">prompt_too_long</code>：在 agent 循环里压缩，再发同一个请求；每个请求一次、每轮两次，这一轮不会从头重跑</td><td><code translate="no">models/providers/failures/overflow.py</code></td></tr>
 </tbody>
 </table>
 <p class="note">它们都用 <code translate="no">compaction_started</code>、<code translate="no">compaction_finished</code>、<code translate="no">compaction_failed</code>。开始显示在运行指示处。<code translate="no">/compact</code> 结束时加一条系统消息，被停止的显示“已停止压缩，上下文保持不变”。回合自己的压缩失败时不显示：历史没有变，之后的请求会再试。</p>
@@ -75,7 +75,7 @@
 <tr><th scope="row">WS 手动压缩</th><td><code translate="no">openprogram/interfaces/server/websocket_actions/chat/commands.py</code></td></tr>
 <tr><th scope="row">管线</th><td><code translate="no">openprogram/runtime/context/engine.py</code>、<code translate="no">compaction/summarize.py</code></td></tr>
 <tr><th scope="row">自动</th><td><code translate="no">openprogram/runtime/conversation/turn_runtime/loop_runner.py</code></td></tr>
-<tr><th scope="row">溢出</th><td><code translate="no">openprogram/runtime/context/compaction/reactive.py</code></td></tr>
+<tr><th scope="row">溢出</th><td><code translate="no">openprogram/models/providers/failures/overflow.py</code></td></tr>
 <tr><th scope="row">前端事件</th><td><code translate="no">apps/web/lib/runtime-bridge/session/chat-handlers.ts</code></td></tr>
 <tr><th scope="row">圆环、面板</th><td><code translate="no">apps/web/components/chat/badges/context-badge.tsx</code>、<code translate="no">context-breakdown-panel.tsx</code></td></tr>
 </tbody>

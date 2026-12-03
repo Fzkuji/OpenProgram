@@ -27,6 +27,11 @@ refused requests that fit.
 from __future__ import annotations
 
 import hashlib
+import logging
+import threading
+
+_log = logging.getLogger(__name__)
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -122,27 +127,81 @@ def apply(budget: Any, anchor: Optional[Anchor]) -> Any:
     return budget
 
 
-#: The latest anchor of each conversation, per model: what the compaction
-#: before a turn and between its steps measure against. Kept in the worker
-#: only; after a restart the first request measures again.
-_latest: dict[tuple[str, str], Anchor] = {}
+#: The latest anchor of each conversation, per model and branch: what the
+#: compaction before a turn and between its steps measure against. Kept in
+#: the worker only; after a restart the first request measures again.
+_MAX_ANCHORS = 2048
+_lock = threading.Lock()
+_latest: "OrderedDict[tuple[str, str, str], Anchor]" = OrderedDict()
 
 
-def remember(session_id: Optional[str], model: Any, anchor: Optional[Anchor]) -> None:
-    """Keep ``anchor`` as the conversation's latest count on ``model``.
+def _branch_for(session_id: Optional[str], branch_id: Optional[str]) -> str:
+    if branch_id is not None:
+        return str(branch_id)
+    if not session_id:
+        return ""
+    try:
+        from openprogram.models.usage.context import current_usage_context
+        ctx = current_usage_context()
+        if ctx is not None and ctx.session_id in (None, session_id) and ctx.branch_id:
+            return str(ctx.branch_id)
+    except Exception:
+        _log.debug("failed reading usage context branch_id", exc_info=True)
+    return ""
+
+
+def remember(
+    session_id: Optional[str],
+    model: Any,
+    anchor: Optional[Anchor],
+    *,
+    branch_id: Optional[str] = None,
+) -> None:
+    """Keep ``anchor`` as the conversation's latest count on ``model`` and branch.
 
     A count that did not measure one request leaves the previous anchor in
     place: the next good count replaces it."""
     if session_id and anchor is not None:
-        _latest[(session_id, model_key(model))] = anchor
+        key = (str(session_id), model_key(model), _branch_for(session_id, branch_id))
+        with _lock:
+            _latest.pop(key, None)
+            _latest[key] = anchor
+            while len(_latest) > _MAX_ANCHORS:
+                _latest.popitem(last=False)
 
 
-def latest(session_id: Optional[str], model: Any) -> Optional[Anchor]:
-    """The conversation's latest anchor on ``model``, if any."""
+def latest(
+    session_id: Optional[str],
+    model: Any,
+    *,
+    branch_id: Optional[str] = None,
+) -> Optional[Anchor]:
+    """The conversation's latest anchor on ``model`` and branch, if any."""
     if not session_id:
         return None
-    return _latest.get((session_id, model_key(model)))
+    key = (str(session_id), model_key(model), _branch_for(session_id, branch_id))
+    with _lock:
+        anchor = _latest.get(key)
+        if anchor is not None:
+            _latest.move_to_end(key)
+        return anchor
 
 
-__all__ = ["Anchor", "anchor_from", "apply", "latest", "model_key", "plausible",
+def forget(session_id: Optional[str] = None, *, branch_id: Optional[str] = None) -> None:
+    """Drop stored anchors (all, one session, or one branch of a session)."""
+    with _lock:
+        if session_id is None:
+            _latest.clear()
+            return
+        sid = str(session_id)
+        if branch_id is None:
+            keys = [k for k in _latest if k[0] == sid]
+        else:
+            b = str(branch_id)
+            keys = [k for k in _latest if k[0] == sid and k[2] == b]
+        for k in keys:
+            _latest.pop(k, None)
+
+
+__all__ = ["Anchor", "anchor_from", "apply", "forget", "latest", "model_key", "plausible",
            "prompt_tokens", "remember", "request_size", "single_pass"]

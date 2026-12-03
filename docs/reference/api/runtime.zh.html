@@ -1,7 +1,7 @@
 <title>Runtime</title>
 <meta name="description" content="Runtime 类：构造函数、exec 参数、内容块、错误和重试行为。">
 <h1>Runtime</h1>
-<p>封装 LLM provider，从会话 DAG 计算上下文，调用模型并写回回复。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/agent/runtime/runtime.py">源码</a>。</p>
+<p>封装 LLM provider，从会话 DAG 计算上下文，调用模型并写回回复。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/agent/runtime/core.py">源码</a>。</p>
 <pre translate="no"><code>from openprogram import Agent, Runtime
 
 def my_llm(content, model="host-model", response_format=None):
@@ -33,7 +33,7 @@ finally:
 <tbody>
 <tr><th scope="row"><code translate="no">call</code></th><td><code translate="no">fn(content: list[dict], model: str, response_format: dict) -&gt; str</code>，经 <code translate="no">CallableModel</code> 包入标准 provider 路径，DAG 记录和历史渲染相同。既无 <code translate="no">call</code> 也无 <code translate="no">provider:model_id</code> 模型时，子类化并覆盖 <code translate="no">_call()</code>。</td></tr>
 <tr><th scope="row"><code translate="no">model</code></th><td>默认 <code translate="no">"default"</code>。<code translate="no">"provider:model_id"</code> 经 <code translate="no">openprogram.models.providers</code> 解析，未知值抛 <code translate="no">ValueError</code>。其他字符串只在有 <code translate="no">call=</code> 或子类时有效。</td></tr>
-<tr><th scope="row"><code translate="no">max_retries</code></th><td>尝试次数，含第一次，至少 1。<code translate="no">None</code> 读 <code translate="no">OPENPROGRAM_MAX_RETRIES</code>，默认 6。</td></tr>
+<tr><th scope="row"><code translate="no">max_retries</code></th><td>尝试次数，含第一次，至少 1。<code translate="no">None</code> 读 <code translate="no">OPENPROGRAM_MAX_RETRIES</code>，默认 3。</td></tr>
 <tr><th scope="row"><code translate="no">api_key</code></th><td><code translate="no">None</code> 从凭据库解析</td></tr>
 <tr><th scope="row"><code translate="no">skills</code></th><td><code translate="no">None</code>/<code translate="no">False</code> 关闭；<code translate="no">True</code> 探测默认用户和仓库目录；<code translate="no">list[str]</code> 显式指定。每次 <code translate="no">exec()</code> 向系统提示追加 <code translate="no">&lt;available_skills&gt;</code>。</td></tr>
 </tbody>

@@ -273,7 +273,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
         "window_id": "window-2",
     }
 
-    from openprogram.runtime.agent import call_state as function_module
+    from openprogram.runtime.agent.scopes import state as function_module
 
     hidden = SimpleNamespace(
         expose="hidden",
@@ -344,7 +344,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
         return original_precreate(**kwargs)
 
     monkeypatch.setattr(
-        "openprogram.runtime.agent.call_state.create_pending_call_node",
+        "openprogram.runtime.agent.scopes.state.create_pending_call_node",
         _fail_precreate_once,
     )
     captured.clear()
@@ -423,7 +423,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
         raise RuntimeError("persistent pre-create failure")
 
     monkeypatch.setattr(
-        "openprogram.runtime.agent.call_state.create_pending_call_node",
+        "openprogram.runtime.agent.scopes.state.create_pending_call_node",
         _always_fail_precreate,
     )
     captured.clear()
@@ -495,7 +495,7 @@ def test_missing_session_model_refuses_before_dispatch(monkeypatch):
 # ---- 2. child reuse: wrapper with _forced_node_id set does not dupe -----
 
 def test_child_reuse_leaves_single_node_and_finalizes(tmp_path):
-    from openprogram.runtime.agent.call_state import (
+    from openprogram.runtime.agent.scopes.state import (
  _forced_node_id, create_pending_call_node,
     )
 
@@ -573,7 +573,7 @@ def test_in_process_run_without_forced_id_single_node(tmp_path):
 # ---- 3. helper builds the same shape the wrapper writes ----------------
 
 def test_create_pending_call_node_matches_wrapper_shape(tmp_path):
-    from openprogram.runtime.agent.call_state import create_pending_call_node
+    from openprogram.runtime.agent.scopes.state import create_pending_call_node
 
     store = SessionStore(tmp_path / "sessions-git")
     store.create_session("s1", "main", title="t")
@@ -603,7 +603,7 @@ def test_create_pending_call_node_matches_wrapper_shape(tmp_path):
 
 def test_child_error_marks_precreated_running_node(monkeypatch, tmp_path):
     from openprogram.runtime.conversation.turn_runtime import forced_tool
-    from openprogram.runtime.agent.call_state import create_pending_call_node
+    from openprogram.runtime.agent.scopes.state import create_pending_call_node
 
     store = SessionStore(tmp_path / "sessions-git")
     store.create_session("s1", "main", title="t")
@@ -666,7 +666,7 @@ def test_parent_page_cleanup_failure_preserves_terminal_metadata(
     monkeypatch, tmp_path, initial_status, subprocess_out, expected_status,
 ):
     from openprogram.runtime.conversation.turn_runtime import forced_tool
-    from openprogram.runtime.agent.call_state import create_pending_call_node
+    from openprogram.runtime.agent.scopes.state import create_pending_call_node
 
     store = SessionStore(tmp_path / "sessions-git")
     store.create_session("s1", "main", title="t")

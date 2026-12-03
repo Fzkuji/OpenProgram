@@ -109,6 +109,15 @@ def clear_runtime_http_audit() -> None:
 
 BOUNDARY_MANIFEST = (
     BoundaryExclusion(
+        path="models/providers/adapters/amazon_bedrock/managed_client.py",
+        boundary_owner="runtime-http-managed-transport",
+        reason="the boto3 client is returned only after botocore's before-send hands each request to a "
+        "managed provider.amazon_bedrock.sdk client; unsigned with a Bedrock API key, else signed with a local "
+        "access key, never the credential chain",
+        kinds=frozenset({"sdk.boto3.session.Session.client"}),
+        call_counts=(("sdk.boto3.session.Session.client", 2),),
+    ),
+    BoundaryExclusion(
         path="operations/self_update/verification/system_probe.py",
         boundary_owner="owner-control-plane",
         reason="self-update WS probes use an authenticated fixed numeric loopback socket; HTTP remains managed",
@@ -293,6 +302,20 @@ BOUNDARY_MANIFEST = (
         reason="the Unix socket of Dim's local daemon, its JSON-RPC API for its providers on this computer",
         kinds=frozenset({"socket.connect"}),
         call_counts=(("socket.connect", 1),),
+    ),
+    BoundaryExclusion(
+        path="models/gateway/agents/wsl_net.py",
+        boundary_owner="owner-control-plane",
+        reason="on Windows, a TCP connect to the Worker's own port at one of Windows' own numeric addresses (on the WSL network or a fallback via) tells whether the Worker listens there; nothing is sent",
+        kinds=frozenset({"socket.create_connection"}),
+        call_counts=(("socket.create_connection", 1),),
+    ),
+    BoundaryExclusion(
+        path="models/gateway/claude_plan_mcp.py",
+        boundary_owner="owner-control-plane",
+        reason="the MCP helper the user's own claude runs for a Claude plan turn posts each tool call to the Worker's own loopback callback URL with its per-run token, proxies off; nothing leaves the computer",
+        kinds=frozenset({"urllib.request.build_opener"}),
+        call_counts=(("urllib.request.build_opener", 1),),
     ),
 )
 

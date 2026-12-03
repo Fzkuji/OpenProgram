@@ -41,7 +41,7 @@ class KagiProvider:
     def search(self, query: str, *, num_results: int = 8) -> list[SearchResult]:
         key = service_key("kagi")
         if not key:
-            raise RuntimeError("KAGI_API_KEY not set")
+            raise RuntimeError("No Kagi key is configured. Add one in Settings > Search.")
         data = get_json(
             API_URL,
             headers={

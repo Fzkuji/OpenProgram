@@ -17,10 +17,16 @@ import type { EventCursor, ExecutionSnapshot } from "@/lib/execution/execution-d
 
 /** `openprogram/interfaces/server/websocket_actions/session/permission_rules.py:_broadcast_permission_rules` */
 export interface PermissionRulesDetail {
+  scope?: "global" | "project";
   project_id?: string;
   allow?: string[];
   deny?: string[];
   ask?: string[];
+  global_rules?: {
+    allow?: string[];
+    deny?: string[];
+    ask?: string[];
+  };
 }
 
 /** `openprogram/runtime/jobs/runner.py:_broadcast_job_status` */

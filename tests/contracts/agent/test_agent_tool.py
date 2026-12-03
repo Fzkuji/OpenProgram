@@ -307,7 +307,7 @@ def test_current_tool_call_id_visible_inside_tool_body():
     sees the value because ``_invoke`` copies the context across."""
     import asyncio
     from openprogram.programs._host.runtime import function
-    from openprogram.runtime.agent.call_state import current_tool_call_id
+    from openprogram.runtime.agent.scopes.state import current_tool_call_id
 
     seen: list = []
 
@@ -326,7 +326,7 @@ def test_current_tool_call_id_visible_inside_tool_body():
 
 
 def test_current_tool_call_id_is_empty_outside_a_tool_call():
-    from openprogram.runtime.agent.call_state import current_tool_call_id
+    from openprogram.runtime.agent.scopes.state import current_tool_call_id
 
     assert current_tool_call_id() == ""
 

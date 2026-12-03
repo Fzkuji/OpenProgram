@@ -21,6 +21,7 @@ dispatch 流程紧绑, 不适合拆出去因为需要在 closure 里共享 state
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import asyncio
 import logging
 import threading
@@ -51,26 +52,69 @@ from openprogram.interfaces.channels.inbound._session_store import (
 # Per-session 串行化
 # ---------------------------------------------------------------------------
 
-# 同 session 串行队列: session_key → Lock. dispatcher 对同一 session 的并发
-# turn 没有锁, 两条消息同时到会交错写库. 锁在 turn 全程持有, 同 session 的
-# 下一条消息排队, 不同 session 并行.
-# ponytail: 锁表随 session_key 单调增长不回收; 每 key 一个 Lock 很小, 真成
-# 问题再换带回收的表.
+# 同 session 串行队列: session_key → [Lock, refcount]. dispatcher 对同一
+# session 的并发 turn 没有锁, 两条消息同时到会交错写库. 锁在 turn 全程
+# 持有, 同 session 的下一条消息排队, 不同 session 并行; 引用计数归零时
+# 回收表项, 防止长期运行内存无限增长.
 _log = logging.getLogger(__name__)
 
 #: 一轮被 ``/stop`` 停下, 又没有可发的文本时, 占位变成这句.
 STOPPED_REPLY = "已停止。"
 
-_SESSION_LOCKS: dict[str, threading.Lock] = {}
+_SESSION_LOCKS: dict[str, list] = {}
 _SESSION_LOCKS_GUARD = threading.Lock()
 
 
-def _session_lock_for(session_key: str) -> threading.Lock:
+def _default_session_lock_for(session_key: str) -> threading.Lock:
     with _SESSION_LOCKS_GUARD:
-        lock = _SESSION_LOCKS.get(session_key)
-        if lock is None:
-            lock = _SESSION_LOCKS[session_key] = threading.Lock()
-        return lock
+        entry = _SESSION_LOCKS.get(session_key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _SESSION_LOCKS[session_key] = entry
+        return entry[0]
+
+
+_session_lock_for = _default_session_lock_for
+
+
+@contextmanager
+def _acquire_session_lock(
+    session_key: str,
+    *,
+    blocking: bool = True,
+    timeout: float | None = None,
+):
+    """Acquire the per-session lock with refcounted map cleanup on release."""
+    if _session_lock_for is not _default_session_lock_for:
+        lock = _session_lock_for(session_key)
+        entry = None
+    else:
+        with _SESSION_LOCKS_GUARD:
+            entry = _SESSION_LOCKS.get(session_key)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                _SESSION_LOCKS[session_key] = entry
+            entry[1] += 1
+            lock = entry[0]
+    acquired = False
+    try:
+        if not blocking:
+            acquired = lock.acquire(blocking=False)
+        elif timeout is not None:
+            acquired = lock.acquire(timeout=timeout)
+        else:
+            acquired = lock.acquire()
+        yield acquired
+    finally:
+        if acquired:
+            lock.release()
+        if entry is not None:
+            with _SESSION_LOCKS_GUARD:
+                cur = _SESSION_LOCKS.get(session_key)
+                if cur is entry:
+                    entry[1] -= 1
+                    if entry[1] <= 0:
+                        _SESSION_LOCKS.pop(session_key, None)
 
 
 # ---------------------------------------------------------------------------
@@ -216,16 +260,13 @@ def dispatch_inbound(
     # ---- 同 session 串行 ------------------------------------------------
     # /answer·/decline 必须在锁外处理 (上面已 return): turn 停在
     # runtime.ask 时持锁等待, /answer 若也抢锁就自死锁.
-    session_lock = _session_lock_for(session_key)
-    if ambient and not session_lock.acquire(blocking=False):
-        # 房间事件没人在等回复: 这个会话正有一轮在跑就跳过, 一点不等.
-        if on_busy is not None:
-            on_busy()
-        _log.info("[%s:%s] room event skipped: conversation busy", channel, account_id)
-        return None
-    if not ambient:
-        session_lock.acquire()
-    try:
+    with _acquire_session_lock(session_key, blocking=not ambient) as acquired:
+        if not acquired:
+            # 房间事件没人在等回复: 这个会话正有一轮在跑就跳过, 一点不等.
+            if on_busy is not None:
+                on_busy()
+            _log.info("[%s:%s] room event skipped: conversation busy", channel, account_id)
+            return None
         if on_session_locked is not None:
             on_session_locked()
         return _run_session_turn(
@@ -238,8 +279,6 @@ def dispatch_inbound(
             ambient=ambient, memory_mode=memory_mode, thread_id=thread_id,
             room_full_access=room_full_access, on_busy=on_busy,
         )
-    finally:
-        session_lock.release()
 
 
 def _channel_authority(
@@ -299,13 +338,10 @@ def start_new_conversation(
     if base_key is None:
         return "这个对话固定绑定在一个会话上，不能重开。"
     # 这个锁在一轮期间一直被持有, 不限时等就等于等这一轮跑完.
-    lock = _session_lock_for(_session_key)
-    if not lock.acquire(timeout=RUN_SLOT_WAIT_SECONDS):
-        return BUSY_REPLY
-    try:
+    with _acquire_session_lock(_session_key, timeout=RUN_SLOT_WAIT_SECONDS) as acquired:
+        if not acquired:
+            return BUSY_REPLY
         start_new_generation(_agents.get(agent_id), base_key)
-    finally:
-        lock.release()
     return "✓ 已开始新对话，之前的内容不会带进来。"
 
 

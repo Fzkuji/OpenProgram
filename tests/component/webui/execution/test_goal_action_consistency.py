@@ -97,7 +97,7 @@ def test_conflicted_action_does_not_cancel_or_resolve(action_goal, monkeypatch, 
 
 def test_tui_resume_is_bound_to_the_observed_goal(action_goal, monkeypatch):
     package, _client = action_goal
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.programs.tools.planning.goal import chat
 
@@ -216,7 +216,7 @@ def test_public_goal_does_not_start_when_saved_state_is_unreadable(
     action_goal, monkeypatch
 ):
     package, _client = action_goal
-    function = importlib.import_module("openprogram.runtime.agent.call_state")
+    function = importlib.import_module("openprogram.runtime.agent.scopes.state")
     monkeypatch.setattr(function, "current_session_id", lambda: "actions")
     monkeypatch.setattr(
         package,

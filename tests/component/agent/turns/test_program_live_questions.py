@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from openprogram.runtime.agent.call_state import _current_runtime
+from openprogram.runtime.agent.scopes.state import _current_runtime
 from openprogram.runtime.agent.runtime import Runtime
 from openprogram.runtime.agent.questions import DurableWaitSafePointRequired
 from openprogram.programs.tools.interaction.ask_user import ask_user

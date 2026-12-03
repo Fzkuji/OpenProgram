@@ -368,6 +368,23 @@ def summaries(home: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
+def archived_ids(home: Path) -> set[str]:
+    """The conversations the person archived in Antigravity (``conversations_fts.archived = 1``)."""
+    con = _connect(Path(home) / "conversation_summaries.db")
+    if con is None:
+        return set()
+    try:
+        have = {row[1] for row in con.execute("PRAGMA table_info(conversations_fts)")}
+        if not {"conversation_id", "archived"} <= have:
+            return set()
+        rows = con.execute("SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1").fetchall()
+        return {str(row[0]) for row in rows if row[0]}
+    except sqlite3.Error:
+        return set()
+    finally:
+        con.close()
+
+
 def root(cid: str, rows: dict[str, dict[str, Any]], here: Any) -> str:
     """The conversation at the top of ``cid``'s chain of parents among ``here`` (itself
     when it has none there); a chain that comes round is its own top (magpie ``agyFold``)."""

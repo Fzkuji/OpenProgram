@@ -193,7 +193,8 @@ def install_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
                     continue
                 how, function = made
                 if how == "gate":
-                    bus.subscribe_gate(event_type, function)
+                    hook_name = str(entry.get("name") or f"{entry.get('type')}-hook").strip()
+                    bus.subscribe_gate(event_type, function, name=hook_name)
                 else:
                     bus.subscribe(function, types={event_type})
                 count += 1
@@ -222,7 +223,8 @@ def install_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
                              "cannot, entry skipped", event_type)
                 continue
             if spec.kind == "gate":
-                bus.subscribe_gate(event_type, make_shell_gate(command, timeout, shell=shell, args=args))
+                hook_name = str((entry or {}).get("name") or command.strip().split()[0]).strip()
+                bus.subscribe_gate(event_type, make_shell_gate(command, timeout, shell=shell, args=args), name=hook_name)
             else:
                 bus.subscribe(make_shell_notifier(command, timeout, shell=shell, args=args),
                               types={event_type})

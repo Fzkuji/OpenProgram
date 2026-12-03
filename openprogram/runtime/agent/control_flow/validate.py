@@ -1,7 +1,7 @@
 """Validation and retry control flow primitive."""
 
 from typing import Callable
-from openprogram.runtime.agent.model_request import llm
+from openprogram.runtime.agent.invoke import llm
 
 
 def validate_and_retry(

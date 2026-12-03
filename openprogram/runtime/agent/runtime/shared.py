@@ -78,6 +78,31 @@ class _ExecCallState:
     last_agent_iteration_count: int = 0
     # Nested LLM execution_stream.v1 owner (design: CallStreamState).
     call_stream: Any = None
+    owner: Any = None
+    parent: Optional["_ExecCallState"] = None
+
+
+@dataclass(frozen=True)
+class _ExecCallOptions:
+    """Normalized call options shared between ``Runtime.exec`` and ``async_exec``."""
+
+    model: Any = None
+    response_format: Any = None
+    tools: Optional[list] = None
+    toolset: Optional[str] = None
+    tools_source: Optional[str] = None
+    tools_allow: Optional[list[str]] = None
+    tools_deny: Optional[list[str]] = None
+    tool_choice: Any = "auto"
+    parallel_tool_calls: Optional[bool] = None
+    max_iterations: int = 20
+    stop_after_tool_round: bool = False
+    timeout_s: Optional[float] = None
+    on_retry: Any = None
+    web_search: bool = False
+    stream_fn: Any = None
+    effort: Optional[str] = None
+    execution_kind: str = "agent"
 
 
 _current_exec_state: contextvars.ContextVar[Optional[_ExecCallState]] = (
@@ -91,8 +116,7 @@ def _default_max_retries() -> int:
     Reads ``OPENPROGRAM_MAX_RETRIES`` lazily on every Runtime
     construction so tests / scripts can flip the env after this
     module is imported and still see the new value. Falls back to
-    6 — the legacy hard-coded default (try once + retry five times,
-    total ≈46s of sleeping at the default backoff base).
+    3 (try once + retry twice).
     """
     try:
         v = int(os.environ.get("OPENPROGRAM_MAX_RETRIES", "3"))

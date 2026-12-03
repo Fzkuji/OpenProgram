@@ -211,7 +211,7 @@ def test_page_scripts_are_refused_where_nobody_attends(monkeypatch, interpreter,
 
 
 def test_page_scripts_stay_out_of_turns_working_from_text_the_owner_did_not_write(monkeypatch):
-    from openprogram.runtime.agent import turn_request
+    from openprogram.runtime.agent.turns import request as turn_request
     from openprogram.runtime.permissions import identity
 
     monkeypatch.setattr(turn_request, "get_turn_request", lambda: SimpleNamespace())
@@ -241,7 +241,7 @@ def test_in_bypass_each_step_is_judged_as_the_action_call_it_is(monkeypatch, int
 
 
 def test_a_step_is_judged_with_the_whole_action_call_it_would_be(monkeypatch):
-    from openprogram.runtime.agent import turn_request
+    from openprogram.runtime.agent.turns import request as turn_request
     from openprogram.runtime.permissions import policy
 
     asked = []

@@ -5,7 +5,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Current design</th></tr></thead>
 <tbody>
-<tr><th scope="row">Vendors</th><td>One adapter directory per vendor under <code translate="no">openprogram/models/providers/adapters/</code>, with a <code translate="no">provider.json</code> declaring models, wire API and login methods. Anthropic, OpenAI, Google Gemini, Amazon Bedrock, Azure OpenAI, xAI, DeepSeek, Mistral, Groq, OpenRouter, GitHub Copilot and others, plus local Ollama, LM Studio, vLLM and llama.cpp.</td></tr>
+<tr><th scope="row">Vendors</th><td>One adapter directory per vendor under <code translate="no">openprogram/models/providers/adapters/</code>, with a <code translate="no">provider.json</code> declaring models, wire API and login methods. Anthropic, OpenAI, Google Gemini, Amazon Bedrock (its runtime and Mantle), Azure OpenAI, xAI, DeepSeek, Mistral, Groq, OpenRouter, GitHub Copilot and others, plus local Ollama, LM Studio, vLLM and llama.cpp.</td></tr>
 <tr><th scope="row">Request</th><td>The runtime hands over a ready <code translate="no">Context</code> (system, messages, tools). The adapter translates it to the wire request and applies that vendor's prompt caching. Nothing above knows vendor formats.</td></tr>
 <tr><th scope="row">Keys</th><td>One ordered list of keys and sign-ins per provider. A conversation keeps one; a limited or refused one gives way to the next.</td></tr>
 <tr><th scope="row">Failures</th><td>Every error maps to one taxonomy, is retried or failed over by class, bounded by timeouts, and reaches the UI as a structured error.</td></tr>

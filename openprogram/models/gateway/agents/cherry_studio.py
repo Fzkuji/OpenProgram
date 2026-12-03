@@ -22,7 +22,8 @@ import threading
 from pathlib import Path
 from urllib.parse import quote_plus
 
-from .base import Agent, App, Wiring, mac_app_removed, user_config_dir
+from .base import Agent, App, Wiring, user_config_dir
+from .desktop_apps import removed as app_removed
 from . import appdb
 from .cindy import gateway_root
 
@@ -131,7 +132,7 @@ _status = Status()
 
 def _detect() -> bool:
     folders, _ = dirs()
-    return any(ran(folder) for folder in folders) and not mac_app_removed(APP)
+    return any(ran(folder) for folder in folders) and not app_removed(APP)
 
 
 def agent() -> Agent:

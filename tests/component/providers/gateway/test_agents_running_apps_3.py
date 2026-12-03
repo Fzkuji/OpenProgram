@@ -120,7 +120,8 @@ def test_kun_new_key_reaches_its_connection(kun_dir, monkeypatch) -> None:
     f.server.close()
 
 
-def test_kun_disconnect_leaves_a_provider_picked_in_kun(kun_dir) -> None:
+def test_kun_disconnect_puts_back_the_earlier_default(kun_dir) -> None:
+    """magpie's unwire picks the default Kun had again, whatever Kun's default is by then."""
     f = FakeKun(kun_dir)
     f.add("deepseek", "https://api.deepseek.com", ["deepseek-chat"], True)
     f.add("mine", "https://example.com/v1", ["m1"], False)
@@ -131,7 +132,8 @@ def test_kun_disconnect_leaves_a_provider_picked_in_kun(kun_dir) -> None:
     f.write(d)
     engine.disconnect("kun")
     d = f.read()
-    assert "openprogram" not in d["profiles"] and (d["defaultProviderId"], d["defaultModel"]) == ("mine", "m1")
+    assert "openprogram" not in d["profiles"]
+    assert (d["defaultProviderId"], d["defaultModel"]) == ("deepseek", "deepseek-chat")
     f.server.close()
 
 

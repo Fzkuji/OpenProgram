@@ -70,7 +70,7 @@ export function Markdown({
   source: string;
   escapeRawHtml?: boolean;
   resolveImage?: MarkdownImageResolver;
-  /** With escapeRawHtml: Obsidian's callouts, highlights, tags, wikilinks. */
+  /** With escapeRawHtml: Obsidian's highlights, tags and wikilinks (callouts are always on). */
   obsidian?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);

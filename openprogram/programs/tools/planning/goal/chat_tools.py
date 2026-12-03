@@ -18,7 +18,7 @@ def create_goal(objective: str, token_budget: int | None = None) -> dict:
 
 def _create_goal_impl(objective: str, token_budget: int | None = None) -> dict:
     from . import chat
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions.identity import automatic_goal_origin
     session_id = _session()
     request = get_turn_request()

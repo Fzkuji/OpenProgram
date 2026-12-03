@@ -17,7 +17,7 @@ import pytest
 from openprogram.operations.self_update.control import held_turns, maintenance
 from openprogram.runtime.scheduler import store as task_store, worker
 from openprogram.runtime import maintenance as runtime_maintenance
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation import turn_runtime
 from openprogram.runtime.conversation.production_driver import AgentProductionDriver

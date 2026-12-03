@@ -1,9 +1,9 @@
-"""Tests for Tier 5 Reactive compaction (context/compaction/reactive.py)."""
+"""Tests for Tier 5 Reactive overflow detection (models/providers/failures/overflow.py)."""
 from __future__ import annotations
 
 import pytest
 
-from openprogram.runtime.context.compaction.reactive import is_overflow_error
+from openprogram.models.providers.failures.overflow import is_overflow_error
 
 
 class _FakeExc(Exception):

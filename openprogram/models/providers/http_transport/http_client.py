@@ -80,22 +80,43 @@ def build_async_client(
     if force_ipv4 is None:
         force_ipv4 = _env_flag("OPENPROGRAM_FORCE_IPV4", False)
     if security is not None:
-        return safe_async_client(
+        client = safe_async_client(
             consumer,
             configured_origin=normalize_origin(configured_origin),
             security=security,
             timeout=_effective_timeout(timeout),
             overall_timeout=_timeouts.STREAM_TOTAL_TIMEOUT_S,
         )
-    return configured_safe_async_client(
-        consumer,
-        configured_origin,
-        owner_exception=owner_exception,
-        timeout=_effective_timeout(timeout),
-        overall_timeout=_timeouts.STREAM_TOTAL_TIMEOUT_S,
-        local_address="0.0.0.0" if force_ipv4 else None,
-        socket_options=_keepalive_socket_options(),
-    )
+    else:
+        client = configured_safe_async_client(
+            consumer,
+            configured_origin,
+            owner_exception=owner_exception,
+            timeout=_effective_timeout(timeout),
+            overall_timeout=_timeouts.STREAM_TOTAL_TIMEOUT_S,
+            local_address="0.0.0.0" if force_ipv4 else None,
+            socket_options=_keepalive_socket_options(),
+        )
+    _sign_for_bedrock(client, configured_origin)
+    return client
+
+
+def _sign_for_bedrock(client: SafeAsyncClient, configured_origin: str) -> None:
+    """A client at a Bedrock host (Mantle's OpenAI and Anthropic APIs) signs a
+    request handed the access-key sentinel with SigV4, and sends a Bedrock
+    API key with no signature; one at Mantle asks each model at the prefix
+    that serves it (``shared/bedrock_auth.py``)."""
+    from urllib.parse import urlsplit
+
+    from ..shared import bedrock_auth
+
+    region_name, service = bedrock_auth.bedrock_host_scope(urlsplit(configured_origin).netloc)
+    if region_name:
+        hooks = dict(client.event_hooks)
+        hooks["request"] = [*hooks.get("request", []), bedrock_auth.sign_request]
+        client.event_hooks = hooks
+    if service == "bedrock-mantle":
+        bedrock_auth.mantle_reroutes(client)
 
 
 _shared: dict[tuple[Any, ...], SafeAsyncClient] = {}

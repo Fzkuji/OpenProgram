@@ -11,10 +11,9 @@ from openprogram.models.auth.types import Credential, RemovalStep
 
 
 def _cmd_logout(provider: str, *, skip_confirm: bool) -> int:
-    """Remove every stored key and sign-in of ``provider``. Environment
-    variables' keys stay: they are removed by unsetting the variable."""
+    """Remove every stored key and sign-in of ``provider``."""
     store = get_store()
-    stored = store.stored(provider).credentials
+    stored = store.get(provider).credentials
     if not stored:
         print(f"{provider} has no stored keys or sign-ins; nothing to remove.")
         return 0
@@ -34,10 +33,6 @@ def _cmd_logout(provider: str, *, skip_confirm: bool) -> int:
     from openprogram.models.usage.quota import forget_accounts
     forget_accounts()
     print(f"Removed {len(stored)} key(s) and sign-in(s) of {provider}.")
-    left = [c for c in store.get(provider).credentials if c.source == "env"]
-    for c in left:
-        name = c.metadata.get("env_var") or ""
-        print(f"  {name} is still set; unset it to stop using that key.")
     manual = [s for s in steps if not s.executable]
     if manual:
         print("\nStill to do by hand:")

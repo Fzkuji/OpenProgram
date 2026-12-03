@@ -890,6 +890,9 @@ async def stream_simple(
     # Temperature is incompatible with extended thinking
     if opts.temperature is not None and not opts.reasoning:
         params["temperature"] = opts.temperature
+    if opts.get("stop") and "api.x.ai" not in str(model.base_url or ""):
+        # xAI's Messages API refuses any stop_sequences, as its chat API does
+        params["stop_sequences"] = list(opts.stop)
 
     # Thinking configuration — reads from thinking.json via thinking_spec
     if opts.reasoning:

@@ -65,7 +65,7 @@ def _started_by_detached_turn() -> bool:
     """Whether the turn starting this Job has no window. A scheduled run's turn
     lives in its own process, so the Worker admitting its sub-agents has only
     the caller it verified to go by."""
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions.identity import detached_from_window
 
     return detached_from_window(get_turn_request()) or shared.scheduled_caller.get() is not None
@@ -159,7 +159,7 @@ class AdmissionOperations:
                 usage = request_context(caller_session)
                 if usage.goal_id:
                     usage_goal = {key: getattr(usage, key) for key in GOAL_FIELDS}
-        from openprogram.runtime.agent.turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         from openprogram.runtime.permissions.identity import inherited_automation
         input_ref, input_hash, input_payload = self._canonical_input(
             job, run_id=run_id, parent_execution_id=parent.execution_id if parent else None,

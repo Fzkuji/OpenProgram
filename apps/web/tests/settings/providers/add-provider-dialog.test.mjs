@@ -294,6 +294,36 @@ describe("other ways in", () => {
     await view.unmount();
   });
 
+  test("a long console URL stays truncatable and unverified shows detail tooltip", async () => {
+    fakeFetch({
+      "POST /api/providers/google-vertex/credentials": {
+        ok: true,
+        credential: { id: "default" },
+        check: check("unverified", { detail: "HTTP 404: not found" }),
+      },
+    });
+    const vertex = {
+      id: "google-vertex",
+      label: "Vertex",
+      auth: "api_key",
+      console_url: "https://console.cloud.google.com/vertex-ai/studio/settings/api-keys",
+      env_var: "GOOGLE_VERTEX_API_KEY",
+      variants: [],
+    };
+    const { view } = await openDialog({ step: "connect", choice: vertex });
+    const link = view.container.querySelector('a[href="https://console.cloud.google.com/vertex-ai/studio/settings/api-keys"]');
+    assert.ok(link, "renders the Vertex console link");
+    assert.equal(link.getAttribute("title"), "console.cloud.google.com/vertex-ai/studio/settings/api-keys");
+    assert.ok(link.className.includes("max-w-full"), "constrains link button width inside dialog");
+    assert.ok(link.querySelector(".truncate"), "truncates long URL label");
+
+    await pasteKey(view);
+    const badge = line(view)?.querySelector('[data-slot="badge"]');
+    assert.ok(badge);
+    assert.equal(badge.getAttribute("title"), "HTTP 404: not found");
+    await view.unmount();
+  });
+
   test("a local server that is not running says so with how to start it", async () => {
     fakeFetch({});
     const detected = { ...DETECTED, local: [{ ...DETECTED.local[0], running: false }] };

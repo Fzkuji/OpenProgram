@@ -65,7 +65,7 @@ def test_ensure_credential_imports_from_gemini_cli_file_when_pool_absent(isolate
 def test_ensure_credential_raises_when_no_pool_and_no_file(isolated):
     store, *_ = isolated
     mgr = CredentialProvider(store=store)
-    with pytest.raises(AuthConfigError, match="gemini auth login"):
+    with pytest.raises(AuthConfigError, match="Sign in with Google"):
         ensure_credential(mgr)
 
 
@@ -133,3 +133,179 @@ def test_the_first_enabled_login_is_used(isolated):
     assert access_token_for(ensure_credential(mgr)) == "ya29.personal"
     store.update(auth_adapter.PROVIDER_ID, personal.id, lambda c: setattr(c, "enabled", False))
     assert access_token_for(ensure_credential(mgr)) == "ya29.work"
+
+
+def test_build_pkce_config_uses_ephemeral_loopback_and_google_oauth(monkeypatch):
+    monkeypatch.setenv("GOOGLE_GEMINI_CLI_CLIENT_ID", "test-gemini-client-id")
+    monkeypatch.setenv("GOOGLE_GEMINI_CLI_CLIENT_SECRET", "test-gemini-client-secret")
+    cfg = auth_adapter.build_pkce_config()
+    assert cfg.client_id == "test-gemini-client-id"
+    assert cfg.extra_token_params.get("client_secret") == "test-gemini-client-secret"
+    assert cfg.authorize_url == auth_adapter.OAUTH_AUTHORIZE_URL
+    assert cfg.token_url == auth_adapter.OAUTH_TOKEN_URL
+    assert cfg.callback_port == 0
+    assert cfg.callback_host == "127.0.0.1"
+    assert cfg.callback_path == "/oauth2callback"
+    assert cfg.extra_authorize_params.get("access_type") == "offline"
+    assert cfg.also_prompt_paste is True
+
+
+def test_build_pkce_config_discovers_from_local_gemini_cli_or_raises(tmp_path, monkeypatch):
+    monkeypatch.delenv("GOOGLE_GEMINI_CLI_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_GEMINI_CLI_CLIENT_SECRET", raising=False)
+    monkeypatch.setattr(auth_adapter, "OAUTH_CLIENT_ID", "")
+    monkeypatch.setattr(auth_adapter, "OAUTH_CLIENT_SECRET", "")
+    auth_adapter._discover_gemini_cli_oauth_for_path.cache_clear()
+
+    # 1. Discovers credentials from local gemini package oauth2.js
+    fake_bin = tmp_path / "bin" / "gemini"
+    fake_bin.parent.mkdir(parents=True)
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    oauth2_js = (
+        tmp_path
+        / "node_modules"
+        / "@google"
+        / "gemini-cli-core"
+        / "dist"
+        / "src"
+        / "code_assist"
+        / "oauth2.js"
+    )
+    oauth2_js.parent.mkdir(parents=True)
+    oauth2_js.write_text(
+        "const OAUTH_CLIENT_ID = 'discovered-client-id';\n"
+        "const OAUTH_CLIENT_SECRET = 'discovered-client-secret';\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(auth_adapter.shutil, "which", lambda _cmd: str(fake_bin))
+    cfg = auth_adapter.build_pkce_config()
+    assert cfg.client_id == "discovered-client-id"
+    assert cfg.extra_token_params == {"client_secret": "discovered-client-secret"}
+
+    # 2. Raises AuthConfigError when neither env nor local CLI provides credentials
+    auth_adapter._discover_gemini_cli_oauth_for_path.cache_clear()
+    monkeypatch.setattr(auth_adapter.shutil, "which", lambda _cmd: None)
+    with pytest.raises(AuthConfigError):
+        auth_adapter.build_pkce_config()
+
+
+def test_gemini_refresh_rotates_access_token_and_updates_identity(monkeypatch):
+    import base64
+    from types import SimpleNamespace
+    from openprogram.host.security import safe_http
+
+    claims = base64.urlsafe_b64encode(
+        json.dumps({"email": "refreshed@example.com"}).encode()
+    ).rstrip(b"=").decode()
+    id_tok = f"hdr.{claims}.sig"
+
+    class _FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def post(self, url, **_kw):
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "access_token": "ya29.new",
+                    "expires_in": 3600,
+                    "id_token": id_tok,
+                },
+            )
+
+    monkeypatch.setattr(safe_http, "safe_client", lambda *_a, **_kw: _FakeClient())
+    cred = Credential(
+        provider_id=auth_adapter.PROVIDER_ID,
+        kind="oauth",
+        payload=CredentialData(
+            kind="oauth",
+            auth_value="ya29.old",
+            data={"refresh_token": "1//keep", "expires_at_ms": 1, "client_id": "cid"},
+        ),
+    )
+    updated = auth_adapter._gemini_refresh(cred)
+    assert updated.payload.auth_value == "ya29.new"
+    assert updated.payload.data["refresh_token"] == "1//keep"
+    assert updated.identity["email"] == "refreshed@example.com"
+    assert updated.status == "ready"
+    assert updated.read_only is False
+
+
+def test_gemini_refresh_invalid_grant_raises_needs_reauth(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.host.security import safe_http
+    from openprogram.models.auth.types import AuthNeedsReauthError
+
+    class _FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def post(self, url, **_kw):
+            return SimpleNamespace(status_code=400, json=lambda: {"error": "invalid_grant"})
+
+    monkeypatch.setattr(safe_http, "safe_client", lambda *_a, **_kw: _FakeClient())
+    cred = Credential(
+        provider_id=auth_adapter.PROVIDER_ID,
+        kind="oauth",
+        payload=CredentialData(
+            kind="oauth",
+            auth_value="ya29.old",
+            data={"refresh_token": "1//revoked", "expires_at_ms": 1, "client_id": "cid"},
+        ),
+    )
+    with pytest.raises(AuthNeedsReauthError):
+        auth_adapter._gemini_refresh(cred)
+
+
+def test_reread_login_refreshes_stale_oauth_and_handles_reauth_error(isolated, monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.host.security import safe_http
+
+    store, _tmp, _creds_path = isolated
+    good = store.add_credential(Credential(
+        provider_id=auth_adapter.PROVIDER_ID,
+        kind="oauth",
+        payload=CredentialData(
+            kind="oauth",
+            auth_value="ya29.stale",
+            data={"refresh_token": "1//good", "expires_at_ms": 1, "client_id": "cid"},
+        ),
+    ))
+    revoked = store.add_credential(Credential(
+        provider_id=auth_adapter.PROVIDER_ID,
+        kind="oauth",
+        payload=CredentialData(
+            kind="oauth",
+            auth_value="ya29.revoked",
+            data={"refresh_token": "1//revoked", "expires_at_ms": 1, "client_id": "cid"},
+        ),
+    ))
+
+    class _FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def post(self, url, **kw):
+            if kw.get("data", {}).get("refresh_token") == "1//revoked":
+                return SimpleNamespace(status_code=400, json=lambda: {"error": "invalid_grant"})
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"access_token": "ya29.fresh", "expires_in": 3600},
+            )
+
+    monkeypatch.setattr(safe_http, "safe_client", lambda *_a, **_kw: _FakeClient())
+    auth_adapter._reread_login()
+
+    refreshed_good = store.find(auth_adapter.PROVIDER_ID, good.id)
+    refreshed_revoked = store.find(auth_adapter.PROVIDER_ID, revoked.id)
+    assert refreshed_good is not None and refreshed_good.payload.auth_value == "ya29.fresh"
+    assert refreshed_revoked is not None and refreshed_revoked.status == "needs_login"

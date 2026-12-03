@@ -53,6 +53,9 @@ class SettingSpec:
     choices: Optional[Callable[[], list[str]]] = None   # enum options, lazy
     validate: Optional[Callable[[Any], Optional[str]]] = None  # -> error|None
     help: str = ""
+    # The label and help in Chinese, for the web page in Chinese; the English shows where they are empty.
+    label_zh: str = ""
+    help_zh: str = ""
     secret: bool = False
     minimum: int | None = None
 
@@ -328,6 +331,8 @@ SETTINGS: list[SettingSpec] = [
         validate=_validate_port,
         help="The port the web UI itself is served on — the address you open "
              "in the browser. Must differ from the backend port.",
+        label_zh="前端端口",
+        help_zh="网页界面本身使用的端口，也就是在浏览器里打开的地址。必须和后端端口不同。",
     ),
     SettingSpec(
         key="ui.open_browser", path=("ui", "open_browser"), group="Ports",
@@ -336,6 +341,8 @@ SETTINGS: list[SettingSpec] = [
         help="When you run `openprogram web`, also pop open a browser window "
              "pointed at the UI. Turn off to start the server only and open "
              "the address yourself (e.g. on a headless server).",
+        label_zh="自动打开浏览器",
+        help_zh="运行 `openprogram web` 时，同时打开一个指向界面的浏览器窗口。关闭后只启动服务器，地址自己打开（比如在没有显示器的服务器上）。",
     ),
     SettingSpec(
         key="web.host", path=("web", "host"), group="Ports",
@@ -347,6 +354,8 @@ SETTINGS: list[SettingSpec] = [
              "the authenticated UI to other interfaces and requires at least "
              "one exact web.allowed_origins entry. Prefer HTTPS through a "
              "same-host reverse proxy for any untrusted network.",
+        label_zh="监听地址",
+        help_zh="服务器监听的网络接口。默认只接受本机连接。设为 0.0.0.0 会把需要登录的界面开放给其他网络接口，并且至少要填一个精确的 web.allowed_origins。不可信的网络上，优先通过同机的反向代理走 HTTPS。",
     ),
     SettingSpec(
         key="web.allowed_origins", path=("web", "allowed_origins"),
@@ -357,6 +366,8 @@ SETTINGS: list[SettingSpec] = [
              "instance. Each value is scheme://host[:port], such as "
              "https://agent.example.com. This is a request-Origin and Host "
              "allowlist, not a CORS list for cross-origin frontends.",
+        label_zh="允许的浏览器来源",
+        help_zh="允许访问这个 OpenProgram 的浏览器 Origin，需精确匹配。每项写成 scheme://host[:port]，如 https://agent.example.com。这是请求 Origin 和 Host 的允许名单，不是给跨域前端用的 CORS 列表。",
     ),
     SettingSpec(
         key="web.anywhere", path=("web", "anywhere"), group="Ports",
@@ -368,6 +379,8 @@ SETTINGS: list[SettingSpec] = [
              "device still pairs with a one-time code. Settings → Devices "
              "switches it at once; set here, it applies on the next "
              "start.",
+        label_zh="随处访问",
+        help_zh="通过 OpenProgram 内置的 Tailscale，把这个 OpenProgram 发布到公开的 https://<name>.ts.net 地址，其他设备在任何网络下都能访问，不用装 App。每台设备仍要用一次性验证码配对。在 设置 → 设备 里切换立即生效；在这里设置，下次启动时生效。",
     ),
     SettingSpec(
         key="mcp_server.exposed_tools",
@@ -412,7 +425,8 @@ SETTINGS: list[SettingSpec] = [
         choices=lambda: ["auto", "openai", "groq", "local"],
         help="Turns the composer microphone's recording into text. `auto` uses local "
              "whisper.cpp when its model is downloaded, then OpenAI, then Groq. "
-             "`local` keeps audio on this computer (needs `brew install whisper-cpp`).",
+             "`local` keeps audio on this computer; whisper.cpp and its model download on "
+             "first use (an Intel Mac needs `brew install whisper-cpp`).",
     ),
     SettingSpec(
         key="voice.language", path=("voice", "language"),
@@ -617,6 +631,8 @@ SETTINGS: list[SettingSpec] = [
              "`same-provider` tries up to two other enabled models of the same "
              "provider; `list` tries the Fallback model list in order. `off` "
              "shows the error instead.",
+        label_zh="备用模型",
+        help_zh="模型限流、过载、宕机或连不上，导致回复在出现任何文字之前就失败时，改用另一个模型。`same-provider` 最多再试同一服务商的两个已启用模型；`list` 按备用模型列表依次尝试；`off` 直接显示错误。",
     ),
     SettingSpec(
         key="model_fallback.models", path=("model_fallback", "models"),
@@ -625,6 +641,8 @@ SETTINGS: list[SettingSpec] = [
         validate=_validate_fallback_models,
         help='Used when Fallback models is `list`: "provider/model" ids tried '
              'in order, for example ["anthropic/claude-sonnet-5-5"].',
+        label_zh="备用模型列表",
+        help_zh="备用模型设为 `list` 时使用：按顺序尝试的 \"provider/model\" id，例如 [\"anthropic/claude-sonnet-5-5\"]。",
     ),
     SettingSpec(
         key="context.auto_compact_percent", path=("context", "auto_compact_percent"),
@@ -636,6 +654,8 @@ SETTINGS: list[SettingSpec] = [
              "keep going. Lower: each message uses fewer tokens, but the model "
              "loses details sooner. Higher: the model remembers more, but each "
              "message uses more tokens. Most people can leave this at 80.",
+        label_zh="对话占满多少时自动摘要（%）",
+        help_zh="对话占到模型能容纳内容的这个比例时，较早的消息会换成一段简短摘要，让对话能继续下去。调低：每条消息用的 token 更少，但模型更早丢失细节。调高：模型记得更多，但每条消息用的 token 更多。大多数人保持 80 即可。",
     ),
     SettingSpec(
         key="models.prompt_cache_ttl", path=("models", "prompt_cache_ttl"),
@@ -647,6 +667,8 @@ SETTINGS: list[SettingSpec] = [
              "costs less. 5 minutes suits back-and-forth chats. 1 hour costs "
              "more up front and is worth it if you often return to a "
              "conversation after a break of more than five minutes.",
+        label_zh="Anthropic 对话缓存",
+        help_zh="只在使用 Anthropic 模型时有用。两条消息之间，Anthropic 可以把对话保持在就绪状态，下一条消息就更便宜。来回聊天选 5 分钟。1 小时前期花费更多，如果你常隔五分钟以上才回到对话，就值得。",
     ),
     SettingSpec(
         key="usage.third_party_harnesses", path=("usage", "third_party_harnesses"),
@@ -655,6 +677,8 @@ SETTINGS: list[SettingSpec] = [
         help="Read the session files Claude Code, Codex and Antigravity keep on this computer "
              "and show their sessions, tokens, estimated cost and Codex plan quota "
              "on the Third-Party Harnesses page. Read only; the files never leave this computer.",
+        label_zh="读取 Claude Code、Codex 和 Antigravity 的会话",
+        help_zh="读取 Claude Code、Codex 和 Antigravity 在这台电脑上保存的会话文件，在“第三方 Harness”页显示它们的会话、token、估算费用和 Codex 套餐额度。只读；文件不会离开这台电脑。",
     ),
     # The model each harness uses outside a chat (Settings → Third-Party
     # Harnesses → Models; routes/settings/harness_models.py). "" is the
@@ -667,6 +691,14 @@ SETTINGS: list[SettingSpec] = [
         group="Harness Models", label="Codex model", widget="text",
         apply=APPLY_LIVE, default="", validate=lambda v: _validate_model_ref(v),
         help="Empty for Codex's own sign-in, or an OpenProgram model as provider/model.",
+    ),
+    SettingSpec(
+        key="harnesses.codex.follow_cli_enabled", path=("harnesses", "codex", "follow_cli_enabled"),
+        group="Harness Models", label="Codex App follows Codex CLI", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="Use Codex CLI's model source and default model in Codex App. Chats can still choose another model.",
+        label_zh="Codex App 跟随 Codex CLI",
+        help_zh="在 Codex App 中使用 Codex CLI 的模型来源和默认模型。会话仍可单独选择其他模型。",
     ),
     SettingSpec(
         key="harnesses.codex.terminal", path=("harnesses", "codex", "terminal"),
@@ -695,6 +727,22 @@ SETTINGS: list[SettingSpec] = [
         help="Empty for Claude Code's own sign-in, or an OpenProgram model as provider/model.",
     ),
     SettingSpec(
+        key="harnesses.claude_desktop.follow_cli_enabled", path=("harnesses", "claude_desktop", "follow_cli_enabled"),
+        group="Harness Models", label="Claude Desktop follows Claude Code", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="Use Claude Code's model source and default model in Claude Desktop. Chats can still choose another model.",
+        label_zh="Claude Desktop 跟随 Claude Code",
+        help_zh="在 Claude Desktop 中使用 Claude Code 的模型来源和默认模型。会话仍可单独选择其他模型。",
+    ),
+    SettingSpec(
+        key="harnesses.antigravity.follow_cli_enabled", path=("harnesses", "antigravity", "follow_cli_enabled"),
+        group="Harness Models", label="Antigravity follows Antigravity CLI", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="Use Antigravity CLI's model source and default model in Antigravity. Chats can still choose another model.",
+        label_zh="Antigravity 跟随 Antigravity CLI",
+        help_zh="在 Antigravity 中使用 Antigravity CLI 的模型来源和默认模型。会话仍可单独选择其他模型。",
+    ),
+    SettingSpec(
         key="harnesses.claude_code.tiers", path=("harnesses", "claude_code", "tiers"),
         group="Harness Models", label="Claude Code Opus, Sonnet, Haiku and subagent models", widget="json",
         apply=APPLY_LIVE, default={},
@@ -709,6 +757,30 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=False,
         help="Whether ~/.claude/settings.json points Claude Code at OpenProgram's model.",
     ),
+    # The longest context window an outside agent is told of any model
+    # (models/gateway/agents/context_cap.py; magpie settings.ContextCap).
+    # A backend setting with no page of its own.
+    SettingSpec(
+        key="harnesses.context_cap", path=("harnesses", "context_cap"),
+        group="Harness Models", label="Longest context window told to outside agents (tokens)", widget="number",
+        apply=APPLY_LIVE, default=0, minimum=0,
+        validate=lambda v: None if type(v) is int and v >= 0 else "must be 0 (no cap) or a positive whole number",
+        help="Every model's window an outside agent is told is held to this many tokens at most, a model "
+             "whose window isn't known included (the agent's own default for one, such as ZCode's 200000). "
+             "It only lowers: a shorter window is told as it is. 0 is no cap.",
+    ),
+    SettingSpec(
+        key="harnesses.sync_archive", path=("harnesses", "sync_archive"),
+        group="Harnesses", label="Sync archive state to external harnesses", widget="toggle",
+        apply=APPLY_LIVE, default=True,
+        label_zh="归档时同步外部 Harness 对话",
+        help="When archiving or unarchiving a synced or external-harness conversation in OpenProgram, "
+             "propagate that state to supported harnesses (Codex, Antigravity App, Claude Desktop, "
+             "DeepSeek Harness). Unsupported CLIs and editors stay local-only.",
+        help_zh="在 OpenProgram 中归档或取消归档外部同步对话或运行在外部 Harness 的对话时，"
+                "同步更新原应用中对应会话的归档状态（支持 Codex、Antigravity App、Claude Desktop、DeepSeek Harness；"
+                "不支持归档的 CLI 和编辑器仅保留本地归档）。",
+    ),
     SettingSpec(
         key="privacy.redact_requests", path=("privacy", "redact_requests"),
         group="Models", label="Redact secrets in requests", widget="toggle",
@@ -718,6 +790,8 @@ SETTINGS: list[SettingSpec] = [
              "placeholders such as [[SECRET_1]], and put the real values back "
              "into the reply and the tool calls it makes. The provider never "
              "sees them.",
+        label_zh="隐去请求里的密钥",
+        help_zh="请求发给模型服务商之前，把 API key、token、密码、私钥和邮箱地址换成 [[SECRET_1]] 这样的占位符，再把真实值放回回复和它发起的工具调用里。服务商永远看不到它们。",
     ),
     SettingSpec(
         key="agent.output_style", path=("agent", "output_style"),
@@ -852,8 +926,18 @@ SETTINGS: list[SettingSpec] = [
              "start — restart to apply.",
     ),
     SettingSpec(
+        key="tools.default_permission_mode", path=("tools", "default_permission_mode"),
+        group="Security", label="Default permission mode", widget="enum", apply=APPLY_LIVE,
+        label_zh="默认权限模式",
+        default="auto", choices=lambda: ["auto", "bypass", "ask", "plan"],
+        help="Fallback permission mode when neither the conversation nor its project sets one. Product default is auto.",
+        help_zh="当对话和项目都未单独设置权限模式时使用的全局默认模式。产品默认为 auto。",
+    ),
+    SettingSpec(
         key="sandbox.mode", path=("sandbox", "mode"), group="Sandbox",
         label="Sandbox mode", widget="enum", apply=APPLY_LIVE,
+        label_zh="沙箱模式",
+        help_zh="`off`（默认）不在沙箱中运行本地命令，除非对话中打开了 Sandbox 开关；`auto` 在平台支持时对所有对话启用沙箱；`workspace-write` 启用系统原生沙箱（限制写入工作目录及配置的根目录、屏蔽敏感读取并断网）；`danger-full-access` 以完整用户权限运行命令。实时生效。",
         default="off", choices=lambda: list(sandbox_settings.MODES),
         help="`off` (the default) runs local commands without a sandbox "
              "unless a conversation turns Sandbox on in its composer menu, "
@@ -874,6 +958,8 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="sandbox.writable_roots", path=("sandbox", "writable_roots"),
         group="Sandbox", label="Extra writable roots", widget="json",
+        label_zh="额外可写目录",
+        help_zh="除了工作目录外，沙箱命令允许写入的其他目录列表（JSON 数组，`~` 会自动展开）。",
         apply=APPLY_LIVE, default=[],
         validate=lambda v: (None if isinstance(v, list)
                             and all(isinstance(x, str) for x in v)
@@ -884,6 +970,8 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="sandbox.deny_read", path=("sandbox", "deny_read"),
         group="Sandbox", label="Blocked read paths", widget="json",
+        label_zh="禁止读取路径",
+        help_zh="沙箱命令禁止读取的路径模式列表（JSON 数组），默认包含 SSH/AWS/Kube/OpenProgram 令牌与 .env 密钥文件。",
         apply=APPLY_LIVE, default=list(sandbox_settings.DEFAULT_DENY_READ),
         validate=lambda v: (None if isinstance(v, list)
                             and all(isinstance(x, str) for x in v)
@@ -903,6 +991,8 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="sandbox.allow_read", path=("sandbox", "allow_read"),
         group="Sandbox", label="Re-opened read paths", widget="json",
+        label_zh="重新放行读取的路径",
+        help_zh="在更宽泛的 `sandbox.deny_read` 规则下例外放行的具体路径列表（JSON 数组）；无法重新放行 ~/.openprogram/auth 或 agentics 目录。",
         apply=APPLY_LIVE, default=[],
         validate=lambda v: (None if isinstance(v, list)
                             and all(isinstance(x, str) for x in v)
@@ -915,6 +1005,8 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="sandbox.deny_write", path=("sandbox", "deny_write"),
         group="Sandbox", label="Blocked write paths", widget="json",
+        label_zh="禁止写入路径",
+        help_zh="即使在工作目录内也禁止沙箱命令写入的路径模式列表（JSON 数组）。Shell 启动脚本、git hooks 与配置、编辑器任务目录和 OpenProgram 状态目录默认受保护。",
         apply=APPLY_LIVE, default=list(sandbox_settings.DEFAULT_DENY_WRITE),
         validate=lambda v: (None if isinstance(v, list)
                             and all(isinstance(x, str) for x in v)
@@ -929,6 +1021,8 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="sandbox.network", path=("sandbox", "network"), group="Sandbox",
         label="Allow network inside the sandbox", widget="toggle",
+        label_zh="允许沙箱内访问网络",
+        help_zh="关闭时沙箱命令完全断网，防止读取本地信息后外泄；开启后允许安装包下载等所有出站网络请求。",
         apply=APPLY_LIVE, default=False,
         help="Off means a sandboxed command has no network at all, which "
              "is what stops anything it read from leaving the machine. "
@@ -938,6 +1032,8 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="sandbox.network_domains", path=("sandbox", "network_domains"), group="Sandbox",
         label="Allowed and denied network domains", widget="json", apply=APPLY_LIVE, default=None,
+        label_zh="网络域名黑白名单",
+        help_zh="可选的 macOS 域名映射，例如 {\"example.com\": \"allow\", \"*.example.org\": \"deny\"}。需先开启网络；null 保持普通放行，空对象拒绝所有出站。",
         validate=setting_rules.validator("sandbox.network_domains"),
         help="Optional macOS-only domain map, for example {\"example.com\": \"allow\", \"*.example.org\": \"deny\"}. "
              "Requires network enabled. Null preserves ordinary network mode; an empty map denies all. "
@@ -947,6 +1043,8 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="sandbox.pass_env", path=("sandbox", "pass_env"), group="Sandbox",
         label="Extra environment variables to pass", widget="json",
+        label_zh="额外透传的环境变量",
+        help_zh="沙箱命令默认仅继承 PATH、HOME、SHELL 等基础环境变量以隔离敏感 API 密钥；需要透传的额外变量名写在此 JSON 数组中。",
         apply=APPLY_LIVE, default=[],
         validate=lambda v: (None if isinstance(v, list)
                             and all(isinstance(x, str) for x in v)
@@ -959,6 +1057,8 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="sandbox.unavailable_policy", path=("sandbox", "unavailable_policy"),
         group="Sandbox", label="When the sandbox cannot run", widget="enum",
+        label_zh="沙箱不可用时的策略",
+        help_zh="当开启沙箱但当前平台缺少隔离后端时的处理方式：`refuse` 拒绝执行命令并说明原因；`warn` 降级为无沙箱运行并记录警告。",
         apply=APPLY_LIVE, default="warn" if sys.platform == "win32" else "refuse",
         choices=lambda: list(sandbox_settings.UNAVAILABLE_POLICY),
         help="What happens when the mode is on but the platform backend is "
@@ -1117,6 +1217,11 @@ def get_settings(
             "help": s.help,
             "minimum": s.minimum if s.minimum is not None else (0 if s.widget == "number" else None),
         }
+        # Only the settings a web page shows carry Chinese; the rest go without the two keys.
+        if s.label_zh:
+            row["label_zh"] = s.label_zh
+        if s.help_zh:
+            row["help_zh"] = s.help_zh
         if s.secret:
             row["set"] = bool(raw)
         elif s.widget == "json":
@@ -1266,13 +1371,6 @@ def set_setting(key: str, value: Any) -> dict:
         from openprogram.state.memory.retrieval.embedding import (
             default_model_is_available,
         )
-        from openprogram.state.memory.retrieval.embedding_model import (
-            platform_unavailable_reason,
-        )
-
-        reason = platform_unavailable_reason()
-        if reason is not None:
-            return {"error": f"{spec.label}: {reason}"}
         if not default_model_is_available():
             return {
                 "error": (

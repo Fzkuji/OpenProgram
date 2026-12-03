@@ -163,6 +163,7 @@ class GateOutcome:
     subscriber-registration order."""
     allowed: bool
     reasons: list[str]
+    sources: tuple[str, ...] = ()
 
 
 # Bus
@@ -176,6 +177,7 @@ class EventBus:
         # [(handler, frozenset(types) | None)]
         self._subscribers: list[tuple[Callable, frozenset[str] | None]] = []
         self._gates: dict[str, list[Callable]] = {}             # type -> gates
+        self._gate_names: dict[int, str] = {}                   # id(gate) -> optional name
         self._transforms: dict[str, list[Callable]] = {}        # type -> rewriters
         self._lock = threading.Lock()
         self._gate_active = threading.local()   # re-entrancy guard
@@ -229,13 +231,15 @@ class EventBus:
     # gate dispatch（同步否决）
 
     def subscribe_gate(
-        self, type: str, fn: Callable[[Event], "str | None"],
+        self, type: str, fn: Callable[[Event], "str | None"], *, name: str | None = None,
     ) -> Callable[[], None]:
         """Register a gate for one event type. Gates run in registration
         order inside ``emit_gate``; return ``None`` to allow, a reason
         string to deny. Returns an unregister function."""
         with self._lock:
             self._gates.setdefault(type, []).append(fn)
+            if isinstance(name, str) and name.strip():
+                self._gate_names[id(fn)] = name.strip()
 
         def unregister() -> None:
             with self._lock:
@@ -243,6 +247,7 @@ class EventBus:
                     self._gates.get(type, []).remove(fn)
                 except ValueError:
                     pass
+                self._gate_names.pop(id(fn), None)
 
         return unregister
 
@@ -270,7 +275,9 @@ class EventBus:
         try:
             with self._lock:
                 gates = list(self._gates.get(event.type, []))
+                gate_names = dict(self._gate_names)
             reasons: list[str] = []
+            sources: list[str] = []
             for gate in gates:
                 if (timeout_s is not None
                         and time.monotonic() - started > timeout_s):
@@ -286,14 +293,20 @@ class EventBus:
                     continue
                 if verdict:
                     reasons.append(str(verdict))
-            outcome = GateOutcome(allowed=not reasons, reasons=reasons)
+                    src = gate_names.get(id(gate))
+                    if src and src not in sources:
+                        sources.append(src)
+            outcome = GateOutcome(allowed=not reasons, reasons=reasons, sources=tuple(sources))
             if self.log_events:
-                _log_event(event, gate={
+                gate_info: dict[str, Any] = {
                     "allowed": outcome.allowed,
                     "reasons": outcome.reasons,
                     "duration_ms": int((time.monotonic() - started) * 1000),
                     "subscribers": len(gates),
-                })
+                }
+                if outcome.sources:
+                    gate_info["sources"] = list(outcome.sources)
+                _log_event(event, gate=gate_info)
             return outcome
         finally:
             active.discard(event.type)

@@ -41,7 +41,6 @@ import { ChevronRight, ExternalLink } from "lucide-react";
 import { useBoundChat } from "../bound-chat";
 import { pickBranchModel } from "@/lib/agents/model-pick";
 import { api } from "@/lib/net/api";
-import { jsonFetch } from "@/lib/net/fetch-client";
 import { updatePendingAgentModel } from "@/lib/agents/start-conversation";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -83,11 +82,13 @@ import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { ProviderKeys } from "./provider-keys";
 import { QuotaRing, QuotaRows, StateWord } from "./provider-quota";
 import { agentName, gatewayRef, listedModel, type Harness } from "@/lib/models/harnesses";
+import { cachedFetch } from "@/lib/prefs/settings-cache";
+import { PROVIDER_STATUS_URL } from "@/lib/settings/settings-urls";
 import { HarnessUpdateRows } from "./harness-update";
 
 type EnabledModel = Awaited<ReturnType<typeof api.listEnabledModels>>[number];
 
-const fetchStatus = () => jsonFetch<ProviderStatusPayload>("/api/providers/status");
+const fetchStatus = () => cachedFetch<ProviderStatusPayload>(PROVIDER_STATUS_URL);
 
 /** The model list and the pick, for whichever menu shows them: the
  *  dropdown below, or the phone app's iOS menu (phone-composer-bar.tsx). */

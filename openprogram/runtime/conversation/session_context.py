@@ -88,7 +88,7 @@ def session_context(
         _current_turn_id as _turn_id_var,
         SessionNodeWriter,
     )
-    from openprogram.runtime.agent.call_state import (
+    from openprogram.runtime.agent.scopes.state import (
         _current_runtime as _runtime_var,
     )
 

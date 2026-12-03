@@ -96,7 +96,7 @@ def test_restart_initial_reuses_existing_anchors_and_user_context(
     restart_db, monkeypatch,
 ):
     from openprogram.runtime.conversation import turn_runtime as dispatcher_module
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.state.store.session.nodes import Call, ROLE_LLM, ROLE_USER
     from openprogram.state.store import SessionNodeWriter
 

@@ -737,7 +737,7 @@ def _one_turn_fields(req: _ChatRequest) -> dict:
     if req.turn_permission_mode:
         fields["permission_mode"] = req.turn_permission_mode
     if getattr(req, "turn_no_web", None):
-        from openprogram.runtime.agent.provider_search import NO_WEB_OVERRIDE
+        from openprogram.runtime.agent.runtime.provider_search import NO_WEB_OVERRIDE
         fields["tools_override"] = dict(NO_WEB_OVERRIDE)
     return fields
 

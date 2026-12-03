@@ -37,6 +37,7 @@
 <li>档位表以外的名字：用模型的默认档位。</li>
 </ul>
 <p class="note">照 Pi 的 <code translate="no">clampThinkingLevel</code>。回落到默认档位可能把最轻的档位变成中间档；<code translate="no">translate_reasoning</code> 对 Anthropic 的 <code translate="no">minimal</code> 也是这样映射到 <code translate="no">low</code>。</p>
+<p>登录账号的套餐以 400 拒绝模型本有的某个档位、且报错指明推理强度时，按凭据问题处理：换下一个可能接受该档位的凭据，都不接受时请求失败并列出它接受的档位。档位绝不被降低（<code translate="no">models/auth/held_accounts.py</code>，<a href="../auth/unified-account-management.zh.html">Provider 的 key 与故障切换</a>）。</p>
 
 <h2 id="deriving-levels">模型显示哪些档位</h2>
 <p><code translate="no">models/listing/listing.py</code> 的 <code translate="no">list_models_for_provider()</code> 取第一个有结果的来源。选择器和 <code translate="no">list_enabled_models</code> 都经过它。</p>

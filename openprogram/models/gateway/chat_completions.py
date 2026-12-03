@@ -2,7 +2,20 @@
 
 For harnesses that speak only Chat Completions. Reasoning goes out as
 ``reasoning_content`` (the field DeepSeek and most compatible servers use);
-it carries no signature, so earlier reasoning is not sent back upstream.
+it carries no signature. An earlier turn's reasoning a client sends back, in
+any of the fields clients spell it in (``reasoning_content``,
+``reasoning``, ``reasoning_text``, ``reasoning_details``), goes upstream as
+the turn's thinking, to a model that takes unsigned thinking (never to
+Anthropic's, which would refuse it).
+
+After yetone/magpie ``internal/gateway/chat.go`` (``readChat``,
+``chatEffort``), ``chattidy.go`` (``reasoningText``) and ``format.go``
+(``openAIFormat``) (MIT License, Copyright (c) yetone): the effort is
+``reasoning_effort``, else ``reasoning.effort`` or ``output_config.effort``,
+else an Anthropic-style ``thinking`` budget; ``"none"`` turns thinking off;
+``response_format`` asks for JSON (a schema the provider keeps to where it
+can, else told in the system prompt); ``web_search_options`` or a
+``web_search*`` tool has the provider search where it can.
 """
 from __future__ import annotations
 
@@ -51,6 +64,68 @@ def _text(value: Any) -> str:
     return "".join(p.text for p in _parts(value) if isinstance(p, TextContent))
 
 
+def reasoning_text(entry: dict[str, Any]) -> str:
+    """An earlier assistant turn's reasoning as the client sent it back
+    (magpie ``reasoningText``): the first of ``reasoning_content``,
+    ``reasoning`` and ``reasoning_text`` that is a string, else the texts
+    (or summaries) of ``reasoning_details``."""
+    for field in ("reasoning_content", "reasoning", "reasoning_text"):
+        value = entry.get(field)
+        if isinstance(value, str) and value:
+            return value
+    out = ""
+    for detail in entry.get("reasoning_details") or []:
+        if isinstance(detail, dict):
+            text = detail.get("text") or detail.get("summary")
+            out += text if isinstance(text, str) else ""
+    return out
+
+
+def chat_effort(body: dict[str, Any]) -> str | None:
+    """The effort a Chat request asks for (magpie ``chatEffort``):
+    ``reasoning_effort``, else OpenRouter's ``reasoning.effort`` or
+    Anthropic's ``output_config.effort``, else a ``thinking`` budget."""
+    effort = body.get("reasoning_effort")
+    if isinstance(effort, str) and effort.strip():
+        return effort
+    for field in ("reasoning", "output_config"):
+        value = body.get(field)
+        if isinstance(value, dict) and isinstance(value.get("effort"), str) and value["effort"].strip():
+            return value["effort"]
+    thinking = body.get("thinking")
+    if isinstance(thinking, dict) and thinking.get("type") == "enabled":
+        return cv.budget_level(thinking.get("budget_tokens"))
+    return None
+
+
+def _format(value: Any) -> tuple[Any, str]:
+    """``(schema, words)`` of a ``response_format`` (magpie ``openAIFormat``):
+    a json_schema's :class:`JsonSchemaOutput`, or for any JSON object the
+    line the system prompt is given; ``(None, "")`` for text."""
+    if not isinstance(value, dict):
+        return None, ""
+    kind = value.get("type")
+    if kind == "json_object":
+        return None, "Reply with one JSON object and nothing else."
+    if kind != "json_schema":
+        return None, ""
+    spec = value.get("json_schema") if isinstance(value.get("json_schema"), dict) else value
+    if not isinstance(spec.get("schema"), dict) or not spec["schema"]:
+        return None, "Reply with one JSON object and nothing else."
+    from openprogram.models.providers.structured_output import JsonSchemaOutput
+    return JsonSchemaOutput(schema=spec["schema"], name=str(spec.get("name") or "response"),
+                            strict=bool(spec.get("strict", True))), ""
+
+
+def _searching(body: dict[str, Any]) -> bool:
+    """A request that asks for web search: ``web_search_options``, or a
+    ``web_search*`` tool among its tools."""
+    if body.get("web_search_options") is not None:
+        return True
+    return any(isinstance(t, dict) and str(t.get("type") or "").startswith("web_search")
+               for t in body.get("tools") or [])
+
+
 def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool, bool]:
     """``(model, context, options, stream, include_usage)``."""
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
@@ -71,6 +146,10 @@ def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool,
                 messages.append(UserMessage(content=parts, timestamp=cv.now_ms()))
         elif role == "assistant":
             content: list[Any] = []
+            think = reasoning_text(entry)
+            thinking = cv.thinking_for(model, think, None, raw_is_anthropic=False) if think else None
+            if thinking is not None:
+                content.append(thinking)
             text = _text(entry.get("content"))
             if text:
                 content.append(TextContent(text=text))
@@ -80,7 +159,7 @@ def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool,
                 names[call_id] = str(function.get("name") or "")
                 content.append(ToolCall(id=call_id, name=names[call_id],
                                         arguments=cv.json_arguments(function.get("arguments"))))
-            if content:
+            if any(not isinstance(part, ThinkingContent) for part in content):
                 messages.append(cv.assistant_message(model, content))
         elif role == "tool":
             call_id = str(entry.get("tool_call_id") or "")
@@ -99,14 +178,25 @@ def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool,
     elif choice not in {"auto", "required", "none"}:
         choice = None
     max_tokens = body.get("max_completion_tokens") or body.get("max_tokens")
-    effort = asked or body.get("reasoning_effort")
+    effort = asked or chat_effort(body)
+    schema, words = _format(body.get("response_format"))
+    if schema is not None and model.api not in ("openai-responses", "openai-completions"):
+        # a provider that may not keep to a schema is told it
+        from openprogram.models.providers.structured_output import build_prompt_fallback
+        system.append(build_prompt_fallback(schema))
+        schema = None
+    if words:
+        system.append(words)
     options = SimpleStreamOptions(
         max_tokens=max_tokens if isinstance(max_tokens, int) else None,
-        temperature=body.get("temperature") if isinstance(body.get("temperature"), (int, float)) else None,
+        temperature=cv.temperature(model, body.get("temperature")),
         tool_choice=choice,
         parallel_tool_calls=body.get("parallel_tool_calls") if isinstance(body.get("parallel_tool_calls"), bool) else None,
         reasoning=cv.reasoning_level(model, effort) if isinstance(effort, str) else None,
-        session_id=cv.session_key(body.get("user")),
+        session_id=cv.session_key(body.get("user") or body.get("prompt_cache_key")),
+        web_search=True if _searching(body) and cv.searches(model) else None,
+        response_format=schema,
+        stop=cv.stop_list(body.get("stop")),
     )
     context = Context(system_prompt="\n\n".join(s for s in system if s) or None, messages=messages, tools=tools or None)
     stream_options = body.get("stream_options") if isinstance(body.get("stream_options"), dict) else {}

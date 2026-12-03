@@ -41,7 +41,7 @@
 <tbody>
 <tr><th scope="row">机制</th><td>通过率最高的 ZCode：结束前检查最后一段，若是计划或承诺，现在就用工具做完。用户中途无法回答，所以不问“要我……吗？”。Hermes Agent 按模型名给 GLM、DeepSeek、Muse、Kimi 加持续工作提示块。Alma 最多续跑 10 次未完成的回合</td></tr>
 <tr><th scope="row">来源</th><td>ZCode <code translate="no">CLI/core/src/context/dynamic-sections.ts</code>；Hermes Agent <code translate="no">agent/prompt_builder.py</code>；Alma <code translate="no">ALMA_MAX_AUTO_CONTINUE</code></td></tr>
-<tr><th scope="row">OpenProgram</th><td>“Finishing work”禁止在还欠着工作时停下；结束回合前模型读自己的最后一段：不等用户的计划、下一步或承诺，现在就用工具调用做掉。<code translate="no">runtime/context/prompt_assembly/guides/base.md</code> · <code translate="no">runtime/agent/loop/loop.py</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td>“Finishing work”禁止在还欠着工作时停下；结束回合前模型读自己的最后一段：不等用户的计划、下一步或承诺，现在就用工具调用做掉。<code translate="no">runtime/context/prompt_assembly/guides/base.md</code> · <code translate="no">runtime/agent/loop/runner.py</code></td></tr>
 <tr><th scope="row">判断</th><td>已做：ZCode 的触发方式，写成提示规则；循环自己续跑仍只在长度截断或空回复之后</td></tr>
 </tbody>
 </table>

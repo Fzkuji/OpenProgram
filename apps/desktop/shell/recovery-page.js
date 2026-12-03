@@ -109,4 +109,30 @@ restore.addEventListener("click", async () => {
   }
 });
 
+const appUpdate = document.getElementById("app-update");
+const downloadApp = document.getElementById("download-app");
+async function offerApp() {
+  const offer = await shell.appUpdate();
+  if (!offer) return;
+  document.getElementById("app-update-title").textContent = `Download OpenProgram ${offer.version}`;
+  appUpdate.hidden = false;
+}
+shell.onDownload(({ downloaded, total }) => {
+  if (total > 0) downloadApp.textContent = `${Math.floor((downloaded / total) * 100)}%`;
+});
+downloadApp.addEventListener("click", async () => {
+  setBusy(true);
+  say("");
+  downloadApp.textContent = "0%";
+  const result = await shell.downloadApp();
+  if (result.ok) {
+    downloadApp.textContent = "Restarting...";
+    return;
+  }
+  say(result.message);
+  downloadApp.textContent = "Download";
+  setBusy(false);
+});
+
 void load();
+void offerApp();

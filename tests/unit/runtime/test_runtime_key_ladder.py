@@ -91,12 +91,14 @@ def test_no_store_key_raises_with_guidance(monkeypatch, provider, namespace):
 
 
 @pytest.mark.parametrize("provider,namespace", _HTTP_PROVIDERS)
-def test_an_environment_key_alone_constructs_the_runtime(monkeypatch, provider, namespace):
-    """A key in the provider's environment variable is a row of its list
-    (``models/auth/store.py``), so it builds the runtime like a stored key."""
-    _store_returns(monkeypatch, None)
+def test_an_initial_environment_key_constructs_the_runtime(tmp_path, monkeypatch, provider, namespace):
+    """A runtime can start from the profile after its initial keys have left the environment."""
+    from openprogram.models.auth import store
     for var in _ENV_VARS:
         monkeypatch.setenv(var, "sk-env-key")
+    monkeypatch.setattr(store, "_store", store.AuthStore(root=tmp_path))
+    for var in _ENV_VARS:
+        monkeypatch.delenv(var)
     rt = create_runtime(provider=provider)
     assert rt.api_key is None
     assert rt.provider_id == namespace

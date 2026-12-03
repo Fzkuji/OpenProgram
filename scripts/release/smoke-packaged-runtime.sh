@@ -114,19 +114,8 @@ test -x "$embedded_python" || {
   printf 'managed Python is not executable: %s\n' "$embedded_python" >&2
   exit 1
 }
-PLAYWRIGHT_BROWSERS_PATH="$resources/runtime/assets/playwright"
-# Packaged desktop smoke runs after Developer ID signing. Launching Playwright
-# Chromium on ARM GitHub runners hangs until killed; the product-runtime job
-# already launched Chromium before signing.
-: "${OPENPROGRAM_SELF_UPDATE_DEFER_BROWSER:=1}"
-export PLAYWRIGHT_BROWSERS_PATH
-
-verify_args=("$resources/runtime")
-if test "${OPENPROGRAM_SELF_UPDATE_DEFER_BROWSER:-}" = 1; then
-  verify_args+=(--allow-deferred-browser)
-fi
 run_with_timeout 180 "$embedded_python" -I "$resources/runtime/bin/verify-product-runtime.py" \
-  "${verify_args[@]}"
+  "$resources/runtime"
 run_with_timeout 60 "$embedded_python" -I -B "$resources/runtime/bin/verify-product-runtime.py" \
   "$resources/runtime" --compiled-import-only
 # `worker start` re-executes into the named helper, which must load them too.

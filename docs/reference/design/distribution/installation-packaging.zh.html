@@ -1,7 +1,7 @@
 <title>安装、打包、发布与升级</title>
 <meta name="description" content="谁用什么方式安装 OpenProgram，每个发行版包含什么，以及如何校验、升级和卸载。">
 <h1>安装、打包、发布与升级</h1>
-<p><strong>正式版本</strong>：v1.7.0 是这棵代码树构建的版本；v1.6.4 是最新打了标签的版本。每个平台和架构一份完整产品运行时。App 是<a href="#thin-shell">薄壳</a>加 seed；未签名的 macOS App 保持完整布局。CLI 只多启动器。检查、下载和平台交接见<a href="automatic-updates.zh.html">自动更新</a>。</p>
+<p><strong>正式版本</strong>：v1.8.0 是这棵代码树构建的版本；v1.7.0 是最新打了标签的版本。每个平台和架构一份完整产品运行时。App 是<a href="#thin-shell">薄壳</a>加 seed；未签名的 macOS App 保持完整布局。CLI 只多启动器。检查、下载和平台交接见<a href="automatic-updates.zh.html">自动更新</a>。</p>
 
 <h2>谁拿到什么</h2>
 <table class="stack">
@@ -34,9 +34,32 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">包含</th><td>固定的 CPython（3.12.10）、固定的 <code translate="no">uv</code>（0.11.16）、固定的 Git、OpenProgram、预构建 Web、带 Node.js 的独立 Ink 包。Node 只有这一份：在 macOS 和 Linux 上，Playwright 的 driver 通过一个链接运行在它上面（<code translate="no">scripts/release/share-runtime-node.py</code>），否则 Playwright 包会再带来约 115 MB 的另一份；Windows 两份都保留。能力列在 <code translate="no">scripts/release/product-runtime.json</code>：<code translate="no">web providers mcp memory channels search tui.ink browser.playwright</code></td></tr>
-<tr><th scope="row">不含</th><td>Program、PyTorch、torchvision、OpenCV、EasyOCR、sentence-transformers、triton、NVIDIA/CUDA。Computer use 是内置工具，不带权重</td></tr>
-<tr><th scope="row">精简</th><td><code translate="no">scripts/release/trim-runtime.py</code> 去掉依赖包的测试、调试符号和 dugite Git 的 Credential Manager（1.5.1 中约 140 MB；Windows 的 MinGit 保留它，那里它是配置好的凭据助手）。内置文档不带 <code translate="no">reference/design/</code>（66 MB），访问时跳转到公开站点。macOS DMG 用 LZMA（<code translate="no">ULMO</code>）：原来 UDZO 是 729 MB，现在 420 MB</td></tr>
-<tr><th scope="row">Office 编辑器</th><td>在清单里固定版本并标为可选；用户同意后才安装</td></tr>
+<tr><th scope="row">不含</th><td>Program、PyTorch、torchvision、OpenCV、EasyOCR、sentence-transformers、sherpa-onnx、semble、triton、NVIDIA/CUDA。Computer use 是内置工具，不带权重</td></tr>
+<tr><th scope="row">精简</th><td><code translate="no">scripts/release/trim-runtime.py</code> 去掉依赖包的测试、调试符号和 dugite Git 的 Credential Manager（1.5.1 中约 140 MB；Windows 的 MinGit 保留它，那里它是配置好的凭据助手）。macOS DMG 用 LZMA（<code translate="no">ULMO</code>）：原来 UDZO 是 729 MB，现在 420 MB</td></tr>
+<tr><th scope="row">内置文档</th><td>内置文档不带 <code translate="no">reference/design/</code>（66 MB，访问时跳转到公开站点），也不带剩下页面都没引用的图片和视频：公开站点和 README 用的导览视频与截图（约 60 MB）。两件事都由 <code translate="no">scripts/release/prune-bundled-docs.py</code> 完成，文档从约 74 MB 降到 12 MB。</td></tr>
+<tr><th scope="row">Office 编辑器</th><td>在清单里固定版本并标为可选；用户同意后才安装。文档里的“安装”按钮启动的就是功能页 Office 那一行的下载，所以两边显示同一个百分比；在功能页取消，文档回到“安装”按钮；再次请求会加入正在进行的下载</td></tr>
+<tr><th scope="row">后台浏览器</th><td>不随包，清单里标为可选。base 只带 Playwright 包和 driver。后台浏览器先用在<strong>设置 &gt; 功能</strong>里下载的 Chromium（约 150 MB，放在 <code translate="no">~/.openprogram/extras/playwright</code>），没有就用这台电脑上的 Chrome 或 Edge。随包时它占安装包约 138 MB</td></tr>
+<tr><th scope="row">功能页</th><td><strong>设置 &gt; 功能</strong>列出按需下载的部分，<code translate="no">GET /api/features</code> 读取，下载、取消和卸载只有机主能做，进度经 <code translate="no">settings</code> 变更信号送到页面。电脑上的浏览器和扩展在<strong>设置 &gt; 浏览器</strong></td></tr>
+<tr><th scope="row">行</th><td>按用在哪里分组，组的顺序跟设置侧栏一致：智能体、记忆、语音、应用。电脑上已有东西能替代的部分（如后台浏览器遇到 Chrome）只说明在用什么，不给下载</td></tr>
+<tr><th scope="row">功能清单</th><td>后台浏览器（Chromium，约 150 MB）、Office 编辑器（约 700 MB）、记忆语义检索（连 ONNX Runtime 约 110 MB）、代码语义搜索（semble 及其依赖约 53 MB，加代码模型约 32 MB）、本地语音识别（语音设置选的 Whisper 模型，默认 547 MB，没有 <code translate="no">whisper-cli</code> 时再加 pywhispercpp 形式的 whisper.cpp，约 5 MB）和说话人区分（sherpa-onnx 约 12 MB，加两个 ONNX 模型约 34 MB）。</td></tr>
+<tr><th scope="row">首次使用</th><td>本地语音识别和说话人区分第一次用时也会自动下载。语音输入或会议在下载它们时，这一行显示下载中和百分比（没有取消按钮）；下载开始、每 5% 和结束时都会发出 <code translate="no">settings</code> 信号</td></tr>
+<tr><th scope="row">占用空间</th><td>已安装的行显示它占的空间，分区说明显示合计。大小在线程里只量一次（Embedding 依赖约 34,000 个文件，约 1 秒），连同各文件夹的 inode 和修改时间存进 <code translate="no">cache/feature-sizes.json</code>，安装或卸载会改变它们</td></tr>
+<tr><th scope="row">取消</th><td>会报告进度的下载（Chromium、Whisper、说话人模型，以及每下载 1 MB、每解压一个文件报告一次的 Office 包）在下一次报告时停下：进度回调抛出 <code translate="no">Cancelled</code>，它是 <code translate="no">BaseException</code>，下载自己的错误处理不会拦住它；停下的 Playwright 进程会被结束。pip 安装中途停不下，不显示取消</td></tr>
+<tr><th scope="row">Linux 系统库</th><td>Playwright 的 Chromium 依赖一些系统库，精简的 Linux 服务器可能没有。没装 Chrome 或 Edge 时，后台浏览器那一行、<code translate="no">openprogram features list</code> 和 <code translate="no">/api/system/features</code> 会列出还缺的包和补上它们的 apt 命令，按 <code translate="no">ldconfig -p</code> 对照安装脚本的同一份清单</td></tr>
+<tr><th scope="row">终端</th><td><code translate="no">openprogram features list | install &lt;id&gt; | uninstall &lt;id&gt; | update</code> 在终端自己的进程里用同一份清单，显示下载进度；<code translate="no">list</code> 标出旧版本装的功能，<code translate="no">update</code> 立即重新下载它们。没有窗口的服务器用它下载 Chromium</td></tr>
+<tr><th scope="row">卸载</th><td>显示为已安装的都能卸载，卸载会删掉它的文件：OpenProgram 自己的 Chromium、<code translate="no">cache/office</code> 下的 Office 包、<code translate="no">extras/embedding</code> 下的 Embedding 依赖和 Hugging Face 缓存里的编码器文件、<code translate="no">extras/code_search</code> 下的 semble 和它的代码模型、<code translate="no">voice/models</code> 下的 Whisper 模型和 <code translate="no">extras/whisper</code> 下的 pywhispercpp、<code translate="no">models/diarization</code> 下的说话人模型。别的工具放在 Playwright 缓存里的 Chromium 会被使用，但不算已安装</td></tr>
+<tr><th scope="row">Hugging Face 模型</th><td>huggingface_hub 2 把 blob 放在所有模型共享的存储里，模型目录里只有链接。卸载时删掉模型目录和没有别的模型或数据集引用的 blob；占用大小也把它们算进去</td></tr>
+<tr><th scope="row">模型下载进度</th><td>huggingface_hub 不报告字节数，所以记忆语义检索和代码搜索那两行每半秒量一次 blob 新增的字节，对照固定版本文件的已知大小（<code translate="no">following_huggingface_download</code>）。这两个下载走普通 HTTP：hf-xet 会把 90 MB 的模型放在别处直到下完，HTTP 则边下边写进 blob，同样用时 24 秒</td></tr>
+<tr><th scope="row">模型版本</th><td>每个模型和 Whisper 文件都固定到仓库的某个提交，上游改了也不会影响任何人（记忆里存的向量仍可比较），直到某个版本改了固定的提交；那个版本会删掉旧提交和只有它用的 blob。Whisper 和说话人模型还要对上 SHA-256（sherpa-onnx 会原地替换发布文件），旧版本选用的说话人模型会被删掉</td></tr>
+<tr><th scope="row">新增功能</th><td>一个 <code translate="no">Feature</code> 说明怎样判断已装、怎样下载和删除、占哪些文件夹、能否取消、已装的是不是旧版本的、属于哪一组、在组里排第几。宿主自己的写在 <code translate="no">interfaces/server/optional_features.py</code>；应用提供一个字段相同的 <code translate="no">feature.&lt;id&gt;</code> 服务即可，应用关掉时随之撤下，Office 编辑器就是这样（<code translate="no">office_editor/feature.py</code>）。设置页和终端都会带上。</td></tr>
+<tr><th scope="row">Python 包组</th><td>sherpa-onnx（解开 38 MB）、semble（35 MB）和 numpy（42 MB）就是这样移出安装包的；<code translate="no">state/extra_packages.py</code> 负责安装这类 Python 包组，版本钉在运行时自带的版本上，装完再删掉 pip 重复复制的、运行时已有同版本的包（pip <code translate="no">--target</code> 会装全部依赖）。离线文档不再是候选：裁剪后只有 12 MB（压缩后约 2 MB），而且智能体要读它</td></tr>
+<tr><th scope="row">共用的包</th><td>numpy 原先在运行时里只为四个导入它的功能而在；现在 BM25 不用它也能算，分数和 rank-bm25 给的一样。它自成一组，那几组在 <code translate="no">needs</code> 里写上它：第一组安装前先装，最后一组卸载时一起删，功能页合计里只算一次，不算进任何一行</td></tr>
+<tr><th scope="row">模型加载库</th><td>语义记忆检索和代码搜索都用来加载模型的 tokenizers、huggingface_hub 和 hf-xet（27 MB）是第二个共用组。每组装完都删掉 pip 重复带来的、共用组里已有的包</td></tr>
+<tr><th scope="row">更新之后</th><td>每组留一份安装记录：固定的版本、需要的共用组、借用的运行时版本。新版本改了固定版本，或运行时不再带它借用的包，这组就算过期、不再加载；服务器启动 30 秒后，过期的已装功能自动重新下载，在功能页显示为更新中；开始之前按钮写“更新”而不是“下载”</td></tr>
+<tr><th scope="row">其他下载</th><td>旧构建的 Office 包（约 900 MB）也算过期，新包装好后删掉；只有旧版 Playwright 能启动的 Chromium 也一样（由 Playwright 删掉）</td></tr>
+<tr><th scope="row">留下的部分</th><td>在 macOS arm64 上量的解包大小：Node 108 MB（Playwright 的驱动、Ink 终端界面、npx 启动的 MCP 服务器）、uv 46 MB（从源码构建版本）、Git 40 MB（macOS 上不弹命令行工具安装框；Windows 上 Git Bash 是智能体的 shell）、Python 和它的包约 200 MB。这些平时都会用到，所以都不做成下载</td></tr>
+<tr><th scope="row">Tailscale 边车</th><td>留在安装包里。它只在<strong>随处访问</strong>时运行，但解压 21 MB、压缩后 6.6 MB（zstd -19），不到 765 MB DMG 的 1%。移出它要改基础层编号、密封版本、更新对象和从源码构建四处，都列着它，只为这 1%</td></tr>
+<tr><th scope="row">代码历史</th><td><code translate="no">repo.bundle</code> 只带发布的那一个提交（浅历史），约 87 MB；带全部历史时约 200 MB。安装时建空的裸仓库、写 <code translate="no">shallow</code>、再从 bundle 取回。改代码、提交、备份、撤销都只需要这个提交之后的历史</td></tr>
 <tr><th scope="row">可变数据</th><td><code translate="no">~/.openprogram</code>：配置、会话、缓存、用户添加的 Program。运行时保持只读</td></tr>
 <tr><th scope="row">开发覆盖层</th><td>可编辑源码、调试、本地 Web 和 Ink 构建、测试、显式配置的感知、OCR 或 Browser 后端。绝不是产品依赖，基础能力清单仍须通过</td></tr>
 <tr><th scope="row">不是产品入口</th><td><code translate="no">pip install openprogram</code>、<code translate="no">pipx</code>、<code translate="no">uv tool install</code>。wheel 只用于组装、开发和测试。文档和运行时错误只指向官方安装器</td></tr>
@@ -88,7 +111,7 @@
 <li>Release 用仓库提供的短期令牌。不集成 Keychain、keyring 或凭据管理器。</li>
 <li>说明来自 <code translate="no">.github/release-notes/vX.Y.Z.md</code>，必须是英文（拒绝中日韩字符），先写用户可见的变化并带下载表。只改文档的修正更新说明，不移动标签。</li>
 <li>公开发行版绝不覆盖，只能完成草稿。之后检查公开的 <code translate="no">latest</code> 入口。</li>
-<li><code translate="no">smoke-packaged-runtime.sh</code> 支持系统 Bash 3.2；延后浏览器的标志必须显式传入，正常验证运行完整浏览器检查。</li>
+<li><code translate="no">smoke-packaged-runtime.sh</code> 支持系统 Bash 3.2，不启动浏览器。</li>
 </ul>
 </details>
 
@@ -115,7 +138,7 @@
 <tr><th scope="row">失败</th><td>保留旧版本</td></tr>
 <tr><th scope="row">下载</th><td>说明大小并先检查磁盘空间，在所需和可用之外写明还差多少（两个数可能四舍五入成同一个），通过部分文件续传，网络失败时提示 <code translate="no">HTTPS_PROXY</code></td></tr>
 <tr><th scope="row">macOS，下载前</th><td>比 <code translate="no">macosMinimum</code>（13.5）旧的 Mac 被拒绝，并说明它运行的版本和去哪里更新 macOS；与 App 的 <code translate="no">LSMinimumSystemVersion</code> 是同一个下限</td></tr>
-<tr><th scope="row">Linux，下载前</th><td>拒绝 musl。缺少 Chromium 的库从不阻止安装：用一行说明浏览器工具要等这些库并给出 <code translate="no">apt</code> 命令，运行时检查把启动 Chromium 留给浏览器工具</td></tr>
+<tr><th scope="row">Linux，下载前</th><td>拒绝 musl。缺少 Chromium 的库从不阻止安装：用一行说明浏览器工具要等这些库并给出 <code translate="no">apt</code> 命令，运行时检查不启动浏览器</td></tr>
 <tr><th scope="row"><code translate="no">PATH</code>（macOS、Linux）</th><td>加一行带标记的内容，除非设置了 <code translate="no">OPENPROGRAM_NO_MODIFY_PATH</code> 或 <code translate="no">OPENPROGRAM_BIN_DIR</code></td></tr>
 </tbody>
 </table>
@@ -147,7 +170,6 @@
         ├── bin/uv
         ├── bin/openprogram-tailnet  # embedded Tailscale (Open from anywhere)
         ├── wheel/            # build evidence
-        ├── assets/playwright/
         └── runtime-manifest.json</pre>
 <p class="note">CPython 来自固定 <code translate="no">uv</code> 索引的 python-build-standalone，绝不取自构建机。运行时清单（schema 2）记录 OpenProgram、Python、uv、能力结果、资产路径和产品清单哈希。</p>
 <ol>
@@ -266,13 +288,14 @@
 <li>先检查：<code translate="no">&lt;root&gt;</code> 里只有旧的 <code translate="no">cli/</code>、seed 的残留和壳自己记录失败设置的 <code translate="no">recovery.log</code>，并且磁盘空间够。</li>
 <li>拒绝时说出挡路的文件，或者需要多少空间、还剩多少、还差多少。设置页显示原因，<code translate="no">recovery.log</code> 记下来，点<strong>重试</strong>或下次启动会重新检查。</li>
 <li>写 <code translate="no">.seeding</code>，带进度解包。</li>
-<li>用 base 的 Python 运行 <code translate="no">install_seed.py</code>：替换版本里的构建根路径，重写封存文件表，安装身份和工具，创建 <code translate="no">repo/</code>，写指针。</li>
+<li>用 base 的 Python 运行 <code translate="no">install_seed.py</code>：替换版本里的构建根路径，重写封存文件表，用解出的文件生成恢复用的封存副本（<code translate="no">pristine.zip</code> 和网页包 zip，先核对网页包指纹，约 3 秒），安装身份和工具，创建 <code translate="no">repo/</code>，写指针。</li>
 <li>最后删除 <code translate="no">.seeding</code>，中断的安装会从头开始。</li>
+<li>装在已有 runtime 上的更新 App 改为运行自带的 <code translate="no">install_seed.py --adopt</code>（<a href="automatic-updates.zh.html#never-stuck">更新器坏了也能更新</a>）。</li>
 </ol>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">seed</th><td><code translate="no">base.tar.zst</code>、<code translate="no">version.tar.zst</code>、<code translate="no">repo.bundle</code>、launcher（macOS 上是签名的 helper bundle，隐私授权绑定的唯一身份）、<code translate="no">shell-compat.json</code>、只用标准库的 <code translate="no">bootstrap/</code> 工具。命令行安装脚本用同一份 seed 的 <code translate="no">.tar.gz</code> 形式，<code translate="no">scripts/release/build-release-seed.sh</code> 构建两种形式</td></tr>
+<tr><th scope="row">seed</th><td><code translate="no">base.tar.zst</code>、<code translate="no">version.tar.zst</code>（不带封存副本：它们是已压缩的数据，约 65 MB）、<code translate="no">repo.bundle</code>（只带发布提交）、launcher（macOS 上是签名的 helper bundle，隐私授权绑定的唯一身份）、<code translate="no">shell-compat.json</code>、只用标准库的 <code translate="no">bootstrap/</code> 工具。命令行安装脚本用同一份 seed 的 <code translate="no">.tar.gz</code> 形式，<code translate="no">scripts/release/build-release-seed.sh</code> 构建两种形式</td></tr>
 <tr><th scope="row">启动计数</th><td>worker 经 launcher 启动，守护计数覆盖每一次启动；短促的认证命令用版本自己的 Python，不计数</td></tr>
 <tr><th scope="row">桌面加载</th><td>失败按壳版本记入 <code translate="no">boot/&lt;id&gt;.desktop-failed</code>，App 重新启动并回退。成功写 <code translate="no">boot/&lt;id&gt;.desktop-ready</code></td></tr>
 <tr><th scope="row">恢复页</th><td>没有版本能加载；fallback 上 <code translate="no">/healthz</code> 失败 120 秒；App 菜单（Windows 和 Linux 上是 <strong>File</strong>）；macOS 和 Windows 启动时按住 Shift；Linux 上用 <code translate="no">--recovery</code> 和 deb 启动器动作</td></tr>
@@ -288,7 +311,7 @@
 <summary>运行时和 macOS</summary>
 <ul>
 <li>原生 runner、固定提交和锁。<code translate="no">--version</code>、冷启动、<code translate="no">/healthz</code>、<code translate="no">/chat</code>、带哈希的 Web 资产。导入和资产探测；排除的发行包不存在。</li>
-<li>在只有系统 Git 的干净 arm64 和 x64 上验收 DMG。离线完成首次启动、worker、Web 和 Chromium 探测。Python 路径和能力哈希来自内嵌运行时。</li>
+<li>在只有系统 Git 的干净 arm64 和 x64 上验收 DMG。离线完成首次启动、worker 和 Web 探测。Python 路径和能力哈希来自内嵌运行时。</li>
 <li>连续两次构建后只有一个 App。并发安装只有一个进入。损坏的候选或激活失败保留旧 App。</li>
 <li>bundle、运行时清单、<code translate="no">--version</code> 和 Python 元数据一致。</li>
 </ul>

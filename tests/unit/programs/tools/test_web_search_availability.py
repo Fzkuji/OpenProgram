@@ -101,7 +101,7 @@ def test_explicit_unusable_providers_report_each_reason(monkeypatch):
 
     assert text.startswith("Error: No usable web_search provider for combined search")
     assert "exa: not configured (needs EXA_API_KEY)" in text
-    assert "moonshot: not configured (needs one of KIMI_API_KEY / MOONSHOT_API_KEY)" in text
+    assert "moonshot: not configured (add a key in Settings > Search)" in text
     assert "nope: not a registered provider" in text
     assert "Usable now:" in text and "duckduckgo" in text
     assert "Settings > Search" in text

@@ -187,7 +187,7 @@ def _create_client(model: "Model", api_key: str, opts: dict[str, Any]) -> Any:
     # (``models/providers/streaming/credential_failover.py``) and the stream's re-send see every
     # failure once.
     sdk_max_retries = 0
-    return AsyncAzureOpenAI(
+    client = AsyncAzureOpenAI(
         api_key=api_key,
         api_version=api_version,
         base_url=base_url,
@@ -202,6 +202,9 @@ def _create_client(model: "Model", api_key: str, opts: dict[str, Any]) -> Any:
             ),
         ),
     )
+    # The SDK prioritizes AZURE_OPENAI_AD_TOKEN even with an explicit API key.
+    client._azure_ad_token = None
+    return client
 
 
 def _build_params(

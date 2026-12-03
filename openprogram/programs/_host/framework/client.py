@@ -32,7 +32,7 @@ def call(action='describe', operation='', arguments=None):
                 raise ValueError('browser_not_enabled')
             return browser.open_tab(body['arguments'][0])
         if operation and not window:
-            from openprogram.runtime.agent.turn_request import get_turn_request
+            from openprogram.runtime.agent.turns.request import get_turn_request
             from openprogram.runtime.permissions.identity import detached_from_window
             if detached_from_window(get_turn_request()):
                 # The only window open is the user's, not this run's: it is not moved under them.

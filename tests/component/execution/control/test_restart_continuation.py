@@ -266,7 +266,7 @@ def test_owner_loss_tells_the_model_a_tool_was_interrupted(tmp_path, monkeypatch
 
     store, service, active, running, checkpoint, _ = _real_provider_safe_point(tmp_path, pause=False)
     hook = None
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.conversation.checkpoint import AgentContinuation
 
@@ -305,7 +305,7 @@ def test_startup_resumes_without_rerunning_an_interrupted_tool(tmp_path, monkeyp
     from tests.component.agent.execution.test_agent_durable_safe_point import _real_provider_safe_point
 
     store, service, active, running, checkpoint, _ = _real_provider_safe_point(tmp_path, pause=False)
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.conversation.checkpoint import AgentContinuation
 
@@ -342,7 +342,7 @@ def test_completed_tool_cursor_resumes_when_next_provider_is_interrupted(tmp_pat
     import threading
     from tests.component.agent.execution.test_agent_durable_safe_point import _real_provider_safe_point
     from openprogram.runtime.conversation.checkpoint import AgentContinuation
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
 
     store, service, active, running, checkpoint, _ = _real_provider_safe_point(tmp_path, pause=False)

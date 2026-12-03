@@ -5,13 +5,28 @@ whose agents OpenProgram integrates the way magpie does. Each agent is one
 module here returning an :class:`Agent` (``base.py``): what it is, where its
 config lives, what connecting writes. The engine (``engine.py``) connects,
 syncs, reports drift and disconnects every agent alike; ``lifecycle.py``
-keeps connected agents in step with the providers and the Worker's port;
-``running.py`` finds an app running on old settings and restarts it.
+keeps connected agents in step with the providers and the Worker's port,
+and puts them back as OpenProgram quits when asked; ``running.py`` finds an
+app running on old settings and restarts it, on macOS and Windows;
+``desktop_apps.py`` finds an agent's desktop app on macOS, Windows and
+Linux.
 
   base.py         Agent, Field, Write, Wiring, App, Live; detection helpers
   engine.py       connect / sync / disconnect / status / drift / import links
   lifecycle.py    catalog sync, reseat off removed models, rewire on a new port
   running.py      running processes, an app behind its config, its restart
+  winproc.py      Windows' processes and windows: list, close, end, launch
+  desktop_apps.py an agent's desktop app installed here, and its version
+  marks.py        a disconnect's mark, and the agents a quit put back
+  own_pick.py     a pick of the agent's own model, set there with OpenProgram off
+  user_folders.py the user's Downloads, Desktop and Documents folders
+  wsl.py          WSL distros on Windows: which run, their paths and the links
+                  among them, a command in one
+  wsl_net.py      WSL's networking: where a distro reaches Windows, the WSL via
+                  past a firewall
+  wsl_rows.py     an agent's rows in the WSL distros (agy, miniQ)
+  claude_code_wsl.py, claude_science_wsl.py, reasonix_wsl.py, air_wsl.py
+                  Claude Code, Claude Science, Reasonix and Air in a WSL distro
   local_api.py    a running app's own HTTP API, on loopback or a Unix socket
   appdb.py        another app's SQLite database, read without touching it
   applink.py      an app's import link, handed over when something opens it
@@ -24,6 +39,8 @@ keeps connected agents in step with the providers and the Worker's port;
   claude_desktop.py, claude_science.py, t3code.py, openmausbot.py,
   kiro_crew.py, paseo.py, newmax.py, minimax.py, zcode.py
                   the apps and CLIs ported in magpie's batches 2 and 3
+  orca.py         Orca, on through the Codex and Claude Code it runs
+  along.py        agents that run others, switched along with them
   opencode_format.py  OpenCode's config shape, shared by the agents that keep it
   opencode.py, openchamber.py, mimocode.py, deveco.py, air.py, air_ide.py,
   openbot.py      OpenCode and the agents that run on it (magpie batch 6)
@@ -31,8 +48,8 @@ keeps connected agents in step with the providers and the Worker's port;
   pi.py, omo.py, prime_agent.py, mu.py, stepcode.py, aside.py, pencil.py,
   craft_agents.py, liveagent.py, mothx.py, omp.py (+ its profiles)
                   the agents in Pi's format (magpie batch 5)
-  gemini.py, agy.py, cursor.py, devin.py
-                  Gemini CLI, Antigravity CLI, and Cursor CLI and Devin
+  agy.py, cursor.py, devin.py
+                  Antigravity CLI, and Cursor CLI and Devin
                   with their own models only (magpie batches 4 and 12)
   shellfn.py      a function in the user's shell profiles (agy's, Dim's dima)
   fasttools/      the fast-tools plugin given to Antigravity
@@ -41,21 +58,27 @@ keeps connected agents in step with the providers and the Worker's port;
                   editors and IDEs (magpie batch 9)
   dim.py, kun.py, nowledge_mem.py, hanako.py, alma.py, shelley.py, miniq.py,
   avibe.py        apps changed through their own local API (magpie batch 10)
+  pi_desktop.py   PI-Desktop, a provider row in its own SQLite database
   cindy.py, aionui.py, cherry_studio.py, lody.py
                   apps that take the gateway only through their own import
                   link (magpie batch 11)
   crush.py, goose.py, kimi.py, jcode.py, vibe.py, atomcode.py, grok.py,
   kigi.py, grok_app.py, reasonix.py, morph.py, muse.py, penguin.py,
-  hermes.py, raycast.py, dsh.py, ds_bot.py
+  hermes.py, raycast.py, dsh.py, ds_bot.py, bub.py
                   TOML/YAML provider tables (magpie batch 8)
+  oi.py           oi, a provider entry in its JSON config
   model_rows.py   the enabled models as the provider-table agents list them
+  context_cap.py  the longest context window any agent is told of a model
+  remote_picks.py the models another OpenProgram's agents are on, told and followed
+  desktop_managed.py  OpenProgram's MCP servers in Claude Desktop's gateway profile
+  desktop_badge.py    the isolated Claude Desktop's launcher icon with OpenProgram's badge
   telemetry.py    an agent's own telemetry switch, a kept choice
 
 To add an agent, write a module with ``agent() -> Agent`` and list it in
 :data:`MODULES`; nothing else names agents. A module may also have
 ``extra_agents() -> list[Agent]``: rows of their own found on this computer
 (Claude Code's other config folders, Qoder CN, WorkBuddy AI, QwenPaw's other agents, omp's
-profiles).
+and Hermes's profiles, and an agent in each WSL distro that has it).
 """
 from __future__ import annotations
 
@@ -67,6 +90,7 @@ from .base import ROOT, Agent, App, AppGone, Field, Live, Members, Wiring, Write
 #: The agent modules, in display order.
 MODULES = (
     "codex",
+    "codex_cli",
     "claude_code",
     # magpie batches 2 and 3: the Anthropic-env family, Kiro Crew
     "claude_desktop",
@@ -74,6 +98,7 @@ MODULES = (
     "t3code",
     "openmausbot",
     "kiro_crew",
+    "orca",
     "paseo",
     "newmax",
     "minimax",
@@ -101,6 +126,7 @@ MODULES = (
     "astrbot",
     "openclaw",
     "qwenpaw",
+    "oi",
     # OpenCode format (opencode_format.py, magpie batch 6)
     "opencode",
     "openchamber",
@@ -122,7 +148,6 @@ MODULES = (
     "mothx",
     "omp",
     # Gemini's API, and own models only (magpie batches 4 and 12)
-    "gemini",
     "agy",
     "cursor",
     "devin",
@@ -144,10 +169,11 @@ MODULES = (
     "raycast",
     "dsh",
     "ds_bot",
+    "bub",
     # editors and IDEs; apps changed through their own local API; apps
     # that take the gateway only through their own import link
     "vscode", "vscode_insiders", "vscodium", "zoo_code", "zed", "cursor_local", "antigravity",
-    "dim", "kun", "nowledge_mem", "hanako", "alma", "shelley", "miniq", "avibe",
+    "dim", "kun", "nowledge_mem", "hanako", "alma", "shelley", "miniq", "avibe", "pi_desktop",
     "cindy", "aionui", "cherry_studio", "lody",
 )
 

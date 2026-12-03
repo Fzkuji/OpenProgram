@@ -23,7 +23,7 @@
   <li class="flow-end"><strong>Finish</strong><small>text is the reply</small></li>
 </ol>
 </figure>
-<p class="note">Choosing is the <code translate="no">ToolCall</code>-or-text split in the provider's message; the framework only parses and branches. Loop: <code translate="no">_run_loop</code> in <code translate="no">openprogram/runtime/agent/loop/loop.py</code>.</p>
+<p class="note">Choosing is the <code translate="no">ToolCall</code>-or-text split in the provider's message; the framework only parses and branches. Loop: <code translate="no">_run_loop</code> in <code translate="no">openprogram/runtime/agent/loop/runner.py</code>.</p>
 <h2>Entry point</h2><pre translate="no" tabindex="0"><code>runtime.exec(content, tools=..., tool_choice=..., max_iterations=...)</code></pre><table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Parameter</th><th scope="col">Effect</th></tr></thead>
 <tbody>

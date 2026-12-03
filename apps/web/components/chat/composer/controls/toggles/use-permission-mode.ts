@@ -39,14 +39,14 @@ const MODE_LABELS: {
   enDesc?: string; zhDesc?: string;
 }[] = [
   {
-    value: "bypass", en: "Bypass permissions", zh: "Bypass permissions", key: "1",
-    enDesc: "Accepts all permissions",
-    zhDesc: "接受所有权限",
-  },
-  {
-    value: "auto", en: "Auto", zh: "Auto", key: "2",
+    value: "auto", en: "Auto", zh: "Auto", key: "1",
     enDesc: "The model handles permission decisions",
     zhDesc: "由模型处理权限决定",
+  },
+  {
+    value: "bypass", en: "Bypass permissions", zh: "Bypass permissions", key: "2",
+    enDesc: "Accepts all permissions",
+    zhDesc: "接受所有权限",
   },
   {
     value: "ask", en: "Manual", zh: "Manual", key: "3",
@@ -176,7 +176,8 @@ function shownMode(harness: string | null, stored: PermissionMode): PermissionMo
   return stored;
 }
 
-const DEFAULT_MODE: PermissionMode = "bypass";
+const DEFAULT_MODE: PermissionMode = "auto";
+const VALID_MODES = new Set<PermissionMode>(["ask", "acceptEdits", "plan", "auto", "bypass"]);
 
 export interface PermissionModeHook {
   mode: PermissionMode;
@@ -195,6 +196,7 @@ export function usePermissionMode(): PermissionModeHook {
   const branchId = settings.active_branch_id ?? null;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [defaultMode, setDefaultMode] = useState<PermissionMode>(DEFAULT_MODE);
   const generation = useRef(0);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -207,7 +209,7 @@ export function usePermissionMode(): PermissionModeHook {
   const stored = (
     settings.effective_permission
     || settings.permission_mode
-    || DEFAULT_MODE
+    || defaultMode
   ) as PermissionMode;
   const mode: PermissionMode = shownMode(harnessId, stored);
   const options: PermissionModeOption[] = labelsFor(harnessId)
@@ -229,11 +231,15 @@ export function usePermissionMode(): PermissionModeHook {
     generation.current += 1;
     setError(null);
     setPending(false);
-    void wsRequest<{ mode?: unknown; version?: unknown; error?: string }>(
+    void wsRequest<{ mode?: unknown; version?: unknown; error?: string; default_mode?: string }>(
       "set_permission", { session_id: sid, ...branchTarget(branchId) }, "permission_changed", { requestId: true },
     ).then((data) => {
       if (!active) return;
       if (data && !data.error) apply(data);
+      else if (typeof data?.default_mode === "string" && VALID_MODES.has(data.default_mode as PermissionMode)) {
+        const next = data.default_mode as PermissionMode;
+        setDefaultMode((prev) => (prev === next ? prev : next));
+      }
     });
     return () => { active = false; };
   }, [sid, branchId, apply]);

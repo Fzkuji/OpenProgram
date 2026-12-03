@@ -6,7 +6,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const pointers = require("./pointer");
 const store = require("./store");
-const { restoreBuiltIn, seed } = require("./seed");
+const { adopt, restoreBuiltIn, seed } = require("./seed");
 
 const STOP_WAIT_MS = 20_000;
 // How long a Windows worker gets to shut down in order before it is ended.
@@ -151,6 +151,7 @@ function pageTheme(userData) {
 
 function createShellWindows({
   app, BrowserWindow, ipcMain, clipboard, root, compat, shellVersion, seedDirectory, platform = process.platform,
+  fullUpdate = null,
 }) {
   let recoveryWindow = null;
   let recoveryReason = "failed";
@@ -231,6 +232,31 @@ function createShellWindows({
         return { ok: false, message: error.message };
       }
     }));
+    // The newest complete App, offered on the recovery page and downloaded
+    // only when the person clicks for it.
+    ipcMain.handle("shell:recovery-app-update", guarded(async () => {
+      if (!fullUpdate) return null;
+      try {
+        const offer = fullUpdate.ready() || await fullUpdate.available();
+        return offer?.installsInPlace ? { version: offer.version } : null;
+      } catch {
+        return null;
+      }
+    }));
+    ipcMain.handle("shell:recovery-download-app", guarded(async () => {
+      const send = (value) => {
+        if (recoveryWindow && !recoveryWindow.isDestroyed()) recoveryWindow.webContents.send("shell:download", value);
+      };
+      try {
+        await fullUpdate.prepare((downloaded, total) => send({ downloaded, total }));
+        const failure = await fullUpdate.apply();
+        if (failure) throw new Error(failure);
+        return { ok: true };
+      } catch (error) {
+        store.appendRecoveryLog(root, `downloading the latest App failed: ${error.message}`);
+        return { ok: false, message: error.message };
+      }
+    }));
     ipcMain.handle("shell:setup-retry", guarded(() => {
       void runSetup(onSetupFinished);
     }));
@@ -272,6 +298,25 @@ function createShellWindows({
     return recoveryWindow;
   }
 
+  /**
+   * A newer App over an older store: bring its version in behind the progress
+   * page, then start again on it. A failure starts the version that was
+   * running, so the person is never held at this page.
+   */
+  async function adoptNewer(manifest) {
+    await app.whenReady();
+    registerHandlers(restart);
+    setupWindow = pageWindow("setup.html", { mode: "update" }, { width: 560, height: 360, resizable: false });
+    setupWindow.on("closed", () => { setupWindow = null; });
+    reportSetup({ percent: 0, error: null });
+    await adopt({
+      root, seedDirectory, manifest, shellVersion, platform,
+      stopWorker: () => stopWorker(root, platform),
+      onProgress: (percent) => reportSetup({ percent }),
+    });
+    restart();
+  }
+
   async function firstRun(onFinished = restart) {
     await app.whenReady();
     registerHandlers(onFinished);
@@ -288,7 +333,7 @@ function createShellWindows({
     }
   }
 
-  return { firstRun, focus, openRecovery };
+  return { adoptNewer, firstRun, focus, openRecovery };
 }
 
 module.exports = { createShellWindows, stopWorker, useVersion };

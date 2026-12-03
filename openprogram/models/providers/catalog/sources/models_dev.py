@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.models.catalogue_read import local_view
 
 
 _CATALOGUE_URL = "https://models.dev/api.json"
@@ -237,6 +238,14 @@ def _spawn_refresh_thread() -> None:
 
 def _load() -> dict[str, Any]:
     """Return fresh catalogue data, or stale data while it revalidates."""
+    snapshot = local_view.get()
+    if snapshot is not None:
+        if not snapshot:
+            with _cache_lock:
+                data = _cache["data"]
+            snapshot.append(data or _read_disk_cache() or {})
+        return snapshot[0]
+
     now = time.time()
     start_refresh = False
     with _cache_lock:

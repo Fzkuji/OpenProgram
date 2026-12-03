@@ -29,7 +29,7 @@ from openprogram.models.providers.types import (
     ToolCall,
     Usage,
 )
-from openprogram.runtime.agent import turn_request as agent_turn_request
+from openprogram.runtime.agent.turns import request as agent_turn_request
 from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation import turn_runtime as D
 

@@ -10,7 +10,7 @@ runtime = _test_chat_goal.runtime
 
 
 def test_owner_loss_keeps_observed_work_and_excludes_offline_time(runtime, monkeypatch):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.execution import default_control_service
     from openprogram.runtime.execution.attempts import AttemptStore

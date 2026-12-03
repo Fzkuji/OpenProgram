@@ -10,9 +10,10 @@ export const CHANNEL_ACCOUNTS_URL = "/api/channels/accounts";
 export const CHANNEL_BINDINGS_URL = "/api/channels/bindings";
 export const CHANNEL_ACCESS_URL = "/api/channels/access";
 export const SEARCH_PROVIDERS_URL = "/api/search-providers/list";
-export const MEMORY_SETTINGS_URL = "/api/settings?scope=memory";
+export const SETTINGS_URL = "/api/settings";
 export const MEMORY_STATUS_URL = "/api/memory/status?settings=true";
 export const VOICE_STATUS_URL = "/api/voice/status";
+export const FEATURES_URL = "/api/features";
 export const IMPORT_CANDIDATES_URL = "/api/sessions/import/candidates";
 export const SYSTEM_VERSION_URL = "/api/system/version";
 export const PROVIDER_STATUS_URL = "/api/providers/status";
@@ -54,12 +55,13 @@ export function harnessSessionUrl(agent: string, id: string): string {
  *  drawn. Import is left out: it scans the disk for other agents'
  *  conversations, so it reads on its own page only. */
 export function settingsPrefetchReads(now = Date.now()): Array<() => void> {
+  const usage = usageUrls(now);
   return [
     PROVIDER_STATUS_URL, PROVIDERS_DETECTED_URL, PROVIDERS_CATALOGUE_URL,
-    MEMORY_SETTINGS_URL, MEMORY_STATUS_URL,
-    SEARCH_PROVIDERS_URL, VOICE_STATUS_URL,
+    SETTINGS_URL, MEMORY_STATUS_URL,
+    SEARCH_PROVIDERS_URL, VOICE_STATUS_URL, FEATURES_URL,
     CHANNEL_ACCOUNTS_URL, CHANNEL_BINDINGS_URL, CHANNEL_ACCESS_URL,
     SYSTEM_VERSION_URL,
-    ...Object.values(usageUrls(now)), HARNESSES_URL,
+    usage.summary, usage.call_kind,
   ].map((url) => () => prefetchSettings(url));
 }

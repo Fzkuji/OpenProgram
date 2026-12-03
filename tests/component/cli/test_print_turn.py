@@ -155,7 +155,7 @@ def test_print_runs_past_twenty_tool_rounds_in_the_working_directory(provider, t
     usage = tmp_path / "usage.json"
 
     chat_module.run_cli_chat(oneshot="write the files", tui=False, model=MODEL,
-                             usage_file=str(usage))
+                             permission_mode="bypass", usage_file=str(usage))
 
     out = capsys.readouterr()
     assert out.out == "wrote 25 files\n"
@@ -212,7 +212,7 @@ def test_the_transcript_file_holds_every_request_call_and_result_in_order(
     transcript = tmp_path / "logs" / "transcript.jsonl"
 
     chat_module.run_cli_chat(oneshot="write the files", tui=False, model=MODEL,
-                             transcript_file=str(transcript))
+                             permission_mode="bypass", transcript_file=str(transcript))
 
     assert capsys.readouterr().out == "wrote 2 files\n"
     records = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
@@ -409,7 +409,8 @@ def test_print_failure_exits_nonzero_with_the_error_on_stderr(provider, tmp_path
     usage = tmp_path / "usage.json"
 
     with pytest.raises(SystemExit) as info:
-        chat_module.run_cli_chat(oneshot="go", tui=False, model=MODEL, usage_file=str(usage))
+        chat_module.run_cli_chat(oneshot="go", tui=False, model=MODEL,
+                                 permission_mode="bypass", usage_file=str(usage))
 
     assert info.value.code == 1
     out = capsys.readouterr()
@@ -743,7 +744,7 @@ def test_an_interrupted_run_is_cancelled_before_the_command_leaves(provider, tmp
     threading.Thread(target=stop_after_two_rounds, daemon=True).start()
     with pytest.raises(SystemExit) as info:
         chat_module.run_cli_chat(oneshot="write the files", tui=False, model=MODEL,
-                                 usage_file=str(usage))
+                                 permission_mode="bypass", usage_file=str(usage))
 
     # 128 + the signal's number: 130 for Ctrl-C, 143 for SIGTERM.
     assert info.value.code == (130 if stop is _interrupt_main else 143)
@@ -910,6 +911,7 @@ if os.environ.get("COMMAND_IGNORES_STOP"):
     run_control.cancel_execution = lambda *_args, **_kwargs: None
 from openprogram.interfaces.cli import main
 sys.argv = ["openprogram", "--print=wait", "--model", "command/model",
+            "--permission-mode", "bypass",
             "--usage-file", os.path.join(MARKS, "usage.json")]
 main()
 '''
@@ -981,12 +983,12 @@ def test_the_command_a_stopped_turn_ran_does_not_outlive_it(tmp_path, left_runni
 
 
 def test_the_in_process_turn_has_no_one_to_ask():
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions.policy import can_approve, nobody_answers
 
     request = TurnRequest(session_id="s", user_text="x", agent_id="main", source="cli",
                           **print_turn.non_interactive_owner())
-    assert request.permission_mode == "bypass"
+    assert request.permission_mode == "auto"
     assert request.authority_tier == "owner"
     assert not can_approve(request)
     assert nobody_answers(request)
@@ -1411,7 +1413,7 @@ def test_the_worker_turn_carries_no_web(monkeypatch, tmp_path):
 
 def test_the_worker_turns_no_web_into_a_tools_override():
     from openprogram.interfaces.server import handshake
-    from openprogram.runtime.agent.provider_search import NO_WEB_OVERRIDE, no_web_tools
+    from openprogram.runtime.agent.runtime.provider_search import NO_WEB_OVERRIDE, no_web_tools
 
     assert "no_web" in handshake.CHAT_CAPABILITIES
     assert no_web_tools(NO_WEB_OVERRIDE) and not no_web_tools(None)

@@ -20,6 +20,7 @@
  * cooldown runs out reads Ready at that moment: the section reads the list
  * again when the earliest hold ends.
  */
+import { lazy, Suspense } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DndContext, KeyboardCode, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
@@ -159,6 +160,9 @@ function CredentialItem({
     : "";
   const parts: React.ReactNode[] = [
     ...(!signIn && row.key_tail ? [<span key="tail" className="font-mono text-fs-xs">{maskedTail(row.key_tail)}</span>] : []),
+    ...(!signIn && row.added_via && row.added_via_label ? [
+      <span key="origin">{text(`Added via ${row.added_via_label.short}`, `通过 ${row.added_via_label.short_zh} 添加`)}</span>,
+    ] : []),
     ...(lead ? [<span key="lead" className={cn(row.env_var && "font-mono text-fs-xs")}>{lead}</span>] : []),
     ...(failure ? [<span key="fail" className={failureTone}>{failure}</span>]
       : [...(quiet ? [<span key="quiet">{quiet}</span>] : []), ...usage.map((u) => <span key={u}>{u}</span>)]),
@@ -284,6 +288,8 @@ export function waysIn(methods: LoginMethod[]): { keyEntry: LoginMethod | null; 
   };
 }
 
+const AccountEditor = lazy(() => import("./account-assignments"));
+
 export function CredentialsSection({
   provider, consoleUrl = null, fix = null, onChanged,
 }: {
@@ -297,6 +303,7 @@ export function CredentialsSection({
   const { text } = useTranslation();
   // Kept for the visit: reopening a provider shows its credentials at once and
   // reads them again behind; a failed read keeps them and retries quietly.
+  const [accountsOpen, setAccountsOpen] = useState(false);
   const listUrl = credentialsUrl(provider.id);
   const list = useSettingsData<CredentialList>(listUrl) ?? null;
   const setList = useCallback((next: (previous: CredentialList | undefined) => CredentialList | undefined) =>
@@ -387,9 +394,7 @@ export function CredentialsSection({
     const shown = credentialName(row, text);
     if (!(await confirmAction({
       title: text(`Remove "${shown}"?`, `删除“${shown}”？`),
-      description: row.env_var
-        ? text(`It is read from $${row.env_var}; unset it there to remove it.`, `它读自 $${row.env_var}，需要在那里删除。`)
-        : text("Its saved key or sign-in is deleted from this computer.", "这台电脑上保存的密钥或登录信息会被删除。"),
+      description: text("This credential will be removed from OpenProgram.", "这条凭据将从 OpenProgram 中删除。"),
       confirmLabel: text("Remove", "删除"),
       destructive: true,
     }))) return;
@@ -480,6 +485,12 @@ export function CredentialsSection({
         )}
         </CardContent>
       </Card>
+      {rows.length > 1 && <div>
+        <Button variant="ghost" size="sm" aria-expanded={accountsOpen} onClick={() => setAccountsOpen(!accountsOpen)}>
+          {text("Advanced · Agent accounts", "高级 · 智能体账号")}
+        </Button>
+        {accountsOpen && <Suspense fallback={null}><AccountEditor provider={provider.id} rows={rows} /></Suspense>}
+      </div>}
       {rows.length > 1 && !signIns ? (
         <p className="px-0.5 text-fs-xs text-text-muted">{text("Drag a row, or use Move up / Move down, to change the order.", "拖动一行，或用“上移 / 下移”调整顺序。")}</p>
       ) : null}

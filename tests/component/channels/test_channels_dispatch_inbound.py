@@ -182,7 +182,7 @@ def test_dispatch_inbound_persists_via_session_db(
 
 
 def test_turn_request_keeps_existing_positional_field_order() -> None:
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     request = TurnRequest(
         "session", "text", "agent", "tui", "Peer", "peer-id",

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 def goal(prompt: str) -> str:
     """Keep an objective active across this conversation's chat turns."""
-    from openprogram.runtime.agent.call_state import current_session_id
+    from openprogram.runtime.agent.scopes.state import current_session_id
     from . import chat
     session_id = current_session_id()
     if not session_id:

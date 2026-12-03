@@ -58,7 +58,7 @@ def read_session_chat_model(session_id: Optional[str]) -> tuple[Optional[str], O
 def _session_pin(session_id: Optional[str]) -> tuple[Optional[str], Optional[str]]:
     if not session_id:
         return None, None
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     request = get_turn_request()
     if request is not None and getattr(request, "session_id", None) == session_id:
         override = getattr(request, "model_override", None)
@@ -96,7 +96,7 @@ def ensure_session_chat_model(
     if provider and model:
         return provider, model
     provider, model = new_session_chat_model(agent_id)
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     request = get_turn_request()
     if request is not None and getattr(request, "session_id", None) == session_id:
         request.model_override = override_string(provider, model)

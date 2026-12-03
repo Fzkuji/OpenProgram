@@ -274,6 +274,50 @@ def test_refresh_without_rotation_keeps_old_refresh_token(state_dir):
     assert loaded.refresh_token == "rt"
 
 
+def test_tokens_renewed_by_another_writer_replace_held_ones(state_dir):
+    """The gateway's MCP forwarding renews the same sign-in and stores a
+    rotated refresh token; a running provider must use the stored tokens,
+    not refresh again with the spent refresh token it held."""
+    storage = _seed_authenticated_server(expired=False)
+    provider = _provider(storage)
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == "https://auth.example.com/oauth/token":
+            form = urllib.parse.parse_qs(request.content.decode())
+            assert form["refresh_token"] == ["rt2"]
+            return httpx.Response(200, json={
+                "access_token": "third", "token_type": "Bearer",
+                "expires_in": 3600, "refresh_token": "rt3",
+            })
+        seen.append(request.headers.get("Authorization", ""))
+        return httpx.Response(200, json={"ok": True})
+
+    async def _run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), auth=provider,
+        ) as cx:
+            await cx.get("https://api.example.com/mcp")
+            # Another writer renews: new access token, rotated refresh token.
+            await storage.set_tokens(OAuthToken(
+                access_token="fresh", refresh_token="rt2", expires_in=3600,
+            ))
+            await cx.get("https://api.example.com/mcp")
+            # It is renewed again and that token has run out: the
+            # provider's own refresh uses the rotated refresh token.
+            await storage.set_tokens(OAuthToken(
+                access_token="spent", refresh_token="rt2", expires_in=3600,
+            ))
+            data = json.loads(storage.path().read_text())
+            data["expires_at"] = time.time() - 60
+            storage.path().write_text(json.dumps(data))
+            await cx.get("https://api.example.com/mcp")
+
+    asyncio.run(_run())
+    assert seen == ["Bearer stale", "Bearer fresh", "Bearer third"]
+    assert provider.context.current_tokens.refresh_token == "rt3"
+
+
 def test_valid_token_used_directly(state_dir):
     """A still-live persisted token is sent as-is — no refresh, no
     browser."""

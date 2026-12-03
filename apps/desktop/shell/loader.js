@@ -16,7 +16,9 @@ const path = require("node:path");
 const compat = require("./compat.json");
 const pointers = require("./pointer");
 const store = require("./store");
+const { adoptableSeed } = require("./seed");
 const { createShellWindows, stopWorker } = require("./recovery");
+const { createFullUpdate } = require("./full-update");
 
 const START_TIMEOUT_MS = 30_000;
 const RELAUNCH_POLL_MS = 1000;
@@ -218,7 +220,7 @@ async function offerMoveToApplications({ app, dialog }, {
 
 function runShell(
   { app, BrowserWindow, ipcMain, clipboard, Menu, dialog },
-  { shiftHeld: isShiftHeld = shiftHeld, platform = process.platform } = {},
+  { shiftHeld: isShiftHeld = shiftHeld, platform = process.platform, fullUpdates = createFullUpdate } = {},
 ) {
   if (process.env.OPENPROGRAM_TRIAL === "1" && process.env.OPENPROGRAM_TRIAL_DESKTOP_MAIN) {
     return runDesktopTrial(app, process.env.OPENPROGRAM_TRIAL_DESKTOP_MAIN);
@@ -252,8 +254,10 @@ function runShell(
   // A main.js loaded by this file waits for start() instead of starting itself.
   globalThis.__OPENPROGRAM_SHELL_LOADER__ = true;
 
+  // The newest complete App, downloaded only when the person asks for it.
+  const fullUpdate = fullUpdates({ app, root, shellVersion });
   const shellWindows = createShellWindows({
-    app, BrowserWindow, ipcMain, clipboard, root, compat, shellVersion, seedDirectory,
+    app, BrowserWindow, ipcMain, clipboard, root, compat, shellVersion, seedDirectory, fullUpdate: fullUpdate.api,
   });
   const context = {
     runtimeRoot: root,
@@ -306,6 +310,15 @@ function runShell(
     void showOnly("shift");
     return { ...choice, phase: "shift" };
   }
+  // A newer App this shell downloaded earlier takes this one's place first.
+  if (fullUpdate.applyAtStart()) return { ...choice, phase: "full-update" };
+  // A newer App runs its own newer code, as any App does once installed.
+  const adoptable = adoptableSeed(root, seedDirectory, shellVersion);
+  if (adoptable) {
+    void afterPlacement(() => shellWindows.adoptNewer(adoptable));
+    return { ...choice, phase: "adopt", version: adoptable.version };
+  }
+  context.fullUpdate = fullUpdate.api;
   let pointer;
   try {
     pointer = pointers.readOrRecover(root);

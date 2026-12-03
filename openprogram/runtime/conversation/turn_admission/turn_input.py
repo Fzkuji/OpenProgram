@@ -79,7 +79,7 @@ def build_turn_request(
     ``unattended`` adds the run note for a run no one is watching. ``fields``
     are the surface's own and win over everything else.
     """
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     values: dict[str, Any] = {
         "session_id": session_id,

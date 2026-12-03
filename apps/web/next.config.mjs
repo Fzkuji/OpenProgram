@@ -21,11 +21,8 @@ const nextConfig = {
   // inside every component it can prove safe and skips the rest; see
   // docs/reference/design/ui/performance-architecture.html.
   reactCompiler: true,
-  // Lint is a dev-time gate (`npm run lint` / editor), not a build blocker.
-  // A stray unused-var or `<img>` warning must not fail the production
-  // build the worker depends on (it was, silently breaking the build →
-  // the frontend never came up while `next dev` masked it).
-  typescript: { ignoreBuildErrors: true },
+  // TypeScript errors fail the build; ESLint runs separately (`npm run lint`)
+  // so a stray lint warning does not block the worker's frontend export.
   // Always defined, so the production build inlines "0" and drops the marks.
   env: { NEXT_PUBLIC_OPENPROGRAM_PROFILING: profiling ? "1" : "0" },
   ...(profiling ? { distDir: "out-profiling" } : {}),

@@ -1,7 +1,10 @@
 """OpenAI Responses (``POST /v1/responses``) in and out, for Codex.
 
-The gateway keeps no responses: a request carries its whole input (Codex
-sends ``store: false``), so ``previous_response_id`` is refused. Codex's
+A request that names a ``previous_response_id`` is given the conversation
+that response ended (``prev_response.py``: kept per key for six hours,
+unless the request says ``store: false``, as Codex does, sending its whole
+input). ``service_tier: "priority"`` (Codex's Fast) asks the model's fast
+mode (:func:`service_tier`). Codex's
 freeform ``custom`` tools (``apply_patch``) reach the model as a function
 with one string argument, ``input``, and come back as ``custom_tool_call``.
 Reasoning comes back as a ``reasoning`` item whose ``encrypted_content``
@@ -102,7 +105,8 @@ _TYPES = {
 def error_body(error: GatewayError) -> dict[str, Any]:
     """OpenAI's error object (Responses and Chat Completions share it)."""
     return {"error": {"message": error.message, "type": _TYPES.get(error.kind, "server_error"),
-                      "param": None, "code": _CODES.get(error.kind, "server_error")}}
+                      "param": getattr(error, "param", None),
+                      "code": getattr(error, "code", None) or _CODES.get(error.kind, "server_error")}}
 
 
 @dataclass(frozen=True)
@@ -484,12 +488,28 @@ def json_only(text: str) -> str:
     return text
 
 
+def service_tier(value: Any) -> str | None:
+    """A request's ``service_tier`` as the provider is asked it (magpie
+    ``Request.Fast``/``Tier``): Codex's Fast (``priority``, and
+    ``ultrafast``) as the model's fast mode, ``priority`` (OpenAI's
+    priority processing; Anthropic's fast mode on a model that has one);
+    ``flex`` as it is; ``auto`` and ``default`` as the provider's own."""
+    if not isinstance(value, str):
+        return None
+    tier = value.strip().lower()
+    if tier in ("priority", "ultrafast", "fast"):
+        return "priority"
+    return "flex" if tier == "flex" else None
+
+
 def parse_request(body: Any) -> ResponsesRequest:
     if not isinstance(body, dict):
         raise GatewayError(400, "invalid_request", "the request body must be a JSON object")
     if body.get("previous_response_id"):
+        # the routes give such a request its conversation (prev_response.take)
         raise GatewayError(400, "invalid_request",
-                           "previous_response_id is not supported here; send the whole input")
+                           f"Previous response with id '{body['previous_response_id']}' not found.",
+                           code="previous_response_not_found", param="previous_response_id")
     model, asked = _resolve(body)
     system: list[str] = [body["instructions"]] if isinstance(body.get("instructions"), str) and body["instructions"] else []
     named: dict[str, NamedTool] = {}
@@ -515,13 +535,14 @@ def parse_request(body: Any) -> ResponsesRequest:
             shape = True
     options = SimpleStreamOptions(
         max_tokens=body.get("max_output_tokens") if isinstance(body.get("max_output_tokens"), int) else None,
-        temperature=body.get("temperature") if isinstance(body.get("temperature"), (int, float)) else None,
+        temperature=cv.temperature(model, body.get("temperature")),
         tool_choice=choice,
         parallel_tool_calls=body.get("parallel_tool_calls") if isinstance(body.get("parallel_tool_calls"), bool) else None,
         reasoning=cv.reasoning_level(model, effort) if isinstance(effort, str) else None,
         session_id=cv.session_key(body.get("prompt_cache_key")),
         web_search=True if searching and cv.searches(model) else None,
         response_format=response_format,
+        service_tier=service_tier(body.get("service_tier")),
     )
     context = Context(system_prompt="\n\n".join(system) or None, messages=messages, tools=tools)
     return ResponsesRequest(model, context, options, bool(body.get("stream")), named, searching, shape)

@@ -189,3 +189,33 @@ def test_web_refuses_listing_a_bound_contact_as_chat_only(monkeypatch):
     })
     assert response.status_code == 400
     assert "access revoke telegram 555" in response.json()["detail"]
+
+
+def test_channels_local_guard_rejects_forwarded_and_accounts_routes_enforce_it():
+    from fastapi import FastAPI
+    from openprogram.interfaces.server.routes.settings import channels
+    from openprogram.interfaces.server.routes.settings.channels import _require_local_request
+
+    forwarded = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={"x-forwarded-for": "203.0.113.9"},
+    )
+    with pytest.raises(HTTPException) as exc:
+        _require_local_request(forwarded)
+    assert exc.value.status_code == 403
+
+    app = FastAPI()
+    channels.register(app)
+    client = TestClient(app)
+    # Starlette's TestClient uses host="testclient" (non-loopback) unless overridden,
+    # proving accounts/bindings routes now enforce _require_local_request.
+    res = client.post(
+        "/api/channels/accounts",
+        json={"channel": "telegram", "account_id": "default", "token": "123:abc"},
+    )
+    assert res.status_code == 403
+    res_bind = client.post(
+        "/api/channels/bindings",
+        json={"agent_id": "main", "channel": "telegram"},
+    )
+    assert res_bind.status_code == 403

@@ -21,7 +21,7 @@ from openprogram.runtime.execution.admission_input.job_input import (
 
 def turn_request_fields() -> frozenset[str]:
     """Field names a stored Job turn request may carry."""
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     return frozenset(field.name for field in fields(TurnRequest))
 
 
@@ -59,7 +59,7 @@ class JobAgentInputV1(_JobAgentInputSchema):
                  automation: str | None = None,
                  detached: bool = False,
                  asks_through: Mapping[str, Any] | None = None) -> "JobAgentInputV1":
-        from openprogram.runtime.permissions.modes import DEFAULT_PERMISSION
+        from openprogram.runtime.permissions.modes import global_default_permission
         from openprogram.state.authority import normalize_authority
 
         deferred_inbox = None
@@ -97,7 +97,7 @@ class JobAgentInputV1(_JobAgentInputSchema):
             "source": job.source,
             "permission_mode": (
                 "bypass" if verifier
-                else DEFAULT_PERMISSION if owner_work
+                else global_default_permission() if owner_work
                 else "ask"
             ),
             "branch_from": job.parent_msg_id,
@@ -206,7 +206,7 @@ class JobAgentInputV1(_JobAgentInputSchema):
         return cls.parse(payload)
 
     def to_turn_request(self, *, session_id: str | None = None) -> Any:
-        from openprogram.runtime.agent.turn_request import TurnRequest
+        from openprogram.runtime.agent.turns.request import TurnRequest
 
         values = copy.deepcopy(dict(self.turn_request))
         if session_id is not None and values.get("session_id") != session_id:

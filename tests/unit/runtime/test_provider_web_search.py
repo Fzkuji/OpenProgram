@@ -18,7 +18,7 @@ from openprogram.models.providers.types import (
     EventTextEnd,
     TextContent,
 )
-from openprogram.runtime.agent import provider_search
+from openprogram.runtime.agent.runtime import provider_search
 from openprogram.runtime.agent.runtime import Runtime
 
 
@@ -267,7 +267,7 @@ def test_failed_provider_search_projects_an_error_result():
 
 
 def _req():
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     return TurnRequest(session_id="s1", user_text="search", agent_id="main", source="web",
                        user_msg_id="u1")
@@ -327,7 +327,7 @@ def test_ordered_blocks_carry_provider_search_and_citations():
 
 
 def test_persisted_reply_keeps_provider_search_block_and_citations():
-    from openprogram.runtime.agent import provider_search as ps
+    from openprogram.runtime.agent.runtime import provider_search as ps
     from openprogram.runtime.conversation.turn_runtime.persistence import (
         persist_assistant_message,
     )
@@ -364,7 +364,7 @@ def test_chat_turn_resolves_the_search_switch_against_the_model(
     monkeypatch, supported, override, expected_flag, has_local,
 ):
     from openprogram.models.providers.types import Model
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation import turn_runtime as dispatcher
     from openprogram.runtime.conversation.turn_runtime import loop_runner
 

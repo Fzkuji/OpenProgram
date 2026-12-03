@@ -20,7 +20,7 @@ import { onChanged, onMissedEverything } from "@/lib/net/ws/change-bus";
 /** Which cached answers each Worker topic makes old, by key prefix. */
 export const QUERY_TOPICS: Readonly<Record<string, readonly QueryKey[]>> = {
   // config.json: enabled models, providers, Agents' defaults.
-  settings: [["models-enabled"], ["providers"], ["models"], ["provider-fallback"], ["agents"]],
+  settings: [["models-enabled"], ["provider-fallback"], ["agents"]],
   // A credential changed or a provider call was recorded: quotas, keys and
   // what a refused call could fall back to.
   routing: [["models-enabled", "provider-status"], ["provider-credentials"], ["session-credentials"], ["provider-fallback"]],

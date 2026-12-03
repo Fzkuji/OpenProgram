@@ -736,10 +736,10 @@ def test_chat_ack_echoes_the_default_when_missing_or_invalid(
                 )
         return observed.get("permission_mode")
 
-    assert _ack_mode({"text": "hi", "session_id": session_id}) == "bypass"
+    assert _ack_mode({"text": "hi", "session_id": session_id}) == "auto"
     assert _ack_mode({
         "text": "hi", "session_id": session_id, "permission_mode": "nope",
-    }) == "bypass"
+    }) == "auto"
     assert _ack_mode({
         "text": "hi", "session_id": session_id, "permission_mode": "ask",
     }) == "ask"

@@ -68,6 +68,10 @@ def test_the_newest_evidence_about_a_key_decides_its_health():
     assert provider_status.health_of([blocked], [], NOW, failed)["state"] == "no_credit"
     cooling = {**_key("cooling", cooldown=NOW + 120), "status_at": NOW - 600}
     assert provider_status.health_of([cooling], [], NOW, {"cred-1": refused})["state"] == "invalid_key"
+    # A newer 200 read with no error also supersedes a stale invalid_key mark.
+    stale_invalid = {**_key("invalid_key"), "status_at": NOW - 600}
+    assert provider_status.health_of([stale_invalid], [], NOW, answered)["state"] == "ready"
+    assert provider_status.health_of([stale_invalid], [report], NOW, answered)["state"] == "no_credit"
 
 
 def test_the_best_key_wins():
@@ -244,5 +248,30 @@ def test_each_key_says_how_the_web_names_it(tmp_path, monkeypatch):
         (row,) = keys_of("openai-codex")
         assert (row["label"], row["email"], row["key_tail"], row["env_var"], row["signin_name"]) == \
             ("", "a@example.com", "", None, "ChatGPT")
+    finally:
+        set_store_for_testing(None)
+
+
+def test_missing_import_file_reports_no_file_and_signed_out(tmp_path):
+    from openprogram.models.auth import Credential, CredentialData
+    from openprogram.models.auth.store import AuthStore, set_store_for_testing
+    from openprogram.models.listing.provider_status import fix_for, health_of, keys_of
+
+    store = AuthStore(root=tmp_path / "state")
+    set_store_for_testing(store)
+    try:
+        missing = tmp_path / "missing" / "oauth_creds.json"
+        store.add_credential(Credential(
+            provider_id="gemini-subscription",
+            kind="import",
+            source="import",
+            read_only=True,
+            payload=CredentialData(kind="import", data={"store_path": str(missing)}),
+        ))
+        keys = keys_of("gemini-subscription")
+        assert len(keys) == 1
+        assert keys[0]["status"] == "no_file"
+        assert health_of(keys, [], NOW)["state"] == "signed_out"
+        assert fix_for("gemini-subscription", "signed_out") == {"action": "sign_in", "url": None}
     finally:
         set_store_for_testing(None)

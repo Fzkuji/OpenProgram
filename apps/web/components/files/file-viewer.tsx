@@ -6,17 +6,11 @@ import type { FileSectionNavigation } from "@/lib/tabs/panes/file-section-reques
  * source and never resolve project/session paths themselves. Large decoders
  * load when their format is opened, independently of chat startup.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
-import { lazy, Suspense } from "react";
-import { fileCapabilities, fileExtension } from "@/lib/documents/file-formats";
-import { isArchivePath } from "@/lib/files/archive";
-import { ImagePreview } from "./preview/image/image-preview";
-import { MediaPreview } from "./preview/media-preview";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Download } from "lucide-react";
-
+import { describeFileFormat } from "@/lib/documents/file-formats";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
-import { MarkdownPreview } from "./preview/markdown-preview";
 import {
   absFileReadUrl,
   absRawFileUrl,
@@ -27,12 +21,26 @@ import {
   latestFileMtime,
   rawFileUrl,
 } from "@/lib/files/files-shared";
+import { ImagePreview } from "./preview/image/image-preview";
+import { MediaPreview } from "./preview/media-preview";
+import { MarkdownPreview } from "./preview/markdown-preview";
+import { EditorArea } from "./preview/text-editor";
+import { NumberedCode } from "./preview/code-preview";
 import styles from "./files-panel.module.css";
 import previewStyles from "./preview/preview.module.css";
+
+export { EditorArea, NumberedCode };
 
 const PdfPreview = lazy(() => import("./preview/pdf-preview").then((module) => ({ default: module.PdfPreview })));
 const ArchivePreview = lazy(() => import("./preview/archive-preview").then((module) => ({ default: module.ArchivePreview })));
 const LayeredImagePreview = lazy(() => import("./preview/image/layered-image-preview").then((module) => ({ default: module.LayeredImagePreview })));
+const SvgPreview = lazy(() => import("./preview/image/svg-preview").then((module) => ({ default: module.SvgPreview })));
+const TabularPreview = lazy(() => import("./preview/tabular-preview").then((module) => ({ default: module.TabularPreview })));
+const StructuredDataPreview = lazy(() => import("./preview/structured-data-preview").then((module) => ({ default: module.StructuredDataPreview })));
+const NotebookPreview = lazy(() => import("./preview/notebook-preview").then((module) => ({ default: module.NotebookPreview })));
+const MermaidPreview = lazy(() => import("./preview/mermaid-preview").then((module) => ({ default: module.MermaidPreview })));
+const LatexPreview = lazy(() => import("./preview/latex-preview").then((module) => ({ default: module.LatexPreview })));
+const DiffPreview = lazy(() => import("./preview/diff-preview").then((module) => ({ default: module.DiffPreview })));
 
 /** Attachments already read, by session and path. An attachment does not
  *  change once sent, so a viewer opened again draws it on its first frame. */
@@ -67,7 +75,9 @@ export function FileViewer({
   onLoaded,
   snapshot,
   sourceBlob,
+  svgSource,
   inArchive = false,
+  inDocumentWindow = false,
 }: {
   projectId: string;
   path: string;
@@ -77,14 +87,13 @@ export function FileViewer({
   abs?: boolean;
   /** Scopes the attachment-root check to this session's bound project. */
   sessionId?: string;
-  /** Markdown files: true → <Markdown> render, false → source lines.
-   *  The toggle UI lives in the file tab's toolbar. */
+  /** Markdown & rich-text files: true → rendered preview, false → source/editor. */
   mdRendered?: boolean;
   sectionNavigation?: FileSectionNavigation;
   /** The pane's editor buffer. When set (together with onDraftChange)
    *  the text body renders as the editable gutter+textarea and — for
-   *  markdown in Rendered mode — the preview renders the draft, so an
-   *  unsaved buffer never shows stale disk content. */
+   *  rendered previews — renders the draft, so an unsaved buffer never
+   *  shows stale disk content. */
   draft?: string;
   onDraftChange?: (value: string) => void;
   /** Text files: fires when the read lands (null on failure) so the
@@ -92,44 +101,68 @@ export function FileViewer({
   onLoaded?: (data: FileReadResult | null) => void;
   snapshot?: FileReadResult | null;
   sourceBlob?: Blob | null;
+  /** Decoded XML text for `.svg` files when interactive sandbox preview is offered. */
+  svgSource?: string;
   /** A member previewed from inside an archive: its bytes come in
    *  ``sourceBlob`` and an archive inside it is not opened again. */
   inArchive?: boolean;
+  /** Hosted inside DocumentWindow which already renders its own header Download action. */
+  inDocumentWindow?: boolean;
 }) {
-  const ext = fileExtension(path);
-  const capability = fileCapabilities(path);
+  const format = describeFileFormat(path);
   // Version endpoints return opaque bytes. SVG image decoding requires its
   // media type; rendering remains inside img, never inline document markup.
-  const blobUrl = useMemo(() => sourceBlob ? URL.createObjectURL(ext === "svg"
-    ? sourceBlob.slice(0, sourceBlob.size, "image/svg+xml") : sourceBlob) : null, [sourceBlob, ext]);
+  const blobUrl = useMemo(() => sourceBlob ? URL.createObjectURL(format.ext === "svg"
+    ? sourceBlob.slice(0, sourceBlob.size, "image/svg+xml") : sourceBlob) : null, [sourceBlob, format.ext]);
   useEffect(() => () => { if (blobUrl) URL.revokeObjectURL(blobUrl); }, [blobUrl]);
   const rawUrl = abs
     ? absRawFileUrl(path, sessionId)
     : rawFileUrl(projectId, path);
   const sourceUrl = blobUrl ?? rawUrl;
-  if (!inArchive && isArchivePath(path)) {
-    return <Suspense fallback={<div className={styles.viewerHint} />}>
-      <ArchivePreview source={abs ? { kind: "absolute", path, sessionId } : { kind: "project", projectId, path }} />
-    </Suspense>;
+
+  if (!inArchive && format.archive) {
+    return (
+      <Suspense fallback={<div className={styles.viewerHint} />}>
+        <ArchivePreview source={abs ? { kind: "absolute", path, sessionId } : { kind: "project", projectId, path }} />
+      </Suspense>
+    );
   }
-  if (capability.preview === "image") return <div className={previewStyles.preview}><ImagePreview key={sourceUrl} sourceUrl={sourceUrl} path={path} /></div>;
-  if (capability.preview === "pdf" || capability.preview === "layered-image") {
-    return <div className={previewStyles.preview}><Suspense fallback={null}>
-      {capability.preview === "pdf" ? <PdfPreview key={sourceUrl} sourceUrl={sourceUrl} path={path} />
-        : <LayeredImagePreview key={sourceUrl} sourceUrl={sourceUrl} path={path} />}
-    </Suspense></div>;
+  if (format.preview === "image") {
+    if (format.visualEditor === "svg") {
+      return (
+        <div className={previewStyles.preview}>
+          <Suspense fallback={null}>
+            <SvgPreview key={sourceUrl} sourceUrl={sourceUrl} path={path} svgSource={svgSource} hideDownload={inDocumentWindow} />
+          </Suspense>
+        </div>
+      );
+    }
+    return <div className={previewStyles.preview}><ImagePreview key={sourceUrl} sourceUrl={sourceUrl} path={path} hideDownload={inDocumentWindow} /></div>;
   }
-  if (capability.preview === "audio" || capability.preview === "video") {
-    return <div className={previewStyles.preview}><MediaPreview key={sourceUrl + capability.preview} sourceUrl={sourceUrl} path={path} kind={capability.preview} /></div>;
+  if (format.preview === "pdf" || format.preview === "layered-image") {
+    return (
+      <div className={previewStyles.preview}>
+        <Suspense fallback={null}>
+          {format.preview === "pdf"
+            ? <PdfPreview key={sourceUrl} sourceUrl={sourceUrl} path={path} hideDownload={inDocumentWindow} />
+            : <LayeredImagePreview key={sourceUrl} sourceUrl={sourceUrl} path={path} hideDownload={inDocumentWindow} />}
+        </Suspense>
+      </div>
+    );
   }
+  if (format.preview === "audio" || format.preview === "video") {
+    return <div className={previewStyles.preview}><MediaPreview key={sourceUrl + format.preview} sourceUrl={sourceUrl} path={path} kind={format.preview} hideDownload={inDocumentWindow} /></div>;
+  }
+
   return (
     <TextViewer
       projectId={projectId}
       path={path}
       abs={abs}
       sessionId={sessionId}
-      isMarkdown={ext === "md"}
+      richFormat={format.richFormat}
       rendered={mdRendered}
+      inDocumentWindow={inDocumentWindow}
       sectionNavigation={sectionNavigation}
       draft={draft}
       onDraftChange={onDraftChange}
@@ -145,8 +178,9 @@ function TextViewer({
   path,
   abs,
   sessionId,
-  isMarkdown,
+  richFormat,
   rendered,
+  inDocumentWindow = false,
   sectionNavigation,
   draft,
   onDraftChange,
@@ -159,8 +193,9 @@ function TextViewer({
   path: string;
   abs?: boolean;
   sessionId?: string;
-  isMarkdown: boolean;
+  richFormat: ReturnType<typeof describeFileFormat>["richFormat"];
   rendered: boolean;
+  inDocumentWindow?: boolean;
   sectionNavigation?: FileSectionNavigation;
   draft?: string;
   onDraftChange?: (value: string) => void;
@@ -285,8 +320,64 @@ function TextViewer({
     );
   }
 
-  if (isMarkdown && rendered) {
-    return <MarkdownPreview sectionNavigation={sectionNavigation} source={draft ?? data.content} projectId={projectId} path={path} abs={abs} sessionId={sessionId} />;
+  const activeText = draft ?? data.content;
+  const fallback = <NumberedCode content={activeText} path={path} />;
+
+  if (rendered && richFormat) {
+    switch (richFormat) {
+      case "markdown":
+        return <MarkdownPreview sectionNavigation={sectionNavigation} source={activeText} projectId={projectId} path={path} abs={abs} sessionId={sessionId} />;
+      case "tabular":
+        return (
+          <div className={previewStyles.preview}>
+            <Suspense fallback={null}>
+              <TabularPreview source={activeText} path={path} onChange={!abs ? onDraftChange : undefined} />
+            </Suspense>
+          </div>
+        );
+      case "notebook":
+        return (
+          <div className={previewStyles.preview}>
+            <Suspense fallback={null}>
+              <NotebookPreview source={activeText} fallback={fallback} />
+            </Suspense>
+          </div>
+        );
+      case "json":
+        return (
+          <div className={previewStyles.preview}>
+            <Suspense fallback={null}>
+              <StructuredDataPreview source={activeText} path={path} onChange={!abs ? onDraftChange : undefined} fallback={fallback} />
+            </Suspense>
+          </div>
+        );
+      case "mermaid":
+        return (
+          <div className={previewStyles.preview}>
+            <Suspense fallback={null}>
+              <MermaidPreview source={activeText} path={path} hideDownload={inDocumentWindow} inDocumentWindow={inDocumentWindow} readOnly={abs} fallback={fallback} />
+            </Suspense>
+          </div>
+        );
+      case "latex":
+        return (
+          <div className={previewStyles.preview}>
+            <Suspense fallback={null}>
+              <LatexPreview source={activeText} inDocumentWindow={inDocumentWindow} readOnly={abs} fallback={fallback} />
+            </Suspense>
+          </div>
+        );
+      case "diff":
+        return (
+          <div className={previewStyles.preview}>
+            <Suspense fallback={null}>
+              <DiffPreview source={activeText} inDocumentWindow={inDocumentWindow} readOnly={abs} fallback={fallback} />
+            </Suspense>
+          </div>
+        );
+      case "html":
+        break;
+    }
   }
 
   // Default for text files: the editable buffer. Falls back to the
@@ -294,77 +385,17 @@ function TextViewer({
   // would destroy the tail) and for the one frame before the pane
   // seeds its draft from this read.
   if (draft !== undefined && onDraftChange) {
-    return <EditorArea value={draft} onChange={onDraftChange} />;
+    return <EditorArea value={draft} onChange={onDraftChange} path={path} />;
   }
 
   return (
-    <div className="flex-1 min-h-0 overflow-auto p-[12px_14px]">
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
       {data.truncated ? (
-        <div className={styles.truncatedNote}>
+        <div className={`${styles.truncatedNote} px-3 pt-2`}>
           {text("Truncated at 1 MB", "已在 1 MB 处截断")}
         </div>
       ) : null}
-      <NumberedCode content={data.content} />
+      <NumberedCode content={data.content} path={path} />
     </div>
-  );
-}
-
-/**
- * EditorArea — plain-text editor: line-number gutter + <textarea>,
- * same mono metrics on both sides, gutter scroll mirrored from the
- * textarea. wrap="off" so long lines scroll horizontally like a code
- * editor.
- * ponytail: no syntax highlight, whole-buffer re-render per keystroke;
- * swap for CodeMirror when highlighting or huge files measurably hurt.
- */
-export function EditorArea({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const gutterRef = useRef<HTMLDivElement>(null);
-  // Trailing "\n" opens a real (editable) empty last line in a
-  // textarea, so plain split length — unlike NumberedCode — is right.
-  const lineCount = value.split("\n").length;
-  const gutter = useMemo(
-    () => Array.from({ length: lineCount }, (_, i) => i + 1).join("\n"),
-    [lineCount],
-  );
-  return (
-    <div className={styles.editorWrap}>
-      <div ref={gutterRef} className={styles.editorGutter} aria-hidden="true">
-        {gutter}
-      </div>
-      <textarea
-        className={styles.editorTextarea}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onScroll={(e) => {
-          if (gutterRef.current)
-            gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-        }}
-        wrap="off"
-        spellCheck={false}
-      />
-    </div>
-  );
-}
-
-function NumberedCode({ content }: { content: string }) {
-  // Split once per content change; trailing newline would add a phantom
-  // empty last line, drop it.
-  const lines = content.split("\n");
-  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-  return (
-    <pre className={styles.code}>
-      {lines.map((l, i) => (
-        <div key={i} className={styles.codeLine}>
-          <span className={styles.lineNo}>{i + 1}</span>
-          <span className={styles.lineText}>{l || " "}</span>
-        </div>
-      ))}
-    </pre>
   );
 }

@@ -14,7 +14,7 @@
 <tr><th scope="row">React</th><td>18 for root and Web, 19 for CLI</td><td>Unchanged by security upgrades</td></tr>
 <tr><th scope="row">Node</th><td><code translate="no">&gt;=22.12.0</code>, npm <code translate="no">&gt;=10</code></td><td>Root engines, CI bootstrap and developer setup share the minimum</td></tr>
 <tr><th scope="row">Transitive npm</th><td>One root lockfile for <code translate="no">apps/web</code>, <code translate="no">apps/desktop</code>, <code translate="no">apps/cli</code></td><td>Refresh compatible paths; remove unmaintained chains with no fixed release (<code translate="no">tar</code>, <code translate="no">form-data</code>, <code translate="no">postcss</code>, <code translate="no">extract-zip</code>, legacy HTTP packages)</td></tr>
-<tr><th scope="row">Python</th><td><code translate="no">uv.lock</code>, a separate workstream</td><td>Same inventory, evidence and gate. Intel macOS supports BM25, the optional embedding wheel is unavailable on Intel, macOS arm64 embedding wheels need Python 3.14 or newer.</td></tr>
+<tr><th scope="row">Python</th><td><code translate="no">uv.lock</code>, a separate workstream</td><td>Same inventory, evidence and gate. The optional embedding extra pins ONNX Runtime 1.23.2, the last release with wheels for Intel and macOS 13; Windows on Arm gets 1.24.4.</td></tr>
 </tbody>
 </table>
 

@@ -3,13 +3,16 @@
 import { LoaderCircle, FileText } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, lazy, Suspense } from "react";
 import type { DocumentController } from "@/lib/files/document/document-controller";
 import { createBoundOfficeEditor, IncompleteReadError, OFFICE_EDITOR_DISABLED, officeHostAvailability, type OfficeEditorInstance } from "@/lib/documents/office-editor";
 import styles from "./document-window.module.css";
 import officeStyles from "./office-surface.module.css";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+const OfficeFallbackPreview = lazy(() => import("../preview/office-fallback-preview").then((module) => ({ default: module.OfficeFallbackPreview })));
+const FALLBACK_OFFICE_EXT = /\.(docx|xlsx|pptx|odt|ods|odp)$/i;
 
 /** Toolbar actions are the app's raised buttons (Undo / Review). */
 const BUTTON = cn(buttonVariants({ variant: "elevated", size: "xs" }), styles.button);
@@ -25,6 +28,8 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
   const [dismissed, setDismissed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [phase, setPhase] = useState<"resources" | "install" | "document">("resources");
+  // How far the download is: the Features page's job for the Office row, which this install is.
+  const [progressState, setProgressState] = useState<{ key: string; value: number } | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<OfficeEditorInstance | null>(null);
   const currentMode = useRef(mode);
@@ -61,6 +66,8 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
           const result = await fetch("/api/documents/office-install", { method: "POST", signal: abort.signal });
           if (!result.ok) {
             const failure = await result.json().catch(() => ({})) as { code?: string; version?: string | null; updateTo?: string | null };
+            // Cancelled on the Features page: offer the install again.
+            if (failure.code === "office_install_cancelled") { if (active) setInstallRequested(false); return; }
             // No release this version reads carries the Office files: a retry cannot help, an update can.
             if (failure.code === "office_release_missing") throw new Error(failure.updateTo
               ? message(`OpenProgram ${failure.version} cannot download Office support: releases before ${failure.updateTo} do not include it. Update OpenProgram to ${failure.updateTo} or newer, then install again.`,
@@ -101,35 +108,59 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
     return () => { active = false; abort.abort(); const instance = editor.current; editor.current = null; if (instance) void instance.destroy(); };
   }, [controller, path, readOnly, attempt, installRequested]);
   useEffect(() => { if (editor.current) editor.current.setReadonly(wantReadonly); }, [wantReadonly]);
+  const installing = loading && phase === "install";
+  const progressKey = `${JSON.stringify(controller?.identity ?? null)}:${path}:${attempt}:${installRequested}`;
+  const installProgress = installing && progressState?.key === progressKey ? progressState.value : null;
+  useEffect(() => {
+    if (!installing) return;
+    let active = true;
+    const read = async () => {
+      const report = await fetch("/api/features").then((response) => response.json()).catch(() => null) as
+        { features?: { id: string; progress: number | null }[] } | null;
+      const progress = report?.features?.find((row) => row.id === "office")?.progress;
+      if (active && typeof progress === "number") setProgressState({ key: progressKey, value: progress });
+    };
+    void read();
+    const timer = setInterval(() => void read(), 1000);
+    return () => { active = false; clearInterval(timer); };
+  }, [installing, progressKey]);
   useEffect(() => { host.current?.toggleAttribute("inert", busy); }, [busy]);
   const startupError = error !== null && editor.current === null;
+  const fallbackIdentity = (disabled || needsInstall) && FALLBACK_OFFICE_EXT.test(path) ? controller?.identity : undefined;
   return <div className={`office-editor-surface relative flex h-full min-h-[320px] flex-col overflow-hidden`}>
     <div ref={host} data-office-editor="true" aria-busy={busy} className="min-h-0 flex-1"
       style={{ visibility: loading || startupError || needsInstall || disabled ? "hidden" : "visible" }} />
     {error && !startupError && <div role="alert" className={`${styles.error} ${officeStyles.officeRuntimeError}`}>{error}</div>}
-    {disabled ? <div role="status" className={officeStyles.officeLoading}>
-      <FileText size={28} strokeWidth={1.25} aria-hidden="true" />
-      <span className={officeStyles.officeLoadingTitle}>{text("ONLYOFFICE is turned off", "ONLYOFFICE 已关闭")}</span>
-      <span className={officeStyles.officeLoadingDetail}>{text("Turn it on in Applications to open this file here. You can still download the original file.", "在“应用”中开启后即可在这里打开此文件。仍可下载原文件。")}</span>
-    </div> : needsInstall ? <div className={officeStyles.officeLoading}>
-      <FileText size={28} strokeWidth={1.25} aria-hidden="true" />
-      <span className={officeStyles.officeLoadingTitle}>{text("Install Office document support", "安装 Office 文档支持")}</span>
-      <span className={officeStyles.officeLoadingDetail}>{text("Open presentations, documents and spreadsheets locally with ONLYOFFICE. Optional download: about 699 MiB. Your files stay on this device.", "使用 ONLYOFFICE 在本地打开演示文稿、文档和表格。可选下载约 699 MiB，文件在本机处理。")}</span>
-      <a href="https://github.com/ONLYOFFICE/DocumentServer/blob/master/LICENSE.txt" target="_blank" rel="noreferrer" className={officeStyles.officeLoadingDetail}>{text("ONLYOFFICE license (AGPLv3)", "ONLYOFFICE 许可证（AGPLv3）")}</a>
-      {dismissed ? <button className={BUTTON} onClick={() => setDismissed(false)}>{text("Installation options", "安装选项")}</button> : <div className="flex gap-[8px] mt-[4px]">
-        <button className={BUTTON} onClick={() => setDismissed(true)}>{text("Cancel", "取消")}</button>
-        <button className={BUTTON} onClick={() => setInstallRequested(true)}>{text("Install", "安装")}</button>
-      </div>}
+    {disabled ? <div role="status" className={fallbackIdentity ? "flex min-h-0 flex-1 flex-col overflow-auto border-t border-(--border-subtle)" : officeStyles.officeLoading}>
+      <div className={fallbackIdentity ? "flex flex-wrap items-center gap-2 border-b border-(--border-subtle) bg-(--bg-secondary) px-3 py-2 text-fs-xs" : "contents"}>
+        <FileText size={fallbackIdentity ? 16 : 28} strokeWidth={1.25} aria-hidden="true" />
+        <span className={officeStyles.officeLoadingTitle}>{text("ONLYOFFICE is turned off", "ONLYOFFICE 已关闭")}</span>
+        <span className={officeStyles.officeLoadingDetail}>{text("Turn it on in Applications to open this file here. You can still download the original file.", "在“应用”中开启后即可在这里打开此文件。仍可下载原文件。")}</span>
+      </div>
+      {fallbackIdentity ? <div className="min-h-0 flex-1 overflow-auto"><Suspense fallback={null}><OfficeFallbackPreview identity={fallbackIdentity} /></Suspense></div> : null}
+    </div> : needsInstall ? <div className={fallbackIdentity ? "flex min-h-0 flex-1 flex-col overflow-auto border-t border-(--border-subtle)" : officeStyles.officeLoading}>
+      <div className={fallbackIdentity ? "flex flex-wrap items-center gap-2 border-b border-(--border-subtle) bg-(--bg-secondary) px-3 py-2 text-fs-xs" : "contents"}>
+        <FileText size={fallbackIdentity ? 16 : 28} strokeWidth={1.25} aria-hidden="true" />
+        <span className={officeStyles.officeLoadingTitle}>{text("Install Office document support", "安装 Office 文档支持")}</span>
+        <span className={officeStyles.officeLoadingDetail}>{text("Open presentations, documents and spreadsheets locally with ONLYOFFICE. Optional download: about 699 MiB. Your files stay on this device.", "使用 ONLYOFFICE 在本地打开演示文稿、文档和表格。可选下载约 699 MiB，文件在本机处理。")}</span>
+        <a href="https://github.com/ONLYOFFICE/DocumentServer/blob/master/LICENSE.txt" target="_blank" rel="noreferrer" className={officeStyles.officeLoadingDetail}>{text("ONLYOFFICE license (AGPLv3)", "ONLYOFFICE 许可证（AGPLv3）")}</a>
+        {dismissed ? <button className={BUTTON} onClick={() => setDismissed(false)}>{text("Installation options", "安装选项")}</button> : <div className="flex gap-[8px] mt-[4px]">
+          <button className={BUTTON} onClick={() => setDismissed(true)}>{text("Cancel", "取消")}</button>
+          <button className={BUTTON} onClick={() => setInstallRequested(true)}>{text("Install", "安装")}</button>
+        </div>}
+      </div>
+      {fallbackIdentity ? <div className="min-h-0 flex-1 overflow-auto"><Suspense fallback={null}><OfficeFallbackPreview identity={fallbackIdentity} /></Suspense></div> : null}
     </div> : startupError ? <div role="alert" className={officeStyles.officeLoading}>
       <FileText size={28} strokeWidth={1.25} aria-hidden="true" />
       <span className={officeStyles.officeLoadingTitle}>{text("Unable to open document", "无法打开文档")}</span>
       <span className={officeStyles.officeLoadingDetail}>{error}</span>
       <button className={BUTTON} onClick={() => setAttempt(value => value + 1)}>{text("Retry", "重试")}</button>
-    </div> : loading && phase === "install" && <div role="status" className={officeStyles.officeLoading}>
+    </div> : installing && <div role="status" className={officeStyles.officeLoading}>
       {/* The install the user asked for shows its progress; opening a
           document says nothing while it opens. */}
-      <LoaderCircle size={24} strokeWidth={1.5} className={officeStyles.officeSpinner} aria-hidden="true" />
-      <span className={officeStyles.officeLoadingTitle}>{text("Downloading and installing Office support…", "正在下载并安装 Office 支持…")}</span>
+      {/* The span turns, not the svg: an SVG element turns on the main thread. */}
+      <span className={officeStyles.officeSpinner} aria-hidden="true"><LoaderCircle size={24} strokeWidth={1.5} /></span>
+      <span className={officeStyles.officeLoadingTitle}>{text("Downloading and installing Office support…", "正在下载并安装 Office 支持…")}{installProgress == null ? "" : ` ${Math.round(installProgress * 100)}%`}</span>
       <span className={officeStyles.officeLoadingDetail}>{path.split("/").pop()}</span>
     </div>}
   </div>;

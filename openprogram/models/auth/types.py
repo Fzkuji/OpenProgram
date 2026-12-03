@@ -41,7 +41,7 @@ CREDENTIAL_SCHEMA_VERSION = 4
 # ---------------------------------------------------------------------------
 
 CredentialKind = Literal[
-    "api_key",            # a static key, pasted or held by an environment variable
+    "api_key",            # a static key, pasted or imported
     "oauth",              # access + refresh token from a browser sign-in
     "device_code",        # same payload as oauth, obtained through a device code
     "import",             # another tool's login file, read where it lives
@@ -63,8 +63,8 @@ Strategy = Literal["in_order", "evenly", "least_used"]
 STRATEGIES: tuple[str, ...] = ("in_order", "evenly", "least_used")
 
 #: Where a credential was added: the settings page, the CLI, an import of
-#: another tool's login, or an environment variable (never written to disk).
-CredentialSourceName = Literal["web", "cli", "import", "env"]
+#: another tool's login, or the initial environment. "env" is a legacy reference.
+CredentialSourceName = Literal["web", "cli", "import", "env", "imported_env"]
 
 #: Kinds that are signed in (and signed in again) rather than replaced.
 LOGIN_KINDS = frozenset({"oauth", "device_code", "import", "token"})
@@ -123,9 +123,9 @@ class Credential:
     strikes: int = 0
     created_at_ms: int = field(default_factory=lambda: int(time.time() * 1000))
     updated_at_ms: int = field(default_factory=lambda: int(time.time() * 1000))
-    #: Held by another tool or an environment variable: never refreshed or rewritten here.
+    #: Held by another tool: never refreshed or rewritten here.
     read_only: bool = False
-    #: Non-secret details a source keeps (the variable an env row reads, the
+    #: Non-secret details a source keeps (the variable an import came from, the
     #: file an import reads, the refresh token digest a refusal marked).
     metadata: dict = field(default_factory=dict)
 
@@ -134,11 +134,7 @@ class Credential:
         """The last four characters of a key, for telling keys apart."""
         if self.kind not in ("api_key", "token"):
             return ""
-        value = self.payload.auth_value
-        if self.source == "env":
-            import os
-            value = os.environ.get(self.metadata.get("env_var") or "", "")
-        value = (value or "").strip()
+        value = (self.payload.auth_value or "").strip()
         return value[-4:] if len(value) >= 8 else ""
 
     def display_label(self) -> str:
@@ -163,8 +159,7 @@ class Credential:
     def to_dict(self) -> dict:
         payload = _payload_to_dict(self.payload)
         if self.source == "env" or self.metadata.get("company_key"):
-            # An environment variable's key is read where it lives, a company
-            # key from its company's file (``company_keys.py``): never here.
+            # Legacy references hold no value. A company key lives in the company file.
             payload["auth_value"] = ""
         return {
             "id": self.id,
@@ -406,15 +401,11 @@ class RemovalStep:
     step — a note that the user must ``codex logout`` to remove the
     underlying file (we don't touch external CLI stores). A credential
     we created via PKCE needs none beyond removing it from the provider's
-    credential list. A credential that was also referenced by an env var
-    hint has an informational step telling the user to unset that var.
+    credential list. Imported environment keys are managed by the profile
+    and need no additional cleanup.
 
     Steps with ``executable=True`` are run by the manager on removal;
-    ``executable=False`` steps are surfaced to the user as instructions
-    (we can't unset their shell env on their behalf). Without this
-    contract, credentials would silently re-hydrate from forgotten sources
-    — exactly the bug hermes-agent's ``credential_sources`` module-level
-    docstring calls out.
+    other steps are surfaced to the user as instructions.
     """
 
     description: str                    # "delete ~/.openprogram/auth/…/foo.json"
@@ -433,7 +424,6 @@ class CredentialSource(Protocol):
     """Where credentials come from before the store knows about them.
 
     Implementations live in ``auth/sources/``:
-      * ``env.py`` — ``OPENAI_API_KEY`` style env lookups
       * ``codex_cli.py`` — parses ``~/.codex/auth.json``
       * ``claude_code.py`` — parses Claude Code's oauth file
       * ``qwen_cli.py``, ``gh_cli.py`` — same pattern

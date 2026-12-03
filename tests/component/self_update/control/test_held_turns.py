@@ -11,7 +11,7 @@ from openprogram.operations.self_update import SelfUpdateStore, UpdatePhase, Upd
 from openprogram.operations.self_update.control import held_turns
 from openprogram.operations.self_update.control.maintenance import enter_maintenance, leave_maintenance
 from openprogram.runtime import maintenance as runtime_maintenance
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.runtime.permissions.modes import PermissionRules
 

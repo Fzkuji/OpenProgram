@@ -46,7 +46,7 @@ class GeminiVisionProvider:
     ) -> str:
         key = self._resolve_key()
         if not key:
-            raise RuntimeError("GEMINI_API_KEY or GOOGLE_API_KEY not set")
+            raise RuntimeError("No Google AI key is configured. Add one in Settings > Model Services.")
         mdl = model or DEFAULT_MODEL
 
         # Gemini expects inlineData for local files. For URLs we have to

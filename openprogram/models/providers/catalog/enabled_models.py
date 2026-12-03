@@ -89,6 +89,8 @@ def _build_model_from_row(
             "cache_write": float(data.get("cache_write_cost", 0) or 0),
             "source": "model_catalog",
         }
+    if data.get("api") == "openai-completions" and not data.get("base_url") and ep.get("api") and ep.get("api") != "openai-completions":
+        data["api"] = ep["api"]
     if not data.get("api"):
         data["api"] = ep.get("api", "openai-completions")
     if not data.get("base_url"):
@@ -131,7 +133,14 @@ def _load() -> dict[str, Model]:
         endpoints = provider_endpoints(provider_id)
         custom_base_url = None
         from .local import is_local_provider
-        if pcfg.get("source") == "custom" or is_local_provider(provider_id):
+        from . import remote_port
+        remote = remote_port if remote_port.is_remote(pcfg) else None
+        if remote is not None:
+            # another computer's OpenProgram: each model at the API its
+            # provider speaks there, none while it is this one itself
+            if remote.left_out(provider_id, pcfg):
+                continue
+        elif pcfg.get("source") == "custom" or is_local_provider(provider_id):
             from ..settings.storage import _resolve_base_url
             custom_base_url = _resolve_base_url(provider_id)
         for row in (pcfg.get("models") or []):
@@ -146,7 +155,7 @@ def _load() -> dict[str, Model]:
                     row,
                     provider_id,
                     endpoints,
-                    base_url_override=custom_base_url,
+                    base_url_override=remote.row_base(pcfg, row) if remote is not None else custom_base_url,
                     hydrate_custom_limits=pcfg.get("source") == "custom",
                 )
             except Exception:
@@ -221,13 +230,18 @@ def register_model_from_config(provider: str, model_id: str) -> bool:
         None,
     )
     if spec is not None:
+        from . import remote_port as remote_openprogram
+        if remote_openprogram.is_remote(cfg_pcfg) and remote_openprogram.left_out(provider, cfg_pcfg):
+            return False
         try:
             m = _build_model_from_row(
                 spec,
                 provider,
                 provider_endpoints(provider),
                 base_url_override=(
-                    _resolve_base_url(provider)
+                    remote_openprogram.row_base(cfg_pcfg, spec)
+                    if remote_openprogram.is_remote(cfg_pcfg)
+                    else _resolve_base_url(provider)
                     if cfg_pcfg.get("source") == "custom"
                     else None
                 ),

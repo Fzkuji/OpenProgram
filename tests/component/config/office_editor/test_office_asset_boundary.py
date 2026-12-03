@@ -47,14 +47,25 @@ def _pack(root: Path) -> None:
 
 
 @pytest.fixture
-def boundary_app(tmp_path: Path):
+def boundary_app(tmp_path: Path, monkeypatch):
+    from openprogram.interfaces.server import optional_features
+    from openprogram.programs._host import services
     from openprogram.programs.applications.office_editor.assets import OfficeAssetPack
+    from openprogram.programs.applications.office_editor.feature import OfficeFeature
     from openprogram.programs.applications.office_editor.service import OfficeEditorService
+    from openprogram.state import paths as state_paths
 
     root = tmp_path / "office"
     _pack(root)
     pack = OfficeAssetPack.from_root(root)
     service = OfficeEditorService(pack)
+    # An install from a document is the Features page's download of the Office row.
+    monkeypatch.setattr(state_paths, "get_state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr(services, "load_programs", lambda: None)
+    monkeypatch.setattr(optional_features, "_features", lambda: list(optional_features._provided_features()))
+    monkeypatch.setattr(optional_features, "_announce", lambda: None)
+    monkeypatch.setattr(optional_features, "_jobs", {})
+    withdraw = services.provide("application:office_editor", "feature.office", OfficeFeature(service))
     app = FastAPI()
     app.state.office = service
 
@@ -73,7 +84,8 @@ def boundary_app(tmp_path: Path):
         allowed_origins=(),
     )
     app.state.owner_auth = state
-    return OwnerAuthMiddleware(app, auth_state=state, office=lambda: app.state.office), pack
+    yield OwnerAuthMiddleware(app, auth_state=state, office=lambda: app.state.office), pack
+    withdraw()
 
 
 def test_valid_office_host_assets_are_public_and_manifest_bound(boundary_app):
@@ -231,7 +243,7 @@ def test_explicit_install_retries_and_activates_host_without_restart(boundary_ap
     installed = copy(pack)
     pack.available = False
     calls = []
-    def download():
+    def download(progress=None):
         calls.append(True)
         if len(calls) == 1: raise OSError('offline')
         return installed
@@ -254,7 +266,7 @@ def test_install_for_a_version_no_release_serves_says_which_update_brings_office
     import openprogram.programs.applications.office_editor.install as installer
     app, pack = boundary_app
     pack.available = False
-    def download():
+    def download(progress=None):
         raise installer.OfficeArchiveUnpublished('1.2.0')
     monkeypatch.setattr(installer, 'download_office_pack', download)
     auth = {"authorization": "Bearer " + base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("="),
@@ -268,6 +280,26 @@ def test_install_for_a_version_no_release_serves_says_which_update_brings_office
     assert 'Update OpenProgram to 1.3.0 or newer' in body['error']
 
 
+def test_an_install_cancelled_on_the_features_page_offers_the_install_again(boundary_app, monkeypatch):
+    from openprogram.interfaces.server import optional_features
+    import openprogram.programs.applications.office_editor.install as installer
+    app, pack = boundary_app
+    pack.available = False
+
+    def download(progress=None):
+        # Cancel on the Features page stops the download at its next report.
+        with optional_features._lock:
+            optional_features._jobs["office"]["cancel"] = True
+        progress(0.1)
+    monkeypatch.setattr(installer, 'download_office_pack', download)
+    auth = {"authorization": "Bearer " + base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("="),
+            "origin": "http://127.0.0.1:18100"}
+    with TestClient(app, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 50000)) as client:
+        response = client.post('/api/documents/office-install', headers=auth)
+    assert response.status_code == 409 and response.json()['code'] == 'office_install_cancelled'
+    assert "office" not in optional_features._jobs
+
+
 def test_concurrent_install_requests_download_once(boundary_app, monkeypatch):
     import asyncio
     from copy import copy
@@ -277,7 +309,7 @@ def test_concurrent_install_requests_download_once(boundary_app, monkeypatch):
     installed = copy(pack)
     pack.available = False
     calls = []
-    def download():
+    def download(progress=None):
         calls.append(True)
         return installed
     monkeypatch.setattr(installer, 'download_office_pack', download)
@@ -300,7 +332,7 @@ def test_install_rejects_authenticated_remote_origin(boundary_app, monkeypatch):
     app.auth_state = state
     app.app.state.owner_auth = state
     calls = []
-    monkeypatch.setattr(installer, 'download_office_pack', lambda: calls.append(True))
+    monkeypatch.setattr(installer, 'download_office_pack', lambda progress=None: calls.append(True))
     token = 'Bearer ' + base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('=')
     try:
         with TestClient(app, base_url='https://remote.example', client=('127.0.0.1', 50000)) as client:

@@ -41,7 +41,7 @@ def register(app):
 
         Each row now also carries the catalog metadata (``name``,
         ``description``, ``tier``, ``signup_url``, ``docs_url``,
-        ``setup_steps``) sourced from
+        ``setup_steps``, each text also as ``*_zh``) sourced from
         ``openprogram.programs.tools.web.web_search.catalog``. Unknown providers
         fall back to a synthesised display name + empty metadata so the
         UI can still render the row.
@@ -68,6 +68,9 @@ def register(app):
                 "signup_url": meta.get("signup_url"),
                 "docs_url": meta.get("docs_url"),
                 "setup_steps": meta.get("setup_steps") or [],
+                "description_zh": meta.get("description_zh", ""),
+                "tier_zh": meta.get("tier_zh", ""),
+                "setup_steps_zh": meta.get("setup_steps_zh") or [],
                 "priority": p.priority,
                 "env_var": env_var,
                 "configured": configured,
@@ -115,7 +118,7 @@ def register(app):
                 return JSONResponse(content={
                     "ok": False,
                     "error": (
-                        f"Backend not available — set env: {missing}"
+                        "Backend not available — add its key in Settings > Search"
                         if missing
                         else "Backend reports unavailable"
                     ),
@@ -391,7 +394,7 @@ def register(app):
                 content={"error": "invalid provider config body"}, status_code=400
             )
         from openprogram.models.providers.settings import storage as provider_storage
-        result = provider_storage.set_provider_config(name, body)
+        result = await asyncio.to_thread(provider_storage.set_provider_config, name, body)
         if "error" not in result:
             from openprogram.models.listing.listing import _reset_browse_cache
             _reset_browse_cache()
@@ -494,8 +497,8 @@ def register(app):
 
     @app.get("/api/providers/detected")
     def api_providers_detected():
-        """What Add provider and the empty state offer first: keys in the
-        Worker's environment (name and masked tail only), local servers
+        """What Add provider and the empty state offer first: imported keys
+        (variable name and masked tail only), local servers
         listening, and the popular providers (models/listing/detected.py)."""
         from openprogram.models.listing.detected import detected
         return JSONResponse(content=detected())
@@ -607,5 +610,5 @@ def register(app):
             )
         from openprogram.models.providers.settings import configuration as _cfg
         ctx = dict(body)
-        result = _cfg.run_step(name, step_id, ctx)
+        result = await asyncio.to_thread(_cfg.run_step, name, step_id, ctx)
         return JSONResponse(content={"result": result, "context": ctx})

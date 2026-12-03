@@ -70,7 +70,7 @@ from typing import Any, Callable, Optional, Union
 
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import TextContent
-from openprogram.runtime.agent.call_state import (
+from openprogram.runtime.agent.scopes.state import (
     _current_tool_call_id,
     _tool_call_identity_consumed,
 )
@@ -107,7 +107,7 @@ def _normalize_result(raw: Any, *, call_id: str, cap: int | None = None) -> Agen
 # ---------------------------------------------------------------------------
 
 # The provider tool call running in this context is the runtime's
-# (``runtime.agent.call_state``): ``_execute`` binds it around a call.
+# (``runtime.agent.scopes.state``): ``_execute`` binds it around a call.
 
 
 class Tier(str, Enum):
@@ -757,7 +757,7 @@ def function(
             _clear_tool_call(None)
             raise
         except Refused as refused:
-            from openprogram.runtime.agent.turn_request import get_turn_request
+            from openprogram.runtime.agent.turns.request import get_turn_request
             return _clear_tool_call(refused.result(mode=getattr(get_turn_request(), "permission_mode", None)))
         except Exception as e:
             return _clear_tool_call(AgentToolResult(

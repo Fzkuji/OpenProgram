@@ -4,7 +4,7 @@ import asyncio
 import pytest
 
 from openprogram.runtime.permissions.authority import local_owner_authority
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
 from openprogram.runtime.permissions.modes import PermissionRules
 from openprogram.runtime.permissions.policy import permission_decision

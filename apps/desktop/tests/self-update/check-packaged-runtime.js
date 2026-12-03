@@ -10,10 +10,8 @@ try {
   const runtime = path.join(root, "runtime");
   const python = path.join(runtime, "py", "python.exe");
   const pythonw = path.join(runtime, "py", "pythonw.exe");
-  const playwright = path.join(runtime, "assets", "playwright");
   fs.mkdirSync(path.dirname(python), { recursive: true });
   const git = path.join(runtime, "git");
-  fs.mkdirSync(playwright, { recursive: true });
   fs.mkdirSync(git, { recursive: true });
   fs.writeFileSync(python, "");
   fs.writeFileSync(pythonw, "");
@@ -37,7 +35,6 @@ try {
       python: "py/python.exe",
       capabilities,
       assets: {
-        playwright: "assets/playwright",
         git: "git",
       },
     }),
@@ -51,14 +48,13 @@ try {
     launch.args,
     ["-I", "-B", "-m", "openprogram", "worker", "start"],
   );
+  // No browser ships in the runtime, so the worker is told of no browser folder.
   assert.deepStrictEqual(launch.env, {
-    PLAYWRIGHT_BROWSERS_PATH: playwright,
     Path: `${path.join(git, "cmd")};C:\\Windows\\System32`,
   });
   assert.deepStrictEqual(
     resolvePackagedWorker(root, "0.6.1", "darwin", { PATH: "/usr/bin:/bin" }).env,
     {
-      PLAYWRIGHT_BROWSERS_PATH: playwright,
       PATH: `${path.join(git, "bin")}:/usr/bin:/bin`,
       GIT_EXEC_PATH: path.join(git, "libexec", "git-core"),
       GIT_TEMPLATE_DIR: path.join(git, "share", "git-core", "templates"),
@@ -88,7 +84,7 @@ try {
   fs.writeFileSync(manifestPath, JSON.stringify(withoutGit));
   assert.deepStrictEqual(
     resolvePackagedWorker(root, "0.6.1", "darwin", { PATH: "/usr/bin" }).env,
-    { PLAYWRIGHT_BROWSERS_PATH: playwright },
+    {},
   );
   fs.writeFileSync(manifestPath, withGit);
 
@@ -100,7 +96,6 @@ try {
       python: "../../usr/bin/python3",
       capabilities,
       assets: {
-        playwright: "assets/playwright",
         git: "git",
       },
     }),

@@ -18,7 +18,8 @@ oauth-2025-04-20``. That header is how its requests are known: its User-Agent
 is the Anthropic SDK's, which says nothing of the app.
 
 Its model picker lists from ``GET /v1/models`` only an id that starts with
-``claude-`` whose display_name isn't a lower-case slug, so every model is
+``claude-`` whose display_name isn't a lower-case slug, so every model picked
+for it (its row's Models field, every enabled model while none is picked) is
 listed to it by an alias, ``claude-openprogram-<number>``, named as the
 agents' lists name it. And it asks for Claude models by their own ids where
 no pick of the user's is in play — its default model before one is picked,
@@ -70,9 +71,11 @@ def science_name(name: str) -> str:
 
 def names(rows: list[dict[str, Any]]) -> list[str]:
     """The names the models are shown by (magpie ``desktopNames``): each
-    model's own, and where two are alike its id after it, short as the name
+    model's own as the agents' lists name it (``model_rows.name``, magpie
+    ``LabelsFor``), and where two are alike its id after it, short as the name
     already says the provider, or the whole id where that is still not enough."""
-    out = [str(row.get("name") or row["id"]) for row in rows]
+    from .agents.model_rows import name
+    out = [name(row) for row in rows]
 
     def count(values: list[str]) -> dict[str, int]:
         same: dict[str, int] = {}
@@ -105,10 +108,29 @@ def science_object(row: dict[str, Any], name: str) -> dict[str, Any]:
     return entry
 
 
+def _connected_values() -> dict[str, str]:
+    """Claude Science's picks in OpenProgram, ``{}`` while it is off."""
+    from . import stash
+    try:
+        record = stash.entry(SCIENCE_ID) or {}
+    except stash.StashUnreadable:
+        return {}
+    return dict(record.get("values") or {})
+
+
+def shown_rows(rows: Optional[list[dict[str, Any]]] = None) -> list[dict[str, Any]]:
+    """The enabled models Claude Science is listed (magpie ``CatalogFor``):
+    those picked in its row's Models field, else every one."""
+    from .agents.model_rows import listed
+    if rows is None:
+        from .conversion import enabled_model_refs
+        rows = enabled_model_refs()
+    return listed(_connected_values(), rows)
+
+
 def models_list() -> dict[str, Any]:
-    """``/v1/models`` as Claude Science is shown it: every enabled model by its alias."""
-    from .conversion import enabled_model_refs
-    rows = enabled_model_refs()
+    """``/v1/models`` as Claude Science is shown it: every model picked for it by its alias."""
+    rows = shown_rows()
     data = [science_object(row, name) for row, name in zip(rows, names(rows))]
     out: dict[str, Any] = {"data": data, "has_more": False}
     if data:
@@ -117,13 +139,16 @@ def models_list() -> dict[str, Any]:
 
 
 def find_model(model_id: str) -> Optional[dict[str, Any]]:
-    """One model as Claude Science is shown it, by its alias or its own id."""
+    """One model as Claude Science is shown it, by its alias or its own id,
+    among every enabled model (an alias it keeps still reads), named as the
+    agents' lists name it alone."""
+    from .agents.model_rows import name
     from .conversion import enabled_model_refs
     rows = enabled_model_refs()
     real = aliased(model_id, rows) or model_id
-    for row, name in zip(rows, names(rows)):
+    for row in rows:
         if row["id"] == real:
-            return science_object(row, name)
+            return science_object(row, name(row))
     return None
 
 
@@ -154,12 +179,7 @@ def _has_tools(body: Any) -> bool:
 
 def _connected_pick() -> str:
     """The model Claude Science was connected with in OpenProgram, ``""`` for none."""
-    from . import stash
-    try:
-        record = stash.entry(SCIENCE_ID) or {}
-    except stash.StashUnreadable:
-        return ""
-    return str((record.get("values") or {}).get("model") or "")
+    return str(_connected_values().get("model") or "")
 
 
 def turn(asked: Any, body: Any) -> Any:
@@ -167,7 +187,7 @@ def turn(asked: Any, body: Any) -> Any:
     ``scienceTurn``): ``asked`` (an alias read as its model) when the gateway
     serves it, a turn's (it carries tools) noted as the one picked; else the
     model picked last, else the one it was connected with, else the first
-    one listed to it."""
+    one listed to it (:func:`shown_rows`)."""
     from .conversion import enabled_model_refs
     if not isinstance(asked, str):
         return asked
@@ -187,7 +207,8 @@ def turn(asked: Any, body: Any) -> Any:
             for candidate in (picked, _connected_pick()):
                 if candidate in served:
                     return candidate
-            return rows[0]["id"] if rows else asked
+            shown = shown_rows(rows)
+            return shown[0]["id"] if shown else asked
         if real != picked and _has_tools(body):
             _picked["model"] = real
             try:
@@ -207,4 +228,4 @@ def request_body(body: Any) -> Any:
 
 
 __all__ = ["SCIENCE_ID", "SURFACE", "ALIAS", "is_science", "alias_number", "science_name", "names",
-           "models_list", "find_model", "aliased", "turn", "request_body"]
+           "models_list", "shown_rows", "find_model", "aliased", "turn", "request_body"]

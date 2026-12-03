@@ -221,3 +221,17 @@ def test_a_long_section_is_shortened_instead_of_left_out(tmp_path):
     assert len(shown.encode("utf-8")) <= 1_500
     assert "## Research" in shown and "p0.md" in shown and "p39.md" not in shown
     assert "the rest of this section is in MEMORY.md" in shown
+
+
+def test_bm25plus_scores_are_the_textbook_formula():
+    """BM25+ with k1 1.5, b 0.75, delta 1 and idf log((N + 1) / df), as rank-bm25 gave."""
+    import math
+
+    from openprogram.state.memory.retrieval.bm25 import bm25plus_scores
+
+    idf = math.log(3 / 2)
+    expected = [idf * (1 + 2.5 / (1.5 * (0.25 + 0.75 * 2 / 1.5) + 1)),
+                idf * (1 + 2.5 / (1.5 * (0.25 + 0.75 * 1 / 1.5) + 1))]
+    assert bm25plus_scores([["a", "b"], ["a"]], ["a", "missing"]) == pytest.approx(expected)
+    assert bm25plus_scores([], ["a"]) == []
+    assert bm25plus_scores([[], []], ["a"]) == [0.0, 0.0]

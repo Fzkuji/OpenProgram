@@ -1,6 +1,6 @@
 {
   "name": "openprogram-desktop",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "private": true,
   "description": "Electron desktop shell for OpenProgram",
   "author": "FuzzyKuji",
@@ -98,9 +98,6 @@
       "icon": "build/icon.icns",
       "minimumSystemVersion": "13.5",
       "identity": null,
-      "signIgnore": [
-        "/Contents/Resources/runtime/assets/playwright/"
-      ],
       "hardenedRuntime": false,
       "notarize": false,
       "extendInfo": {

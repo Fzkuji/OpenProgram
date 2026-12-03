@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.runtime.conversation.turn_runtime import finalize
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 
 
 @pytest.fixture

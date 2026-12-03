@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import os
 import socket
 import threading
@@ -108,27 +109,18 @@ def stream_bedrock(
     context: "Context",
     options: dict[str, Any] | None = None,
 ) -> EventStream:
-    """Stream responses from AWS Bedrock Converse Stream API."""
-    from openprogram.host.security.safe_http import require_active_sdk_transport
+    """Stream responses from AWS Bedrock Converse Stream API.
 
-    require_active_sdk_transport(
-        "provider.amazon_bedrock.sdk",
-        "https://bedrock-runtime.us-east-1.amazonaws.com",
-    )
+    The boto3 client sends each request through the managed transport
+    (``managed_client.py``): with the Bedrock API key the credential layer
+    handed over as a Bearer, else signed with an access key.
+    """
     opts = options or {}
     ev_stream: EventStream = EventStream()
 
     validate_input_modalities(model, context)
 
     async def _run() -> None:
-        try:
-            import boto3
-        except ImportError:
-            raise ImportError(
-                "The optional Bedrock provider is unavailable in this runtime."
-            )
-
-
         output: dict[str, Any] = {
             "role": "assistant",
             "content": [],
@@ -154,19 +146,17 @@ def stream_bedrock(
         # ``OPENPROGRAM_BEDROCK_MAX_RETRIES``.
         boto_config = _build_boto_retry_config()
 
-        client_kwargs: dict[str, Any] = {"region_name": region, "config": boto_config}
-        if opts.get("profile"):
-            import boto3.session
-            session = boto3.session.Session(profile_name=opts["profile"])
-            client = session.client("bedrock-runtime", region_name=region, config=boto_config)
-        else:
-            if os.environ.get("AWS_BEDROCK_SKIP_AUTH") == "1":
-                client_kwargs["aws_access_key_id"] = "dummy-access-key"
-                client_kwargs["aws_secret_access_key"] = "dummy-secret-key"
-            client = boto3.client("bedrock-runtime", **client_kwargs)
-
         cache_retention = _resolve_cache_retention(opts.get("cache_retention"))
         try:
+            try:
+                from ...shared.bedrock_auth import key_of
+                from .managed_client import bedrock_client
+                # a Bedrock API key the credential layer handed over wins over
+                # the access key (the sentinel is the access key's)
+                client = bedrock_client("bedrock-runtime", region_name=region, config=boto_config,
+                                        profile=opts.get("profile") or "", key=key_of(opts.get("api_key")))
+            except ImportError as exc:
+                raise ImportError("The optional Bedrock provider is unavailable in this runtime.") from exc
             messages = _convert_messages_bedrock(context, model, cache_retention)
             system_blocks = _build_system_prompt_bedrock(context.system_prompt, model, cache_retention)
             inference_config: dict[str, Any] = {}
@@ -174,6 +164,8 @@ def stream_bedrock(
                 inference_config["maxTokens"] = opts["max_tokens"]
             if opts.get("temperature") is not None:
                 inference_config["temperature"] = opts["temperature"]
+            if opts.get("stop"):
+                inference_config["stopSequences"] = list(opts["stop"])
 
             tool_config = _convert_tool_config_bedrock(
                 getattr(context, "tools", None),
@@ -304,7 +296,10 @@ async def _converse_events(client: Any, request: dict[str, Any]):
             if not closed.is_set():
                 deliver("error", exc)
 
-    threading.Thread(target=read, name="bedrock-converse-stream", daemon=True).start()
+    # the thread runs in this context, so the managed transport's network
+    # timing reaches the try's trace and the rest of what the call carries goes along
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(read,), name="bedrock-converse-stream", daemon=True).start()
     try:
         while True:
             kind, value = await queue.get()
@@ -328,16 +323,9 @@ def _release(stream: Any) -> None:
     runs on its own thread; shutting the socket down first ends that read at
     once instead of at botocore's read timeout.
     """
-    raw = getattr(stream, "_raw_stream", None)  # urllib3 HTTPResponse
-    sock = getattr(getattr(raw, "connection", None), "sock", None)
-    if sock is None:
-        # A response that closes its connection keeps the socket only in
-        # its file object: http.client HTTPResponse -> BufferedReader -> SocketIO.
-        fp = getattr(getattr(raw, "_fp", None), "fp", None)
-        sock = getattr(getattr(fp, "raw", None), "_sock", None)
-    if sock is not None:
-        with contextlib.suppress(OSError):
-            sock.shutdown(socket.SHUT_RDWR)
+    abort = getattr(getattr(stream, "_raw_stream", None), "abort", None)  # managed_client._Body
+    if abort is not None:
+        abort()
 
     def close() -> None:
         with contextlib.suppress(Exception):

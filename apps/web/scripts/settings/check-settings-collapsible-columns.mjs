@@ -10,11 +10,13 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const read = (path) => readFileSync(join(root, path), "utf8");
 
 const layout = read("components/settings/settings-tabs-layout.tsx");
-const tabsBlock = layout.match(/const tabs = \[([\s\S]*?)\n  \];/)?.[1] ?? "";
+// The tabs sit in labelled groups; their order down the rail is the order here.
+const tabsBlock = layout.match(/const groups = \[([\s\S]*?)\n  \];/)?.[1] ?? "";
 const tabs = [...tabsBlock.matchAll(/id: "([^"]+)"[^\n]*?href: "([^"]+)"/g)].map((match) => [match[1], match[2]]);
 assert.deepEqual(
   tabs.map(([id]) => id),
-  ["general", "appearance", "providers", "memory", "search", "browser", "voice", "machines", "channels", "import", "usage", "system", "versions"],
+  ["general", "features", "appearance", "keyboard", "providers", "usage", "harnesses", "memory", "search", "voice",
+    "machines", "browser", "channels", "import", "versions"],
   "Settings tab ids and order",
 );
 for (const [id, href] of tabs) assert.equal(href, `/settings/${id}`, `the ${id} tab lives at /settings/${id}`);

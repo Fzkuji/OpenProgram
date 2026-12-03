@@ -5,8 +5,8 @@ sends one event and then nothing, the stream idle bound (shortened to a
 fraction of a second) ends the attempt at the bound, the event loop keeps
 running meanwhile, and the reader thread is released instead of waiting for
 botocore's read timeout. A complete reply still streams through to ``done``.
-The SDK transport policy that keeps Bedrock disabled in the product is
-lifted for the test only.
+The endpoint is on loopback, which the client's own origin exception lets
+the managed transport reach.
 """
 from __future__ import annotations
 
@@ -114,8 +114,6 @@ def endpoint(monkeypatch):
     monkeypatch.setenv("AWS_BEDROCK_SKIP_AUTH", "1")
     monkeypatch.setenv("AWS_REGION", "us-east-1")
     monkeypatch.delenv("AWS_PROFILE", raising=False)
-    monkeypatch.setattr("openprogram.host.security.safe_http.require_active_sdk_transport",
-                        lambda *_args, **_kwargs: None)
     yield make
     for server in made:
         server.close()
@@ -183,3 +181,20 @@ def test_a_complete_reply_streams_to_done(endpoint):
     done = events[-1][1]
     assert done.type == "done"
     assert [block.text for block in done.message.content if block.type == "text"] == ["answer"]
+
+
+def test_its_request_is_timed_on_the_try(endpoint):
+    from openprogram.host.security.safe_http import observing_network
+
+    endpoint([_event("messageStart", {"role": "assistant"}),
+              _event("messageStop", {"stopReason": "end_turn"})])
+    told: list = []
+    with observing_network(told.append):
+        events, error, _ = asyncio.run(_read(30))
+    assert error is None
+    # sent through the managed transport: each part of the request, as every provider's
+    assert [t.consumer for t in told] == ["provider.amazon_bedrock.sdk"]
+    assert not told[0].reused and told[0].tls is None  # a plain-HTTP endpoint here
+    for part in ("connect", "send", "wait", "head"):
+        assert getattr(told[0], part) is not None, part
+    assert told[0].started > 0

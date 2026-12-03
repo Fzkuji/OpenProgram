@@ -54,7 +54,7 @@ def test_program_task_mapping_reaches_consumer_through_native_codex_tool_loop(
 ):
     from openprogram.state import paths
     from openprogram import Agent
-    from openprogram.runtime.agent import call_state as af_runtime
+    from openprogram.runtime.agent.scopes import state as af_runtime
     from openprogram.runtime.agent.runtime import Runtime
     from openprogram.programs._host import runtime as tools_runtime
     from openprogram.models.providers.types import Model

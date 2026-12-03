@@ -325,10 +325,8 @@ class _Controller:
 
         target = replace(self.dev_target, doctor_baseline=self.journal.get("dev_doctor_baseline", {}))
         gate = self._probe_until(target, revision=sha)
-        runtime = self.update_dir / "controller" / "runtime"
-        browsers = runtime / "assets" / "playwright"
-        outcome = system_probe.probe_browser(target, python=sys.executable,
-                                             browsers=browsers if browsers.is_dir() else None)
+        from openprogram.host.resources import background_browser
+        outcome = system_probe.probe_browser(target, python=sys.executable, browsers=background_browser.folder())
         self._note(browser_probe=outcome)
         return gate
 

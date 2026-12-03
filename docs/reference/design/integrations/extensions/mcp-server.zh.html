@@ -15,6 +15,7 @@
 </tbody>
 </table>
 <p class="note">不提供：工具注册、改写配置、读取凭据、直接的文件工具。读文件走 <code translate="no">tool_call</code>。同类：codex 两个工具，openclaw 九个，hermes 十个；暴露全部工具的做法被排除。</p>
+<p class="note">同样这些已暴露的 Runtime 工具，也经<a href="../model-gateway.zh.html">模型网关</a>的 Streamable HTTP 在 <code translate="no">/gateway/mcp/openprogram/tools</code> 提供，单个工具在 <code translate="no">…/tools/&lt;tool&gt;</code>，受同样三道关卡约束。每个 Agent 以它的网关身份作为一个客户端，绝不是 owner；审批固定为 <code translate="no">ask</code> 且无人审批，所以需要询问的工具会被拒绝（<code translate="no">models/gateway/mcp_tools.py</code>）。</p>
 
 <h2 id="scope">每次 <code translate="no">tool_call</code> 的三道关卡</h2>
 <figure>

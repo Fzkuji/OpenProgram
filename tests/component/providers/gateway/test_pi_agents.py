@@ -288,7 +288,7 @@ def test_liveagent_providers(home) -> None:
                  ' "providers": {"demo": {"name": "demo", "baseUrl": "", "models": [{"id": "model1"}]},\n'
                  '  "openprogram": {"name": "Mine", "type": "codex", "requestFormat": "openai-responses",\n'
                  '   "activeModels": ["google/gemini-3-pro"], "models": [{"id": "deepseek/deepseek-chat", "displayName": "Mine DS"}]}},}\n')
-    engine.connect("liveagent", {"model": "openai/gpt-5.5"})
+    engine.connect("liveagent", {})
     data = _json(path)
     chat, responses, messages = (data["providers"][k] for k in ("openprogram", "openprogram-responses", "openprogram-anthropic"))
     # the user's name, request format, display name and turned-off models stay
@@ -300,8 +300,8 @@ def test_liveagent_providers(home) -> None:
     assert [m["id"] for m in responses["models"]] == ["openai/gpt-5.5"]
     assert messages["type"] == "claude_code" and messages["baseUrl"] == GW + "/anthropic"
     assert "requestFormat" not in messages
-    # a default still K-brain's own demo model1 becomes the pick
-    assert data["defaultModel"] == "openai/gpt-5.5" and data["defaultProvider"] == "openprogram-responses"
+    # a default still K-brain's own demo model1 becomes the first of OpenProgram's
+    assert data["defaultModel"] == "deepseek/deepseek-chat" and data["defaultProvider"] == "openprogram"
     assert path.read_text().startswith("// k-brain configuration")
     engine.disconnect("liveagent")
     data = _json(path)
@@ -313,11 +313,11 @@ def test_liveagent_leaves_alone(home, monkeypatch) -> None:
     path = home / ".liveagent" / "config.json"
     _write(path, '{"models": []}')
     with pytest.raises(engine.AgentConfigError):
-        engine.connect("liveagent", {"model": "openai/gpt-5.5"})
+        engine.connect("liveagent", {})
     _write(path, '{}')
     monkeypatch.setattr(running, "any_running", lambda *patterns: True)
     with pytest.raises(engine.AgentConfigError, match="quit LiveAgent"):
-        engine.connect("liveagent", {"model": "openai/gpt-5.5"})
+        engine.connect("liveagent", {})
     assert path.read_text() == "{}"
 
 

@@ -100,7 +100,8 @@ test('the conversation list and favourites do not follow the route', async () =>
   const { SessionsList, FavoritesList } = await bundle('sidebar-nav-cost-list',
     "export {SessionsList} from './components/sidebar/sessions/sessions-list'; export {FavoritesList} from './components/sidebar/sessions/favorites-list';",
     {
-      'next/navigation': 'export const usePathname=()=>{ throw new Error("subscribed to the route"); }; export const useRouter=()=>({push(){},replace(){}});',
+      'next/navigation': 'export const usePathname=()=>{ throw new Error("subscribed to the route"); }; export const useRouter=()=>{ throw new Error("subscribed to the route through useRouter"); };',
+      '@/lib/nav/use-app-router': 'export const useAppRouter=()=>({push(){},replace(){}});',
       '@/lib/net/ws/ws-request': 'export async function wsRequest(){ return {projects: []}; } export const wsFire=()=>{}; export const wsListen=()=>()=>{};',
     });
   installDom();

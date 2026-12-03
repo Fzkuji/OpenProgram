@@ -1,6 +1,7 @@
-"""Claude Science, T3 Code and OpenMausBot, after yetone/magpie's tests of the
-same agents (``internal/agent/claudescience_test.go``, ``t3code_test.go``,
-``openmausbot_test.go``, ``internal/gateway/science_test.go``; MIT License)."""
+"""Claude Science and OpenMausBot, after yetone/magpie's tests of the same
+agents (``internal/agent/claudescience_test.go``, ``openmausbot_test.go``,
+``internal/gateway/science_test.go``; MIT License). T3 Code's are in
+``test_agent_t3code.py``."""
 from __future__ import annotations
 
 import json
@@ -156,22 +157,30 @@ def test_claude_science_restarts_its_daemon(science, monkeypatch) -> None:
 
 
 def test_claude_science_waits_for_its_sessions_and_keeps_secrets(science, monkeypatch) -> None:
-    """Connecting while a session runs leaves the daemon running till the
-    keeper finds it idle; the daemon gets no key of OpenProgram's process and
-    none of its variables, and the keyed address is never shown."""
+    """Connecting restarts the daemon even while a session runs (magpie: it is
+    cut off, as the notice says); the keeper waits for a session in a daemon
+    the app started; the daemon gets no key of OpenProgram's process and none
+    of its variables, and the keyed address is never shown."""
     from openprogram.models.gateway.agents import claude_science as cs
     from openprogram.models.gateway.agents import engine
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-of-openprogram")
     monkeypatch.setenv("OPENPROGRAM_SECRET", "x")
     science.daemon = {"active_frames": 1, "active_conversations": 1, "launch_context": "terminal"}
     engine.connect(cs.ID, {"model": "gateway-test/m1"})
-    assert science.calls == ["status"] and science.pid == 40 and science.base() is None
+    assert science.calls[:2] == ["status", "stop"] and science.pid != 40 and science.base()
+    assert "cut off" in engine.status(cs.ID)["notice"]
+    assert "ANTHROPIC_API_KEY" not in science.env and not any(k.startswith("OPENPROGRAM_") for k in science.env)
+    # the app started its own, a session running in it: left till it is idle
+    science.pid, science.env, science.calls = 41, None, []
+    science.lock()
     notice = engine.status(cs.ID)["notice"]
     assert "without OpenProgram's gateway" in notice and "/gateway/agent/" not in notice
-    science.daemon = {"active_frames": 0, "active_conversations": 0, "launch_context": "terminal"}
     cs.keep_once()
-    assert science.pid != 40 and science.base() and science.port == 8123
-    assert "ANTHROPIC_API_KEY" not in science.env and not any(k.startswith("OPENPROGRAM_") for k in science.env)
+    assert science.pid == 41 and science.calls == ["status"]
+    science.daemon = {"active_frames": 0, "active_conversations": 0, "launch_context": "terminal"}
+    cs._keep.asked = 0.0
+    cs.keep_once()
+    assert science.pid != 41 and science.base() and science.port == 8123
     # a daemon started for an earlier address is said without the address
     note = json.loads(cs.daemon_path().read_text())
     cs.write_daemon(note["url"].replace("/anthropic", "/old"), cs.Status(pid=note["pid"], port=note["port"]))
@@ -320,118 +329,14 @@ def test_science_names_and_aliases() -> None:
     assert len(number) == 10 and number.isdigit() and number == science.alias_number("fake/m1")
 
 
-# T3 Code
-
-def test_t3_claude_args() -> None:
-    from openprogram.models.gateway.agents.t3code import claude_args, settings_of
-    gw, key = GW + "/gateway/anthropic", "opgw-k"
-    for given, keep in [
-        ("", ""),
-        ("--add-dir /work", "--add-dir /work"),
-        ('--append-system-prompt "be brief" --model x', '--append-system-prompt "be brief" --model x'),
-        ('--settings "{\\"permissions\\":{\\"allow\\":[\\"Bash(ls)\\"]},\\"env\\":{\\"FOO\\":\\"it\'s\\"}}" --add-dir /w',
-         "--add-dir /w"),
-        ("--settings='{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:9\"}}'", ""),
-        ("--model x --settings '{}' --", "--model x"),
-        ("--append-system-prompt --settings", "--append-system-prompt --settings"),
-    ]:
-        out, ok = claude_args(given, gw, key)
-        assert ok and keep in out, (given, out)
-        env = (settings_of(out)[3] or {}).get("env") or {}
-        assert env["ANTHROPIC_BASE_URL"] == gw and env["ANTHROPIC_AUTH_TOKEN"] == key, (given, out)
-        if "permissions" in given:
-            assert env["FOO"] == "it's" and settings_of(out)[3]["permissions"]
-        assert claude_args(out, gw, key)[0] == out
-    assert claude_args("--settings ./s.json", gw, key) == ("--settings ./s.json", False)
-
-
-def test_t3_code_instance(home) -> None:
-    from openprogram.models.gateway.agents import engine, t3code
-    path = home / ".t3" / "userdata" / "settings.json"
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({
-        "providerInstances": {"claudeAgent": {"driver": "claudeAgent", "config": {"binaryPath": "/opt/claude"}},
-                              "mine": {"driver": "codex", "displayName": "Mine"}},
-        "theme": "dark"}, indent=2))
-    assert engine.status("t3code")["installed"]
-    engine.connect("t3code", {"model": "gateway-test/m1"})
-    doc = json.loads(path.read_text())
-    ours = doc["providerInstances"]["openprogram"]
-    assert ours["driver"] == "claudeAgent" and ours["displayName"] == "OpenProgram" and ours["enabled"] is True
-    env = {e["name"]: e["value"] for e in ours["environment"]}
-    assert env["ANTHROPIC_BASE_URL"] == GW + "/gateway/anthropic"
-    # the agent's own key, never the gateway's, and marked secret
-    from openprogram.models.gateway.keys import gateway_key, token_for
-    assert env["ANTHROPIC_AUTH_TOKEN"] == token_for("t3code") != gateway_key()
-    assert next(e for e in ours["environment"] if e["name"] == "ANTHROPIC_AUTH_TOKEN")["sensitive"] is True
-    assert gateway_key() not in json.dumps(doc)
-    inline = (t3code.settings_of(ours["config"]["launchArgs"])[3] or {})["env"]
-    assert inline["ANTHROPIC_AUTH_TOKEN"] == token_for("t3code")
-    from openprogram.models.gateway.agents.claude_code import LAUNCH_BLANKS
-    assert all(inline[name] == "" for name in LAUNCH_BLANKS)
-    assert env[t3code.REVIEW_ENV] == "0" and env[t3code.SEARCH_ENV] == "true"
-    slugs = [m["slug"] for m in ours["config"]["customModels"]]
-    assert slugs == ["gateway-test/m1", "gateway-test/deepseek-v4-pro"]
-    effort = ours["config"]["customModels"][0]["capabilities"]["optionDescriptors"]
-    assert effort[0]["options"] == [{"id": "low", "label": "Low"}, {"id": "medium", "label": "Medium", "isDefault": True},
-                                    {"id": "high", "label": "High"}]
-    assert effort[1] == {"id": "thinking", "label": "Thinking", "type": "boolean", "currentValue": True}
-    assert "capabilities" not in ours["config"]["customModels"][1]
-    assert ours["config"]["binaryPath"] == "/opt/claude"
-    assert "ANTHROPIC_BASE_URL" in ours["config"]["launchArgs"]
-    codex = doc["providerInstances"]["openprogram-codex"]
-    assert codex["driver"] == "codex" and codex["displayName"] == "OpenProgram · Codex"
-    assert '-c "model_provider=\\"openprogram\\""' in codex["config"]["launchArgs"]
-    assert json.loads((path.parent / t3code.CATALOG_NAME).read_text())["models"]
-    assert doc["providerInstances"]["mine"] == {"driver": "codex", "displayName": "Mine"} and doc["theme"] == "dark"
-    assert not engine.status("t3code")["config"]["drift"]
-
-    # the user renames it and adds a variable of their own: both stay
-    doc["providerInstances"]["openprogram"]["displayName"] = "Gateway"
-    doc["providerInstances"]["openprogram"]["environment"].append({"name": "FOO", "value": "1", "sensitive": False})
-    # and removes the Codex instance in T3: not brought back while connected
-    del doc["providerInstances"]["openprogram-codex"]
-    path.write_text(json.dumps(doc, indent=2))
-    engine.connect("t3code", {"model": "gateway-test/deepseek-v4-pro"})
-    doc = json.loads(path.read_text())
-    ours = doc["providerInstances"]["openprogram"]
-    assert ours["displayName"] == "Gateway" and {"name": "FOO", "value": "1", "sensitive": False} in ours["environment"]
-    assert ours["config"]["customModels"][0]["slug"] == "gateway-test/deepseek-v4-pro"
-    assert "openprogram-codex" not in doc["providerInstances"]
-
-    engine.disconnect("t3code")
-    doc = json.loads(path.read_text())
-    assert "openprogram-codex" not in doc["providerInstances"]
-    assert doc["providerInstances"]["claudeAgent"] == {"driver": "claudeAgent", "config": {"binaryPath": "/opt/claude"}}
-    assert doc["providerInstances"]["mine"] == {"driver": "codex", "displayName": "Mine"}
-    assert not (path.parent / t3code.CATALOG_NAME).exists()
-
-
-def test_t3_code_off_takes_only_its_own(home) -> None:
-    from openprogram.models.gateway.agents import engine
-    path = home / ".t3" / "userdata" / "settings.json"
-    path.parent.mkdir(parents=True)
-    before = '{\n  "theme": "dark"\n}\n'
-    path.write_text(before)
-    engine.connect("t3code", {"model": "gateway-test/m1"})
-    engine.disconnect("t3code")
-    assert json.loads(path.read_text()) == {"theme": "dark"}
-
-
-def test_t3_home(home, monkeypatch) -> None:
-    from openprogram.models.gateway.agents import t3code
-    monkeypatch.setenv("T3CODE_HOME", "~/elsewhere")
-    assert t3code.base() == home / "elsewhere"
-    monkeypatch.delenv("T3CODE_HOME")
-    assert t3code.config_path() == home / ".t3" / "userdata" / "settings.json"
-
-
 # OpenMausBot
 
 @pytest.fixture
 def omb(home, monkeypatch):
     from openprogram.models.gateway.agents import openmausbot
     monkeypatch.setattr(openmausbot, "running", lambda: False)
+    monkeypatch.setattr(openmausbot, "bots_held", lambda: False)
+    monkeypatch.setattr(openmausbot, "claude_cli", lambda doc, folder: True)  # a Claude Code to run
     path = home / ".openmausbot" / "config.json"
     path.parent.mkdir(parents=True)
     return path
@@ -449,11 +354,11 @@ def test_openmausbot_engine(omb) -> None:
     assert ours["driver"] == "claudeAgent" and ours["access"] == "custom" and ours["displayName"] == "OpenProgram"
     assert ours["config"]["requireApiKey"] is True
     assert ours["config"]["configDir"].endswith("providers/openprogram")
-    assert ours["config"]["endpointModels"] == ["gateway-test/deepseek-v4-pro", "gateway-test/m1"]
+    assert ours["config"]["endpointModels"] == ["gateway-test/m1", "gateway-test/deepseek-v4-pro"]
     env = ours["environment"]
     assert env["ANTHROPIC_BASE_URL"] == GW + "/gateway/anthropic"
     assert env["ANTHROPIC_AUTH_TOKEN"] == env["ANTHROPIC_API_KEY"] and env["ANTHROPIC_AUTH_TOKEN"].startswith("opgw-agent-openmausbot.")
-    assert env["ANTHROPIC_MODEL"] == "gateway-test/deepseek-v4-pro"
+    assert env["ANTHROPIC_MODEL"] == "gateway-test/m1"  # the first listed
     assert not engine.status("openmausbot")["config"]["drift"]
     # a sync with the same picks keeps it as it is
     engine.connect("openmausbot", {"model": "gateway-test/deepseek-v4-pro"})

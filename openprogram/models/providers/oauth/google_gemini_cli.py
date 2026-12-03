@@ -12,30 +12,30 @@ import asyncio
 import time
 from urllib.parse import urlencode
 
+from openprogram.models.providers.adapters.google_gemini_cli.auth_adapter import (
+    OAUTH_AUTHORIZE_URL as _AUTHORIZE_URL,
+    OAUTH_SCOPES as _OAUTH_SCOPES,
+    OAUTH_TOKEN_URL as _TOKEN_URL,
+    _client_id,
+    _client_secret,
+)
 from openprogram.models.providers.oauth.pkce import generate_pkce
 from openprogram.models.providers.oauth.types import OAuthAuthInfo, OAuthCredentials, OAuthLoginCallbacks
 from openprogram.host.security.safe_http import safe_async_client
 
-import os as _os
-
-_CLIENT_ID = _os.environ.get(
-    "GOOGLE_GEMINI_CLI_CLIENT_ID",
-    "204917773984-g9e60fh5f55u8p3kiqf9pv8fkg5m0cgl.apps.googleusercontent.com",
-)
-_CLIENT_SECRET = _os.environ.get("GOOGLE_GEMINI_CLI_CLIENT_SECRET", "")
-_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-_TOKEN_URL = "https://oauth2.googleapis.com/token"
 _REDIRECT_PORT = 9005
 _REDIRECT_URI = f"http://localhost:{_REDIRECT_PORT}"
-_SCOPES = "https://www.googleapis.com/auth/cloud-platform openid email"
+_SCOPES = " ".join(_OAUTH_SCOPES)
 
 
 async def login_gemini_cli(callbacks: OAuthLoginCallbacks) -> OAuthCredentials:
     """Login with Google Gemini CLI OAuth."""
     verifier, challenge = generate_pkce()
+    client_id = _client_id()
+    client_secret = _client_secret()
 
     auth_params = urlencode({
-        "client_id": _CLIENT_ID,
+        "client_id": client_id,
         "redirect_uri": _REDIRECT_URI,
         "response_type": "code",
         "scope": _SCOPES,
@@ -54,8 +54,8 @@ async def login_gemini_cli(callbacks: OAuthLoginCallbacks) -> OAuthCredentials:
             _TOKEN_URL,
             data={
                 "code": code,
-                "client_id": _CLIENT_ID,
-                "client_secret": _CLIENT_SECRET,
+                "client_id": client_id,
+                "client_secret": client_secret,
                 "redirect_uri": _REDIRECT_URI,
                 "grant_type": "authorization_code",
                 "code_verifier": verifier,
@@ -78,8 +78,8 @@ async def refresh_google_cloud_token(credentials: OAuthCredentials) -> OAuthCred
         resp = await client.post(
             _TOKEN_URL,
             data={
-                "client_id": _CLIENT_ID,
-                "client_secret": _CLIENT_SECRET,
+                "client_id": _client_id(),
+                "client_secret": _client_secret(),
                 "refresh_token": credentials.refresh,
                 "grant_type": "refresh_token",
             },

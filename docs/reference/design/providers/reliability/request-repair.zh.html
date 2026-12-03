@@ -23,17 +23,17 @@
 </tbody>
 </table>
 
-<h2 id="repairs">两种修复</h2>
+<h2 id="repairs">三种修复</h2>
 <table class="stack">
-<thead><tr><th scope="col"></th><th scope="col">请求体上限</th><th scope="col">Prefill</th></tr></thead>
+<thead><tr><th scope="col"></th><th scope="col">请求体上限</th><th scope="col">Prefill</th><th scope="col">Mantle 前缀</th></tr></thead>
 <tbody>
-<tr><th scope="row">拒绝</th><td>状态 413，或 body、request、payload、entity too large；不是上下文溢出（<code translate="no">failures/overflow.py</code>）</td><td>“does not support assistant message prefill”、“Requests ending with a model turn are not supported”、“last message cannot be from the assistant”</td></tr>
-<tr><th scope="row">见于</th><td>Anthropic 的 32 MB <code translate="no">request_too_large</code>、中转</td><td>部分网关后的 Anthropic 模型、火山引擎 Agent Plan、Vertex AI 上的 Gemini</td></tr>
-<tr><th scope="row">学到</th><td>比已发送小的最小声明值，否则已发送的 ¾</td><td>该模型拒绝</td></tr>
-<tr><th scope="row">记忆键</th><td>提供商和 base URL</td><td>提供商、API 和模型</td></tr>
-<tr><th scope="row">修复</th><td>调整到上限的 ¾：最早的历史图片逐张换成一条说明</td><td>加一条用户消息 <code translate="no">Continue.</code></td></tr>
-<tr><th scope="row">不动</th><td>最新用户消息的图片、所有文字、工具结果的文字</td><td>以工具调用结尾的对话</td></tr>
-<tr><th scope="row">放弃</th><td>所有更早的图片都去掉仍太大：拒绝继续传出</td><td>–</td></tr>
+<tr><th scope="row">拒绝</th><td>状态 413，或 body、request、payload、entity too large；不是上下文溢出（<code translate="no">failures/overflow.py</code>）</td><td>“does not support assistant message prefill”、“Requests ending with a model turn are not supported”、“last message cannot be from the assistant”</td><td>对话补全或 Responses 请求收到 4xx，前 1 MiB 里有 “isn't”、“is not” 或 “not supported on this route”</td></tr>
+<tr><th scope="row">见于</th><td>Anthropic 的 32 MB <code translate="no">request_too_large</code>、中转</td><td>部分网关后的 Anthropic 模型、火山引擎 Agent Plan、Vertex AI 上的 Gemini</td><td>Amazon Bedrock Mantle，模型发到了不服务它的前缀：GPT 和 <code translate="no">xai.*</code> 猜在 <code translate="no">/openai/v1</code>，其余猜在 <code translate="no">/v1</code></td></tr>
+<tr><th scope="row">学到</th><td>比已发送小的最小声明值，否则已发送的 ¾</td><td>该模型拒绝</td><td>该模型在另一个前缀</td></tr>
+<tr><th scope="row">记忆键</th><td>提供商和 base URL</td><td>提供商、API 和模型</td><td>主机、API 和模型，进程运行期间有效，不写盘</td></tr>
+<tr><th scope="row">修复</th><td>调整到上限的 ¾：最早的历史图片逐张换成一条说明</td><td>加一条用户消息 <code translate="no">Continue.</code></td><td>在托管客户端里、任何事件之前，换到另一个前缀再问一次（<code translate="no">bedrock_auth.mantle_send</code>）</td></tr>
+<tr><th scope="row">不动</th><td>最新用户消息的图片、所有文字、工具结果的文字</td><td>以工具调用结尾的对话</td><td><code translate="no">/anthropic</code> 上的 Messages、其他主机、5xx</td></tr>
+<tr><th scope="row">放弃</th><td>所有更早的图片都去掉仍太大：拒绝继续传出</td><td>–</td><td>另一个前缀也因路由拒绝，或没有响应：撤销记忆，传出第一次的拒绝</td></tr>
 </tbody>
 </table>
 <p class="note">说明文字：<code translate="no">[An earlier image was left out: the request was over the provider's size limit.]</code> 留 ¾ 的余量，让对话再长几轮才去更多图片，不至于每轮破坏提示缓存。</p>
@@ -46,8 +46,9 @@
 <tr><th scope="row"><code translate="no">models/providers/failures/request_repair.py</code></th><td><code translate="no">prepared</code>、<code translate="no">repairing</code>、顺序</td></tr>
 <tr><th scope="row"><code translate="no">models/providers/failures/body_limit.py</code></th><td>大小拒绝、上限、裁剪</td></tr>
 <tr><th scope="row"><code translate="no">models/providers/failures/prefill.py</code></th><td>prefill 拒绝、按模型的记忆</td></tr>
+<tr><th scope="row"><code translate="no">models/providers/shared/bedrock_auth.py</code></th><td>Mantle 前缀、它的拒绝和记忆</td></tr>
 <tr><th scope="row"><code translate="no">models/providers/streaming/stream.py</code></th><td><code translate="no">_metered</code></td></tr>
 </tbody>
 </table>
-<p>两种记忆都随进程存在；<code translate="no">tests/conftest.py</code> 在每个测试后清空。两种修复来自 magpie 的请求体上限和 prefill 记忆（yetone/magpie，MIT）。</p>
+<p>三种记忆都随进程存在；<code translate="no">tests/conftest.py</code> 在每个测试后清空。三种修复来自 magpie 的请求体上限、prefill 记忆和 Mantle 改路（yetone/magpie，MIT）。</p>
 </details>

@@ -15,12 +15,15 @@
 ## Files in this directory
 
 - **`adoption.py`** — Adopting sign-ins other tools already hold on this machine
+- **`aws_access_key.py`** — The AWS access key Amazon Bedrock signs with, read locally
 - **`carry_over.py`** — The one-time carry-over of the old credential layout
 - **`company_keys.py`** — A company's API keys: each key stored once, for the company that issued it
 - **`context.py`** — Which conversation the current model call belongs to
 - **`credential_provider.py`** — Refreshing the sign-ins a request is about to use
 - **`doctor.py`** — Credential health report: what is wrong with the stored credential pools
 - **`env_api_keys.py`** — Provider API-key resolution outside a model request
+- **`environment_import.py`** — Capture the profile's initial API keys once and turn them into managed credentials
+- **`held_accounts.py`** — The credential an outside agent's requests are held to, and the reasoning levels a sign-in turned away
 - **`key_move.py`** — Move every API key to the company that issued it, once per key
 - **`provider_policy.py`** — Anthropic credential requirements
 - **`provider_port.py`** — What credentials need from the provider adapters and their catalogue

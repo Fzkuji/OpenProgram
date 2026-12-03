@@ -17,7 +17,7 @@
  * default); they then run on this computer under these permissions and its
  * own rules.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -26,7 +26,9 @@ import { SolarIcon } from "@/components/solar-icons";
 import { Switch } from "@/components/ui/switch";
 import { useTranslation } from "@/lib/i18n";
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { settingRowsQuery, systemAccessQuery, type Capability } from "@/lib/settings/system-page-queries";
+import { refreshSettings, setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { SETTINGS_URL } from "@/lib/settings/settings-urls";
+import { systemAccessQuery, type Capability, type SettingRow } from "@/lib/settings/system-page-queries";
 import styles from "../settings-page.module.css";
 import type { Text } from "./device-requests";
 
@@ -65,16 +67,17 @@ export function ThisComputerDialog({ onClose }: { onClose: () => void }) {
   // While a grant is under way the rows are read every two seconds, so a flipped switch shows at once.
   const access = useQuery({ ...systemAccessQuery, refetchInterval: asked.length ? 2000 : false });
   const rows = switchable(access.data?.capabilities ?? []);
-  const client = useQueryClient();
-  const settings = useQuery(settingRowsQuery);
-  const pairedOn = settings.data?.find((row) => row.key === PAIRED_DEVICES)?.value === true;
+  const settings = useSettingsData<{ settings?: SettingRow[] }>(SETTINGS_URL);
+  const pairedOn = settings?.settings?.find((row) => row.key === PAIRED_DEVICES)?.value === true;
 
   async function setPaired(on: boolean) {
-    client.setQueryData(settingRowsQuery.queryKey, (all) =>
-      all?.map((row) => (row.key === PAIRED_DEVICES ? { ...row, value: on } : row)));
+    setCachedSettings<{ settings?: SettingRow[] }>(SETTINGS_URL, (prev) => prev && {
+      ...prev,
+      settings: (prev.settings ?? []).map((row) => (row.key === PAIRED_DEVICES ? { ...row, value: on } : row)),
+    });
     await jsonFetch("/api/settings", { method: "POST", body: JSON.stringify({ key: PAIRED_DEVICES, value: on }) })
       .catch(() => {});
-    await client.invalidateQueries({ queryKey: settingRowsQuery.queryKey });
+    await refreshSettings(SETTINGS_URL);
   }
 
   async function turnOn(row: Capability) {
@@ -131,7 +134,7 @@ export function ThisComputerDialog({ onClose }: { onClose: () => void }) {
               className="ml-auto"
               aria-label={text("Let paired devices operate this computer", "允许配对的设备操作这台电脑")}
               checked={pairedOn}
-              disabled={!settings.data}
+              disabled={!settings}
               onCheckedChange={(on) => void setPaired(on)}
             />
           </div>

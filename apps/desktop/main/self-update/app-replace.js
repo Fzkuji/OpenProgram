@@ -2,6 +2,11 @@
 
 // Replacing the App itself on "Restart to update".
 //
+// NOTE: The shell swap scripts below are intentionally self-contained from
+// `apps/desktop/shell/full-update.js` because downloaded code versions live
+// under `<runtime>/versions/<key>/desktop/main/` and cannot import modules
+// packaged inside the thin shell's `app.asar`.
+//
 // The updater (openprogram upgrade --prepare) assembled a newer App from its
 // shell layer in a hidden folder beside the App, on the App's own drive
 // (<App>/../.<App name>.update/staged/), checked it and recorded it in
@@ -47,7 +52,17 @@ while kill -0 "$pid" 2>/dev/null; do
   sleep 0.2; i=$((i+1))
   if [ "$i" -gt 600 ]; then exit 1; fi
 done
-if mv "$app" "$old"; then
+# On macOS RENAME_SWAP exchanges the two Apps in one step, so a swap cut off
+# part way (a logout, a power loss) still leaves one whole App in place.
+swapped=""
+if [ -d "$app" ] && [ -x /usr/bin/osascript ]; then
+  swapped=$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.bindFunction("renamex_np",["int",["char *","char *","unsigned int"]]);return $.renamex_np(a[0],a[1],2)}' "$new" "$app" 2>/dev/null)
+fi
+if [ "$swapped" = "0" ]; then
+  rm -rf "$new"
+  rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
+  if [ -n "$marker" ]; then printf '%s' "$key" > "$marker"; fi
+elif mv "$app" "$old"; then
   if mv "$new" "$app"; then
     rm -rf "$old"
     rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null

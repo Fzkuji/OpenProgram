@@ -32,7 +32,7 @@
 <ol class="flow fig-narrow">
   <li><strong>主机</strong><small><code translate="no">harbor run -m provider/id</code>；密钥来自 shell</small></li>
   <li><strong>安装</strong><small>uv、Python 3.12 和 <code translate="no">openprogram</code> 装到 <code translate="no">/installed-agent/openprogram</code></small></li>
-  <li><strong>密钥</strong><small>只在运行的环境里，从不存下</small></li>
+  <li><strong>密钥</strong><small>导入试验配置，试验结束时清理</small></li>
   <li><strong>运行</strong><small>在任务工作目录执行 <code translate="no">openprogram --print</code></small></li>
   <li class="flow-end"><strong>Agent 结果</strong><small>取自试验目录的 <code translate="no">agent/openprogram-usage.json</code></small></li>
 </ol>
@@ -43,7 +43,7 @@
 <tbody>
 <tr><th scope="row">被测代码</th><td>从一个提交构建并上传的 wheel，或一个已发布的 Git ref；二者必须且只能给一个。Git ref 必须以字符串到达：Harbor 把 <code translate="no">--ak</code> 的值当 JSON 读，读成数字的提交号会被拒绝，而不是被改写</td></tr>
 <tr><th scope="row">安装</th><td>以 root 用固定版本的 uv 安装，跑在 uv 管理的 Python 3.12 上，与任务自带的 Python 分开；任何 agent 用户都可读。必填的约束文件把每个依赖固定在该提交 <code translate="no">uv.lock</code> 的版本上，每次试验跑的都是同一份代码；装上的版本写进试验日志。镜像缺 curl 时才装 curl。同一份安装按提交打一次包，<code translate="no">x86_64</code> glibc 镜像改为直接解包：几秒钟，不联网</td></tr>
-<tr><th scope="row">密钥</th><td>Harbor 按 <code translate="no">-m</code>（或 <code translate="no">--api-key-name</code>）从主机取得；只交给运行命令，用服务商自己的变量名（<code translate="no">OPENAI_API_KEY</code>；<code translate="no">--ak key_env=</code> 指定别的名字）。不登录，也不存。没有密钥时任务在任何试验开始前就停下。运行结束时状态里发现的凭据会删掉</td></tr>
+<tr><th scope="row">密钥</th><td>Harbor 按 <code translate="no">-m</code>（或 <code translate="no">--api-key-name</code>）从主机取得；只交给运行命令，用服务商自己的变量名（<code translate="no">OPENAI_API_KEY</code>；<code translate="no">--ak key_env=</code> 指定别的名字）。试验配置在首次使用时导入密钥。没有密钥时任务在任何试验开始前就停下。运行结束时状态里发现的凭据会删掉</td></tr>
 <tr><th scope="row">模型</th><td><code translate="no">-m</code> 就是 OpenProgram 的 <code translate="no">provider/id</code>；Harbor 和 OpenProgram 的服务商名不同时用 <code translate="no">--ak provider=</code> 改名</td></tr>
 <tr><th scope="row">运行</th><td>以任务的 agent 用户、在镜像的工作目录运行。指令经 stdin 交给 <code translate="no">--print=-</code>，不会被当成参数；stdout（事件）和 stderr 写进不同的文件。工具轮数不设上限；需要批准的操作直接拒绝；关闭 core 文件，进程中止时不会在评分目录里留下东西</td></tr>
 <tr><th scope="row">运行说明</th><td>每次请求在指令旁告诉模型没有人在看、要把任务做到底；这段话只出现一次，每轮字节相同，服务商的缓存因此一直命中。在 Linux 上 shell 命令读 <code translate="no">/proc</code>，镜像里没有 <code translate="no">ps</code> 也能运行</td></tr>

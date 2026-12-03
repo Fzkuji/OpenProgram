@@ -365,3 +365,31 @@ def test_a_refresh_wanted_while_the_process_starts_waits(monkeypatch):
     monkeypatch.setattr(models_dev, "_exiting", Exiting(True))
     models_dev._refresh_after_start()
     assert len(fetched) == 2
+
+
+@pytest.mark.parametrize("cache_source", ["cold", "memory", "stale_disk"])
+def test_credential_initialization_uses_only_the_local_catalogue(tmp_path, monkeypatch, cache_source):
+    from openprogram.models.auth.store import AuthStore
+
+    cache = tmp_path / "models_dev.json"
+    monkeypatch.setattr(models_dev, "_disk_cache_path", lambda: cache)
+    fetched, scheduled = [], []
+    monkeypatch.setattr(models_dev, "_fetch_catalogue", lambda **kw: fetched.append(kw) or {})
+    monkeypatch.setattr(models_dev, "_start_background_refresh", lambda: scheduled.append(True))
+    _reset_mem_cache()
+    source = {"community-example": {"name": "Example", "env": ["EXAMPLE_API_KEY"], "models": {}}}
+    if cache_source == "stale_disk":
+        cache.write_text(json.dumps(source))
+        _age(cache, models_dev._TTL_SECONDS + 1)
+    elif cache_source == "memory":
+        models_dev._cache["data"] = source
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-own-1234")
+    monkeypatch.setenv("EXAMPLE_API_KEY", "sk-community-1234")
+    store = AuthStore(root=tmp_path / "profile")
+    assert fetched == [] and scheduled == []
+    assert store.company_keys("openai")[0]["value"] == "sk-own-1234"
+    assert bool(store.company_keys("community-example")) == (cache_source != "cold")
+    # The first ordinary catalogue read can still refresh as usual.
+    models_dev.list_providers()
+    assert bool(fetched) == (cache_source == "cold")
+    assert bool(scheduled) == (cache_source != "cold")

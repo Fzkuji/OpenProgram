@@ -71,6 +71,10 @@ async function mermaid(): Promise<Mermaid> {
   return instance;
 }
 
+export async function renderMermaidSource(source: string): Promise<string | null> {
+  return renderSource(source);
+}
+
 async function renderSource(source: string): Promise<string | null> {
   const instance = await mermaid();
   if (rendered.has(source)) return rendered.get(source)!;

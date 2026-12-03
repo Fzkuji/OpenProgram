@@ -66,6 +66,9 @@ async def handle_set_permission(ws, cmd: dict):
         except PermissionUpdateError as exc:
             data["error"] = exc.code
             data["active_branch_id"] = current_branch(sid)
+            if exc.code in ("session_not_found", "invalid_session"):
+                from openprogram.runtime.permissions.modes import global_default_permission
+                data["default_mode"] = global_default_permission()
             if exc.code == "branch_config_conflict":
                 data["code"] = getattr(exc.__cause__, "code", None)
             if exc.code == "permission_version_conflict":

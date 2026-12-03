@@ -37,10 +37,23 @@ export function useChatProject(): ChatProject | null {
     }>(sessionId);
     if (!data || !Array.isArray(data.projects)) return;
     const wantId = (!sessionId ? pendingProjectId : data.current_project_id) ?? data.current_project_id;
-    setProject(
+    const next =
       data.projects.find((p) => p.id === wantId) ??
       data.projects.find((p) => p.is_default) ??
-      null,
+      null;
+    setProject((prev) =>
+      prev === next
+      || (
+        prev !== null
+        && next !== null
+        && prev.id === next.id
+        && prev.name === next.name
+        && prev.path === next.path
+        && prev.is_default === next.is_default
+        && prev.machine_id === next.machine_id
+      )
+        ? prev
+        : next,
     );
   }, [pendingProjectId, sessionId]);
 

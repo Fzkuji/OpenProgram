@@ -8,6 +8,8 @@
               redact Context  ──────────────────────────────────────▶
               restore events  ◀──────────────────────────────────────</code></pre>
 <p class="note">最外层，在<a href="../reliability/llm-fault-tolerance.zh.html">故障转移</a>之外：一个 vault 覆盖所有候选模型，回复只恢复一次。代码：<code translate="no">openprogram/models/providers/request_hygiene/redaction.py</code>。</p>
+<pre translate="no"><code>agent ─ /gateway/… ─ masked ─ route ─ UpstreamCall ─ restoring_stream ─ agent</code></pre>
+<p class="note"><a href="../../integrations/model-gateway.zh.html">模型网关</a>对外部 Agent 的请求同样遵循该设置，在路由之前脱敏：<code translate="no">masked</code> 在事件循环之外脱敏，Agent 通过 <code translate="no">restoring_stream</code> 拿回真实值。代码：<code translate="no">openprogram/models/gateway/masking.py</code>。</p>
 
 <h2 id="redacting">脱敏</h2>
 <table class="stack">

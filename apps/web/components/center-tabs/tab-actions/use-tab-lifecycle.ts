@@ -13,7 +13,8 @@
 import { preloadSession } from "@/lib/tabs/navigation/preload-session";
 import { registerShortcut } from "@/lib/keybindings/registry";
 import { useEffect, useRef, useState } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
+import { useAppRouter } from "@/lib/nav/use-app-router";
 
 import { useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
@@ -68,7 +69,7 @@ export function useTabLifecycle({
   freezeWidthsForMouseClose,
   releaseFrozenWidths,
 }: TabLifecycleOptions) {
-  const router = useRouter();
+  const router = useAppRouter();
   const pathname = usePathname();
   const { text } = useTranslation();
 

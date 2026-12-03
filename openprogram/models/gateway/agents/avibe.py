@@ -23,6 +23,10 @@ through Avibe's internal API while Avibe runs:
 on the socket ``state/dispatch.sock`` in its home, or on Windows at the
 loopback port ``runtime/control-ipc/endpoint.json`` gives, with its bearer
 token. The source's id is kept, so a renamed one is still OpenProgram's.
+A source of the custom vendor at the gateway added by hand on Avibe's
+Models page is OpenProgram's too: it reads as connected (:func:`wired`),
+and a disconnect takes it out, found by the kept id or by the gateway's
+address. Avibe is shown only the models picked for it (its Models field).
 """
 from __future__ import annotations
 
@@ -37,6 +41,7 @@ from urllib.parse import urlparse
 
 from . import local_api
 from .base import Agent, Live, Wiring
+from .model_rows import LISTED_KEY, listed_field, provider_field
 
 DOWN = "Avibe adds and removes model sources only while it runs: start it (vibe start), then try again"
 PROBE = 1.5   # an Avibe that doesn't answer at once isn't running
@@ -211,6 +216,16 @@ def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
     v1 = at.base("openai-chat")
     there = ours(v1, kept)
     if there is not None and str(there.get("base_url") or "").rstrip("/") == v1:
+        before = (at.previous.get("values") or {}).get(LISTED_KEY, "")
+        if at.previous and before != at.values.get(LISTED_KEY, ""):
+            # the models picked for Avibe changed: they reach it when the
+            # source lists the gateway's again (magpie's Sync after a pick)
+            client = live_client(home())
+            if client is not None:
+                try:
+                    client.confirmed("refresh_source", {"source_id": there["id"]})
+                except (AvibeError, local_api.NotRunning) as exc:
+                    raise AgentConfigError(str(exc)) from exc
         return {**kept, "source": there["id"]}
     client = live_client(home())
     if client is None:
@@ -221,10 +236,24 @@ def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
         raise AgentConfigError(str(exc)) from exc
 
 
+def gateway_v1() -> str:
+    """The gateway's Chat Completions base as Avibe's source is given it."""
+    from .engine import wiring
+    return wiring(agent(), {}).base("openai-chat")
+
+
+def wired(kept: Optional[dict[str, Any]] = None) -> bool:
+    """Avibe has OpenProgram's source: the one added here, or one of the
+    custom vendor at the gateway added by hand on its Models page, which
+    reads as connected as well (magpie's provider ``Get``)."""
+    return ours(gateway_v1(), kept or {}) is not None
+
+
 def _disconnect(kept: dict[str, Any]) -> None:
+    """Take out OpenProgram's source: the one whose id was kept, else one at
+    the gateway added by hand (magpie's ``Set("")`` on ``avibeOurs``)."""
     from .engine import AgentConfigError
-    found = sources()
-    there = next((s for s in found if kept.get("source") and s.get("id") == kept["source"]), None)
+    there = ours(gateway_v1(), kept)
     if there is None:
         return
     client = live_client(home())
@@ -263,10 +292,21 @@ def _check(at: Wiring, kept: dict[str, Any]) -> list[str]:
     return []
 
 
+#: What turning Avibe on does (magpie's note on the provider option).
+NOTE = "OpenProgram is a model source on Avibe's Models page, for Vibey and the agents it runs."
+#: The note on the provider choice, shown before connecting (magpie ``Option.Note``).
+PROVIDER_NOTE = "a model source on Avibe's Models page, for Vibey and the agents it runs"
+
+
 def agent() -> Agent:
     return Agent(
         id="avibe", name="Avibe", icon="avibe", aliases=("vibe", "vibey", "avibe-os"), kind="app",
         protocol="openai-chat", dir=home, path=config_path, detect_only=True, detect=lambda: home().is_dir(),
-        fields=[], wire=lambda at: [],
+        # Avibe lists the gateway's models as its key is shown them: the
+        # models picked for it here (magpie ``ListsModels``)
+        # magpie's provider field: its one option carries what turning it on does
+        fields=[listed_field(), provider_field(PROVIDER_NOTE)], wire=lambda at: [], notice=lambda: NOTE,
         live=Live(connect=_connect, disconnect=_disconnect, sync=_sync, check=_check),
+        # a source added by hand reads as connected (shared plumbing's hook)
+        wired=lambda: wired(),
     )

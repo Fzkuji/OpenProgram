@@ -137,32 +137,35 @@ class UsageTracker:
         Returns the updated state as the turn's branch reads it, for
         callers that want to immediately check thresholds.
         """
-        prev = self._session_state(session_id)
+        seed = self._session_state(session_id)
         branch = self._branch_for(session_id, branch_id)
         u = usage or {}
         # Dispatcher totals carry an explicit last-request occupancy. Never
         # substitute their cumulative billing fields when that value is zero.
         aggregated = "context_tokens" in u
         prompt = int(u.get("context_tokens" if aggregated else "input_tokens", 0) or 0)
-        new = UsageState(
-            last_prompt_tokens=prompt,
-            last_completion_tokens=int(u.get("output_tokens", 0) or 0),
-            last_cache_read_tokens=0 if aggregated else int(u.get("cache_read_tokens", 0) or 0),
-            last_cache_write_tokens=0 if aggregated else int(u.get("cache_write_tokens", 0) or 0),
-            cumulative_prompt_tokens=prev.cumulative_prompt_tokens
-                + int(u.get("input_tokens", 0) or 0),
-            cumulative_completion_tokens=prev.cumulative_completion_tokens
-                + int(u.get("output_tokens", 0) or 0),
-            cumulative_cache_read_tokens=prev.cumulative_cache_read_tokens
-                + int(u.get("cache_read_tokens", 0) or 0),
-            turn_count=prev.turn_count + 1,
-            compaction_count=prev.compaction_count,
-            last_updated_at=time.time(),
-            last_compacted_at=prev.last_compacted_at,
-            source="provider" if prompt > 0 else "estimate",
-        )
-        projected = branch is None or branch == self._selected_branch(session_id)
+        selected = self._selected_branch(session_id) if branch is not None else None
+        projected = branch is None or branch == selected
+        now = time.time()
         with self._lock:
+            prev = self._cache.get(session_id, seed)
+            new = UsageState(
+                last_prompt_tokens=prompt,
+                last_completion_tokens=int(u.get("output_tokens", 0) or 0),
+                last_cache_read_tokens=0 if aggregated else int(u.get("cache_read_tokens", 0) or 0),
+                last_cache_write_tokens=0 if aggregated else int(u.get("cache_write_tokens", 0) or 0),
+                cumulative_prompt_tokens=prev.cumulative_prompt_tokens
+                    + int(u.get("input_tokens", 0) or 0),
+                cumulative_completion_tokens=prev.cumulative_completion_tokens
+                    + int(u.get("output_tokens", 0) or 0),
+                cumulative_cache_read_tokens=prev.cumulative_cache_read_tokens
+                    + int(u.get("cache_read_tokens", 0) or 0),
+                turn_count=prev.turn_count + 1,
+                compaction_count=prev.compaction_count,
+                last_updated_at=now,
+                last_compacted_at=prev.last_compacted_at,
+                source="provider" if prompt > 0 else "estimate",
+            )
             if branch is not None:
                 self._branches.setdefault(session_id, {})[branch] = {
                     **{key: getattr(new, key) for key in _LAST_FIELDS},
@@ -177,8 +180,9 @@ class UsageTracker:
                 self._cache[session_id] = replace(
                     new, **{key: getattr(prev, key) for key in _LAST_FIELDS},
                     source=prev.source)
+            persisted = self._cache[session_id]
         if persist:
-            self._persist(session_id, self._cache[session_id])
+            self._persist(session_id, persisted)
         return self.get(session_id, branch) if branch is not None else new
 
     @staticmethod
@@ -190,10 +194,15 @@ class UsageTracker:
             return None
 
     def record_compaction(self, session_id: str) -> UsageState:
-        state = self._session_state(session_id)
-        state.compaction_count += 1
-        state.last_compacted_at = time.time()
+        seed = self._session_state(session_id)
+        now = time.time()
         with self._lock:
+            cur = self._cache.get(session_id, seed)
+            state = replace(
+                cur,
+                compaction_count=cur.compaction_count + 1,
+                last_compacted_at=now,
+            )
             self._cache[session_id] = state
         self._persist(session_id, state)
         return state

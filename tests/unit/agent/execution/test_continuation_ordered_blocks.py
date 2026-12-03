@@ -10,7 +10,7 @@ from openprogram.runtime.conversation.turn_runtime.continuation import (
     _ordered_block_from_content,
     _seed_continuation_cards,
 )
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.state.reply_text import ReplyText, reply_text
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import (

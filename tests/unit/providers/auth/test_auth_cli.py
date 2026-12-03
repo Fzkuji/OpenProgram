@@ -205,12 +205,18 @@ def test_remove_needs_yes_without_a_terminal(isolated, monkeypatch):
     assert _run(["keys", "openai", "remove", "Work", "--yes"]) == 1
 
 
-def test_an_environment_key_is_removed_by_unsetting_it(isolated, monkeypatch):
-    store, cap = isolated
+@pytest.mark.parametrize("command", [
+    ["keys", "openai", "remove", "1", "--yes"],
+    ["logout", "openai", "--yes"],
+])
+def test_remove_imported_key_survives_restart(isolated, monkeypatch, tmp_path, command):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-00004444")
-    assert _run(["keys", "openai", "remove", "1", "--yes"]) == 1
-    assert "Unset OPENAI_API_KEY" in cap.readouterr().err
-    assert [c.id for c in store.get("openai").credentials] == ["env:OPENAI_API_KEY"]
+    root = tmp_path / "fresh-profile"
+    store = AuthStore(root=root)
+    set_store_for_testing(store)
+    assert len(store.get("openai").credentials) == 1
+    assert _run(command) == 0
+    assert _keys(AuthStore(root=root)) == []
 
 
 def test_logout_removes_every_stored_key(isolated):

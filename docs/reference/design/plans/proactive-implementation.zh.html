@@ -36,7 +36,7 @@
 <table class="stack">
 <thead><tr><th scope="col"></th><th scope="col">聊天路径</th><th scope="col">Agentic 嵌套路径</th></tr></thead>
 <tbody>
-<tr><th scope="row">挂载点</th><td><code translate="no">_execute_tool_calls</code> 中的 <code translate="no">decide_tool_gate</code>，在 <code translate="no">tool.execute</code> 之前</td><td><code translate="no">runtime/agent/call_state.py</code> 的 <code translate="no">_pre_invocation_hooks</code>，和取消检查并列</td></tr>
+<tr><th scope="row">挂载点</th><td><code translate="no">_execute_tool_calls</code> 中的 <code translate="no">decide_tool_gate</code>，在 <code translate="no">tool.execute</code> 之前</td><td><code translate="no">runtime/agent/scopes/state.py</code> 的 <code translate="no">_pre_invocation_hooks</code>，和取消检查并列</td></tr>
 <tr><th scope="row">保证</th><td>硬：每个聊天工具调用都经过</td><td>可选：只是挂载点，不声称全覆盖</td></tr>
 </tbody>
 </table>

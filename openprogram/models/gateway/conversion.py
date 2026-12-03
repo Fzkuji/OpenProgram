@@ -1,12 +1,22 @@
 """What the three client protocols share on the way in and out.
 
 * Model lookup: a request names its model as an explicit ``provider/model``
-  reference (``catalog.models.split_model_ref``); nothing is aliased.
+  reference (``catalog.models.split_model_ref``), or by the alias Claude
+  Desktop and Claude Code's model discovery are shown a model by
+  (``anthropic/openprogram-<n>``, ``desktop.ALIAS``), which every client
+  may ask by.
 * Reasoning signatures: an upstream's own opaque value (Anthropic's thinking
   signature, a Responses reasoning item) goes to the client wrapped with the
   model that made it, and comes back to that model only. A signature is
   never made up, and a thinking block without one never goes to Anthropic.
-* Tool choice and reasoning effort mapped onto ``SimpleStreamOptions``.
+* Tool choice and reasoning effort mapped onto ``SimpleStreamOptions``: a
+  level is fitted to the model's nearest (after yetone/magpie ``ir.go``
+  ``effortOf``, ``fitEffort`` and ``catalog.NearestEffort``, MIT License,
+  Copyright (c) yetone), a thinking budget read as magpie's
+  ``effortOfBudget`` reads it.
+* Sampling a model refuses is left out (:func:`takes_temperature`, after
+  magpie ``samplingRefused``, ``kimiLockedSampling`` and
+  ``Provider.RejectsTemperature``).
 """
 from __future__ import annotations
 
@@ -14,6 +24,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -47,11 +58,16 @@ class GatewayError(Exception):
     protocol writes it in its own error shape.
     """
 
-    def __init__(self, status: int, kind: str, message: str) -> None:
+    def __init__(self, status: int, kind: str, message: str, *, code: str | None = None,
+                 param: str | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.kind = kind
         self.message = message
+        #: OpenAI's ``code`` and ``param`` for it, where one is more exact
+        #: than the kind's (``previous_response_not_found``)
+        self.code = code
+        self.param = param
 
 
 def now_ms() -> int:
@@ -129,6 +145,8 @@ def lookup_model(ref: Any) -> Model:
     if value.startswith(REF_PREFIX):
         value = value[len(REF_PREFIX):]
     value = unflat(value) or value
+    value = unaliased(value) or value
+    value = undashed(value) or value
     from openprogram.models.providers.catalog.models import get_model, split_model_ref
     provider, model_id = split_model_ref(value)
     if not provider or not model_id:
@@ -198,6 +216,64 @@ def unflat(value: str) -> str:
     return found.pop() if len(found) == 1 else ""
 
 
+def unaliased(value: str) -> str:
+    """The enabled model an alias Claude Desktop or Claude Code's discovery
+    is shown it by stands for (``anthropic/openprogram-<n>``, magpie
+    ``unprefixed``: the alias serves as the model for every client); ``""``
+    for any other value."""
+    from .desktop import ALIAS, aliased
+    if not value.startswith(ALIAS):
+        return ""
+    try:
+        return aliased(value.removesuffix("[1m]"), enabled_model_refs(), {})
+    except Exception:  # noqa: BLE001 - no catalog: read as written
+        return ""
+
+
+def undashed(value: str) -> str:
+    """The enabled model a Claude id spelled with dashes for its dots stands
+    for (``anthropic/claude-opus-4-5`` for an enabled
+    ``anthropic/claude-opus-4.5``, magpie ``provider.ClaudeRead``): T3 Code
+    and others write a Claude's version dashed; ``""`` for any other value,
+    and for one enabled as it is spelled."""
+    try:
+        from .desktop import claude_undashed
+        return claude_undashed(value, [row["id"] for row in enabled_model_refs()])
+    except Exception:  # noqa: BLE001 - no catalog: read as written
+        return ""
+
+
+def stop_list(value: Any) -> list[str] | None:
+    """A client's stop sequences (Chat's ``stop``, Anthropic's
+    ``stop_sequences``, Gemini's ``stopSequences``, Ollama's
+    ``options.stop``) as a list: one string is one sequence; empty ones and
+    other values are dropped (magpie ``cRequest.Stop``)."""
+    if isinstance(value, str):
+        return [value] if value else None
+    if isinstance(value, list):
+        found = [item for item in value if isinstance(item, str) and item]
+        return found or None
+    return None
+
+
+def label(row: dict[str, Any]) -> str:
+    """A model's name with its provider's after it, as the agents' lists
+    name it so two providers' models of one name read apart (magpie
+    ``Entry.Label``: ``"<name> · <provider>"``)."""
+    name = str(row.get("name") or row["id"])
+    by = str(row.get("provider_label") or row.get("provider") or row["id"].split("/", 1)[0])
+    return f"{name} · {by}"
+
+
+def _told_window(window: Any) -> Any:
+    """A model's window under ``harnesses.context_cap`` (``agents/context_cap.py``);
+    one not known (none, 0) as it is."""
+    if isinstance(window, (int, float)) and not isinstance(window, bool) and window > 0:
+        from .agents.context_cap import capped
+        return capped(int(window))
+    return window
+
+
 def enabled_model_refs() -> list[dict[str, Any]]:
     """The user's enabled models as ``{"id": "provider/model", ...}`` rows."""
     from openprogram.models import listing
@@ -215,9 +291,13 @@ def enabled_model_refs() -> list[dict[str, Any]]:
                 price = {"input": cost.input, "output": cost.output,
                          "cache_read": cost.cache_read or 0, "cache_write": cost.cache_write or 0}
             rows.append({"id": f"{provider}/{model_id}", "provider": provider,
+                         "provider_label": row.get("provider_label") or provider,
                          "price": price, "input": list(getattr(model, "input", None) or []),
                          "name": row.get("name") or model_id, "api": row.get("api") or "",
-                         "context_window": row.get("context_window"),
+                         # the window as every agent is told it and the
+                         # catalog lists it: held to the longest context set
+                         # for every model (magpie ``Provider.WindowOf``)
+                         "context_window": _told_window(row.get("context_window")),
                          "max_tokens": row.get("max_tokens"),
                          "vision": bool(row.get("vision")),
                          "reasoning": bool(row.get("reasoning")),
@@ -335,37 +415,171 @@ def arguments_json(call: ToolCall) -> str:
 
 # Options
 
+#: The reasoning levels agents and vendors name, weakest first (magpie
+#: ``catalog.EffortRank``).
+EFFORT_RANK = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+#: Levels some vendors name in words of their own (magpie
+#: ``catalog.EffortAliases``: Trae's light and extra_high).
+EFFORT_ALIASES = {"light": "low", "extra_high": "xhigh"}
+
+
+def effort_word(requested: Any) -> str:
+    """A client's word for a level as a level of :data:`EFFORT_RANK`: a
+    vendor's own word read as the level it is, Codex's ``ultra`` (its max,
+    with agents of its own to hand work to) as ``max``, ``minimal`` as ``low``;
+    ``""`` for no level."""
+    if not isinstance(requested, str):
+        return ""
+    word = requested.strip().lower()
+    word = EFFORT_ALIASES.get(word, word)
+    if word == "ultra":
+        return "max"
+    if word == "minimal":
+        # magpie ``effortOf``: minimal is read as low
+        return "low"
+    return word if word in EFFORT_RANK or word == "off" else ""
+
+
+def nearest_effort(want: str, levels: list[str]) -> str:
+    """The level of ``levels`` nearest ``want`` by :data:`EFFORT_RANK`, a tie
+    going up, never ``none`` (magpie ``catalog.NearestEffort``)."""
+    if want not in EFFORT_RANK or not levels or want in levels:
+        return want
+    at = EFFORT_RANK.index(want)
+    best, dist = want, len(EFFORT_RANK)
+    for level in levels:
+        if level not in EFFORT_RANK or level == "none":
+            continue
+        i = EFFORT_RANK.index(level)
+        d = abs(i - at)
+        if d < dist or d == dist and i > at:
+            best, dist = level, d
+    return best
+
+
 def reasoning_level(model: Model, requested: str | None) -> str | None:
-    """``requested`` clamped to a level ``model`` offers; ``None`` for its default."""
+    """``requested`` fitted to the nearest level ``model`` offers (magpie
+    ``fitEffort``); ``None`` for its default."""
     if not requested or not getattr(model, "reasoning", False):
         return None
-    if requested in ("none", "off"):
+    word = effort_word(requested)
+    if word in ("none", "off"):
         # Thinking off reaches only a provider with a wire value for it, as in the agent loop.
         from openprogram.models.providers.settings.thinking_spec import off_wire_value
         return "off" if off_wire_value(model.provider, model.id, getattr(model, "api", None)) is not None else None
-    offered = [level for level in _LEVELS if level in (model.thinking_levels or [])] or list(_LEVELS[1:4])
-    if requested in offered:
-        return requested
-    if requested not in _LEVELS:
+    if not word:
         return None
-    want = _LEVELS.index(requested)
-    below = [level for level in offered if _LEVELS.index(level) <= want]
-    return below[-1] if below else offered[0]
+    offered = [level for level in _LEVELS if level in (model.thinking_levels or [])] or list(_LEVELS[1:4])
+    found = nearest_effort(word, offered)
+    return found if found in offered else None
 
 
 def budget_level(budget: Any) -> str:
-    """Anthropic's ``budget_tokens`` as a reasoning level."""
+    """Anthropic's ``budget_tokens`` as a reasoning level (magpie
+    ``effortOfBudget``); ``medium`` for a budget that isn't a number."""
     try:
         tokens = int(budget)
     except (TypeError, ValueError):
         return "medium"
-    if tokens <= 2048:
+    if tokens <= 0:
+        return "medium"
+    if tokens <= 4096:
         return "low"
     if tokens <= 12000:
         return "medium"
-    if tokens <= 32000:
+    if tokens <= 24000:
         return "high"
     return "xhigh"
+
+
+# Sampling
+
+#: A Claude line and version in a model id (magpie ``claudeLine``).
+_CLAUDE_LINE = re.compile(r"(?:^|[^a-z0-9])(?:claude-)?(opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:[-.](\d{1,2}))?(?:[^0-9]|$)")
+#: A Claude refusing a sampling parameter (magpie ``samplingDeprecated``).
+SAMPLING_DEPRECATED = re.compile(r"(?i)\b(?:temperature|top_p|top_k)`?\W+is (?:deprecated|not supported) for this model")
+_KIMI_HOSTS = ("api.moonshot.ai", "api.moonshot.cn", "api.kimi.com", "api.kimi.ai")
+
+
+def sampling_refused(model_id: str) -> bool:
+    """A Claude that answers temperature, top_p or top_k with a 400 (magpie
+    ``samplingRefused``): Opus 4.7, 4.8, 5 and 5.5, Fable 5 and Mythos 5 at
+    any value, Sonnet 5 and 5.5 and Haiku 5.5 at any but their default.
+    Older Claudes take all three."""
+    found = _CLAUDE_LINE.search((model_id or "").lower())
+    if found is None:
+        return False
+    line, major, minor = found.group(1), int(found.group(2)), int(found.group(3) or 0)
+    if line in ("fable", "mythos"):
+        return major == 5
+    if line == "opus":
+        return major == 4 and minor >= 7 or major == 5 and minor in (0, 5)
+    if line == "sonnet":
+        return major == 5 and minor in (0, 5)
+    if line == "haiku":
+        return major == 5 and minor == 5
+    return False
+
+
+def _leading_int(text: str) -> tuple[int, str]:
+    digits = len(text) - len(text.lstrip("0123456789"))
+    return (int(text[:digits]), text[digits:]) if digits else (-1, text)
+
+
+def kimi_locked(model_id: str) -> bool:
+    """A Kimi model whose server locks temperature and top_p to one value
+    (magpie ``kimiLockedSamplingModel``): ``kimi-for-coding*``, ``k3*`` and
+    ``kimi-k2.5`` on (``k2d8`` is K2.8)."""
+    name = (model_id or "").lower().rsplit("/", 1)[-1]
+    if name.startswith("kimi-for-coding"):
+        return True
+    if name.startswith("kimi-k"):
+        rest = name[len("kimi-k"):]
+    elif name.startswith("k"):
+        rest = name[1:]
+    else:
+        return False
+    major, rest = _leading_int(rest)
+    if major < 0:
+        return False
+    if major != 2:
+        return major >= 3
+    if not rest.startswith((".", "d")):
+        return False
+    minor, _ = _leading_int(rest[1:])
+    return minor >= 5
+
+
+def _kimi_served(model: Model) -> bool:
+    from urllib.parse import urlparse
+    host = (urlparse(str(getattr(model, "base_url", "") or "")).hostname or "").lower()
+    return (host in _KIMI_HOSTS or host.endswith("volces.com")
+            or str(model.provider).startswith(("moonshot", "kimi")))
+
+
+def takes_temperature(model: Model) -> bool:
+    """Whether ``model`` may be sent a client's temperature: not a Claude
+    that refuses it (:func:`sampling_refused`), a Kimi its server locks
+    (:func:`kimi_locked`, on Moonshot's, Kimi's or Volcengine Ark's hosts),
+    or a model whose catalog row says it takes none (magpie
+    ``RejectsTemperature``). Left out, the model samples at its default."""
+    if sampling_refused(model.id):
+        return False
+    if kimi_locked(model.id) and _kimi_served(model):
+        return False
+    try:
+        from openprogram.models.providers.catalog.sources import models_dev
+        meta = models_dev.lookup(model.provider, model.id) or {}
+    except Exception:  # noqa: BLE001 - no catalogue: as sent
+        meta = {}
+    return meta.get("temperature_param") is not False
+
+
+def temperature(model: Model, value: Any) -> float | None:
+    """A client's temperature as ``model`` may be sent it (:func:`takes_temperature`)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    return float(value) if takes_temperature(model) else None
 
 
 def session_key(value: Any) -> str | None:

@@ -10,6 +10,7 @@
  */
 
 import { useSyncExternalStore } from "react";
+import { onChanged, onMissedEverything } from "@/lib/net/ws/change-bus";
 import { applicationRequest, type ApplicationDefinition, type BuiltinApplication } from "./applications";
 
 const STORAGE_KEY = "application_list";
@@ -26,6 +27,29 @@ const EMPTY: ApplicationList = { applications: [], builtin: [], loaded: false };
 const listeners = new Set<() => void>();
 let current: ApplicationList | null = null;
 let inflight: Promise<ApplicationDefinition[]> | null = null;
+let requested = false;
+let watching = false;
+let changeQueued = false;
+
+function scheduleTopicRefresh(): void {
+  if (changeQueued) return;
+  changeQueued = true;
+  queueMicrotask(() => {
+    changeQueued = false;
+    if (requested || current?.loaded) {
+      void refreshApplications({ fresh: true }).catch(() => {});
+    } else {
+      current = null;
+    }
+  });
+}
+
+function ensureWatching(): void {
+  if (watching) return;
+  watching = true;
+  onChanged("applications", scheduleTopicRefresh);
+  onMissedEverything(scheduleTopicRefresh);
+}
 
 function readArray<T>(key: string): T[] | null {
   try {
@@ -49,6 +73,13 @@ export function getApplicationList(): ApplicationList {
 }
 
 function publish(applications: ApplicationDefinition[], builtin: BuiltinApplication[]): void {
+  if (
+    current?.loaded
+    && JSON.stringify(current.applications) === JSON.stringify(applications)
+    && JSON.stringify(current.builtin) === JSON.stringify(builtin)
+  ) {
+    return;
+  }
   current = { applications, builtin, loaded: true };
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(applications));
@@ -60,6 +91,8 @@ function publish(applications: ApplicationDefinition[], builtin: BuiltinApplicat
 /** Ask the server for the list. Callers arriving while a request is out
  *  share it; `fresh` starts a new one, for reading back a change just made. */
 export function refreshApplications({ fresh = false }: { fresh?: boolean } = {}): Promise<ApplicationDefinition[]> {
+  requested = true;
+  ensureWatching();
   if (inflight && !fresh) return inflight;
   const request = applicationRequest<{ applications: ApplicationDefinition[]; builtin?: BuiltinApplication[] }>("/api/applications")
     .then(value => { publish(value.applications, value.builtin ?? []); return value.applications; })
@@ -69,6 +102,7 @@ export function refreshApplications({ fresh = false }: { fresh?: boolean } = {})
 }
 
 function subscribe(listener: () => void): () => void {
+  ensureWatching();
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }

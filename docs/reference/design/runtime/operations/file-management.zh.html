@@ -75,20 +75,24 @@
 <p class="note">Bash 可以在沙箱或 worktree 中运行。Git 显示当前变更，但不证明它们属于哪一轮，也不授予 Undo。</p>
 
 <h2 id="file-window">文件窗口</h2>
-<p>文件先以预览打开。进入编辑后自动保存。History 列出人和模型的修改。</p>
+<p>文件通过统一格式注册表（<code translate="no">describeFileFormat</code>）以预览打开，编辑自动保存，History 列出人和模型的修改。</p>
 <table class="stack">
-<thead><tr><th scope="col">格式</th><th scope="col">预览</th><th scope="col">编辑</th></tr></thead>
+<thead><tr><th scope="col">格式</th><th scope="col">预览</th><th scope="col">编辑与分屏</th></tr></thead>
 <tbody>
-<tr><th scope="row">文本、代码、Markdown</th><td>渲染</td><td>源码，自动保存</td></tr>
+<tr><th scope="row">Markdown、LaTeX</th><td>Obsidian 阅读视图（大纲、属性表、提示块、KaTeX、代码卡片、Mermaid、脚注）</td><td>源码编辑、自动保存、双栏 <strong>Split</strong> 分屏</td></tr>
+<tr><th scope="row">文本、代码、Diff</th><td>带行号语法高亮与搜索；可折叠 Diff 卡片</td><td>源码编辑、自动保存；Diff 支持 <strong>Split</strong> 分屏</td></tr>
+<tr><th scope="row">CSV、TSV、JSON、JSONL</th><td>可排序/筛选表格；可搜索 JSON 树</td><td>单元格/树节点就地编辑 + 源码 + <strong>Split</strong> 分屏</td></tr>
+<tr><th scope="row">Jupyter Notebook（<code translate="no">.ipynb</code>）</th><td>统一排版 Markdown 单元、语法高亮代码单元与图像/文本输出</td><td>源码编辑 + <strong>Split</strong> 分屏</td></tr>
+<tr><th scope="row">Mermaid（<code translate="no">.mmd</code>）、HTML</th><td>可缩放 Mermaid SVG + 导出 PNG；沙箱 HTML 多视口预览</td><td>源码编辑 + 实时 <strong>Split</strong> 分屏；HTML 支持本地 <code translate="no">file://</code> 标签页</td></tr>
+<tr><th scope="row">SVG</th><td>可缩放图片 + 隔离交互沙箱 + 导出 PNG</td><td>交互矢量画布编辑器 + <strong>Source</strong> 源码</td></tr>
 <tr><th scope="row">DOCX、PPTX、XLSX</th><td>本地引擎，完整页面或幻灯片；不能用文本提取代替</td><td>本地引擎完整编辑，保留公式和结构</td></tr>
 <tr><th scope="row">DOC、PPT、XLS</th><td>支持</td><td>显式另存为 OOXML，绝不覆盖原文件</td></tr>
 <tr><th scope="row">ODT、ODS、ODP</th><td>支持</td><td>原格式导出</td></tr>
-<tr><th scope="row">CSV、TSV</th><td>表格</td><td>文本</td></tr>
 <tr><th scope="row">PDF</th><td>连续页面、缩放、搜索、目录、缩略图</td><td>高亮和自由文本批注；上限 64 MiB</td></tr>
 <tr><th scope="row">PNG、JPEG、WebP</th><td>缩放</td><td>裁剪、旋转、绘制、形状、文字。转换会生成单独的 PNG。上限 64 MiB、1600 万像素、每边 16384 px。</td></tr>
-<tr><th scope="row">动画或 16 位 PNG、BMP、GIF、SVG、TIFF</th><td>支持</td><td>只读；保存绝不静默栅格化</td></tr>
+<tr><th scope="row">动画或 16 位 PNG、BMP、GIF、TIFF</th><td>支持</td><td>只读；保存绝不静默栅格化</td></tr>
 <tr><th scope="row">PSD</th><td>合成图和图层列表</td><td>验证无损往返之前只读</td></tr>
-<tr><th scope="row">音频、视频</th><td>本地 HTML 播放器</td><td>只读</td></tr>
+<tr><th scope="row">音频、视频、压缩包</th><td>本地 HTML 播放器；ZIP/TAR 原地树形预览</td><td>只读</td></tr>
 <tr><th scope="row">损坏、加密、过大、不支持</th><td>明确状态和下载入口</td><td>无</td></tr>
 </tbody>
 </table>

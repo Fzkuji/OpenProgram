@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.operations.self_update import SelfUpdateStore, UpdatePhase
 from openprogram.state.worktree.types import Worktree, WorktreeStatus
 

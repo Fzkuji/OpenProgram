@@ -1,7 +1,7 @@
 """Persist actual report-origin dispatcher events through the host writer."""
 from __future__ import annotations
 
-from openprogram.runtime.agent.call_state import current_call_id
+from openprogram.runtime.agent.scopes.state import current_call_id
 from openprogram.state.store import _store
 import logging
 

@@ -105,6 +105,13 @@ def manifest(root: Path) -> dict:
             isinstance(raw["description"], str) and 0 < len(raw["description"].strip()) <= 300
             and "\n" not in raw["description"]):
         raise ValueError("description must be one line of 1–300 characters")
+    # The same two in Chinese, shown on a page in Chinese.
+    if "title_zh" in raw and not (isinstance(raw["title_zh"], str) and 0 < len(raw["title_zh"]) <= 160):
+        raise ValueError("invalid title_zh")
+    if "description_zh" in raw and not (
+            isinstance(raw["description_zh"], str) and 0 < len(raw["description_zh"].strip()) <= 300
+            and "\n" not in raw["description_zh"]):
+        raise ValueError("description_zh must be one line of 1–300 characters")
     raw.setdefault("scope", "global")
     raw.setdefault("capabilities", [])
     raw.setdefault("dataSchema", 1)
@@ -404,6 +411,16 @@ def python_path(key: str) -> Path:
     return home() / "environments" / key / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+def delete_environment(definition: dict) -> None:
+    """Delete the Python environment ``definition``'s dependencies were installed into.
+
+    It is a copy of what the package names, not the application's data:
+    the next use builds it again.
+    """
+    if definition.get("backend"):
+        shutil.rmtree(home() / "environments" / environment_key(definition), ignore_errors=True)
+
+
 def write_host_path_file(location: Path, paths: list[str]) -> Path:
     """Tell an application environment where the host's packages are.
 
@@ -510,13 +527,19 @@ def install(path: str, *, replace: bool = False, trust: bool = False) -> dict:
                 raise ValueError("application already installed; use replace")
             if previous.get("dataSchema") != definition["dataSchema"] or previous.get("scope") != definition["scope"]:
                 raise ValueError("dataSchema/scope changes require an explicit migration; upgrade not activated")
+        if previous and environment_key(previous) != environment_key(definition):
+            replaced.append(previous)
         kept = [r for r in rows if not (r.get("kind") == "application" and r.get("application", {}).get("id") == definition["id"])]
         # ``path`` stays populated for readers of the older layout, where
         # it named the copied version; it is the source directory now.
         kept.append({"kind": "application", "path": str(source), "source": str(source), "application": result})
         catalog_store.write(kept)
 
+    replaced: list[dict] = []
     catalog_store.update(activate)
+    # A dependency change installed into a new environment; the old one is no longer used.
+    for previous in replaced:
+        delete_environment(previous)
     return result
 
 
@@ -551,7 +574,11 @@ def adopt_user_applications() -> list[str]:
 
 
 def remove(app_id: str) -> None:
+    """Uninstall ``app_id``: its row stays, marked uninstalled, beside the data
+    it keeps; the Python environment its dependencies went into is deleted."""
     get(app_id, enabled=False)
+    removed: list[dict] = []
+
     def mutate(rows):
         for row in rows:
             if row.get("kind") == "application" and row.get("application", {}).get("id") == app_id:
@@ -559,8 +586,11 @@ def remove(app_id: str) -> None:
                 # data. Reinstall is subject to the same migration check.
                 row["uninstalled"] = True
                 row["application"]["enabled"] = False
+                removed.append(row["application"])
         catalog_store.write(rows)
     catalog_store.update(mutate)
+    for definition in removed:
+        delete_environment(definition)
 
 
 #: The catalog row kind holding a built-in application's settings.

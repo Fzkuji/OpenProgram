@@ -16,12 +16,17 @@ own, and only then OpenCode's ``model`` — so OpenProgram sets the profile's
 ``smallModelOverride`` once ``smallModelUseDefault`` is false. A model is
 ``provider/model`` as OpenCode names it, so OpenProgram's provider goes into
 the OpenCode config too, shared with OpenCode while both are connected.
-Its model requests are its OpenCode's, and counted as OpenCode's.
+Its model requests are its OpenCode's, and counted as OpenCode's. The
+provider is written on the protocol picked in OpenCode's row, as OpenCode's
+own connect writes it. Where it may be running (always on Windows, where
+that can't be told), the notice says new sessions take the new model, after
+a disconnect too.
 """
 from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -110,7 +115,8 @@ def _wire(at: Wiring) -> list[Write]:
     found = opencode.version()
     # the OpenCode config as the OpenCode on PATH reads it, as OpenCode's own
     # connect writes it: the two never write it in each other's words
-    writes = opencode_writes(oc_path, at, two=is_two(found), discover=discovers(found), picks=False) if needs else []
+    writes = (opencode_writes(oc_path, at, two=is_two(found), discover=discovers(found), picks=False,
+                              api=opencode.picked_protocol()) if needs else [])
     files = at.previous.get("files") or {}
     if has:
         now = int(time.time() * 1000)
@@ -149,12 +155,21 @@ def _project_models() -> dict[str, str]:
     return out
 
 
-def _notice() -> str:
+def _running_note() -> str:
+    """Said while OpenChamber may be running: Windows can't be asked what
+    runs (magpie ``Running``)."""
     from .running import any_running
+    if sys.platform == "win32" or any_running(r"OpenChamber\.app/", r"(^|/)openchamber( |$)"):
+        return "OpenChamber takes the new model for new sessions; sessions already open keep theirs."
+    return ""
+
+
+def _notice() -> str:
     notes = [f"OpenChamber's project {name} has a default model of its own ({model}), which it uses there instead."
              for name, model in sorted(_project_models().items()) if not str(model).startswith("openprogram/")]
-    if any_running(r"OpenChamber\.app/", r"(^|/)openchamber( |$)"):
-        notes.append("OpenChamber takes the new model for new sessions; sessions already open keep theirs.")
+    running = _running_note()
+    if running:
+        notes.append(running)
     return " ".join(notes)
 
 
@@ -163,7 +178,7 @@ def agent() -> Agent:
         id=AGENT_ID, name="OpenChamber", icon="openchamber", aliases=("chamber",), kind="app",
         protocol="openai-chat", bin="openchamber", dir=home, path=prefs_path,
         fields=[Field("model", "Model"), Field("small", "Small model", quiet=True)],
-        wire=_wire, notice=_notice,
+        wire=_wire, notice=_notice, notice_off=_running_note,
         # the provider it names is OpenCode's, in a file both write: one key
         key_of="opencode",
     )

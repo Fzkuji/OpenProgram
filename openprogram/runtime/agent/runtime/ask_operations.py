@@ -22,7 +22,7 @@ class QuestionsOperations:
     def _ui_session_id(self) -> str:
         """前端路由用的 webui session（dispatcher 在执行上下文里设的
         ContextVar），不是 Runtime 自己的 op-xxx id。无 webui 时为空串。"""
-        from openprogram.runtime.agent.call_state import current_session_id
+        from openprogram.runtime.agent.scopes.state import current_session_id
 
         return current_session_id()
 

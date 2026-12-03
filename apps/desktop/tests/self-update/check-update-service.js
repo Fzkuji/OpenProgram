@@ -606,6 +606,7 @@ async function checkNetworkBoundaries() {
     });
     const failedState = await retryService.download();
     assert.equal(failedState.status, "error");
+    assert.equal(failedState.errorActivity, "download");
     assert.equal(failedState.release.status, "available");
     assert.equal(opened, 0);
     const [completedState] = await Promise.all([
@@ -955,6 +956,7 @@ async function checkPlatformsAndFallbacks() {
     await checkUpdateSource(directory, linuxFiles);
     await checkVersionStore(directory);
     await checkVersionPrepare(directory);
+    await checkFullUpdateFallback(directory);
     await checkChannel(directory);
     await checkResume(directory);
     checkPosixSwap(directory);
@@ -970,6 +972,10 @@ async function checkPlatformsAndFallbacks() {
   assert.deepEqual(parseUpgradeOutcome('noise\n{"ok":true,"reason":"activated"}\n', 0), { ok: true, reason: "activated" });
   assert.equal(parseUpgradeOutcome("Traceback", 1).ok, false);
   assert.match(parseUpgradeOutcome("Traceback", 1).detail, /Try again from Settings/);
+  assert.equal(
+    parseUpgradeOutcome("", 1, "Traceback (most recent call last):\n  ...\nOSError: disk full\n").detail,
+    "The update stopped: OSError: disk full",
+  );
 }
 
 async function checkUpdateSource(directory, files) {
@@ -1165,6 +1171,118 @@ async function checkVersionPrepare(directory) {
   assert.equal(failed.status, "error");
   assert.match(failed.error, /did not start/);
   assert.equal(relaunched, 0);
+}
+
+/**
+ * When this version's own updater fails, or a release needs a newer App, the
+ * App shell (shell/full-update.js) assembles the newer App from its layer,
+ * fetching only what is missing, and Restart to update puts it in place. A
+ * complete installer is never downloaded for an App that replaces itself. Restart to update of
+ * a prepared version runs that version's own updater.
+ */
+async function checkFullUpdateFallback(directory) {
+  const release = releaseWith("1.1.0", ["OpenProgram-1.1.0-mac-arm64.dmg"]);
+  const fullCalls = [];
+  const fullUpdate = (offer = { version: "1.2.0", installsInPlace: true }, { failPrepare = false } = {}) => {
+    let staged = null;
+    return {
+      canReplace: () => true,
+      ready: () => staged,
+      available: async () => { fullCalls.push("available"); return offer; },
+      prepare: async (onProgress) => {
+        fullCalls.push("prepare");
+        if (failPrepare) throw new Error("the download does not match the release's checksum");
+        onProgress(5, 10);
+        onProgress(10, 10);
+        staged = offer;
+        return { version: offer.version };
+      },
+      apply: async () => { fullCalls.push("apply"); return ""; },
+    };
+  };
+  const applied = [];
+  const options = (extra) => ({
+    platform: "linux",
+    versionStore: true,
+    fetchImpl: githubStandIn(release).fetchImpl,
+    readCurrentVersion: () => "1.0.0",
+    prepareVersionUpdate: async () => ({ ok: false, outcome: "aborted", detail: "the running version does not answer" }),
+    applyVersionUpdate: async (_channel, given) => { applied.push(given); return { ok: true, outcome: "activated", applied: true }; },
+    relaunchApp: () => {},
+    ...extra,
+  });
+
+  // The version's own updater fails: the complete newer App comes instead, ready to restart into.
+  const rescued = serviceIn(directory, options({ fullUpdate: fullUpdate() }));
+  await rescued.check({ force: true });
+  const ready = await rescued.download();
+  assert.equal(ready.status, "ready", `the full update stands in (${ready.error})`);
+  assert.equal(ready.readyVersion, "1.2.0");
+  assert.equal(ready.error, null);
+  assert.deepEqual(fullCalls, ["available", "prepare"]);
+  await rescued.install();
+  assert.deepEqual(fullCalls, ["available", "prepare", "apply"], "Restart to update puts the new App in place");
+  assert.deepEqual(applied, [], "nothing of the failed version's updater runs again");
+
+  // No newer App to take: the failure is reported as it was.
+  fullCalls.length = 0;
+  const none = serviceIn(directory, options({ fullUpdate: fullUpdate(null) }));
+  await none.check({ force: true });
+  const failed = await none.download();
+  assert.equal(failed.status, "error");
+  assert.match(failed.error, /does not answer/);
+  // An older shell offers no full update at all; the same.
+  const older = serviceIn(directory, options());
+  await older.check({ force: true });
+  assert.equal((await older.download()).status, "error");
+  // The full update failing too: the version's own reason is what is shown.
+  const both = serviceIn(directory, options({ fullUpdate: fullUpdate(undefined, { failPrepare: true }) }));
+  await both.check({ force: true });
+  const bothFailed = await both.download();
+  assert.equal(bothFailed.status, "error");
+  assert.match(bothFailed.error, /does not answer/);
+
+  // A release that needs a newer App than this one: the full update, not an installer to open.
+  fullCalls.length = 0;
+  const newShell = serviceIn(directory, options({
+    fullUpdate: fullUpdate(),
+    prepareVersionUpdate: async () => ({ ok: true, outcome: "waiting_for_shell", reason: "waiting_for_shell",
+      detail: "1.1.0 needs a newer signed shell", applied: false }),
+  }));
+  await newShell.check({ force: true });
+  const shellReady = await newShell.download();
+  assert.equal(shellReady.status, "ready");
+  assert.equal(shellReady.installsInPlace, true);
+  assert.equal(shellReady.readyVersion, "1.2.0");
+
+  // Needing a newer App with none published yet, or failing to assemble it:
+  // never the complete installer, for an App that replaces itself.
+  const saved = [];
+  for (const [given, expected] of [[fullUpdate(null), "not-published"],
+    [fullUpdate(undefined, { failPrepare: true }), "error"]]) {
+    const waiting = serviceIn(directory, options({
+      fullUpdate: given,
+      chooseSavePath: async (name) => { saved.push(name); return null; },
+      prepareVersionUpdate: async () => ({ ok: true, outcome: "waiting_for_shell", reason: "waiting_for_shell",
+        detail: "1.1.0 needs a newer signed shell", applied: false }),
+    }));
+    await waiting.check({ force: true });
+    await waiting.download();
+    const again = await waiting.download();
+    assert.equal(again.status, expected);
+  }
+  assert.deepEqual(saved, [], "no installer is downloaded");
+
+  // Restart to update runs the prepared version's own updater.
+  applied.length = 0;
+  const handoff = serviceIn(directory, options({
+    prepareVersionUpdate: async () => ({ ok: true, outcome: "prepared", prepared: true, applied: false,
+      result: { outcome: "prepared", version: "20261201T120000Z-abcdef123456" } }),
+  }));
+  await handoff.check({ force: true });
+  await handoff.download();
+  await handoff.install();
+  assert.deepEqual(applied, [{ versionId: "20261201T120000Z-abcdef123456" }]);
 }
 
 async function checkChannel(directory) {

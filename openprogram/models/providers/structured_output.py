@@ -841,7 +841,7 @@ def _adapter_contract_matches(model: Any, capabilities: StructuredOutputCapabili
     if dialect == "anthropic":
         return provider == "anthropic" and base_url == "https://api.anthropic.com"
     if dialect == "google":
-        return provider == "google" and api == "google-generative-ai"
+        return provider in ("google", "google-vertex") and api == "google-generative-ai"
     if dialect == "bedrock":
         return provider == "amazon-bedrock" and api == "bedrock-converse-stream"
     return True

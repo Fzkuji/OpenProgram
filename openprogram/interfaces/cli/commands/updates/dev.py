@@ -18,15 +18,22 @@ def _cmd_dev(args) -> int:
                   f"at http://127.0.0.1:{instances.DEV_PORT}")
             return 0
         if args.dev_verb == "open":
+            session_id = getattr(args, "session", None)
+            if getattr(args, "app", False):
+                instances.open_dev_app(session_id)
+                suffix = f" at session {session_id}" if session_id else ""
+                print(f"opened {instances.DEV_APP_PATH}{suffix}")
+                return 0
             import subprocess
             import webbrowser
-            url = instances.auth_url()
+            url = instances.auth_url(session_id)
             # `open` hands the link to the default browser without echoing it.
             if sys.platform == "darwin":
                 subprocess.run(["open", url], check=True)
             else:
                 webbrowser.open(url)
-            print(f"opened the development instance, signed in (port {instances.DEV_PORT})")
+            suffix = f" at session {session_id}" if session_id else ""
+            print(f"opened the development instance, signed in (port {instances.DEV_PORT}){suffix}")
             return 0
         if args.dev_verb == "copy-models":
             result = instances.copy_models()
@@ -39,7 +46,7 @@ def _cmd_dev(args) -> int:
             print("restart the development worker to load them: openprogram --profile dev restart")
             return 0
         if args.dev_verb == "auth-url":
-            print(instances.auth_url())
+            print(instances.auth_url(getattr(args, "session", None)))
             return 0
         value = instances.status()
         if getattr(args, "json", False):

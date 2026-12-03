@@ -63,7 +63,7 @@ def _bound_chat(db: SessionDB, sid: str, channel: str = "wechat", *, alias_peer:
 
 
 def _run_turn(sid: str, source: str, **extra):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     fake_stream = make_delta_stream(REPLY_PARTS)
     orig_run = D._run_loop_blocking
@@ -297,7 +297,7 @@ def test_a_slow_channel_does_not_hold_the_turn(world):
 
     result["value"] = _Slow()
     _bound_chat(db, "local_slow", alias_peer="peer-9")
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     started = time.monotonic()
     with _patched_loop():
@@ -464,7 +464,7 @@ def test_a_reply_that_cannot_open_is_reported_once(world, monkeypatch, caplog):
 
 def test_an_app_turn_uploads_only_what_its_send_file_call_recorded(world, tmp_path, monkeypatch):
     from openprogram.interfaces.channels.delivery import _transport
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.state import attachments as att
     from openprogram.state.attachment_markers import format_marker
 
@@ -508,7 +508,7 @@ def _agent_kind(monkeypatch, always_on: bool) -> None:
 
 @pytest.mark.parametrize("always_on, expected", [(True, FLAT_REPLY), (False, RAW_REPLY)])
 def test_an_app_turn_in_a_bound_chat_flattens_only_for_an_always_on_agent(world, monkeypatch, always_on, expected):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     db, posted, _, _ = world
     _agent_kind(monkeypatch, always_on)

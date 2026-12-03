@@ -26,7 +26,7 @@ def test_an_armed_attempt_is_answered_once_and_never_while_paused(state):
 
 
 def test_only_an_attended_turn_the_owner_wrote_unlocks(state, monkeypatch):
-    from openprogram.runtime.agent import turn_request
+    from openprogram.runtime.agent.turns import request as turn_request
     from openprogram.runtime.permissions import identity
     monkeypatch.setattr(locked_use, "enabled", lambda: True)
     monkeypatch.setattr(locked_use, "_conversation", lambda: "chat")

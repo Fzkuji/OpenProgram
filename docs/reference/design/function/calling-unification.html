@@ -130,10 +130,10 @@ PROGRAM_ENTRIES = [researcher.research]</code></pre>
 <tr><th scope="row"><code translate="no">openprogram/programs/__init__.py</code></th><td><code translate="no">DEFAULT_TOOLS</code>, <code translate="no">TOOLSETS</code>, <code translate="no">agent_tools</code>, <code translate="no">apply_tool_policy</code>, <code translate="no">get_agent_tool</code>, <code translate="no">list_registered_agent_tools</code>, <code translate="no">list_available</code>; imports every subpackage so tools register</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/programs/tools/&lt;group&gt;/&lt;name&gt;/</code></th><td>One <code translate="no">@function</code> per leaf tool</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/programs/applications/*/__init__.py</code></th><td>Agent method modules</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/agent/agent_class.py</code></th><td><code translate="no">Agent</code>, method scopes, <code translate="no">method_options</code>, registration</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/agent/agent_method.py</code></th><td><code translate="no">MethodOptions</code>, execution, schema, registration</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/agent/call_state.py</code></th><td>Task-local call identity, runtime injection, cancellation hooks</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/agent/call_scope.py</code></th><td>Scope entry and exit, Context and DAG state</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/agent/core.py</code></th><td><code translate="no">Agent</code>, method scopes, <code translate="no">method_options</code>, registration</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/agent/methods.py</code></th><td><code translate="no">MethodOptions</code>, execution, schema, registration</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/agent/scopes/state.py</code></th><td>Task-local call identity, runtime injection, cancellation hooks</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/agent/scopes/call.py</code></th><td>Scope entry and exit, Context and DAG state</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/conversation/turn_runtime/</code></th><td><code translate="no">turn_context.py</code> installs deferred state; <code translate="no">loop_runner.py</code> resolves tools; layers 2 to 5, catalog block</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/agent/loop/streaming.py</code></th><td>Per-provider-call <code translate="no">split_tools_for_dispatch</code>: layer 6 enforcement</td></tr>
 </tbody>

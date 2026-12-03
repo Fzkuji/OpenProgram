@@ -69,7 +69,7 @@ def _no_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_cancel_session_executions_stops_a_channel_turn(tmp_path, monkeypatch) -> None:
     """The real canonical path a channel turn takes, with only the model faked."""
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.execution.run_control import cancel_session_executions
     from openprogram.state.store.session.session_store import SessionStore

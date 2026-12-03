@@ -2,13 +2,56 @@
 
 import { useEffect, useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useTranslation } from "@/lib/i18n";
 import { setShowBookmarksBar, showBookmarksBar, subscribeBrowserPrefs } from "@/lib/browser/browser-prefs";
 import { BrowserImportDialog } from "@/components/center-tabs/browser/browser-home-page";
+import { useSettingsData } from "@/lib/prefs/settings-cache";
+import type { FeaturesReport } from "@/lib/settings/optional-features";
+import { FEATURES_URL } from "@/lib/settings/settings-urls";
 import { SettingsHeading, SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
+
+/**
+ * The browsers found on this computer that the Agent can use with the user's
+ * sign-ins, from the Features report (/api/features): detected, not
+ * downloaded. Left out when none is found.
+ */
+function YourBrowsers() {
+  const { text } = useTranslation();
+  const browsers = useSettingsData<FeaturesReport>(FEATURES_URL)?.browsers ?? [];
+  if (!browsers.length) return null;
+  return (
+    <SettingsSection
+      title={text("Your browsers", "你的浏览器")}
+      description={text(
+        "Browsers found on this computer that the Agent can use with your sign-ins. Chrome and its relatives need the Playwright Extension.",
+        "在这台电脑上检测到、智能体可以带着你的登录状态使用的浏览器。Chrome 及同类浏览器需要安装 Playwright Extension。",
+      )}
+    >
+      {browsers.map((browser) => (
+        <SettingsRow key={browser.name} label={browser.label}>
+          {browser.ready ? (
+            <Badge variant="success">
+              {browser.engine === "chromium" ? text("Extension installed", "已安装扩展") : text("Ready", "可用")}
+            </Badge>
+          ) : <>
+            <Badge variant="secondary">{text("Extension not installed", "未安装扩展")}</Badge>
+            {browser.store_url ? (
+              <Button variant="elevated" asChild>
+                <a href={browser.store_url} target="_blank" rel="noopener noreferrer">
+                  {text("Get the extension", "安装扩展")}
+                </a>
+              </Button>
+            ) : null}
+          </>}
+        </SettingsRow>
+      ))}
+    </SettingsSection>
+  );
+}
 
 export function BrowserSettings() {
   const { t, text } = useTranslation();
@@ -50,8 +93,8 @@ export function BrowserSettings() {
     <SettingsPage
       title={t("settings.tab.browser")}
       description={text(
-        "The built-in browser's bookmarks bar, and importing and clearing its local data.",
-        "内置浏览器的书签栏，以及导入和清除它的本地数据。",
+        "The built-in browser's bookmarks bar, importing and clearing its local data, and your own browsers the Agent can use.",
+        "内置浏览器的书签栏、导入和清除它的本地数据，以及智能体可以使用的你自己的浏览器。",
       )}
     >
       <SettingsSection title={text("Display", "显示")}>
@@ -119,6 +162,8 @@ export function BrowserSettings() {
           </Button>
         </SettingsRow>
       </SettingsSection>
+
+      <YourBrowsers />
     </SettingsPage>
   );
 }

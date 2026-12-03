@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.context.session_database import SessionDB
 from openprogram.state.store.project.project_store import ProjectGit
 

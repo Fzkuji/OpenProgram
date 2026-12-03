@@ -47,11 +47,11 @@ openprogram logs tail runtime    # worker, runtime or ink</code></pre>
 <h2 id="providers">Providers</h2>
 <details id="no-provider">
 <summary>Provider not detected, or "No provider available"</summary>
-<pre translate="no"><code>openprogram providers            # credentials, environment keys included
+<pre translate="no"><code>openprogram providers            # saved credentials
 openprogram providers discover   # Codex, GitHub CLI and Qwen CLI sign-ins
 openprogram providers doctor     # expiry, refresh, cooldown, conflicts
 openprogram setup                # re-run the wizard</code></pre>
-<p>A key in the environment counts only when it is set where the service starts: <a href="GETTING_STARTED.html#env-key">Key already in your environment</a>.</p>
+<p>To add a key from the shell after first setup, see <a href="GETTING_STARTED.html#env-key">Key already in your environment</a>.</p>
 </details>
 <details>
 <summary>Several accounts or keys for one provider</summary>
@@ -89,7 +89,7 @@ openprogram setup                # re-run the wizard</code></pre>
 </details>
 <details>
 <summary>Why the release download is large</summary>
-<p>It includes managed Python and Playwright Chromium. It does not include PyTorch or EasyOCR. A normal install downloads no further product components.</p>
+<p>It includes managed Python. It does not include PyTorch, EasyOCR or a browser: <a href="../install/install.html#included-product-and-additional-extensions">What a release contains</a>.</p>
 </details>
 
 <h2 id="extending">Extending</h2>
@@ -99,7 +99,7 @@ openprogram setup                # re-run the wizard</code></pre>
 </details>
 <details id="browser-extensions">
 <summary>Chrome or Edge browser extensions</summary>
-<p>Not supported: store pages open as ordinary webpages, with no install button, CRX download, browser import or extension manager. Electron/Chromium supports only part of the Chrome Extensions API, and OpenProgram keeps no fork for it. The shipped Playwright Chromium is only an automation backend, not the Browser Pane.</p>
+<p>Not supported: store pages open as ordinary webpages, with no install button, CRX download, browser import or extension manager. Electron/Chromium supports only part of the Chrome Extensions API, and OpenProgram keeps no fork for it. The Chromium downloaded in Features is only an automation backend, not the Browser Pane.</p>
 <p>To extend OpenProgram itself: <a href="../capabilities/plugins.html">Plugins</a>, Skills, MCP servers, Programs or agent tools.</p>
 </details>
 

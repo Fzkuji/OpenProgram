@@ -39,7 +39,7 @@ class YouComProvider:
     def search(self, query: str, *, num_results: int = 8) -> list[SearchResult]:
         key = _resolve_key()
         if not key:
-            raise RuntimeError("YDC_API_KEY / YOU_API_KEY not set")
+            raise RuntimeError("No You.com key is configured. Add one in Settings > Search.")
         data = get_json(
             API_URL,
             headers={

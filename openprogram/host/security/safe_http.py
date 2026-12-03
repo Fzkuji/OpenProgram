@@ -189,12 +189,6 @@ _AUDITED_FIXED_ORIGINS = MappingProxyType(
                 "https://token-plan.cn-beijing.maas.aliyuncs.com",
             }
         ),
-        "provider.amazon_bedrock.sdk": frozenset(
-            {
-                "https://bedrock.us-east-1.amazonaws.com",
-                "https://bedrock-runtime.us-east-1.amazonaws.com",
-            }
-        ),
         "provider.oauth.fixed": frozenset(
             {
                 "https://accounts.google.com",
@@ -404,6 +398,12 @@ _SPECS = (
             max_decoded_body_bytes=512 * 1024 * 1024),
     _api("provider.fixed_api", URLTrustClass.FIXED_PUBLIC_SERVICE),
     _api("provider.configured_api", URLTrustClass.CONFIGURED_SERVICE),
+    # The gateway's native route: any request in a provider's own API at its
+    # configured host (models/gateway/native.py), its answer of any media
+    # kind streamed back while bytes keep coming.
+    replace(_api("provider.native_api", URLTrustClass.CONFIGURED_SERVICE),
+            allowed_methods=_ALL_METHODS - {"OPTIONS"}, accepted_mime_prefixes=_ANY_MIME,
+            max_decoded_body_bytes=128 * 1024 * 1024, deadline_covers_body=False),
     _api("provider.oauth.fixed", URLTrustClass.FIXED_PUBLIC_SERVICE),
     _api(
         "provider.google.sdk",
@@ -422,8 +422,8 @@ _SPECS = (
     ),
     _api(
         "provider.amazon_bedrock.sdk",
-        URLTrustClass.FIXED_PUBLIC_SERVICE,
-        sdk_disposition=SDKDisposition.DISABLED,
+        URLTrustClass.CONFIGURED_SERVICE,
+        sdk_disposition=SDKDisposition.INJECTED_TRANSPORT,
     ),
     _api(
         "mcp.configured.http",
@@ -822,6 +822,130 @@ def _observe(
         ))
 
 
+@dataclass
+class NetTiming:
+    """Where one request's time went up to its reply's headers, as a managed
+    transport saw it (ms, to a tenth; ``None`` for a part not seen).
+
+    ``dns`` is the policy check's name resolution, which the connection then
+    uses (no second lookup); none for an address or a name a forward proxy
+    resolves. ``connect`` and ``tls`` are the new connection's (``proxied``:
+    to the proxy, the tunnel's TLS after it); ``reused``: no connection was
+    made. ``send`` is writing the request, ``wait`` from the request written
+    to the reply's headers, ``head`` from the request's start to them.
+    ``pool`` is the wait for a connection beyond its dial (magpie
+    ``TryNet.Pool``): a WebSocket's handshake round trip, the socket being
+    the connection. ``started`` is the wall-clock time it began going out.
+    A request sent some other way than a managed transport (a WebSocket's
+    turn, botocore's) is timed by its sender and told with
+    :func:`tell_network`.
+    """
+
+    consumer: str
+    started: float
+    dns: float | None = None
+    connect: float | None = None
+    tls: float | None = None
+    pool: float | None = None
+    send: float | None = None
+    wait: float | None = None
+    head: float | None = None
+    reused: bool = False
+    proxied: bool = False
+
+
+NetObserver = Callable[[NetTiming], None]
+_net_observer: ContextVar[NetObserver | None] = ContextVar("safe_http_net_observer", default=None)
+
+
+@contextmanager
+def observing_network(observer: NetObserver) -> Iterator[None]:
+    """Tell ``observer`` where each request a managed transport, sync or
+    async, sends in this context (and the tasks and threads started from it
+    with its context) spent its time."""
+    token = _net_observer.set(observer)
+    try:
+        yield
+    finally:
+        _net_observer.reset(token)
+
+
+class _NetClock:
+    """The times httpcore's ``trace`` extension tells of one request."""
+
+    def __init__(self, consumer: str) -> None:
+        from time import time as wall
+        self.consumer = consumer
+        self.began = monotonic()
+        self.wall = wall()
+        self.dns: float | None = None
+        self.proxied = False
+        self.first: dict[str, float] = {}
+        self.last: dict[str, float] = {}
+
+    def trace(self, name: str, info: dict[str, Any]) -> None:
+        """httpcore's sync ``trace`` callback."""
+        now = monotonic()
+        self.first.setdefault(name, now)
+        self.last[name] = now
+
+    async def atrace(self, name: str, info: dict[str, Any]) -> None:
+        """httpcore's async ``trace`` callback."""
+        self.trace(name, info)
+
+    def checked(self, request: httpx.Request, decision: Any, since: float, policy_proxy: Any) -> None:
+        """The policy check that began at ``since`` is done: its name
+        resolution is the connection's (the socket opens to the addresses
+        it found), none for an address or a name a forward proxy resolves."""
+        host = (request.url.host or "").strip("[]")
+        literal = bool(re.fullmatch(r"[0-9.]+|[0-9a-fA-F:]+", host))
+        if not literal and not decision.requires_proxy:
+            self.dns = round((monotonic() - since) * 1000, 1)
+        self.proxied = bool(decision.requires_proxy or policy_proxy is not None)
+
+    def _span(self, start: str, end: str, *, first: bool = True) -> float | None:
+        a = (self.first if first else self.last).get(start)
+        b = self.last.get(end)
+        if a is None or b is None or b < a:
+            return None
+        return round((b - a) * 1000, 1)
+
+    def _at(self, suffix: str) -> str | None:
+        return next((n for n in self.last if n.endswith(suffix)), None)
+
+    def timing(self) -> NetTiming:
+        timing = NetTiming(consumer=self.consumer, started=self.wall, dns=self.dns, proxied=self.proxied,
+                           head=round((monotonic() - self.began) * 1000, 1))
+        timing.connect = self._span("connection.connect_tcp.started", "connection.connect_tcp.complete")
+        tls = sorted(n for n in self.last if n.endswith("start_tls.complete"))
+        if tls:
+            name = tls[-1].removesuffix(".complete")
+            timing.tls = self._span(name + ".started", name + ".complete", first=False)
+        timing.reused = "connection.connect_tcp.started" not in self.first
+        sent, wrote = self._at("send_request_headers.started"), self._at("send_request_body.complete")
+        heard = self._at("receive_response_headers.complete")
+        if sent and wrote:
+            timing.send = self._span(sent, wrote, first=False)
+        if wrote and heard:
+            timing.wait = self._span(wrote, heard, first=False)
+        return timing
+
+
+def _tell_network(observer: NetObserver, clock: _NetClock) -> None:
+    with contextlib.suppress(Exception):  # an observer never fails the request it watches
+        observer(clock.timing())
+
+
+def tell_network(timing: NetTiming) -> None:
+    """Tell this context's observer (:func:`observing_network`) of a request
+    its own sender timed: a Codex WebSocket's turn. None listening, nothing
+    happens."""
+    observer = _net_observer.get()
+    if observer is not None:
+        with contextlib.suppress(Exception):  # an observer never fails the request it watches
+            observer(timing)
+
+
 class _ManagedTransportBase:
     def __init__(
         self,
@@ -1111,20 +1235,31 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         observer = _request_observer.get()
+        net = _net_observer.get()
+        clock = _NetClock(self._consumer) if net is not None else None
         if observer is None:
-            return self._send(request)
+            response = self._send(request, clock)
+            if net is not None and clock is not None:
+                _tell_network(net, clock)
+            return response
         started = monotonic()
         try:
-            response = self._send(request)
+            response = self._send(request, clock)
         except BaseException as exc:
             _observe(observer, self._consumer, request, started, error=exc)
             raise
         _observe(observer, self._consumer, request, started, status=response.status_code)
+        if net is not None and clock is not None:
+            _tell_network(net, clock)
         return response
 
-    def _send(self, request: httpx.Request) -> httpx.Response:
+    def _send(self, request: httpx.Request, clock: _NetClock | None = None) -> httpx.Response:
+        checked = monotonic()
         decision = self._evaluate(request.method, str(request.url))
         headers, extensions = self._request_metadata(request, decision)
+        if clock is not None:
+            clock.checked(request, decision, checked, self._security.policy_proxy)
+            extensions["trace"] = clock.trace
         core_request = httpcore.Request(
             method=request.method,
             url=decision.normalized_url,
@@ -1133,6 +1268,8 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
             extensions=extensions,
         )
         pool = self._pool(decision)
+        if clock is not None and type(pool).__name__ in ("HTTPProxy", "SOCKSProxy"):
+            clock.proxied = True
         try:
             with _map_httpcore_exceptions():
                 response = pool.handle_request(core_request)
@@ -1242,20 +1379,31 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         observer = _request_observer.get()
+        net = _net_observer.get()
+        clock = _NetClock(self._consumer) if net is not None else None
         if observer is None:
-            return await self._send(request)
+            response = await self._send(request, clock)
+            if net is not None and clock is not None:
+                _tell_network(net, clock)
+            return response
         started = monotonic()
         try:
-            response = await self._send(request)
+            response = await self._send(request, clock)
         except BaseException as exc:
             _observe(observer, self._consumer, request, started, error=exc)
             raise
         _observe(observer, self._consumer, request, started, status=response.status_code)
+        if net is not None and clock is not None:
+            _tell_network(net, clock)
         return response
 
-    async def _send(self, request: httpx.Request) -> httpx.Response:
+    async def _send(self, request: httpx.Request, clock: _NetClock | None = None) -> httpx.Response:
+        checked = monotonic()
         decision = self._evaluate(request.method, str(request.url))
         headers, extensions = self._request_metadata(request, decision)
+        if clock is not None:
+            clock.checked(request, decision, checked, self._security.policy_proxy)
+            extensions["trace"] = clock.atrace
         core_request = httpcore.Request(
             method=request.method,
             url=decision.normalized_url,
@@ -1264,6 +1412,8 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
             extensions=extensions,
         )
         pool = self._pool(decision)
+        if clock is not None and type(pool).__name__ in ("AsyncHTTPProxy", "AsyncSOCKSProxy"):
+            clock.proxied = True
         try:
             with _map_httpcore_exceptions():
                 response = await pool.handle_async_request(core_request)
@@ -1842,4 +1992,5 @@ __all__ = [
     "require_active_sdk_transport",
     "safe_async_client",
     "safe_client",
+    "tell_network",
 ]

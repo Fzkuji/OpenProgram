@@ -121,11 +121,17 @@ def _unwire(record: dict[str, Any]) -> None:
 #: The desktop app (magpie desktopapp.go): installed and not opened yet, it
 #: has made no ~/.penguin. It reads the file again on its own, so no restart
 #: is offered for it: it is a sign Penguin is here, nothing more.
-APP = App("com.prismshadow.penguinharness", ("PenguinHarness.app",))
+APP = App("com.prismshadow.penguinharness", ("PenguinHarness.app",), win="PenguinHarness/PenguinHarness.exe", guid="8bb9acb7-2bdc-596b-9669-7b014ab1c47f")
 
 
 def _held() -> list[Path]:
     return app_bundles(APP)
+
+
+def _app() -> bool:
+    """The desktop app is installed here, on any system (magpie ``HasApp``)."""
+    from .desktop_apps import installed
+    return installed(APP)
 
 
 def agent() -> Agent:
@@ -134,7 +140,7 @@ def agent() -> Agent:
         kind="cli", protocol="openai-responses", bin="penguin", dir=lambda: root().parent, path=config_path,
         fields=[Field("model", "Model")], wire=_wire, unwire=_unwire, held_at=_held,
         # the desktop app makes no ~/.penguin until it is first opened
-        sign=lambda: bool(app_bundles(APP)),
+        sign=_app,
         # what disconnect leaves is put back byte for byte as Penguin wrote it
         before_copy=True,
     )

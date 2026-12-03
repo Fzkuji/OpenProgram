@@ -217,6 +217,42 @@ def test_optional_download_verifies_before_publish_and_cleans_temporary_files(tm
     assert not list(cache.parent.glob('.office-install-*'))
 
 
+def test_optional_download_reports_progress_and_a_stop_leaves_nothing(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    import pytest
+    import openprogram.programs.applications.office_editor.install as installer
+    source = make_office_pack(tmp_path / 'source')
+    content = io.BytesIO()
+    with zipfile.ZipFile(content, 'w') as archive:
+        for path in source.rglob('*'):
+            if path.is_file(): archive.writestr(path.relative_to(source).as_posix(), path.read_bytes())
+    data = content.getvalue()
+    cache = tmp_path / 'cache' / 'office'
+    monkeypatch.setattr(installer, 'prepared_office_cache', lambda: cache)
+    monkeypatch.setattr(installer, 'OFFICE_DOWNLOAD_BYTES', len(data))
+    monkeypatch.setattr(installer, 'OFFICE_ARCHIVE_SHA256', hashlib.sha256(data).hexdigest())
+    import httpx
+    monkeypatch.setattr(installer.safe_http, 'safe_client', lambda *a, **k: httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, content=data))))
+
+    class Stop(BaseException):
+        pass
+
+    def stop(fraction):
+        raise Stop()
+    with pytest.raises(Stop):
+        installer.download_office_pack(stop)
+    assert not (cache / 'current.json').exists()
+    assert not list(cache.parent.glob('.office-install-*'))
+
+    seen = []
+    assert installer.download_office_pack(seen.append).available
+    # The download fills the bar up to its share, unpacking the rest; it never goes back.
+    assert seen == sorted(seen) and seen[-1] == 1.0
+    assert installer.DOWNLOAD_SHARE in seen
+
+
 def test_optional_download_rejects_traversal_before_install(tmp_path, monkeypatch):
     import io
     import zipfile

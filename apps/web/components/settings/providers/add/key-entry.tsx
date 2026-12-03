@@ -50,9 +50,10 @@ type Outcome =
 /** A link out of the app (a console, a billing page) as the kit's link Button. */
 export function ExternalLinkButton({ href, children }: { href: string; children: React.ReactNode }) {
   return (
-    <Button asChild variant="link" size="xs" className="h-auto px-0">
-      <a href={href} target="_blank" rel="noopener noreferrer">
-        {children}<ExternalLink data-icon="inline-end" aria-hidden="true" />
+    <Button asChild variant="link" size="xs" className="h-auto min-w-0 max-w-full shrink px-0">
+      <a href={href} target="_blank" rel="noopener noreferrer" title={typeof children === "string" ? children : undefined}>
+        <span className="min-w-0 truncate">{children}</span>
+        <ExternalLink data-icon="inline-end" aria-hidden="true" className="shrink-0" />
       </a>
     </Button>
   );
@@ -99,7 +100,12 @@ export function CheckLine({
       return row(<Badge variant="success"><CheckIcon aria-hidden="true" />{[text("Key works", "密钥可用"), ...parts].join(" · ")}</Badge>);
     }
     case "unverified":
-      return row(<Badge variant="secondary"><CheckIcon aria-hidden="true" />{saved ? text("Key saved · not verified", "密钥已保存 · 未能验证") : text("Key not verified", "未能验证密钥")}</Badge>);
+      return row(
+        <Badge variant="secondary" title={check.detail ?? undefined}>
+          {saved ? <CheckIcon aria-hidden="true" /> : <AlertTriangle aria-hidden="true" />}
+          {saved ? text("Key saved · not verified", "密钥已保存 · 未能验证") : text("Key not verified", "未能验证密钥")}
+        </Badge>,
+      );
     case "not_configured":
       return row(<Badge variant="secondary"><AlertTriangle aria-hidden="true" />{text("Provider not set up here · key not checked", "这里未设置该服务商 · 未检查密钥")}</Badge>);
     case "no_credit":
@@ -337,8 +343,10 @@ export function KeyEntry({
         onKeyDown={(e) => { if (e.key === "Enter") void submit(e.currentTarget.value); }}
       />
       {consoleUrl ? (
-        <FieldDescription>
-          {text("From ", "在 ")}<ExternalLinkButton href={consoleUrl}>{shortUrl(consoleUrl)}</ExternalLinkButton>{text("", " 创建")}
+        <FieldDescription className="flex min-w-0 items-center gap-1">
+          <span className="shrink-0">{text("From", "在")}</span>
+          <ExternalLinkButton href={consoleUrl}>{shortUrl(consoleUrl)}</ExternalLinkButton>
+          {text("", "创建") ? <span className="shrink-0">{text("", "创建")}</span> : null}
         </FieldDescription>
       ) : null}
       {busy ? (

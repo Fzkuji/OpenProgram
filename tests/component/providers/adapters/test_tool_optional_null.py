@@ -49,6 +49,8 @@ def test_optional_null_uses_default_and_required_null_is_invalid(kind):
     value = {"type": kind}
     if kind == "object":
         value["properties"] = {}  # Fixed object; anonymous objects are dynamic mappings.
+    if kind == "array":
+        value["items"] = {"type": "string"}  # Strict arrays declare their element schema.
     schema = {"type": "object", "properties": {"value": value}}
     assert _validate(schema, {"value": None}) == {}
     schema["required"] = ["value"]

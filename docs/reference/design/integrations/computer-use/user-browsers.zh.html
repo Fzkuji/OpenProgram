@@ -20,6 +20,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">决定</th><th scope="col">原因</th></tr></thead>
 <tbody>
+<tr><th scope="row">设置里列出每个浏览器和扩展是否装好</th><td><code translate="no">extension.status()</code> 列出这台电脑上找到的浏览器；Chromium 浏览器的资料夹里有扩展目录就算就绪，只读磁盘，不启动浏览器。<strong>设置 &gt; 浏览器</strong>显示这些行，没装扩展的浏览器带一个去商店的链接，不必等某次操作失败才知道。</td></tr>
 <tr><th scope="row">所有 Chromium 系浏览器都走 Playwright Extension</th><td>这个扩展在 Chrome 应用商店上，Brave、Vivaldi、Opera、Arc 和 Chromium 都从那里安装。一种通道只需一套动作映射和一套 ref。</td></tr>
 <tr><th scope="row">没有 Playwright 渠道的浏览器用可执行文件指定，并设 <code translate="no">PWTEST_EXTENSION_USER_DATA_DIR</code></th><td>Playwright MCP 0.0.79 只认 Chrome 和 Edge 的渠道。给了 <code translate="no">--executable-path</code> 时，它只能通过这个变量找到装了扩展的配置文件，并据此加上 <code translate="no">--user-data-dir</code> 和 <code translate="no">--profile-directory</code>；不设的话，连接页会在没有扩展的配置文件里打开。</td></tr>
 <tr><th scope="row">Safari 用 AppleScript，不用 WebKit 或 <code translate="no">safaridriver</code></th><td>Playwright 的 WebKit 不是用户的 Safari，没有他们的登录状态。<code translate="no">safaridriver</code> 驱动一个单独的自动化窗口，会把用户锁在外面，也不留状态。Apple 事件能到达用户自己的标签页，<code translate="no">do JavaScript</code> 在里面运行页面层。</td></tr>
@@ -33,6 +34,7 @@
 <tr><th scope="row">Safari 和 Firefox 共用一个页面层</th><td>两种通道都没有 Playwright 的快照。<code translate="no">script_page.py</code> 注入一个脚本，写出与 Playwright 相同的大纲（角色、名称、<code translate="no">[ref=eN]</code>）并按这些 ref 操作，复用内置浏览器的指针、悬停、滚动、插入和字段脚本，指南和模型在哪里看到的都是同一种格式。</td></tr>
 <tr><th scope="row">ref 存在页面上的 <code translate="no">WeakMap</code> 里</th><td>ref 要在调用之间保留，又不能标记 DOM。<code translate="no">window.__openprogram</code> 把 ref 映射到 <code translate="no">WeakRef</code>、把元素映射到 ref，页面删掉的节点会被释放，它的 ref 返回 <code translate="no">ELEMENT_GONE</code>；导航后重新开始。</td></tr>
 <tr><th scope="row">只对前台标签页用真实输入</th><td>BiDi 输入以可信事件送达页面，但要求标签页可见；Safari 没有经 Apple 事件的输入。后台标签页由页面层发合成事件（输入、Enter 提交表单、Tab 移动焦点、Backspace 和 Delete），所以选标签页从不改变用户看到的东西。</td></tr>
+<tr><th scope="row">Chromium 系浏览器里的上传在页面内完成</th><td>点上传按钮会弹出浏览器自己的文件框，回答之前扩展一直被卡住；而且除非用户给扩展开了“访问文件网址”，Chrome 会拒绝扩展的回答（<code translate="no">DOM.setFileInputFiles</code>: "Not allowed"）。所以 <code translate="no">upload_file</code> 不点任何东西：OpenProgram 读出文件，由页面脚本放进文件框（元素本身、它的 label 指向的框、上传按钮周围唯一的框，或第 <code translate="no">n</code> 个框），再触发 <code translate="no">change</code>。</td></tr>
 <tr><th scope="row">应用名不区分大小写，浏览器简称是别名</th><td>模型写 <code translate="no">chrome</code> 或 <code translate="no">Safari</code> 的次数不比写完整名少。<code translate="no">type="window"</code> 的匹配在各平台上本来就不区分大小写；macOS 在精确匹配失败后还会映射简称（<code translate="no">chrome</code> 到 Google Chrome，<code translate="no">edge</code> 到 Microsoft Edge 等）。</td></tr>
 </tbody>
 </table>

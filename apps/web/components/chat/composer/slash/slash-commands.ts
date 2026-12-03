@@ -53,12 +53,33 @@ export interface SlashCommand {
   run: (rest: string, ctx: SlashContext) => boolean;
 }
 
-/** What a submit did with a slash command: ran it, or recognised it but
- *  could not run it (the draft stays). `null`: the text names no command. */
-export type SlashOutcome = "ran" | "failed" | null;
+/** What a submit did with a slash command: ran it, ran it and wrote the box
+ *  itself ("filled": that text stays), or recognised it but could not run it
+ *  (the draft stays). `null`: the text names no command. */
+export type SlashOutcome = "ran" | "filled" | "failed" | null;
 
-const startFirst = () =>
-  showToast(translateText("Start a conversation first", "先开始一段对话再执行此命令"), { tone: "warn" });
+/** Warn and keep the draft: a command that cannot run returns false, so the
+ *  text stays in the box to fix (use-slash-menu.ts → "failed"). */
+const refuse = (en: string, zh: string): false => {
+  showToast(translateText(en, zh), { tone: "warn" });
+  return false;
+};
+
+const startFirst = () => refuse("Start a conversation first", "先开始一段对话再执行此命令");
+
+/** The prompt of `/task [--clean|--inherit] [--async|--sync] [label]: prompt`,
+ *  read as the server reads it (interfaces/server/chat_input.py): flags first,
+ *  then the text after the first `:`, or all of it when there is none. */
+export function taskPrompt(rest: string): string {
+  let text = rest.trim();
+  for (;;) {
+    const flag = /^--(clean|inherit|async|sync)(?=$|\s|:)/i.exec(text);
+    if (!flag) break;
+    text = text.slice(flag[0].length).trimStart();
+  }
+  const colon = text.indexOf(":");
+  return (colon >= 0 ? text.slice(colon + 1) : text).trim();
+}
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {
@@ -68,10 +89,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       "Summarise older history; keep recent N tokens verbatim (default: window-adaptive)",
     needsIdle: true,
     run(rest, { sessionId, send }) {
-      if (!sessionId) {
-        startFirst();
-        return true;
-      }
+      if (!sessionId) return startFirst();
       const n = parseInt(rest.trim(), 10);
       return send({
         action: "compact",
@@ -122,10 +140,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       "Name the current branch (this conversation's head). No name = "
       + "let the model summarise one",
     run(rest, { sessionId, send }) {
-      if (!sessionId) {
-        startFirst();
-        return true;
-      }
+      if (!sessionId) return startFirst();
       // A branch in this DAG IS a named leaf — there is no separate
       // "create" step, a fork happens when a turn is written off a
       // non-tip node. So naming the active head is what "/branch" means;
@@ -144,7 +159,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     description: "Run a registered skill by name",
     run(rest, { sendChat }) {
       const name = rest.trim();
-      if (!name) return true;
+      if (!name) return refuse("Name a skill: /skill <name>", "请写上 Skill 名称：/skill <名称>");
       return sendChat(`/skill ${name}`);
     },
   },
@@ -168,7 +183,10 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       + "Without --async this blocks until the spawned agent "
       + "finishes (legacy behaviour).",
     run(rest, { sendChat }) {
-      return sendChat("/task " + rest);
+      if (!taskPrompt(rest)) {
+        return refuse("Write what the task should do: /task [label]: <prompt>", "请写上任务内容：/task [标签]: <内容>");
+      }
+      return sendChat("/task " + rest.trim());
     },
   },
   {
@@ -203,13 +221,9 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     description: "Go back to an earlier message: pick it from a list",
     ignoredWhileBusy: true,
     run(rest, { sessionId }) {
-      if (!sessionId) {
-        startFirst();
-        return true;
-      }
+      if (!sessionId) return startFirst();
       if (rest.trim()) {
-        showToast(translateText("/rewind takes no arguments. Send it alone and pick a message.", "/rewind 不带参数，直接发送后选择消息。"), { tone: "warn" });
-        return true;
+        return refuse("/rewind takes no arguments. Send it alone and pick a message.", "/rewind 不带参数，直接发送后选择消息。");
       }
       void openRewindPicker(sessionId);
       return true;

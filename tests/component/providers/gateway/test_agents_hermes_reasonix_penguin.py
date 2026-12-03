@@ -114,13 +114,12 @@ def test_hermes_profiles(home, registry) -> None:
     (root / "active_profile").unlink()
 
     agent = hermes.agent()
-    assert [(f.key, f.label, f.quiet) for f in agent.fields] == [
-        ("model", "Model", False), ("effort", "Effort", True), ("profile:coder", "Coder Bot", True),
-        ("profile:u5c0f-u52a9-u624b", "小助手", True)]
+    assert [(f.key, f.label, f.quiet) for f in agent.fields] == [("model", "Model", False), ("effort", "Effort", True)]
     assert hermes.agent().id == "hermes"
 
-    engine.connect("hermes", {"model": "deepseek/pro", "profile:coder": "deepseek/flash"})
-    assert yaml.safe_load(coder.read_text())["model"] == {"default": "deepseek/flash", "provider": "openprogram"}
+    # every other bot is offered the gateway's models and keeps its own (its own row picks one)
+    engine.connect("hermes", {"model": "deepseek/pro"})
+    assert yaml.safe_load(coder.read_text())["model"] == {"default": "gpt-9", "provider": "openai"}
     other = yaml.safe_load(bot.read_text())
     assert other["model"] == {"default": "x"} and other["providers"]["openprogram"]["models"]
     assert yaml.safe_load(main.read_text())["model"]["provider"] == "openprogram"
@@ -171,7 +170,7 @@ def test_reasonix_gateway_and_restore(home, registry) -> None:
     ours = cfg["providers"][1]
     assert ours["name"] == "openprogram" and ours["kind"] == "openai" and ours["default"] == "deepseek/flash"
     assert ours["base_url"] == "http://127.0.0.1:18100/gateway/openai/v1" and ours["no_proxy"] is True
-    assert ours["model_overrides"]["deepseek/pro"] == {"supported_efforts": ["high", "max"], "context_window": 128000,
+    assert ours["model_overrides"]["deepseek/pro"] == {"supported_efforts": ["none", "high", "max"], "context_window": 128000,
                                                         "max_output_tokens": 128000}
     assert ours["model_overrides"]["deepseek/flash"] == {"reasoning_protocol": "none", "vision": True}
     assert cfg["desktop"]["provider_access"] == ["native", "openprogram"]
@@ -380,7 +379,7 @@ def test_hermes_bots_follow_the_model_and_come_back(home, registry) -> None:
     assert doc["providers"] == {"moonshot": {"base_url": "https://m"}}
     assert yaml.safe_load(mine.read_text()) == {"model": {"default": "gpt-9", "provider": "openai"}}
     assert yaml.safe_load(empty.read_text()) == {"agent": {"max_turns": 3}}
-    assert stash.agents() == [] and str(copy) in stash.entry("hermes#off")
+    assert stash.agents() == [] and str(copy) in stash.entry("hermes#.off")
 
     # connecting again puts back the bots nothing changed since
     doc = yaml.safe_load(own.read_text())
@@ -389,7 +388,7 @@ def test_hermes_bots_follow_the_model_and_come_back(home, registry) -> None:
     engine.connect("hermes", {"model": "deepseek/flash"})
     assert yaml.safe_load(copy.read_text())["model"] == {"default": "deepseek/pro", "provider": "openprogram"}
     assert yaml.safe_load(own.read_text())["model"] == {"default": "glm-5", "provider": "zai"}
-    assert stash.entry("hermes#off") is None
+    assert stash.entry("hermes#.off") is None
     engine.disconnect("hermes")
 
 
@@ -438,7 +437,7 @@ def test_reasonix_keeps_providers_the_user_added(home, registry) -> None:
 def test_reasonix_effort(home, registry) -> None:
     from openprogram.models.gateway.agents import engine, reasonix
     path = write(home / ".reasonix" / "config.toml", REASONIX)
-    assert reasonix.effort_choices({"model": "deepseek/pro"}) == ["auto", "high", "max"]
+    assert reasonix.effort_choices({"model": "deepseek/pro"}) == ["auto", "none", "high", "max"]
     assert reasonix.effort_choices({"model": "deepseek/flash"}) == []
     engine.connect("reasonix", {"model": "deepseek/pro", "effort": "max"})
     assert tomllib.loads(path.read_text())["providers"][1]["effort"] == "max"

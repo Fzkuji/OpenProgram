@@ -37,6 +37,21 @@ class FunctionCompatibilityError(FunctionSuspended):
     """Saved execution cannot safely use the requested code or inputs."""
 
 
+_agent_base_type: type | None = None
+
+
+def register_agent_base(cls: type) -> None:
+    """Register the Agent base class so snapshots can check/restore receivers without cycling."""
+    global _agent_base_type
+    _agent_base_type = cls
+
+
+def _agent_base() -> type:
+    if _agent_base_type is None:
+        raise RuntimeError("Agent base class has not been registered in durable_steps")
+    return _agent_base_type
+
+
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -258,8 +273,7 @@ def _snapshot(fn):
     receiver_ids = {}
 
     def capture_receiver(owner, source):
-        from openprogram.runtime.agent.agent_class import Agent
-        if not isinstance(owner, Agent):
+        if not isinstance(owner, _agent_base()):
             raise FunctionCompatibilityError("Durable bound methods require an Agent receiver")
         if id(owner) not in receiver_ids:
             identity = f"receiver-{len(receivers)}"
@@ -444,15 +458,15 @@ def _restore(snapshot):
         if "bound_method" in item:
             identity = item["receiver"]
             if identity not in restored_receivers:
-                from openprogram.runtime.agent.agent_class import Agent
-                from openprogram.runtime.agent.call_state import _current_runtime
+                from openprogram.runtime.agent.scopes.state import _current_runtime
                 from openprogram.runtime.context import Context
+                base = _agent_base()
                 record = snapshot["receivers"][identity]
                 methods = {name: restore(source) for name, source in record["methods"].items()}
-                retained_type = type("RetainedAgent", (Agent,), methods)
+                retained_type = type("RetainedAgent", (base,), methods)
                 receiver = object.__new__(retained_type)
-                Agent.__init__(receiver, **record["configuration"],
-                               runtime=_current_runtime.get(), context=Context.current())
+                base.__init__(receiver, **record["configuration"],
+                              runtime=_current_runtime.get(), context=Context.current())
                 receiver.__dict__.update(json.loads(_json(record["state"])))
                 restored_receivers[identity] = receiver
             return types.MethodType(restore(item["bound_method"]), restored_receivers[identity])
@@ -676,17 +690,27 @@ def function_execution(
 def request_incompatible_pause(store, execution_id, attempt_id, service=None):
     """Stop an execution whose saved progress cannot continue with this code."""
     import asyncio
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
 
     current = store.get_execution(execution_id)
     if current.status.value != "running":
         return
     control = service or RuntimeControlService(store, AttemptStore(store), DriverRegistry())
-    asyncio.run(control.request_pause(
+    coro = control.request_pause(
         command_id="function-incompatible-" + attempt_id,
         execution_id=execution_id,
         expected_version=current.status_version,
         actor={"surface": "function", "reason": "function_incompatible"},
-    ))
+    )
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(coro)
+        return
+    ctx = contextvars.copy_context()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(ctx.run, asyncio.run, coro).result()
 
 
 def _publish_pause(store, context, attempt_id, generation, call_key, policy):
@@ -742,8 +766,7 @@ def invoke(fn, name, args, kwargs):
         return _invoke(fn, name, args, kwargs, revision=revision())
     fn = _source_callable(fn)
     if inspect.isfunction(fn) and args:
-        from openprogram.runtime.agent.agent_class import Agent
-        if isinstance(args[0], Agent):
+        if isinstance(args[0], _agent_base()):
             fn = types.MethodType(fn, args[0])
             args = args[1:]
     if inspect.ismethod(fn):
@@ -900,6 +923,7 @@ def parallel(branches):
     Each value is ``(function, positional_args, keyword_args)``. Branch names
     and admission order are stable; completion order does not define identity.
     """
+    import contextvars
     from concurrent.futures import ThreadPoolExecutor
 
     context = _current.get()
@@ -937,7 +961,10 @@ def parallel(branches):
             _current.reset(token)
 
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(prepared)))) as pool:
-        futures = [(item[0], pool.submit(run, item)) for item in prepared]
+        futures = [
+            (item[0], pool.submit(contextvars.copy_context().run, run, item))
+            for item in prepared
+        ]
         results = {}
         failure = None
         for name, future in futures:

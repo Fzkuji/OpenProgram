@@ -64,7 +64,8 @@
 <tr><th scope="row">标准 <code translate="no">/v1/models</code></th><td><code translate="no">listing/fetchers/openai_compat.py</code></td></tr>
 <tr><th scope="row">Anthropic，带每模型能力</th><td><code translate="no">adapters/anthropic/list_models.py</code></td></tr>
 <tr><th scope="row">账号级私有</th><td><code translate="no">adapters/openai_codex/list_models.py</code>、<code translate="no">xai_subscription/list_models.py</code></td></tr>
-<tr><th scope="row">厂商专用</th><td><code translate="no">google</code>（query key）、<code translate="no">amazon_bedrock</code>（SigV4）、<code translate="no">github_copilot</code>（session bearer）、<code translate="no">deepseek</code>（只有 id，后补全）</td></tr>
+<tr><th scope="row">厂商专用</th><td><code translate="no">google</code>（query key）、<code translate="no">amazon_bedrock</code> 和 <code translate="no">amazon_bedrock_mantle</code>（Bedrock API 密钥，没有时用 SigV4）、<code translate="no">github_copilot</code>（session bearer）、<code translate="no">deepseek</code>（只有 id，后补全）</td></tr>
+<tr><th scope="row">另一台电脑的 OpenProgram</th><td><code translate="no">catalog/remote_port.py</code> 的 <code translate="no">fetch_models</code>：它网关上已启用的模型，每个保留 <code translate="no">api</code>、<code translate="no">base_url</code> 和 <code translate="no">remote_via</code>；全部收入，本机关掉的除外（<a href="../../integrations/model-gateway.zh.html#remote">远程 OpenProgram</a>）</td></tr>
 </tbody>
 </table>
 <p class="note">接口不标准的供应商在目录里放 <code translate="no">list_models.py</code>，暴露 <code translate="no">fetch(provider_id, timeout)</code>；<code translate="no">_load_fetcher</code> 按目录名导入，不用集中修改。成功：带 id 和 name 的 <code translate="no">list[dict]</code>。失败：<code translate="no">{"error": …}</code>。<code translate="no">fetch_and_normalize</code> 是唯一的规范化点。</p>

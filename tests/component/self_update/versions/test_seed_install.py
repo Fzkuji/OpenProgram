@@ -245,3 +245,147 @@ def test_the_thin_build_ships_the_shell_and_the_seed_only():
     assert build["files"] == ["shell/**"]
     assert build["extraResources"] == [{"from": "build/seed", "to": "seed", "filter": ["**/*"]}]
     assert "afterPack" not in build
+
+
+build_seed = _load(RELEASE / "build-seed.py", "build_seed")
+_AUTHOR = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def _git_out(repository, *arguments):
+    done = subprocess.run(["git", "-C", str(repository), *arguments], capture_output=True, text=True, check=True,
+                          env={**os.environ, **_AUTHOR})
+    return done.stdout.strip()
+
+
+def _published(source, text):
+    """A commit on GitHub's line, as a release's seed carries it."""
+    (source / "app.py").write_text(text, encoding="utf-8")
+    _git_out(source, "add", "app.py")
+    _git_out(source, "commit", "--quiet", "-m", text)
+    return _git_out(source, "rev-parse", "HEAD")
+
+
+def _seed(tmp_path, source, commit, version):
+    seed = tmp_path / f"seed-{version}"
+    seed.mkdir()
+    build_seed._bundle_tip(source, commit, seed / "repo.bundle")
+    manifest = {"version": version, "base": BASE, "commit": commit, "built_root": "/built"}
+    (seed / "seed.json").write_text(json.dumps(manifest))
+    return seed, manifest
+
+
+def _store_from_first_release(tmp_path):
+    source = tmp_path / "github"
+    source.mkdir()
+    _git_out(source, "init", "--quiet")
+    first = _published(source, "one\n")
+    seed, manifest = _seed(tmp_path, source, first, "v1")
+    root = tmp_path / "runtime"
+    (root / "bases" / BASE).mkdir(parents=True)
+    install_seed.create_repository(seed, root, manifest)
+    return source, root
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("own_commit", [False, True])
+def test_a_newer_app_adds_its_code_to_the_official_line(tmp_path, own_commit):
+    source, root = _store_from_first_release(tmp_path)
+    repository = root / "repo"
+    old_release = _git_out(repository, "rev-parse", "refs/heads/release")
+    if own_commit:
+        worktree = tmp_path / "work"
+        _git_out(repository, "worktree", "add", "--quiet", str(worktree), "local")
+        (worktree / "mine.txt").write_text("mine\n")
+        _git_out(worktree, "add", "mine.txt")
+        _git_out(worktree, "commit", "--quiet", "-m", "mine")
+    old_local = _git_out(repository, "rev-parse", "refs/heads/local")
+
+    second = _published(source, "two\n")
+    seed, manifest = _seed(tmp_path, source, second, "v2")
+    install_seed.import_into_repository(seed, root, manifest)
+
+    assert _git_out(repository, "rev-parse", "refs/openprogram/version/v2") == second
+    release = _git_out(repository, "rev-parse", "refs/heads/release")
+    assert _git_out(repository, "rev-parse", f"{release}^{{tree}}") == _git_out(repository, "rev-parse", f"{second}^{{tree}}")
+    assert _git_out(repository, "rev-parse", f"{release}^") == old_release, "one official line, as updates keep it"
+    assert _git_out(repository, "rev-parse", f"refs/openprogram/official/{second}") == release
+    local = _git_out(repository, "rev-parse", "refs/heads/local")
+    if own_commit:
+        assert local == old_local, "the owner's commits stay where they are"
+        assert _git_out(repository, "log", "--format=%s", f"{release}..{local}") == "mine", "and replay onto the next update"
+    else:
+        assert local == release
+
+    # Done twice (an interrupted start runs it again), nothing moves.
+    install_seed.import_into_repository(seed, root, manifest)
+    assert _git_out(repository, "rev-parse", "refs/heads/release") == release
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_adopting_needs_a_store_and_leaves_the_pointer(tmp_path):
+    source, root = _store_from_first_release(tmp_path)
+    second = _published(source, "two\n")
+    seed, manifest = _seed(tmp_path, source, second, "v2")
+    with pytest.raises(install_seed.SeedError, match="no version store"):
+        install_seed.adopt(seed, root, unpack=False)
+    layout = make_layout(root)
+    make_version(layout, "v1")
+    point_at(layout, "v1")
+    before = layout.pointer.read_bytes()
+    with pytest.raises(install_seed.SeedError, match="did not unpack"):
+        install_seed.adopt(seed, root, unpack=False)
+    assert layout.pointer.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links in the sealed version")
+def test_the_sealed_copies_a_seed_leaves_out_are_made_from_the_unpacked_files(tmp_path):
+    import zipfile
+
+    layout = make_layout(tmp_path / "runtime")
+    version_dir = make_version(layout, "v1")
+    sha = json.loads((version_dir / "version.json").read_text())["frontend_sha"]
+    shipped = {}
+    for archive in (version_dir / "pristine.zip", layout.frontends / f"{sha}.zip"):
+        with zipfile.ZipFile(archive) as opened:
+            shipped[archive.name] = {info.filename: (opened.read(info), info.external_attr) for info in opened.infolist()}
+        archive.unlink()
+
+    install_seed.write_pristine(layout.root, "v1")
+
+    for archive in (version_dir / "pristine.zip", layout.frontends / f"{sha}.zip"):
+        with zipfile.ZipFile(archive) as opened:
+            made = {info.filename: (opened.read(info), info.external_attr) for info in opened.infolist()}
+        assert made == shipped[archive.name], archive.name
+    # Run again (an interrupted start), nothing is rewritten.
+    before = (version_dir / "pristine.zip").stat().st_mtime_ns
+    install_seed.write_pristine(layout.root, "v1")
+    assert (version_dir / "pristine.zip").stat().st_mtime_ns == before
+
+    # A web app that differs from its seal stops the install.
+    (layout.frontends / f"{sha}.zip").unlink()
+    bundle = next(version_dir.glob("venv/lib/*/site-packages/openprogram/interfaces/server/_frontend"))
+    (bundle / "index.html").write_text("<html>damaged</html>\n")
+    with pytest.raises(install_seed.SeedError, match="does not match its seal"):
+        install_seed.write_pristine(layout.root, "v1")
+
+
+def test_a_seed_carries_no_sealed_copies(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(build_seed, "_pack", lambda archive, root, members, compression, exclude=(): calls.append(
+        (archive.name, members, exclude)))
+    monkeypatch.setattr(build_seed, "_bundle_tip", lambda *arguments: None)
+    root = tmp_path / "store"
+    (root / "versions" / "v1").mkdir(parents=True)
+    (root / "versions" / "v1" / "version.json").write_text(json.dumps({"base": BASE, "commit": "a" * 40,
+                                                                      "frontend_sha": "f" * 64}))
+    (root / "pristine-frontend").mkdir()
+    (root / "pristine-frontend" / f"{'f' * 64}.zip").write_bytes(b"zip")
+    launcher = tmp_path / "openprogram-launcher"
+    launcher.write_bytes(b"")
+    compat = tmp_path / "compat.json"
+    compat.write_text(json.dumps({"min": 1, "max": 1}))
+    arguments = build_seed.argparse.Namespace(
+        root=root, version="v1", repository=tmp_path, ref="HEAD", launcher=launcher, helper=None, compat=compat,
+        output=tmp_path / "seed", compression="zst", sign_identity=None)
+    build_seed.build(arguments)
+    assert calls[1] == ("version.tar.zst", ["versions/v1"], ("versions/v1/pristine.zip",))

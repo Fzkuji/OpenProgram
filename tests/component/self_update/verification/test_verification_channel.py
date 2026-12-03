@@ -21,7 +21,7 @@ def verifier(store_fixture, live, monkeypatch, request):
     from openprogram.runtime.permissions import authority
     from openprogram.runtime.conversation.turn_runtime import TurnResult
     from openprogram.runtime.jobs.runner import JobRunner
-    from openprogram.runtime.agent.turn_request import (
+    from openprogram.runtime.agent.turns.request import (
         set_turn_request,
         reset_turn_request,
     )

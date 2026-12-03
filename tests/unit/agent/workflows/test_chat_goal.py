@@ -10,7 +10,7 @@ def test_chat_runtime_keeps_goal_tool_membership_on_approval_resume(monkeypatch,
     from openprogram.runtime.conversation import turn_runtime as dispatcher
     from openprogram.runtime.execution.admission_input.runtime_contract import validate_runtime_contract
     from openprogram.runtime.conversation.turn_runtime import loop_runner
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.models.providers.types import AgentTool
     from openprogram.models.providers.types import Model
 
@@ -38,7 +38,7 @@ def test_chat_runtime_keeps_saved_tools_when_live_catalog_grows(monkeypatch):
     from openprogram.runtime.conversation import turn_runtime as dispatcher
     from openprogram.runtime.execution.admission_input.runtime_contract import validate_runtime_contract
     from openprogram.runtime.conversation.turn_runtime import loop_runner
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.models.providers.types import AgentTool
     from openprogram.models.providers.types import Model
 
@@ -73,7 +73,7 @@ def test_chat_runtime_keeps_saved_tools_when_live_catalog_grows(monkeypatch):
 def test_live_tool_visibility_preserves_execution_contract(monkeypatch):
     from openprogram.runtime.permissions.approvals.lifecycle import wrap_live_permission
     from openprogram.runtime.permissions.authority import owner_authority
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions.modes import PermissionRules
     from openprogram.models.providers.types import AgentTool
     rules = PermissionRules(deny=[])
@@ -237,7 +237,7 @@ def test_resume_sends_its_continuation_unmarked(session, monkeypatch):
 
 
 def test_the_message_that_sets_a_goal_is_written_with_its_mark(tmp_path, monkeypatch):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.conversation import turn_runtime
 
@@ -253,7 +253,7 @@ def test_the_message_that_sets_a_goal_is_written_with_its_mark(tmp_path, monkeyp
 
 
 def test_a_goal_mark_left_at_its_default_stays_out_of_the_stored_input():
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver.shared import (
         CanonicalAgentAdapter, normalize_agent_turn_payload)
 

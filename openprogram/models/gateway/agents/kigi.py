@@ -12,6 +12,12 @@ the gateway with OpenProgram's own key, and the default picked here. Kigi
 compacts at 85% of a model's window as Grok Build does and reads the same
 ``[features] campaigns`` switch over its remote campaign patches.
 
+Its model field offers Kigi's own models beside OpenProgram's (magpie
+``kigiOwnOptions``): those it last listed itself (``models_cache.json``, the
+shape Grok Build's has), the user's own ``[model."<id>"]`` tables and the
+default it has now; picking one takes OpenProgram out and makes it the
+default. Kigi takes no "Compact at" percent (magpie never read one in it).
+
 Its User-Agent is ``kigi/<version> (<os>; <arch>)``.
 """
 from __future__ import annotations

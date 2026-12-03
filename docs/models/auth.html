@@ -6,10 +6,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">What it holds</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">~/.openprogram/auth/&lt;provider&gt;/credentials.json</code></th><td>The provider's ordered list: its sign-ins and its own keys, and a row without a secret for each company key and environment key</td></tr>
+<tr><th scope="row"><code translate="no">~/.openprogram/auth/&lt;provider&gt;/credentials.json</code></th><td>The provider's ordered list: its sign-ins and its own keys, and a row without a secret for each company key</td></tr>
 <tr><th scope="row"><code translate="no">~/.openprogram/auth/_keys/&lt;company&gt;.json</code></th><td>API keys, stored once for the company that issued them</td></tr>
-<tr><th scope="row">Environment variable</th><td>A read-only row while it is set, such as <code translate="no">OPENAI_API_KEY</code>; read on every use, never copied</td></tr>
-<tr><th scope="row">Amazon Bedrock, Google Vertex</th><td>The cloud SDK's own chain, detected at runtime: <code translate="no">AWS_PROFILE</code>, access keys, bearer token and so on; ADC</td></tr>
+<tr><th scope="row">Environment variable</th><td>On first use of a profile, OpenProgram imports supported provider API keys from its startup environment. In Settings → Model Services you can rename, replace or delete an imported key. Later starts and changes to the variable leave the profile’s saved credentials as you set them. For example, <code translate="no">OPENAI_API_KEY</code> supplies an OpenAI key.</td></tr>
+<tr><th scope="row">Amazon Bedrock, Google Vertex</th><td>Bedrock can sign requests with AWS access keys. Vertex can use Google Cloud Application Default Credentials (ADC). API keys for either service are managed in Model Services.</td></tr>
 </tbody>
 </table>
 <p class="note">Files are mode 0600. With <code translate="no">--profile &lt;name&gt;</code> the root is <code translate="no">~/.openprogram-&lt;name&gt;/</code>.</p>
@@ -20,7 +20,7 @@
 <tr><th scope="row">API key</th><td><code translate="no">openprogram providers login deepseek</code>, or <code translate="no">printf %s "$KEY" | openprogram providers login deepseek --api-key-stdin</code>. <code translate="no">--api-key</code> also works but lands in shell history.</td></tr>
 <tr><th scope="row">Anthropic</th><td><code translate="no">openprogram providers login anthropic</code>, then your Anthropic API key</td></tr>
 <tr><th scope="row"><code translate="no">openai-codex</code></th><td>ChatGPT subscription, browser PKCE; or import an existing <code translate="no">codex</code> login</td></tr>
-<tr><th scope="row"><code translate="no">gemini-subscription</code></th><td>Imports <code translate="no">~/.gemini/oauth_creds.json</code>; log in with the Gemini CLI first</td></tr>
+<tr><th scope="row"><code translate="no">gemini-subscription</code></th><td>Google sign-in, browser PKCE; or import <code translate="no">~/.gemini/oauth_creds.json</code> from the Gemini CLI</td></tr>
 <tr><th scope="row"><code translate="no">google-gemini-cli</code></th><td>Reads <code translate="no">~/.gemini/oauth_creds.json</code> directly, without discover</td></tr>
 <tr><th scope="row"><code translate="no">github-copilot</code></th><td>GitHub device code in the browser, or import <code translate="no">COPILOT_GITHUB_TOKEN</code>, <code translate="no">GH_TOKEN</code> or <code translate="no">GITHUB_TOKEN</code>. The short-lived Copilot token is exchanged on demand and never written to disk.</td></tr>
 </tbody>

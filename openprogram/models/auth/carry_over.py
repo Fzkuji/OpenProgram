@@ -41,9 +41,8 @@ copy of is carried as a stored key (source ``cli``, a new id) with that copy:
 whether the variable is set depends on which process starts first (a shell,
 the App from Finder, a Worker that put ``config.json``'s keys in its
 environment), so it is never decided here. A stored key that a variable
-also holds stays stored; the list shows it once at read time
-(``store.env_rows``). An old environment row with no stored value has
-nothing to keep (the variable gives its own row) and is left out, logged.
+also holds stays stored. The subsequent environment import deduplicates it.
+An old environment row with no stored value has nothing to carry and is logged.
 An old refusal whose error says the balance or credit ran out is carried as
 a spent quota (held a day from when it happened; ready when it says no
 time), not as a refused key. A sign-in takes its account's email and plan

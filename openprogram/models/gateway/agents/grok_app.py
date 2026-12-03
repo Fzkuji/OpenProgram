@@ -27,12 +27,19 @@ The route the App is on when OpenProgram connects is remembered. If the
 user pressed Use on OpenProgram, disconnecting puts that route back (or
 clears it), since a route naming a channel that is gone does not run; any
 other route is the App's and stays. Disconnecting takes OpenProgram's
-channel out whole, keys the App added to it too.
+channel out whole, keys the App added to it too. A route left on
+OpenProgram from before is put back once, on the next connect or sync
+(magpie ``releaseRoute``); a Use pressed after that stays.
 
-Not ported: magpie's one-time release of a route an older magpie set to
-itself (no OpenProgram ever set the route), and its model field offering
-the App's own routes (Grok official, the user's channels): OpenProgram's
-field picks only its own models, and the App's routes are picked in the App.
+A model the user picks in the App's composer since is theirs and stays
+through a sync: the channel keeps its own ``model``, with the window, images
+and efforts the App copies onto the channel with it. The model field also
+offers the App's own routes (magpie ``grokAppOwn``): Grok official
+(``grok``, Grok Build's sign-in), the channels the user added and the route
+it was on before OpenProgram, each labelled with who the App asks on it
+(magpie ``Option.Direct``): xAI for the official one, a channel's
+``base_url`` host for a channel. Picking one takes OpenProgram's channel out,
+as Disconnect does, and makes that the route.
 """
 from __future__ import annotations
 
@@ -44,12 +51,20 @@ from typing import Any
 
 from .base import Agent, Field, Wiring, Write
 from .model_rows import PROVIDER_ID, PROVIDER_NAME, efforts, images, name, read_doc, window, write_now
+from .own_pick import attach
 
 AGENT_ID = "grok_app"
 #: The route the App starts on.
 ROUTE = "models.default"
 #: OpenProgram's channel's table in the App's config.toml.
 CHANNEL = f"model.{PROVIDER_ID}"
+#: The channel's keys the App rewrites when a model is picked in its
+#: composer: the model, and its window, images and efforts copied with it.
+APP_PICKED = tuple(f"{CHANNEL}.{key}" for key in (
+    "model", "context_window", "app_supports_vision", "app_efforts", "supports_reasoning_effort"))
+#: The mark, among the App's kept picks, that a route left on OpenProgram
+#: has been put back once (magpie ``grokAppReleased``).
+RELEASED = "released_route"
 
 
 def data_dir(platform: str | None = None) -> Path:
@@ -142,16 +157,53 @@ def _remember_route(path: Path, route: Any) -> None:
         pass
 
 
+def _remembered(path: Path) -> str:
+    """The route the App was on when OpenProgram connected, ``""`` for none."""
+    from .. import stash
+    try:
+        files = (stash.entry(AGENT_ID) or {}).get("files") or {}
+    except stash.StashUnreadable:
+        return ""
+    kept = (files.get(os.path.realpath(path)) or files.get(str(path)) or {}).get("originals") or {}
+    original = kept.get(ROUTE) or {}
+    value = original.get("value") if original.get("had") else None
+    return value if isinstance(value, str) else ""
+
+
+def _release_route(path: Path, doc: dict[str, Any]) -> bool:
+    """Put back, once, a route left on OpenProgram's channel (magpie
+    ``releaseRoute``): the App doesn't run on it. The route remembered, or
+    none. A Use pressed in the App after this stays. Whether it wrote."""
+    from ..kept_picks import keep, kept
+    if kept(AGENT_ID).get(RELEASED) == "1":
+        return False
+    wrote = False
+    if _route(doc) == PROVIDER_ID:
+        was = _remembered(path)
+        write_now([Write(path, "toml", sets={ROUTE: was} if was else {}, deletes=[] if was else [ROUTE])])
+        wrote = True
+    keep(AGENT_ID, {RELEASED: "1"})
+    return wrote
+
+
 def _wire(at: Wiring) -> list[Write]:
     path = config_path()
     doc = read_doc("toml", path)
     _remember_route(path, _route(doc))
+    if _release_route(path, doc):
+        doc = read_doc("toml", path)
     channel = (doc.get("model") or {}).get(PROVIDER_ID) or {}
     want = app_models(at.models, str(channel.get("app_models") or ""))
     if not want:
         return []
+    # a model picked in the App's composer since stays through a sync and a
+    # rewire (magpie's Sync wires the channel's own model); a new pick wins
+    model = at.model
+    own = channel.get("model")
+    if (at.syncing or at.same_pick) and isinstance(own, str) and own:
+        model = own
     # a model no longer enabled: the channel moves to the first
-    picked = next((m for m in want if m["id"] == at.model), want[0])
+    picked = next((m for m in want if m["id"] == model), want[0])
     sets: dict[str, Any] = {
         f"{CHANNEL}.model": picked["id"],
         f"{CHANNEL}.base_url": at.base("openai-chat"),
@@ -204,9 +256,58 @@ def _notice() -> str:
     return ""
 
 
+def own_routes() -> list[tuple[str, str]]:
+    """The App's own routes for the picker (magpie ``grokAppOwn``): its
+    official one (``grok``, Grok Build's sign-in), the channels the user
+    added (a ``[model.<id>]`` table with a ``base_url``), the route it was on
+    before OpenProgram and the one it is on now."""
+    from .grok import host_of, labelled
+    out: list[tuple[str, str]] = []
+
+    def add(value: Any, label: str = "", direct: str = "") -> None:
+        if not isinstance(value, str) or not value or value == PROVIDER_ID or value.startswith(PROVIDER_ID + "/") \
+                or any(value == seen for seen, _label in out):
+            return
+        out.append((value, labelled(label or value, direct)))
+
+    path = config_path()
+    doc = read_doc("toml", path)
+    add("grok", "Grok (official)", "xAI")
+    tables = doc.get("model") if isinstance(doc.get("model"), dict) else {}
+    for route, table in tables.items():
+        if isinstance(table, dict) and isinstance(table.get("base_url"), str) and table["base_url"]:
+            add(str(route), str(table.get("name") or ""), host_of(table["base_url"]))
+    add(_remembered(path))
+    add(_route(doc))
+    return out
+
+
+def _set_route(value: str) -> None:
+    """Make ``value``, one of the App's own routes, the one it starts on;
+    OpenProgram's channel goes first where it is still there (magpie's model
+    ``Set`` of a route not magpie's)."""
+    from .. import edit
+    from .engine import AgentConfigError
+    path = config_path()
+    try:
+        doc = read_doc("toml", path)
+        deletes = [CHANNEL] if PROVIDER_ID in (doc.get("model") or {}) else []
+        sets = {} if _route(doc) == value else {ROUTE: value}
+        if not sets and not deletes:
+            return
+        text = edit.ConfigText.read(path)
+        new = edit.edit("toml", text.text, sets=sets, deletes=deletes, where=str(path))
+        if new != text.text:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            text.write(new)
+    except (OSError, edit.ConfigUnreadable) as exc:
+        raise AgentConfigError(f"{exc}; it was left unchanged") from exc
+
+
 def agent() -> Agent:
-    return Agent(
+    return attach(Agent(
         id=AGENT_ID, name="Grok App", icon="xai", aliases=("grok-app", "grokapp"), kind="app",
-        protocol="openai-chat", dir=data_dir, path=config_path, fields=[Field("model", "Model")],
-        wire=_wire, unwire=_unwire, notice=_notice,
-    )
+        protocol="openai-chat", dir=data_dir, path=config_path,
+        fields=[Field("model", "Model", options=own_routes, with_catalog=True)],
+        wire=_wire, unwire=_unwire, notice=_notice, loose=APP_PICKED,
+    ), _set_route)

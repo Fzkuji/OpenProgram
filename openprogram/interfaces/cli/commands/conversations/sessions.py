@@ -25,7 +25,9 @@ def _cmd_session_archive(session_id: str, archived: bool) -> None:
         found = default_db().set_archived(session_id, archived)
         if found and archived != was_archived:
             from openprogram.runtime.conversation.always_on.runtime import archive_changed
+            from openprogram.runtime.harnesses.archive_sync import schedule_sync
             archive_changed(session_id, archived)
+            schedule_sync(session_id, archived)
     else:
         from .execution import _worker_request
         status, payload = _worker_request(

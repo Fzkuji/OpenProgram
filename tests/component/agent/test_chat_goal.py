@@ -34,7 +34,7 @@ def runtime(tmp_path, monkeypatch):
 @pytest.mark.parametrize("source", ["web", "tui"])
 def test_completed_chat_continues_once_with_original_authority(runtime, monkeypatch, failure, source):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     goals, chat, store = runtime
     # Disabling restart recovery must not disable live, same-process turns.
     monkeypatch.setattr("openprogram.runtime.execution.recovery.restart.window_seconds", lambda: 0)
@@ -142,7 +142,7 @@ def test_terminal_retry_settles_pending_usage_before_continuing(runtime, monkeyp
 
 def test_edit_keeps_terminal_usage_without_continuing_old_revision(runtime, monkeypatch):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     goals, chat, store = runtime
     # Legacy snapshots keep their cursor semantics until their next request.
     legacy = goals.load_goal("goal-chat")
@@ -172,7 +172,7 @@ def test_edit_keeps_terminal_usage_without_continuing_old_revision(runtime, monk
 
 def test_failed_chat_stops_goal_without_continuation(runtime, monkeypatch):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     goals, chat, store = runtime
     continuations = []
     monkeypatch.setattr(chat, "start_next", lambda *a, **k: continuations.append(a))
@@ -187,7 +187,7 @@ def test_failed_chat_stops_goal_without_continuation(runtime, monkeypatch):
 @pytest.mark.parametrize("undone_during_the_turn", [False, True])
 def test_an_always_on_stop_holds_across_a_real_turn(runtime, monkeypatch, undone_during_the_turn):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     goals, chat, store = runtime
     automatic = goals.load_goal("goal-chat")
     automatic["origin"] = "check_in"
@@ -236,7 +236,7 @@ def test_an_always_on_stop_reports_a_held_goal_lock(runtime, monkeypatch):
 @pytest.mark.parametrize("creation", ["before_turn", "mid_turn", "legacy"])
 def test_shutdown_completion_is_durable_and_replays_goal_once(runtime, monkeypatch, action, abrupt, creation):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.execution.recovery import restart
     from openprogram.runtime.execution import AttemptStore
     from openprogram.runtime.execution.control import RuntimeControlService
@@ -333,7 +333,7 @@ def test_shutdown_completion_is_durable_and_replays_goal_once(runtime, monkeypat
 def _start_goal_chat(goals, chat, monkeypatch, runner, *, until):
     """Run the real admission, driver and continuation path; stop when ``until`` holds."""
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     done = threading.Event()
     real_activate = CanonicalAgentAdapter.activate
     async def activate(self, admission, **kwargs):
@@ -451,7 +451,7 @@ def test_a_turn_with_tool_calls_resets_the_idle_count(runtime, monkeypatch):
 
 def test_a_queued_user_message_goes_before_the_next_automatic_turn(runtime, monkeypatch):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     goals, chat, store = runtime
     monkeypatch.setattr(chat, "used_tools", lambda *_: True)
     calls = []

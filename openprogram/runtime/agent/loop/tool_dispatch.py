@@ -16,8 +16,10 @@ from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.models.providers.schema.validation import validate_tool_arguments
 
 from openprogram.runtime.events import emit_safe, get_event_bus, make_event
-from openprogram.runtime.events import decide_tool_gate
+from openprogram.runtime.events import decide_tool_gate, decide_tool_gate_detail
 from openprogram.runtime.permissions import refusal
+
+_DEFAULT_DECIDE_TOOL_GATE = decide_tool_gate
 from openprogram.runtime.agent.loop.types import (
     AgentEvent,
     AgentEventMessageEnd,
@@ -416,6 +418,7 @@ async def _dispatch_tool_calls(
                 _durable_message(assistant_message), sort_keys=True, ensure_ascii=False,
             ).encode("utf-8")).hexdigest()
             await preflight(tool_call.id, validated_args, operation_id=operation_id)
+        preapproved_wait_id = None
         if safe_point_hook is not None:
             interaction_manifest = getattr(tool, "_interaction_manifest", None)
             pre_wait = (
@@ -430,11 +433,7 @@ async def _dispatch_tool_calls(
             stop_at_safe_point = bool(await safe_point_hook("tool.before", safe_payload))
             if stop_at_safe_point:
                 break
-            if tool is not None:
-                object.__setattr__(
-                    tool, "_preapproved_wait_id",
-                    safe_payload.get("preapproved_wait_id"),
-                )
+            preapproved_wait_id = safe_payload.get("preapproved_wait_id")
 
         # 事件层：tool.before 一份事件，观察（异步总线）+ 问询（同步 gate）共用。
         # plugin 的 tool.before handler 就是 gate 订阅者（plugins/hooks.py）。
@@ -443,7 +442,11 @@ async def _dispatch_tool_calls(
                                 "tool_call_id": tool_call.id,
                                 "args": tool_call.arguments})
         get_event_bus().emit(before_ev)  # never raises: handlers are isolated
-        gate_denial = decide_tool_gate(before_ev)
+        if decide_tool_gate is _DEFAULT_DECIDE_TOOL_GATE:
+            gate_denial, gate_hook_name = decide_tool_gate_detail(before_ev)
+        else:
+            gate_denial = decide_tool_gate(before_ev)
+            gate_hook_name = None
 
         # session/execution 由执行控制面的 contextvar 提供：session_id 让
         # /api/running 能按会话分组和跳转，execution_id 区分前台轮次和后台分支。
@@ -453,7 +456,8 @@ async def _dispatch_tool_calls(
         call_started = time.monotonic()
         partial_output: list[str] = [""]
         with RUNNING_TOOL_CALLS_LOCK:
-            RUNNING_TOOL_CALLS[tool_call.id] = {
+            RUNNING_TOOL_CALLS[occurrence_id] = {
+                "tool_call_id": tool_call.id,
                 "tool_name": tool_call.name,
                 "label": _tool_call_label(tool_call.name, tool_call.arguments),
                 "started_at": time.time(),
@@ -493,7 +497,7 @@ async def _dispatch_tool_calls(
             if skipped_repeat:
                 raise _SkipExecute()
             if gate_denial is not None:
-                raise refusal.hook(tool_call.name, tool_call.arguments, gate_denial)
+                raise refusal.hook(tool_call.name, tool_call.arguments, gate_denial, hook_name=gate_hook_name)
             if not tool:
                 raise ValueError(f"Tool {tool_call.name} not found")
 
@@ -526,9 +530,8 @@ async def _dispatch_tool_calls(
                 await mark_started()
             _record_job_activity("operation_start")
             timeout = _job_operation_timeout(None)
-            preapproved_wait_id = getattr(tool, "_preapproved_wait_id", None)
             try:
-                from openprogram.runtime.agent.call_state import (
+                from openprogram.runtime.agent.scopes.state import (
                     _current_tool_call_occurrence_id,
                     _tool_call_identity_consumed,
                 )
@@ -574,7 +577,7 @@ async def _dispatch_tool_calls(
         except _SkipExecute:
             pass
         except refusal.Refused as refused:
-            from openprogram.runtime.agent.turn_request import get_turn_request
+            from openprogram.runtime.agent.turns.request import get_turn_request
             result = refused.result(mode=getattr(get_turn_request(), "permission_mode", None))
         except Exception as e:
             result = AgentToolResult(
@@ -583,7 +586,7 @@ async def _dispatch_tool_calls(
                 is_error=True,
             )
         except BaseException as e:
-            # User-triggered cancel (openprogram.runtime.agent.call_state.CancelledError
+            # User-triggered cancel (openprogram.runtime.agent.scopes.state.CancelledError
             # is a BaseException so user-written `except Exception` inside tool bodies
             # cannot swallow it). Push a tool_end event so the UI sees the call
             # closed, then re-raise to abort the agent loop. The outer _run handler
@@ -618,7 +621,7 @@ async def _dispatch_tool_calls(
         finally:
             if occurrence_token is not None:
                 try:
-                    from openprogram.runtime.agent.call_state import _current_tool_call_occurrence_id
+                    from openprogram.runtime.agent.scopes.state import _current_tool_call_occurrence_id
 
                     _current_tool_call_occurrence_id.reset(occurrence_token)
                 except (ValueError, RuntimeError):
@@ -627,7 +630,7 @@ async def _dispatch_tool_calls(
                     _log.debug("occurrence id token already spent or foreign", exc_info=True)
             if identity_consumed_token is not None:
                 try:
-                    from openprogram.runtime.agent.call_state import _tool_call_identity_consumed
+                    from openprogram.runtime.agent.scopes.state import _tool_call_identity_consumed
 
                     _tool_call_identity_consumed.reset(identity_consumed_token)
                 except (ValueError, RuntimeError):
@@ -636,7 +639,7 @@ async def _dispatch_tool_calls(
                     _log.debug("identity-consumed token already spent or foreign", exc_info=True)
             current_execution.reset(execution_token)
             with RUNNING_TOOL_CALLS_LOCK:
-                RUNNING_TOOL_CALLS.pop(tool_call.id, None)
+                RUNNING_TOOL_CALLS.pop(occurrence_id, None)
 
         outcome = "not_started" if not execution.started else ("failed" if result.is_error else "completed")
         if task_note:

@@ -172,9 +172,9 @@ class _Run:
         self._record("system_probe", gate=gate)
 
     def browser_check(self) -> None:
-        base = self.layout.base(self.manifest["base"])
+        from openprogram.host.resources import background_browser
         python = self.request.browser_python or paths.venv_python(self.layout.version(self.request.candidate) / "venv")
-        status = probe_browser(self.candidate.target(), python=str(python), browsers=base / "assets" / "playwright")
+        status = probe_browser(self.candidate.target(), python=str(python), browsers=background_browser.folder())
         self._record("browser_probe", status)
 
     def full_turn(self) -> None:

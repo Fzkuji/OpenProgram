@@ -11,7 +11,7 @@ import pytest
 from openprogram.runtime.agent.loop import agent_loop_resume
 from tests.support.agent_journal import journal_continuation
 from openprogram.runtime.conversation.checkpoint import AgentContinuation
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import (

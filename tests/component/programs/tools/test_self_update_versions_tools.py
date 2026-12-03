@@ -11,7 +11,7 @@ from openprogram.operations.self_update import SelfUpdateStore, UpdatePhase
 from openprogram.operations.self_update.control import backend
 from openprogram.host._platform import runtime_layout as paths
 from openprogram.programs.tools.system import self_update as tool
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.state.worktree.context import clear_worktree
 from openprogram.state.worktree.manager import _reset_manager_for_tests, get_manager
 

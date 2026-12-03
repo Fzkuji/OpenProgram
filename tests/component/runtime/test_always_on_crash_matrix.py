@@ -443,7 +443,7 @@ def test_killed_while_posting_the_report_the_conversation_is_not_broken(world):
 
 
 def _owner_turn(world, text: str, user_id: str) -> Any:
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.permissions.authority import local_owner_authority

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 
 def test_agent_forwards_bounded_tool_loop_controls_and_can_return_raw_result():
-    from openprogram.runtime.agent.agent_function import agent
+    from openprogram.runtime.agent.invoke import agent
 
     calls = []
 
@@ -41,7 +41,7 @@ def test_agent_forwards_bounded_tool_loop_controls_and_can_return_raw_result():
 
 
 def test_agent_keeps_text_return_contract_by_default():
-    from openprogram.runtime.agent.agent_function import agent
+    from openprogram.runtime.agent.invoke import agent
 
     class Runtime:
         def exec(self, **_kwargs):
@@ -51,7 +51,7 @@ def test_agent_keeps_text_return_contract_by_default():
 
 
 def test_agent_choices_return_the_resolved_pick_after_the_tool_loop():
-    from openprogram.runtime.agent.agent_function import agent
+    from openprogram.runtime.agent.invoke import agent
 
     calls = []
     choices = {"close": {"status": "closed"}}
@@ -71,7 +71,7 @@ def test_standalone_agent_async_selects_explicit_provider_before_construction(mo
     import asyncio
     from types import SimpleNamespace
     from openprogram.runtime.agent import agent_async
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.state import _current_runtime
     from openprogram.state.store import _store
 
     selections = []

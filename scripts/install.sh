@@ -17,7 +17,7 @@
 #   3. OpenProgram (editable) + its deps
 #   4. Web UI:   apps/web/ -> npm install && npm run build  (served on :18100)
 #   5. TUI:      apps/cli/ -> npm install && npm run build  (Ink TUI; POSIX)
-#   6. Product extras [all,search] + Playwright Chromium
+#   6. Product extras [all,search]
 #
 # Programs are not bundled: install any program package afterwards with
 #   openprogram programs install <directory | git URL | owner/repo>
@@ -222,8 +222,6 @@ install_tui() {
 install_default_extras() {
   step "installing product extras [all,search]"
   PIP install -e "$HOST_ROOT[all,search]"
-  step "fetching Playwright Chromium (~150MB)"
-  "$PY" -m playwright install chromium
 }
 
 # ---- 9. verify the product extras import --------------------------------------

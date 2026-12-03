@@ -28,6 +28,7 @@ import { projectFolderHere, projectMachineId, useMachines } from "@/lib/machines
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
+import { onReconnected } from "@/lib/net/ws/changes";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useBoundChat } from "../bound-chat";
@@ -83,7 +84,7 @@ export function WorkingDirChips() {
   // there and have no git pill here, where git cannot read them.
   const projectMachine = projectMachineId(selectedProject);
   const { pickFolder, dialogs: folderPickerDialog } = useFolderPickerOn(projectMachine);
-  const folderHere = projectFolderHere(selectedProject, useMachines((s) => s.items));
+  const folderHere = useMachines((s) => projectFolderHere(selectedProject, s.items));
 
   // Whole-list replace: optimistic store write, then backend persist for
   // real (non-draft) sessions.
@@ -117,7 +118,6 @@ export function WorkingDirChips() {
   }, []);
 
   const answeredRef = useRef(false);
-  const socketOpen = useSessionStore(s => s.wsStatus === "open");
   const refresh = useCallback(async () => {
     const generation = ++refreshGeneration.current;
     const data = await listSessionProjects<{
@@ -127,7 +127,13 @@ export function WorkingDirChips() {
     }>(sessionId);
     if (generation !== refreshGeneration.current) return true;
     if (data?.projects) {
-      setProjects(data.projects);
+      const next = data.projects;
+      setProjects((prev) =>
+        prev.length === next.length
+        && JSON.stringify(prev) === JSON.stringify(next)
+          ? prev
+          : next,
+      );
       setCurrentProjectId(data.current_project_id ?? null);
       return true;
     }
@@ -146,19 +152,18 @@ export function WorkingDirChips() {
       if (!cancelled) answeredRef.current = ok;
     };
     const changed = () => void attempt();
+    const offOpen = onReconnected(() => {
+      if (!cancelled && !answeredRef.current) void attempt();
+    });
     void attempt();
     window.addEventListener("project-changed", changed);
-    return () => { cancelled = true; ++refreshes.current; window.removeEventListener("project-changed", changed); };
+    return () => {
+      cancelled = true;
+      ++refreshes.current;
+      offOpen();
+      window.removeEventListener("project-changed", changed);
+    };
   }, [refresh]);
-
-  // On a fresh page the socket may not be open yet: a read that got no
-  // answer is asked again when the socket opens, not on a timer.
-  useEffect(() => {
-    if (!socketOpen || answeredRef.current) return;
-    let cancelled = false;
-    void refresh().then(ok => { if (!cancelled) answeredRef.current = ok; });
-    return () => { cancelled = true; };
-  }, [socketOpen, refresh]);
 
   // Mirror ProjectBadge: only one topbar dropdown open at a time.
   useEffect(() => {

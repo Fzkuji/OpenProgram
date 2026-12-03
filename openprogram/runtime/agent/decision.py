@@ -113,6 +113,9 @@ def _normalize_option(item) -> tuple[str, dict]:
 
 
 def _callable_entry(fn, override_desc) -> tuple[str, dict]:
+    import types
+    import typing
+
     raw = getattr(fn, "_fn", fn)
     input_meta = getattr(fn, "input_meta", {}) or {}
     doc = (raw.__doc__ or "").strip()
@@ -122,17 +125,30 @@ def _callable_entry(fn, override_desc) -> tuple[str, dict]:
     )
 
     sig = inspect.signature(raw)
+    try:
+        hints = typing.get_type_hints(raw)
+    except Exception:
+        hints = {}
     input_spec: dict = {}
     for pname, param in sig.parameters.items():
         meta = input_meta.get(pname, {}) or {}
         is_auto = pname in _AUTO_PARAMS
         is_hidden = bool(meta.get("hidden", False))
         source = "context" if (is_auto or is_hidden) else "llm"
+        ann = hints.get(pname, param.annotation)
+        origin = typing.get_origin(ann)
+        if origin is typing.Union or origin is getattr(types, "UnionType", None):
+            non_none = [a for a in typing.get_args(ann) if a is not type(None)]
+            if len(non_none) == 1:
+                ann = non_none[0]
+                origin = typing.get_origin(ann)
+        if origin in (list, dict):
+            ann = origin
         entry: dict = {
             "source": source,
             "type": (
-                param.annotation
-                if param.annotation is not inspect.Parameter.empty
+                ann
+                if ann is not inspect.Parameter.empty
                 else str
             ),
         }
@@ -309,13 +325,14 @@ class DecisionError(ValueError):
     """
 
 
-def _iter_json_objects(text: str):
-    """Yield every dict that parses as JSON at any '{' position in text."""
+def _iter_json_objects_with_end(text: str):
+    """Yield ``(end_pos, obj)`` for each top-level JSON object in text."""
     start = text.find("{")
     while start != -1:
         depth = 0
         in_string = False
         escape = False
+        next_pos = start + 1
         for i in range(start, len(text)):
             c = text[i]
             if escape:
@@ -335,11 +352,20 @@ def _iter_json_objects(text: str):
                 depth -= 1
                 if depth == 0:
                     try:
-                        yield json.loads(text[start:i + 1])
+                        parsed = json.loads(text[start:i + 1])
                     except json.JSONDecodeError:
                         pass
+                    else:
+                        next_pos = i + 1
+                        yield i + 1, parsed
                     break
-        start = text.find("{", start + 1)
+        start = text.find("{", next_pos)
+
+
+def _iter_json_objects(text: str):
+    """Yield every top-level dict that parses as JSON in text."""
+    for _, parsed in _iter_json_objects_with_end(text):
+        yield parsed
 
 
 def _has_call_key(obj) -> str | None:
@@ -362,26 +388,40 @@ def _normalize_action(obj: dict, matched_key: str) -> dict:
 
 
 def extract_action(text: str) -> dict | None:
-    """Extract ``{"call": "...", "args": {...}}`` from LLM text, or None."""
+    """Extract ``{"call": "...", "args": {...}}`` from LLM text, or None.
+
+    When multiple JSON objects appear in the reply (e.g. reasoning or a
+    fenced example before the final pick), returns the last valid action
+    object by position per ``DECISION_FINISH_INSTRUCTION``.
+    """
     if not text:
         return None
-    for fence in re.findall(r"```(?:json)?\s*\n?(.*?)\n?\s*```", text, re.DOTALL):
+    best_end = -1
+    best_action: dict | None = None
+    for end_pos, obj in _iter_json_objects_with_end(text):
+        key = _has_call_key(obj)
+        if key and end_pos >= best_end:
+            best_end = end_pos
+            best_action = _normalize_action(obj, key)
+    for m in re.finditer(r"```(?:json)?\s*\n?(.*?)\n?\s*```", text, re.DOTALL):
+        fence = m.group(1)
+        fence_start = m.start(1)
         try:
             obj = json.loads(fence)
         except json.JSONDecodeError:
-            for obj in _iter_json_objects(fence):
+            for local_end, obj in _iter_json_objects_with_end(fence):
                 key = _has_call_key(obj)
-                if key:
-                    return _normalize_action(obj, key)
+                end_pos = fence_start + local_end
+                if key and end_pos >= best_end:
+                    best_end = end_pos
+                    best_action = _normalize_action(obj, key)
             continue
         key = _has_call_key(obj)
-        if key:
-            return _normalize_action(obj, key)
-    for obj in _iter_json_objects(text):
-        key = _has_call_key(obj)
-        if key:
-            return _normalize_action(obj, key)
-    return None
+        end_pos = m.end(1)
+        if key and end_pos >= best_end:
+            best_end = end_pos
+            best_action = _normalize_action(obj, key)
+    return best_action
 
 
 def _validate_field(name: str, value, meta: dict) -> None:
@@ -550,6 +590,8 @@ def parse_args(
     if not registry:
         raise ValueError("options list is empty")
 
+    import time
+    deadline = (time.monotonic() + timeout_s) if (timeout_s is not None and timeout_s > 0) else None
     last_reply = reply
     last_error: _ParseError | None = None
 
@@ -560,6 +602,7 @@ def parse_args(
             last_error = e
             if attempt >= max_retries:
                 break
+            remaining = None if deadline is None else max(1e-9, deadline - time.monotonic())
             menu = render_options(registry)
             last_reply = str(runtime.exec(
                 content=[{"type": "text", "text": (
@@ -571,7 +614,8 @@ def parse_args(
                     "Reply with valid JSON in the format shown in that option's "
                     "Call: example line — JSON only, no prose."
                 )}],
-                timeout_s=timeout_s,
+                tools=[],
+                timeout_s=remaining,
                 on_retry=on_retry,
             ))
 
@@ -601,7 +645,7 @@ DECISION_FINISH_INSTRUCTION = (
 def _resolve_runtime(runtime):
     """Return ``runtime`` or the ambient one of the enclosing function."""
     if runtime is None:
-        from openprogram.runtime.agent.call_state import _current_runtime
+        from openprogram.runtime.agent.scopes.state import _current_runtime
         runtime = _current_runtime.get(None)
     if runtime is None:
         raise RuntimeError(
@@ -757,11 +801,17 @@ def make(
     from openprogram.models.providers.http_transport import deadline as _dl
     remain = _dl.remaining()
     timeout_s = None if remain is None else (remain if remain > 0 else 1e-9)
+    import time
+    started = time.monotonic()
     reply = runtime.exec(content=[
         {"type": "text", "text": f"{prompt}\n\n{render_options(menu)}"},
-    ], timeout_s=timeout_s)
+    ], tools=[], timeout_s=timeout_s)
+    next_timeout = (
+        None if timeout_s is None
+        else max(1e-9, timeout_s - (time.monotonic() - started))
+    )
     return resolve_decision(
         reply, menu, value_table, runtime,
         context=context, max_retries=max_retries,
-        timeout_s=timeout_s,
+        timeout_s=next_timeout,
     )

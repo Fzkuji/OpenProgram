@@ -5,7 +5,7 @@
 <dl class="pairs">
 <dt>Owner</dt><dd><code translate="no">authority_tier == "owner"</code> 且 <code translate="no">principal_id == owner_principal_id()</code>。有没有人在看不属于判断条件。</dd>
 <dt>可批准</dt><dd><code translate="no">can_approve(req)</code>：Owner、<code translate="no">speaker_kind == "owner"</code>、<code translate="no">interaction == "interactive"</code>、能力 <code translate="no">approval.request</code>；或请求带 <code translate="no">asks_through</code> 的前台助手，在调用方的卡片上询问（<a href="../collaboration/agent-collaboration.zh.html#permissions">Agent 协作</a>）</dd>
-<dt>Bypass permissions</dt><dd>存储和传输值为 <code translate="no">bypass</code> 的模式；默认模式</dd>
+<dt>默认模式</dt><dd><code translate="no">auto</code>（<code translate="no">DEFAULT_PERMISSION</code>）；Owner 可在全局（<code translate="no">tools.default_permission_mode</code>）或项目级覆盖为 <code translate="no">bypass</code> 等档位</dd>
 </dl>
 
 <h2 id="the-decision-path">判定路径</h2>
@@ -30,6 +30,11 @@
 </table>
 <p>会话分支共享当前文件。切换分支不增加工作区对齐权限关卡；只有显式 Rewind 请求恢复文件。</p>
 <p class="note">规则默认为空，合并全局、项目和执行所属分支（<code translate="no">permissions/rule.py</code>）；<code translate="no">deny</code> 优先于 <code translate="no">ask</code> 优先于 <code translate="no">allow</code>，来源顺序只影响同一行为内部。</p>
+<ul>
+<li><strong>Shell 与包装剥离：</strong>对 <code translate="no">deny</code> 和 <code translate="no">ask</code> 规则，复合终端命令会按分隔符、子 shell 和命令替换拆段，剥离透明包装（<code translate="no">env</code>、<code translate="no">command</code>、<code translate="no">exec</code>、<code translate="no">nohup</code>、<code translate="no">time</code>、<code translate="no">nice</code>、<code translate="no">timeout</code>、<code translate="no">sudo</code>、<code translate="no">xargs</code>）与可执行文件目录前缀，同时对 <code translate="no">allow</code> 保持严格。</li>
+<li><strong>通配符与域名规则：</strong>工具名支持通配符（如 <code translate="no">mcp__server__*</code>），<code translate="no">web_fetch</code> 支持 <code translate="no">domain:&lt;host&gt;</code> 与 URL 模式。</li>
+<li><strong>预设与审计：</strong><code translate="no">permissions/presets.py</code> 提供内置安全预设（<code translate="no">standard</code>、<code translate="no">strict</code>、<code translate="no">readonly</code>），设置 &gt; 通用提供全局规则与规则沙盘测试；每次拒绝通过 <code translate="no">permissions/audit.py</code> 记录仅含元数据的 <code translate="no">security.permission_denied</code> 事件。</li>
+</ul>
 <p>所有 ask 都经过 <code translate="no">_ask_or_nobody</code>：<code translate="no">can_approve(req)</code> 为假时结果是 <code translate="no">deny</code>，代码 <code translate="no">NO_ONE_TO_APPROVE</code>；由其他 Agent 启动的助手则是 <code translate="no">HELPER_CANNOT_ASK</code>。不会为执行时必被拒绝的轮次发布卡片；<code translate="no">APPROVAL_LOCAL_OWNER_REQUIRED</code> 仍是恢复时的防御性断言。</p>
 
 <details>
@@ -114,7 +119,7 @@
 <tr><th scope="row"><code translate="no">APPROVAL_DENIED</code></th><td>mode 或 rule</td><td><code translate="no">you declined it</code>，有附言时带上</td><td>再次询问，或更改模式</td></tr>
 <tr><th scope="row"><code translate="no">AUTO_CLASSIFIER_*</code>、<code translate="no">AUTO_HISTORY_UNAVAILABLE</code></th><td>mode</td><td><code translate="no">Auto review &lt;blocked / could not run&gt;: &lt;reason&gt;</code></td><td>模式选择器，或 allow 规则</td></tr>
 <tr><th scope="row"><code translate="no">SANDBOX_*</code> 及沙箱策略</th><td>sandbox</td><td><code translate="no">Sandbox is on and &lt;path or network&gt; is outside it</code></td><td>该对话的 Sandbox 开关，或沙箱设置</td></tr>
-<tr><th scope="row"><code translate="no">HOOK_DENIED</code></th><td>hook</td><td><code translate="no">a hook blocked it: &lt;message&gt;</code></td><td>设置中的 Hooks</td></tr>
+<tr><th scope="row"><code translate="no">HOOK_DENIED</code></th><td>hook</td><td><code translate="no">hook "&lt;name&gt;" blocked it: &lt;message&gt;</code>（未命名时为 <code translate="no">a hook blocked it</code>）</td><td>设置中的 Hooks</td></tr>
 <tr><th scope="row"><code translate="no">AGENT_BUDGET</code></th><td>setting</td><td><code translate="no">this chain has reached &lt;limit&gt; &lt;generations, messages or agents&gt;</code></td><td><code translate="no">Settings &gt; Agent &gt; &lt;label&gt;</code>（<code translate="no">agent.&lt;key&gt;</code>）</td></tr>
 <tr><th scope="row"><code translate="no">COMPUTER_USE_REFUSED_APP</code></th><td>setting</td><td><code translate="no">&lt;app&gt; is on the refused list</code></td><td><code translate="no">Settings &gt; computer_use.refused_apps</code></td></tr>
 <tr><th scope="row"><code translate="no">COMPUTER_USE_OWN_WINDOW</code></th><td>mode</td><td><code translate="no">in &lt;mode&gt; the Agent may not operate OpenProgram's own window, where approval cards appear</code></td><td>消息框底部的模式选择器</td></tr>
@@ -135,8 +140,7 @@
 </details>
 
 <h2 id="implementation-status">实现状态</h2>
-<p>判定路径、<code translate="no">call_problem</code>、<code translate="no">identity.py</code>、<code translate="no">refusal.py</code>、<code translate="no">Refused</code>、MCP 表、默认模式和选择器已就绪。未完成：</p>
+<p>判定路径、<code translate="no">call_problem</code>、<code translate="no">identity.py</code>、<code translate="no">refusal.py</code>、<code translate="no">Refused</code>、MCP 表、Hook 拒绝归因、默认模式和选择器已就绪。未完成：</p>
 <ul>
 <li><code translate="no">_DELEGATED_SOURCES</code> 仍为审计标记委托的高风险调用。</li>
-<li>Hook 拒绝带 hook 的消息，但不带它的名字。</li>
 </ul>

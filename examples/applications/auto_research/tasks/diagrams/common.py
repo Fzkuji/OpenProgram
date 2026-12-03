@@ -56,7 +56,7 @@ def which(tool: str) -> str | None:
 def image_input(role) -> bool:
     """Whether the model behind a role takes images: a callable runtime receives the
     blocks as they are; a provider model says so in its input modalities."""
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.state import _current_runtime
     runtime = getattr(role, "runtime", None) or _current_runtime.get(None)
     if runtime is None:
         return False

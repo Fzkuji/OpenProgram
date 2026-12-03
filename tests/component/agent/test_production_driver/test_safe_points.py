@@ -50,7 +50,7 @@ def test_app_control_safe_point_waits_before_tool_effect_and_resumes_once(
     from openprogram.host import system_access
     from tests.support import screen_targets
     from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.execution.control import RuntimeControlService
     from openprogram.runtime.execution.driver import DriverRegistry
@@ -318,7 +318,7 @@ def test_production_driver_consumes_running_steer_fifo_at_provider_safe_point(tm
     from openprogram.runtime.execution.driver import DriverRegistry
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.models.providers.types import Model
 
     store, execution = _admitted(tmp_path, execution_id="exec-running-steer")
@@ -468,7 +468,7 @@ def test_production_pause_precedes_steer_and_paused_steer_is_next_activation_inp
     from openprogram.runtime.execution.driver import DriverRegistry
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.models.providers.types import Model
 
     store, execution = _admitted(tmp_path, execution_id="exec-pause-steer")
@@ -769,7 +769,7 @@ def test_function_suspension_retains_pending_agent_tool_slot(tmp_path, monkeypat
     import importlib
 
     importlib.import_module(
-        "openprogram.runtime.agent.call_state"
+        "openprogram.runtime.agent.scopes.state"
     )
     monkeypatch.setattr(program_runtime, "_registry", dict(program_runtime._registry))
     from openprogram.runtime.conversation.checkpoint import AgentContinuation
@@ -1176,7 +1176,7 @@ def test_app_control_granted_before_the_boundary_still_records_the_tool_intent(
 
     from openprogram.host import system_access
     from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.execution.control import RuntimeControlService
     from openprogram.runtime.execution.driver import DriverRegistry

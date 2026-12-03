@@ -1,6 +1,7 @@
 """Speech to text for composer voice input (openprogram.interfaces.speech.speech_to_text)."""
 from __future__ import annotations
 
+import os
 from unittest.mock import patch
 
 import pytest
@@ -16,7 +17,10 @@ def _cfg(**values):
 
 @pytest.fixture
 def no_local(monkeypatch):
+    """No whisper.cpp here and none to download, as on an Intel Mac without Homebrew's."""
     monkeypatch.setattr(voice, "local_cli", lambda: None)
+    monkeypatch.setattr(voice, "local_package_installed", lambda: False)
+    monkeypatch.setattr(voice, "local_package_offered", lambda: False)
 
 
 def test_settings_fall_back_to_auto_for_unknown_values():
@@ -176,6 +180,8 @@ def test_concurrent_phrases_download_the_local_model_once(monkeypatch, tmp_path)
     monkeypatch.setattr(voice, "local_model_path", lambda name: model)
     calls = []
     body = [b"a" * 10, b"b" * 10, b"c" * 10]
+    import hashlib
+    monkeypatch.setitem(voice.LOCAL_MODEL_SHA256, "tiny", hashlib.sha256(b"".join(body)).hexdigest())
 
     def fake_stream(*args, **kwargs):
         calls.append(args)
@@ -186,7 +192,7 @@ def test_concurrent_phrases_download_the_local_model_once(monkeypatch, tmp_path)
 
     def worker():
         try:
-            results.append(voice._download_local_model("tiny"))
+            results.append(voice.download_local_model("tiny"))
         except Exception as exc:
             errors.append(exc)
 
@@ -202,6 +208,22 @@ def test_concurrent_phrases_download_the_local_model_once(monkeypatch, tmp_path)
     assert list(model.parent.glob("*.part")) == []
 
 
+def test_a_model_that_is_not_the_checked_one_is_rejected_and_leaves_nothing(monkeypatch, tmp_path):
+    import httpx
+
+    model = tmp_path / "ggml-tiny.bin"
+    monkeypatch.setattr(voice, "local_model_path", lambda name: model)
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: _FakeStream([b"abc"], length=3))
+    with pytest.raises(voice.VoiceError, match="not the one this version was checked with"):
+        voice.download_local_model("tiny")
+    assert not model.exists() and list(tmp_path.glob("*.part")) == []
+
+
+def test_every_offered_model_has_a_checksum_and_is_fetched_at_the_pinned_revision():
+    assert set(voice.LOCAL_MODEL_SHA256) == set(voice.LOCAL_MODEL_SIZES)
+    assert voice._MODEL_REVISION in voice._MODEL_URL and "/main/" not in voice._MODEL_URL
+
+
 def test_a_short_model_download_is_rejected_and_leaves_nothing(monkeypatch, tmp_path):
     import httpx
 
@@ -209,7 +231,7 @@ def test_a_short_model_download_is_rejected_and_leaves_nothing(monkeypatch, tmp_
     monkeypatch.setattr(voice, "local_model_path", lambda name: model)
     monkeypatch.setattr(httpx, "stream", lambda *a, **k: _FakeStream([b"abc"], length=100))
     with pytest.raises(voice.VoiceError, match="incomplete"):
-        voice._download_local_model("tiny")
+        voice.download_local_model("tiny")
     assert not model.exists()
     assert list(tmp_path.glob("*.part")) == []
 
@@ -225,5 +247,72 @@ def test_an_unexpected_download_failure_is_a_voice_error(monkeypatch, tmp_path):
 
     monkeypatch.setattr(httpx, "stream", broken)
     with pytest.raises(voice.VoiceError, match="disk full"):
-        voice._download_local_model("tiny")
+        voice.download_local_model("tiny")
     assert list(tmp_path.glob("*.part")) == []
+
+
+def test_without_whisper_cli_the_local_engine_downloads_whisper_cpp_and_runs_it_apart(monkeypatch, tmp_path):
+    model = tmp_path / "ggml-m.bin"
+    model.write_bytes(b"x")
+    installed = []
+    monkeypatch.setattr(voice, "local_cli", lambda: None)
+    monkeypatch.setattr(voice, "local_package_offered", lambda: True)
+    from types import SimpleNamespace
+    monkeypatch.setattr(voice, "LOCAL_PACKAGES", SimpleNamespace(
+        install=lambda: installed.append(True), available=lambda: bool(installed), folder=lambda: tmp_path / "pk",
+        paths=lambda: (tmp_path / "numpy", tmp_path / "pk")))
+    monkeypatch.setattr(voice, "_announce_download", lambda: None)
+    monkeypatch.setattr(voice, "local_model_path", lambda name: model)
+    # Offered before anything is downloaded, and said to download both on first use.
+    local = voice.engine_status(voice.VoiceSettings())[-1]
+    assert (local["available"], local["model_ready"]) == (True, False)
+    assert local["detail"].startswith("downloads whisper.cpp")
+    seen = {}
+
+    def fake_run(argv, **_):
+        seen["argv"] = argv
+
+        class Done:
+            returncode = 0
+            stdout = "[00:00:00.000 --> 00:00:01.500]  你好\n"
+            stderr = ""
+        return Done()
+
+    monkeypatch.setattr(voice.subprocess, "run", fake_run)
+    with patch("openprogram.state.config.read_config", return_value=_cfg(engine="local", language="zh")):
+        result = voice.transcribe_segments(b"RIFF", language="zh")
+    assert installed == [True]
+    argv = seen["argv"]
+    # A process of its own, so a crash or a stuck model cannot take the Worker down.
+    assert argv[1:4] == ["-I", "-m", "openprogram.interfaces.speech.whisper_runner"]
+    # pywhispercpp's folder and the shared numpy's.
+    assert argv[4] == os.pathsep.join([str(tmp_path / "numpy"), str(tmp_path / "pk")])
+    assert argv[-1] == voice._LANGUAGE_PROMPTS["zh"] and argv[-2] == "1"
+    assert result["segments"][0]["text"] == "你好"
+
+
+def test_the_runner_prints_what_whisper_cli_prints():
+    from openprogram.interfaces.speech import whisper_runner
+
+    assert whisper_runner._stamp(0) == "00:00:00.000"
+    assert whisper_runner._stamp(366_150) == "01:01:01.500"
+    assert voice.parse_timed_lines(f"[{whisper_runner._stamp(10)} --> {whisper_runner._stamp(150)}]  hi") == [
+        {"start_ms": 100, "end_ms": 1500, "text": "hi"}]
+
+
+def test_the_runner_reads_any_wav_as_16_khz_mono(tmp_path):
+    import struct
+    import wave
+
+    from openprogram.interfaces.speech import whisper_runner
+
+    path = tmp_path / "stereo.wav"
+    with wave.open(str(path), "wb") as writer:
+        writer.setnchannels(2)
+        writer.setsampwidth(2)
+        writer.setframerate(48_000)
+        writer.writeframes(struct.pack("<" + "h" * 9600, *([16384, 16384] * 4800)))
+    samples = whisper_runner.read_wav(str(path))
+    # A tenth of a second, half the full scale, in one channel.
+    assert len(samples) == 1600 and samples.dtype.name == "float32"
+    assert abs(float(samples.mean()) - 0.5) < 1e-3

@@ -6,7 +6,7 @@ import pytest
 
 from openprogram import Agent, Context
 from openprogram.runtime.conversation import turn_runtime as D
-from openprogram.runtime.agent import turn_request as agent_turn_request
+from openprogram.runtime.agent.turns import request as agent_turn_request
 from openprogram.state.store import SessionStore
 
 
@@ -166,7 +166,7 @@ def test_subclass_turn_override_is_not_wrapped_as_nested_function(monkeypatch):
             seen.append('override')
             return super().run_turn(request, **options)
     def execute(req, **kwargs):
-        from openprogram.runtime.agent.runtime_scope import _agent_graph_owner
+        from openprogram.runtime.agent.scopes.agent import _agent_graph_owner
         assert isinstance(_agent_graph_owner.get(), Custom)
         return D.TurnResult('done', 'u', 'a')
     monkeypatch.setattr(D, '_process_turn_once', execute)
@@ -181,7 +181,7 @@ def test_agent_resume_preserves_frozen_request_and_subtype(monkeypatch):
     continuation = SimpleNamespace(request=request)
     seen = []
     def execute(value, **options):
-        from openprogram.runtime.agent.turn_api import _current_turn_agent
+        from openprogram.runtime.agent.turns.api import _current_turn_agent
         seen.append(type(_current_turn_agent.get()))
         assert value.request.profile_snapshot == {'system_prompt':'frozen'}
         return D.TurnResult('resumed', 'u', 'a')

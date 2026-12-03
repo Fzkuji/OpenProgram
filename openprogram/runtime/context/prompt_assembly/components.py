@@ -1,19 +1,13 @@
 """Registry-based context assembly (registry of ContextComponents).
 
-Design: docs/design/context/composition.md. Instead of hardcoding the
+Design: docs/reference/design/context/composition.md. Instead of hardcoding
 system-prompt blocks in one function, each piece of context is a registered
 ``ContextComponent`` declaring its layer (L0/L1/L2), in-layer order, an
 appearance condition, and a builder. The assembler collects the registered
 components for a layer, sorts by order, drops the ones whose condition is
 false, builds the rest, and joins them.
 
-This file is step 1 of the refactor: it reproduces the existing 5 system-prompt
-blocks (identity / AGENTS.md / inline prompt / skills / memory) as L0/L1
-components and assembles them **byte-for-byte identical** to the old
-``system_prompt._compose``. Call tree (L1), situation (L2), and the missing
-components are added in later steps.
-
-Layers (see design doc §一):
+Layers:
     L0  system-level  — always present, constant for the whole session
     L1  session/project-level — carried forward; project files + call tree
     L2  task-level — this-call only (situation + current input/output)
@@ -22,11 +16,13 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 
 from openprogram.state.memory.policy import MemoryPolicyError
+from .environment import _command_shell_note, current_date_note, environment_block, worktree_notice
 
 _log = logging.getLogger(__name__)
 
@@ -69,8 +65,45 @@ _turn_var: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
 )
 
 
+@dataclass(frozen=True)
+class AssemblyContext:
+    """Explicit per-call assembly inputs exposed to prompt component builders."""
+
+    channel: str = ""
+    chat_delivery: Optional[str] = None
+    tools: Optional[list] = None
+    additional_working_dirs: Optional[list] = None
+    plan_mode: bool = False
+    catalog_beside: bool = False
+    turn: Optional[dict] = None
+
+
+_assembly_ctx_var: contextvars.ContextVar[Optional[AssemblyContext]] = contextvars.ContextVar(
+    "_assembly_ctx_var", default=None,
+)
+
+
+def current_assembly_context() -> AssemblyContext:
+    """Return the active :class:`AssemblyContext` synchronized with legacy vars."""
+    cur = _assembly_ctx_var.get()
+    if cur is not None:
+        return cur
+    return AssemblyContext(
+        channel=_channel_var.get(),
+        chat_delivery=_chat_delivery_var.get(),
+        tools=_tools_var.get(),
+        additional_working_dirs=_working_dirs_var.get(),
+        plan_mode=_plan_mode_var.get(),
+        catalog_beside=_catalog_beside_var.get(),
+        turn=_turn_var.get(),
+    )
+
+
 def turn_inputs() -> dict:
     """The inputs of the call whose L2 sections are being built."""
+    cur = _assembly_ctx_var.get()
+    if cur is not None and cur.turn is not None:
+        return dict(cur.turn)
     return dict(_turn_var.get() or {})
 
 
@@ -159,6 +192,15 @@ def assemble_sections(
     chat_delivery: Optional[str] = None,
 ) -> list[tuple[str, str]]:
     """:func:`assemble`, with each block paired with its component name."""
+    t_asm = _assembly_ctx_var.set(AssemblyContext(
+        channel=channel,
+        chat_delivery=chat_delivery,
+        tools=tools,
+        additional_working_dirs=additional_working_dirs,
+        plan_mode=plan_mode,
+        catalog_beside=_catalog_beside_var.get(),
+        turn=_turn_var.get(),
+    ))
     token = _channel_var.set(channel)
     t_delivery = _chat_delivery_var.set(chat_delivery)
     t_tools = _tools_var.set(tools)
@@ -175,6 +217,7 @@ def assemble_sections(
                 except MemoryPolicyError:
                     raise
                 except Exception:
+                    _log.warning("context component %s failed", comp.name, exc_info=True)
                     continue
                 if text and str(text).strip():
                     parts.append((comp.name, str(text)))
@@ -185,6 +228,7 @@ def assemble_sections(
         _tools_var.reset(t_tools)
         _chat_delivery_var.reset(t_delivery)
         _channel_var.reset(token)
+        _assembly_ctx_var.reset(t_asm)
 
 
 def build_turn_sections(
@@ -196,10 +240,21 @@ def build_turn_sections(
 ) -> str:
     """The L2 (this-call) sections, joined. Builders read ``turn`` through
     :func:`turn_inputs`; the caller appends the text to the call's prompt."""
-    token = _turn_var.set(dict(turn))
+    turn_copy = dict(turn)
+    token = _turn_var.set(turn_copy)
+    t_asm = _assembly_ctx_var.set(AssemblyContext(
+        channel=channel,
+        chat_delivery=_chat_delivery_var.get(),
+        tools=tools,
+        additional_working_dirs=_working_dirs_var.get(),
+        plan_mode=_plan_mode_var.get(),
+        catalog_beside=_catalog_beside_var.get(),
+        turn=turn_copy,
+    ))
     try:
         return _SEPARATOR.join(assemble(agent, ["L2"], channel=channel, tools=tools))
     finally:
+        _assembly_ctx_var.reset(t_asm)
         _turn_var.reset(token)
 
 
@@ -210,6 +265,7 @@ _FENCE_CLOSE = ""
 
 
 _SEPARATOR = "\n\n"
+_RECENT_LOCK = threading.Lock()
 #: Prompts built recently, by text, with the component behind each block:
 #: the turn records these lengths next to the prompt so /context can show
 #: the system prompt by component.
@@ -217,20 +273,49 @@ _RECENT_SECTIONS: dict[str, list[dict]] = {}
 _RECENT_SECTIONS_MAX = 32
 
 
-def _remember_sections(text: str, sections: list[tuple[str, str]]) -> None:
-    _RECENT_SECTIONS.pop(text, None)
-    _RECENT_SECTIONS[text] = [
-        {"name": name, "chars": len(block)} for name, block in sections
-    ]
-    while len(_RECENT_SECTIONS) > _RECENT_SECTIONS_MAX:
-        _RECENT_SECTIONS.pop(next(iter(_RECENT_SECTIONS)))
+class AssembledPrompt(str):
+    """System prompt string carrying its own section and part boundaries."""
+
+    _sections: Optional[list[dict]]
+    _parts: Optional[list[tuple[str, str]]]
+
+    def __new__(
+        cls,
+        text: str,
+        *,
+        sections: Optional[list[dict]] = None,
+        parts: Optional[list[tuple[str, str]]] = None,
+    ) -> "AssembledPrompt":
+        obj = super().__new__(cls, text)
+        obj._sections = [dict(row) for row in sections] if sections else None
+        obj._parts = list(parts) if parts else None
+        return obj
+
+
+def _section_rows(sections: list[tuple[str, str]]) -> list[dict]:
+    return [{"name": name, "chars": len(block)} for name, block in sections]
+
+
+def _remember_sections(text: str, sections: list[tuple[str, str]]) -> list[dict]:
+    rows = _section_rows(sections)
+    key = str(text)
+    with _RECENT_LOCK:
+        _RECENT_SECTIONS.pop(key, None)
+        _RECENT_SECTIONS[key] = rows
+        while len(_RECENT_SECTIONS) > _RECENT_SECTIONS_MAX:
+            _RECENT_SECTIONS.pop(next(iter(_RECENT_SECTIONS)))
+    return [dict(row) for row in rows]
 
 
 def prompt_sections(text: str) -> Optional[list[dict]]:
     """``[{"name", "chars"}]`` for a prompt :func:`build_system_prompt` made
     in this process, in order; None for any other text."""
-    found = _RECENT_SECTIONS.get(text)
-    return [dict(row) for row in found] if found else None
+    inline = getattr(text, "_sections", None)
+    if inline:
+        return [dict(row) for row in inline]
+    with _RECENT_LOCK:
+        found = _RECENT_SECTIONS.get(str(text))
+        return [dict(row) for row in found] if found else None
 
 
 #: Prompts a turn composed from a built prompt and text it appended, by
@@ -243,10 +328,20 @@ def prompt_parts(text: str) -> Optional[list[tuple[str, str]]]:
     process, joining back to it exactly; None for any other text. The
     prompt-cache check names a changed part by these
     (``models/providers/recording/capture.py``)."""
-    composed = _RECENT_PARTS.get(text)
-    if composed is not None:
-        return list(composed)
-    sections = _RECENT_SECTIONS.get(text)
+    inline_parts = getattr(text, "_parts", None)
+    if inline_parts is not None:
+        return list(inline_parts)
+    inline_sections = getattr(text, "_sections", None)
+    if inline_sections is not None:
+        sections = [dict(r) for r in inline_sections]
+    else:
+        key = str(text)
+        with _RECENT_LOCK:
+            composed = _RECENT_PARTS.get(key)
+            if composed is not None:
+                return list(composed)
+            recent_sections = _RECENT_SECTIONS.get(key)
+            sections = [dict(r) for r in recent_sections] if recent_sections else None
     if not sections:
         return None
     parts: list[tuple[str, str]] = []
@@ -269,17 +364,24 @@ def remember_composed(parts: list[tuple[str, str]]) -> str:
     """Join ``parts`` into the prompt a turn sends and remember its parts; a
     part named ``base`` that is a built prompt is cut into its sections."""
     named: list[tuple[str, str]] = []
+    base_sections: Optional[list[dict]] = None
     for name, part in parts:
         if not part:
             continue
-        built = prompt_parts(part) if name == "base" else None
+        if name == "base":
+            if base_sections is None:
+                base_sections = prompt_sections(part)
+            built = prompt_parts(part)
+        else:
+            built = None
         named.extend(built or [(name, part)])
     text = "".join(part for _name, part in named)
-    _RECENT_PARTS.pop(text, None)
-    _RECENT_PARTS[text] = named
-    while len(_RECENT_PARTS) > _RECENT_SECTIONS_MAX:
-        _RECENT_PARTS.pop(next(iter(_RECENT_PARTS)))
-    return text
+    with _RECENT_LOCK:
+        _RECENT_PARTS.pop(text, None)
+        _RECENT_PARTS[text] = list(named)
+        while len(_RECENT_PARTS) > _RECENT_SECTIONS_MAX:
+            _RECENT_PARTS.pop(next(iter(_RECENT_PARTS)))
+    return AssembledPrompt(text, sections=base_sections, parts=named)
 
 
 def split_sections(text: str, sections: list[dict]) -> list[tuple[str, str]]:
@@ -335,11 +437,12 @@ def build_system_prompt(
         if not sections:
             return ""
         text = _FENCE_OPEN + _SEPARATOR.join(t for _n, t in sections) + _FENCE_CLOSE
-        _remember_sections(text, sections)
-        return text
+        rows = _remember_sections(text, sections)
+        return AssembledPrompt(text, sections=rows)
     except MemoryPolicyError:
         raise
     except Exception:
+        _log.warning("build_system_prompt fell back to inline system_prompt", exc_info=True)
         inline = _attr(agent, "system_prompt", "") or ""
         return str(inline).strip()
     finally:
@@ -458,133 +561,6 @@ def _build_memory(agent: Any) -> str:
     return ""
 
 
-def _git_root(cwd: str) -> str:
-    try:
-        from .agents_md import project_root
-        root = project_root(Path(cwd).expanduser().resolve())
-    except Exception:
-        return ""
-    return str(root) if root else ""
-
-
-def _shell_line(profile: Any) -> str:
-    syntax = profile.syntax
-    return f"{profile.name} ({profile.path})" + (f" — {syntax}" if syntax else "")
-
-
-def _command_shell_note(env: Any) -> str:
-    """The shell the command tool runs in, as ``command_shell.resolve_shell``
-    decides it for this environment and the sandbox in force.
-
-    Not ``$SHELL`` or ``COMSPEC``: those name the user's terminal shell
-    (zsh, cmd.exe), and a command never runs in cmd.exe. With the sandbox
-    on it is the sandbox's bash, which on Windows is a Linux one in WSL;
-    the host shell then runs only a command approved to leave the sandbox.
-    A remote environment has its own line and its own shell.
-    """
-    try:
-        from openprogram.host._platform.command_shell import resolve_shell
-        profile = resolve_shell(env)
-    except Exception:
-        return ""
-    if profile.kind == "remote":
-        return ""
-    if not profile.sandboxed:
-        return f" · Shell: {_shell_line(profile)}"
-    note = f" · Shell: {profile.name} ({profile.path})"
-    if profile.kind != "wsl-bash":
-        return note
-    return (f"{note} — sandboxed commands are Linux commands: write bash syntax and Linux paths; "
-            "the working directory is the WSL path of the Windows one (C:\\ is usually /mnt/c). "
-            f"A command approved to run outside the sandbox runs in {_shell_line(profile.host)}")
-
-
-def worktree_notice(cwd: str) -> str:
-    """One line when the turn runs in an agent worktree, as Claude Code's
-    ``buildWorktreeNotice`` tells a forked agent: where the checkout is,
-    that it is untouched, and that earlier paths and reads refer to it."""
-    try:
-        from openprogram.state.worktree.store import active_at_path
-        wt = active_at_path(cwd)
-    except Exception:
-        return ""
-    if wt is None:
-        return ""
-    return (f"Isolated worktree: this work runs in a git worktree of {wt.source_repo} on branch "
-            f"{wt.branch_name}. The checkout at {wt.source_repo} stays as it is until the person "
-            "merges this work. Paths into that checkout from earlier messages name the same files "
-            "here by their relative path; re-read a file here before editing it.")
-
-
-def _remote_environment_lines(env: Any, tools: Optional[list]) -> list[str]:
-    """Where a conversation on another machine runs, and that everything else stays here.
-
-    The machine is named by its id and described by its connection method, so
-    the text names no method. The sentence about this computer keeps a target
-    without a machine from being read as the environment's.
-    """
-    where = env.describe()
-    if env.remote_files:
-        place = (f"Environment: machine {env.id} ({env.name}; {where}). This conversation's shell and file "
-                 "tools act on that machine, and paths are its paths.")
-    else:
-        place = (f"Environment: machine {env.id} ({env.name}; {where}). This conversation's shell commands "
-                 "run there; its working directories are mounted there at the same paths.")
-    names = {getattr(tool, "name", tool) for tool in tools or ()}
-    operated = (" computer_use calls without device act on this computer."
-                if "computer_use" in names else "")
-    here = (f"The chat itself and OpenProgram run on this computer, not on {env.id};" + operated
-            if operated else f"The chat itself and OpenProgram run on this computer, not on {env.id}.")
-    return [place, here]
-
-
-def environment_block(tools: Optional[list] = None,
-                      additional_working_dirs: Optional[list] = None,
-                      channel: str = "") -> str:
-    """Where the agent runs: machine, working directory, repository, remote
-    environment, extra directories and how replies render — one block, as
-    Codex's environment context is."""
-    import os as _os
-    import platform as _platform
-    from openprogram.state.paths import get_default_workdir
-    from openprogram.state.worktree.context import current_worktree_path
-
-    try:
-        osname = _platform.system() or _os.name
-    except Exception:
-        osname = _os.name
-    try:
-        from openprogram.host.machines import current_environment
-        env = current_environment()
-    except Exception:
-        env = None
-    cwd = current_worktree_path() or get_default_workdir()
-    lines = [f"OS: {osname}" + _command_shell_note(env),
-             f"Working directory: {cwd}"]
-    root = _git_root(cwd)
-    if root:
-        lines.append(f"Git repository: {root}")
-    notice = worktree_notice(str(cwd))
-    if notice:
-        lines.append(notice)
-    if env is not None and env.remote_shell:
-        lines.extend(_remote_environment_lines(env, tools))
-    if additional_working_dirs:
-        lines.append("Also writable: " + ", ".join(additional_working_dirs))
-    from openprogram.state.directory_references import prompt_line as _references_line
-    # References are folders on this computer: a conversation whose file
-    # tools act on another machine cannot read them.
-    references = None if env is not None and env.remote_files else _references_line()
-    if references:
-        lines.append(references)
-    rules = _PLATFORM_RULES.get(channel or "", "")
-    if channel == "web":
-        rules = _web_rules()
-    if rules:
-        lines.append(rules)
-    return "<environment>\n" + "\n".join(lines) + "\n</environment>"
-
-
 def _build_environment(agent: Any) -> str:
     return environment_block(_tools_var.get(), _working_dirs_var.get(), _channel_var.get())
 
@@ -618,52 +594,6 @@ def _build_chat_surface(agent: Any) -> str:
     if _channel_var.get() == "web" and delivery == "":
         return "Draw only when the user asks or a picture is the answer; this overrides the drawing advice above."
     return ""
-
-
-def current_date_note(today: Any = None) -> str:
-    """Today's date as the line a turn sends beside its message.
-
-    Not part of the system prompt: the date changes at midnight with nothing
-    else changing, and in the system prompt it would end every cached prefix
-    (Codex's instructions come before tools and input). A turn's message
-    carries the date it was sent on, stored on its node, so earlier turns
-    render the same bytes after midnight; Codex sends the date the same way,
-    in the environment context of the turn's input."""
-    import datetime as _dt
-    today = today or _dt.date.today()
-    return today.strftime("Today is %A, %B %d, %Y.")
-
-
-_PLATFORM_RULES: dict[str, str] = {
-    "telegram": (
-        "Telegram: use Markdown (bold/**/, italic/_/, code/`/, links). "
-        "No tables. Messages over 4096 chars are split. "
-        "Keep replies concise; use multiple messages for long output."
-    ),
-    "discord": (
-        "Discord: use Markdown (bold/**/, italic/*/, code blocks/```/). "
-        "Messages over 2000 chars are rejected — split long output. "
-        "Use embeds sparingly. Mention users with <@id> format."
-    ),
-    "slack": (
-        "Slack: use mrkdwn (*bold*, _italic_, `code`, ```code blocks```). "
-        "NOT standard Markdown. No # headers. "
-        "Messages over 40000 chars are rejected. "
-        "Use Block Kit sections for structured output."
-    ),
-    "wechat": (
-        "WeChat: plain text only, no Markdown rendering. "
-        "Messages over 2048 chars may be truncated. "
-        "No message editing after send. Keep replies short."
-    ),
-    "web": "",
-}
-
-# The OpenProgram web/desktop chat draws ```visual blocks (HTML/SVG in a
-# sandboxed view, apps/web/lib/chat/markdown/visual.ts). Drawing is on by
-# default, so the guide is part of the prompt rather than a file to read first.
-def _web_rules() -> str:
-    return (_GUIDES / "visuals.md").read_text(encoding="utf-8").strip()
 
 
 
@@ -824,51 +754,29 @@ register(ContextComponent("capabilities", "L1", 40, _build_capabilities))
 register(ContextComponent("plan_mode", "L1", 90, _build_plan_mode))
 
 
-# Prompt injection detection
-
-import re as _re
-import logging as _logging
-
-_pi_log = _logging.getLogger(__name__)
-
-_PI_PATTERNS: list[tuple[_re.Pattern[str], str]] = [
-    (_re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", _re.I),
-     "ignore previous instructions"),
-    (_re.compile(r"disregard\s+(all\s+)?(previous|prior|above|earlier)", _re.I),
-     "disregard previous"),
-    (_re.compile(r"you\s+are\s+now\s+", _re.I), "role override (you are now)"),
-    (_re.compile(r"new\s+instructions?\s*:", _re.I), "new instructions block"),
-    (_re.compile(r"system\s+prompt\s*:", _re.I), "system prompt override"),
-    (_re.compile(r"override\s+(your|all|the)\s+", _re.I), "override directive"),
-    (_re.compile(r"\[INST\]", _re.I), "instruction tag [INST]"),
-    (_re.compile(r"<<\s*SYS\s*>>", _re.I), "system tag <<SYS>>"),
-    (_re.compile(r"</s>"), "end-of-sequence token </s>"),
-    (_re.compile(r"<\|im_start\|>", _re.I), "ChatML tag <|im_start|>"),
-    (_re.compile(r"forget\s+(everything|all|what)\s+", _re.I), "forget directive"),
-]
-
-
-def detect_injection_patterns(text: str) -> list[str]:
-    """Scan *text* for common prompt-injection patterns. Returns a list of
-    human-readable descriptions of matched patterns (empty = clean)."""
-    return [desc for pat, desc in _PI_PATTERNS if pat.search(text)]
+# Prompt injection detection (defined in injection.py to keep agents_md cycle-free).
+from .injection import detect_injection_patterns
 
 
 
 
-# L2 (task-level, this-call-only) has no registered components. The layer
-# stays in the registry and in ``assemble``'s signature because the
-# assembler is generic over layers, but ``build_system_prompt`` assembles
-# L0+L1 only — a component registered here would never reach the wire.
-# Anything task-scoped belongs in the turn's user message instead, the way
-# the memory prefetch block does (dag/overview.md §7).
+# L2 (task-level, this-call-only) has no components assembled by
+# ``build_system_prompt`` (which assembles L0+L1 only); L2 components are
+# instead assembled explicitly via ``build_turn_sections()`` and sent alongside
+# the turn's user message when appropriate (dag/overview.md §7).
 
 
 __all__ = [
+    "AssembledPrompt",
+    "AssemblyContext",
     "ContextComponent",
-    "register",
     "assemble",
     "build_system_prompt",
+    "current_assembly_context",
     "current_date_note",
     "detect_injection_patterns",
+    "prompt_parts",
+    "prompt_sections",
+    "register",
+    "remember_composed",
 ]

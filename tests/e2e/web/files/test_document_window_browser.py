@@ -647,3 +647,52 @@ def test_changed_file_banner_and_refresh_keep_unsaved_edits(browser_page):
     expect(editor).to_have_value("unsaved")
     expect(page.get_by_text("Save or discard your local changes before refreshing. Your draft was retained.", exact=True)).to_be_visible()
     assert errors == []
+
+
+def test_svg_preview_interactive_edit_and_source_sync(browser_page):
+    from playwright.sync_api import expect
+    page, state, errors = browser_page
+    state["body"] = b'<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160"><rect x="10" y="10" width="80" height="40" fill="#3366e0"/></svg>'
+    state["revision"] = hashlib.sha256(state["body"]).hexdigest()
+    page.goto("https://document.test/?file=diagram.svg")
+    expect(page.get_by_role("button", name="Preview", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_role("button", name="Interactive sandbox", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Edit", exact=True).click()
+    host = page.locator('[data-svg-editor="true"]')
+    expect(host).to_be_visible(timeout=15000)
+    expect(page.get_by_role("button", name="Circle", exact=True)).to_be_enabled(timeout=15000)
+    host_box = host.bounding_box()
+    assert host_box is not None and host_box["height"] >= 120
+    lower_box = host.locator("canvas.lower-canvas").bounding_box()
+    assert lower_box is not None and lower_box["width"] >= 100 and lower_box["height"] >= 100
+    with page.expect_response(lambda response: response.request.method == "PUT"):
+        page.get_by_role("button", name="Circle", exact=True).click()
+    assert state["writes"]
+    saved_svg = state["writes"][-1].decode("utf-8")
+    assert 'xmlns="http://www.w3.org/2000/svg"' in saved_svg
+    assert "<circle" in saved_svg
+    page.get_by_role("button", name="Source", exact=True).click()
+    editor = page.locator("textarea:visible")
+    expect(editor).to_be_visible()
+    editor_box = editor.bounding_box()
+    assert editor_box is not None and editor_box["height"] > 0
+    assert "<circle" in editor.input_value()
+    assert errors == []
+
+
+def test_csv_tabular_preview_and_inline_cell_edit(browser_page):
+    from playwright.sync_api import expect
+    page, state, errors = browser_page
+    state["body"] = b"name,score\nAlice,10\nBob,20\n"
+    state["revision"] = hashlib.sha256(state["body"]).hexdigest()
+    page.goto("https://document.test/?file=metrics.csv")
+    expect(page.get_by_text("Alice", exact=True)).to_be_visible()
+    expect(page.get_by_text("2 rows × 2 cols", exact=True)).to_be_visible()
+    page.get_by_text("Alice", exact=True).dblclick()
+    cell_input = page.locator("table input")
+    expect(cell_input).to_be_visible()
+    with page.expect_response(lambda response: response.request.method == "PUT"):
+        cell_input.fill("Carol")
+        cell_input.press("Enter")
+    assert b"Carol,10" in state["writes"][-1]
+    assert errors == []

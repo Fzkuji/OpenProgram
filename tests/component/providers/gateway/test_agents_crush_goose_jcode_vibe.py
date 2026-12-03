@@ -274,11 +274,11 @@ def test_vibe_home_and_not_avibe(home, monkeypatch) -> None:
     real.chmod(0o755)
     avibe.unlink()
     os.symlink(real, home / "bin" / "vibe")
-    monkeypatch.setattr(vibe, "app_bundles", lambda app: [])
+    monkeypatch.setattr(vibe, "_desktop", lambda: False)
     assert vibe.avibe(str(home / "bin" / "vibe")) and not vibe.agent().installed()
     assert not vibe.avibe("/usr/local/bin/vibe")
     # Vibe Desktop alone, not opened yet, is Vibe
-    monkeypatch.setattr(vibe, "app_bundles", lambda app: [Path("/Applications/Vibe.app")])
+    monkeypatch.setattr(vibe, "_desktop", lambda: True)
     assert vibe.agent().installed()
 
 

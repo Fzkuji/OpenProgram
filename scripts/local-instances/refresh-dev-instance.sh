@@ -115,7 +115,7 @@ test -x "$py" || { printf 'the development runtime has no Python\n' >&2; exit 1;
 # The same locked dependency set a release installs.
 requirements="$work_dir/requirements.txt"
 "$uv_bin" export --project "$repo_root" --frozen --no-dev \
-  --extra all --extra search --no-emit-project --output-file "$requirements" >/dev/null
+  --extra all --no-emit-project --output-file "$requirements" >/dev/null
 "$uv_bin" pip install --python "$py" --break-system-packages --require-hashes \
   --requirements "$requirements"
 "$uv_bin" pip install --python "$py" --break-system-packages --no-deps --reinstall \

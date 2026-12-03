@@ -16,6 +16,7 @@ const web = dirname(fileURLToPath(new URL('../../../package.json', import.meta.u
 const dir = scratchDir(web, 'sessions-window');
 const stubs = {
   'next/navigation': 'export const usePathname=()=>"/s/a"; export const useRouter=()=>({push(){},replace(){}});',
+  '@/lib/nav/use-app-router': 'export const useAppRouter=()=>({push(){},replace(){}});',
   '@/lib/net/ws/ws-request': 'export async function wsRequest(){ return {projects: []}; } export const wsFire=()=>{}; export const wsListen=()=>()=>{};',
 };
 

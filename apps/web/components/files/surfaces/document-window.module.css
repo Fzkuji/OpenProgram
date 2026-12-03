@@ -1,17 +1,48 @@
 .window { flex:1; min-width:0; width:100%; display:flex; flex-direction:column; height:100%; min-height:0; background:var(--bg-primary); }
-.toolbar { display:flex; flex-wrap:wrap; row-gap:8px; padding-block:8px; align-items:center; gap:6px; min-height:40px; padding:0 12px; border-bottom:1px solid var(--border-subtle); }
-.title { display:flex; align-items:center; gap:8px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--fs-sm); color:var(--text-primary); }
+.toolbar { display:flex; flex-wrap:nowrap; align-items:center; gap:6px; height:40px; min-height:40px; padding:0 10px; border-bottom:1px solid var(--border-subtle); flex-shrink:0; overflow:hidden; }
+:global(.center-col[data-split]) .toolbar { padding-top:22px; padding-bottom:6px; height:auto; min-height:60px; background:var(--bg-primary); }
+.subtoolbar { display:flex; flex-wrap:nowrap; align-items:center; gap:4px; min-height:36px; padding:4px 10px; border-bottom:1px solid var(--border-subtle); overflow-x:auto; scrollbar-width:none; flex-shrink:0; font-size:var(--fs-xs); color:var(--text-secondary); }
+.subtoolbar::-webkit-scrollbar { display:none; }
+.title { flex:1 1 auto; display:flex; align-items:center; gap:6px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--fs-sm); color:var(--text-primary); }
+.actions { display:flex; align-items:center; gap:4px; flex-shrink:0; }
+.sep { width:1px; height:16px; background:var(--border-subtle); flex-shrink:0; margin:0 2px; }
+.statusPill { font-size:var(--fs-xs); color:var(--text-muted); white-space:nowrap; flex-shrink:0; padding:0 4px; }
+.savePill { display:inline-flex; align-items:center; height:var(--ui-button-h-xs); padding:0 8px; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); background:var(--bg-secondary); color:var(--text-primary); font:inherit; font-size:var(--fs-xs); cursor:pointer; white-space:nowrap; flex-shrink:0; }
+.savePill:hover { background:var(--bg-hover); }
+.savePill:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
 /* Geometry and colour come from buttonVariants (elevated, sm); unlayered
    rules here would override those utilities, so only the gap is set. */
-.button { gap:6px; }
+.button { gap:6px; white-space:nowrap; flex-shrink:0; }
+.iconButton { display:inline-flex; align-items:center; justify-content:center; width:var(--ui-button-h-sm); height:var(--ui-button-h-sm); padding:0; border:1px solid transparent; border-radius:var(--radius-sm); background:transparent; color:var(--text-secondary); cursor:pointer; flex-shrink:0; text-decoration:none; }
+.iconButton:hover:not(:disabled) { background:var(--bg-hover); color:var(--text-primary); }
+.iconButton[aria-expanded="true"] { background:var(--bg-tertiary); color:var(--text-primary); border-color:var(--border-subtle); }
+.iconButton:disabled { opacity:.45; cursor:default; }
+.iconButton:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
+.toolButton { display:inline-flex; align-items:center; gap:4px; height:var(--ui-button-h-xs); padding:0 7px; border:1px solid transparent; border-radius:var(--radius-sm); background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--fs-xs); cursor:pointer; white-space:nowrap; flex-shrink:0; }
+.toolButton:hover:not(:disabled) { background:var(--bg-hover); color:var(--text-primary); }
+.toolButton:disabled { opacity:.45; cursor:default; }
+.toolButton:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
 /* The pressed mode (Preview / Edit) sits flat and a step darker than the
    raised buttons beside it. */
-.history { border-top:1px solid var(--border-subtle); max-height:220px; overflow:auto; padding:8px 12px; }
+.history { border-top:1px solid var(--border-subtle); max-height:240px; overflow:auto; padding:6px 12px 10px; background:var(--bg-primary); }
+.historyHeader { display:flex; align-items:center; justify-content:space-between; padding-bottom:6px; margin-bottom:4px; border-bottom:1px solid var(--border-subtle); font-size:var(--fs-xs); font-weight:500; color:var(--text-secondary); }
 .historyTitle { font-size:var(--fs-xs); color:var(--text-secondary); margin-bottom:6px; }
-.entry { display:flex; align-items:center; gap:8px; padding:5px 0; font-size:var(--fs-xs); }
-.entry button { margin-left:auto; }
-.error { padding:6px 12px; color:var(--error-document); font-size:var(--fs-xs); border-bottom:1px solid var(--border-subtle); }
+.entry { display:flex; align-items:center; gap:8px; padding:6px 0; font-size:var(--fs-xs); border-bottom:1px solid var(--border-subtle); }
+.entry:last-of-type { border-bottom:0; }
+.entryActor { padding:1px 6px; border-radius:var(--radius-xs); background:var(--bg-secondary); color:var(--text-primary); font-weight:500; }
+.entryTime { color:var(--text-muted); }
+.error { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:6px 12px; color:var(--error-document); font-size:var(--fs-xs); border-bottom:1px solid var(--border-subtle); }
 
 .button:disabled { opacity:.5; cursor:default; }
 .button:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
 .updateNotice { display:flex; flex-wrap:wrap; gap:6px 12px; padding:8px 12px; font-size:var(--fs-xs); color:var(--text-secondary); background:var(--bg-secondary); border-bottom:1px solid var(--border-subtle); }
+
+.bodyHost { flex:1; min-height:0; overflow:hidden; container-type:inline-size; }
+.singlePane { height:100%; min-height:0; overflow:auto; }
+.splitPane { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); height:100%; min-height:0; overflow:hidden; }
+.splitPane > * { min-width:0; min-height:0; height:100%; overflow:auto; }
+.splitPane > :first-child { border-right:1px solid var(--border-subtle); }
+@container (max-width: 720px) {
+  .splitPane { grid-template-columns:minmax(0, 1fr); grid-template-rows:minmax(0, 1fr) minmax(0, 1fr); }
+  .splitPane > :first-child { border-right:0; border-bottom:1px solid var(--border-subtle); }
+}

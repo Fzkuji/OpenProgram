@@ -34,6 +34,7 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
+from . import context_cap
 from .base import ROOT, Agent, Field, Wiring, Write
 
 PROFILE = "openprogram"
@@ -103,7 +104,7 @@ def profile_for(base: Optional[dict[str, Any]], ours: bool, at: Wiring) -> dict[
     if not ours:
         own_vision(cfg)
     ref = at.model
-    context, output, sees = DEFAULT_CONTEXT, DEFAULT_OUTPUT, False
+    context, output, sees = context_cap.unknown_window(DEFAULT_CONTEXT), DEFAULT_OUTPUT, False
     for model in at.models:
         if model["id"] == ref:
             context = int(model.get("context_window") or 0) or context

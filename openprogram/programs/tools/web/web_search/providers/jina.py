@@ -49,7 +49,7 @@ class JinaProvider:
         }
         key = service_key("jina")
         if not key or not key.strip():
-            raise RuntimeError("JINA_API_KEY not set")
+            raise RuntimeError("No Jina key is configured. Add one in Settings > Search.")
         headers["Authorization"] = f"Bearer {key}"
         data = get_json(url, headers=headers, timeout=TIMEOUT, provider_label="Jina")
 

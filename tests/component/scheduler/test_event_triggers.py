@@ -188,7 +188,7 @@ def test_the_event_reaches_a_prompt_as_data(scheduler_env):
 @pytest.mark.parametrize("mode", ["bypass", "auto", "acceptEdits", "ask", "plan"])
 def test_an_event_turn_runs_in_its_conversations_mode(monkeypatch, mode):
     from openprogram.runtime.conversation.turn_admission import owner_turn
-    from openprogram.runtime.agent import turn_request as agent_turn_request
+    from openprogram.runtime.agent.turns import request as agent_turn_request
 
     seen = {}
 

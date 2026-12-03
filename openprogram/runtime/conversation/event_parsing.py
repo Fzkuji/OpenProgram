@@ -21,7 +21,7 @@ import json
 from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
 
 def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
@@ -166,7 +166,7 @@ def provider_search_event(ame) -> Optional[dict]:
     ``provider_executed``; ``text_end`` is forwarded only when its block
     carries citations. Anything else (or a malformed event) is ``None``.
     """
-    from openprogram.runtime.agent import provider_search as ps
+    from openprogram.runtime.agent.runtime import provider_search as ps
 
     ame_type = getattr(ame, "type", None)
     if ame_type == "text_end":

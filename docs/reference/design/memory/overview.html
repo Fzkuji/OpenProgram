@@ -345,7 +345,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Shipped</th><td>No PyTorch in product runtimes</td></tr>
-<tr><th scope="row">Install</th><td>Settings' Install action: sentence-transformers and torch in <code translate="no">&lt;state&gt;/extras/embedding/&lt;interpreter tag&gt;/</code>, not the signed App</td></tr>
+<tr><th scope="row">Install</th><td>Settings' Install action: ONNX Runtime, tokenizers and huggingface_hub in <code translate="no">&lt;state&gt;/extras/embedding/&lt;interpreter tag&gt;/</code>, not the signed App</td></tr>
 <tr><th scope="row">Versions</th><td>pip pins every runtime package to its shipped version; staged, moved in only when complete</td></tr>
 <tr><th scope="row">Import</th><td>Appended to <code translate="no">sys.path</code>, so shared dependencies resolve to the runtime's copy</td></tr>
 <tr><th scope="row">Available</th><td>When the packages import and the model files are cached</td></tr>

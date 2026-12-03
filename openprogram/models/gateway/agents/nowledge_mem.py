@@ -27,6 +27,15 @@ with every change. What Mem had before is kept: its active provider,
 whether its AI was on, and a ``magpie`` provider the user made themselves.
 Stepping out activates that provider again, puts the user's ``magpie`` back
 or removes OpenProgram's, and turns the AI off again if it was off.
+
+A ``magpie`` provider at another machine's address is this OpenProgram's
+only when that address proves it (``self_proof``: a reverse proxy in front of
+this gateway does, an OpenProgram on a server of the user's imported into
+Mem over this one's provider doesn't). Until it has answered, it goes by
+what OpenProgram set up and whether its model is one this gateway serves.
+One the address proves to be another gateway is the user's: what OpenProgram
+kept of Mem is forgotten as the row is drawn (magpie's ``Follow``), so Mem
+shows as not connected here and a Disconnect changes nothing in Mem.
 """
 from __future__ import annotations
 
@@ -36,10 +45,13 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from .. import self_proof
 from . import local_api
-from .base import Agent, App, Field, Live, Wiring, app_bundles
+from .base import Agent, App, Field, Live, Wiring
 from .kun import loopback, moved, on_another_machine, host_of
+from .reach import proxy_base
 
+AGENT_ID = "nowledge_mem"
 BUNDLE = "co.nowledge.mem.desktop"
 PROVIDER = "magpie"              # Mem's own provider type for magpie-style gateways
 ADDR = "http://127.0.0.1:14242"
@@ -145,23 +157,72 @@ def base_of(p: dict[str, Any]) -> str:
     return (p.get("api_base") or "").rstrip("/")
 
 
-def mem_on(s: dict[str, Any], stashed: bool, served: Optional[set[str]] = None) -> tuple[dict[str, Any], bool]:
-    """The ``magpie`` provider is the one Mem's AI uses and it is OpenProgram's:
-    one at another machine's address OpenProgram never set up is a gateway on
-    a server the user added themselves, never this one's."""
+def _gateway_path(v1: str) -> str:
+    try:
+        return (urlparse(v1).path or "").rstrip("/")
+    except ValueError:
+        return ""
+
+
+def served() -> set[str]:
+    """The models this gateway serves (magpie ``isMagpie``)."""
+    from ..conversion import enabled_model_refs
+    try:
+        return {row["id"] for row in enabled_model_refs()}
+    except Exception:  # noqa: BLE001 - no catalog: none served
+        return set()
+
+
+def mem_on(s: dict[str, Any], stashed: bool, v1: str = "", served_now: Optional[set[str]] = None
+           ) -> tuple[dict[str, Any], bool]:
+    """The ``magpie`` provider is the one Mem's AI uses and it is this
+    OpenProgram's (magpie ``memOn``). One at another machine's address is
+    this one's when the address answers as this gateway (a proxy in front
+    of it), and never when it answers as another; until the address has
+    answered it goes by what OpenProgram set up (``stashed``) and the model,
+    one this gateway serves, so a proxy isn't told replaced before it is
+    asked."""
     p = (s.get("providers") or {}).get(PROVIDER)
     if not isinstance(p, dict) or not s.get("enabled") or s.get("active_provider") != PROVIDER:
-        return p or {}, False
+        return p if isinstance(p, dict) else {}, False
     if not on_another_machine(base_of(p)):
         return p, True
-    return p, stashed and (served is None or p.get("model") in served)
+    v1 = v1 or _v1()
+    base, ok = proxy_base(base_of(p), v1)
+    if not ok:
+        return p, False
+    yes, known = self_proof.at(base, _gateway_path(v1))
+    if known:
+        return p, yes
+    return p, stashed and p.get("model") in (served() if served_now is None else served_now)
+
+
+def asked(s: dict[str, Any], v1: str) -> None:
+    """Wait for this gateway's answer at the address of Mem's ``magpie``
+    provider, on another machine, before a write goes by :func:`mem_on`
+    (magpie ``memAsked``)."""
+    p = (s.get("providers") or {}).get(PROVIDER)
+    if isinstance(p, dict) and on_another_machine(base_of(p)):
+        base, ok = proxy_base(base_of(p), v1)
+        if ok:
+            self_proof.asked(base, _gateway_path(v1))
 
 
 def elsewhere(p: dict[str, Any], v1: str) -> bool:
-    """The ``magpie`` provider points at another machine than OpenProgram wrote:
-    the user's since, never removed or written over on the way out."""
+    """The ``magpie`` provider sends Mem's requests to another machine than
+    OpenProgram wrote: the user pointed it there since (an OpenProgram on a
+    server imported over this one's, or a proxy of theirs that doesn't answer
+    as this gateway), and it is theirs, never removed or written over on the
+    way out. A proxy in front of this gateway is still OpenProgram's (magpie
+    ``memElsewhere``)."""
     b = base_of(p)
-    return on_another_machine(b) and host_of(b) != host_of(v1)
+    if not on_another_machine(b) or host_of(b) == host_of(v1):
+        return False
+    base, ok = proxy_base(b, v1)
+    if not ok:
+        return True
+    yes, known = self_proof.at(base, _gateway_path(v1))
+    return not (yes and known)
 
 
 def body_for(p: dict[str, Any], pid: str, model: str) -> dict[str, Any]:
@@ -251,12 +312,15 @@ def _disconnect(kept: dict[str, Any]) -> None:
     from .engine import AgentConfigError
     s, c = _now()
     v1 = _v1()
+    if v1:
+        asked(s, v1)
     p = (s.get("providers") or {}).get(PROVIDER)
     if isinstance(p, dict) and v1 and elsewhere(p, v1):
-        # the user pointed it at another machine since: theirs, left as it is
+        # the user pointed it at another machine since (a gateway on a
+        # server imported over this one's): theirs, left as it is
         return
     stashed = "prev" in kept
-    _, on = mem_on(s, stashed)
+    _, on = mem_on(s, stashed, v1)
     if not on and not (stashed and isinstance(p, dict)):
         return
     if c is None:
@@ -274,7 +338,7 @@ def _sync(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
         return kept
     try:
         s = c.config()
-        p, on = mem_on(s, "prev" in kept)
+        p, on = mem_on(s, "prev" in kept, at.base("openai-chat"))
         if not on or not moved(base_of(p), at.base("openai-chat")):
             return kept
         body = body_for(p, PROVIDER, p.get("model") or at.model)
@@ -285,9 +349,38 @@ def _sync(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _check(at: Wiring, kept: dict[str, Any]) -> list[str]:
+def follow() -> bool:
+    """Forget what OpenProgram kept of Mem once the address of its ``magpie``
+    provider, on another machine, answers as another gateway (magpie's
+    ``Follow``: an OpenProgram on the user's server imported over this one's
+    provider): Mem then shows as not connected here, never as changed
+    outside OpenProgram, and a Disconnect changes nothing in Mem. The first
+    look after a start waits for that answer. Whether it forgot."""
+    from .. import stash
+    try:
+        if stash.entry(AGENT_ID) is None:
+            return False
+    except stash.StashUnreadable:
+        return False
     s, _ = _now()
-    p, on = mem_on(s, "prev" in kept)
+    p = (s.get("providers") or {}).get(PROVIDER)
+    if not isinstance(p, dict) or not on_another_machine(base_of(p)):
+        return False
+    v1 = _v1()
+    if not v1:
+        return False
+    asked(s, v1)
+    if not elsewhere(p, v1):
+        return False
+    stash.forget(AGENT_ID)
+    return True
+
+
+def _check(at: Wiring, kept: dict[str, Any]) -> list[str]:
+    if follow():
+        return []
+    s, _ = _now()
+    p, on = mem_on(s, "prev" in kept, at.base("openai-chat"))
     if not on:
         return []
     from .kun import same_gateway
@@ -303,13 +396,15 @@ def _v1() -> str:
 
 
 def _detect() -> bool:
-    return config_dir().is_dir() or bool(app_bundles(APP))
+    from .desktop_apps import installed
+    return config_dir().is_dir() or installed(APP)
 
 
 def agent() -> Agent:
     return Agent(
-        id="nowledge_mem", name="Nowledge Mem", icon="nowledge-mem", kind="app", protocol="openai-chat",
+        id=AGENT_ID, name="Nowledge Mem", icon="nowledge-mem", kind="app", protocol="openai-chat",
         aliases=("nowledge-mem", "nmem"), path=_path, dir=config_dir, detect_only=True, detect=_detect,
         fields=[Field("model", "Model")],
         wire=lambda at: [], live=Live(connect=_connect, disconnect=_disconnect, sync=_sync, check=_check),
+        keep=follow,
     )

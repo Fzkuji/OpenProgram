@@ -1,7 +1,7 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Brain, Eye, MoreHorizontal, Star, Wrench } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -17,9 +17,12 @@ import { errorDetailText } from "@/lib/net/error-text";
 import { settingsSend } from "@/lib/settings/settings-request";
 import { cn } from "@/lib/utils";
 
+
 import { fmtContext, fmtPrice, fmtUsd } from "./status/model";
 import styles from "./status/status.module.css";
 import { refreshAgentChip, type Model, type Provider } from "./types";
+
+const ModelUpstream = lazy(() => import("./detail/model-upstream"));
 
 /** The models table of a provider's page (design §5): on/off, id (its
  *  metadata on hover), context, price per million tokens in, out and cache
@@ -48,6 +51,9 @@ export function ModelList({
   const [search, setSearch] = useState("");
   const [fetchStatus, setFetchStatus] = useState<string | null>(null);
   const [starred, setStarred] = useState<string | null>(null);
+  const [editingUpstream, setEditingUpstream] = useState<string | null>(null);
+  const base = provider.base_url || provider.default_base_url || "";
+  const hasUpstreams = URL.canParse(base) && new URL(base).hostname === "openrouter.ai";
   const enabledCount = models.filter((m) => m.enabled).length;
   const q = search.trim().toLowerCase();
   const matched = q ? models.filter((m) => (m.name || "").toLowerCase().includes(q) || m.id.toLowerCase().includes(q)) : models;
@@ -167,7 +173,10 @@ export function ModelList({
               return (
                 <tr key={m.id} className={cn(!m.enabled && styles.off)} data-model={m.id}>
                   <td><Switch size="sm" checked={m.enabled} onCheckedChange={(v) => void toggle(m.id, v)} aria-label={text(`Enable ${m.id}`, `启用 ${m.id}`)} /></td>
-                  <td className={styles.id}>{info ? <HoverTip label={info}><span tabIndex={0}>{m.id}</span></HoverTip> : m.id}</td>
+                  <td className={styles.id}>{info ? <HoverTip label={info}><span tabIndex={0}>{m.id}</span></HoverTip> : m.id}
+                    {hasUpstreams && <Button variant="ghost" size="icon-xs" aria-label={text(`Set upstream for ${m.id}`, `设置 ${m.id} 的上游`)}
+                      onClick={() => setEditingUpstream(m.id)}><MoreHorizontal /></Button>}
+                  </td>
                   <td className={styles.num}>{fmtContext(m.context_window) || "—"}</td>
                   <td className={styles.num}>
                     {m.input_cost == null && m.output_cost == null ? "—"
@@ -200,6 +209,7 @@ export function ModelList({
           </tbody>
         </table>
       </div>
+      {editingUpstream && <Suspense fallback={null}><ModelUpstream key={editingUpstream} model={`${provider.id}/${editingUpstream}`} onClose={() => setEditingUpstream(null)} /></Suspense>}
     </section>
   );
 }

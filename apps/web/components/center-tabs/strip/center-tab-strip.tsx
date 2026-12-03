@@ -37,11 +37,16 @@ import { useTranslation } from "@/lib/i18n";
 import styles from "./tab-strip.module.css";
 import {
   computeLiveShifts,
+  computeStripLayout,
   freezeStripWidths,
+  measureAvailableFlowWidth,
   releaseStripWidths,
+  STRIP_GAP,
+  STRIP_ICON_GAP,
 } from "./tab-strip-geometry";
 import { cancelCoordinator, removeReleaseListener } from "../tab-actions/tab-drag-subject";
 import { CompoundTabItem, TabItem, labelOf } from "./tab-items";
+import { TabListMenu } from "./tab-list-menu";
 import { TabContextMenu } from "../tab-actions/tab-context-menu";
 import { useTabDropActions } from "../tab-actions/use-tab-drop-actions";
 import { useTabLifecycle } from "../tab-actions/use-tab-lifecycle";
@@ -58,6 +63,15 @@ const EMPTY_IDS: ReadonlySet<string> = new Set();
  *  widths being released — long enough to survive a graze along the
  *  strip's edge, short enough that a real exit reflows promptly. */
 const UNFREEZE_GRACE_MS = 400;
+
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const value of a) {
+    if (!b.has(value)) return false;
+  }
+  return true;
+}
 
 // Memoized: the shell redraws on every tab and route change, and this takes no part in those.
 export const CenterTabStrip = memo(function CenterTabStrip() {
@@ -98,6 +112,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   // exactly as Chrome does.
   const widthFrozenRef = useRef(false);
   const unfreezeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncStripLayoutRef = useRef<(remeasure?: boolean) => void>(() => {});
   function releaseFrozenWidths() {
     if (unfreezeTimerRef.current !== null) {
       clearTimeout(unfreezeTimerRef.current);
@@ -106,6 +121,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     if (!widthFrozenRef.current) return;
     widthFrozenRef.current = false;
     releaseStripWidths(tabsFlowRef.current);
+    syncStripLayoutRef.current(true);
   }
   /** Called by the lifecycle hook for MOUSE closes only — keyboard and
    *  programmatic closes (session deleted, tab dragged out) reflow at once. */
@@ -224,6 +240,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   const latestHandlers = useRef({
     onTabClickFromPointer,
     onTabClose,
+    onTabsClose,
     finishClose,
     onTabPointerDown,
     openTabMenu: menu.openTabMenu,
@@ -232,6 +249,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     latestHandlers.current = {
       onTabClickFromPointer,
       onTabClose,
+      onTabsClose,
       finishClose,
       onTabPointerDown,
       openTabMenu: menu.openTabMenu,
@@ -241,6 +259,8 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     onActivate: (tab: CenterTab) => latestHandlers.current.onTabClickFromPointer(tab),
     onClose: (event: React.SyntheticEvent, tab: CenterTab) =>
       latestHandlers.current.onTabClose(event, tab),
+    onCloseTabs: (event: React.SyntheticEvent, targetTabs: CenterTab[]) =>
+      latestHandlers.current.onTabsClose(event, targetTabs),
     onExited: (tab: CenterTab) => latestHandlers.current.finishClose(tab),
     onDragPointerDown: (...args: Parameters<typeof onTabPointerDown>) =>
       latestHandlers.current.onTabPointerDown(...args),
@@ -266,6 +286,112 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     groups,
   });
 
+  const overflowEntryIdsRef = useRef<ReadonlySet<string>>(EMPTY_IDS);
+  const stripGapRef = useRef(STRIP_GAP);
+  const availableWidthRef = useRef<number | null>(null);
+  const siblingCountRef = useRef<number>(-1);
+  const lastPhoneRef = useRef(phone);
+  const overflowBadgeRef = useRef<HTMLSpanElement>(null);
+  const overflowListenersRef = useRef<Set<() => void>>(new Set());
+  const [overflowSource] = useState(() => ({
+    get: () => overflowEntryIdsRef.current,
+    subscribe: (listener: () => void) => {
+      overflowListenersRef.current.add(listener);
+      return () => {
+        overflowListenersRef.current.delete(listener);
+      };
+    },
+  }));
+
+  const syncStripLayout = (remeasure = false) => {
+    const flow = tabsFlowRef.current;
+    const strip = stripRef.current;
+    if (!flow || !strip || widthFrozenRef.current) return;
+    const siblingCount = strip.children.length;
+    if (
+      remeasure
+      || availableWidthRef.current === null
+      || availableWidthRef.current <= 0
+      || siblingCountRef.current !== siblingCount
+      || lastPhoneRef.current !== phone
+    ) {
+      availableWidthRef.current = measureAvailableFlowWidth(strip, flow);
+      siblingCountRef.current = siblingCount;
+      lastPhoneRef.current = phone;
+    }
+    const availableWidth = availableWidthRef.current;
+    const activeIndex = stripEntries.findIndex((entry) =>
+      entry.kind === "group"
+        ? entry.group.memberIds.includes(activeId ?? "")
+        : entry.tabId === activeId,
+    );
+    const activeIsCompound =
+      activeIndex >= 0 && stripEntries[activeIndex]?.kind === "group";
+    const plan = computeStripLayout(
+      availableWidth,
+      stripEntries.length,
+      activeIndex,
+      activeIsCompound,
+    );
+    if (flow.getAttribute("data-tab-density") !== plan.density) {
+      flow.setAttribute("data-tab-density", plan.density);
+    }
+
+    const nextOverflow = new Set<string>();
+    const overflowIndexSet = new Set(plan.overflowIndices);
+    for (const index of plan.overflowIndices) {
+      const entry = stripEntries[index];
+      if (entry) nextOverflow.add(entry.id);
+    }
+
+    for (const child of Array.from(flow.children) as HTMLElement[]) {
+      const tabId = child.querySelector<HTMLElement>("[data-tab-id]")?.getAttribute("data-tab-id");
+      const entryIndex = tabId
+        ? stripEntries.findIndex((entry) =>
+            entry.kind === "group"
+              ? entry.group.memberIds.includes(tabId)
+              : entry.tabId === tabId,
+          )
+        : -1;
+      if (entryIndex >= 0 && overflowIndexSet.has(entryIndex)) {
+        if (child.getAttribute("data-tab-overflow") !== "true") {
+          child.setAttribute("data-tab-overflow", "true");
+        }
+      } else if (child.hasAttribute("data-tab-overflow")) {
+        child.removeAttribute("data-tab-overflow");
+      }
+    }
+
+    stripGapRef.current = plan.density === "icon" ? STRIP_ICON_GAP : STRIP_GAP;
+    const badge = overflowBadgeRef.current;
+    if (badge) {
+      const count = nextOverflow.size;
+      const nextText = count > 0 ? String(count) : "";
+      const nextHidden = count === 0;
+      if (badge.textContent !== nextText) badge.textContent = nextText;
+      if (badge.hidden !== nextHidden) badge.hidden = nextHidden;
+    }
+    if (!sameStringSet(overflowEntryIdsRef.current, nextOverflow)) {
+      overflowEntryIdsRef.current = nextOverflow.size === 0 ? EMPTY_IDS : nextOverflow;
+      for (const listener of overflowListenersRef.current) listener();
+    }
+  };
+  syncStripLayoutRef.current = syncStripLayout;
+
+  useLayoutEffect(() => {
+    syncStripLayout(false);
+  }, [stripEntries, activeId, phone]);
+
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      syncStripLayoutRef.current(true);
+    });
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, []);
+
   // Live-reorder geometry for this render: entry id → translateX px.
   // Out of the strip the dragged tab's slot closes by width instead
   // (data-drag-out, set by the drag engine), so the tabs after it slide
@@ -274,7 +400,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   // marker) moves neighbours.
   const liveShifts = detaching
     ? EMPTY_SHIFTS
-    : computeLiveShifts(stripEntries, draggedIds, dropMarker, dragWidth);
+    : computeLiveShifts(stripEntries, draggedIds, dropMarker, dragWidth, stripGapRef.current);
 
   function onTabListKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
@@ -282,7 +408,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     if (!target || target !== e.target || !e.currentTarget.contains(target)) return;
     const items = Array.from(
       e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'),
-    );
+    ).filter((item) => !item.closest('[data-tab-overflow="true"]'));
     const index = items.indexOf(target);
     if (index < 0 || items.length === 0) return;
     const nextIndex =
@@ -296,13 +422,6 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     e.preventDefault();
     setFocusedTabId(items[nextIndex].dataset.tabId ?? null);
     items[nextIndex].focus();
-  }
-
-  function onTabListWheel(e: React.WheelEvent<HTMLDivElement>) {
-    if (e.currentTarget.scrollWidth <= e.currentTarget.clientWidth) return;
-    if (Math.abs(e.deltaX) >= Math.abs(e.deltaY) || e.deltaY === 0) return;
-    e.currentTarget.scrollLeft += e.deltaY;
-    e.preventDefault();
   }
 
   useEffect(() => {
@@ -372,7 +491,6 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
         role="tablist"
         aria-label={text("Open tabs", "打开的标签")}
         onKeyDown={onTabListKeyDown}
-        onWheel={onTabListWheel}
       >
         {stripEntries.map((entry) => {
           if (entry.kind === "group") {
@@ -431,6 +549,19 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
       >
         {phone ? <SquarePen size={21} strokeWidth={1.8} /> : <Plus size={16} />}
       </button>
+      {!phone ? (
+        <TabListMenu
+          entries={stripEntries}
+          tabs={tabs}
+          activeId={activeId}
+          getOverflowEntryIds={overflowSource.get}
+          subscribeOverflow={overflowSource.subscribe}
+          overflowBadgeRef={overflowBadgeRef}
+          onActivate={tabHandlers.onActivate}
+          onCloseTab={tabHandlers.onClose}
+          onCloseTabs={tabHandlers.onCloseTabs}
+        />
+      ) : null}
       {/* Window overview, like Safari's tab overview: every window as a
          card that keeps its split. Pinching in on the center area opens
          it too. */}

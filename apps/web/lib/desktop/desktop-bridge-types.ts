@@ -275,6 +275,8 @@ export interface DesktopUpdateState {
   release: DesktopUpdateRelease | null;
   progress: { downloaded: number; total: number } | null;
   error: string | null;
+  /** What failed when status is "error". Older shells lack it. */
+  errorActivity?: "check" | "download" | "update" | "install" | null;
   /** The version downloaded, checked and waiting for a restart to install; null otherwise. Older shells lack it. */
   readyVersion?: string | null;
   /** Whether this App downloads the update and installs it on restart, instead of opening an installer. */
@@ -395,6 +397,16 @@ export interface DesktopContextMenuItem {
   disabled?: boolean;
   checked?: boolean;
   separatorBefore?: boolean;
+  /** Optional inline secondary close action rendered on the right of the row. */
+  closeId?: string;
+  closeLabel?: string;
+  /** Optional compact metadata pill shown before trailing controls. */
+  badge?: string;
+  /** Optional section heading rendered above this row when unfiltered. */
+  sectionTitle?: string;
+  /** Enables a client-side search header at the top of the overlay menu. */
+  searchPlaceholder?: string;
+  emptyLabel?: string;
   children?: DesktopContextMenuItem[];
 }
 

@@ -40,6 +40,7 @@ from openprogram.runtime.events.tool_gate import (
     ToolGate,
     ToolGateDenied,
     decide_tool_gate,
+    decide_tool_gate_detail,
     register_tool_gate,
 )
 from openprogram.runtime.events.bridges import install_event_bridges, translate_auth_event
@@ -51,6 +52,7 @@ __all__ = [
     "EVENTS", "EventSpec",
     "DEFAULT_SHELL_TIMEOUT_S", "install_config_hooks", "make_shell_gate",
     "make_shell_notifier",
-    "ToolGate", "ToolGateDenied", "decide_tool_gate", "register_tool_gate",
+    "ToolGate", "ToolGateDenied", "decide_tool_gate", "decide_tool_gate_detail",
+    "register_tool_gate",
     "install_event_bridges", "translate_auth_event",
 ]

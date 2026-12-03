@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable, Optional
 
-from openprogram.runtime.agent.turn_request import INHERIT_PARENT
+from openprogram.runtime.agent.turns.request import INHERIT_PARENT
 
 LAST_TEXT_MAX_CHARS = 4000
 

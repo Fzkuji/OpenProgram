@@ -28,6 +28,20 @@ workspace, by model id), which OpenProgram doesn't write: the user picks
 model changed here later is the one Cowork's pick then sends. Cowork's
 startup migrations only move models with no providerId, so these entries are
 left alone.
+
+The provider with OpenProgram's id is OpenProgram's by a key the gateway
+takes (its key for Cowork, or another of the gateway's own the user put
+there), or by the gateway's address, its host spelled ``127.0.0.1`` or
+``localhost``: connecting takes it over and writes this gateway's own
+address and key there.
+
+What is drift is magpie's ``Check``, nothing more: while that provider is
+OpenProgram's, its model gone, or the provider's ``baseUrl`` or ``apiKey``
+no longer reaching the gateway (a key the gateway takes and a proxy in front
+of it both still do). Every other field of the two entries is Cowork's to
+change, and a provider the user has made their own again is no drift at
+all. A sync writes only while the provider is OpenProgram's and its model is
+there (magpie ``Sync``), and keeps the model the file has.
 """
 from __future__ import annotations
 
@@ -35,7 +49,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .base import Agent, App, Members, Wiring, Write, app_bundles
+from .base import Agent, App, Members, Wiring, Write
 
 ID = "openprogram"
 PROVIDERS = "customModelProviders"
@@ -70,8 +84,16 @@ def _wire(at: Wiring) -> list[Write]:
     if not isinstance(doc, dict):
         raise AgentConfigError(f"{path} isn't settings Tuanjie Cowork reads, so OpenProgram leaves it alone")
     provider = _find(doc, PROVIDERS, "id", ID)
-    # the provider with OpenProgram's id is OpenProgram's by its key, or by the gateway's address
-    if provider is not None and provider.get("apiKey") != at.key and provider.get("baseUrl") != v1:
+    pick = at.model
+    if at.syncing:
+        # nothing of OpenProgram's to keep in step unless its provider and
+        # model are there; the model is the one the file has (magpie Sync)
+        if provider is None or not mine(provider, v1, at.key) or _ours(doc) is None:
+            return []
+        pick = str(_ours(doc).get("model") or "") or pick
+    # the provider with OpenProgram's id is OpenProgram's by a key the
+    # gateway takes, or by the gateway's address
+    if provider is not None and not mine(provider, v1, at.key):
         raise AgentConfigError(f"Tuanjie Cowork has a model provider of its own with the id {ID} ({path}), "
                                "so OpenProgram leaves it alone")
     model = _find(doc, MODELS, "id", ID)
@@ -83,26 +105,87 @@ def _wire(at: Wiring) -> list[Write]:
     pv.update({"id": ID, "baseUrl": v1, "apiKey": at.key, "authType": "openai"})
     if not pv.get("name"):
         pv["name"] = ID
-    sees = next((bool(m.get("vision")) for m in at.models if m["id"] == at.model), False)
+    sees = next((bool(m.get("vision")) for m in at.models if m["id"] == pick), False)
     mv: dict[str, Any] = dict(model or {})
-    mv.update({"id": ID, "providerId": ID, "model": at.model, "displayName": at.model,
+    mv.update({"id": ID, "providerId": ID, "model": pick, "displayName": pick,
                "wireApi": "chat", "supportsMultimodal": sees})
     if not isinstance(mv.get("roles"), list) or not mv["roles"]:
         mv["roles"] = ["model"]
-    # only where the entries point says they are this gateway's; the rest
-    # Tuanjie Cowork's own settings change, and that is no drift
+    # what is drift is _check's alone (magpie Check): the entries are never
+    # compared with what was written
     return [Write(path, "json", members={
-        PROVIDERS: Members({"id": ID}, [dict(sorted(pv.items()))], loose=_loose(pv)),
-        MODELS: Members({"providerId": ID}, [dict(sorted(mv.items()))], loose=_loose(mv)),
+        PROVIDERS: Members({"id": ID}, [dict(sorted(pv.items()))], checked=False),
+        MODELS: Members({"providerId": ID}, [dict(sorted(mv.items()))], checked=False),
     })]
 
 
-#: The fields of OpenProgram's entries that say they are this gateway's.
-CHECKED = ("id", "baseUrl", "apiKey", "authType", "providerId", "model")
+def _ours(doc: dict[str, Any]) -> dict[str, Any] | None:
+    """OpenProgram's model, where it is: the entry with its id, on its provider."""
+    model = _find(doc, MODELS, "id", ID)
+    return model if model is not None and model.get("providerId") == ID else None
 
 
-def _loose(entry: dict[str, Any]) -> tuple[str, ...]:
-    return tuple(sorted(name for name in entry if name not in CHECKED))
+def key_holds(value: Any, want: str) -> bool:
+    """``value``, where OpenProgram wrote ``want``, still opens the gateway:
+    ``want`` itself or another key the gateway takes (magpie ``keyHolds``)."""
+    from ..keys import verify_gateway_key
+    return isinstance(value, str) and bool(value) and (value == want or verify_gateway_key(value))
+
+
+def mine(provider: dict[str, Any], v1: str, key: str) -> bool:
+    """The provider with OpenProgram's id is OpenProgram's: by a key the
+    gateway takes, or by the gateway's address."""
+    from .kun import same_gateway
+    base = provider.get("baseUrl")
+    return key_holds(provider.get("apiKey"), key) or (isinstance(base, str) and same_gateway(base, v1))
+
+
+def reaches(value: str, want: str, key: str) -> bool:
+    """``value`` is another way to the gateway at ``want``: one that chains
+    to it, or a proxy in front of it that the gateway answers through or
+    hasn't been asked at yet (magpie ``reachesMagpie``)."""
+    from . import reach
+    if reach.chains_to_gateway(value, want):
+        return True
+    proxy, ok = reach.proxy_base(value, want)
+    if not ok:
+        return False
+    answered, known = reach.gateway_at(proxy, want, key)
+    return answered or not known
+
+
+def wiring_off(entry: dict[str, Any], v1: str, key: str) -> str:
+    """What of the provider no longer reaches the gateway, ``""`` for
+    nothing (magpie ``wiringOff`` over ``baseUrl`` and ``apiKey``)."""
+    for field, want in (("baseUrl", v1), ("apiKey", key)):
+        value = entry.get(field)
+        value = value if isinstance(value, str) else ""
+        if key_holds(value, want) or (value and reaches(value, want, key)):
+            continue
+        where = f"Tuanjie Cowork's {field} (settings.json)"
+        if not value:
+            return f"{where} is gone, so it no longer reaches OpenProgram"
+        if "url" in field.lower():
+            return f"{where} is {value}, not OpenProgram's gateway at {want}"
+        return f"{where} was changed, so OpenProgram's gateway won't take its requests"
+    return ""
+
+
+def check(v1: str, key: str) -> str:
+    """What keeps a connected Cowork off the gateway, ``""`` for nothing
+    (magpie ``Check``): nothing while the provider with OpenProgram's id isn't
+    OpenProgram's; else its model gone, or its address or key off."""
+    try:
+        doc = json.loads(config_path().read_text(encoding="utf-8") or "{}")
+    except (OSError, ValueError):
+        doc = {}
+    doc = doc if isinstance(doc, dict) else {}
+    provider = _find(doc, PROVIDERS, "id", ID)
+    if provider is None or not mine(provider, v1, key):
+        return ""
+    if _ours(doc) is None:
+        return "Tuanjie Cowork's OpenProgram model (settings.json) is gone, so it no longer reaches OpenProgram"
+    return wiring_off(provider, v1, key)
 
 
 def _notice() -> str:
@@ -112,14 +195,29 @@ def _notice() -> str:
     return ""
 
 
+def _app_installed() -> bool:
+    """Its desktop app is installed here, on any system (magpie ``HasApp``)."""
+    from .desktop_apps import installed
+    return installed(APP)
+
+
 def _detect() -> bool:
     """Its folder once it has run, else its app."""
-    return home().is_dir() or bool(app_bundles(APP))
+    return home().is_dir() or _app_installed()
 
 
 def agent() -> Agent:
-    return Agent(
+    made: Agent
+
+    def _check() -> str:
+        from ..address import worker_base_url
+        from .engine import agent_key
+        at = Wiring(agent=made, values={}, worker=worker_base_url(stable=True), key=agent_key(made), models=[])
+        return check(at.base("openai-chat"), at.key)
+
+    made = Agent(
         id="tuanjie-cowork", name="Tuanjie Cowork", icon="tuanjie-cowork-color",
         aliases=("tuanjie", "tjcowork", "codely-cowork", "tuanjiecowork"), kind="app", protocol="openai-chat",
-        dir=home, path=config_path, named_key=True, detect=_detect, wire=_wire, notice=_notice,
+        dir=home, path=config_path, named_key=True, detect=_detect, wire=_wire, notice=_notice, check=_check,
     )
+    return made

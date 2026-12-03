@@ -45,6 +45,9 @@ class OpenAICodexRuntime(Runtime):
         self,
         model: str = "gpt-5.5",
         system: str | None = None,
+        max_retries: int | None = None,
+        api_key: str | None = None,
+        skills: "bool | list[str] | None" = None,
         **_ignored: Any,
     ) -> None:
         # Normalize a still-prefixed id to a bare one. Persisted session
@@ -70,7 +73,12 @@ class OpenAICodexRuntime(Runtime):
         if _get_model("openai-codex", model) is None:
             ensure_codex_model_registered(model)
 
-        super().__init__(model=f"openai-codex:{model}")
+        super().__init__(
+            model=f"openai-codex:{model}",
+            max_retries=max_retries,
+            api_key=api_key,
+            skills=skills,
+        )
 
         # ChatGPT backend wants extra headers alongside Bearer. Attach them
         # to a per-runtime Model copy so we don't mutate the registry.
@@ -79,14 +87,26 @@ class OpenAICodexRuntime(Runtime):
         # ``gpt-5.6-luna`` for an unrecognised originator even though the list
         # endpoint returns it. Present the real CLI identity so listing and
         # dispatch agree on what's runnable.
-        self.api_model = self.api_model.model_copy(update={
-            "headers": {
-                "originator": "codex_cli_rs",
-                "version": codex_client_version(),
-                "OpenAI-Beta": "responses=experimental",
-            },
-        })
+        self.api_model = self._with_codex_headers(self.api_model)
 
         self.system = system
+
+    @staticmethod
+    def _with_codex_headers(model_obj):
+        if model_obj is None:
+            return None
+        existing = dict(getattr(model_obj, "headers", None) or {})
+        existing.update({
+            "originator": "codex_cli_rs",
+            "version": codex_client_version(),
+            "OpenAI-Beta": "responses=experimental",
+        })
+        return model_obj.model_copy(update={"headers": existing})
+
+    def _resolve_session_model(self):
+        resolved = super()._resolve_session_model()
+        if resolved is not None and getattr(resolved, "provider", None) == auth_adapter.PROVIDER_ID:
+            return self._with_codex_headers(resolved)
+        return resolved
 
 __all__ = ["OpenAICodexRuntime"]

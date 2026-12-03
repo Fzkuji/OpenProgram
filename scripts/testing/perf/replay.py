@@ -202,6 +202,14 @@ class Backend:
         context.route("**/*", self.route)
         context.route_web_socket(re.compile(r"^wss?://perf\.localhost/ws.*"), self.socket)
 
+    def requests_since(self, since: float) -> dict[str, list[str]]:
+        """What counts_since counted, by name: printed when a step goes over budget."""
+        return {
+            "api": [f"{method} {path}" for t, method, path in self.http_log
+                    if t >= since and method != "external" and not path.startswith("/api/performance/")],
+            "ws": [action for t, action in self.ws_log if t >= since],
+        }
+
     def counts_since(self, since: float) -> dict[str, int]:
         # The page's own slow-frame reports (lib/performance/frame-watch.ts)
         # follow how fast this machine is, not what the step asked for.

@@ -130,8 +130,7 @@ def _cmd_discover(as_json: bool) -> int:
         return 0
 
     if not found:
-        print("Nothing found: no Qwen or GitHub CLI sign-in on this machine.\n"
-              "Keys in environment variables need no adopting; they are listed already.")
+        print("Nothing found: no Qwen or GitHub CLI sign-in on this machine.")
         return 0
 
     print(f"Found {len(found)} adoptable credential(s):\n")

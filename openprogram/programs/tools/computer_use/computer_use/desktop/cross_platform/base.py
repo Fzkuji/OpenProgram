@@ -98,7 +98,7 @@ class RefusedApps:
     """
 
     def __init__(self, own: frozenset[str]) -> None:
-        from openprogram.runtime.agent.turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         from openprogram.state.config import read_config
         listed = (read_config().get("computer_use") or {}).get("refused_apps")
         self.listed = {str(item).strip().lower() for item in listed} if isinstance(listed, list) else set()

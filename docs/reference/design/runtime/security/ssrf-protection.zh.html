@@ -3,10 +3,10 @@
 <h1>Runtime 出站 URL 防护</h1>
 
 <figure id="implementation">
-<svg class="fig-wide" viewBox="0 0 680 190" role="img" aria-label="调用方选择一个不可变的注册键，共 48 个消费者、五个信任等级，已配置服务还提供确切来源。纯策略判定规范化 URL 和来源，检查完整的 DNS 答案集和精确例外，返回原因代码。托管传输只连接已批准的 IP，保留原始 Host、SNI 和证书名，手动处理重定向并限制响应。策略或传输的拒绝带脱敏原因代码，不会用裸连接重试。">
+<svg class="fig-wide" viewBox="0 0 680 190" role="img" aria-label="调用方选择一个不可变的注册键，共 50 个消费者、五个信任等级，已配置服务还提供确切来源。纯策略判定规范化 URL 和来源，检查完整的 DNS 答案集和精确例外，返回原因代码。托管传输只连接已批准的 IP，保留原始 Host、SNI 和证书名，手动处理重定向并限制响应。策略或传输的拒绝带脱敏原因代码，不会用裸连接重试。">
   <defs><marker id="ss-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="34">注册键</text>
-  <text class="t-soft" x="0" y="62">48 个不可变消费者</text>
+  <text class="t-soft" x="0" y="62">50 个不可变消费者</text>
   <text class="t-soft" x="0" y="82">五个信任等级</text>
   <text class="t-soft" x="0" y="102">确切的已配置来源</text>
   <line class="ln" x1="170" y1="28" x2="222" y2="28" marker-end="url(#ss-a)"/>
@@ -23,7 +23,7 @@
   <text class="t-no" x="330" y="170">拒绝：脱敏原因代码，不用裸连接重试</text>
 </svg>
 <ol class="flow fig-narrow">
-  <li><strong>注册键</strong><small>48 个不可变消费者、五个信任等级、确切的已配置来源</small></li>
+  <li><strong>注册键</strong><small>50 个不可变消费者、五个信任等级、确切的已配置来源</small></li>
   <li><strong>策略判定</strong><small>规范化的 URL 和来源、每个 A 和 AAAA 答案、精确例外、原因代码</small><p class="refused">拒绝：脱敏原因代码，不用裸连接重试</p></li>
   <li class="flow-end"><strong>托管传输</strong><small>连接已批准的 IP，原始 Host、SNI 和证书名，手动重定向，限制响应体</small></li>
 </ol>
@@ -34,7 +34,7 @@
 <thead><tr><th scope="col">组件</th><th scope="col">负责</th><th scope="col">不负责</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram/host/security/url_policy.py</code></th><td>URL 和来源规范化；scheme、userinfo、host、port 校验；完整 A/AAAA 分类；精确 Owner 例外；稳定的脱敏原因代码</td><td>发送请求，或推断调用方的信任等级</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/host/security/safe_http.py</code></th><td>不可变消费者注册表；同步和异步的对端约束传输；保留 Host 和 SNI；手动重定向；强制凭据、头、MIME、解码后响应体、编码、超时、代理和原子下载限制</td><td>接受调用方创建的策略对象，或暴露 <code translate="no">verify=False</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram/host/security/safe_http.py</code></th><td>不可变消费者注册表；同步和异步的对端约束传输；保留 Host 和 SNI；手动重定向；强制凭据、头、MIME、解码后响应体、编码、超时、代理和原子下载限制；调用方要求时给出每个请求的网络耗时（<code translate="no">observing_network</code>，来自 httpcore 的 <code translate="no">trace</code>）</td><td>接受调用方创建的策略对象，或暴露 <code translate="no">verify=False</code></td></tr>
 <tr><th scope="row">消费者适配器</th><td>选择一个注册键；已配置服务或回调提供确切的 Owner 配置来源</td><td>实现第二套私网地址分类，或用裸客户端重试</td></tr>
 <tr><th scope="row"><code translate="no">runtime_http_audit.py</code>、<code translate="no">doctor</code>、<code translate="no">scripts/checks/check_runtime_http.py</code></th><td>有界的脱敏拒绝状态、Owner 例外和代理报告、AST 清单、SDK 处置、过期排除项检测</td><td>显示 userinfo、query、fragment、凭据、对端响应体或含令牌的路径</td></tr>
 </tbody>
@@ -45,8 +45,8 @@
 <thead><tr><th scope="col">等级（<code translate="no">URLTrustClass</code>）</th><th scope="col">目标</th><th scope="col">消费者数</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">untrusted_public</code></th><td>任意公网 URL；每个解析地址都必须是全局地址</td><td>4</td></tr>
-<tr><th scope="row"><code translate="no">fixed_public_service</code></th><td>随产品固定的服务来源</td><td>23</td></tr>
-<tr><th scope="row"><code translate="no">configured_service</code></th><td>Owner 配置的确切来源，可为私网或本地</td><td>18</td></tr>
+<tr><th scope="row"><code translate="no">fixed_public_service</code></th><td>随产品固定的服务来源</td><td>24</td></tr>
+<tr><th scope="row"><code translate="no">configured_service</code></th><td>Owner 配置的确切来源，可为私网或本地</td><td>19</td></tr>
 <tr><th scope="row"><code translate="no">loopback_callback</code></th><td>本地回调</td><td>1</td></tr>
 <tr><th scope="row"><code translate="no">owner_tool</code></th><td><code translate="no">tool.web_fetch.owner</code>、<code translate="no">tool.image_result.download.owner</code>：无地址、端口或方法限制。仅在 Owner 的轮次且 <code translate="no">security.outbound_url.model_tools</code> 为默认的 <code translate="no">open</code> 时选用。</td><td>2</td></tr>
 </tbody>
@@ -57,7 +57,7 @@
 <thead class="sr"><tr><th scope="col">面</th><th scope="col">处理</th></tr></thead>
 <tbody>
 <tr><th scope="row">任意和派生 URL</th><td><code translate="no">web_fetch</code>、附件、生成资产、图像结果下载、目录、市场、更新元数据：托管客户端，公网或精确服务策略</td></tr>
-<tr><th scope="row">固定和已配置 API</th><td>网页搜索、图像 API、频道 REST、TTS、提供商列表、探测和 OAuth、Web 模型列表、MCP HTTP 和 SSE、本地探测：固定或 Owner 配置的确切来源</td></tr>
+<tr><th scope="row">固定和已配置 API</th><td>网页搜索、图像 API、频道 REST、TTS、提供商列表、探测和 OAuth、Web 模型列表、MCP HTTP 和 SSE、本地探测、模型网关的原生路由（<code translate="no">provider.native_api</code>：除 OPTIONS 外的任何方法、任何媒体类型、流式返回且响应体不受截止时间限制）：固定或 Owner 配置的确切来源</td></tr>
 <tr><th scope="row">第三方 SDK</th><td>见 <a href="#sdk">SDK 处置</a></td></tr>
 <tr><th scope="row">Owner 控制面存活探测</th><td>仅限回环的窄排除项，已列入清单；不算 Runtime URL 请求</td></tr>
 <tr><th scope="row">不在本设计内</th><td>浏览器导航、弹窗、Service Worker 和页面子资源（浏览器控制设计及 Owner 出口隔离）。沙箱代码、插件、外部提供商 CLI、包管理器（沙箱、插件信任、子进程和安装边界）。</td></tr>
@@ -83,10 +83,11 @@
 <table class="stack">
 <thead><tr><th scope="col">处置</th><th scope="col">消费者</th><th scope="col">强制方式</th></tr></thead>
 <tbody>
-<tr><th scope="row">注入传输</th><td><code translate="no">provider.openai.sdk</code>、<code translate="no">provider.anthropic.sdk</code>、<code translate="no">provider.google.sdk</code>、<code translate="no">mcp.configured.http</code>、<code translate="no">mcp.configured.sse</code></td><td>SDK 接收限定范围的托管客户端或工厂</td></tr>
+<tr><th scope="row">注入传输</th><td><code translate="no">provider.openai.sdk</code>、<code translate="no">provider.anthropic.sdk</code>、<code translate="no">provider.google.sdk</code>、<code translate="no">provider.amazon_bedrock.sdk</code>、<code translate="no">mcp.configured.http</code>、<code translate="no">mcp.configured.sse</code></td><td>SDK 接收限定范围的托管客户端或工厂</td></tr>
+<tr><th scope="row">注入传输，Bedrock</th><td>Bedrock 主机上的 <code translate="no">provider.amazon_bedrock.sdk</code>、<code translate="no">provider.openai.sdk</code>、<code translate="no">provider.anthropic.sdk</code></td><td>Bedrock 的 boto3 客户端在 botocore 的 <code translate="no">before-send</code> 把签好名的请求交给它端点来源的托管客户端，有 Bedrock API 密钥时不签名、作为 Bearer 发送，否则用环境变量或配置文件里 profile 的访问密钥签名，从不走凭据链的实例元数据、SSO 或 STS 调用。Bedrock 主机上的托管客户端（Mantle 的 OpenAI 和 Anthropic API）给带访问密钥哨兵值的请求签名，从不让密钥和签名同时出现（<code translate="no">shared/bedrock_auth.py</code>）</td></tr>
 <tr><th scope="row">精确来源</th><td>Telegram、微信、飞书、Matrix、Slack、Discord、固定和已配置 TTS、其他 REST 消费者</td><td>附加凭据前冻结来源；重定向不能带走凭据</td></tr>
 <tr><th scope="row">派生 URL 提取</th><td>附件、生成资产和图像结果消费者</td><td>SDK 或响应给出 URL，Runtime 通过专用托管消费者传输</td></tr>
-<tr><th scope="row">禁用</th><td><code translate="no">provider.amazon_bedrock.sdk</code>、<code translate="no">channel.slack.gateway_sdk</code>、<code translate="no">channel.discord.gateway_sdk</code>、<code translate="no">tts.edge_sdk</code></td><td>在导入或使用 SDK 前以 <code translate="no">UNMANAGED_TRANSPORT</code> 失败。Bedrock 覆盖流式和模型列表入口，先于任何 boto3 凭据或客户端活动。</td></tr>
+<tr><th scope="row">禁用</th><td><code translate="no">channel.slack.gateway_sdk</code>、<code translate="no">channel.discord.gateway_sdk</code>、<code translate="no">tts.edge_sdk</code></td><td>在导入或使用 SDK 前以 <code translate="no">UNMANAGED_TRANSPORT</code> 失败。</td></tr>
 </tbody>
 </table>
 

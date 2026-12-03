@@ -53,14 +53,24 @@ class GeminiCLIRuntime(Runtime):
         self,
         model: str = "gemini-2.5-flash",
         system: Optional[str] = None,
+        max_retries: Optional[int] = None,
+        api_key: Optional[str] = None,
+        skills: "bool | list[str] | None" = None,
         **_ignored: Any,
     ) -> None:
+        while isinstance(model, str) and model.startswith(("gemini-subscription:", "gemini-cli:")):
+            model = model.split(":", 1)[1]
         # Only that a sign-in exists: one held for a limit is chosen, waited
         # for or reported per request by the credential layer.
         require_sign_in(get_credential_provider())
         # Each request goes out with the sign-in the credential layer
         # chooses (``models/auth/selection.py``).
-        super().__init__(model=f"gemini-subscription:{model}")
+        super().__init__(
+            model=f"gemini-subscription:{model}",
+            max_retries=max_retries,
+            api_key=api_key,
+            skills=skills,
+        )
         self.system = system
 
     def list_models(self) -> list[str]:

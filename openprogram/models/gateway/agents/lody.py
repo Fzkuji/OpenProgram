@@ -117,7 +117,8 @@ def detect(home: Optional[Path] = None) -> bool:
     config = user_config_dir()
     if any((config / name).is_dir() for name in NAMES):
         return True
-    return sys.platform == "darwin" and bundle([Path("/Applications"), home / "Applications"])
+    from .desktop_apps import system_dir
+    return sys.platform == "darwin" and bundle([system_dir("/Applications"), home / "Applications"])
 
 
 def command(link_: str, platform: str = sys.platform) -> Optional[list[str]]:

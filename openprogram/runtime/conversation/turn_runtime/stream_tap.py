@@ -20,7 +20,7 @@ from openprogram.state.attachment_markers import markers_as_names
 
 if TYPE_CHECKING:
     from openprogram.runtime.conversation.turn_runtime.types import EventCallback
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
 _log = logging.getLogger(__name__)
 

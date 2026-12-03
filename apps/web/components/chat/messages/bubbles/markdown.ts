@@ -6,8 +6,7 @@
  * no second markdown engine. Falls back to escaped plain text on SSR,
  * where `renderMd` would touch `window`.
  */
-import { copyText } from "@/lib/clipboard";
-import { highlightEscapedCode } from "@/lib/chat/markdown/code-highlight";
+import { codeCard } from "@/lib/chat/markdown/code-card";
 import { Marked } from "marked";
 import { renderMd, sanitizeHtml } from "@/lib/runtime-bridge/dom/markdown-render";
 import { proseMarkdown } from "@/lib/markdown/prose";
@@ -20,15 +19,41 @@ import {
   unescapeHtml,
 } from "@/lib/chat/markdown/a2ui";
 import { markOpenVisualFence, withVisuals } from "@/lib/chat/markdown/visual";
-import { localPathHref } from "@/lib/files/prose-file-paths";
+import { imageSrcPath, localPathHref } from "@/lib/files/prose-file-paths";
 
-export function renderMarkdown(src: string, { cache = true }: { cache?: boolean } = {}): string {
+export function renderMarkdown(
+  src: string,
+  { cache = true, deferLocalImages = false }: { cache?: boolean; deferLocalImages?: boolean } = {},
+): string {
   if (typeof window === "undefined") return escapeHtml(src);
   try {
-    return withTableScroll(withCodeChrome(withVisuals(withA2ui(renderMd(markOpenVisualFence(markOpenA2uiFence(src)), { cache }))), cache));
+    let out = withTableScroll(withCodeChrome(withVisuals(withA2ui(renderMd(markOpenVisualFence(markOpenA2uiFence(src)), { cache }))), cache));
+    if (deferLocalImages) out = withDeferredLocalImages(out);
+    return out;
   } catch {
     return escapeHtml(src);
   }
+}
+
+/** Defer local-looking image `src` attributes to `data-local-src` so the
+ *  browser does not fire premature 404s before `ProseFileLinks` resolves them. */
+function withDeferredLocalImages(html: string): string {
+  if (!html.includes("<img")) return html;
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html;
+  let changed = false;
+  for (const img of Array.from(tpl.content.querySelectorAll<HTMLImageElement>("img[src]"))) {
+    const src = img.getAttribute("src") ?? "";
+    if (!imageSrcPath(src)) continue;
+    img.setAttribute("data-local-src", src);
+    img.removeAttribute("src");
+    img.classList.add("md-local-img-pending");
+    changed = true;
+  }
+  if (!changed) return html;
+  const host = document.createElement("div");
+  host.append(tpl.content);
+  return host.innerHTML;
 }
 
 /** Text inside an A2UI surface is model-written markdown with no raw
@@ -106,18 +131,12 @@ function withTableScroll(html: string): string {
   return html.replace(/<table>/g, '<div class="md-table"><table>').replace(/<\/table>/g, "</table></div>");
 }
 
-const COPY_ICON =
-  '<svg class="md-code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
-  + '<svg class="md-code-icon-done" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
-
 const chromeCache = new Map<string, string>();
 const CHROME_CACHE_MAX = 200;
 
-/** Wrap fenced code blocks in a header with the language and a copy
- *  button, and
- *  syntax-highlight bodies in known languages (highlight.js only emits
- *  escaped text plus `hljs-*` spans). Runs on already-sanitized HTML; code bodies are escaped by
- *  marked, so `</code></pre>` only ever closes a real block. */
+/** Draw each fenced code block as a code card (lib/chat/markdown/code-card.ts).
+ *  Runs on already-sanitized HTML; code bodies are escaped by marked, so
+ *  `</code></pre>` only ever closes a real block. */
 function withCodeChrome(html: string, cache = true): string {
   if (!html.includes("<pre><code")) return html;
   // Cache the highlighted result per rendered HTML string; a streaming
@@ -125,19 +144,7 @@ function withCodeChrome(html: string, cache = true): string {
   const hit = cache ? chromeCache.get(html) : undefined;
   if (hit !== undefined) return hit;
   const out = html
-    .replace(
-      /<pre><code class="language-([^"]*)">([\s\S]*?)<\/code><\/pre>/g,
-      (_m, lang: string, body: string) =>
-        `<pre><code class="language-${lang}">${highlightEscapedCode(body, lang)}</code></pre>`,
-    )
-    .replace(/<pre><code(?: class="language-([^"]*)")?>/g, (_m, lang?: string) => {
-      const label = escapeHtml((lang || "").trim());
-      return '<div class="md-code"><div class="md-code-head">'
-        + `<span class="md-code-lang">${label || "text"}</span>`
-        + `<button type="button" class="md-code-copy" aria-label="Copy code" title="Copy code">${COPY_ICON}</button>`
-        + "</div><pre><code" + (lang ? ` class="language-${label}"` : "") + ">";
-    })
-    .replace(/<\/code><\/pre>/g, "</code></pre></div>");
+    .replace(/<pre><code(?: class="language-([^"]*)")?>([\s\S]*?)<\/code><\/pre>/g, (_m, lang: string | undefined, body: string) => codeCard(lang, body));
   if (!cache) return out;
   if (chromeCache.size >= CHROME_CACHE_MAX) chromeCache.delete(chromeCache.keys().next().value!);
   chromeCache.set(html, out);
@@ -173,14 +180,6 @@ if (typeof document !== "undefined") {
       dest?.scrollIntoView({ block: "center", behavior: "smooth" });
       return;
     }
-    const btn = typeof target?.closest === "function" ? target.closest(".md-code-copy") : null;
-    if (!btn) return;
-    const code = btn.closest(".md-code")?.querySelector("pre")?.textContent ?? "";
-    void copyText(code).then((ok) => {
-      if (!ok) return;
-      btn.classList.add("copied");
-      window.setTimeout(() => btn.classList.remove("copied"), 1500);
-    });
   });
 }
 

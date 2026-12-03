@@ -6,6 +6,7 @@ import { agentAvatarConfig, agentCharacterShape } from "@/lib/agents/agent-avata
 import { useAgents } from "@/lib/agents/agents-query";
 import { conversationAgentId } from "@/lib/agents/settle-agent-invocation";
 import { useSessionStore } from "@/lib/session-store";
+import { useState, type HTMLAttributes, type ReactNode } from "react";
 
 export interface AgentAvatarProps {
   /** The Agent, or just its id where that is all the caller has. */
@@ -38,6 +39,26 @@ export function AgentAvatar({ agent, size, live = true, mood, fit, className }: 
       fit={fit}
       className={className}
     />
+  );
+}
+
+/** A list's slot whose always-on Agent moves only while the pointer is on
+ *  it or focus is inside (a chat Agent stays still): a page of cards keeps
+ *  still at rest, and twenty characters animating at once held the main
+ *  thread most of every second. */
+export function HoverLiveSlot({ children, ...rest }: Omit<HTMLAttributes<HTMLDivElement>, "children"> & { children: (live: boolean) => ReactNode }) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  return (
+    <div
+      {...rest}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}
+    >
+      {children(hovered || focused)}
+    </div>
   );
 }
 

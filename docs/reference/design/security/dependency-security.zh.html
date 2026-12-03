@@ -13,7 +13,7 @@
 <tr><th scope="row">React</th><td>根和 Web 用 18，CLI 用 19</td><td>安全升级不改变</td></tr>
 <tr><th scope="row">Node</th><td><code translate="no">&gt;=22.12.0</code>，npm <code translate="no">&gt;=10</code></td><td>根 engines、CI 和开发环境使用同一下限</td></tr>
 <tr><th scope="row">npm 传递依赖</th><td><code translate="no">apps/web</code>、<code translate="no">apps/desktop</code>、<code translate="no">apps/cli</code> 共用根 lockfile</td><td>刷新兼容路径；移除没有修复版本的失修链（<code translate="no">tar</code>、<code translate="no">form-data</code>、<code translate="no">postcss</code>、<code translate="no">extract-zip</code>、旧 HTTP 包）</td></tr>
-<tr><th scope="row">Python</th><td><code translate="no">uv.lock</code>，独立工作线</td><td>同一清单、证据和门禁。Intel macOS 支持 BM25，可选 embedding wheel 在 Intel 上不可用，macOS arm64 的 embedding wheel 需要 Python 3.14 或更新。</td></tr>
+<tr><th scope="row">Python</th><td><code translate="no">uv.lock</code>，独立工作线</td><td>同一清单、证据和门禁。可选的 embedding extra 固定 ONNX Runtime 1.23.2，这是最后一个有 Intel 和 macOS 13 wheel 的版本；Windows on Arm 用 1.24.4。</td></tr>
 </tbody>
 </table>
 

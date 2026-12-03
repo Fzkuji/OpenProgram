@@ -15,7 +15,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/lib/nav/use-app-router";
 import { useUserProfile } from "@/lib/prefs/user-profile";
 import { useTranslation } from "@/lib/i18n";
 import { Avatar } from "@/components/avatar/avatar";
@@ -33,7 +33,7 @@ import styles from "./user-menu-footer.module.css";
 
 export function UserMenuFooter() {
   const [open, setOpen] = useState(false);
-  const router = useRouter();
+  const router = useAppRouter();
   const { t, text } = useTranslation();
   // The footer is the local account chip → show the User profile
   // (name + avatar from /settings/general → User), not the agent's.

@@ -23,7 +23,7 @@
   <li class="flow-end"><strong>结束</strong><small>文本即回复</small></li>
 </ol>
 </figure>
-<p class="note">“选择”就是 Provider 消息里 <code translate="no">ToolCall</code> 与文本的区别；框架只解析并分支。循环：<code translate="no">openprogram/runtime/agent/loop/loop.py</code> 的 <code translate="no">_run_loop</code>。</p>
+<p class="note">“选择”就是 Provider 消息里 <code translate="no">ToolCall</code> 与文本的区别；框架只解析并分支。循环：<code translate="no">openprogram/runtime/agent/loop/runner.py</code> 的 <code translate="no">_run_loop</code>。</p>
 <h2>入口</h2><pre translate="no" tabindex="0"><code>runtime.exec(content, tools=..., tool_choice=..., max_iterations=...)</code></pre><table class="stack fixed">
 <thead class="sr"><tr><th scope="col">参数</th><th scope="col">作用</th></tr></thead>
 <tbody>

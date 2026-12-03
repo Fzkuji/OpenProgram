@@ -3,7 +3,9 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { useRouter, usePathname } from "next/navigation";
+import { usePathname } from "next/navigation";
+import { useAppRouter } from "@/lib/nav/use-app-router";
+import { BuiltinAgentLanguage } from "@/lib/agents/agents-query";
 import { PageShell } from "./page-shell";
 import { Sidebar } from "./sidebar/sidebar";
 import { RightSidebar } from "./right-sidebar/right-sidebar";
@@ -45,7 +47,6 @@ import { DagView } from "./chat/dag/dag-view";
 import { ViewControls } from "./chat/pane/view-controls";
 import { useSessionStore } from "@/lib/session-store";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
-import { useColResize } from "@/lib/hooks/use-col-resize";
 import { useTranslation } from "@/lib/i18n";
 import { isSplitLayoutAvailable } from "@/lib/tabs/canvas/split-layout";
 import { getSocket, runtimeState } from "@/lib/runtime-bridge/state";
@@ -116,7 +117,6 @@ const WebTabPane = dynamic(
  *  /s/<id> are not listed: their UI is mounted inside AppShell itself. */
 const WARM_ROUTES = [
   "/settings/general",
-  "/functions",
   "/agents",
   "/programs",
   "/applications",
@@ -125,7 +125,6 @@ const WARM_ROUTES = [
   "/memory",
   "/tasks",
   "/chats",
-  "/history",
   "/projects",
   "/settings/machines",
   "/settings/voice",
@@ -136,6 +135,7 @@ const WARM_ROUTES = [
   "/settings/memory",
   "/settings/usage",
   "/settings/browser",
+  "/settings/features",
   "/settings/versions",
   "/settings/import",
   "/mcp",
@@ -216,7 +216,7 @@ function isChatRoute(pathname: string) {
 
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const router = useRouter();
+  const router = useAppRouter();
   const pathname = usePathname();
   useLayoutEffect(() => {
     if (completeTabRouteNavigation(pathname)) return;
@@ -227,6 +227,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   // Desktop notifications open their session; keep-awake follows running sessions.
   useEffect(() => startAttentionBridge(openSession), []);
+
+  // CLI / deep-link session launch (`/chat?open_session=<id>`): strip the query
+  // parameter immediately without touching any auth fragment and open the session.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sessionId = params.get("open_session");
+    if (!sessionId || !/^[A-Za-z0-9_-]{1,256}$/.test(sessionId)) return;
+    params.delete("open_session");
+    const nextQuery = params.toString();
+    const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+    openSession(sessionId);
+  }, []);
 
   // Background warm-up. Once AppShell has painted and the main thread is
   // idle, prefetch every shell route and every tab pane's chunk, so a
@@ -303,45 +316,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Mount targets for chat-page React portals. PageShell injects
-  // `<div id="composer-mount">` and `<div id="welcome-mount">`
-  // placeholders into the legacy template; we portal React into each.
-  // Re-checked on pathname changes because the chat page re-injects
-  // its HTML on route entry.
-  // Note: there is no topbar mount — the 48px topbar row is gone
-  // (chat chrome is just the 40px tab strip); its chips moved to the
-  // composer bottom row / History header. Nothing in the legacy JS
-  // looks up `#mainTopbar`, so no hidden stand-in element is needed.
+  // Mount targets for chat-page React portals rendered directly by PageShell.
+  const touchPhone = useTouchPhone();
   const [composerMount, setComposerMount] = useState<HTMLElement | null>(null);
   const [welcomeMount, setWelcomeMount] = useState<HTMLElement | null>(null);
   const [messagesMount, setMessagesMount] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    let cancelled = false;
-    setComposerMount(null);
-    setWelcomeMount(null);
-    setMessagesMount(null);
-    function findMounts() {
-      const composer = document.getElementById("composer-mount");
-      const welcome = document.getElementById("welcome-mount");
-      const messages = document.getElementById("messages-mount");
-      if (cancelled) return false;
-      if (composer) setComposerMount(composer);
-      if (welcome) setWelcomeMount(welcome);
-      if (messages) setMessagesMount(messages);
-      return !!(composer && welcome && messages);
+    if (touchPhone) {
+      setComposerMount(null);
+      setWelcomeMount(null);
+      setMessagesMount(null);
+      return;
     }
-    if (findMounts()) return;
-    // Wait for the chat page to insert them; a route without them waits
-    // without running anything.
-    const observer = new MutationObserver(() => {
-      if (findMounts()) observer.disconnect();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    return () => {
-      cancelled = true;
-      observer.disconnect();
-    };
-  }, [pathname]);
+    setComposerMount(document.getElementById("composer-mount"));
+    setWelcomeMount(document.getElementById("welcome-mount"));
+    setMessagesMount(document.getElementById("messages-mount"));
+  }, [touchPhone]);
 
   // A split that dissolves hands its remaining session back to the chat
   // shell, which sat hidden on whichever session was focused last. The
@@ -360,20 +350,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     useSessionStore.getState().setCurrentConv(sid);
   }), []);
 
-  // Sync `.active` on sidebar nav items to the current route and close any
-  // open popover when navigating. The functions page inline script also sets
-  // `.active` on mount, but nothing removes it on navigation — we own that.
+  const lastMarkedRef = useRef<{ sock: WebSocket | null; sid: string | null | undefined }>({
+    sock: null,
+    sid: undefined,
+  });
+
+  // Handle /chat active-session redirect and keep currentSessionId in sync with URL.
   useEffect(() => {
-    const items: Array<[string, string]> = [
-      ["navAbility", "/programs"],
-      ["navApplications", "/applications"],
-      ["navHistory", "/chats"],
-      ["navTasks", "/tasks"],
-    ];
-    for (const [id, path] of items) {
-      const el = document.getElementById(id);
-      if (el) el.classList.toggle("active", pathname === path);
-    }
     // /chat under a tab that holds a conversation: the route is handed back
     // to that conversation and this effect runs again for it.
     if (pathname === "/chat" && reopenActiveSessionRoute()) return;
@@ -413,7 +396,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (sid && document.visibilityState !== "hidden") markSessionReadLocally(sid);
       const sock = getSocket();
       if (sock && sock.readyState === WebSocket.OPEN) {
-        sock.send(JSON.stringify({ action: "mark_session_read", session_id: sid }));
+        if (sid !== null || lastMarkedRef.current.sock !== sock || lastMarkedRef.current.sid !== null) {
+          sock.send(JSON.stringify({ action: "mark_session_read", session_id: sid }));
+          lastMarkedRef.current = { sock, sid };
+        }
       }
     } catch {
       /* ignore */
@@ -465,15 +451,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, [router]);
 
-  // Legacy detail-panel resize handle. React side rails own their resize
-  // behavior through `components/layout/use-resizable-rail.ts`.
-  useColResize({
-    handleId: "detailResize",
-    targetId: "detailPanel",
-    direction: -1,
-    minWidth: 200,
-  });
-
   // Desktop shell (Electron): tag <html> with `is-desktop` for global CSS,
   // flip the React layout to Chrome-macOS style (full-width tab row above
   // all three columns, traffic lights living in that row), and wire
@@ -481,7 +458,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // only from the web-tab pane would leave Cmd+T dead until a web tab was
   // opened once. First frame renders the browser layout, then snaps to
   // desktop — acceptable one-time flash inside Electron.
-  const touchPhone = useTouchPhone();
   const [isDesktop, setIsDesktop] = useState(false);
   useEffect(() => {
     const bridge = desktopBridge();
@@ -641,6 +617,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <PhoneShell drawers={false} />
         <LegacyTopbarBridge />
         <ToastHost />
+        <BuiltinAgentLanguage />
         <VersionNotices />
         <RewindDialog />
         <RewindPicker />
@@ -781,6 +758,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* App-wide transient toasts — mounted at the shell so they show on
          every route (chat AND settings), not just where the TopBar is. */}
       <ToastHost />
+      <BuiltinAgentLanguage />
       <VersionNotices />
       <RewindDialog />
       <RewindPicker />

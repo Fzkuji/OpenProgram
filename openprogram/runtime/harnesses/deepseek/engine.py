@@ -570,7 +570,8 @@ class DshTurn:
         card = self.open_cards.get(str(call.get("toolCallId") or "")) or {}
         allow = {"outcome": {"outcome": "selected", "optionId": _option(params, "allow_once", "allow-once")}}
         reject = {"outcome": {"outcome": "selected", "optionId": _option(params, "reject_once", "reject-once")}}
-        if str(getattr(self.req, "permission_mode", None) or "bypass") == "bypass":
+        from openprogram.runtime.permissions.modes import global_default_permission
+        if str(getattr(self.req, "permission_mode", None) or global_default_permission()) == "bypass":
             self.server.respond(message["id"], allow)
             return
         from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from

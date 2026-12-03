@@ -29,8 +29,8 @@ from openprogram.models.providers.failures.errors import ExecInterrupt
 @pytest.fixture
 def authorized_runtime_request():
     from openprogram.runtime.permissions.authority import owner_authority
-    from openprogram.runtime.agent.turn_request import TurnRequest
-    from openprogram.runtime.agent.turn_request import (
+    from openprogram.runtime.agent.turns.request import TurnRequest
+    from openprogram.runtime.agent.turns.request import (
         set_turn_request,
         reset_turn_request,
     )
@@ -779,7 +779,7 @@ def test_explicit_prompt_fallback_adds_schema_instruction():
 
 def test_llm_public_entry_uses_existing_structured_repair():
     from openprogram.runtime.agent import llm
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.state import _current_runtime
 
     calls = []
 

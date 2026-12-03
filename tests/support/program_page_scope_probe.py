@@ -62,7 +62,7 @@ class PageScopeProbeAgent(Agent):
     }
 
     async def page_scope_probe(self, runtime=None):
-        from openprogram.runtime.agent.turn_request import (
+        from openprogram.runtime.agent.turns.request import (
             get_turn_request,
             inner_turn_request,
         )
@@ -109,7 +109,7 @@ page_scope_probe = PageScopeProbeAgent().page_scope_probe
 
 
 def main():
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.turn_runtime import (
         _wrap_agentic_runtime_block,
     )

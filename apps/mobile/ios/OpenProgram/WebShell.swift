@@ -62,6 +62,19 @@ struct WebShell: UIViewRepresentable {
         #if DEBUG
         view.isInspectable = true
         #endif
+        // The home, tab bar and chat list are Telegram's, drawn natively
+        // over the page (TelegramShell.swift); they follow its address.
+        let shell = TelegramShell(frame: view.bounds)
+        shell.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        shell.navigate = { [weak view] url, replace in
+            let json = String(data: try! JSONSerialization.data(withJSONObject: [url]), encoding: .utf8)!
+            view?.evaluateJavaScript("window.history.\(replace ? "replaceState" : "pushState")(null, \"\", \(json)[0]);")
+        }
+        view.addSubview(shell)
+        coordinator.route = view.observe(\.url, options: [.initial, .new]) { [weak shell] view, _ in
+            guard let url = view.url else { return }
+            shell?.route = url.path + (url.query.map { "?" + $0 } ?? "")
+        }
         view.load(URLRequest(url: URL(string: AppSchemeHandler.origin + "/chat")!))
         return view
     }
@@ -138,6 +151,8 @@ struct WebShell: UIViewRepresentable {
         /// The paired computers the page was last told about.
         var listed: [String] = []
         let menus = NativeMenus()
+        /// Tells the native home where the page is.
+        var route: NSKeyValueObservation?
 
         init(onAction: @escaping (String, [String: Any]) -> Void, origin: String) {
             self.onAction = onAction

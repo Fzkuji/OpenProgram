@@ -85,8 +85,9 @@ export function VoiceSettings() {
   const detail = (row: EngineRow) => {
     if (row.id === "local") {
       if (!row.available) return text("whisper.cpp is not installed — run `brew install whisper-cpp`.", "未安装 whisper.cpp，运行 `brew install whisper-cpp` 安装。");
-      return row.detail === "model ready"
-        ? text("Installed, model downloaded.", "已安装，模型已下载。")
+      if (row.detail === "model ready") return text("Installed, model downloaded.", "已安装，模型已下载。");
+      return row.detail.startsWith("downloads whisper.cpp")
+        ? text("whisper.cpp and the model download on first use.", "第一次使用时下载 whisper.cpp 和模型。")
         : text("Installed; the model downloads on first use.", "已安装，第一次使用时下载模型。");
     }
     return row.available

@@ -1,5 +1,5 @@
 """Ownerless chats continue through a new turn without replaying old effects."""
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
 from openprogram.runtime.execution.attempts import AttemptStore
 from openprogram.runtime.execution.recovery.effects import EffectClassification, EffectStatus, EffectStore

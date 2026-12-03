@@ -209,6 +209,12 @@ class PersistentOAuthProvider(OAuthClientProvider):
        RFC 6749 §6 — the old one stays valid) wipes the stored refresh
        token, so the *next* expiry forces a browser flow.
 
+    The token file is the one source of truth: the gateway's MCP
+    forwarding (``models/gateway/mcp_forward.py``) renews the same
+    sign-in and may store a rotated refresh token. Before each request
+    the provider reloads its state when the stored tokens are no longer
+    the ones it holds, so it never refreshes with a spent refresh token.
+
     Requires the storage to be :class:`FileTokenStorage` (it always is
     — this provider is constructed in one place).
     """
@@ -216,6 +222,32 @@ class PersistentOAuthProvider(OAuthClientProvider):
     def __init__(self, *args, storage: FileTokenStorage, **kwargs) -> None:
         super().__init__(*args, storage=storage, **kwargs)
         self._file_storage = storage
+
+    def _stored_changed(self) -> bool:
+        """Whether the token file holds other tokens than this provider."""
+        stored = (self._file_storage._read() or {}).get("tokens")
+        current = self.context.current_tokens
+        if not isinstance(stored, dict) or current is None:
+            return isinstance(stored, dict) != (current is not None)
+        return (stored.get("access_token"), stored.get("refresh_token")) != (
+            current.access_token,
+            current.refresh_token,
+        )
+
+    async def _auth_flow(self, request: httpx.Request):
+        # Another writer renewed the sign-in: load it again (under the
+        # SDK's lock, via ``_initialize``) instead of using our copy.
+        if self._initialized and self._stored_changed():
+            self._initialized = False
+        flow = super()._auth_flow(request)
+        try:
+            outgoing = await flow.__anext__()
+            while True:
+                outgoing = await flow.asend((yield outgoing))
+        except StopAsyncIteration:
+            return
+        finally:
+            await flow.aclose()
 
     async def _initialize(self) -> None:
         await super()._initialize()

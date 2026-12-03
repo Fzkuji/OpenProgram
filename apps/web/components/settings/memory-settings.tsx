@@ -9,8 +9,10 @@ import { Switch } from "@/components/ui/switch";
 import { useTranslation } from "@/lib/i18n";
 import { api } from "@/lib/net/api";
 import { errorDetailText } from "@/lib/net/error-text";
+import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
 import { setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
-import { MEMORY_SETTINGS_URL, MEMORY_STATUS_URL } from "@/lib/settings/settings-urls";
+import { getQueryClient } from "@/lib/query-client";
+import { MEMORY_STATUS_URL, SETTINGS_URL } from "@/lib/settings/settings-urls";
 import type { Model } from "@/lib/types";
 import styles from "./memory-settings.module.css";
 import { SettingsPage, SettingsRow, SettingsSection } from "./settings-ui";
@@ -25,6 +27,9 @@ type MemoryStatus = {
   workspace_path?: string;
   embedding_available?: boolean;
   embedding_packages?: boolean;
+  /** What Install downloads, as Settings > Features says it. */
+  embedding_size?: string;
+  embedding_size_zh?: string;
 };
 
 const KEYS = [
@@ -54,7 +59,7 @@ export function MemorySettings() {
   const { t, text } = useTranslation();
   // Kept across visits and read as Settings opens: the form shows at once.
   // The status probe fills in its row when it answers; nothing waits on it.
-  const settings = useSettingsData<SettingsReply>(MEMORY_SETTINGS_URL);
+  const settings = useSettingsData<SettingsReply>(SETTINGS_URL);
   const memoryStatus = useSettingsData<MemoryStatus>(MEMORY_STATUS_URL);
   /** Changes on their way to the server, shown over the kept settings. */
   const [pendingValues, setPendingValues] = useState<Record<string, unknown>>({});
@@ -65,7 +70,11 @@ export function MemorySettings() {
 
   useEffect(() => {
     let alive = true;
-    api.listEnabledModels().then(
+    const client = getQueryClient();
+    const read = client
+      ? client.ensureQueryData({ queryKey: PICKER_QUERY_KEY, queryFn: api.listPickerModels }).then((p) => p.models)
+      : api.listEnabledModels();
+    read.then(
       (value) => { keptModels = value; if (alive) setModels(value); },
       (error: unknown) => console.warn("Memory settings: the enabled models could not be read", error),
     );
@@ -100,7 +109,7 @@ export function MemorySettings() {
         throw new Error(errorDetailText(result.error, `${key}: ${response.status}`));
       }
       const saved = result.value !== undefined ? result.value : value;
-      setCachedSettings<SettingsReply>(MEMORY_SETTINGS_URL, (prev) => prev && {
+      setCachedSettings<SettingsReply>(SETTINGS_URL, (prev) => prev && {
         ...prev,
         settings: (prev.settings ?? []).map((row) => (row.key === key ? { ...row, value: saved } : row)),
       });
@@ -206,9 +215,9 @@ export function MemorySettings() {
               { value: "hybrid", disabled: !embeddingAvailable, label: text("Hybrid", "混合") + (embeddingMissing ? text(" (unavailable)", "（不可用）") : "") },
             ]} />
           </SettingsRow>
-          <SettingsRow label={text("Embedding model", "Embedding 模型")} description={text("Required only for semantic and hybrid retrieval. Installing also adds sentence-transformers and PyTorch when OpenProgram does not include them.", "仅语义检索和混合检索需要该模型。OpenProgram 未自带 sentence-transformers 和 PyTorch 时，安装会一并装上。") }>
+          <SettingsRow label={text("Embedding model", "Embedding 模型")} description={text("Required only for semantic and hybrid retrieval. Installing also adds ONNX Runtime, which runs the model.", "仅语义检索和混合检索需要该模型。安装时会一并装上运行它的 ONNX Runtime。") }>
             {memoryStatus ? <Status missing={embeddingMissing}>{embeddingAvailable ? text("Available", "可用") : text("Not installed", "未安装")}</Status> : null}
-            {memoryStatus && embeddingMissing && <Button variant="elevated" type="button" onClick={installEmbedding} disabled={saving || installing}>{installing ? text("Installing…", "安装中…") : memoryStatus.embedding_packages === false ? text("Install · about 1 GB", "安装 · 约 1 GB") : text("Install · about 90 MB", "安装 · 约 90 MB")}</Button>}
+            {memoryStatus && embeddingMissing && <Button variant="elevated" type="button" onClick={installEmbedding} disabled={saving || installing}>{installing ? text("Installing…", "安装中…") : memoryStatus.embedding_size ? text(`Install · ${memoryStatus.embedding_size}`, `安装 · ${memoryStatus.embedding_size_zh || memoryStatus.embedding_size}`) : text("Install", "安装")}</Button>}
           </SettingsRow>
           <SettingsRow label={text("Hybrid weighting", "混合权重")} description={text("How hybrid recall balances keyword and semantic matches. Automatic leans on keywords for dates, quoted phrases and names.", "混合检索中关键词与语义匹配的比重。自动：查询含日期、引号短语或人名时偏向关键词。") }>
             <SimpleSelect aria-label={text("Hybrid weighting", "混合权重")} disabled={controlsDisabled || retrieval !== "hybrid"} value={String(draft["memory.retrieval.hybrid.weighting"] ?? "auto")} onValueChange={(value) => update("memory.retrieval.hybrid.weighting", value)} options={[

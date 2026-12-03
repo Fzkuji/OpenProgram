@@ -637,7 +637,7 @@ def test_dispatcher_appends_the_marker_to_the_reply(state, tmp_path,
     TurnResult) — so the web chip and the channel upload both see it."""
     from unittest.mock import patch
     from openprogram.runtime.conversation import turn_runtime as D
-    from openprogram.runtime.agent import turn_request as agent_turn_request
+    from openprogram.runtime.agent.turns import request as agent_turn_request
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.programs.tools.interaction import send_file as sf
 
@@ -679,7 +679,7 @@ def test_a_marker_the_model_typed_is_not_a_file_card(in_session, monkeypatch):
     rest read as the file's name. The person's upload marker is untouched."""
     from unittest.mock import patch
     from openprogram.runtime.conversation import turn_runtime as D
-    from openprogram.runtime.agent import turn_request as agent_turn_request
+    from openprogram.runtime.agent.turns import request as agent_turn_request
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.programs.tools.interaction import send_file as sf
 

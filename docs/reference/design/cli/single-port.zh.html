@@ -8,6 +8,7 @@
 <tr><th scope="row"><code translate="no">/ws</code></th><td>原生 WebSocket</td><td></td></tr>
 <tr><th scope="row"><code translate="no">/api/*</code></th><td>原生路由</td><td></td></tr>
 <tr><th scope="row"><code translate="no">/v1/*</code></th><td>OpenAI 兼容路由：<a href="../integrations/openai-compatible-endpoint.zh.html">OpenAI 兼容端点</a></td><td></td></tr>
+<tr><th scope="row"><code translate="no">/gateway/*</code></th><td><a href="../integrations/model-gateway.zh.html">模型网关</a>路由；另一个 OpenProgram 读取的 <code translate="no">/gateway/openprogram/*</code> 和分享的 artifact 页面 <code translate="no">/gateway/shared/*</code> 注册在网关最后那条匹配任意路径的路由之前</td><td></td></tr>
 <tr><th scope="row"><code translate="no">/files/raw</code>、<code translate="no">/docs/*</code></th><td>静态挂载</td><td></td></tr>
 <tr><th scope="row"><code translate="no">/_next/static</code></th><td><code translate="no">apps/web/out/</code></td><td>Immutable</td></tr>
 <tr><th scope="row"><code translate="no">/*</code></th><td><code translate="no">out/</code> 里的文件；其余 GET 返回外壳 <code translate="no">out/chat.html</code></td><td>HTML no-cache</td></tr>

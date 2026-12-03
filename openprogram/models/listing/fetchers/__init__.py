@@ -106,7 +106,13 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
     from openprogram.models.providers.catalog.metadata import FETCH_MODELS_PROVIDERS, default_api_for, label_for
     from openprogram.models.providers.catalog.sources import enrich as _enrich_from_community
 
-    fetcher = _load_fetcher(provider_id)
+    from openprogram.models.providers.catalog import remote_port
+    # another computer's OpenProgram: its gateway's own list, each model on
+    # the API its provider speaks there (gateway/remote_openprogram.py)
+    remote = remote_port.is_remote_id(provider_id)
+    fetcher = remote_port.fetch_models if remote else None
+    if fetcher is None:
+        fetcher = _load_fetcher(provider_id)
     # Providers that speak the Anthropic Messages wire format (minimax,
     # minimax-cn, …) expose Anthropic's GET /v1/models with x-api-key —
     # the OpenAI-compatible GET /models 404s on their /anthropic host.
@@ -125,7 +131,7 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
     # On failure the generic fetcher returns {"error": ...}, which
     # _browse_models degrades to the models.dev rows (never caches a failure
     # as success).
-    if fetcher is None:
+    if fetcher is None and default_api_for(provider_id) != "google-generative-ai":
         from openprogram.models.providers.settings.storage import _resolve_base_url
         if _resolve_base_url(provider_id):
             fetcher = _fetch_openai_compat
@@ -201,7 +207,7 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
         # Pass through cost hints when the fetcher computed them
         # (DeepSeek enricher does; vanilla OpenAI-compatible fetchers
         # don't). The catalog UI renders these inline.
-        for cost_key in ("input_cost", "output_cost", "cache_read_cost"):
+        for cost_key in ("input_cost", "output_cost", "cache_read_cost", "cache_write_cost"):
             if cost_key in it:
                 entry[cost_key] = it[cost_key]
         # Capability fields a fetcher resolved from the provider's own
@@ -217,6 +223,12 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
         ):
             if cap_key in it:
                 entry[cap_key] = it[cap_key]
+        if remote:
+            # a remote OpenProgram's model: the API and address it is asked
+            # on, and the gateways it came through (remote_openprogram.py)
+            for remote_key in ("api", "base_url", "remote_via"):
+                if remote_key in it:
+                    entry[remote_key] = it[remote_key]
         # Community enrichment: ask models.dev (and any other source
         # in ``sources._SOURCES``) for context window, output cap,
         # pricing, modalities, reasoning flag. Provider APIs like
@@ -324,7 +336,11 @@ def fetch_models_remote(provider_id: str, timeout: float = 15.0) -> dict[str, An
             before_models = list(pcfg.get("models") or [])
             from openprogram.models.providers.catalog.subscription_catalog import SUBSCRIPTION_PROVIDERS
 
-            auto_catalog = provider_id in SUBSCRIPTION_PROVIDERS and bool(by_id) and not error
+            from openprogram.models.providers.catalog.remote_port import is_remote
+            # another OpenProgram's list is its enabled models: each is taken
+            # here but one turned off here (magpie's Remote magpie)
+            remote = is_remote(pcfg)
+            auto_catalog = (provider_id in SUBSCRIPTION_PROVIDERS or remote) and bool(by_id) and not error
             disabled = set(pcfg.get("disabled_models") or [])
             existing_rows = {
                 row.get("id"): row
@@ -351,7 +367,7 @@ def fetch_models_remote(provider_id: str, timeout: float = 15.0) -> dict[str, An
                     row for row in (pcfg.get("models") or [])
                     if row.get("id") in by_id
                     or row.get("source") == "manual"
-                    or pcfg.get("source") == "custom"
+                    or (pcfg.get("source") == "custom" and not remote)
                 ]
                 catalogue_changed = before_models != pcfg.get("models", [])
                 return

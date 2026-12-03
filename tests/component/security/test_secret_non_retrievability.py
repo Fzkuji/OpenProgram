@@ -106,7 +106,11 @@ def _files(store: AuthStore) -> dict:
 def test_config_key_get_returns_only_stable_mask(
     secret_api, monkeypatch, env_var, secret, masked
 ):
-    monkeypatch.setenv(env_var, secret)
+    # Key reads follow the profile store. Construct the profile with this
+    # credential already imported, as happens on its first use at startup.
+    company = {"OPENAI_API_KEY": "openai", "BRAVE_API_KEY": "brave",
+               "EXA_API_KEY": "exa"}[env_var]
+    secret_api.store.add_company_key(company, secret)
 
     response = secret_api.client.get(f"/api/config/key/{env_var}")
 
@@ -120,6 +124,23 @@ def test_config_key_get_unset_has_exact_schema(secret_api):
 
     assert response.status_code == 200
     assert response.json() == {"has_value": False, "masked": ""}
+
+
+def test_profile_imports_environment_once_then_uses_stored_key(
+    secret_api, monkeypatch, tmp_path
+):
+    initial = "initial-profile-key"
+    monkeypatch.setenv("TAVILY_API_KEY", initial)
+    store = AuthStore(root=tmp_path / "first-use-profile")
+    set_store_for_testing(store)
+    monkeypatch.setenv("TAVILY_API_KEY", "later-process-value")
+
+    response = secret_api.client.get("/api/config/key/TAVILY_API_KEY")
+
+    assert response.status_code == 200
+    assert response.json() == {"has_value": True, "masked": "ini…-key"}
+    assert initial not in response.text
+    assert "later-process-value" not in response.text
 
 
 def test_config_key_get_rejects_unknown_name(secret_api):

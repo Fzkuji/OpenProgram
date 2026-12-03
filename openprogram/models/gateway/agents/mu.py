@@ -10,14 +10,25 @@ defaultProvider, so this wiring is a setup it takes. Its requests say
 ``pi/<version>``, as Pi's do, so the key it is given names it. Its judge
 (mu.json, MU_JUDGE) is mu's own and left alone; Gemini's API is left out as
 in Pi's folder.
+
+mu's desktop app (io.github.qybaihe.mu, productName and executable mu)
+carries mu-agent itself and runs it on the same agent folder, so it needs no
+CLI: with the app installed and no ``mu`` command, mu is no leftover
+(``desktop_apps.DESKTOP``, magpie ``desktopApps["mu"]``). Its Windows
+installer is per-user NSIS, registered under the UUID v5 of the appId; its
+.deb installs /opt/mu, whose /usr/bin/mu link is no mu-agent
+(:func:`not_mu_agent`).
 """
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
-from .base import Agent
+from .base import Agent, App
 from .pi_like import env_dir, pi_like
+
+APP = App("io.github.qybaihe.mu", ("mu.app",), win="mu/mu.exe", guid="8be59721-9051-5f2b-8372-96932fdbf5da",
+          linux_dirs=("/opt/mu",), linux_exe="mu", linux_name="mu", linux_scheme="mu")
 
 
 def folder() -> Path:

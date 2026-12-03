@@ -54,7 +54,8 @@
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">含义</th></tr></thead>
 <tbody>
 <tr><th scope="row">预算</th><td>一次跳转画出新页面时，1&times; 下没有超过 50 ms 的任务，4&times; CPU 降速下在 200 ms 内。</td></tr>
-<tr><th scope="row">外壳不动</th><td>换路由时侧栏、标签栏、右侧栏不渲染，除非画的内容取决于路由。处理函数需要路径或 store 值时，运行时再读（<code translate="no">window.location</code>、<code translate="no">store.getState()</code>）。</td></tr>
+<tr><th scope="row">外壳不动</th><td>换路由时侧栏、标签栏、右侧栏不渲染，除非画的内容取决于路由。处理函数需要路径或 store 值时，运行时再读（<code translate="no">window.location</code>、<code translate="no">store.getState()</code>）。它们从 <code translate="no">useAppRouter()</code> 取路由器：Next 的 <code translate="no">useRouter()</code> 还读布局路由上下文，每次导航都会变。</td></tr>
+<tr><th scope="row">静止时不画</th><td>没人操作的页面不画新内容。Agents 页的角色只在指针或焦点落在 always-on Agent 上时动；always-on 卡片的浪纹每秒漂 25 px，按每秒 30 帧步进，合成工作是逐帧绘制的一半。原先二十个角色一起动，每秒大部分时间占着主线程。</td></tr>
 <tr><th scope="row">隐藏时不干活</th><td>在隐藏祖先下的面板保持 props 和状态不变、不绘制，重新显示时补一次。</td></tr>
 <tr><th scope="row">每帧一次</th><td>一起到达的值每帧合并处理一次，不是每个值各重画一遍。</td></tr>
 <tr><th scope="row">先读后写</th><td>先读布局再写 DOM，每帧读一次；观察器用它回报的尺寸（<a href="https://web.dev/articles/avoid-large-complex-layouts-and-layout-thrashing">布局抖动</a>）。</td></tr>
@@ -99,7 +100,7 @@
 <tr><th scope="row">驱动</th><td>Playwright 在无头 Chromium 里以 4&times; CPU 降速驱动 profiling 导出，通过请求路由从一个虚构的源提供，不开端口。</td></tr>
 <tr><th scope="row">后端</th><td><code translate="no">scripts/testing/perf/replay.py</code> 在浏览器里应答 <code translate="no">/api</code> 和 <code translate="no">/ws</code>。页面自己的慢帧上报（<code translate="no">/api/performance/</code>）随机器快慢而变，不随步骤，不计入请求数。列表、对话、历史分页、文件树分页和流式回复由生成器给出；其余回复从开发版录过一次（只放行读，写被丢弃），存下时所有文字、路径、名称和密钥都已替换（<code translate="no">apps/web/tests/perf/fixtures/traffic.json</code>，含本机用户名、主目录或主机名就拒绝写入）。</td></tr>
 <tr><th scope="row">数据</th><td>N 是 6 个项目里的 60 个对话、30 个打开的标签、40 轮的对话和 2 层的目录树；10N 各乘十（目录树 20 层）。</td></tr>
-<tr><th scope="row">路径</th><td>37 个场景：冷启动、在输入框打字、向上滚动对话、300 段的回复流式输出、切换对话、打开文件树、展开到底、打开设置、它的 13 个标签、回到对话、其余 14 个外壳路由、切换对话五十次。</td></tr>
+<tr><th scope="row">路径</th><td>39 个场景：冷启动、在输入框打字、向上滚动对话、300 段的回复流式输出、切换对话、打开文件树、展开到底、打开设置、它的 15 个标签、回到对话、其余 14 个外壳路由、切换对话五十次。</td></tr>
 <tr><th scope="row">渲染次数</th><td>profiling 构建（<code translate="no">OPENPROGRAM_WEB_PROFILING=1</code>，导出到 <code translate="no">apps/web/out-profiling</code>）换上 <code translate="no">react-dom/profiling</code>，并用 <a href="https://react.dev/reference/react/Profiler"><code translate="no">&lt;Profiler&gt;</code></a> 包住侧栏、标签条、对话、输入框、右侧栏和文件树（<code translate="no">apps/web/lib/perf/profiled.tsx</code>）。生产构建里这层包装被编译掉。提交次数和每次渲染的组件数从 React 的 DevTools 钩子统计。</td></tr>
 <tr><th scope="row">内存</th><td>切换对话五十次并回收三次垃圾后的堆，上限 400 MB；目前 N 为 41 MB，10N 为 49 MB。</td></tr>
 <tr><th scope="row">覆盖</th><td><code translate="no">python -m scripts.testing.perf coverage</code> 列出 <code translate="no">apps/web/app/(shell)</code> 下没有场景的 <code translate="no">page.tsx</code>；<code translate="no">apps/web/app/</code> 下有改动时 <code translate="no">affected_tests</code> 会运行它。29 个路由都已覆盖。</td></tr>
@@ -112,6 +113,7 @@
 <li>计数超过预算加上它那一类的容差就失败：普通计数 10% 或 2，强制排版和样式重算 25% 或 12，渲染的组件数 25% 或 50，存储字节 10% 或 1 KB，DOM 节点 1% 或 5，离开本源的请求不留容差。</li>
 <li><code translate="no">flat</code> 列出从 N 到 10N 不许变大的计数；<code translate="no">grows</code> 逐条写明例外和原因；<code translate="no">unsteady</code> 列出只报告、不卡的计数。</li>
 <li>没有预算的场景、新出现的部分或指标，在给出预算之前都算失败。</li>
+<li>请求、socket 或存储超出预算的步骤，会按每次运行列出它发了哪些请求、写了哪些键，偶发的超标也能看出原因。</li>
 </ul>
 <p>今天的部分预算，除 DOM 节点外都是 N 规模：</p>
 <table class="stack">

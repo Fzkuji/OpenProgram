@@ -37,6 +37,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import context_cap
 from .base import Agent, Members, Wiring, Write
 
 PROVIDER_ID = "openprogram"
@@ -101,7 +102,7 @@ def model_entries(models: list[dict[str, Any]], had: Any) -> list[dict[str, Any]
         mine = {"id": model["id"], "name": model["id"],
                 "reasoning": any(level != "none" for level in levels) or (not levels and bool(model.get("reasoning"))),
                 "input": ["text", *(["image"] if model.get("vision") else [])],
-                "contextWindow": int(model.get("context_window") or CONTEXT)}
+                "contextWindow": int(model.get("context_window") or 0) or context_cap.unknown_window(CONTEXT)}
         out.append({**was.get(model["id"], {}), **mine})
     return out
 

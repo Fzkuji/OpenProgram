@@ -43,8 +43,8 @@ MOVED: dict[str, tuple[str, ...]] = {
     "openprogram.runtime.conversation.session_settings.session_config": (
         "VALID_PERMISSION", "_PERMISSION_BY_LOWER",
     ),
-    "openprogram.runtime.agent.call_state": ("default_expose", "_VALID_EXPOSE"),
-    "openprogram.runtime.agent.program_site": ("current_entry", "current_site"),
+    "openprogram.runtime.agent.scopes.state": ("default_expose", "_VALID_EXPOSE"),
+    "openprogram.runtime.agent.scopes.site": ("current_entry", "current_site"),
     "openprogram.runtime.conversation.production_driver": (
         "AttemptRecord", "ExecutionStatus",
         "ExecutionStore", "RuntimeControlService", "validate_runtime_contract",

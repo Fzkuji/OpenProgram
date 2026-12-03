@@ -41,12 +41,15 @@ class SettingSpec:
     choices: Callable[[], list[str]] | None = None
     validate: Callable[[Any], str | None] | None = None  # 错误或 None
     help: str = ""
+    label_zh: str = ""
+    help_zh: str = ""
     secret: bool = False
     minimum: int | None = None</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">SETTINGS</code></th><td>有序列表，事实来源</td></tr>
+<tr><th scope="row"><code translate="no">label_zh</code>、<code translate="no">help_zh</code></th><td>标签和说明的中文，网页上显示的设置才有；中文页面显示它们，没有时显示英文</td></tr>
 <tr><th scope="row"><code translate="no">get_settings()</code></th><td>读一次 <code translate="no">config.json</code>，解析当前值，惰性计算 <code translate="no">choices()</code>，遮蔽密钥</td></tr>
 <tr><th scope="row"><code translate="no">set_setting(key, value)</code></th><td>校验后，有专用写入函数就用（<code translate="no">ui.*</code> 用 <code translate="no">set_ui_ports</code>），否则走通用点路径写入。返回 <code translate="no">{applied, value}</code> 或 <code translate="no">{error}</code></td></tr>
 <tr><th scope="row">阻止的键</th><td>点路径写入在每一层都拒绝 <code translate="no">__proto__</code>、<code translate="no">constructor</code>、<code translate="no">prototype</code></td></tr>

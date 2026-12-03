@@ -28,7 +28,7 @@ from openprogram.models.providers.types import (
 from openprogram.programs._host import runtime as R
 from openprogram.runtime.agent import tool_execution
 from openprogram.programs._host.runtime import function
-from openprogram.runtime.agent import turn_request as agent_turn_request
+from openprogram.runtime.agent.turns import request as agent_turn_request
 from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.state.reply_text import ReplyText, reply_text, stream_text

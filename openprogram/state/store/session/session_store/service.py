@@ -34,6 +34,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         # The outside agent the selected branch runs in (``codex``) and its
         # model; the sidebar marks those conversations.
         "harness", "model_override",
+        "external_archive_sync",
     })
 
     _EMPTY_SHELL_AGE = 3600       # 1 hour

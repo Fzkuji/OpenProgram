@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import types
 
-from openprogram.runtime.agent.turn_request import owns_conversation_effects
+from openprogram.runtime.agent.turns.request import owns_conversation_effects
 from openprogram.runtime.execution.projections.foreground import foreground_task_snapshot
 from openprogram.runtime.execution.model import ExecutionStatus
 

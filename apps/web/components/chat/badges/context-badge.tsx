@@ -51,9 +51,13 @@ interface ContextBadgeProps {
 /** Whether `ref`'s element is laid out (not inside a display:none shell).
  *  A ResizeObserver reports the change both ways: an element that stops
  *  being rendered shrinks to 0×0, one that comes back grows again. */
-function useLaidOut(ref: RefObject<HTMLElement | null>): boolean {
+function useLaidOut(ref: RefObject<HTMLElement | null>, active: boolean): boolean {
   const [laidOut, setLaidOut] = useState(false);
   useLayoutEffect(() => {
+    if (!active) {
+      setLaidOut(false);
+      return;
+    }
     const node = ref.current;
     if (!node) return;
     const update = () => setLaidOut(node.getClientRects().length > 0);
@@ -61,8 +65,8 @@ function useLaidOut(ref: RefObject<HTMLElement | null>): boolean {
     const observer = new ResizeObserver(update);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [ref]);
-  return laidOut;
+  }, [ref, active]);
+  return active && laidOut;
 }
 
 export function ContextBadge({ sessionId }: ContextBadgeProps) {
@@ -82,7 +86,7 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
   // reading the same scope; only a ring that is laid out opens its card,
   // or the hidden one's card would portal out to the window's corner.
   const ringRef = useRef<HTMLButtonElement>(null);
-  const panelOpen = useLaidOut(ringRef) && scopeOpen;
+  const panelOpen = useLaidOut(ringRef, scopeOpen);
   // 当前分支头：切分支时 store.heads 会更新，弹窗据此重取该分支的上下文。
   const headId = useSessionStore((s) => (sid ? s.heads[sid] : undefined));
 
@@ -210,6 +214,8 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
         {/* The ring already fills its 16 px box (CSS sizes the svg); the
             box grows to 18 px on hover like every composer icon. */}
         <FillIcon crop={false}>
+        {/* The span turns while compacting, not the svg: an SVG element turns on the main thread. */}
+        <span className="context-ring-turn inline-flex">
         <svg width="12" height="12" viewBox="0 0 12 12">
           <circle
             cx="6"
@@ -233,6 +239,7 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
             transform="rotate(-90 6 6)"
           />
         </svg>
+        </span>
         </FillIcon>
       </button>
       </PopoverTrigger>

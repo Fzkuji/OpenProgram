@@ -98,8 +98,9 @@ function resolvePackagedWorker(
     command: workerPython,
     authCommand: python,
     args: ["-I", "-B", "-m", "openprogram", "worker", "start"],
+    // No browser ships in the runtime: the worker keeps a downloaded Chromium
+    // in its state folder and finds it there itself.
     env: {
-      PLAYWRIGHT_BROWSERS_PATH: resolveAsset("playwright"),
       // A runtime refreshed in place on an older install declares no Git.
       ...(manifest.assets?.git
         ? bundledGitEnvironment(resolveAsset("git"), platform, environment)

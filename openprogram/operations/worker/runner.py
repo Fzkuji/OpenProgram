@@ -846,6 +846,15 @@ def run_foreground() -> int:
     finally:
         from openprogram.runtime.conversation.run_control import begin_worker_shutdown
         begin_worker_shutdown()
+        if not trial:
+            # the gateway goes with the Worker: with Settings › Third-Party
+            # Harnesses › Put agents back when quitting on, connected agents
+            # get their own settings back, and the next start connects them again
+            try:
+                from openprogram.models.gateway.agents.lifecycle import restore_on_quit
+                restore_on_quit()
+            except Exception as exc:  # noqa: BLE001
+                worker_print(f"agents not put back on quit: {exc}")
         from openprogram.interfaces.server.server import stop_server
         stop_server()
         shutdown_job_runner()

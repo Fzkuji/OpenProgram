@@ -143,7 +143,7 @@ def test_tree_projection_restores_ordered_stream_snapshot_and_tool_child(
 
 def test_nested_tool_event_maps_call_id_to_one_durable_dag_node(tmp_path):
     from openprogram.runtime.agent.runtime.history import HistoryOperations
-    from openprogram.runtime.agent.call_state import tool_node_id
+    from openprogram.runtime.agent.scopes.state import tool_node_id
     from openprogram.state.store import _store as store_var
 
     store = SessionStore(tmp_path / "sessions")
@@ -203,7 +203,7 @@ def test_nested_agentic_siblings_consume_outer_tool_identity(tmp_path):
     """Repeated direct subcalls get separate DAG nodes under one tool call."""
     from openprogram import Agent
     from openprogram.runtime.context.scope import _call_id
-    from openprogram.runtime.agent.call_state import (
+    from openprogram.runtime.agent.scopes.state import (
         _current_tool_call_id,
         _current_tool_call_occurrence_id,
         _tool_call_identity_consumed,

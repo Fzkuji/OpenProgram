@@ -31,6 +31,15 @@ first. Craft reads
 config.json afresh on every lookup, so a running app takes the change for
 its new sessions. It loads no config.json without ``workspaces``, so none
 is made: Craft is opened once first.
+
+While OpenProgram is off, the model picker also offers the model of the
+user's own connection new sessions start on (the default, else the first,
+as Craft's getDefaultLlmConnection picks one). Picking it there, or another
+model of Craft's own, takes OpenProgram's connection out as Disconnect does
+and writes the model as that connection's ``defaultModel``
+(``own_pick.attach``). Craft is found by its config folder once it has run,
+else by its app, on Windows wherever its installer put it
+(``desktop_apps``).
 """
 from __future__ import annotations
 
@@ -41,8 +50,9 @@ from typing import Any
 
 from .. import edit
 from ..edit import ConfigText, load
-from .base import Agent, App, Field, Members, Pick, Wiring, Write, app_bundles
+from .base import Agent, App, Field, Members, Pick, Wiring, Write
 from .engine import AgentConfigError
+from .own_pick import attach
 from .pi_like import PROVIDER_ID, read_doc
 
 CONNECTIONS = "llmConnections"
@@ -50,7 +60,7 @@ DEFAULT = "defaultLlmConnection"
 MATCH = {"slug": PROVIDER_ID, "providerType": "pi_compat"}
 #: the connection's fields the user's value of wins
 KEPT = ("name",)
-APP = App("com.lukilabs.craft-agent", ("Craft Agents.app",))
+APP = App("com.lukilabs.craft-agent", ("Craft Agents.app",), win="@craft-agentelectron/Craft Agents.exe", guid="61dc82ee-e3b9-557b-98c4-20b9178a0f78")
 #: Craft Agents' process: the app's, and the AppImage's craft-agents.
 PROCESSES = (r"(^|/)Craft Agents(\.exe)?( |$)", r"(^|/)craft-agents( |$)")
 
@@ -155,6 +165,64 @@ def _unwire(record: dict[str, Any]) -> None:
     text.write(edit.edit("json", text.text, deletes=[DEFAULT], where=str(path)))
 
 
+def _theirs(doc: dict[str, Any]) -> dict[str, Any]:
+    """The user's connection new sessions start on: the default, else the
+    first, OpenProgram's left out (Craft's getDefaultLlmConnection)."""
+    listed = doc.get(CONNECTIONS) if isinstance(doc.get(CONNECTIONS), list) else []
+    own = [c for c in listed if isinstance(c, dict) and not _ours(c)]
+    default = doc.get(DEFAULT)
+    return next((c for c in own if c.get("slug") == default), own[0] if own else {})
+
+
+def _model_of(connection: dict[str, Any]) -> str:
+    """The model a connection starts on: its defaultModel, else its first."""
+    model = connection.get("defaultModel")
+    if isinstance(model, str) and model:
+        return model
+    models = connection.get("models")
+    first = models[0] if isinstance(models, list) and models else None
+    if isinstance(first, dict):
+        return str(first.get("id") or "")
+    return first if isinstance(first, str) else ""
+
+
+def _own_options() -> list[tuple[str, str]]:
+    """The model of the user's own connection, offered while OpenProgram is
+    off (magpie's Craft Agents options: the current pick when it isn't magpie's)."""
+    from .base import picked
+    if picked("craft-agents"):
+        return []
+    try:
+        model = _model_of(_theirs(read_doc(config_path())))
+    except Exception:  # noqa: BLE001 - a config that can't be read offers nothing of Craft's
+        return []
+    return [(model, model)] if model else []
+
+
+def _set_own(model: str) -> None:
+    """``model`` as the defaultModel of the user's own connection new sessions
+    start on (OpenProgram's connection is out by now)."""
+    path = config_path()
+    text = ConfigText.read(path)
+    doc = load("json", text.text, str(path)) if text.exists else {}
+    doc = doc if isinstance(doc, dict) else {}
+    theirs = _theirs(doc)
+    if not theirs:
+        raise AgentConfigError(f"Craft Agents has no connection of its own to use {model} with: add one in its Settings")
+    if _model_of(theirs) == model:
+        return
+    listed = doc[CONNECTIONS]
+    connections = [dict(c, defaultModel=model) if c is theirs else c for c in listed]
+    text.write(edit.edit("json", text.text, sets={CONNECTIONS: connections}, where=str(path)))
+
+
+def _is_own(value: str) -> bool:
+    """A pick that isn't one of OpenProgram's models: Craft's own (magpie's
+    Set takes any value without magpie's prefix for one)."""
+    from .own_pick import catalog_ref
+    return not value.startswith(PROVIDER_ID + "/") and not catalog_ref(value)
+
+
 def _notice() -> str:
     from .running import any_running
     if any_running(*PROCESSES):
@@ -162,10 +230,17 @@ def _notice() -> str:
     return ""
 
 
+def _app() -> bool:
+    from .desktop_apps import installed
+    return installed(APP)
+
+
 def agent() -> Agent:
-    return Agent(
+    return attach(Agent(
         id="craft-agents", name="Craft Agents", icon="craft-agents", aliases=("craft", "craftagents", "craft-agent"),
-        kind="app", protocol="openai-chat", dir=folder, path=config_path, fields=[Field("model", "Model")],
+        kind="app", protocol="openai-chat", dir=folder, path=config_path,
+        fields=[Field("model", "Model", options=_own_options, with_catalog=True)],
         path_keyed=True, wire=_wire, unwire=_unwire, notice=_notice,
-        detect=lambda: folder().is_dir() or bool(app_bundles(APP)), detect_only=True,
-    )
+        # its config folder once it has run, else its app
+        detect=lambda: folder().is_dir() or _app(), detect_only=True,
+    ), _set_own, _is_own)

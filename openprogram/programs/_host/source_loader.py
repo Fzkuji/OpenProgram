@@ -61,7 +61,7 @@ class ManagedSourceLoader(importlib.machinery.SourceFileLoader):
         return compile_managed_source(source, self.path)
 
     def exec_module(self, module):
-        from openprogram.runtime.agent.call_scope import managed_function, capture_suspended
+        from openprogram.runtime.agent.scopes.call import managed_function, capture_suspended
         from functools import partial
         # Keep the binding: nested definitions can execute after module import.
         module.__dict__[_CAPTURE_NAME] = partial(managed_function, entry_owned=self.entry_owned)
@@ -78,8 +78,8 @@ def register_public_entries(module, entrypoint=None, *, require_exports=False, s
     ``summary`` describes an entrypoint whose function has no docstring, as a
     published Program's project summary does. Returns the registered tool
     names."""
-    from openprogram.runtime.agent.agent_method import wrap_agent_method, register_agent_method
-    from openprogram.runtime.agent.call_scope import managed_function
+    from openprogram.runtime.agent.methods import wrap_agent_method, register_agent_method
+    from openprogram.runtime.agent.scopes.call import managed_function
     if require_exports and not hasattr(module, "PROGRAM_ENTRIES"):
         raise ImportError(
             f"Program module {module.__name__} must export PROGRAM_ENTRIES. "

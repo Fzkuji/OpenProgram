@@ -24,8 +24,9 @@ from openprogram.runtime.agent.loop.lifecycle import (
     _create_agent_stream,
     _finish_interrupted_stream,
 )
+from openprogram.runtime.agent.loop import hooks
 from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls
-from openprogram.runtime.agent.loop.loop import _run_loop
+from openprogram.runtime.agent.loop.runner import _run_loop
 
 
 def agent_loop(
@@ -139,6 +140,7 @@ def agent_loop_resume(
 
     async def _run() -> None:
         new_messages: list[AgentMessage] = []
+        entered = hooks.begin_run()
         try:
             current_context = AgentContext(
                 system_prompt=context.system_prompt,
@@ -173,6 +175,8 @@ def agent_loop_resume(
             # the provider again or replaying a completed tool.
             start_index = continuation.next_tool_index
             if start_index < len(tool_calls):
+                ckpt_id = getattr(getattr(continuation, "checkpoint", None), "checkpoint_id", None)
+                round_id = f"resume:{ckpt_id or start_index}"
                 execution = await _execute_tool_calls(
                     current_context.tools,
                     assistant,
@@ -182,6 +186,7 @@ def agent_loop_resume(
                     continuation.repeat_failures,
                     config.safe_point_hook,
                     start_index=start_index,
+                    round_id=round_id,
                     context_window=getattr(config.model, "context_window", None),
                     tool_output_weight=getattr(config.model, "tool_output_weight", None),
                     history=current_context.messages,
@@ -198,7 +203,9 @@ def agent_loop_resume(
                     ev_stream.push(AgentEventMessageEnd(message=message))
                 current_context.messages.extend(steering)
                 new_messages.extend(steering)
-                if execution.get("stop_at_safe_point"):
+                if execution.get("stop_at_safe_point") or (
+                    config.stop_after_tool_round and tool_results
+                ):
                     ev_stream.push(AgentEventAgentEnd(messages=new_messages))
                     ev_stream.end(new_messages)
                     return
@@ -225,13 +232,15 @@ def agent_loop_resume(
             # results have been installed in the rebuilt context.
             await _run_loop(
                 current_context, new_messages, config, cancel_event, ev_stream,
-                stream_fn,
+                stream_fn, _hooks_entered=True,
             )
         except Exception as exc:
             if not ev_stream._result_event.is_set():
                 ev_stream.fail(exc)
         except BaseException as exc:
             _finish_interrupted_stream(ev_stream, exc, new_messages, cancel_event)
+        finally:
+            hooks.end_run(entered)
 
     _attach_cancellable_producer(ev_stream, _run(), cancel_event)
     return ev_stream

@@ -50,6 +50,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import context_cap
 from .base import Agent, Field, Live, Wiring, find_tool
 
 #: Dim's own name for the provider it ships for a local gateway.
@@ -330,7 +331,7 @@ def limits(at: Wiring, ref: str) -> tuple[int, int]:
             ctx, out = int(row.get("context_window") or 0), int(row.get("max_tokens") or 0)
             break
     if ctx <= 0:
-        ctx = CONTEXT
+        ctx = context_cap.unknown_window(CONTEXT)
     if out <= 0 or out > ctx:
         out = min(OUTPUT, ctx)
     return ctx, out

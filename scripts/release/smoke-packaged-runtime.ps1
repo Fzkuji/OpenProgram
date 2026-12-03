@@ -65,14 +65,12 @@ $SavedEnvironment = @{
     USERPROFILE = $env:USERPROFILE
     OPENPROGRAM_WEB_PORT = $env:OPENPROGRAM_WEB_PORT
     OPENPROGRAM_IMMUTABLE_RUNTIME = $env:OPENPROGRAM_IMMUTABLE_RUNTIME
-    PLAYWRIGHT_BROWSERS_PATH = $env:PLAYWRIGHT_BROWSERS_PATH
 }
 try {
     $env:HOME = $ProbeHome
     $env:USERPROFILE = $ProbeHome
     $env:OPENPROGRAM_WEB_PORT = [string]$Port
     $env:OPENPROGRAM_IMMUTABLE_RUNTIME = "1"
-    $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $Runtime "assets\playwright"
     Invoke-Native $Python -I -B -X utf8 -m openprogram worker start
 
     $Ready = $false

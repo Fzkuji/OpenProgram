@@ -89,8 +89,8 @@ export function SearchProvidersSection() {
     <SettingsPage
       title={t("settings.tab.search")}
       description={text(
-        "Pick which backend handles web_search calls. Tavily / Exa / Brave / Perplexity need an API key; DuckDuckGo and SearXNG work zero-config as fallbacks.",
-        "选择由哪个后端处理 web_search 调用。Tavily / Exa / Brave / Perplexity 需要 API key；DuckDuckGo 和 SearXNG 可作为零配置 fallback。",
+        "Pick which backend handles web_search calls. Most need an API key; DuckDuckGo needs none and answers when no other backend does.",
+        "选择由哪个后端处理 web_search 调用。多数需要 API key；DuckDuckGo 不需要，其他后端都没有结果时用它。",
       )}
       bodyClassName="gap-0 overflow-hidden p-0"
     >

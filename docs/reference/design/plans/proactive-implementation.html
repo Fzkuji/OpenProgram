@@ -36,7 +36,7 @@
 <table class="stack">
 <thead><tr><th scope="col"></th><th scope="col">Chat path</th><th scope="col">Agentic nested path</th></tr></thead>
 <tbody>
-<tr><th scope="row">Mount</th><td><code translate="no">decide_tool_gate</code> in <code translate="no">_execute_tool_calls</code>, ahead of <code translate="no">tool.execute</code></td><td><code translate="no">_pre_invocation_hooks</code> in <code translate="no">runtime/agent/call_state.py</code>, beside the cancel check</td></tr>
+<tr><th scope="row">Mount</th><td><code translate="no">decide_tool_gate</code> in <code translate="no">_execute_tool_calls</code>, ahead of <code translate="no">tool.execute</code></td><td><code translate="no">_pre_invocation_hooks</code> in <code translate="no">runtime/agent/scopes/state.py</code>, beside the cancel check</td></tr>
 <tr><th scope="row">Guarantee</th><td>Hard: every chat tool call passes here</td><td>Optional: a mount point, with no claim of total coverage</td></tr>
 </tbody>
 </table>

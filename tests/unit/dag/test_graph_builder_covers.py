@@ -23,7 +23,7 @@ import pytest
 from openprogram.runtime.context.compaction.persistence import SUMMARY_NODE_NAME
 from openprogram.state.store.session.nodes import Call, ROLE_CODE
 from openprogram.state.store import SessionNodeWriter
-from openprogram.runtime.agent.call_state import create_pending_call_node
+from openprogram.runtime.agent.scopes.state import create_pending_call_node
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.session.graph.builder import build_session_graph
 

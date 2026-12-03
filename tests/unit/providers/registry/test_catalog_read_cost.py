@@ -94,14 +94,13 @@ def test_snapshot_skips_key_resolution_only_for_providers_without_any_credential
         assert metadata.is_configured("deepseek") is True
         # No stored row and no variable set: nothing can resolve.
         assert metadata.is_configured("groq") is False
-        # A catalogue provider's set variable is a store row the snapshot
-        # does not list, so it is resolved as before.
-        assert metadata.is_configured("fireworks-ai") is True
-    assert resolved == ["fireworks-ai"]
+        # An environment key added after import cannot make a provider ready.
+        assert metadata.is_configured("fireworks-ai") is False
+    assert resolved == []
 
     # Outside a snapshot every key-based provider resolves.
     assert metadata.is_configured("groq") is True
-    assert resolved == ["fireworks-ai", "groq"]
+    assert resolved == ["groq"]
 
 
 def test_a_provider_without_a_model_lister_is_searched_for_once(monkeypatch):

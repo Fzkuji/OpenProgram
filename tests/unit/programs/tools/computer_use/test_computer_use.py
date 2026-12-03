@@ -491,7 +491,7 @@ def test_a_name_read_off_a_running_app_finds_its_bundle_once_it_has_quit(monkeyp
 def test_no_application_is_refused_by_default_and_own_windows_only_where_cards_show():
     from types import SimpleNamespace
     from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import RefusedApps
-    from openprogram.runtime.agent.turn_request import reset_turn_request, set_turn_request
+    from openprogram.runtime.agent.turns.request import reset_turn_request, set_turn_request
     own = frozenset({"ai.openprogram.desktop"})
     assert not RefusedApps(own).hits("com.apple.Passwords")
     assert RefusedApps(own).hits("ai.openprogram.desktop")  # no turn: nothing says cards are off

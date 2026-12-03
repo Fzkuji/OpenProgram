@@ -33,7 +33,7 @@ const DROP_NAMESPACES = new Set([
  *  script-ish scheme is stripped. */
 const URL_ATTRS = new Set(["href", "src", "xlink:href", "action", "formaction"]);
 
-const SAFE_URL = /^(?:https?:|mailto:|tel:|data:image\/(?:png|jpe?g|gif|webp|svg\+xml);|#|\/|\.{0,2}\/)/i;
+const SAFE_URL = /^(?:https?:|mailto:|tel:|data:image\/(?:png|jpe?g|gif|webp|svg\+xml);|#|\/(?!\/)|[^:/?#\s\x00-\x1f]+(?:\/|\.[a-z0-9_-]{1,16}(?:[/?#]|$)))/i;
 
 /** Strip anything executable out of parsed markdown.
  *

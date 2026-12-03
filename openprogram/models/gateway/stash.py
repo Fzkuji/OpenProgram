@@ -103,16 +103,25 @@ def agents() -> list[str]:
     """The agents connected; a record kept beside the connections (what a
     live hook keeps, ``<id>#<name>``: Hermes's bots taken off, DeepSeek
     Harness's pinned searches) is not one."""
-    return [agent for agent in load() if _agent(agent)]
+    return [agent for agent, record in load().items() if _agent(agent, record)]
 
 
 def connected() -> dict[str, Any]:
     """Each connected agent's record."""
-    return {agent: record for agent, record in load().items() if _agent(agent)}
+    return {agent: record for agent, record in load().items() if _agent(agent, record)}
 
 
-def _agent(key: str) -> bool:
-    return key != TAKEOUT and "#" not in key
+def _agent(key: str, record: Any) -> bool:
+    """Whether ``key`` is a connected agent's record. A row of an agent's
+    own beside its main one is named ``<id>#<name>`` too (omp's and
+    Hermes's profiles), so a ``#`` key is an agent's when its record is one
+    (the ``files`` and ``values`` every connect keeps); a side record holds
+    neither (``{"wanted"}``, ``{"pinned"}``, Hermes's bots by file path)."""
+    if key == TAKEOUT:
+        return False
+    if "#" not in key:
+        return True
+    return isinstance(record, dict) and (isinstance(record.get("files"), dict) or isinstance(record.get("values"), dict))
 
 
 def take_outs() -> dict[str, Any]:

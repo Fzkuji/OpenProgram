@@ -103,7 +103,7 @@ def sdk_server():
     [
         ("provider.openai.sdk", SDKDisposition.INJECTED_TRANSPORT),
         ("provider.anthropic.sdk", SDKDisposition.INJECTED_TRANSPORT),
-        ("provider.amazon_bedrock.sdk", SDKDisposition.DISABLED),
+        ("provider.amazon_bedrock.sdk", SDKDisposition.INJECTED_TRANSPORT),
         ("provider.google.sdk", SDKDisposition.INJECTED_TRANSPORT),
         ("mcp.configured.http", SDKDisposition.INJECTED_TRANSPORT),
         ("mcp.configured.sse", SDKDisposition.INJECTED_TRANSPORT),
@@ -721,61 +721,68 @@ def test_uninjectable_gateway_sdk_is_disabled_before_sdk_import(
     assert sdk_imports == []
 
 
-@pytest.mark.timeout(5)
-def test_registered_bedrock_stream_is_disabled_before_aws_sdk_import(monkeypatch):
-    import asyncio
-    import builtins
+@pytest.mark.parametrize("service", ["bedrock-runtime", "bedrock"])
+def test_a_bedrock_client_sends_only_through_the_managed_transport(monkeypatch, service):
+    """botocore's before-send hands each signed request to a managed client
+    of the endpoint's origin; its own urllib3 session never sends."""
+    pytest.importorskip("boto3")
+    from botocore.httpsession import URLLib3Session
 
-    from openprogram.models.providers.catalog.api_registry import get_api_provider
-    from openprogram.models.providers.types import Context, Model
+    from openprogram.models.providers.adapters.amazon_bedrock import managed_client
 
-    sdk_imports = []
-    real_import = builtins.__import__
+    monkeypatch.setenv("AWS_BEDROCK_SKIP_AUTH", "1")
+    monkeypatch.setattr(URLLib3Session, "send", lambda *_a, **_k: pytest.fail("botocore sent on its own"))
+    sent = []
 
-    def import_sentinel(name, *args, **kwargs):
-        if name == "boto3" or name.startswith("boto3.") or name.startswith("botocore."):
-            sdk_imports.append(name)
-            raise AssertionError(f"disabled AWS SDK imported: {name}")
-        return real_import(name, *args, **kwargs)
+    def handle(self, request):
+        sent.append((self._consumer, str(request.url), request.headers.get("authorization", "")))
+        raise URLPolicyError("PRIVATE_ADDRESS", normalize_origin(str(request.url)))
 
-    monkeypatch.setattr(builtins, "__import__", import_sentinel)
-    provider = get_api_provider("bedrock-converse-stream")
-    assert provider is not None
-    model = Model(
-        id="anthropic.claude-test-v1",
-        name="Bedrock test",
-        api="bedrock-converse-stream",
-        provider="amazon-bedrock",
-        base_url="https://bedrock-runtime.us-east-1.amazonaws.com",
-    )
+    monkeypatch.setattr(ManagedHTTPTransport, "handle_request", handle)
+    from botocore.config import Config
 
-    async def run():
-        stream = provider.stream(model, Context(messages=[]), {})
-        return await stream.result()
-
-    with pytest.raises(URLPolicyError) as exc:
-        asyncio.run(run())
-    assert exc.value.reason == "UNMANAGED_TRANSPORT"
-    assert sdk_imports == []
+    client = managed_client.bedrock_client(service, region_name="eu-west-1",
+                                           config=Config(retries={"total_max_attempts": 1}))
+    call = client.list_foundation_models if service == "bedrock" else (
+        lambda: client.converse(modelId="m", messages=[{"role": "user", "content": [{"text": "hi"}]}]))
+    with pytest.raises(URLPolicyError):
+        call()
+    assert [(c, url.split("/")[2]) for c, url, _ in sent] == [
+        ("provider.amazon_bedrock.sdk", f"{service}.eu-west-1.amazonaws.com")]
+    assert sent[0][2].startswith("AWS4-HMAC-SHA256 Credential=dummy-access-key/")
 
 
-def test_bedrock_model_list_is_disabled_before_aws_sdk_import(monkeypatch):
-    import builtins
+def test_bedrock_signs_with_an_access_key_and_never_asks_the_credential_chain(monkeypatch, tmp_path):
+    pytest.importorskip("boto3")
+    import botocore.credentials
 
+    from openprogram.models.providers.adapters.amazon_bedrock import managed_client
+
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
+                 "AWS_BEDROCK_SKIP_AUTH", "AWS_REGION", "AWS_DEFAULT_REGION"):
+        monkeypatch.delenv(name, raising=False)
+    files = tmp_path / "aws"
+    files.mkdir()
+    (files / "credentials").write_text("[keyed]\naws_access_key_id = AKIDKEYED\naws_secret_access_key = s\n")
+    (files / "config").write_text("[profile sso]\nsso_start_url = https://example.awsapps.com/start\n")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(files / "credentials"))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(files / "config"))
+    monkeypatch.setattr(botocore.credentials.CredentialResolver, "load_credentials",
+                        lambda *_a, **_k: pytest.fail("the credential chain was asked"))
+
+    with pytest.raises(managed_client.NoAccessKey):
+        managed_client.access_key()
+    with pytest.raises(managed_client.NoAccessKey):
+        managed_client.access_key("sso")
+    with pytest.raises(managed_client.NoAccessKey):
+        managed_client.access_key("missing")
+    assert managed_client.access_key("keyed") == {"aws_access_key_id": "AKIDKEYED", "aws_secret_access_key": "s"}
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDENV")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "e")
+    assert managed_client.access_key()["aws_access_key_id"] == "AKIDENV"
+    client = managed_client.bedrock_client("bedrock-runtime")
+    assert client.meta.region_name == "us-east-1"
     from openprogram.models.providers.adapters.amazon_bedrock import list_models
 
-    sdk_imports = []
-    real_import = builtins.__import__
-
-    def import_sentinel(name, *args, **kwargs):
-        if name == "boto3" or name.startswith("boto3.") or name.startswith("botocore."):
-            sdk_imports.append(name)
-            raise AssertionError(f"disabled AWS SDK imported: {name}")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", import_sentinel)
-
-    with pytest.raises(URLPolicyError) as exc:
-        list_models.fetch("amazon-bedrock", 5.0)
-    assert exc.value.reason == "UNMANAGED_TRANSPORT"
-    assert sdk_imports == []
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID")
+    assert "access key" in list_models.fetch("amazon-bedrock", 5.0)["error"]

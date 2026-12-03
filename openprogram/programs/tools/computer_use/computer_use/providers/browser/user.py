@@ -127,7 +127,9 @@ class UserBrowser(Provider):
                 "lacks list_panes and video recording and upload_file(field). " + shortcut_line())
         return head.format(how="the Playwright Extension", first="the extension has selected") + (
             f"Without a token set for the extension, the first call may show the user a page in {self.label} that "
-            "asks which tab to share. It lacks list_panes and video recording, upload_file(field), holding a key, "
+            "asks which tab to share. upload_file puts the file into the page's file field from inside the page and "
+            "opens no file chooser: element is the upload button or the field, and without element or field it "
+            "takes the page's only file field. It lacks list_panes and video recording, holding a key, "
             "long presses except a single click by x,y, drags that mix an element with a point, clicks by x,y with "
             "modifiers, pattern and limit for read_console_messages, and only_errors and limit for "
             "read_network_requests. " + shortcut_line())

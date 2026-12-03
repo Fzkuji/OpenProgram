@@ -2,8 +2,9 @@
 
 After yetone/magpie ``internal/agent/agents.go`` (``openCodeLike``,
 ``magpieProviderJSONAt``'s "opencode" shape, ``openCodeVariants``,
-``openCodeKept``, ``openCodeReasons``, ``openCodeLimit``), ``opencode_v2.go``
-and ``opencode_providers.go`` (MIT License, Copyright (c) yetone).
+``openCodeKept``, ``openCodeReasons``, ``openCodeLimit``), ``opencode_v2.go``,
+``opencode_providers.go``, ``opencode_protocol.go`` and ``opencode_effort.go``
+(MIT License, Copyright (c) yetone).
 
 OpenCode keeps its providers in ``opencode.json``: OpenProgram's is a block
 under ``provider.openprogram`` with ``npm: @ai-sdk/openai-compatible``, the
@@ -26,6 +27,19 @@ its models, a ``limit.output`` they typed (``openCodeOutputsKept``). The
 models themselves are OpenProgram's, written whole, so the list follows the
 catalog. The provider is OpenProgram's own object (``Write.owns``): what the
 user added inside it is not drift, and disconnecting takes it out whole.
+
+The protocol OpenCode asks OpenProgram's models on is picked in its row
+(``opencode_protocol.go``): Chat Completions (``@ai-sdk/openai-compatible``,
+unpicked), Responses (``@ai-sdk/openai``) or Anthropic Messages
+(``@ai-sdk/anthropic``, at the gateway's ``/anthropic/v1``, each level in
+Anthropic's own words: :func:`messages_variant`). The pick is OpenCode 2's
+alone; OpenCode 1, MiMo Code and DevEco Code stay on Chat.
+
+The effort picked in OpenCode's row is a variant of the model
+(``opencode_effort.go``): OpenCode 2 reads it after the model,
+``provider/model#variant``; OpenCode 1 as the ``variant`` of its primary
+agents, ``build`` and ``plan``, beside the model where an agent has no model
+of the user's own.
 
 An OpenCode that loads plugins (1.4.0, 2.0.5 on) fetches the model list
 itself as it starts, through the plugin written beside its config
@@ -60,6 +74,20 @@ EFFORT_RANK = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultr
 KINDS = ("text", "image", "audio", "video", "pdf")
 #: The name of a fast variant, alone or after a level's.
 FAST = "fast"
+
+#: The protocols OpenCode 2 can ask OpenProgram's models on, beside Chat
+#: Completions (magpie ``openCodeResponses``, ``openCodeMessages``).
+RESPONSES = "openai-responses"
+MESSAGES = "anthropic-messages"
+#: The AI SDK package OpenProgram's provider has, by the protocol picked
+#: (``""`` for Chat Completions; magpie ``openCodePackages``).
+PACKAGES = {"": "@ai-sdk/openai-compatible", RESPONSES: "@ai-sdk/openai", MESSAGES: "@ai-sdk/anthropic"}
+#: The protocol choices, as OpenCode's row lists them.
+PROTOCOLS = (("", "OpenAI Chat Completions"), (RESPONSES, "OpenAI Responses"), (MESSAGES, "Anthropic Messages"))
+#: The most OpenCode 2 asks a reply to hold (its OUTPUT_TOKEN_MAX; magpie ``openCodeOutputMax``).
+OUTPUT_MAX = 32000
+#: OpenCode 1's primary agents, the ones a session runs (magpie ``openCodeAgents``).
+PRIMARY_AGENTS = ("build", "plan")
 
 
 def config_home() -> Path:
@@ -174,6 +202,87 @@ def variants(efforts: list[str], fast: bool = False) -> dict[str, Any]:
     return out
 
 
+def thinking_budget(level: str) -> int:
+    """The Anthropic thinking budget the gateway reads a level as (magpie
+    ``ThinkingBudget``: ``budgetOf(effortOf(level))``)."""
+    level = (level or "").strip().lower()
+    level = {"minimal": "low", "none": "low", "ultra": "max"}.get(level, level)
+    return {"low": 4096, "medium": 10000, "high": 24000, "xhigh": 32000, "max": 32000}.get(level, 10000)
+
+
+def messages_variant(model: dict[str, Any], level: str) -> dict[str, Any]:
+    """A level of ``model`` on Messages, in the body OpenCode sends as it is
+    (magpie ``openCodeMessagesVariant``): ``none`` turns thinking off; a model
+    asked adaptively thinks adaptively at the level in
+    ``output_config.effort``, a Claude's thinking shown summarized; any other
+    thinks on the budget the gateway reads the level as, under the max_tokens
+    OpenCode sends, which Anthropic needs it below. No output_config beside a
+    budget: Sonnet 4.5 and Haiku 4.5 turn it away."""
+    from .pi_like import adaptive_only, asks_adaptively
+    model_id = str(model.get("id") or "")
+    if level == "none":
+        return {"thinking": {"type": "disabled"}}
+    if asks_adaptively(model_id):
+        thinking: dict[str, Any] = {"type": "adaptive"}
+        if adaptive_only(model_id):
+            thinking["display"] = "summarized"
+        return {"thinking": thinking, "output_config": {"effort": level}}
+    ceiling = OUTPUT_MAX
+    output = limit(model)["output"]
+    if 0 < output < ceiling:
+        ceiling = output
+    return {"thinking": {"type": "enabled", "budget_tokens": min(thinking_budget(level), ceiling - 1)}}
+
+
+def model_variants(model: dict[str, Any], api: str = "", fast: bool = False) -> dict[str, Any]:
+    """The variants of a model on the protocol ``api`` (magpie
+    ``openCodeModelVariants``): as :func:`variants` has them, or on Messages
+    each level in Anthropic's words, with no fast ones (service_tier is
+    OpenAI's)."""
+    levels = [e for e in (model.get("thinking_levels") or []) if isinstance(e, str) and e]
+    if api != MESSAGES:
+        return variants(levels, fast)
+    out: dict[str, Any] = {}
+    for level in by_strength(levels):
+        out.setdefault(level, messages_variant(model, level))
+    return out
+
+
+def messages_own(name: str, options: Any) -> bool:
+    """Whether ``options``, a variant named ``name``, is one OpenProgram writes
+    on Messages for some model (magpie ``openCodeMessagesOwn``): thinking off
+    for none, adaptive at the level, or the level's budget (or one under it,
+    as a model's output caps it). Read so, a variant written on Messages goes
+    when the pick is another protocol."""
+    if not isinstance(options, dict):
+        return False
+    thinking = options.get("thinking")
+    if not isinstance(thinking, dict):
+        return False
+    if "output_config" in options:
+        config = options["output_config"]
+        if not isinstance(config, dict) or set(config) != {"effort"}:
+            return False
+    effort = (options.get("output_config") or {}).get("effort")
+    kind = thinking.get("type")
+    if len(options) == 1 and name == "none" and kind == "disabled" and len(thinking) == 1:
+        return True
+    if (len(options) == 2 and kind == "adaptive" and effort == name
+            and (len(thinking) == 1 or (len(thinking) == 2 and thinking.get("display") == "summarized"))):
+        return True
+    if len(options) == 1 and kind == "enabled" and len(thinking) == 2:
+        budget = thinking.get("budget_tokens")
+        # a level's, at no more than its budget: one raised above it is the user's
+        return (name in EFFORT_RANK and isinstance(budget, int) and not isinstance(budget, bool)
+                and 0 < budget <= thinking_budget(name))
+    return False
+
+
+def own_variant(name: str, options: Any) -> bool:
+    """A variant OpenProgram writes under ``name``, on any protocol."""
+    return options == variant(name) or messages_own(name, options)
+
+
 def reasons(model: dict[str, Any]) -> bool:
     """Whether the model is marked ``reasoning`` (magpie ``openCodeReasons``).
 
@@ -208,8 +317,9 @@ def inputs(model: dict[str, Any]) -> Optional[list[str]]:
     return kinds if len(kinds) > 1 else None
 
 
-def provider_block(models: list[dict[str, Any]], base_url: str, key: str) -> dict[str, Any]:
-    """OpenProgram's provider in OpenCode 1's words, models in the catalog's order.
+def provider_block(models: list[dict[str, Any]], base_url: str, key: str, api: str = "") -> dict[str, Any]:
+    """OpenProgram's provider in OpenCode 1's words, models in the catalog's
+    order, on the protocol ``api`` (its package, and its variants).
 
     ``setCacheKey``: without it OpenCode sends no prompt_cache_key, and an
     upstream that caches by it misses every turn."""
@@ -228,7 +338,7 @@ def provider_block(models: list[dict[str, Any]], base_url: str, key: str) -> dic
             entry["limit"] = limit(model)
         if reasons(model):
             entry["reasoning"] = True
-        entry["variants"] = variants(list(model.get("thinking_levels") or []))
+        entry["variants"] = model_variants(model, api)
         # OpenCode counts a session's cost by it, in USD per million tokens
         # (models.dev's cost), and counted 0 without it
         if model.get("price"):
@@ -236,7 +346,7 @@ def provider_block(models: list[dict[str, Any]], base_url: str, key: str) -> dic
             entry["cost"] = {"input": price["input"], "output": price["output"],
                              "cache_read": price["cache_read"], "cache_write": price["cache_write"]}
         listed[model_id] = entry
-    return {"npm": "@ai-sdk/openai-compatible", "name": "OpenProgram",
+    return {"npm": PACKAGES.get(api, PACKAGES[""]), "name": "OpenProgram",
             "options": {"baseURL": base_url, "apiKey": key, "setCacheKey": True}, "models": listed}
 
 
@@ -316,15 +426,15 @@ def kept(doc: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(ours, dict) or not isinstance(theirs, dict):
             continue
         for name, options in theirs.items():
-            if options != variant(name):
+            if not own_variant(name, options):
                 ours.setdefault("variants", {})[name] = options
     return merge_theirs(have, block, whole=("models",))
 
 
 def _own_native_variant(item: Any) -> bool:
     """A variant under ``providers`` that says what OpenProgram's of its name
-    says and nothing else, its options split as OpenCode 2 splits them or all
-    in settings (magpie ``openCodeOwnVariant``)."""
+    says on some protocol and nothing else, its options split as OpenCode 2
+    splits them or all in settings (magpie ``openCodeOwnVariant``)."""
     if not isinstance(item, dict) or not isinstance(item.get("id"), str):
         return False
     options: dict[str, Any] = {}
@@ -337,7 +447,7 @@ def _own_native_variant(item: Any) -> bool:
             if name in options:
                 return False
             options[name] = value
-    return options == variant(item["id"])
+    return own_variant(item["id"], options)
 
 
 def from_v1(block: Any) -> Optional[dict[str, Any]]:
@@ -504,19 +614,28 @@ def model_list(block: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"id": model_id, "entry": entry} for model_id, entry in (block.get("models") or {}).items()]
 
 
-def served_models(models: list[dict[str, Any]], two: bool) -> list[dict[str, Any]]:
+def served_models(models: list[dict[str, Any]], two: bool, api: str = "") -> list[dict[str, Any]]:
     """The gateway's ``/models?format=opencode`` (``opencode2``): every enabled
-    model as OpenCode's config lists it under OpenProgram's provider."""
-    block = provider_block(models, "", "")
+    model as OpenCode's config lists it under OpenProgram's provider, its
+    variants on the protocol ``api`` (``&api=``; one not known is Chat)."""
+    block = provider_block(models, "", "", api if api in PACKAGES else "")
     return model_list(native(block) if two else block)
 
 
-def plugin_source(block: dict[str, Any]) -> str:
-    """The plugin for ``block``: the gateway's address and key, and the models
-    it lists when the gateway doesn't answer."""
+def block_api(block: dict[str, Any]) -> str:
+    """The protocol a block is written for, by its package."""
+    return next((api for api, npm in PACKAGES.items() if npm == block.get("npm")), "")
+
+
+def plugin_source(block: dict[str, Any], list_url: str = "") -> str:
+    """The plugin for ``block``: the gateway's address and key, the protocol
+    the models' variants are for, which it asks them on, and the models it
+    lists when the gateway doesn't answer. ``list_url`` is where the gateway
+    lists them (its OpenAI ``/v1``) when the block's address is Messages'."""
     import json
     options = block.get("options") or {}
     data = json.dumps({"baseURL": options.get("baseURL"), "apiKey": options.get("apiKey"),
+                       "api": block_api(block), "listURL": list_url or options.get("baseURL"),
                        "v1": model_list(block), "v2": model_list(native(block))}, ensure_ascii=False)
     template = (Path(__file__).parent / "opencode_models.js").read_text(encoding="utf-8")
     return template.replace("__OPENPROGRAM__", data, 1)
@@ -685,10 +804,80 @@ def cleared(doc: dict[str, Any], previous: dict[str, Any], groups: list[tuple[st
     return out
 
 
+def offered(model: dict[str, Any], api: str = "") -> list[str]:
+    """The levels OpenCode has for one of OpenProgram's models on the
+    protocol ``api``: its variants but the fast ones (magpie
+    ``openCodeOffered`` with ``levels``)."""
+    return list(model_variants(model, api)) if model else []
+
+
+def _agents_off(doc: dict[str, Any], mine: list[str], deletes: list[str]) -> None:
+    """Each primary agent's model and variant OpenProgram put there out, and
+    the agent, and ``agent``, when nothing else of it is left (magpie
+    ``agentsOff``)."""
+    after = copy.deepcopy(doc)
+    for name in mine:
+        for key in (f"agent.{name}.model", f"agent.{name}.variant"):
+            if get_path(after, key)[0]:
+                deletes.append(key)
+                edit.delete_path(after, key)
+        if get_path(after, f"agent.{name}") == (True, {}):
+            deletes.append(f"agent.{name}")
+            edit.delete_path(after, f"agent.{name}")
+    if mine and get_path(after, "agent") == (True, {}):
+        deletes.append("agent")
+
+
+def effort_writes(doc: dict[str, Any], model: str, effort: str, two: bool, previous: dict[str, Any],
+                  record: dict[str, Any], prior: list[str]) -> tuple[dict[str, Any], list[str]]:
+    """The keys that make ``effort`` the variant OpenCode asks ``model`` at
+    when a session names none (magpie ``ocEffort.set``): after the model for
+    OpenCode 2; for OpenCode 1 the variant of each primary agent whose model
+    is ``model`` or none, the model too where it has none, remembered in
+    ``record["effort_agents"]`` so it moves with the model or goes. An agent
+    with a model of the user's own keeps its variant. ``prior`` are the
+    agents OpenProgram put a model in before."""
+    sets: dict[str, Any] = {}
+    deletes: list[str] = []
+    if two:
+        sets["model"] = f"{model}#{effort}" if effort else model
+        _agents_off(doc, prior, deletes)
+        record["effort_agents"] = []
+        return sets, deletes
+    sets["model"] = model
+    mine: list[str] = []
+    gone: list[str] = []
+    for name in PRIMARY_AGENTS:
+        theirs = get_path(doc, f"agent.{name}.model")[1]
+        theirs = theirs if isinstance(theirs, str) else ""
+        if name in prior:
+            if effort:
+                sets[f"agent.{name}.model"] = model
+                sets[f"agent.{name}.variant"] = effort
+                mine.append(name)
+            else:
+                gone.append(name)
+            continue
+        if theirs and theirs != model:
+            continue  # a model of the user's own for this agent: its variant is theirs too
+        if effort:
+            sets[f"agent.{name}.variant"] = effort
+            if not theirs:
+                sets[f"agent.{name}.model"] = model
+                mine.append(name)
+        elif theirs:
+            # a variant OpenProgram set beside the user's model goes with the pick
+            deletes.extend(cleared(doc, previous, [(f"agent.{name}.variant",)]))
+    _agents_off(doc, gone, deletes)
+    record["effort_agents"] = mine
+    return sets, deletes
+
+
 def opencode_writes(path: Path, at: Wiring, *, two: bool, discover: bool = False,
-                    picks: bool = True) -> list[Write]:
-    """OpenProgram's provider, and with ``picks`` the model and small model,
-    in the OpenCode config at ``path``, in OpenCode 2's words when ``two``.
+                    picks: bool = True, api: str = "") -> list[Write]:
+    """OpenProgram's provider, and with ``picks`` the model, its effort and
+    the small model, in the OpenCode config at ``path``, in OpenCode 2's
+    words when ``two``, on the protocol ``api`` (OpenCode 2's pick).
 
     For OpenCode 1 the block goes under ``provider``, and where the file
     keeps it under ``providers`` too (OpenChamber's form saves it there,
@@ -709,6 +898,10 @@ def opencode_writes(path: Path, at: Wiring, *, two: bool, discover: bool = False
     file, which stays while either agent is connected."""
     doc = read_doc(path)
     v1 = at.base("openai-chat")
+    api = api if two and api in PACKAGES else ""
+    # Messages at the gateway's Anthropic address, which @ai-sdk/anthropic
+    # posts ``/messages`` under
+    base_url = at.base("anthropic").rstrip("/") + "/v1" if api == MESSAGES else v1
     previous = (at.previous.get("files") or {}).get(str(path)) or {}
     sets: dict[str, Any] = {}
     deletes: list[str] = []
@@ -716,7 +909,14 @@ def opencode_writes(path: Path, at: Wiring, *, two: bool, discover: bool = False
     if picks:
         model, own = pick(doc, at.model, v1)
         needs = needs or not own
-        sets["model"] = model
+        effort = at.values.get("effort") or ""
+        row = next((m for m in at.models if m.get("id") == at.model), {})
+        if effort not in offered(row, api):
+            effort = ""  # a level the model doesn't have on this protocol
+        picked, gone = effort_writes(doc, model, effort, two, previous, at.record,
+                                     list(at.previous.get("effort_agents") or []))
+        sets.update(picked)
+        deletes.extend(gone)
         small = at.values.get("small") or ""
         if small:
             small, own = pick(doc, small, v1)
@@ -732,7 +932,7 @@ def opencode_writes(path: Path, at: Wiring, *, two: bool, discover: bool = False
     provider: dict[str, Any] = {}
     gone: list[str] = []
     if needs:
-        block = provider_block(at.models, v1, at.key)
+        block = provider_block(at.models, base_url, at.key, api)
         # a limit.output the user typed stays (openCodeOutputsKept)
         own_outputs, at.record["outputs"] = outputs_kept(block, outputs_in(doc), at.previous.get("outputs") or {})
         moved = discover and _moved(path)
@@ -770,7 +970,7 @@ def opencode_writes(path: Path, at: Wiring, *, two: bool, discover: bool = False
     if needs:
         plugin = plugin_path(path)
         if discover and plugin_ours(plugin):
-            writes.append(Write(plugin, "file", content=plugin_source(block), listing=True, shared=True))
+            writes.append(Write(plugin, "file", content=plugin_source(block, v1), listing=True, shared=True))
     return writes
 
 

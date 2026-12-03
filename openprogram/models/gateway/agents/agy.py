@@ -8,7 +8,7 @@ endpoint rather than Google's own backend, and lists the models of
 one picked being ``model``. The gateway speaks the Gemini API, so connecting
 adds one custom model per enabled OpenProgram model, keyed
 ``openprogram/<provider>/<model>``, and a model that takes two or more of
-low, medium and high once more per level (``…:<level>`` with that
+low, medium, high, xhigh and max once more per level (``…:<level>`` with that
 ``thinkingLevel``): agy turns its ``/effort`` away for every custom model,
 and lists them by key in ``/model``, so each level is one of its own there.
 
@@ -54,25 +54,54 @@ OpenProgram's plugin for Antigravity (``fasttools/``), written by the
 ``after`` hook while it is picked and kept starting this OpenProgram by
 ``keep``. Both are the user's own settings, not wiring (``kept`` fields,
 ``kept_picks.py``): they outlive disconnecting and come back with the next
-connect, and fast tools is set on the row while disconnected too. The
-WSL distro variant of the function waits for WSL support in the registry.
+connect, and fast tools is set on the row while disconnected too.
+
+"Only switch agy's sign-in" (``switch_only``, magpie's ``SwitchOnly`` on
+agy-cli) and the Google Account field below it (``account``) switch agy's own
+Google sign-in, in the keyring entry agy and the Antigravity app read, among
+the accounts OpenProgram keeps for it (``agy_accounts.py``), connected or
+not; "Add another Google account" signs one in with Google under
+Antigravity's own client (``agy_signin.py``). A pick that something running
+holds back is made around the idle Antigravity app or once it has finished
+(``agy_pick.py``). The gateway serves no request on these accounts.
+
+:attr:`Agent.check` says when OpenProgram's file, which goes whole on
+disconnect, lost the custom model agy starts on, or names a provider other
+than gemini. agy also reads the Antigravity app's gateway in
+``~/.gemini/config/config.json`` and has no setting of its own to stay off
+it, so with the app on OpenProgram an agy not connected on its own row is on
+it too (:func:`through_app`).
+
+In a WSL distro, where no OpenProgram runs to start agy, the function reads
+the model from OpenProgram's file itself with ``sed`` and starts agy with
+the gateway's address as the distro reaches it (:func:`distro_function`), in
+the profiles of the distro's shells (:func:`distro_profiles`); a
+:class:`Place` says where the distro's home is. Each running distro
+with agy has a row of its own, ``agy@wsl:<distro>`` (:func:`agent_in`).
 """
 from __future__ import annotations
 
 import json
+import os
+import posixpath
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
 
-from .base import Agent, Field, Wiring, Write
+from .base import ROOT, Agent, Field, Wiring, Write
 from .shellfn import posix_quote, ps_quote
 
 PREFIX = "openprogram/"
 MODELS_KEY = "customModelsConfig.customModels"
 OVERRIDE = "openprogram-settings.json"
 API_PROVIDER = "API_PROVIDER_GOOGLE_GEMINI"
-#: The levels a custom model of agy's takes as its ``thinkingLevel``, weakest first.
-LEVEL_NAMES = ("low", "medium", "high")
+#: The levels a custom model of agy's takes as its ``thinkingLevel``, weakest
+#: first (magpie ``agyLevelNames``): agy 1.5.20 takes low, medium, high, xhigh
+#: and max and asks the model at it; with the first three alone a model of high
+#: and max had no level to pick in agy's ``/model``. An older agy ignores a level
+#: it doesn't take and asks the model's own.
+LEVEL_NAMES = ("low", "medium", "high", "xhigh", "max")
 #: What asks agy for its remote control, which only a Google sign-in has.
 PLAIN = ("remote-control", "--remote-control", "-remote-control")
 
@@ -106,14 +135,16 @@ def level_key(key: str, level: str) -> str:
     return f"{key}:{level}"
 
 
-def own_models() -> dict[str, Any]:
-    """The user's own custom models, as ``settings.json`` has them."""
+def own_models(path: Path | None = None) -> dict[str, Any]:
+    """The user's own custom models, as ``settings.json`` (``path``, this
+    machine's by default) has them."""
     from ..edit import ConfigText, ConfigUnreadable, get_path, load
+    path = path if path is not None else config_path()
     try:
-        text = ConfigText.read(config_path())
+        text = ConfigText.read(path)
         if not text.exists:
             return {}
-        present, models = get_path(load("jsonc", text.text, str(config_path())), MODELS_KEY)
+        present, models = get_path(load("jsonc", text.text, str(path)), MODELS_KEY)
     except (ConfigUnreadable, OSError):
         return {}
     if not present or not isinstance(models, dict):
@@ -121,10 +152,11 @@ def own_models() -> dict[str, Any]:
     return {key: value for key, value in models.items() if not str(key).startswith(PREFIX)}
 
 
-def override_text(model: str, served: list[dict[str, Any]]) -> str:
+def override_text(model: str, served: list[dict[str, Any]], settings: Path | None = None) -> str:
     """OpenProgram's settings file: the provider, the model and every custom
-    model, the user's own too, as agy takes the key whole."""
-    models: dict[str, Any] = dict(own_models())
+    model, the user's own too (those of ``settings``, this machine's
+    settings.json by default), as agy takes the key whole."""
+    models: dict[str, Any] = dict(own_models(settings))
     for row in served:
         key = model_key(row["id"])
         models[key] = {"apiProvider": API_PROVIDER, "modelName": row["id"]}
@@ -194,7 +226,8 @@ def _wire(at: Wiring) -> list[Write]:
         if picked in body["customModelsConfig"]["customModels"]:
             body["model"] = picked
             text = json.dumps(body, indent=2, ensure_ascii=False) + "\n"
-    return [Write(override_path(), "file", content=text, listing=True)]
+    # OpenProgram's file whole: it goes on disconnect, edited since or not (magpie dropOver)
+    return [Write(override_path(), "file", content=text, listing=True, owns=(ROOT,))]
 
 
 def _unwire(record: dict[str, Any]) -> None:
@@ -318,17 +351,358 @@ def shell(on: bool) -> list[str]:
 
 
 def _notice() -> str:
-    from . import shellfn
+    from . import agy_pick, shellfn
     at = _wiring()
     if at is None:
         return ""
     command = _launch(at)
+    pick = agy_pick.waiting()
+    # a switch of agy's account held for later says so (magpie AgyWait on agy's row)
+    after = f" {pick.said()}" if pick is not None else ""
     held = shellfn.shell_function_in("agy")
     if held:
         profiles = ", ".join(shellfn.tilde_home(p) for p in held)
         return (f"Type agy in a new terminal: OpenProgram added it to {profiles}, to start agy on "
+                f"OpenProgram's gateway and model (in a terminal open now: {command}).{after}")
+    return f"agy takes OpenProgram's gateway and model only from how it is started — start it with {command}{after}"
+
+
+def _check() -> str:
+    """What keeps a connected agy off the gateway, as it reads OpenProgram's
+    file (magpie agy ``Check``): the custom model it starts on is gone from
+    the file, or its provider isn't gemini (agy then asks Google directly)."""
+    model = override_model()
+    if not model:
+        return ""
+    from ..edit import ConfigText, ConfigUnreadable, get_path, load
+    try:
+        text = ConfigText.read(override_path())
+        doc = load("jsonc", text.text, str(override_path())) if text.exists else {}
+    except (ConfigUnreadable, OSError):
+        return ""
+    present, models = get_path(doc, MODELS_KEY)
+    if not present or not isinstance(models, dict) or model not in models:
+        return f"Antigravity CLI's custom model {model} ({OVERRIDE}) is gone, so it no longer reaches OpenProgram"
+    provider = doc.get("modelProvider")
+    if provider != "gemini":
+        said = provider if isinstance(provider, str) and provider else "(default)"
+        return f"Antigravity CLI's modelProvider ({OVERRIDE}) is {said}, not gemini, so it asks Google directly"
+    return ""
+
+
+# Through the Antigravity app (magpie agyThroughApp, Agent.ThroughSaid)
+
+def through_app() -> str:
+    """The app agy is on OpenProgram through, "" for none: agy takes its
+    gateway from the Antigravity app's ``~/.gemini/config/config.json`` and
+    has no setting of its own to stay off it (agy 1.5.20: a gateway turned
+    off or emptied in its settings.json is ignored, ``--settings`` refuses
+    the key, an empty ``AGY_LLM_GATEWAY_URL`` reads as unset). So with the
+    app on OpenProgram agy is too, connected on its own row or not. An
+    organisation's gateway or ``AGY_LLM_GATEWAY_URL`` naming another one wins
+    over the file, and then neither is on OpenProgram; the legacy
+    ``~/.antigravity/settings.json`` goes unread by agy."""
+    from . import antigravity
+    from ..edit import get_path
+    doc = antigravity._load(antigravity.files()[0])
+    if not antigravity.wired(doc):
+        return ""
+    ours = str(get_path(doc, "gateway.url")[1] or "")
+    admin = str(get_path(antigravity._load(antigravity.admin_path()), "gateway.url")[1] or "")
+    if admin and admin != ours:
+        return ""
+    env = os.environ.get("AGY_LLM_GATEWAY_URL") or ""
+    if env and env != ours:
+        return ""
+    return "Antigravity"
+
+
+def follow_model(*, release_followed_gateway: bool = False) -> str:
+    """The CLI default the desktop app can use, or "" for Google's default."""
+    from .. import stash
+    from ..edit import ConfigText, ConfigUnreadable, get_path, load
+    from . import antigravity, find
+
+    def read(path: Path) -> dict:
+        try:
+            source = ConfigText.read(path)
+            return load("jsonc", source.text, str(path)) if source.exists else {}
+        except ConfigUnreadable as exc:
+            raise ValueError(f"Cannot read Antigravity configuration at {path}.") from exc
+
+    if not find("agy").bin_path():
+        raise ValueError("Install Antigravity CLI (agy) to follow its model.")
+    try:
+        record = stash.entry("agy") or {}
+    except stash.StashUnreadable as exc:
+        raise ValueError("Cannot read Antigravity CLI's gateway settings.") from exc
+    if (record.get("values") or {}).get("model"):
+        override = read(override_path())
+        model = override.get("model")
+        models = get_path(override, MODELS_KEY)[1]
+        entry = models.get(model) if isinstance(models, dict) and isinstance(model, str) else None
+        # An effort suffix in agy's key belongs to the CLI. The catalog entry
+        # carries the provider/model; the desktop keeps its own effort.
+        ref = entry.get("modelName") if isinstance(entry, dict) else None
+        if (override.get("modelProvider") != "gemini" or not isinstance(model, str) or not model.startswith(PREFIX)
+                or not isinstance(ref, str) or "/" not in ref):
+            raise ValueError("Select a working OpenProgram model in Antigravity CLI first.")
+        return ref
+    # agy cannot override the enterprise gateway set by the desktop app.
+    shared = read(antigravity.files()[0])
+    if antigravity.wired(shared) and not release_followed_gateway:
+        raise ValueError("Antigravity CLI currently uses the desktop gateway. Select a CLI model first.")
+    settings = read(config_path())
+    if (settings.get("modelProvider") or settings.get("model")
+            or get_path(read(antigravity.admin_path()), "gateway.url")[1]
+            or os.environ.get("AGY_LLM_GATEWAY_URL")
+            or get_path(shared, "gateway.enabled")[1] and not antigravity.wired(shared)):
+        raise ValueError("Select an OpenProgram model in Antigravity CLI to follow this custom configuration.")
+    return ""
+
+
+def through_said() -> str:
+    """agy's row while it isn't connected on it but is on OpenProgram through
+    the app: lit as connected, and going off only with the app; "" otherwise."""
+    if _values().get("model"):
+        return ""
+    app = through_app()
+    return f"On OpenProgram through the {app} app · goes off only with {app}" if app else ""
+
+
+# agy in a WSL distro (magpie agyIn with a distro's place, agyDistroFunction)
+
+@dataclass(frozen=True)
+class Place:
+    """A WSL distro's home as OpenProgram opens it (``home``, e.g.
+    ``\\\\wsl.localhost\\Ubuntu\\home\\me``), the same folder as the distro
+    names it (``native_home``, ``/home/me``) and the distro's ``/etc/passwd``
+    as OpenProgram opens it (``passwd``, ``None`` when it can't). ``opens``
+    is a path under the home where OpenProgram can open it, ``spells`` one so
+    opened as the distro names it: through \\\\wsl.localhost Windows can't
+    follow a link the distro has, so a folder that is one (``~/.gemini`` to
+    ``/mnt/c/Users/me/.gemini``) is opened where it leads (``wsl.Distro.open``,
+    magpie ``place.open``); ``None`` for paths opened as they are."""
+
+    home: Path
+    native_home: str
+    passwd: Path | None = None
+    opens: Optional[Callable[[Path], Path]] = None
+    spells: Optional[Callable[[Path], str]] = None
+
+    def join(self, *parts: str) -> Path:
+        """``home/<parts>`` where OpenProgram can open it (magpie ``place.join``)."""
+        path = self.home.joinpath(*parts)
+        return self.opens(path) if self.opens is not None else path
+
+    def native(self, path: Path | str) -> str:
+        """``path``, under :attr:`home`, as the distro names it."""
+        if self.spells is not None:
+            return self.spells(Path(path))
+        rel = os.path.relpath(str(path), str(self.home)).replace("\\", "/")
+        return self.native_home.rstrip("/") + ("" if rel == "." else "/" + rel)
+
+
+def distro_login_shell(at: Place) -> str:
+    """The name of the login shell the distro's ``/etc/passwd`` gives the
+    user whose home is ``at``'s; "bash" when it can't say (magpie ``distroLoginShell``)."""
+    if at.passwd is None:
+        return "bash"
+    try:
+        text = at.passwd.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "bash"
+    for line in text.split("\n"):
+        fields = line.rstrip("\r").split(":")
+        if len(fields) >= 7 and fields[5] == at.native_home and fields[6]:
+            return posixpath.basename(fields[6])
+    return "bash"
+
+
+def distro_profiles(at: Place) -> list[Any]:
+    """The profiles of a WSL distro's shells the function goes in (magpie
+    ``agyDistroProfiles``): bash's ``~/.bashrc`` (which a login bash's
+    ``~/.profile`` reads on Debian and Ubuntu), zsh's ``~/.zshrc`` and fish's
+    ``config.fish``, each where it is already, and the one of the login
+    shell in the distro's ``/etc/passwd`` (bash when it says nothing) made
+    where it isn't, as fish's is where ``~/.config/fish`` is. The distro's
+    ``ZDOTDIR`` and ``XDG_CONFIG_HOME`` aren't read."""
+    from .shellfn import Profile
+    login = distro_login_shell(at)
+    fish = at.join(".config", "fish", "config.fish")
+    return [Profile("posix", at.join(".bashrc"), login == "bash"),
+            Profile("posix", at.join(".zshrc"), login == "zsh"),
+            Profile("fish", fish, login == "fish" or fish.parent.is_dir())]
+
+
+#: The sed script that prints OpenProgram's settings file's model, for the
+#: function in a distro, where no OpenProgram runs to read it: the model is a
+#: line of its own as OpenProgram writes the file; one written on a single
+#: line is found too, so long as nothing after it is named "model".
+DISTRO_MODEL = r's|^.*"model"[[:space:]]*:[[:space:]]*"\(' + PREFIX.rstrip("/") + r'/[^"]*\)".*$|\1|p'
+
+
+def distro_function(kind: str, key: str, gw: str) -> str:
+    """The function agy in a distro's shell of ``kind`` (magpie
+    ``agyDistroFunction``): while OpenProgram's file names one of its models,
+    the agy on PATH started with the gateway at ``gw``, ``key``,
+    ``--settings`` and ``--model`` (none when one is given), as ``openprogram
+    agy run`` does here; plain with remote-control, and as it is otherwise."""
+    from .shellfn import fish_quote, posix_quote
+    settings = f'"$HOME/.gemini/antigravity-cli/{OVERRIDE}"'
+    if kind == "fish":
+        return ("function agy\n"
+                f"    set -l m (sed -n {fish_quote(DISTRO_MODEL)} {settings} 2>/dev/null | head -n 1)\n"
+                "    if test -z \"$m\"\n        command agy $argv\n        return\n    end\n"
+                "    for a in $argv\n        switch $a\n            case 'remote-control' '--remote-control' "
+                "'-remote-control' '--remote-control=*'\n                command agy $argv\n                return\n"
+                "        end\n    end\n"
+                "    for a in $argv\n        switch $a\n            case '--model' '--model=*' '-model' '-model=*'\n"
+                "                set m ''\n        end\n    end\n"
+                "    if test -n \"$m\"\n        set argv --model $m $argv\n    end\n"
+                f"    set argv --settings {settings} $argv\n"
+                f"    env GEMINI_API_KEY={fish_quote(key)} GOOGLE_GEMINI_BASE_URL={fish_quote(gw)} agy $argv\nend")
+    return ("unalias agy 2>/dev/null || true\nagy() {\n"
+            "  local m a\n"
+            f"  m=$(sed -n {posix_quote(DISTRO_MODEL)} {settings} 2>/dev/null | head -n 1)\n"
+            '  if [ -z "$m" ]; then command agy "$@"; return; fi\n'
+            '  for a in "$@"; do case "$a" in remote-control|--remote-control|--remote-control=*|-remote-control) '
+            'command agy "$@"; return;; esac; done\n'
+            '  for a in "$@"; do case "$a" in --model|--model=*|-model|-model=*) m=;; esac; done\n'
+            '  if [ -n "$m" ]; then set -- --model "$m" "$@"; fi\n'
+            f'  set -- --settings {settings} "$@"\n'
+            f'  GEMINI_API_KEY={posix_quote(key)} GOOGLE_GEMINI_BASE_URL={posix_quote(gw)} command agy "$@"\n}}')
+
+
+def distro_shell(at: Place, on: bool, key: str, gw: str) -> list[str]:
+    """Give the distro's shells the function agy, or take it out of them; the
+    profiles that have it (as OpenProgram opens them)."""
+    from . import shellfn
+    if not on:
+        shellfn.drop_shell_function_at(distro_profiles(at), "agy")
+        return []
+    return shellfn.shell_function_at(distro_profiles(at), "agy", lambda kind: distro_function(kind, key, gw))
+
+
+def distro_launch(at: Place, key: str, gw: str, model: str) -> str:
+    """The command that starts agy in the distro on the gateway at ``gw``, as
+    a terminal open before the function was added takes it."""
+    settings = at.native_home.rstrip("/") + "/.gemini/antigravity-cli/" + OVERRIDE
+    return launch_command(gw, key, settings, model, False)
+
+
+def distro_notice(at: Place, key: str, gw: str, model: str) -> str:
+    """agy's notice in a distro: the profiles the function is in, as the distro names them."""
+    from . import shellfn
+    command = distro_launch(at, key, gw, model)
+    held = shellfn.shell_function_in_at(distro_profiles(at), "agy")
+    if held:
+        profiles = ", ".join(at.native(p) for p in held)
+        return (f"Type agy in a new terminal: OpenProgram added it to {profiles}, to start agy on "
                 f"OpenProgram's gateway and model (in a terminal open now: {command}).")
     return f"agy takes OpenProgram's gateway and model only from how it is started — start it with {command}"
+
+
+WSL_PREFIX = "agy@wsl:"
+
+
+def agent_in(distro: Any, live: bool = True) -> Agent:
+    """agy in a WSL distro (magpie ``agyIn`` at a distro's place): OpenProgram's
+    settings file in the distro's ``~/.gemini/antigravity-cli``, and the
+    function agy in the distro's shells, which starts it on the gateway as
+    the distro reaches it (``wsl.Distro.base``). ``live`` False for a stopped
+    distro's row, shown and never written, as opening its files would start
+    it."""
+    from .engine import AgentConfigError
+    agent_id = WSL_PREFIX + distro.name
+    place = Place(home=distro.local(distro.home), native_home=distro.home, passwd=distro.local("/etc/passwd"),
+                  opens=lambda path: _opened(distro, path), spells=distro.native)
+    # where ~/.gemini leads when it is a link there (magpie agyIn's at.open)
+    folder = place.join(".gemini", "antigravity-cli")
+    settings, over = folder / "settings.json", folder / OVERRIDE
+
+    def gateway(at: Wiring) -> str:
+        return distro.base(at.base("gemini"))
+
+    def wiring_now() -> Wiring | None:
+        from .. import stash
+        from .engine import wiring
+        try:
+            values = dict((stash.entry(agent_id) or {}).get("values") or {})
+        except stash.StashUnreadable:
+            return None
+        return wiring(made, values) if values.get("model") else None
+
+    def wire(at: Wiring) -> list[Write]:
+        if not live:
+            raise AgentConfigError(f"WSL {distro.name} isn't running; start it to change its Antigravity CLI")
+        why = distro.unreached(".gemini", "antigravity-cli")
+        if why:
+            raise AgentConfigError(why)
+        from .wsl_rows import note
+        note(at.record, distro)
+        text = override_text(at.model, at.models, settings)
+        return [Write(over, "file", content=text, listing=True, owns=(ROOT,))]
+
+    def after(connected: bool, record: dict[str, Any]) -> None:
+        if not live:
+            return
+        at = wiring_now() if connected else None
+        if at is None:
+            distro_shell(place, False, "", "")
+            return
+        distro_shell(place, True, at.key, gateway(at))
+        distro.chmod(over)
+
+    def notice() -> str:
+        at = wiring_now()
+        if at is None or not live:
+            return ""
+        return distro_notice(place, at.key, gateway(at), model_key(at.model))
+
+    def check() -> str:
+        at = wiring_now()
+        return distro_check(place, gateway(at)) if at is not None and live else ""
+
+    made = Agent(
+        id=agent_id, name=f"Antigravity CLI · WSL {distro.name}", icon="antigravity", kind="cli",
+        protocol="gemini", dir=lambda: folder, path=lambda: settings, key_of="agy",
+        fields=[Field("model", "Model")], wire=wire, after=after, notice=notice, check=check,
+        launch=lambda at: distro_launch(place, at.key, gateway(at), model_key(at.model)),
+        detect=lambda: True, detect_only=True,
+    )
+    return made
+
+
+def _opened(distro: Any, path: Path) -> Path:
+    """``path`` in ``distro`` where it can be opened; as it is below a link
+    the distro couldn't resolve (magpie ``place.open``)."""
+    try:
+        return distro.open(path)
+    except ValueError:
+        return path
+
+
+def extra_agents() -> list[Agent]:
+    """agy in each running WSL distro that has it (Windows only, magpie
+    ``wslKinds``' agy)."""
+    from .wsl_rows import rows
+    return rows(WSL_PREFIX, ".gemini/antigravity-cli", "agy", agent_in)
+
+
+def distro_check(at: Place, gw: str) -> str:
+    """A distro's function names the gateway's address, which WSL may change
+    on a restart (NAT): one that no longer names ``gw``, "" for none."""
+    from . import shellfn
+    for path in shellfn.shell_function_in_at(distro_profiles(at), "agy"):
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if f"GOOGLE_GEMINI_BASE_URL='{gw}'" not in text:
+            return (f"Antigravity CLI's function agy in {at.native(path)} names OpenProgram at an address "
+                    "it no longer has")
+    return ""
 
 
 # The choices beside the model: the effort, fast tools (magpie agyEffortField, agyFastTools)
@@ -365,12 +739,108 @@ def _fast_tools_on() -> bool:
 def _apply_kept(picks: dict[str, str]) -> None:
     # fast tools set on the row, connected or not (magpie agyFastTools Set)
     _fast_tools(picks.get(FAST_TOOLS) == "on")
+    if picks.get(SWITCH_ONLY) != "on":
+        from . import agy_pick
+        agy_pick.pick_done()  # a pick held for later can't be made any more
+    _pick_account(picks.get(ACCOUNT) or "")
 
 
 def _after(written: bool, record: dict[str, Any]) -> None:
     # the user's own setting: picked with a connect, left by a disconnect
     if written:
         _fast_tools(_fast_tools_on())
+        from ..kept_picks import kept
+        _pick_account(kept("agy").get(ACCOUNT) or "")
+
+
+# agy's own Google sign-in, switched among its accounts (magpie SwitchOnly on
+# agy-cli: agy_accounts.py, agy_pick.py, agy_signin.py)
+
+SWITCH_ONLY = "switch_only"
+ACCOUNT = "account"
+#: The Account field's choice that adds an account with Google's sign-in.
+ADD = "+add"
+SWITCH_NOTE = ("Picking one of the Google accounts below signs agy, and the Antigravity app, which reads the same "
+               "keyring entry, in to it. OpenProgram's gateway serves no request on these accounts: agy's requests "
+               "on them go straight to Google.")
+
+
+def _account_options() -> list[tuple[str, ...]]:
+    """Antigravity CLI's Google accounts, with Only switch agy's sign-in on:
+    the one agy's keyring holds, the ones OpenProgram keeps, and adding one
+    (magpie ``MarkAgyOn``, the agy-cli rows and "Add another Google account")."""
+    from . import agy_accounts, agy_pick, agy_signin
+    if not agy_accounts.switch_only():
+        return []
+    unread = ""
+    try:
+        on, _ = agy_accounts.agy_on_held()
+    except agy_accounts.KeyringError as exc:
+        on, unread = "", str(exc)
+    held = agy_pick.waiting()
+    out: list[tuple[str, ...]] = []
+    listed = agy_accounts.accounts()
+    for account in listed:
+        if held is not None and held.to.lower() == account.email.lower():
+            note = held.said()
+        elif on and account.email.lower() == on.lower():
+            note = "agy and the Antigravity app are signed in to it"
+        elif unread:
+            note = f"agy's sign-in couldn't be read ({unread}), so who it is on is unknown"
+        elif not account.home:
+            note = ("agy's own sign-in from before, which agy no longer holds: picking it needs it signed in "
+                    "again")
+        else:
+            note = ("kept by OpenProgram: picking it signs agy in to it, and keeps the account agy is on now; "
+                    "agy and the Antigravity app read it at start")
+        out.append((account.email, account.email, note))
+    if on and not any(account.email.lower() == on.lower() for account in listed):
+        out.insert(0, (on, on, "agy is signed in to it outside OpenProgram, which keeps no copy of it"))
+    out.append((ADD, "Add another Google account",
+                f"Opens Google's sign-in in your browser, under Antigravity's own client. {agy_signin.RISK}"))
+    return out
+
+
+def _switch_only_options() -> list[tuple[str, ...]]:
+    return [("on", "On", SWITCH_NOTE)]
+
+
+def _read_back() -> dict[str, str]:
+    """The account agy's keyring holds, as the Account field shows it (magpie ``AgyOn``)."""
+    from . import agy_accounts
+    try:
+        on, _ = agy_accounts.agy_on_held()
+    except agy_accounts.KeyringError:
+        return {}
+    return {ACCOUNT: on} if on else {}
+
+
+def _pick_account(want: str) -> None:
+    """Carry out the Account field's pick (magpie ``SwitchLoginHow``): add an
+    account, or switch agy to the one picked, which something running may
+    hold for later. The pick itself is not kept: agy's keyring says which
+    account it is on."""
+    if not want:
+        return
+    from . import agy_accounts, agy_pick, agy_signin
+    from ..kept_picks import keep
+    keep("agy", {ACCOUNT: ""})
+    if want == ADD:
+        agy_signin.start(open_browser=True)
+        return
+    if not agy_accounts.switch_only():
+        return
+    try:
+        on, _ = agy_accounts.agy_on_held()
+    except agy_accounts.KeyringError:
+        on = ""
+    if on and on.lower() == want.lower() and agy_pick.waiting() is None:
+        return  # agy is on it: nothing to switch
+    try:
+        agy_pick.switch_how(want)
+    except agy_accounts.SwitchRefused as exc:
+        from .engine import AgentConfigError
+        raise AgentConfigError(str(exc)) from exc
 
 
 def _keep() -> None:
@@ -393,7 +863,14 @@ def agent() -> Agent:
                 # Gemini models, go to (gateway/agy_subagent.py)
                 Field("subagent", "Subagents", quiet=True),
                 Field("effort", "Effort", quiet=True, options=_effort_options, kept=True),
-                Field(FAST_TOOLS, "Fast Tools", quiet=True, options=lambda: [("on", "On")], kept=True)],
+                Field(FAST_TOOLS, "Fast Tools", quiet=True, options=lambda: [("on", "On")], kept=True),
+                # magpie's "Only switch agy's sign-in" and agy-cli's accounts:
+                # agy's own Google sign-in, switched in its keyring
+                Field(SWITCH_ONLY, "Only Switch agy's Sign-in", quiet=True, options=_switch_only_options, kept=True),
+                Field(ACCOUNT, "Google Account", quiet=True, options=_account_options, kept=True)],
         named_key=True, wire=_wire, unwire=_unwire, launch=_launch, notice=_notice, on_route=_on_route,
-        after=_after, keep=_keep, apply_kept=_apply_kept,
+        after=_after, keep=_keep, apply_kept=_apply_kept, check=_check, read_back=_read_back,
+        # the row's "on OpenProgram through the Antigravity app", once the
+        # Agent says it (magpie Agent.ThroughApp)
+        through_app=through_said,
     )

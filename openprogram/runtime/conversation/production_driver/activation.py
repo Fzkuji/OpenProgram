@@ -145,7 +145,7 @@ class ActivationOperations:
                 safe_point_kinds=("agent.wait.before_tool",),
                 state_schema_version=AGENT_STATE_SCHEMA_VERSION,
             )
-        from openprogram.runtime.agent.turn_request import slash_action_of
+        from openprogram.runtime.agent.turns.request import slash_action_of
         request = envelope["request"]
         text = str(request.get("user_text") or "").lstrip()
         if (

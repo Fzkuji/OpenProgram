@@ -73,6 +73,10 @@ def test_all_failed_is_an_error_not_empty_results(registry, strategy):
     assert search.execute(query='query', combine=strategy).startswith('Error:')
 
 
+def test_missing_search_key_points_to_settings(registry):
+    assert 'add one in Settings > Search' in search.NO_KEY_HINT
+
+
 @pytest.mark.parametrize('strategy', ['race', 'rrf'])
 def test_successful_empty_response_is_not_an_error(registry, strategy):
     registry.register(Backend('empty', lambda: []))
@@ -93,12 +97,13 @@ def test_invalid_strategy_is_rejected(registry):
 
 
 def test_jina_requires_key_and_schema_accepts_hot_credentials(monkeypatch):
+    from openprogram.models.auth.services import save_key
     from openprogram.programs.tools.web.web_search.providers.jina import JinaProvider
     monkeypatch.delenv('JINA_API_KEY', raising=False)
     backend = JinaProvider()
     assert not backend.is_available()
     assert 'jina' in search.SPEC['parameters']['properties']['provider']['enum']
-    monkeypatch.setenv('JINA_API_KEY', 'test-only')
+    save_key('JINA_API_KEY', 'test-only')
     assert backend.is_available()
     assert 'jina' in search.SPEC['parameters']['properties']['provider']['enum']
 

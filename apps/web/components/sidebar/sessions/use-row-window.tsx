@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { ChatRowProps } from "./use-chat-drag";
 
@@ -129,8 +129,10 @@ export function useRowWindow(enabled: boolean, keep: readonly (string | null | u
   return { held, heightOf, scopeRef };
 }
 
-/** A row outside the window: its box and its place in a drag, nothing else. */
-export function ConvRowHolder({ id, height, dragProps }: { id: string; height?: number; dragProps?: ChatRowProps }) {
+/** A row outside the window: its box and its place in a drag, nothing else.
+ *  The list renders again when any row changes; a holder given the same
+ *  props does not (a plain memo, so it stays one fiber). */
+export const ConvRowHolder = memo(function ConvRowHolder({ id, height, dragProps }: { id: string; height?: number; dragProps?: ChatRowProps }) {
   return (
     <div
       aria-hidden="true"
@@ -141,4 +143,4 @@ export function ConvRowHolder({ id, height, dragProps }: { id: string; height?: 
       style={{ ...dragProps?.style, height: height ?? "var(--ui-list-h)" }}
     />
   );
-}
+});

@@ -20,11 +20,18 @@ const merge = (base, over) => {
   return out
 }
 
-// the gateway's models as [{id, entry}] in its order, null when it can't say
+// where the gateway lists its models: the provider's own address, but for
+// Anthropic Messages, whose address is the gateway's Anthropic one
+const listAt = (baseURL) => (M.api === "anthropic-messages" ? M.listURL : baseURL)
+
+// the gateway's models as [{id, entry}] in its order, their variants on the
+// protocol the provider asks them on, null when it can't say
 const fetchList = async (baseURL, apiKey, format) => {
+  baseURL = listAt(baseURL)
   if (typeof baseURL !== "string" || !baseURL) return null
   try {
-    const res = await fetch(baseURL.replace(/\/+$/, "") + "/models?format=" + format, {
+    const api = M.api ? "&api=" + encodeURIComponent(M.api) : ""
+    const res = await fetch(baseURL.replace(/\/+$/, "") + "/models?format=" + format + api, {
       headers: apiKey ? { authorization: "Bearer " + apiKey } : {},
       signal: AbortSignal.timeout(3000),
     })

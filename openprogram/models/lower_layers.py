@@ -19,8 +19,10 @@ it needs from one arrives through a port it owns, filled in here too (left
 in ``models.part_ports``, so filling them loads none of the parts):
 
 * ``auth.provider_port`` — the adapters' refresh hooks and sign-in steps,
-  what the catalogue says about a provider and whether an error says a
-  balance ran out;
+  what the catalogue says about a provider, whether an error says a
+  balance ran out, a ChatGPT sign-in handed to Codex (the gateway's
+  ``codex_logins.add``) and a provider's settings (the credential each
+  agent is set to use);
 * ``auth.context`` — the conversation the running call's usage context
   names;
 * ``providers.usage_port`` — what the provider call path tells usage
@@ -28,7 +30,12 @@ in ``models.part_ports``, so filling them loads none of the parts):
   switch) and asks of it (who is calling, a Goal's receipt, the
   prompt-cache check);
 * ``providers.catalog.listed_models`` — a model the provider lists but no
-  one enabled.
+  one enabled;
+* ``providers.catalog.remote_port`` — another computer's OpenProgram added
+  as a provider: whether it is one, its list and the address each model is
+  asked on, the addresses a turn is tried at in turn, whether it is this
+  computer itself, and what adding it keeps (the gateway's
+  ``remote_openprogram``).
 
 ``providers.catalog.enabled_models`` (the enabled models changed) is filled
 by the Worker alone as it starts (``interfaces/server/server.py``): only the
@@ -46,6 +53,7 @@ from typing import Any
 import importlib
 
 from openprogram.models import part_ports
+from openprogram.models.catalogue_read import local_catalogue
 from openprogram.state import model_facts, setting_rules
 
 
@@ -123,6 +131,13 @@ def _is_local_provider(provider_id: str) -> bool:
     return local.is_local_provider(provider_id)
 
 
+def _local_provider_ids() -> list[str]:
+    from openprogram.models.providers.catalog.local import LOCAL_PROVIDERS, is_local_provider
+    from openprogram.models.providers.settings.config_read import read_providers_config
+
+    return sorted(LOCAL_PROVIDERS.keys() | {p for p in read_providers_config() if is_local_provider(p)})
+
+
 def _label_for(provider_id: str) -> str | None:
     from openprogram.models.providers.catalog import metadata
 
@@ -151,6 +166,23 @@ def _is_billing_exhausted(text: str) -> bool:
     from openprogram.models.providers.failures import errors
 
     return errors.is_billing_exhausted(text)
+
+
+def _provider_settings(provider_id: str) -> dict:
+    from openprogram.models.providers.settings.config_read import read_providers_config
+
+    return read_providers_config().get(provider_id) or {}
+
+
+def _signed_in(credential: Any) -> None:
+    if getattr(credential, "provider_id", "") != "openai-codex":
+        return
+    from openprogram.models.gateway import codex_logins
+    from openprogram.models.providers.adapters.openai_codex import auth_adapter
+
+    auth = auth_adapter.codex_auth_of(credential)
+    if auth is not None:
+        codex_logins.add(auth)
 
 
 # --- auth.context -----------------------------------------------------------
@@ -260,6 +292,56 @@ def _settle_check(check, usage):
     return prefix_fingerprint.settle_check(check, usage)
 
 
+# --- providers.catalog.remote_port ------------------------------------------
+
+def _remote_is_remote_id(provider_id: str) -> bool:
+    from openprogram.models.gateway import remote_openprogram
+
+    return remote_openprogram.is_remote_id(provider_id)
+
+
+def _remote_left_out(provider_id: str, pcfg: dict) -> bool:
+    from openprogram.models.gateway import remote_openprogram
+
+    return remote_openprogram.left_out(provider_id, pcfg)
+
+
+def _remote_row_base(pcfg: dict, row: dict):
+    from openprogram.models.gateway import remote_openprogram
+
+    return remote_openprogram.row_base(pcfg, row)
+
+
+def _remote_fetch_models(provider_id: str, timeout: float = 15.0):
+    from openprogram.models.gateway import remote_openprogram
+
+    return remote_openprogram.fetch_models(provider_id, timeout)
+
+
+def _remote_describe(base_url: str) -> dict:
+    from openprogram.models.gateway import remote_openprogram
+
+    return remote_openprogram.describe(base_url)
+
+
+def _remote_bases(provider_id: str, api: str) -> list:
+    from openprogram.models.gateway import remote_openprogram
+
+    return remote_openprogram.bases(provider_id, api)
+
+
+def _remote_answered(provider_id: str, base_url: str) -> None:
+    from openprogram.models.gateway import remote_openprogram
+
+    remote_openprogram.answered(provider_id, base_url)
+
+
+def _remote_added(provider_id: str, found: dict) -> None:
+    from openprogram.models.gateway import remote_openprogram
+
+    remote_openprogram.added(provider_id, found)
+
+
 # --- providers.catalog.listed_models ----------------------------------------
 
 def _spec_row_for(provider_id: str, model_id: str):
@@ -282,11 +364,15 @@ def register() -> None:
         register_auth_adapters=_register_auth_adapters,
         sign_in_steps=_sign_in_steps,
         is_local_provider=_is_local_provider,
+        local_provider_ids=_local_provider_ids,
         label_for=_label_for,
         catalogue_env_var=_catalogue_env_var,
         default_api_for=_default_api_for,
         catalogue_providers=_catalogue_providers,
+        local_catalogue=local_catalogue,
         is_billing_exhausted=_is_billing_exhausted,
+        signed_in=_signed_in,
+        provider_settings=_provider_settings,
     )
     part_ports.fill("openprogram.models.auth.context", call_conversation=_call_conversation)
     part_ports.fill(
@@ -309,5 +395,16 @@ def register() -> None:
         settle_check=_settle_check,
     )
     part_ports.fill("openprogram.models.providers.catalog.listed_models", spec_row_for=_spec_row_for)
+    part_ports.fill(
+        "openprogram.models.providers.catalog.remote_port",
+        is_remote_id=_remote_is_remote_id,
+        left_out=_remote_left_out,
+        row_base=_remote_row_base,
+        fetch_models=_remote_fetch_models,
+        describe=_remote_describe,
+        added=_remote_added,
+        bases=_remote_bases,
+        answered=_remote_answered,
+    )
 
 __all__ = ["register"]

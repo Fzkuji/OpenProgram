@@ -442,6 +442,10 @@ async def stream_simple(
 
     if opts.temperature is not None:
         params["temperature"] = opts.temperature
+    if opts.get("stop") and "api.x.ai" not in str(model.base_url or ""):
+        # xAI's chat API refuses any stop ("does not support parameter
+        # stop"); the reply runs on and max_tokens still bounds it
+        params["stop"] = list(opts.stop)
 
     output = opts.response_format
     if output is not None:
@@ -516,6 +520,15 @@ async def stream_simple(
         if finished_at is not None and (time.monotonic() - finished_at) >= USAGE_DRAIN_S:
             return True
         return False
+
+    # The caller's last word on the body (the Anthropic adapter's hook too):
+    # the gateway names a model's upstream at OpenRouter here
+    if opts.get("on_payload"):
+        modified = opts["on_payload"](params, model)
+        if hasattr(modified, "__await__"):
+            modified = await modified
+        if modified is not None:
+            params = modified
 
     from ...recording.capture import COMPLETIONS, capture_request
     capture_request(model, params, wire=COMPLETIONS)

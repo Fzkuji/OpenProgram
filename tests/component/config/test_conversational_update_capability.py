@@ -54,7 +54,7 @@ def test_a_locally_signed_app_keeps_the_agent_update(monkeypatch):
     ("retry", dict(update_id="su_example", candidate_sha="a" * 40)),
 ])
 def test_a_retry_on_a_host_without_a_controller_explains_itself(monkeypatch, name, arguments):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     monkeypatch.setattr(environment, "conversational_update_backend", lambda: None)
     monkeypatch.setattr(backend, "select", lambda source=None: backend.LEGACY_APP)
@@ -73,7 +73,7 @@ def test_a_retry_on_a_host_without_a_controller_explains_itself(monkeypatch, nam
 
 
 def test_a_retry_in_a_developer_checkout_activates_nothing(monkeypatch):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     monkeypatch.setattr(backend, "select", lambda source=None: backend.CHECKOUT)
     monkeypatch.setattr(update_tools, "_turn_context", lambda: (TurnRequest(session_id="s", user_text="u", agent_id="main", source="web"), "a"))

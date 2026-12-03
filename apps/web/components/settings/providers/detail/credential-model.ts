@@ -7,6 +7,7 @@
  * dialog, the provider card and the model menu's key submenu.
  */
 import type { KeyHealth, QuotaLimitWire } from "@/lib/settings/provider-status.generated";
+import { cachedFetch } from "@/lib/prefs/settings-cache";
 
 import { fmtClock, fmtReset, fmtUsd } from "../status/model";
 import type { CredentialList, CredentialRow, CredentialStrategy } from "../types";
@@ -26,9 +27,7 @@ export const KEY_METHOD = "api_key";
 export const CREDENTIALS_CHANGED = "op:provider-credentials-changed";
 
 export async function readCredentials(provider: string): Promise<CredentialList> {
-  const r = await fetch(credentialsUrl(provider));
-  if (!r.ok) throw new Error(String(r.status));
-  return (await r.json()) as CredentialList;
+  return cachedFetch<CredentialList>(credentialsUrl(provider));
 }
 
 /** A signed-in account (OAuth, device code, an imported login) rather than a pasted key. */
@@ -53,13 +52,13 @@ export interface Nameable {
 
 /** The name a person sees for a credential, in their language: the name
  *  they gave it, else the account's email, else one from its kind
- *  ("API key", "Environment key", "ChatGPT sign-in"). The tail and the
+ *  ("API key", "Imported API key", "ChatGPT sign-in"). The tail and the
  *  variable are not part of it: the row says them on its second line. */
 export function credentialName(c: Nameable, text: Text): string {
   if (c.label) return c.label;
   const email = c.email || c.identity?.email;
   if (email) return email;
-  if (c.env_var) return text("Environment key", "环境变量密钥");
+  if (c.env_var) return text("Imported API key", "导入的 API 密钥");
   if (!isSignIn(c)) return text("API key", "API 密钥");
   const signin = c.signin_name || "";
   return signin ? text(`${signin} sign-in`, `${signin} 登录`) : text("Sign-in", "登录");

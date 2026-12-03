@@ -686,6 +686,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     _log(f"[gateway] moved to this address: {', '.join(moved)}")
             except Exception as e:  # noqa: BLE001
                 _log(f"[gateway] rewire failed: {type(e).__name__}: {e}")
+            try:
+                from openprogram.models.gateway.agents.cli_follow import reconcile
+                reconcile()
+            except Exception as e:  # noqa: BLE001
+                _log(f"[gateway] CLI model follows not restored: {type(e).__name__}: {e}")
 
         threading.Thread(target=run, daemon=False, name="gateway-rewire").start()
         # connected agents whose wiring lives outside a file: Claude
@@ -740,6 +745,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
         start_warm_scan()
         from openprogram.runtime.harnesses.models import warm_all
         warm_all()
+        from openprogram.interfaces.server.optional_features import update_outdated_later
+        update_outdated_later()
         from openprogram.state.memory.checkpoints import run_checkpoints
         checkpoint_stop = asyncio.Event()
         checkpoint_task = asyncio.create_task(run_checkpoints(checkpoint_stop))
@@ -755,6 +762,13 @@ def create_app(*, owner_auth=None, port: int = 18100):
             checkpoint_stop, lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}}))))
         from openprogram.interfaces.server.remote_machines.links import run_remote_machines
         remote_machines_task = asyncio.create_task(run_remote_machines(checkpoint_stop))
+        from openprogram.runtime.harnesses import archive_sync as _archive_sync
+        _archive_sync.install(
+            on_result=lambda sid, state: _broadcast(json.dumps({
+                "type": "session_updated",
+                "data": {"id": sid, "external_archive_sync": state},
+            }, default=str))
+        )
         from openprogram.state.store.session.external_import.live import run as follow_app_conversations
         from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_list
         from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
@@ -764,11 +778,16 @@ def create_app(*, owner_auth=None, port: int = 18100):
         if _app.state.owner_auth is not None and lan_listener.configured():
             from openprogram.host._platform.asyncio import run_in_background
             run_in_background(lan_listener.apply(_app.state.owner_auth, _app), what="starting the LAN listener")
+        from openprogram.interfaces.server import wsl_listener
+        if _app.state.owner_auth is not None:
+            # WSL distros under NAT reach the gateway at Windows' address on the WSL network
+            wsl_listener.start(_app.state.owner_auth, _app)
         try:
             yield
         finally:
             if _app.state.owner_auth is not None:
                 await lan_listener.stop(_app.state.owner_auth)
+                await wsl_listener.stop(_app.state.owner_auth)
             stall_watch.stop()
             lag_watch.stop()
             sample_requests.stop()
@@ -869,9 +888,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
             "Content-Security-Policy": "sandbox",
         }
         guessed = mimetypes.guess_type(target)[0]
-        if guessed and guessed.startswith("image/"):
-            # Real type kept so the panel's <img> works; CSP sandbox still
-            # neuters the file if it's opened as a top-level document.
+        if guessed and guessed.split("/")[0] in {"image", "video", "audio"}:
+            # Real type kept so the panel's <img>/<video>/<audio> works; CSP
+            # sandbox still neuters the file if opened as a top-level document.
             return FileResponse(target, media_type=guessed, headers=headers)
         if guessed == "application/pdf":
             # Inline, real content-type, and deliberately NO CSP sandbox
@@ -910,6 +929,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # /v1/models, /v1/chat/completions: an Agent as a model for other tools.
     from openprogram.interfaces.server.routes import openai_compatible as _routes_openai
     _routes_openai.register(app)
+    # /gateway/openprogram/…: what another OpenProgram using this one as its
+    # provider reads; before /gateway/…, whose last route answers any path.
+    from openprogram.interfaces.server.routes import gateway_remote as _routes_gateway_remote
+    _routes_gateway_remote.register(app)
+    # /gateway/shared/…: a page the user shared, to anyone with its link, and
+    # /api/artifacts/share…: the owner's calls for it; before /gateway/….
+    from openprogram.interfaces.server.routes import artifact_shares as _routes_artifact_shares
+    _routes_artifact_shares.register(app)
     # /gateway/…: Claude Code, Codex and other harnesses on OpenProgram's models.
     from openprogram.interfaces.server.routes import gateway as _routes_gateway
     _routes_gateway.register(app)
@@ -1037,6 +1064,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     from openprogram.interfaces.server.routes.settings import system as _routes_system
     _routes_system.register(app)
+
+    # Settings > Features: optional downloads and the user's browsers.
+    from openprogram.interfaces.server.routes.settings import features as _routes_features
+    _routes_features.register(app)
 
     # /api/agents — agent list (used by settings/channels binding picker)
     from openprogram.interfaces.server.routes.catalog import agents as _routes_agents

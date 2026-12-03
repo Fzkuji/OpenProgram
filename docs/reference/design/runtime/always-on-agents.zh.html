@@ -396,7 +396,7 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">职业 Agent</th></tr></thead>
 <tbody>
 <tr><th scope="row">对话轮次</th><td>常驻 Agent 的对话轮次还会带上 <code translate="no">guides/messaging.md</code>：简短的普通消息，要留存的内容放进文件。有渠道收件人的轮次还会知道读者用哪个应用：不用表格，选项用编号。这类会话的每个出口（回复、流式段落、<code translate="no">chat_send</code>、汇报）都把表格逐行写成文字，流式发送时表格写完才发。Goal 校验、子 Agent、自更新步骤和 Program 调用不带</td></tr>
-<tr><th scope="row">系统提示词</th><td><code translate="no">Job</code>、<code translate="no">Deliverable</code>、<code translate="no">Never</code>、<code translate="no">Done when</code>、<code translate="no">Working style</code>（末尾写如何交接）、<code translate="no">First task</code>。两种语言都用英文；名称和描述双语，安装时选择。</td></tr>
+<tr><th scope="row">系统提示词</th><td><code translate="no">Job</code>、<code translate="no">Deliverable</code>、<code translate="no">Never</code>、<code translate="no">Done when</code>、<code translate="no">Working style</code>（末尾写如何交接）、<code translate="no">First task</code>。两种语言都用英文；名称和描述双语，先按英文安装，再换成窗口的语言。</td></tr>
 <tr><th scope="row">工具</th><td>内置工具的 <code translate="no">selected</code> 策略。Producer 可编辑；Verifier 没有 <code translate="no">edit</code>、<code translate="no">write</code>、<code translate="no">apply_patch</code>。<code translate="no">builtin_patch()</code> 加上 <code translate="no">always_on_report</code>、<code translate="no">always_on_schedule</code>、<code translate="no">always_on_preference</code>、<code translate="no">save_routine</code>。管家：<code translate="no">automatic</code>，与助手一样，带 <code translate="no">web_search</code>。</td></tr>
 <tr><th scope="row">记忆，自己的空间</th><td>关闭：Bug Reproducer、PR Producer、PR Verifier。只读：Spec Writer、Writer。读写：其余和管家。</td></tr>
 <tr><th scope="row">常驻</th><td>开启，<code translate="no">autonomy: "report"</code>，无固定间隔；固定时间的汇报是定时任务。关闭研究、因此从不检查：四个工程 Agent 和 Writer。早先的记录保留已存间隔。</td></tr>
@@ -420,6 +420,7 @@
 <tr><th scope="row"><code translate="no">create_builtin_agents()</code></th><td>创建既未保存也不在注册表 <code translate="no">builtins</code> 列表（<code translate="no">manager.installed_builtins()</code>、<code translate="no">record_builtins()</code>）中的内置 Agent，然后记录全部 id。删除的不重建。</td></tr>
 <tr><th scope="row">更新</th><td>对定义设置的已保存字段（含它写入的四项 always-on 设置）算 SHA-256，到 <code translate="no">_KNOWN_FINGERPRINTS</code> 里查；该表列出每种语言每个已发布版本，包括安装时的状态和后续版本就地改写 always-on 设置后的状态。</td></tr>
 <tr><th scope="row">匹配</th><td>查到且不是当前版本的，按原语言更新，所有参与哈希的字段都落到当前定义；查不到算改过，保持不变。名称、模型和用户的其他 always-on 设置不参与哈希，也会保留。</td></tr>
+<tr><th scope="row">语言</th><td>内置 Agent 在任何窗口说明语言之前先按英文安装。每个窗口打开和切换语言时把语言发到 <code translate="no">POST /api/agents/builtin-language</code>；<code translate="no">follow_language</code> 把指纹在另一种语言下已知的副本改写成这种语言的当前定义，名称仍是发布时的名称时一并改写。改过的副本和用户起的名字保持不变。</td></tr>
 <tr><th scope="row">助手</th><td><code translate="no">BUILTINS</code> 第一项，没有默认时作为默认创建；保留新记录默认值，只获得描述</td></tr>
 <tr><th scope="row">运行时机</th><td>服务器启动。安装程序和 <code translate="no">openprogram chat</code> 调用 <code translate="no">ensure_default_agent()</code>，所有 Agent 都被删除时还会建一个空助手。读注册表不安装。</td></tr>
 <tr><th scope="row">创建</th><td>不创建对话和标题：由用户创建；内置 Agent 通过交接协作</td></tr>
@@ -789,7 +790,7 @@
 <tr><th scope="row">A38</th><td>一条长汇报会把之前的汇报挤出提示，且没有围栏</td><td><code translate="no">always_on/runtime.py</code></td><td>每行限 100 字符，并作为数据加围栏</td><td>20 个标题都放得下，且不超预算</td><td>4</td></tr>
 <tr><th scope="row">A39</th><td>后台写入丢弃已付费的压缩</td><td><code translate="no">compaction/view.py</code> <code translate="no">context/engine.py</code></td><td>重新计算上下文，要求 id、节点和 head 一致</td><td>侧分支能生效；覆盖节点变化和并发摘要被拒</td><td>9</td></tr>
 <tr><th scope="row">A40</th><td>裁剪回退什么也不做却报告成功</td><td><code translate="no">turn_runtime/loop_runner.py</code></td><td>移除新轮次裁剪</td><td>该路径没有裁剪事件</td><td>9</td></tr>
-<tr><th scope="row">A78</th><td>溢出恢复裁剪后被忽略，以同样大小重试，普通 Agent 也跳过真正压缩</td><td><code translate="no">compaction/reactive.py</code> <code translate="no">context/engine.py</code> <code translate="no">turn_runtime/__init__.py</code></td><td>移除第一步反应式处理，直接压缩</td><td>多轮溢出时安装摘要，重试更小</td><td>9</td></tr>
+<tr><th scope="row">A78</th><td>溢出恢复裁剪后被忽略，以同样大小重试，普通 Agent 也跳过真正压缩</td><td><code translate="no">models/providers/failures/overflow.py</code> <code translate="no">context/engine.py</code> <code translate="no">turn_runtime/__init__.py</code></td><td>移除第一步反应式处理，直接压缩</td><td>多轮溢出时安装摘要，重试更小</td><td>9</td></tr>
 <tr><th scope="row">A41</th><td>空闲记忆处理把定时分支交给写入器</td><td><code translate="no">session_watcher.py</code> <code translate="no">memory/writing.py</code></td><td>跳过最后一条用户行来自调度器的 head</td><td>超过阈值，完整和中断：都跳过</td><td>8</td></tr>
 <tr><th scope="row">A42</th><td>两条用户消息之间的汇报段无法压缩</td><td><code translate="no">compaction/summarize.py</code></td><td>汇报作为压缩边界，保留第一个尾部放得下的边界</td><td>按审计用例，加下一轮用例</td><td>9</td></tr>
 <tr><th scope="row">A43</th><td>投递永远显示发送中；失败从不重试；等待中的汇报在重启时丢失</td><td><code translate="no">always_on/delivery.py</code> <code translate="no">always-on-labels.ts</code> <code translate="no">channels/delivery/_transport.py</code></td><td>启动时按一小时规则扫描；连接失败在 1 和 10 分钟重试；空闲时发布</td><td>扫描幂等；旧行标记失败；非连接错误不重试</td><td>39</td></tr>

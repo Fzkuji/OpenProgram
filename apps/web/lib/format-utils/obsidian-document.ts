@@ -1,8 +1,10 @@
 import type { MarkedExtension, Tokens } from "marked";
 import { markdownTokenDestination } from "@/lib/files/markdown-paths";
 
-// Obsidian's reading-view syntax for document previews: callouts,
-// ==highlights==, #tags and [[wikilinks]] / ![[embeds]]. Every extension
+// Obsidian's reading-view syntax for document previews: ==highlights==,
+// #tags, %%comments%%, ^block-ids and [[wikilinks]] / ![[embeds]].
+// Callouts are in every prose renderer (lib/markdown/callouts.ts). Every
+// extension
 // emits escaped text or parsed child tokens, never source-authored HTML,
 // so the document parser's raw-HTML policy still holds.
 
@@ -16,39 +18,40 @@ export function sectionKey(text: string): string {
   return text.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").trim().replace(/\s+/g, "-") || "section";
 }
 
-const CALLOUT_ALIASES: Record<string, string> = {
-  summary: "abstract", tldr: "abstract", hint: "tip", important: "tip",
-  check: "success", done: "success", help: "question", faq: "question",
-  caution: "warning", attention: "warning", fail: "failure", missing: "failure",
-  error: "danger", cite: "quote",
-};
-const CALLOUT_TYPES = new Set(["note", "abstract", "info", "todo", "tip", "success", "question", "warning", "failure", "danger", "bug", "example", "quote"]);
-
-/** `> [!type]± title` quotes become callouts (foldable with + or -),
- *  `==text==` a highlight and `#tag` a tag pill. */
+/** `==text==` is a highlight and `#tag` a tag pill. `%%comments%%`, inline
+ *  or as a block of lines, are hidden as reading view hides them, and a
+ *  trailing ` ^block-id` becomes an invisible anchor that `[[#^block-id]]`
+ *  links scroll to. */
 const syntax: NonNullable<MarkedExtension["extensions"]> = [{
-  name: "obsidianCallout",
+  name: "obsidianCommentBlock",
   level: "block",
-  start(source) { const index = source.search(/^ {0,3}>[ \t]*\[!/m); return index < 0 ? undefined : index; },
+  start(source) {
+    const index = source.search(/\n {0,3}%%/);
+    return index < 0 ? undefined : index + 1;
+  },
   tokenizer(source) {
-    const match = /^ {0,3}>[ \t]*\[!([\w-]+)\]([+-]?)[ \t]*([^\n]*)(?:\n|$)((?: {0,3}>[^\n]*(?:\n|$))*)/.exec(source);
-    if (!match) return;
-    const kind = match[1].toLowerCase();
-    const body = match[4].replace(/^ {0,3}>[ \t]?/gm, "");
-    const title = match[3].trim() || kind.charAt(0).toUpperCase() + kind.slice(1);
-    return {
-      type: "obsidianCallout", raw: match[0], kind, fold: match[2],
-      titleTokens: this.lexer.inlineTokens(title), tokens: this.lexer.blockTokens(body, []),
-    };
+    const match = /^ {0,3}%%[\s\S]*?%%[ \t]*(?:\n+|$)/.exec(source);
+    if (match) return { type: "obsidianCommentBlock", raw: match[0] };
   },
-  renderer(token) {
-    const family = CALLOUT_ALIASES[token.kind] ?? (CALLOUT_TYPES.has(token.kind) ? token.kind : "note");
-    const title = this.parser.parseInline(token.titleTokens);
-    const body = token.tokens?.length ? `<div class="callout-content">${this.parser.parse(token.tokens)}</div>` : "";
-    const attrs = `class="callout" data-callout="${escapeHtml(family)}"`;
-    if (!token.fold) return `<div ${attrs}><div class="callout-title">${title}</div>${body}</div>\n`;
-    return `<details ${attrs}${token.fold === "+" ? " open" : ""}><summary class="callout-title">${title}</summary>${body}</details>\n`;
+  renderer() { return ""; },
+}, {
+  name: "obsidianComment",
+  level: "inline",
+  start(source) { const index = source.indexOf("%%"); return index < 0 ? undefined : index; },
+  tokenizer(source) {
+    const match = /^%%[\s\S]*?%%/.exec(source);
+    if (match) return { type: "obsidianComment", raw: match[0] };
   },
+  renderer() { return ""; },
+}, {
+  name: "obsidianBlockId",
+  level: "inline",
+  start(source) { const match = /[ \t]+\^[A-Za-z0-9][A-Za-z0-9-]*[ \t]*(?:\n|$)/.exec(source); return match?.index; },
+  tokenizer(source) {
+    const match = /^[ \t]+\^([A-Za-z0-9][A-Za-z0-9-]*)(?=[ \t]*(?:\n|$))/.exec(source);
+    if (match) return { type: "obsidianBlockId", raw: match[0], id: match[1] };
+  },
+  renderer(token) { return `<span data-block-id data-section-key="^${escapeHtml(token.id)}" aria-hidden="true"></span>`; },
 }, {
   name: "obsidianHighlight",
   level: "inline",
@@ -92,7 +95,7 @@ function wikilinks(resolveImage?: (src: string) => string | null): NonNullable<M
         const width = /^\d+$/.test(label) ? ` width="${label}"` : "";
         return `<img src="${escapeHtml(src)}" alt="${escapeHtml(file)}"${width}>`;
       }
-      const href = `${path}${heading ? `#${encodeURIComponent(sectionKey(heading))}` : ""}`;
+      const href = `${path}${heading ? `#${encodeURIComponent(heading.startsWith("^") ? heading : sectionKey(heading))}` : ""}`;
       const text = label || [target, heading].filter(Boolean).join(" › ");
       return `<a href="${escapeHtml(href)}" class="internal-link">${escapeHtml(text)}</a>`;
     },

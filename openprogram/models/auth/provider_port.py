@@ -19,6 +19,7 @@ steps, the catalogue knows nothing and no error reads as a spent balance.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any, Optional
 
 from openprogram.models import part_ports
@@ -29,11 +30,15 @@ BEHAVIOURS = frozenset({
     "register_auth_adapters",
     "sign_in_steps",
     "is_local_provider",
+    "local_provider_ids",
     "label_for",
     "catalogue_env_var",
     "default_api_for",
     "catalogue_providers",
+    "local_catalogue",
     "is_billing_exhausted",
+    "signed_in",
+    "provider_settings",
 })
 
 
@@ -72,6 +77,12 @@ def is_local_provider(provider_id: str) -> bool:
     return bool(provider(provider_id)) if provider else False
 
 
+def local_provider_ids() -> list[str]:
+    """Shipped local adapters and any local servers the profile configured."""
+    provider = _providers.get("local_provider_ids")
+    return list(provider()) if provider else []
+
+
 def label_for(provider_id: str) -> Optional[str]:
     """The catalogue's display name for ``provider_id``."""
     provider = _providers.get("label_for")
@@ -90,6 +101,12 @@ def default_api_for(provider_id: str) -> Optional[str]:
     return provider(provider_id) if provider else None
 
 
+def local_catalogue():
+    """Use cached catalogue data without initiating network I/O."""
+    provider = _providers.get("local_catalogue")
+    return provider() if provider else nullcontext()
+
+
 def catalogue_providers() -> list[dict]:
     """Every provider the model catalogue lists (models.dev rows)."""
     provider = _providers.get("catalogue_providers")
@@ -100,6 +117,22 @@ def is_billing_exhausted(text: str) -> bool:
     """Whether an error's text says the balance or credit ran out."""
     provider = _providers.get("is_billing_exhausted")
     return bool(provider(text)) if provider else False
+
+
+def signed_in(credential: Any) -> None:
+    """Hand a sign-in just stored to what else keeps the same account's
+    sign-in (Codex's own, for a ChatGPT account)."""
+    provider = _providers.get("signed_in")
+    if provider:
+        provider(credential)
+
+
+def provider_settings(provider_id: str) -> dict:
+    """``provider_id``'s own settings in the config (its ``providers.<id>``),
+    as the providers read them; ``{}`` for none."""
+    provider = _providers.get("provider_settings")
+    found = provider(provider_id) if provider else None
+    return found if isinstance(found, dict) else {}
 
 
 __all__ = sorted(BEHAVIOURS | {"BEHAVIOURS", "register"})  # noqa: PLE0605 - sorted() builds a list; every name is defined above

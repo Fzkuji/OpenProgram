@@ -62,6 +62,7 @@ import { CitationSources } from "./web-sources";
 import { isProviderSearch } from "@/lib/chat/transcript/web-sources";
 import { blockIds, ownedChildren, spawnFacts } from "@/lib/chat/transcript/owned-children";
 import { isAgentRunning, isLive, isSettled, isStopped } from "@/lib/chat/transcript/row-status";
+import { toolSchemaError, toolSchemaErrorCopy } from "@/lib/chat/transcript/tool-schema-error";
 import { continuedRows, fallbackBlocks as flatBlocks, joinedReply } from "@/lib/chat/transcript/restart-continuation";
 import { useRowSessionId } from "../list/transcript-view-scope";
 
@@ -153,6 +154,8 @@ export function errorHeadline(
   text: (en: string, zh: string) => string,
   rewindOffered: boolean,
 ): string | null {
+  const schemaError = toolSchemaError(msg.errorDetail, msg.content);
+  if (schemaError) return toolSchemaErrorCopy(schemaError, text);
   const after = msg.errorRetryAfterS ? Math.ceil(msg.errorRetryAfterS) : 0;
   switch (msg.errorReason) {
     case "rate_limit":
@@ -209,7 +212,7 @@ export function errorHeadline(
 
 const SettledMarkdown = memo(function SettledMarkdown({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const html = renderMarkdown(text);
+  const html = renderMarkdown(text, { deferLocalImages: true });
   useLayoutEffect(() => {
     if (ref.current) {
       typesetMath(ref.current);
@@ -250,7 +253,7 @@ function StreamingMarkdown({ text }: { text: string }) {
     for (const block of blocks.splice(kept)) block.nodes.forEach((node) => node.remove());
     chunks.slice(kept).forEach((src, index) => {
       const box = document.createElement("div");
-      box.innerHTML = renderMarkdown(src, { cache: kept + index < chunks.length - 1 });
+      box.innerHTML = renderMarkdown(src, { cache: kept + index < chunks.length - 1, deferLocalImages: true });
       typesetMath(box);
       const rendered = box.firstElementChild?.classList.contains("md-rendered") ? box.firstElementChild : box;
       const nodes = Array.from(rendered.childNodes);
@@ -343,6 +346,8 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   // clickable.
   const { attachments: outboundFiles, text: contentText } =
     parseAttachments(msg.content);
+  const isRawSchemaErrorText = (value: string | undefined) => !!value
+    && !!toolSchemaError(undefined, value);
   const hasContent = !!contentText;
 
   // 流式期间 chat-stream.ts 按事件到达顺序增量构建 msg.blocks（思考被
@@ -501,6 +506,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                   return <div key={blockKeys[i]} className="tb-say"><SteeringInput block={b} sessionId={bubbleSessionId} viewKey={bubbleView} /></div>;
                 }
                 if (b.type !== "text") return stepNode(item);
+                if (msg.status === "error" && isRawSchemaErrorText(b.text)) return null;
                 return (
                   <div key={blockKeys[i]} className="tb-say">
                     <MarkdownText text={b.text || ""} streaming={streaming && i === lastBlockIdx} />
@@ -526,6 +532,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                   return;
                 }
                 if (part.kind === "text") {
+                  if (msg.status === "error" && isRawSchemaErrorText(part.b.text)) return;
                   rendered.push(<MarkdownText key={blockKeys[part.i]} text={part.b.text || ""} streaming={streaming && part.i === lastBlockIdx} />);
                   if (part.b.citations?.length) {
                     rendered.push(<CitationSources key={`cite:${blockKeys[part.i]}`} citations={part.b.citations} />);
@@ -574,7 +581,8 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                 );
                 pushFiles(part.key, part.items);
               });
-              if (!hasTextBlock && hasContent && (msg.status !== "error" || !!msg.errorDetail)) {
+              if (!hasTextBlock && hasContent && (msg.status !== "error" || !!msg.errorDetail)
+                  && !(msg.status === "error" && isRawSchemaErrorText(contentText))) {
                 rendered.push(
                   <MarkdownText key="legacy_content" text={contentText} streaming={streaming} />,
                 );
@@ -615,7 +623,9 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
               ))}
               {runtimeChildren.length > 0
                 ? <LegacyRuntimeTrace sessionId={bubbleSessionId}>{runtimeChildren}</LegacyRuntimeTrace> : null}
-              {hasContent && (msg.status !== "error" || !!msg.errorDetail) ? <MarkdownText text={contentText} streaming={streaming} /> : null}
+              {hasContent && (msg.status !== "error" || !!msg.errorDetail)
+                && !(msg.status === "error" && isRawSchemaErrorText(contentText))
+                ? <MarkdownText text={contentText} streaming={streaming} /> : null}
               {streaming && !hasContent && !waitingApproval && !verdict && !msg.retryStatus
                 && msg.rowKind === "assistant" && runtimeChildren.length === 0
                 && !msg.attachCards?.length && !msg.callRoots?.length ? <TypingIndicator /> : null}

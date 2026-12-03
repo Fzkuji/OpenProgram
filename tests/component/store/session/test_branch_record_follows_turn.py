@@ -148,7 +148,7 @@ def test_turns_on_a_branch_that_is_not_selected_continue_one_line(store):
     continuation and notice goes under the last one, the Goal's record
     follows, and neither the selection nor the number of branches changes."""
     from types import SimpleNamespace
-    from openprogram.runtime.agent.turn_request import INHERIT_PARENT
+    from openprogram.runtime.agent.turns.request import INHERIT_PARENT
     from openprogram.runtime.conversation.turn_runtime.preparation import _own_branch_tip
     from openprogram.runtime.conversation.turn_runtime.turn_writer import TurnWriter
     from openprogram.state.store import SessionNodeWriter

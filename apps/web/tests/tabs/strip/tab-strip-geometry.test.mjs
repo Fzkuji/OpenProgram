@@ -1,22 +1,15 @@
 /**
  * The tab strip's pure geometry (components/center-tabs/strip/tab-strip-geometry.ts)
- * and how an active tab keeps itself visible inside the strip (TabItem).
+ * and progressive shrinking / overflow rules.
  */
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { installLoader, STUBS } from "../../_support/load.mjs";
-import { installDom, render, resizeObservers, setRect } from "../../_support/dom.mjs";
+import { installDom, setRect } from "../../_support/dom.mjs";
 
 installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
-    "@/components/animated-icons": [
-      "import { forwardRef, createElement } from 'react';",
-      "const Icon = forwardRef((props, ref) => createElement('svg', { 'data-icon': 'animated' }));",
-      "export const ChromeIcon = Icon, FeatherIcon = Icon, MessageCircleIcon = Icon;",
-    ].join("\n"),
-    "@/components/files/file-type-icon": "export const FileTypeIcon = () => null;",
-    "@/components/applications/application-glyph": "export const ApplicationTabGlyph = () => null;",
   },
 });
 installDom({ pathname: "/chat" });
@@ -25,8 +18,7 @@ globalThis.CSS = { escape: (value) => String(value).replaceAll(":", "\\:") };
 const geometry = await import("../../../components/center-tabs/strip/tab-strip-geometry.ts");
 const { centerTabStripEntries } = await import("../../../lib/tabs/center-tab-groups.ts");
 const { useCenterTabs } = await import("../../../lib/tabs/center-tabs-store.ts");
-const { createElement: h } = await import("react");
-const { TabItem } = await import("../../../components/center-tabs/strip/tab-items.tsx");
+const { readFileSync } = await import("node:fs");
 
 const entriesFor = (tabIds, groups = []) => centerTabStripEntries({ tabIds, groups });
 
@@ -173,52 +165,58 @@ describe("collectPointerDropTargets", () => {
   });
 });
 
-describe("TabItem keeps the active tab visible inside the strip", () => {
-  const tab = { id: "w:far", kind: "web", title: "Far", url: "https://far.test/" };
-  const noop = () => {};
-  const props = (active) => ({
-    tab, active, tabStop: active, enter: false, closing: false, label: "Far", closeLabel: "Close",
-    onActivate: noop, onFocusTab: noop, onOpenMenu: noop, onClose: noop, onExited: noop,
-    dragSubject: { kind: "tab", tabIds: [tab.id] }, onDragPointerDown: noop,
+describe("computeStripLayout", () => {
+  test("chooses normal, compact and icon density progressively as average width shrinks", () => {
+    assert.deepEqual(geometry.computeStripLayout(800, 5, 0), {
+      density: "normal",
+      visibleIndices: [0, 1, 2, 3, 4],
+      overflowIndices: [],
+    });
+    assert.deepEqual(geometry.computeStripLayout(600, 8, 2), {
+      density: "compact",
+      visibleIndices: [0, 1, 2, 3, 4, 5, 6, 7],
+      overflowIndices: [],
+    });
+    assert.deepEqual(geometry.computeStripLayout(500, 10, 1), {
+      density: "icon",
+      visibleIndices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      overflowIndices: [],
+    });
   });
 
-  test("activating a tab past the right edge scrolls the strip itself, never scrollIntoView", async () => {
-    const flow = document.createElement("div");
-    flow.setAttribute("role", "tablist");
-    document.body.append(flow);
-    Object.defineProperty(flow, "offsetLeft", { value: 100, configurable: true });
-    Object.defineProperty(flow, "clientWidth", { value: 400, configurable: true });
-    flow.scrollLeft = 0;
-    let scrolledIntoView = 0;
-    const previous = window.HTMLElement.prototype.scrollIntoView;
-    window.HTMLElement.prototype.scrollIntoView = () => { scrolledIntoView += 1; };
-    const geometryOf = (element) => {
-      Object.defineProperty(element, "offsetLeft", { value: 800, configurable: true });
-      Object.defineProperty(element, "offsetWidth", { value: 200, configurable: true });
-    };
-    const view = await render(h(TabItem, props(false)), { container: flow });
-    try {
-      geometryOf(flow.firstElementChild);
-      await view.rerender(h(TabItem, props(true)));
-      // tab spans 700..900 relative to the flow; the 400px viewport ends at 900.
-      assert.equal(flow.scrollLeft, 500);
-      assert.equal(scrolledIntoView, 0, "scrollIntoView would also scroll every ancestor");
+  test("caps whole tabs when even icon density overflows and always keeps the active tab visible", () => {
+    // 250px available, active normal tab needs 68px, each inactive needs 30+4=34px → 1 + floor(182/34) = 6 visible
+    const earlyActive = geometry.computeStripLayout(250, 10, 2, false);
+    assert.equal(earlyActive.density, "icon");
+    assert.deepEqual(earlyActive.visibleIndices, [0, 1, 2, 3, 4, 5]);
+    assert.deepEqual(earlyActive.overflowIndices, [6, 7, 8, 9]);
 
-      // The strip resizing (window or sidebar) re-reveals the active tab.
-      flow.scrollLeft = 0;
-      Object.defineProperty(flow, "clientWidth", { value: 300, configurable: true });
-      resizeObservers.trigger(flow);
-      assert.equal(flow.scrollLeft, 600);
+    const lateActive = geometry.computeStripLayout(250, 10, 8, false);
+    assert.equal(lateActive.density, "icon");
+    assert.deepEqual(lateActive.visibleIndices, [0, 1, 2, 3, 4, 8]);
+    assert.deepEqual(lateActive.overflowIndices, [5, 6, 7, 9]);
 
-      // A tab already left of the viewport scrolls the strip back to its start.
-      flow.scrollLeft = 850;
-      resizeObservers.trigger(flow);
-      assert.equal(flow.scrollLeft, 700);
-      assert.equal(scrolledIntoView, 0);
-    } finally {
-      await view.unmount();
-      flow.remove();
-      window.HTMLElement.prototype.scrollIntoView = previous;
-    }
+    // Split active tab needs 88px: 88 + 4*34 = 224 <= 250 → 5 visible
+    const splitActive = geometry.computeStripLayout(250, 10, 7, true);
+    assert.equal(splitActive.density, "icon");
+    assert.deepEqual(splitActive.visibleIndices, [0, 1, 2, 3, 7]);
+    assert.deepEqual(splitActive.overflowIndices, [4, 5, 6, 8, 9]);
+  });
+
+  test("zero-width environments (SSR / unmeasured DOM) keep normal density and all tabs visible", () => {
+    assert.deepEqual(geometry.computeStripLayout(0, 6, 3), {
+      density: "normal",
+      visibleIndices: [0, 1, 2, 3, 4, 5],
+      overflowIndices: [],
+    });
+  });
+
+  test("strip CSS enforces overflow:hidden, compact close hiding, icon label hiding and whole-tab overflow hiding", () => {
+    const css = readFileSync(new URL("../../../components/center-tabs/strip/tab-strip.module.css", import.meta.url), "utf8");
+    assert.match(css, /\.tabsFlow \{[^}]*overflow:\s*hidden;/s);
+    assert.doesNotMatch(css, /\.tabsFlow \{[^}]*overflow-x:\s*auto;/s);
+    assert.match(css, /\.tabsFlow\[data-tab-density="compact"\] \.tab:not\(\.tabActive\) \.tabClose,\s*\.tabsFlow\[data-tab-density="compact"\] \.compoundTab:not\(\.compoundTabActive\) \.tabClose \{[^}]*display:\s*none;/s);
+    assert.match(css, /\.tabsFlow\[data-tab-density="icon"\] \.tab:not\(\.tabActive\) \.tabName,\s*\.tabsFlow\[data-tab-density="icon"\] \.tab:not\(\.tabActive\) \.tabClose \{[^}]*display:\s*none;/s);
+    assert.match(css, /\.tabsFlow > \.tab\[data-tab-overflow="true"\],\s*\.tabsFlow > \.compoundTab\[data-tab-overflow="true"\] \{[^}]*display:\s*none;/s);
   });
 });

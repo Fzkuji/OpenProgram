@@ -238,6 +238,11 @@ class _Run:
         self.outside: frozenset = frozenset(
             c.id for c in get_store().get(provider).credentials if c.id not in only) if only else frozenset()
         self.tried: set[str] = set(self.outside)
+        # the reasoning level asked for, and the refusal of it a sign-in
+        # sent last (held_accounts: no fault of the request)
+        reasoning = getattr(opts, "reasoning", None)
+        self.effort = str(getattr(reasoning, "value", reasoning) or "")
+        self.effort_refusal: Optional[tuple[Credential, list[str], str]] = None
         self.notices = 0
         self.waited = False
         self.started = False
@@ -247,7 +252,8 @@ class _Run:
         self.first: Optional[Credential] = None
         self.cred = self.lease = self.inner = None
         try:
-            self.first = choose(provider, model_id, session_id=self.session, exclude=self.outside)
+            self.first = choose(provider, model_id, session_id=self.session, exclude=self.outside,
+                                effort=self.effort)
         except NoUsableCredential as none:
             if none.wait_ms is None or none.wait_ms > WAIT_FOR_RECOVERY_MS:
                 raise _llm_error(provider, model, none) from none
@@ -261,8 +267,12 @@ class _Run:
         from openprogram.models.auth.types import AuthError
         while True:
             cred = first or choose(self.provider, self.model_id, session_id=self.session,
-                                   exclude=frozenset(self.tried))
+                                   exclude=frozenset(self.tried), effort=self.effort)
             first = None
+            if self.effort_refusal is not None and not _takes(self.provider, cred, self.model_id, self.effort):
+                # none left that may take the level: the caller is told so,
+                # the level never lowered behind its back (magpie effortError)
+                raise self._effort_error()
             try:
                 return get_credential_provider().prepare(cred)
             except AuthError as err:
@@ -311,6 +321,8 @@ class _Run:
                 cred = await asyncio.to_thread(self._choose, first)
                 break
             except NoUsableCredential as none:
+                if self.effort_refusal is not None:
+                    raise self._effort_error() from none
                 if none.wait_ms is not None and none.wait_ms <= WAIT_FOR_RECOVERY_MS and not self.waited:
                     async for event in self._wait_for(none):
                         yield event
@@ -412,6 +424,24 @@ class _Run:
                     except Exception as err:
                         raise err from exc
 
+    def _effort_refused(self, cred: Credential, outcome: Outcome) -> Optional[list[str]]:
+        """The levels a sign-in's 400 says it takes, when it turned the level
+        asked for away; ``None`` for any other failure."""
+        from openprogram.models.auth.held_accounts import effort_refused, is_account
+        if not self.effort or outcome.status != 400 or not is_account(cred.kind):
+            return None
+        takes, refused = effort_refused(outcome.text, self.effort)
+        return takes if refused else None
+
+    def _effort_error(self):
+        from openprogram.models.auth.held_accounts import effort_error
+        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+        cred, takes, vendor = self.effort_refusal or (None, [], "")
+        label = cred.display_label() if cred is not None else self.provider
+        return LLMError(message=effort_error(label, self.effort, self.model_id, takes, vendor.strip()[:500]),
+                        reason=ErrorReason.INVALID_REQUEST, retryable=False, provider=self.provider,
+                        model=self.model_id)
+
     def _settle(self, cred: Credential, outcome: Outcome, rate_retry_used: bool = False,
                 refresh_used: bool = False) -> str:
         """Record what ``outcome`` says about ``cred`` and name what comes next:
@@ -419,6 +449,14 @@ class _Run:
         send again), ``next`` (another credential), ``raise``."""
         now = _now_ms()
         provider = self.provider
+        refused = self._effort_refused(cred, outcome)
+        if refused is not None:
+            # the plan's, not the request's: remembered for an hour, the
+            # credential not cooled down, the next one asked (magpie #520)
+            from openprogram.models.auth.held_accounts import note_effort_refused
+            note_effort_refused(provider, cred.id, self.model_id, self.effort, refused)
+            self.effort_refusal = (cred, refused, outcome.text)
+            return "next"
         if outcome.kind == "rate_limit":
             if outcome.retry_after_s is not None and outcome.retry_after_s <= SHORT_RETRY_AFTER_S \
                     and not rate_retry_used:
@@ -465,6 +503,11 @@ def _cancelled(opts: Any) -> bool:
 
 
 _WAITING = ("cooling", "quota", "model_blocked")
+
+
+def _takes(provider: str, cred: Credential, model: str, effort: str) -> bool:
+    from openprogram.models.auth.held_accounts import is_account, takes_effort
+    return not is_account(cred.kind) or takes_effort(provider, cred.id, model, effort)
 
 
 def _llm_error(provider: str, model: Any, none: NoUsableCredential):

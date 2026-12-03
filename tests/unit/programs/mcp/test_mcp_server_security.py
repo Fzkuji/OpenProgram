@@ -6,7 +6,7 @@ import pytest
 
 
 def _mcp_request(authority: dict, **extra):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions.modes import PermissionRules
 
     return TurnRequest(

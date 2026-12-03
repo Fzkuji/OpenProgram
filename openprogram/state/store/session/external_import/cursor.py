@@ -169,8 +169,8 @@ def typed(text: str) -> str:
 
 
 def _is_own(chat: dict[str, Any]) -> bool:
-    """A chat the person had, not a subagent's or one of a best-of-N's runs."""
-    if chat.get("subagentInfo") or chat.get("isBestOfNSubcomposer"):
+    """A chat the person had, not a subagent's, one of a best-of-N's runs, or archived."""
+    if chat.get("subagentInfo") or chat.get("isBestOfNSubcomposer") or chat.get("isArchived"):
         return False
     return any(isinstance(h, dict) and h.get("type") == 1
                for h in (chat.get("fullConversationHeadersOnly") or chat.get("conversation") or []))
@@ -233,9 +233,11 @@ def _editor_conversations(home: Path) -> list[Conversation]:
         con = _connect(db)
         try:
             # A range on the key's index: LIKE would read every message of every chat.
-            marks = con.execute("SELECT key, length(value), json_extract(value, '$.lastUpdatedAt') FROM cursorDiskKV "
+            marks = con.execute("SELECT key, length(value), json_extract(value, '$.lastUpdatedAt'), "
+                                "json_extract(value, '$.isArchived') FROM cursorDiskKV "
                                 "WHERE key >= 'composerData:' AND key < 'composerData;' AND json_valid(value)").fetchall()
-            moved = [key for key, size, updated in marks if (_listed.get((str(db), key)) or ((),))[0] != (size, updated)]
+            moved = [key for key, size, updated, archived in marks
+                     if (_listed.get((str(db), key)) or ((),))[0] != (size, updated, archived)]
             values: dict[str, Any] = {}
             for at in range(0, len(moved), 500):
                 part = moved[at:at + 500]
@@ -249,7 +251,7 @@ def _editor_conversations(home: Path) -> list[Conversation]:
     chats = {key: c for key, c in ((k, _json(v)) for k, v in values.items())
              if isinstance(c, dict) and c.get("composerId") and _is_own(c)}
     folders = _workspace_folders(home) if any(not _chat_folder(c) for c in chats.values()) else {}
-    for key, size, updated in marks:
+    for key, size, updated, archived in marks:
         if key not in values:
             continue
         chat = chats.get(key)
@@ -263,8 +265,8 @@ def _editor_conversations(home: Path) -> list[Conversation]:
                 preview = str((first.get("grouping") or {}).get("textPreview") or "").strip()
                 title = preview.splitlines()[0][:80] if preview else ""
             found = Conversation(cid, db, _chat_folder(chat) or folders.get(cid), title, _editor_updated(chat))
-        _listed[(str(db), key)] = ((size, updated), found)
-    present = {key for key, _, _ in marks}
+        _listed[(str(db), key)] = ((size, updated, archived), found)
+    present = {key for key, *_ in marks}
     for gone in [k for k in _listed if k[0] == str(db) and k[1] not in present]:
         _listed.pop(gone)
     return [c for (store, _), (_, c) in _listed.items() if store == str(db) and c is not None]

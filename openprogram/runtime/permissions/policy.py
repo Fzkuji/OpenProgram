@@ -4,6 +4,7 @@ Design: docs/reference/design/runtime/security/permission-decision.html
 """
 from __future__ import annotations
 
+import fnmatch
 from typing import Any
 
 from openprogram.runtime.permissions import identity, refusal, tool_profiles
@@ -73,6 +74,15 @@ def keeps_screen_review(tool_name: str) -> bool:
     return _screen_profile(tool_name) is not None
 
 
+def _tool_name_matches(rule_tool: str, tool_name: str) -> bool:
+    """Match an exact tool name or a glob pattern such as ``mcp__slack__*``."""
+    if rule_tool == tool_name:
+        return True
+    if any(ch in rule_tool for ch in "*?["):
+        return fnmatch.fnmatchcase(tool_name, rule_tool)
+    return False
+
+
 def rules_for_tool(rules, tool_name: str) -> tuple[tuple[str, str], ...]:
     """The rules that can decide a call of ``tool_name``, as (behavior, rule) pairs in order.
 
@@ -84,7 +94,7 @@ def rules_for_tool(rules, tool_name: str) -> tuple[tuple[str, str], ...]:
     from openprogram.runtime.permissions.rule import parse_rule
     return tuple((behavior, raw) for behavior, ruleset in (("deny", rules.deny), ("ask", rules.ask),
                                                           ("allow", rules.allow))
-                 for raw in ruleset if parse_rule(raw).tool_name == tool_name)
+                 for raw in ruleset if _tool_name_matches(parse_rule(raw).tool_name, tool_name))
 
 
 def match_rule(rules, tool_name: str, args: dict) -> tuple[str | None, str | None]:
@@ -106,7 +116,7 @@ def match_rule(rules, tool_name: str, args: dict) -> tuple[str | None, str | Non
             return "ask", unread
         for raw in ruleset:
             rv = parse_rule(raw)
-            if rv.tool_name != tool_name:
+            if not _tool_name_matches(rv.tool_name, tool_name):
                 continue
             if rv.pattern is None:
                 return behavior, raw
@@ -120,6 +130,25 @@ def match_rule(rules, tool_name: str, args: dict) -> tuple[str | None, str | Non
                     and unread_powershell_targets(rv.pattern, cmd):
                 unread = raw
     return None, None
+
+
+def explain_rules(rules, tool_name: str, args: dict) -> dict:
+    """Dry-run rule evaluation: return matching rules and the winning decision."""
+    from openprogram.runtime.permissions.modes import PermissionRules
+
+    matches = []
+    for decision in ("deny", "ask", "allow"):
+        for raw in getattr(rules, decision):
+            single = PermissionRules(**{decision: [raw]})
+            if match_rule(single, tool_name, args)[0] == decision:
+                matches.append({"decision": decision, "rule": raw})
+    winning, _rule = match_rule(rules, tool_name, args)
+    return {
+        "scope": "permission_rules",
+        "tool": tool_name,
+        "decision": winning or "unmatched",
+        "matches": matches,
+    }
 
 
 def _audit_delegated_risky(tool_name: str, req: "TurnRequest") -> None:

@@ -206,6 +206,7 @@ def test_a_builtin_application_is_disabled_and_enabled_by_its_setting(client):
             "id": "browser", "enabled": False, "loaded": False, "entries": [],
             "title": "Browser", "icon": "browser",
             "description": "The built-in web browser. The Agent uses it to read pages, fill forms and take screenshots.",
+            "title_zh": "浏览器", "description_zh": "内置的网页浏览器。Agent 用它读网页、填表单、截图。",
         }
     finally:
         assert client.patch("/api/applications/browser", json={"enabled": True}).status_code == 200

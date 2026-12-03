@@ -2,6 +2,8 @@
   "id": "example.calculator",
   "title": "Calculator",
   "description": "A desktop-style calculator with history. Expressions stay on this machine.",
+  "title_zh": "计算器",
+  "description_zh": "带历史记录的桌面风格计算器。算式只留在这台电脑上。",
   "icon": "calculator",
   "version": "2.0.0",
   "scope": "global",

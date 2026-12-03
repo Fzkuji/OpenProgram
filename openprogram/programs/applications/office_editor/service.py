@@ -15,6 +15,8 @@ Members:
 - ``availability(request)``: what ``GET /api/documents/office-host`` answers.
 - ``install_rejection(request)``: why an installation request is refused,
   or ``None``.
+- ``remove()``: delete every downloaded pack; the editor is then unavailable
+  until the next ``install()``.
 - ``install()``: download, verify and select the pinned pack (blocking);
   ``INSTALL_ERRORS`` are the failures a caller reports as retryable;
   ``UNPUBLISHED_ERRORS`` means no release this version reads carries the
@@ -56,6 +58,9 @@ class OfficeEditorService:
     def __init__(self, pack: Optional[OfficeAssetPack] = None) -> None:
         self._pack = pack
         self._lock = threading.Lock()
+        # The document surface and Settings > Features can both start the
+        # download; the second waits for the first instead of fetching 700 MB again.
+        self._install_lock = threading.Lock()
 
     def load(self) -> OfficeAssetPack:
         """The installed pack, verified on first use (it hashes every file)."""
@@ -87,13 +92,35 @@ class OfficeEditorService:
     def install_rejection(request) -> dict | None:
         return host.office_install_rejection(request)
 
-    def install(self) -> OfficeAssetPack:
-        """Download and select the pinned pack, unless one is already available."""
-        if self.pack.available:
+    def install(self, progress=None) -> OfficeAssetPack:
+        """Download and select the pinned pack, unless one is already available.
+
+        ``progress``, when given, follows :func:`install.download_office_pack`.
+        """
+        with self._install_lock:
+            if self.pack.available:
+                return self.pack
+            from . import install
+            from .assets import remove_earlier_office_packs
+            self.pack = install.download_office_pack(progress)
+            # An earlier version's pack (about 900 MB) is never loaded again.
+            remove_earlier_office_packs()
             return self.pack
-        from . import install
-        self.pack = install.download_office_pack()
-        return self.pack
+
+    def outdated(self) -> bool:
+        """An earlier version's pack is here and this version's is not."""
+        from .assets import earlier_office_packs
+        return bool(earlier_office_packs()) and not self.load().available
+
+    def downloading(self) -> bool:
+        """Whether a download of the pack is running in this process."""
+        return self._install_lock.locked()
+
+    def remove(self) -> None:
+        """Delete every downloaded pack and forget the loaded one."""
+        from .assets import remove_office_packs
+        remove_office_packs()
+        self.pack = host.load_installed_office_pack()
 
     def module_response(self, port: int):
         return host.ParentModuleResponse(self.pack, port)

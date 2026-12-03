@@ -13,7 +13,7 @@ from openprogram.models.auth.types import AuthConfigError
 
 METHODS = {"api_key", "pkce_oauth", "device_code", "import_from_cli", "paste_token"}
 CHECKS = {"openai_bearer", "openrouter_key", "anthropic_native", "anthropic_compat",
-          "google_query", "login", "cloud"}
+          "google_query", "google_vertex", "login", "cloud"}
 
 
 @pytest.mark.parametrize("provider", reg.listed_providers())
@@ -98,6 +98,7 @@ def test_a_company_names_its_ways_and_offers_some_as_tabs():
     assert reg.company_of("opencode-go")[1].title == "Go · monthly subscription"
     assert reg.company_of("deepseek") is None
     assert reg.offered_ways("openai-codex") == ["openai"]
+    assert reg.offered_ways("google") == ["gemini-subscription"]
     assert reg.offered_ways("opencode") == []
 
 

@@ -11,7 +11,7 @@ import { installDom, render } from "../../../_support/dom.mjs";
 installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
-    "@/lib/files/files-shared": "export const useCurrentProject = () => ({ id: 'p1', path: '/work/repo' });",
+    "@/lib/files/files-shared": "export const useCurrentProject = () => ({ id: 'p1', path: '/work/repo' }); export const absRawFileUrl = (p, s) => '/api/file-raw?path=' + encodeURIComponent(p) + (s ? '&session_id=' + encodeURIComponent(s) : '');",
     "@/lib/files/open-local-file": "export const openLocalFile = (...args) => { (globalThis.__opened ??= []).push(args); return true; };",
     "@/lib/format-utils/toast": "export const showToast = (message) => { (globalThis.__toasts ??= []).push(message); };",
     "@/components/files/file-path-menu": "export const FilePathMenuContent = () => null;",
@@ -125,4 +125,35 @@ test("a file link is underlined at rest like the app's markdown links, without m
     const moved = Object.keys(declarations(fileLinks, selector)).filter((key) => layout.test(key));
     assert.deepEqual(moved, [], `${selector} changes no layout`);
   }
+});
+
+test("deferred local images resolve via /api/file-paths and missing ones show alt text", async () => {
+  const { renderMarkdown } = await import("../../../../components/chat/messages/bubbles/markdown.ts");
+  asked.length = 0;
+  resetFilePathLookup(async (url) => {
+    const paths = new URL(url, "http://worker").searchParams.getAll("path");
+    asked.push(...paths);
+    const known = { ".figure-preview/fig.png": "/work/repo/.figure-preview/fig.png" };
+    return new Response(JSON.stringify({ files: Object.fromEntries(paths.map(p => [p, known[p] ?? null])) }));
+  });
+  const html = renderMarkdown("![图一](.figure-preview/fig.png)\n\n![丢了](missing/a.png)\n\n[打开原图](.figure-preview/fig.png)", { cache: false, deferLocalImages: true });
+  const pre = document.createElement("div");
+  pre.innerHTML = html;
+  const imgs = [...pre.querySelectorAll("img")];
+  assert.equal(imgs.length, 2);
+  assert.equal(imgs[0].hasAttribute("src"), false, "deferred image does not fire premature 404 src");
+  assert.equal(imgs[0].getAttribute("data-local-src"), ".figure-preview/fig.png");
+
+  const view = await render(createElement(ProseFileLinks, { sessionId: "s4", settled: true },
+    createElement("div", { className: "chat-stream-body", dangerouslySetInnerHTML: { __html: html } })));
+  await view.act(settle);
+  const resolvedImg = view.container.querySelector("img.md-file-image");
+  assert.ok(resolvedImg);
+  assert.equal(resolvedImg.getAttribute("src"), "/api/file-raw?path=%2Fwork%2Frepo%2F.figure-preview%2Ffig.png&session_id=s4");
+  assert.equal(view.container.querySelector(".md-local-img-missing")?.textContent, "丢了");
+  const resolvedLink = view.container.querySelector("a.md-file-link");
+  assert.equal(resolvedLink?.dataset.filePath, "/work/repo/.figure-preview/fig.png");
+  resolvedImg.click();
+  assert.deepEqual(globalThis.__opened.at(-1).slice(0, 2), ["/work/repo/.figure-preview/fig.png", "s4"]);
+  await view.unmount();
 });

@@ -2,7 +2,7 @@
 ``EventCallback`` alias and its no-op default (``_noop``).
 
 ``TurnRequest``, ``PermissionMode`` and the parent sentinel are call-core
-types and live in ``openprogram.runtime.agent.turn_request``.
+types and live in ``openprogram.runtime.agent.turns.request``.
 """
 from __future__ import annotations
 

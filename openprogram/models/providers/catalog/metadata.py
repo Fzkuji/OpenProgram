@@ -46,6 +46,7 @@ PROVIDER_LABELS: dict[str, str] = {
     "gemini-subscription": "Gemini CLI",
     "azure-openai-responses": "Azure OpenAI",
     "amazon-bedrock": "Amazon Bedrock",
+    "amazon-bedrock-mantle": "Amazon Bedrock Mantle",
     "openrouter": "OpenRouter",
     "groq": "Groq",
     "cerebras": "Cerebras",
@@ -313,25 +314,10 @@ def credential_status_snapshot():
 
 
 def _no_stored_credential(provider_id: str) -> bool:
-    """True when a snapshot is active and the store can hold no credential
-    of any kind for ``provider_id``, so no key of it can resolve.
-
-    The snapshot lists stored rows, company keys and the set variables of
-    providers with an entry of their own; a set variable of a catalogue
-    provider and a tool service's company keys are not in it, so those are
-    left to the full resolution."""
-    rows = _credential_rows.get()
-    if rows is None:
-        return False
-    import os
+    """Whether the active snapshot includes no credential for the provider."""
     from openprogram.models.auth.account.aliases import resolve
-    from openprogram.models.auth.env_api_keys import env_vars_for
-    from openprogram.models.auth.services import _BY_ID
-    canonical = resolve(provider_id)
-    if canonical in rows or provider_id in _BY_ID or canonical in _BY_ID:
-        return False
-    names = set(env_vars_for(provider_id)) | set(env_vars_for(canonical))
-    return not any((os.environ.get(name) or "").strip() for name in names)
+    rows = _credential_rows.get()
+    return rows is not None and resolve(provider_id) not in rows
 
 
 def auth_store_has_credential(provider_id: str) -> bool:
@@ -360,7 +346,7 @@ def is_configured(provider_id: str) -> bool:
       authoritative signal; see :func:`auth_store_has_credential`).
     * CLI-backed providers — presence of their binary on PATH.
     * OpenAI Codex also accepts its shared CLI auth file.
-    * Everything else — env-var key set.
+    * Cloud providers also accept a configured signing or ADC chain.
     """
     # Authoritative: a credential in OpenProgram's own auth store. This is
     # where every native login (OAuth / device-code / CLI-import) lands and
@@ -390,24 +376,12 @@ def is_configured(provider_id: str) -> bool:
     # chain. See docs/design/providers/auth/api-key-resolution-unification.md.
     from openprogram.models.auth.env_api_keys import (
         env_vars_for, is_configured as key_is_configured)
-    if provider_id in ("amazon-bedrock", "google-vertex"):
+    if provider_id in ("amazon-bedrock", "amazon-bedrock-mantle", "google-vertex"):
         return key_is_configured(provider_id)
     if env_vars_for(provider_id):
         # The key is read from the store's rows; a provider without any is
         # not configured, which the snapshot already knows.
         return False if _no_stored_credential(provider_id) else key_is_configured(provider_id)
-    # Custom (user-added) provider: no env-var mapping and no key concept in the
-    # catalogue, so the community fall-through below would report it configured
-    # unconditionally. It's configured only with a real credential — a pool
-    # entry (the AuthStore check above) or its synthesised env var being set.
-    from openprogram.models.providers.settings.storage import _is_custom_provider
-    if _is_custom_provider(provider_id):
-        import os
-        return bool(os.environ.get(synthesized_env_var(provider_id)))
-    # Anything else signs in only through OpenProgram (a subscription OAuth
-    # or import such as xai-subscription, or a community provider whose key
-    # would have been saved in the store): no credential checked above means
-    # it is not set up, so a fresh install lists no provider as connected.
     return False
 
 

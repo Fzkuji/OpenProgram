@@ -48,7 +48,7 @@ def test_a_paired_channel_turn_is_non_interactive_but_gets_no_run_note():
 
 def test_a_surface_field_does_not_add_the_run_note():
     """A /task is marked in its own field; ``interaction`` keeps the authority's."""
-    from openprogram.runtime.agent.turn_request import slash_action_of
+    from openprogram.runtime.agent.turns.request import slash_action_of
 
     request = _build(slash_action="spawn")
     assert (request.slash_action, request.interaction, request.run_note) == (
@@ -64,7 +64,7 @@ def test_a_surface_field_does_not_add_the_run_note():
     ({}, None),
 ])
 def test_a_stored_request_names_its_slash_action_either_way(stored, action):
-    from openprogram.runtime.agent.turn_request import slash_action_of
+    from openprogram.runtime.agent.turns.request import slash_action_of
 
     assert slash_action_of(stored) == action
 

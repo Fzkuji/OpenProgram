@@ -489,7 +489,7 @@ class ProgressOperations:
 
         def _go():
             try:
-                from openprogram.runtime.agent.turn_request import TurnRequest
+                from openprogram.runtime.agent.turns.request import TurnRequest
                 from openprogram.runtime import conversation_link
                 from openprogram.state.authority import runtime_authority
                 from openprogram.state.memory.policy import source_writable

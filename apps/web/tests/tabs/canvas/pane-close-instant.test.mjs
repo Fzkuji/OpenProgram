@@ -12,6 +12,7 @@ const ts=require('typescript');
 const {parseHTML}=require('linkedom');
 registerHooks({resolve(specifier,context,next){
  if(specifier==='next/navigation')return {url:'data:text/javascript,export const usePathname=()=>"/chat"; export const useRouter=()=>({push(){}});',shortCircuit:true};
+ if(specifier==='@/lib/nav/use-app-router')return {url:'data:text/javascript,export const useAppRouter=()=>({push(){}});',shortCircuit:true};
  if(specifier==='@/components/ui/confirm-dialog')return {url:'data:text/javascript,export const chooseAction=async()=>"confirm";export const confirmAction=async()=>true;',shortCircuit:true};
  if(specifier==='@/lib/external-libs')return {url:'data:text/javascript,export const externalLibsReady=async()=>{};',shortCircuit:true};
  if(specifier.endsWith('.module.css'))return {url:'data:text/javascript,export default new Proxy({}, {get: (_t, k) => String(k)});',shortCircuit:true};

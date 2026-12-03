@@ -693,3 +693,32 @@ def test_create_app_enforces_owner_auth_and_public_health(monkeypatch):
         assert client.get(
             "/api/providers/list", headers=_bearer(state)
         ).status_code == 200
+
+
+def test_diagnostics_answers_while_every_conversation_is_busy(monkeypatch):
+    """An update asks the running version's diagnostics who it is and waits
+    a bounded time for the answer. Diagnostics that queued behind each
+    conversation's work took a busy App past that bound, and the update
+    gave up on a version that was running fine. Nothing it reports may wait
+    on a conversation."""
+    import time
+
+    from openprogram.interfaces.server.server import create_app
+    from openprogram.state.store.session import conversation_work
+
+    waited = []
+
+    async def stuck(session_id, *_args, **_kwargs):
+        # Stands for a queue that does not drain within the update's wait.
+        waited.append(session_id)
+        raise TimeoutError("conversation work is busy")
+
+    monkeypatch.setattr(conversation_work, "run_for_conversation", stuck)
+    state = _state()
+    with TestClient(create_app(owner_auth=state, port=18100), base_url=LOCAL_ORIGIN) as client:
+        started = time.monotonic()
+        response = client.get("/api/diagnostics", headers=_bearer(state))
+        assert response.status_code == 200
+        assert response.json()["status"] == "ok"
+        assert time.monotonic() - started < 10
+    assert waited == []

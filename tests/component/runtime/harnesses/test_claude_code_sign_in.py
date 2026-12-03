@@ -98,14 +98,17 @@ def test_timed_out_login_stops_the_cli_child(host, monkeypatch):
     binary = ran.with_name("claude")
     binary.write_text(
         '#!/bin/sh\n'
-        '(touch "$CLAUDE_CONFIG_DIR/started"; sleep 1.2; touch "$CLAUDE_CONFIG_DIR/ran") &\n'
+        'touch "$CLAUDE_CONFIG_DIR/started"\n'
+        '(sleep 4; touch "$CLAUDE_CONFIG_DIR/ran") &\n'
         'wait\n'
     )
-    monkeypatch.setattr(sign_in, "SIGN_IN_TIMEOUT_SECONDS", 0.8)
+    # generous against a loaded machine: the shell must start inside the
+    # timeout, and the child it left must be gone before it would write
+    monkeypatch.setattr(sign_in, "SIGN_IN_TIMEOUT_SECONDS", 2.5)
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 12345)) as web:
         response = web.post(URL, headers={"x-test-owner": "yes"})
     assert response.json()["code"] == "sign_in_timeout"
     assert ran.with_name("started").exists()
-    time.sleep(0.6)
+    time.sleep(2.0)
     assert not ran.exists()
     assert not frames

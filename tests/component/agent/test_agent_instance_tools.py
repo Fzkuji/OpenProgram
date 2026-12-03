@@ -123,7 +123,7 @@ def test_public_agent_entry_and_internal_package_support_import_order(names, mon
     namespace = {}
     for name in names:
         exec(f"from openprogram import {name}", namespace)
-    entry = importlib.import_module("openprogram.runtime.agent.agent_function")
+    entry = importlib.import_module("openprogram.runtime.agent.invoke")
     assert namespace["agent"] is entry.agent
     runtime = namespace["Runtime"](call=lambda content, **kwargs: "completed")
     try:
@@ -134,7 +134,7 @@ def test_public_agent_entry_and_internal_package_support_import_order(names, mon
 
 
 def test_unavailable_tool_method_still_records_direct_python_call():
-    from openprogram.runtime.agent.call_state import current_call_id
+    from openprogram.runtime.agent.scopes.state import current_call_id
 
     class ToolAgent(Agent):
         method_options = {"run": {"tool": True, "available_if": lambda: False}}
@@ -185,7 +185,7 @@ def test_tool_alias_and_custom_schema_are_used_by_adapted_entry():
 
 
 def test_unused_runtime_observations_do_not_create_a_provider(monkeypatch):
-    from openprogram.runtime.agent.runtime_scope import _LazyRuntime
+    from openprogram.runtime.agent.scopes.runtime import _LazyRuntime
 
     def unexpected_provider(**kwargs):
         raise AssertionError("Observing an unused runtime must not create a provider")
@@ -210,8 +210,8 @@ def test_unused_runtime_observations_do_not_create_a_provider(monkeypatch):
 
 def test_managed_plain_function_uses_shared_runtime_injection():
     from openprogram import Runtime
-    from openprogram.runtime.agent.call_scope import managed_function
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.call import managed_function
+    from openprogram.runtime.agent.scopes.state import _current_runtime
 
     def entry(runtime, review_runtime=None):
         assert runtime is review_runtime
@@ -295,7 +295,7 @@ def test_same_method_name_on_different_agents_does_not_share_recursion_count():
 
 
 def test_actual_method_recursion_remains_bounded_and_restores_state():
-    from openprogram.runtime.agent.call_state import _recursion_depth
+    from openprogram.runtime.agent.scopes.state import _recursion_depth
 
     class Recursive(Agent):
         def run(self, recurse=True):

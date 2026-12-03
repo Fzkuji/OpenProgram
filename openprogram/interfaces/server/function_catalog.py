@@ -503,7 +503,7 @@ def _load_function(func_name: str):
     If a module fails to import, falls back to a stub with the source
     code so edit() can still operate on it.
     """
-    from openprogram.runtime.agent.call_state import auto_trace_module
+    from openprogram.runtime.agent.scopes.call import auto_trace_module
     from openprogram.programs._host.registry import (
         builtin_program_modules, iter_program_files, _load_external_file,
     )

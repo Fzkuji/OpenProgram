@@ -1,12 +1,15 @@
 """The skill registry: one loader, one prompt renderer.
 
-Skills are merged from four sources, listed here from lowest to highest
+Skills are merged from these sources, listed here from lowest to highest
 precedence:
 
     1. RemoteCache — ``~/.openprogram/cache/skills/<name>/``
     2. Plugin      — registered via :func:`register_plugin_skills`
-    3. User        — ``~/.openprogram/skills/<name>/``
-    4. Project     — ``<cwd>/skills/<name>/``
+    3. Another OpenProgram's Library, taken in from a remote OpenProgram
+       provider — ``~/.openprogram/cache/openprogram-remotes/<id>/``
+       (``remote_library.py``)
+    4. User        — ``~/.openprogram/skills/<name>/``
+    5. Project     — ``<cwd>/skills/<name>/``
 
 Conflict policy: on a name collision the later source wins, so what the
 user wrote beats what a plugin or a registry pull installed, and both
@@ -114,6 +117,9 @@ def _source_dirs(cwd: str | os.PathLike | None = None) -> list[tuple[str, Path]]
     out: list[tuple[str, Path]] = [("remote-cache", remote_cache_dir())]
     for plugin_name, d in _PLUGIN_SKILL_DIRS.items():
         out.append((f"plugin:{plugin_name}", d))
+    from .remote_library import taken_dirs
+    for provider_id, d in taken_dirs():
+        out.append((f"openprogram:{provider_id}", d))
     out.append(("user", user_dir()))
     out.append(("project", project_dir(cwd)))
     return out

@@ -207,8 +207,8 @@ def register(app) -> None:
                             filename=target.name, headers=headers)
 
     @app.get("/api/file-page")
-    async def file_page(path: str, session_id: str = ""):
-        """An HTML file as a page for the chat card's thumbnail frame.
+    async def file_page(path: str, session_id: str = "", project_id: str = ""):
+        """An HTML file as a page for the chat card's thumbnail frame or web preview.
 
         ``/api/file-raw`` serves HTML as an inert download, and a
         ``srcdoc`` frame inherits the app's ``script-src 'self'``, so a
@@ -218,13 +218,23 @@ def register(app) -> None:
         storage, and the owner check refuses its ``Origin: null``
         requests. Only .html / .htm files are served this way.
         """
-        target = _attach.resolve_session_attachment(
-            path, session_id or None,
-            _attach.readable_roots(session_id or None),
-            allow_missing=True,
-        )
-        if target is None:
-            raise HTTPException(status_code=403, detail="path not allowed")
+        if project_id:
+            from openprogram.interfaces.server.websocket_actions.files import _resolve
+            resolved, error = _resolve(project_id, path)
+            if resolved is None:
+                raise HTTPException(
+                    status_code=403 if error == "path escapes project root" else 404,
+                    detail=error or "not found",
+                )
+            target = Path(resolved)
+        else:
+            target = _attach.resolve_session_attachment(
+                path, session_id or None,
+                _attach.readable_roots(session_id or None),
+                allow_missing=True,
+            )
+            if target is None:
+                raise HTTPException(status_code=403, detail="path not allowed")
         if not target.is_file():
             raise HTTPException(status_code=404, detail="not a file")
         if target.suffix.lower() not in {".html", ".htm"}:

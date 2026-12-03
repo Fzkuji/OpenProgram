@@ -124,7 +124,7 @@ def test_organize_topics_uses_live_recent_limit(tmp_path, monkeypatch):
     assert seen["config"].recent_limit == 25
 
 
-def test_embedding_search_without_sentence_transformers_is_unavailable(
+def test_embedding_search_without_onnx_runtime_is_unavailable(
     tmp_path, monkeypatch,
 ):
     import sys
@@ -138,7 +138,7 @@ def test_embedding_search_without_sentence_transformers_is_unavailable(
         headings=["One"], date="2026-08-16", dates=["2026-08-16"],
         content="remember this", refs=[],
     )
-    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
     monkeypatch.setattr(embedding, "_default_encoder", None)
     monkeypatch.setattr(
         embedding.MemoryEmbeddingIndex, "_events", lambda _self: [event],
@@ -148,101 +148,26 @@ def test_embedding_search_without_sentence_transformers_is_unavailable(
     with pytest.raises(TransactionError) as error:
         inspect.search(tmp_path, "remember", method="embedding")
     assert error.value.code == "EMBEDDING_UNAVAILABLE"
-    assert "sentence-transformers is not installed" in error.value.message
+    assert "ONNX Runtime is not installed" in error.value.message
     assert inspect.search(tmp_path, "remember", method="bm25")["method"] == "bm25"
     assert embedding.default_model_is_available() is False
 
 
-def test_embedding_search_reports_intel_macos_limitation(tmp_path, monkeypatch):
-    import platform
-    import sys
-
-    from openprogram.state.memory.management.transaction import TransactionError
-    from openprogram.state.memory.retrieval import embedding, inspect
-    from openprogram.state.memory.retrieval.bm25 import MemoryEvent
-
-    event = MemoryEvent(
-        event_id="ev_one", path="topics/one.md", line=1,
-        headings=["One"], date="2026-08-16", dates=["2026-08-16"],
-        content="remember this", refs=[],
-    )
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(embedding, "_default_encoder", None)
-    monkeypatch.setattr(
-        embedding.MemoryEmbeddingIndex, "_events", lambda _self: [event],
-    )
-    inspect._clear_search_index_cache_for_tests()
-
-    with pytest.raises(TransactionError) as error:
-        inspect.search(tmp_path, "remember", method="embedding")
-    assert error.value.code == "EMBEDDING_UNAVAILABLE"
-    assert "Intel macOS" in error.value.message
-    assert "use BM25" in error.value.message
-    assert inspect.search(tmp_path, "remember", method="bm25")["method"] == "bm25"
-
-
-@pytest.mark.parametrize("cached", [True, False])
-def test_intel_macos_embedding_status_ignores_model_cache(monkeypatch, cached):
-    import platform
-    import sys
-
-    from openprogram.state.memory.retrieval import embedding_model, inspect
-
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(
-        embedding_model, "default_model_is_cached", lambda: cached,
-    )
-
-    assert inspect.embedding_is_available() is False
-
-
-def test_intel_macos_cache_probe_and_install_skip_network(monkeypatch):
-    import platform
-    import sys
-    from types import SimpleNamespace
+@pytest.mark.parametrize("platform_name, machine, version", [
+    ("darwin", "x86_64", "1.23.2"), ("darwin", "arm64", "1.23.2"), ("linux", "aarch64", "1.23.2"),
+    ("win32", "AMD64", "1.23.2"), ("win32", "ARM64", "1.24.4"),
+])
+def test_every_platform_the_app_ships_on_gets_an_onnx_runtime(platform_name, machine, version):
+    """Intel Macs included: semantic recall no longer waits for a torch wheel."""
+    from packaging.requirements import Requirement
 
     from openprogram.state.memory.retrieval import embedding_model
 
-    calls = []
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(
-            snapshot_download=lambda *args, **kwargs: calls.append(
-                (args, kwargs)
-            ),
-        ),
-    )
-
-    assert embedding_model.default_model_is_cached() is False
-    with pytest.raises(RuntimeError, match="use BM25"):
-        embedding_model.install_default_model()
-    assert calls == []
-
-
-def test_memory_embedding_setting_reports_intel_macos_limitation(monkeypatch):
-    import platform
-    import sys
-
-    from openprogram.state.settings import set_setting
-
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(
-        "openprogram.state.config.update_config",
-        lambda _mutator: (_ for _ in ()).throw(
-            AssertionError("an unavailable embedding method must not persist")
-        ),
-    )
-
-    result = set_setting("memory.retrieval.method", "embedding")
-
-    assert "Intel macOS" in result["error"]
-    assert "use BM25" in result["error"]
+    environment = {"sys_platform": platform_name, "platform_machine": machine}
+    chosen = [Requirement(text) for text in embedding_model.PACKAGES]
+    runtimes = [str(req.specifier) for req in chosen
+                if req.name == "onnxruntime" and (req.marker is None or req.marker.evaluate(environment))]
+    assert runtimes == [f"=={version}"]
 
 
 def test_embedding_status_checks_local_snapshot_without_loading_encoder(monkeypatch):
@@ -250,7 +175,6 @@ def test_embedding_status_checks_local_snapshot_without_loading_encoder(monkeypa
 
     loaded = []
     # The status check itself is under test, not this machine's packages.
-    monkeypatch.setattr(embedding_model, "platform_unavailable_reason", lambda: None)
     monkeypatch.setattr(embedding_model, "packages_available", lambda: True)
     monkeypatch.setattr(
         embedding_model, "default_model_is_cached", lambda: True,
@@ -266,94 +190,83 @@ def test_embedding_status_checks_local_snapshot_without_loading_encoder(monkeypa
     assert loaded == []
 
 
-def test_default_model_cache_probe_stays_local(tmp_path, monkeypatch):
+def _pinned_snapshot(hub, files):
+    from openprogram.state.memory.retrieval import embedding_model
+
+    snapshot = hub / "models--sentence-transformers--all-MiniLM-L6-v2" / "snapshots" / embedding_model.MODEL_REVISION
+    for relative in files:
+        path = snapshot / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"present")
+    return snapshot
+
+
+def test_default_model_cache_probe_reads_the_pinned_revision_without_huggingface_hub(tmp_path, monkeypatch):
     import sys
     from types import SimpleNamespace
 
     from openprogram.state.memory.retrieval import embedding_model
 
-    seen = []
-    snapshot = tmp_path / "snapshot"
-    for relative in embedding_model.MODEL_FILES:
-        path = snapshot / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"present")
-
-    def snapshot_download(model_id, *, allow_patterns, local_files_only):
-        seen.append((model_id, allow_patterns, local_files_only))
-        return str(snapshot)
-
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(snapshot_download=snapshot_download),
-    )
-
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(
+        snapshot_download=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("no lookup"))))
+    assert embedding_model.default_model_is_cached() is False
+    _pinned_snapshot(tmp_path / "hub", embedding_model.MODEL_FILES)
     assert embedding_model.default_model_is_cached() is True
-    assert seen == [(
-        embedding_model.MODEL_ID, embedding_model.MODEL_FILES, True,
-    )]
 
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(
-            snapshot_download=lambda *_args, **_kwargs: (_ for _ in ()).throw(
-                OSError("model not cached")
-            ),
-        ),
-    )
+
+def test_default_model_cache_probe_rejects_partial_snapshot(tmp_path, monkeypatch):
+    from openprogram.state.memory.retrieval import embedding_model
+
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    _pinned_snapshot(tmp_path / "hub", embedding_model.MODEL_FILES[1:])
     assert embedding_model.default_model_is_cached() is False
 
 
-def test_default_model_cache_probe_rejects_partial_snapshot(
-    tmp_path, monkeypatch,
-):
+def test_an_earlier_versions_revision_alone_is_outdated(tmp_path, monkeypatch):
+    from openprogram.state.memory.retrieval import embedding_model
+
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    assert embedding_model.model_outdated() is False
+    earlier = embedding_model.model_cache_folder() / "snapshots" / "an-earlier-revision"
+    earlier.mkdir(parents=True)
+    assert embedding_model.model_outdated() is True
+    _pinned_snapshot(tmp_path / "hub", embedding_model.MODEL_FILES)
+    assert embedding_model.model_outdated() is False
+
+
+def test_install_default_model_downloads_the_pinned_encoder_files_and_drops_other_revisions(tmp_path, monkeypatch):
     import sys
     from types import SimpleNamespace
 
     from openprogram.state.memory.retrieval import embedding_model
 
-    snapshot = tmp_path / "partial"
-    snapshot.mkdir()
-    (snapshot / "config.json").write_text("", encoding="utf-8")
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(snapshot_download=lambda *_args, **_kwargs: snapshot),
-    )
-
-    assert embedding_model.default_model_is_cached() is False
-
-
-def test_install_default_model_downloads_only_encoder_files(tmp_path, monkeypatch):
-    import sys
-    from types import SimpleNamespace
-
-    from openprogram.state.memory.retrieval import embedding_model
-
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    earlier = embedding_model.model_cache_folder() / "snapshots" / "an-earlier-revision"
+    earlier.mkdir(parents=True)
     seen = []
-    snapshot = tmp_path / "snapshot"
-    for relative in embedding_model.MODEL_FILES:
-        path = snapshot / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"present")
+    quiet = []
+
+    def snapshot_download(model_id, **kwargs):
+        seen.append((model_id, kwargs))
+        return _pinned_snapshot(tmp_path / "hub", embedding_model.MODEL_FILES)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=snapshot_download))
     monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(
-            snapshot_download=lambda model_id, **kwargs: (
-                seen.append((model_id, kwargs)) or snapshot
-            )
-        ),
+        sys.modules, "huggingface_hub.utils",
+        SimpleNamespace(disable_progress_bars=lambda: quiet.append(True)),
     )
 
     embedding_model.install_default_model()
 
     assert seen == [(
         embedding_model.MODEL_ID,
-        {"allow_patterns": embedding_model.MODEL_FILES},
+        {"revision": embedding_model.MODEL_REVISION, "allow_patterns": embedding_model.MODEL_FILES,
+         "local_files_only": False},
     )]
+    assert not earlier.exists() and embedding_model.default_model_is_cached()
+    # Progress bars would only fill the Worker's log.
+    assert quiet == [True]
 
 
 def test_embedding_search_never_requests_network_model_loading(
@@ -370,22 +283,19 @@ def test_embedding_search_never_requests_network_model_loading(
     seen = []
 
     class FakeEncoder:
-        def __init__(self, _model_id, **kwargs):
-            seen.append(kwargs)
-
         def encode(self, values):
             return np.ones((len(values), 2), dtype=float)
+
+    def load_encoder(**kwargs):
+        seen.append(kwargs)
+        return FakeEncoder()
 
     event = MemoryEvent(
         event_id="ev_one", path="topics/one.md", line=1,
         headings=["One"], date="2026-08-16", dates=["2026-08-16"],
         content="remember the local model", refs=[],
     )
-    monkeypatch.setitem(
-        sys.modules,
-        "sentence_transformers",
-        SimpleNamespace(SentenceTransformer=FakeEncoder),
-    )
+    monkeypatch.setattr(embedding, "load_encoder", load_encoder)
     monkeypatch.setattr(embedding, "_default_encoder", None)
     monkeypatch.setattr(embedding.MemoryEmbeddingIndex, "_events", lambda _self: [event])
 

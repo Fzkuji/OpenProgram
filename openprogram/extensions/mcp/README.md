@@ -44,6 +44,7 @@ interface: ``openprogram.interfaces.mcp_server``.
 - **`config.py`** — Config schema + loader for MCP servers
 - **`oauth_flow.py`** — Browser-based OAuth 2.1 PKCE flow plumbing for remote MCP servers
 - **`registry.py`** — Manager for the set of MCP servers attached to this worker
+- **`remote_hub.py`** — Another computer's OpenProgram's MCP hub, as a server of OpenProgram's MCP page
 - **`sampling.py`** — Sampling
 - **`token_storage.py`** — File-backed ``TokenStorage`` for the MCP SDK's ``OAuthClientProvider``,
 

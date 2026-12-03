@@ -757,7 +757,13 @@ test("group layout functions and the persisted center-tab store keep groups cons
   const { useCenterTabs } = await import(
     "../../../lib/tabs/center-tabs-store.ts?compound-main"
   );
-  const migrated = JSON.parse(storageValues.get("centerTabs:main"));
+  // Tab state is written once the commits of a moment are over: each count below ends the moment first.
+  const { flushCenterTabsPersist } = await import("../../../lib/tabs/center-tabs-persistence.ts");
+  const stored = () => {
+    flushCenterTabsPersist();
+    return JSON.parse(storageValues.get("centerTabs:main"));
+  };
+  const migrated = stored();
   assert.deepEqual(Object.keys(migrated).sort(), [
     "activeId",
     "groups",
@@ -799,12 +805,14 @@ test("group layout functions and the persisted center-tab store keep groups cons
     splitWebTabId: null,
     splitRatio: 0.37,
   });
+  flushCenterTabsPersist();
   storageWrites.length = 0;
   assert.equal(useCenterTabs.getState().groupTab("a", "b", 1, "g:new"), true);
   let newlyGroupedState = useCenterTabs.getState();
   assert.deepEqual(newlyGroupedState.groups[0].memberIds, ["b", "a"]);
   assert.equal(newlyGroupedState.activeId, "a", "the selected member activates the new pair immediately");
   assert.equal(newlyGroupedState.splitRatio, 0.5, "a new pair never inherits an old ratio");
+  flushCenterTabsPersist();
   assert.equal(storageWrites.length, 1, "group, activation and ratio persist atomically");
 
   useCenterTabs.setState({
@@ -814,6 +822,7 @@ test("group layout functions and the persisted center-tab store keep groups cons
     splitWebTabId: null,
     splitRatio: 0.44,
   });
+  flushCenterTabsPersist();
   storageWrites.length = 0;
   // The canvas has no pane cap: merging a third tab into a full pair is
   // accepted, the tab joins the group (leaving the top strip) and every member
@@ -833,6 +842,7 @@ test("group layout functions and the persisted center-tab store keep groups cons
       : 1,
     3,
   );
+  flushCenterTabsPersist();
   assert.equal(storageWrites.length, 1, "the merge persists in one write");
 
   useCenterTabs.setState({
@@ -856,6 +866,7 @@ test("group layout functions and the persisted center-tab store keep groups cons
     splitWebTabId: null,
     splitRatio: 0.44,
   });
+  flushCenterTabsPersist();
   storageWrites.length = 0;
   useCenterTabs.getState().setSplitWebTab("w:one");
   let state = useCenterTabs.getState();
@@ -863,6 +874,7 @@ test("group layout functions and the persisted center-tab store keep groups cons
   assert.equal(state.splitWebTabId, "w:one");
   assert.deepEqual(state.groups[0].memberIds, ["s:chat", "w:one"]);
   assert.deepEqual(state.groups[0].visibleIds, ["s:chat", "w:one"]);
+  flushCenterTabsPersist();
   assert.equal(storageWrites.length, 1, "one mutation writes one payload");
   assert.equal(storageWrites[0], "centerTabs:main");
 
@@ -900,7 +912,7 @@ test("group layout functions and the persisted center-tab store keep groups cons
   state = useCenterTabs.getState();
   assert.deepEqual(state.groups[0].memberIds, ["s:chat", "w:one", "w:two"]);
   assert.deepEqual([...state.groups[0].visibleIds].sort(), ["s:chat", "w:one", "w:two"]);
-  let persisted = JSON.parse(storageValues.get("centerTabs:main"));
+  let persisted = stored();
   assert.equal(persisted.groups[0].visibleIds.includes(persisted.groups[0].focusedId), true);
 
   useCenterTabs.getState().closeTab("w:two");
@@ -908,7 +920,7 @@ test("group layout functions and the persisted center-tab store keep groups cons
   state = useCenterTabs.getState();
   assert.deepEqual(state.groups, [], "a one-member group dissolves after close");
   assert.equal(state.splitWebTabId, null, "closing the split web member clears split state");
-  persisted = JSON.parse(storageValues.get("centerTabs:main"));
+  persisted = stored();
   assert.deepEqual(persisted.groups, []);
   assert.equal(persisted.splitWebTabId, null);
 
@@ -958,6 +970,7 @@ test("group layout functions and the persisted center-tab store keep groups cons
     false,
   );
 
+  flushCenterTabsPersist();
   const mainPayload = storageValues.get("centerTabs:main");
   window.openprogramDesktop.windowId = "secondary";
   const { useCenterTabs: secondaryTabs } = await import(
@@ -965,6 +978,7 @@ test("group layout functions and the persisted center-tab store keep groups cons
   );
   assert.deepEqual(secondaryTabs.getState().tabs, []);
   secondaryTabs.getState().openNewTabPage();
+  flushCenterTabsPersist();
   assert.equal(storageValues.get("centerTabs:main"), mainPayload);
   assert.equal(JSON.parse(storageValues.get("centerTabs:secondary")).tabs.length, 1);
   assert.equal(

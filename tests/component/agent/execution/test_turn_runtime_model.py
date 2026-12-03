@@ -7,9 +7,9 @@ import asyncio
 import pytest
 
 from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.context.session_database import SessionDB
-from openprogram.runtime.agent.call_state import _current_runtime
+from openprogram.runtime.agent.scopes.state import _current_runtime
 
 
 @pytest.mark.parametrize("selection", ["override", "session", "snapshot", "profile"])
@@ -115,7 +115,7 @@ def selected_turn(tmp_path, monkeypatch):
     from openprogram.runtime.conversation import turn_runtime as dispatcher
     from openprogram.runtime.conversation.session_settings import session_model
     from openprogram.runtime.context.session_database import SessionDB
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
 
     db = SessionDB(tmp_path / "sessions")
     db.create_session("chat", "main", source="test")
@@ -216,7 +216,7 @@ def test_gui_public_wrapper_propagates_selected_runtime_to_subprocess(
     from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings
     from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_agentic_runtime_block
     from openprogram.models.providers.types import AgentTool
-    from openprogram.runtime.agent.call_state import _current_runtime
+    from openprogram.runtime.agent.scopes.state import _current_runtime
     from openprogram.runtime.conversation import process_runner
 
     db, req = selected_turn

@@ -52,7 +52,7 @@ class ConversationSessionFacts(SessionFacts):
     def _turn_branch(session_id: str) -> dict:
         """The branch of the turn running here, when it is in this conversation:
         a grant it records belongs to that branch, not to the selected one."""
-        from openprogram.runtime.agent.turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         req = get_turn_request()
         branch = getattr(req, "branch_id", None) if getattr(req, "session_id", None) == session_id else None
         return {"branch_id": branch} if branch else {}

@@ -16,6 +16,7 @@ const web = dirname(fileURLToPath(new URL('../../../package.json', import.meta.u
 const dir = scratchDir(web, 'sessions-remount');
 const stubs = {
   'next/navigation': 'export const usePathname=()=>"/s/a"; export const useRouter=()=>({push(){},replace(){}});',
+  '@/lib/nav/use-app-router': 'export const useAppRouter=()=>({push(){},replace(){}});',
   '../use-window-globals': 'export const useCurrentSessionId=()=>{ globalThis.listRenders.count+=1; return "a"; };',
   '@/lib/net/ws/ws-request': 'export const replies={count:0,projects:[]}; export async function wsRequest(){ replies.count+=1; return {projects: replies.projects.map((p)=>({...p}))}; } export const wsFire=()=>{}; export const wsListen=()=>()=>{};',
 };

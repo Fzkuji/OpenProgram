@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from openprogram.interfaces.server.transcript.blocks import project_blocks
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY
 from openprogram.runtime.conversation.turn_runtime import stream_tap
 from openprogram.runtime.conversation.turn_runtime.stream_tap import final_blocks, make_stream_tap

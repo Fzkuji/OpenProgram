@@ -129,15 +129,30 @@ class Follower:
         return changed, (activity if moved else None)
 
     def _removals(self) -> bool:
-        """Archive here what the apps archived or deleted (``app_removals``)."""
+        """Flush deferred outbound archives, then archive here what the apps archived or deleted."""
+        store = self.store or _default_store()
+        try:
+            app_removals.flush_pending_outbound(
+                store=store,
+                codex_home=self.codex_home,
+                claude_app=self.claude_app,
+                claude_homes=self.claude_homes,
+                dsh_home=self.dsh_home,
+                antigravity_homes=self.antigravity_homes,
+            )
+        except Exception:  # noqa: BLE001 - tried again on the next full pass
+            _log.debug("pending outbound archive flush failed", exc_info=True)
         by_agent: dict[str, set[str]] = {}
         for item in self._listed:
             by_agent.setdefault(item.agent, set()).add(item.id)
         verdicts = {agent: app_removals.listed(by_agent.get(agent, set()))
-                    for agent in (DEEPSEEK_HARNESS, ANTIGRAVITY, CURSOR, HERMES)}
+                    for agent in (DEEPSEEK_HARNESS, CURSOR, HERMES)}
+        verdicts[ANTIGRAVITY] = app_removals.marked(
+            by_agent.get(ANTIGRAVITY, set()), antigravity.archived_ids(self.antigravity_homes)
+        )
         verdicts[CLAUDE_CODE] = app_removals.marked(by_agent.get(CLAUDE_CODE, set()), set(app_sync.claude_archived))
         verdicts[CODEX] = app_removals.marked(self._codex_ids, codex_threads.archived_ids(self.codex_home))
-        return app_removals.follow(self.store or _default_store(), self.ledger_root, verdicts)
+        return app_removals.follow(store, self.ledger_root, verdicts)
 
     def _claude_apps(self, everything: bool) -> bool:
         found = app_sync.items(claude_app=self.claude_app, claude_homes=self.claude_homes, dsh_home=self.dsh_home,

@@ -1,8 +1,8 @@
 """Claude Science: its daemon restarted with ``ANTHROPIC_BASE_URL`` on the gateway.
 
 After yetone/magpie ``internal/agent/claudescience.go`` (MIT License,
-Copyright (c) yetone); the gateway side is ``gateway/science.py``. magpie's
-WSL hosts (``claudescience_wsl.go``) are not ported.
+Copyright (c) yetone); the gateway side is ``gateway/science.py``, the
+daemons in WSL distros ``claude_science_wsl.py`` (``claudescience_wsl.go``).
 
 Claude Science is Anthropic's research app ("operon" inside): a daemon,
 ``claude-science``, that serves its UI on localhost, and a window that shows
@@ -12,11 +12,17 @@ Messages API at its environment's ``ANTHROPIC_BASE_URL`` (https, or http on a
 loopback address) and has no setting for it, so OpenProgram connects it by
 starting the daemon itself with that variable set to the gateway — ``stop``,
 then ``serve --detached --no-browser``, on the port it was on — and nothing
-else: no variable set for the user, no file of its written. Disconnecting
-restarts it without the variable. The app still needs its own Claude sign-in,
-which it sends as its bearer and the gateway never passes on: the address it
-is given carries its own key (``Agent.path_keyed``), so its bearer is neither
-checked nor used, and each turn goes upstream with OpenProgram's provider key.
+else: no variable set for the user, no file of its written. A connect always
+restarts it (a session running in it is cut off), but for the daemon
+OpenProgram started already on this address. Disconnecting restarts it
+without the variable. The app still needs its own Claude sign-in, which it
+sends as its bearer and the gateway never passes on: the address it is given
+carries its own key (``Agent.path_keyed``), so its bearer is neither checked
+nor used, and each turn goes upstream with OpenProgram's provider key. Its
+model menu lists the models picked for it in its row's Models field
+(``model_rows.listed``), every enabled one while none is; the row also gives
+the command that starts the daemon on the gateway from a shell
+(:func:`science_launch`, magpie ``ScienceLaunch``).
 
 The daemon lives till it is stopped or the computer restarts, so while it is
 connected OpenProgram starts it again when it isn't running (:func:`keep_once`,
@@ -28,9 +34,12 @@ daemon back in place of one it didn't start, and of its own once the app
 updated past it, but only while no session runs in it, and never one a
 service manager keeps (it would come back at once); the row says so meanwhile.
 
-OpenProgram's record of the connection is ``claude-science.json`` in its
-gateway folder (the address the daemon is given); the daemon it started
-(pid, port) is noted beside it in ``claude-science.daemon.json``.
+Where a daemon runs is a :class:`Host` (magpie ``scienceHost``): this
+machine's (:func:`here`), or a WSL distro's, which OpenProgram on Windows runs
+through ``wsl.exe``. OpenProgram's record of the connection is
+``claude-science.json`` in its gateway folder (the address the daemon is
+given); the daemon it started (pid, port) is noted beside it in
+``claude-science.daemon.json``.
 """
 from __future__ import annotations
 
@@ -44,7 +53,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .base import Agent, Field, Wiring, Write
 
@@ -60,7 +69,7 @@ WAIT = 30.0
 #: before it leaves the other running: one the user keeps putting back is theirs.
 RETAKES = 3
 
-_mu = threading.Lock()  # one start or stop of the daemon at a time
+_mu = threading.Lock()  # one start or stop of this machine's daemon at a time
 
 
 def find_science(home: Optional[Path] = None) -> str:
@@ -166,168 +175,12 @@ class ScienceError(Exception):
     pass
 
 
-def lock() -> Optional[Status]:
-    """The daemon running as its lock file says (``operon.lock``), ``None`` when
-    there is none. Read where status would take seconds (a 130 MB Bun build)."""
-    try:
-        data = json.loads((science_dir() / "operon.lock").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    status = Status.of(data)
-    if not status.pid:
-        return None
-    status.running = True
-    return status
-
-
-def state(bin_: str) -> Status:
-    try:
-        out = run(bin_, "", "status")
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ScienceError(f"claude-science status: {exc}") from exc
-    try:
-        return Status.of(json.loads(out or b"null"))
-    except ValueError as exc:
-        raise ScienceError(f"claude-science status said {out.decode(errors='replace').strip()!r}: {exc}") from exc
-
-
-# OpenProgram's notes
-
-def mark_path() -> Path:
-    """The connection's record: the address the daemon is given (the engine writes it)."""
-    from ..keys import gateway_dir
-    return gateway_dir() / "claude-science.json"
-
-
-def daemon_path() -> Path:
-    """The daemon OpenProgram started on the gateway: its address, pid and port."""
-    from ..keys import gateway_dir
-    return gateway_dir() / "claude-science.daemon.json"
-
-
-def read_daemon() -> Optional[dict[str, Any]]:
-    try:
-        data = json.loads(daemon_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None if not daemon_path().exists() else {}
-    return data if isinstance(data, dict) else {}
-
-
-def write_daemon(url: str, status: Status) -> None:
-    # the address carries the agent's key: only its owner may read it
-    from ..edit import write_atomic
-    write_atomic(daemon_path(), json.dumps({"url": url, "pid": status.pid, "port": status.port}), keep_mode=False)
-
-
-def gateway_url() -> str:
-    """The address the daemon is given now: the one the engine recorded, ``""`` when off."""
-    try:
-        data = json.loads(mark_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    return str(data.get("url") or "") if isinstance(data, dict) else ""
-
-
-# Starting and stopping
-
-def restart(bin_: str, gw: str, start: bool = True, was: Optional[Status] = None) -> Status:
-    """Stop the daemon when it runs and start it on ``gw`` (``""``: without
-    the variable), on the port it was on; only stop it for not ``start``.
-    ``was`` is its status just asked, else it is asked."""
-    was = was or state(bin_)
-    if was.running:
-        try:
-            run(bin_, "", "stop")
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise ScienceError(f"claude-science stop: {exc}") from exc
-    if not start:
-        return Status()
-    return serve(bin_, gw, was.port)
-
-
-def serve(bin_: str, gw: str, port: int) -> Status:
-    """Start the daemon on ``gw`` (``""``: without the variable), on ``port``
-    when it isn't 0, and wait till status says it runs."""
-    args = ["serve", "--detached", "--no-browser"]
-    if port > 0:
-        args += ["--port", str(port)]
-    try:
-        run(bin_, gw, *args)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ScienceError(f"claude-science serve: {exc}") from exc
-    deadline = time.monotonic() + WAIT
-    while True:
-        try:
-            status = state(bin_)
-            if status.running:
-                return status
-        except ScienceError:
-            pass
-        if time.monotonic() > deadline:
-            raise ScienceError("claude-science serve: its daemon isn't running (see claude-science logs)")
-        time.sleep(WAIT / 60)
-
-
-def on(connected: bool, gw: str = "") -> None:
-    """Connected: the daemon restarted on the gateway at ``gw``, and noted;
-    off: restarted without the variable, when it ran, and the note dropped."""
-    with _mu:
-        bin_ = science_bin()
-        if not connected:
-            if read_daemon() is not None and bin_:
-                if state(bin_).running:
-                    restart(bin_, "", True)
-            daemon_path().unlink(missing_ok=True)
-            return
-        if not bin_:
-            raise ScienceError(f"{NAME} isn't installed (no claude-science found)")
-        # the daemon OpenProgram started, on this gateway, is left running
-        note = read_daemon()
-        status = state(bin_)
-        if note and note.get("url") == gw and status.running and status.pid == note.get("pid"):
-            return
-        # a session running in the daemon would be cut off: it is left as it
-        # is, noted as not OpenProgram's, and the keeper puts OpenProgram's in
-        # its place once no session runs in it, as it does for any other
-        if status.running and not status.idle():
-            write_daemon(gw, Status(port=status.port))
-            return
-        write_daemon(gw, restart(bin_, gw, True, was=status))
-
-
-def _on_route(_folder: Path, connected: bool, _record: dict[str, Any]) -> None:
-    from .engine import AgentConfigError
-    try:
-        on(connected, gateway_url() if connected else "")
-    except ScienceError as exc:
-        raise AgentConfigError(str(exc)) from exc
-
-
-def check() -> str:
-    """What of the wiring is gone, by the daemon's lock file: a daemon running
-    that OpenProgram didn't start (the window, opened while none ran, starts
-    its own), or one started for the gateway's old address. One not running
-    is no drift: the keeper starts it."""
-    note = read_daemon()
-    gw = gateway_url()
-    if note is None or not gw:
-        return ""
-    running = lock()
-    if running is None:
-        return ""
-    if running.pid != note.get("pid"):
-        return (f"{NAME}'s daemon (pid {running.pid}) was started without OpenProgram's gateway (its window "
-                "starts its own when none runs); OpenProgram starts its own in its place once no session runs in it")
-    if note.get("url") != gw:
-        # the address carries the agent's key: it is never shown
-        return f"{NAME}'s daemon was started for the gateway's earlier address"
-    return ""
-
-
-# The keeper
-
 @dataclass
-class _Keeper:
+class Keeper:
+    """What the keeper saw of a host: the lock's pid when it last asked
+    status, and when; the program's version by its size and time; the times
+    it put its daemon in place of another (magpie ``scienceKeeper``)."""
+
     asked: float = 0.0
     lock_pid: int = 0
     bin: str = ""
@@ -337,27 +190,8 @@ class _Keeper:
     retook: list[float] = field(default_factory=list)
 
 
-_keep = _Keeper()
-
-
-def version(bin_: str) -> str:
-    """The version of the program at ``bin_``, ``""`` unknown, asked again only
-    when the file changed (the app updated)."""
-    try:
-        info = os.stat(bin_)
-    except OSError:
-        return ""
-    if _keep.bin == bin_ and _keep.bin_size == info.st_size and _keep.bin_time == info.st_mtime:
-        return _keep.version
-    try:
-        out = run(bin_, "", "--version").decode(errors="replace")
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    # "claude-science 0.1.72 (release, public)"
-    words = out.split()
-    _keep.bin, _keep.bin_size, _keep.bin_time = bin_, info.st_size, info.st_mtime
-    _keep.version = words[1] if len(words) > 1 else ""
-    return _keep.version
+_Keeper = Keeper  # the name the tests reset this machine's keeper by
+_keep = Keeper()
 
 
 def older_version(a: str, b: str) -> bool:
@@ -374,94 +208,420 @@ def older_version(a: str, b: str) -> bool:
     return False
 
 
+def shown(gw: str) -> str:
+    """A daemon's address as it is said: never with the key it carries."""
+    at = gw.find("/gateway/agent/")
+    return gw[:at] if at >= 0 else gw
+
+
+@dataclass
+class Host:
+    """Where a Claude Science daemon runs (magpie ``scienceHost``): this
+    machine (:func:`here`), or a WSL distro (``claude_science_wsl.py``)."""
+
+    id: str
+    bin: Callable[[], str]
+    """Its program, ``""`` when it isn't installed."""
+    run: Callable[..., bytes]
+    """``run(bin, gw, *args)``: the program run with ``args``, a serve with the
+    variable set to ``gw`` (``""``: without it); what it printed."""
+    dir: Callable[[], Path]
+    """The daemon's data folder as OpenProgram opens it."""
+    stat: Callable[[str], os.stat_result]
+    """The program's file, for its version (asked again only when it changed)."""
+    mark: Callable[[], Path]
+    """The engine's record of the connection: the address the daemon is given."""
+    note: Callable[[], Path]
+    """OpenProgram's note of the daemon it started: its address, pid and port."""
+    keeper: Callable[[], Keeper]
+    mu: threading.Lock
+    ready: Optional[Callable[[], None]] = None
+    """Readies the way to the gateway before the daemon is started on it,
+    and on each look of the keeper's while connected (the relay in a distro
+    under NAT); raises :class:`ScienceError`."""
+    unready: Optional[Callable[[], None]] = None
+    """Takes that way down again (disconnect)."""
+    note_extra: dict[str, Any] = field(default_factory=dict)
+    """Kept in the note beside the daemon (a distro's facts, for its row)."""
+
+    # what it runs
+
+    def lock(self) -> Optional[Status]:
+        """The daemon running as its lock file says (``operon.lock``), ``None``
+        when there is none. Read where status would take seconds (a 130 MB
+        Bun build)."""
+        try:
+            data = json.loads((self.dir() / "operon.lock").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        status = Status.of(data)
+        if not status.pid:
+            return None
+        status.running = True
+        return status
+
+    def state(self, bin_: str) -> Status:
+        try:
+            out = self.run(bin_, "", "status")
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ScienceError(f"claude-science status: {exc}") from exc
+        try:
+            return Status.of(json.loads(out or b"null"))
+        except ValueError as exc:
+            said = out.decode(errors="replace").strip()
+            raise ScienceError(f"claude-science status said {said!r}: {exc}") from exc
+
+    # OpenProgram's notes
+
+    def read_daemon(self) -> Optional[dict[str, Any]]:
+        try:
+            data = json.loads(self.note().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None if not self.note().exists() else {}
+        return data if isinstance(data, dict) else {}
+
+    def write_daemon(self, url: str, status: Status) -> None:
+        # the address carries the agent's key: only its owner may read it
+        from ..edit import write_atomic
+        data = {"url": url, "pid": status.pid, "port": status.port, **self.note_extra}
+        write_atomic(self.note(), json.dumps(data), keep_mode=False)
+
+    def gateway_url(self) -> str:
+        """The address the daemon is given now: the one the engine recorded, ``""`` when off."""
+        try:
+            data = json.loads(self.mark().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        return str(data.get("url") or "") if isinstance(data, dict) else ""
+
+    def wired(self) -> bool:
+        return bool(self.gateway_url())
+
+    # starting and stopping
+
+    def restart(self, bin_: str, gw: str, start: bool = True, was: Optional[Status] = None) -> Status:
+        """Stop the daemon when it runs and start it on ``gw`` (``""``: without
+        the variable), on the port it was on; only stop it for not ``start``.
+        ``was`` is its status just asked, else it is asked."""
+        was = was or self.state(bin_)
+        if was.running:
+            try:
+                self.run(bin_, "", "stop")
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise ScienceError(f"claude-science stop: {exc}") from exc
+        if not start:
+            return Status()
+        return self.serve(bin_, gw, was.port)
+
+    def serve(self, bin_: str, gw: str, port: int) -> Status:
+        """Start the daemon on ``gw`` (``""``: without the variable), on ``port``
+        when it isn't 0, and wait till status says it runs."""
+        if gw and self.ready is not None:
+            self.ready()
+        args = ["serve", "--detached", "--no-browser"]
+        if port > 0:
+            args += ["--port", str(port)]
+        try:
+            self.run(bin_, gw, *args)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ScienceError(f"claude-science serve: {exc}") from exc
+        deadline = time.monotonic() + WAIT
+        while True:
+            try:
+                status = self.state(bin_)
+                if status.running:
+                    return status
+            except ScienceError:
+                pass
+            if time.monotonic() > deadline:
+                raise ScienceError("claude-science serve: its daemon isn't running (see claude-science logs)")
+            time.sleep(WAIT / 60)
+
+    def on(self, connected: bool, gw: str = "") -> None:
+        """Connected: the daemon restarted on the gateway at ``gw``, and noted
+        (a session running in it is cut off); off: restarted without the
+        variable, when it ran, and the note dropped."""
+        with self.mu:
+            bin_ = self.bin()
+            if not connected:
+                if self.read_daemon() is not None and bin_:
+                    if self.state(bin_).running:
+                        self.restart(bin_, "", True)
+                self.note().unlink(missing_ok=True)
+                if self.unready is not None:
+                    self.unready()
+                return
+            if not bin_:
+                raise ScienceError(f"{NAME} isn't installed (no claude-science found)")
+            # the daemon OpenProgram started, on this gateway, is left running
+            note = self.read_daemon()
+            status = self.state(bin_)
+            if note and note.get("url") == gw and status.running and status.pid == note.get("pid"):
+                if self.ready is not None:
+                    self.ready()
+                return
+            self.write_daemon(gw, self.restart(bin_, gw, True, was=status))
+
+    def check(self) -> str:
+        """What of the wiring is gone, by the daemon's lock file: a daemon
+        running that OpenProgram didn't start (the window, opened while none
+        ran, starts its own), or one started for the gateway's old address.
+        One not running is no drift: the keeper starts it."""
+        note = self.read_daemon()
+        gw = self.gateway_url()
+        if note is None or not gw:
+            return ""
+        running = self.lock()
+        if running is None:
+            return ""
+        if running.pid != note.get("pid"):
+            return (f"{NAME}'s daemon (pid {running.pid}) was started without OpenProgram's gateway (its window "
+                    "starts its own when none runs); OpenProgram starts its own in its place once no session runs in it")
+        if note.get("url") != gw:
+            # the address carries the agent's key: it is never shown
+            return f"{NAME}'s daemon was started for the gateway at {shown(str(note.get('url') or ''))}"
+        return ""
+
+    # the keeper
+
+    def version(self, bin_: str) -> str:
+        """The version of the program at ``bin_``, ``""`` unknown, asked again
+        only when the file changed (the app updated)."""
+        try:
+            info = self.stat(bin_)
+        except OSError:
+            return ""
+        keep = self.keeper()
+        if keep.bin == bin_ and keep.bin_size == info.st_size and keep.bin_time == info.st_mtime:
+            return keep.version
+        try:
+            out = self.run(bin_, "", "--version").decode(errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        # "claude-science 0.1.72 (release, public)"
+        words = out.split()
+        keep.bin, keep.bin_size, keep.bin_time = bin_, info.st_size, info.st_mtime
+        keep.version = words[1] if len(words) > 1 else ""
+        return keep.version
+
+    def stale(self, bin_: str, status: Status, note: dict[str, Any], gw: str) -> str:
+        """Why the daemon running isn't the one OpenProgram keeps, ``""`` when it is."""
+        if status.pid != note.get("pid"):
+            return f"pid {status.pid} isn't the one OpenProgram started"
+        if note.get("url") != gw:
+            return "it was started for the gateway at " + shown(str(note.get("url") or ""))
+        installed = self.version(bin_)
+        if installed and older_version(status.version, installed):
+            return f"it runs {status.version} and {installed} is installed"
+        return ""
+
+    def keep_once(self) -> None:
+        """Start the daemon on the gateway, while connected, when it isn't
+        running, and in place of one OpenProgram didn't start or that is
+        older than the program installed, once no session runs in it (magpie
+        ``KeepClaudeScience``). It reads the lock file and asks status only
+        when the lock's pid changed or a minute went by."""
+        gw = self.gateway_url()
+        if not gw:
+            return
+        with self.mu:
+            bin_ = self.bin()
+            if not bin_:
+                return
+            keep = self.keeper()
+            running = self.lock()
+            lock_pid = running.pid if running else 0
+            if lock_pid == keep.lock_pid and time.monotonic() - keep.asked < 60:
+                return
+            try:
+                status = self.state(bin_)
+            except ScienceError:
+                return
+            finally:
+                keep.asked, keep.lock_pid = time.monotonic(), lock_pid
+            note = self.read_daemon() or {}
+            port = int(note.get("port") or 0)
+            if status.running:
+                why = self.stale(bin_, status, note, gw)
+                # a session running in it would be cut off; a service would
+                # start it again without the variable
+                if not why or not status.idle() or status.kept():
+                    if not why and self.ready is not None:
+                        # its way to the gateway, gone with a restart of WSL's
+                        # VM that the daemon came back from
+                        try:
+                            self.ready()
+                        except ScienceError as exc:
+                            _log.info("%s (%s): %s", NAME, self.id, exc)
+                    return
+                now = time.monotonic()
+                keep.retook = [t for t in keep.retook if now - t < 3600]
+                if len(keep.retook) >= RETAKES:
+                    return
+                keep.retook.append(now)
+                _log.info("%s (%s): starting its daemon on OpenProgram's gateway again: %s", NAME, self.id, why)
+                try:
+                    self.run(bin_, "", "stop")
+                except (OSError, subprocess.SubprocessError) as exc:
+                    _log.info("%s (%s): claude-science stop: %s", NAME, self.id, exc)
+                    return
+                port = status.port
+            try:
+                status = self.serve(bin_, gw, port)
+            except ScienceError as exc:
+                _log.info("%s (%s): starting its daemon on OpenProgram's gateway: %s", NAME, self.id, exc)
+                return
+            keep.lock_pid = status.pid
+            self.write_daemon(gw, status)
+
+
+# This machine's
+
+def mark_path() -> Path:
+    """The connection's record: the address the daemon is given (the engine writes it)."""
+    from ..keys import gateway_dir
+    return gateway_dir() / "claude-science.json"
+
+
+def daemon_path() -> Path:
+    """The daemon OpenProgram started on the gateway: its address, pid and port."""
+    from ..keys import gateway_dir
+    return gateway_dir() / "claude-science.daemon.json"
+
+
+def here() -> Host:
+    """This machine's Claude Science; each piece looked up as it is used, so
+    tests replace them on the module."""
+    return Host(
+        id=ID, bin=lambda: science_bin(), run=lambda bin_, gw, *args: run(bin_, gw, *args),
+        dir=lambda: science_dir(), stat=os.stat, mark=lambda: mark_path(), note=lambda: daemon_path(),
+        keeper=lambda: _keep, mu=_mu,
+    )
+
+
+def lock() -> Optional[Status]:
+    return here().lock()
+
+
+def state(bin_: str) -> Status:
+    return here().state(bin_)
+
+
+def read_daemon() -> Optional[dict[str, Any]]:
+    return here().read_daemon()
+
+
+def write_daemon(url: str, status: Status) -> None:
+    here().write_daemon(url, status)
+
+
+def gateway_url() -> str:
+    return here().gateway_url()
+
+
+def restart(bin_: str, gw: str, start: bool = True, was: Optional[Status] = None) -> Status:
+    return here().restart(bin_, gw, start, was)
+
+
+def serve(bin_: str, gw: str, port: int) -> Status:
+    return here().serve(bin_, gw, port)
+
+
+def on(connected: bool, gw: str = "") -> None:
+    here().on(connected, gw)
+
+
+def check() -> str:
+    return here().check()
+
+
+def version(bin_: str) -> str:
+    return here().version(bin_)
+
+
 def stale(bin_: str, status: Status, note: dict[str, Any], gw: str) -> str:
-    """Why the daemon running isn't the one OpenProgram keeps, ``""`` when it is."""
-    if status.pid != note.get("pid"):
-        return f"pid {status.pid} isn't the one OpenProgram started"
-    if note.get("url") != gw:
-        return "it was started for the gateway's earlier address"
-    installed = version(bin_)
-    if installed and older_version(status.version, installed):
-        return f"it runs {status.version} and {installed} is installed"
-    return ""
+    return here().stale(bin_, status, note, gw)
 
 
 def keep_once() -> None:
-    """Start the daemon on the gateway, while connected, when it isn't
-    running, and in place of one OpenProgram didn't start or that is older
-    than the program installed, once no session runs in it (magpie
-    ``KeepClaudeScience``). It reads the lock file and asks status only when
-    the lock's pid changed or a minute went by."""
-    gw = gateway_url()
-    if not gw:
-        return
-    with _mu:
-        bin_ = science_bin()
-        if not bin_:
-            return
-        running = lock()
-        lock_pid = running.pid if running else 0
-        if lock_pid == _keep.lock_pid and time.monotonic() - _keep.asked < 60:
-            return
-        try:
-            status = state(bin_)
-        except ScienceError:
-            return
-        finally:
-            _keep.asked, _keep.lock_pid = time.monotonic(), lock_pid
-        note = read_daemon() or {}
-        port = int(note.get("port") or 0)
-        if status.running:
-            why = stale(bin_, status, note, gw)
-            # a session running in it would be cut off; a service would
-            # start it again without the variable
-            if not why or not status.idle() or status.kept():
-                return
-            now = time.monotonic()
-            _keep.retook = [t for t in _keep.retook if now - t < 3600]
-            if len(_keep.retook) >= RETAKES:
-                return
-            _keep.retook.append(now)
-            _log.info("%s: starting its daemon on OpenProgram's gateway again: %s", NAME, why)
-            try:
-                run(bin_, "", "stop")
-            except (OSError, subprocess.SubprocessError) as exc:
-                _log.info("%s: claude-science stop: %s", NAME, exc)
-                return
-            port = status.port
-        try:
-            status = serve(bin_, gw, port)
-        except ScienceError as exc:
-            _log.info("%s: starting its daemon on OpenProgram's gateway: %s", NAME, exc)
-            return
-        _keep.lock_pid = status.pid
-        write_daemon(gw, status)
+    here().keep_once()
 
 
-def _wire(at: Wiring) -> list[Write]:
-    if not science_bin():
+def science_launch(bin_: str, gw: str, windows: Optional[bool] = None) -> str:
+    """The command that starts the daemon at ``bin_`` on the gateway at
+    ``gw``, in the shell of this system (magpie ``ScienceLaunch``):
+    PowerShell's on Windows, a POSIX shell's elsewhere."""
+    if windows if windows is not None else sys.platform == "win32":
+        q = "& '" + bin_.replace("'", "''") + "'"
+        return f'{q} stop; $env:{VAR}="{gw}"; {q} serve --detached'
+    q = "'" + bin_.replace("'", "'\\''") + "'"
+    return f"{q} stop; {VAR}={gw} {q} serve --detached"
+
+
+# The row
+
+def wire_for(host: Host, address: Callable[[Wiring], str]) -> Callable[[Wiring], list[Write]]:
+    """What connecting ``host`` writes: the engine's record of the address
+    ``address`` gives its daemon."""
+    def wire(at: Wiring) -> list[Write]:
+        if not host.bin():
+            from .engine import AgentConfigError
+            raise AgentConfigError(f"{NAME} isn't installed (no claude-science found)")
+        return [Write(host.mark(), "json", sets={"url": address(at)})]
+    return wire
+
+
+def route_for(host: Host) -> Callable[[Path, bool, dict[str, Any]], None]:
+    """The daemon restarted on the gateway once the record is written, or without it once it is gone."""
+    def on_route(_folder: Path, connected: bool, _record: dict[str, Any]) -> None:
         from .engine import AgentConfigError
-        raise AgentConfigError(f"{NAME} isn't installed (no claude-science found)")
-    return [Write(mark_path(), "json", sets={"url": at.base("anthropic")})]
+        try:
+            host.on(connected, host.gateway_url() if connected else "")
+        except ScienceError as exc:
+            raise AgentConfigError(str(exc)) from exc
+    return on_route
 
 
-def _notice() -> str:
-    why = check()
-    if why:
-        return why
-    return (f"{NAME}'s daemon runs on OpenProgram's gateway: open {NAME} again (reload its window if it is "
-            "open). It still needs you signed in with your Claude account, which OpenProgram never sends on; "
-            "pick a model in its model menu (it lists OpenProgram's).")
+def notice_for(host: Host) -> Callable[[], str]:
+    def notice() -> str:
+        why = host.check()
+        if why:
+            return why
+        return (f"OpenProgram restarted {NAME}'s daemon with {VAR} set to its gateway (a session running in it "
+                f"was cut off): open {NAME} again (reload its window if it is open). It still needs you signed in "
+                "with your Claude account, which OpenProgram never sends on; pick a model of OpenProgram's in its "
+                "model menu (the models picked in its row's Models, every enabled one while none is).")
+    return notice
+
+
+def _launch(at: Wiring) -> str:
+    bin_ = science_bin()
+    gw = gateway_url()
+    return science_launch(bin_, gw) if bin_ and gw else ""
+
+
+#: What connecting it does, on its provider choice (magpie's ``Option.Note``).
+PROVIDER_NOTE = ("OpenProgram restarts its daemon with ANTHROPIC_BASE_URL set to the gateway; "
+                 "a session running in it is cut off")
 
 
 def agent() -> Agent:
+    from .model_rows import listed_field, provider_field
+    host = here()
     return Agent(
         id=ID, name=NAME, icon="anthropic", aliases=("operon", "science"), kind="app",
         protocol="anthropic", detect=lambda: bool(science_bin()), path=mark_path,
         # its picker lists the gateway's /v1/models as it is shown them
-        # (gateway/science.py); the model picked here is the one it is served
-        # until it picks one itself
-        fields=[Field("model", "Model")],
-        named_key=True, path_keyed=True, wire=_wire, on_route=_on_route, notice=_notice,
-        keep=keep_once,
+        # (gateway/science.py): the models picked in Models, which the row's
+        # Models button picks (magpie ListsModels); the model picked here is
+        # the one it is served until it picks one itself
+        fields=[Field("model", "Model"), listed_field(), provider_field(PROVIDER_NOTE)],
+        named_key=True, path_keyed=True, wire=wire_for(host, lambda at: at.base("anthropic")),
+        on_route=route_for(host), notice=notice_for(host), keep=keep_once, launch=_launch,
     )
+
+
+def extra_agents() -> list[Agent]:
+    """Its rows in the running WSL distros that have it (Windows only)."""
+    from .claude_science_wsl import agents
+    return agents()

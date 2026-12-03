@@ -14,6 +14,7 @@ registerHooks({
     const stubs = {
       "next/navigation": "export const usePathname = () => globalThis.reopenRouteHook(); export const useRouter = () => globalThis.reopenRouter;",
       "@/lib/external-libs": "export const externalLibsReady = async () => {};",
+      "@/lib/nav/use-app-router": "export const useAppRouter = () => globalThis.reopenRouter;",
     };
     if (specifier in stubs) return { url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}`, shortCircuit: true };
     if (specifier.endsWith(".module.css")) return { url: "data:text/javascript,export default {}", shortCircuit: true };

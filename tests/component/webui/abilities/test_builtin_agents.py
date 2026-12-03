@@ -362,3 +362,26 @@ def test_builtin_text_does_not_promise_what_wakes_do_not_do():
                for prompt in prompts if prompt)
     chief = module.builtin("chief-of-staff")
     assert "once a day" not in chief["description"] and "每天" not in chief["description_zh"]
+
+
+def test_untouched_builtins_follow_the_window_language_and_edited_ones_stay(tmp_path, monkeypatch):
+    monkeypatch.setattr(manager, "_state_root", lambda: tmp_path)
+    from openprogram.runtime.agent_registry.builtin_agents import BUILTIN_IDS, builtin, create_builtin_agents
+    create_builtin_agents()
+    manager.update("utility", {"name": "My helper"})
+    manager.update("planner", {"description": "Mine."})
+    app = FastAPI()
+    agents.register(app)
+    with TestClient(app) as client:
+        rewritten = client.post("/api/agents/builtin-language", json={"language": "zh"}).json()["rewritten"]
+        assert set(rewritten) == set(BUILTIN_IDS) - {"planner"}
+        decision = manager.get("decision")
+        assert (decision.name, decision.description) == (builtin("decision")["name_zh"], builtin("decision")["description_zh"])
+        # An owner's name stays while the rest follows; an edited Agent stays whole.
+        assert manager.get("utility").name == "My helper"
+        assert manager.get("utility").description == builtin("utility")["description_zh"]
+        assert manager.get("planner").description == "Mine."
+        assert client.post("/api/agents/builtin-language", json={"language": "zh"}).json()["rewritten"] == []
+        assert "decision" in client.post("/api/agents/builtin-language", json={"language": "en"}).json()["rewritten"]
+        assert manager.get("decision").name == "Decision"
+        assert client.post("/api/agents/builtin-language", json={"language": "fr"}).status_code == 400

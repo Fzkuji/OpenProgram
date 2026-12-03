@@ -162,4 +162,29 @@ def register(app):
         except (OSError, RuntimeError):
             return _error(DocumentHistoryError("document restore could not be confirmed", "RECOVERY_REQUIRED"))
 
+    @router.get("/api/documents/office-preview")
+    async def get_office_preview(path: str, project_id: str = "", session_id: str = ""):
+        def load_preview():
+            if project_id:
+                target, _ = resolve_document(project_id, path)
+            else:
+                from openprogram.state import attachments
+                target = attachments.resolve_session_attachment(
+                    path, session_id or None, attachments.readable_roots(session_id or None),
+                    allow_missing=True,
+                )
+                if target is None:
+                    raise HTTPException(status_code=403, detail="path not allowed")
+            from .office_fallback import extract_office_preview
+            return extract_office_preview(target)
+        try:
+            return JSONResponse(await asyncio.to_thread(load_preview), headers={"Cache-Control": "no-store"})
+        except DocumentHistoryError as exc:
+            return _error(exc)
+        except Exception as exc:
+            from .office_fallback import OfficeFallbackError
+            if isinstance(exc, OfficeFallbackError):
+                raise HTTPException(status_code=exc.status_code, detail=str(exc))
+            raise
+
     app.include_router(router)

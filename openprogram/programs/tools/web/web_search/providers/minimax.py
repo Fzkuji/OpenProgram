@@ -8,9 +8,8 @@ endpoints exist — global (``api.minimax.io``) and CN
 ``MINIMAX_API_HOST`` env var, else the global one first and the China one
 when the global one refuses the key.
 
-The key is MiniMax's (``services.service_key("minimax-search")``): the keys
-stored for the company, else ``MINIMAX_CODE_PLAN_KEY``,
-``MINIMAX_CODING_API_KEY``, ``MINIMAX_API_KEY``.
+The key is MiniMax's (``services.service_key("minimax-search")``): a key
+from the company's credential store.
 
 Docs: https://docs.openclaw.ai/tools/minimax-search
 Signup: https://platform.minimax.io/user-center/basic-information/interface-key
@@ -31,7 +30,6 @@ from ..registry import SearchResult
 API_URL_GLOBAL = "https://api.minimax.io/v1/coding_plan/search"
 API_URL_CN = "https://api.minimaxi.com/v1/coding_plan/search"
 TIMEOUT = 20.0
-_KEY_ENV_VARS = ("MINIMAX_CODE_PLAN_KEY", "MINIMAX_CODING_API_KEY", "MINIMAX_API_KEY")
 #: MiniMax's answers to a key it does not know (in an HTTP 200 envelope).
 _AUTH_CODES = {1004, 2049}
 #: The address a key last worked at, so later searches go there first.
@@ -39,8 +37,7 @@ _worked_at: dict[str, str] = {}
 
 
 def _resolve_api_key() -> str:
-    """MiniMax's key (``services.service_key``): the company's stored keys
-    first, then the variables."""
+    """MiniMax's current key from the company store."""
     return service_key("minimax-search")
 
 
@@ -72,14 +69,13 @@ class MiniMaxProvider:
         return bool(_resolve_api_key())
 
     def unavailable_reason(self) -> str:
-        return f"not configured (needs one of {' / '.join(_KEY_ENV_VARS)})"
+        return "not configured (add a key in Settings > Search)"
 
     def search(self, query: str, *, num_results: int = 8) -> list[SearchResult]:
         key = _resolve_api_key()
         if not key:
             raise RuntimeError(
-                "MiniMax web_search needs a MiniMax key: add one on the MiniMax "
-                "provider, or set MINIMAX_API_KEY."
+                "MiniMax web_search needs a MiniMax key: add one in Settings > Search."
             )
         endpoints = _endpoints()
         tail = key[-8:]

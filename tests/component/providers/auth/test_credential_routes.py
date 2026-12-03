@@ -28,14 +28,15 @@ from openprogram.interfaces.server.routes.identity.credentials import router
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, request):
     """Test client over an isolated store; key checks always accept."""
     from openprogram.models.listing import credentials
+    for name, value in getattr(request, "param", {}).items():
+        monkeypatch.setenv(name, value)
     store = AuthStore(root=tmp_path / "store")
     set_store_for_testing(store)
     set_credential_provider_for_testing(CredentialProvider(store=store))
     selection.forget_bindings()
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(credentials, "validate_credential", lambda *a, **k: _result(cr.VALID))
     from openprogram.state import config as user_config
     monkeypatch.setattr(user_config, "get_config_path", lambda: tmp_path / "config.json")
@@ -79,7 +80,7 @@ def _key(store, label, value, provider="openai"):
 
 
 ROW_FIELDS = {"id", "label", "display_label", "kind", "source", "identity", "key_tail", "env_var",
-              "read_only", "enabled", "status", "cooldown_until", "blocked_models", "last_error",
+              "added_via", "added_via_label", "read_only", "enabled", "status", "cooldown_until", "blocked_models", "last_error",
               "last_used_at", "use_count", "created_at", "today", "limits", "signin_name"}
 
 
@@ -128,16 +129,23 @@ def test_an_add_with_a_bad_body_is_400(client, body):
     assert store.get("openai").credentials == []
 
 
-def test_a_set_environment_key_is_a_read_only_row(client, monkeypatch):
+@pytest.mark.parametrize("client", [{"OPENAI_API_KEY": "sk-from-env-00009999"}], indirect=True)
+def test_an_imported_environment_key_can_be_edited_and_removed(client, monkeypatch):
     c, _ = client
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env-00009999")
-    r = c.get("/api/providers/openai/credentials")
-    row = r.json()["credentials"][0]
-    assert (row["id"], row["source"], row["env_var"], row["read_only"], row["key_tail"]) == \
-        ("env:OPENAI_API_KEY", "env", "OPENAI_API_KEY", True, "9999")
-    assert "sk-from-env" not in r.text
-    gone = c.delete("/api/providers/openai/credentials/env:OPENAI_API_KEY")
-    assert gone.status_code == 409 and gone.json()["env_var"] == "OPENAI_API_KEY"
+    base = "/api/providers/openai/credentials"
+    response = c.get(base)
+    row = response.json()["credentials"][0]
+    assert (row["source"], row["env_var"], row["read_only"], row["key_tail"]) == (
+        "imported_env", "OPENAI_API_KEY", False, "9999")
+    assert "sk-from-env" not in response.text
+    path = f"{base}/{row['id']}"
+    assert c.patch(path, json={"label": "Mine"}).status_code == 200
+    assert c.post(path + "/replace", json={"api_key": "sk-replaced-00001111"}).status_code == 200
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-later-00002222")
+    current, = c.get(base).json()["credentials"]
+    assert (current["label"], current["key_tail"]) == ("Mine", "1111")
+    assert c.delete(path).status_code == 200
+    assert c.get(base).json()["credentials"] == []
 
 
 # ---- the key check on add -----------------------------------------------

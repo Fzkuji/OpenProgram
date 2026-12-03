@@ -37,18 +37,10 @@ import { escHtml } from "../dom/esc-html";
 import { setWelcomeVisible } from "../helpers";
 import {
   setRunning,
-  updateContextStats,
   updatePauseBtn,
-  updatePlusBtnIndicator,
   refreshStatusSource,
-  refreshWebSearchProviderLabel,
 } from "../ui";
-import {
-  loadAgentSettings,
-  recordCacheWrite,
-  refreshTokenBadge,
-  renderTokenBadge,
-} from "../providers";
+import { loadAgentSettings } from "../providers";
 import { refreshHistoryContextRange } from "../dag";
 import { chatAckIsActive, useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { visibleSessionIds } from "@/lib/tabs/navigation/shell-session";
@@ -677,13 +669,6 @@ export function handleSessionsList(data: SessionRow[]): void {
     newSession();
   }
   prevServerListedIds = serverIds;
-  if (sid && convs[sid]) {
-    runtimeState._hasActiveSession = true;
-    const provBadge = document.getElementById("providerBadge");
-    if (provBadge && provBadge.textContent!.indexOf("\u{1F512}") === -1) {
-      provBadge.textContent += " \u{1F512}";
-    }
-  }
 }
 
 /** Patch a single conversation's title / pinned / archived / group
@@ -702,9 +687,31 @@ export function handleSessionUpdated(
     sort_at?: number;
     sort_since?: number;
     agent_id?: string;
+    external_archive_sync?: { desired?: boolean; status?: string; reason?: string } | null;
   } | null,
 ): void {
   if (!data || !data.id) return;
+  const syncState = data.external_archive_sync;
+  if (syncState?.status === "deferred") {
+    const msg = syncState.desired === false
+      ? translateText(
+          "Unarchived locally; will sync once the external app is idle or running.",
+          "已在本地取消归档，外部应用空闲或启动后将自动同步。",
+        )
+      : translateText(
+          "Archived locally; will sync once the external app is idle or running.",
+          "已在本地归档，外部应用空闲或启动后将自动同步。",
+        );
+    showToast(msg, { tone: "info", sessionId: data.id, key: `archive-sync:${data.id}` });
+  } else if (syncState?.status === "failed") {
+    showToast(
+      translateText(
+        "Updated locally, but syncing archive state to the external app failed.",
+        "已在本地更新，但同步外部应用归档状态失败。",
+      ),
+      { tone: "warn", sessionId: data.id, key: `archive-sync:${data.id}` },
+    );
+  }
   const conv = runtimeState.conversations[data.id];
   if (!conv) return;
   if (typeof data.title === "string") conv.title = data.title;
@@ -1109,7 +1116,6 @@ export function handleChatResponse(data: ChatResponseData): void {
   }
   if (targetsActive) {
     void loadAgentSettings();
-    void refreshTokenBadge();
     if (sid) {
       fetchBranches(sid, { force: true }).then(() => refreshBranchTokens());
     }
@@ -1126,7 +1132,6 @@ export function handleChatResponse(data: ChatResponseData): void {
   // retry-race bug it caused).
   if (sid && runtimeState.conversations[sid]) {
     const conv = runtimeState.conversations[sid] as { title?: string };
-    if (targetsActive) updateContextStats();
 
     // Conversation title — sidebar metadata, not transcript state.
     if (!conv.title || conv.title === "New conversation") {
@@ -1187,7 +1192,6 @@ function handleContextStats(data: ContextStatsData, sid: string | null): void {
     };
   }
   const cacheWrite = chat.cache_write || data.cache_write_tokens || 0;
-  if (cacheWrite > 0 && sid) recordCacheWrite(sid);
 
   if (sid) {
     // A graph-change refresh (compaction / model switch / branch move)
@@ -1232,23 +1236,6 @@ function handleContextStats(data: ContextStatsData, sid: string | null): void {
 
   const targetsActive = sid !== null && sid === runtimeState.currentSessionId;
   if (targetsActive) {
-    renderTokenBadge(
-      {
-        current_tokens:
-          data.current_tokens ||
-          (chat.input_tokens || 0) + (chat.output_tokens || 0),
-        naive_sum: data.naive_sum || 0,
-        context_window: data.context_window || 0,
-        cache_hit_rate: data.cache_hit_rate || 0,
-        cache_read_total: data.cache_read_total || chat.cache_read || 0,
-        last_assistant_usage: data.last_assistant_usage || 0,
-        last_assistant_cache_read: data.last_assistant_cache_read || 0,
-        last_turn_hit_rate: data.last_turn_hit_rate || 0,
-        model: data.model || null,
-        source_mix: (data.source_mix as Record<string, unknown>) || null,
-      },
-      sid,
-    );
     refreshHistoryContextRange(sid, { changed: true });
   }
 }
@@ -1352,17 +1339,6 @@ export function initChatPage(): void {
   if (!window.location.pathname.match(/^\/s\//)) {
     setWelcomeVisible(true);
   }
-
-  // Rehydrate the web search chip flag from localStorage.
-  try {
-    if (localStorage.getItem("agentic_web_search_enabled") === "1") {
-      runtimeState._webSearchEnabled = true;
-    }
-  } catch {
-    /* ignore */
-  }
-  updatePlusBtnIndicator();
-  refreshWebSearchProviderLabel();
 }
 
 /* ===== inline-handler bridge ===================================== */

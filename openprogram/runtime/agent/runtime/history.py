@@ -43,7 +43,7 @@ class HistoryOperations:
         try:
             from openprogram.state.store import _store
             from openprogram.state.store.session.nodes import Call, ROLE_CODE
-            from openprogram.runtime.agent.call_state import tool_node_id
+            from openprogram.runtime.agent.scopes.state import tool_node_id
 
             # ``hidden`` means no DAG node and therefore no persisted input or
             # output. This decision is made before loading or appending so a
@@ -114,7 +114,7 @@ class HistoryOperations:
             return
         try:
             from openprogram.state.store import _store
-            from openprogram.runtime.agent.call_state import tool_node_id
+            from openprogram.runtime.agent.scopes.state import tool_node_id
 
             store = _store.get()
             if store is None:
@@ -225,7 +225,10 @@ class HistoryOperations:
 
         try:
             from openprogram.runtime.context.session_dag.nodes import render_context
-            from openprogram.runtime.context.session_dag.render import render_dag_messages
+            from openprogram.runtime.context.session_dag.render import (
+                render_dag_messages,
+                resolve_session_directory,
+            )
             from openprogram.runtime.context.scope import _call_id
 
             graph = store.load()
@@ -250,7 +253,7 @@ class HistoryOperations:
             while head_id and head_id not in seen:
                 seen.add(head_id)
                 caller = graph.nodes[head_id].caller
-                if not caller or caller not in graph.nodes:
+                if not caller or caller == "ROOT" or caller not in graph.nodes:
                     break
                 head_id = caller
             if context.head_id is not None and context.head_id not in graph.nodes:
@@ -279,11 +282,7 @@ class HistoryOperations:
                 store.update(model_node_id, reads=read_ids)
             # The session's directory identifies it on disk for the
             # renderer. Best-effort: any failure passes None.
-            session_directory = None
-            try:
-                session_directory = str(store.store._session_dir(store.session_id))
-            except Exception:
-                session_directory = None
+            session_directory = resolve_session_directory(store, getattr(store, "session_id", None))
             history = render_dag_messages(graph, read_ids, session_directory, reasoning_for=model)
 
             # Synthesize the current turn from ``content`` blocks via

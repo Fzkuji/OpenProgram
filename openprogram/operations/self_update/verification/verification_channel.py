@@ -143,7 +143,7 @@ def _check_job(store, record, grant, job) -> None:
 
 
 def _observation_context(store):
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.execution.run_control import get_current_execution_id
     from openprogram.runtime.conversation.run_control import is_cancelled
     from openprogram.runtime.permissions.authority import owner_principal_id

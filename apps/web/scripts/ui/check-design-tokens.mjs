@@ -63,6 +63,8 @@ const NUMERIC_SIZE = new Set([
   "components/session-resources/terminal-resources.tsx",
   "lib/chat/markdown/mermaid.ts",
   "lib/documents/raster-editor.ts",
+  "lib/documents/svg-editor.ts",
+  "lib/documents/svg-editor.ts",
 ]);
 
 // Colour literals that are data or drawing, not interface colour: user-
@@ -89,6 +91,7 @@ const COLOUR_DATA = new Set([
   "lib/chat/code-rain.ts",
   "lib/chat/markdown/mermaid.ts",
   "lib/documents/raster-editor.ts",
+  "lib/documents/svg-editor.ts",
   // A computed heat scale: hsl() built from the effort level.
   "lib/effort/effort-color.ts",
   // A web page's own colour, read from a picture of it on a canvas.

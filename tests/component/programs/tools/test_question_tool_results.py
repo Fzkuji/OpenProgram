@@ -8,7 +8,7 @@ import builtins
 import pytest
 
 from openprogram.runtime.agent.questions import AskTimeout, UserDeclined
-from openprogram.runtime.agent.call_state import _current_runtime
+from openprogram.runtime.agent.scopes.state import _current_runtime
 from openprogram.programs._host.runtime import get
 from openprogram.programs.tools.interaction import clarify
 

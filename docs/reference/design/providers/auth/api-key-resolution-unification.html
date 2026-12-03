@@ -1,25 +1,29 @@
 <title>API key resolution</title>
-<meta name="description" content="Where an LLM provider's credential comes from: the provider's one list (stored keys, sign-ins, its key variables), and the cloud credential chains.">
+<meta name="description" content="Where an LLM provider's credential comes from: the provider's one list (stored keys, sign-ins, keys imported at first use), and the cloud credential chains.">
 <h1>API key resolution</h1>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Provider</th><th scope="col">Credential source</th></tr></thead>
 <tbody>
 <tr><th scope="row">LLM provider with a key or sign-in</th><td>The provider's list in the AuthStore under <code translate="no">~/.openprogram</code>: its sign-ins and its company's keys, written by Settings or <code translate="no">openprogram providers keys &lt;provider&gt; add</code></td></tr>
-<tr><th scope="row">A key variable in the Worker's environment</th><td>A read-only row of that same list (<code translate="no">env:&lt;VAR&gt;</code>), read from the environment at each use; removed by unsetting it</td></tr>
-<tr><th scope="row">Amazon Bedrock</th><td>AWS credential chain; sentinel <code translate="no">"&lt;authenticated&gt;"</code>, no bearer key</td></tr>
+<tr><th scope="row">Startup environment</th><td>Each profile imports recognised model and tool API keys once, including on upgrade from live environment rows. A model request then resolves the saved credential. Deleting it takes effect even when the variable is still set.</td></tr>
+<tr><th scope="row">Amazon Bedrock, its runtime and Mantle</th><td>A Bedrock API key is a saved key (imported from <code translate="no">AWS_BEARER_TOKEN_BEDROCK</code> on first use or added in Settings), sent as a Bearer with no signature. Without one, an AWS access key from the environment or a profile's files, each with its own session token, and the sentinel <code translate="no">"&lt;authenticated&gt;"</code>; an SSO, role or <code translate="no">credential_process</code> profile is refused and counts as none (magpie <code translate="no">bedrock_sigv4.go</code>, <code translate="no">keep_secrets.go</code>)</td></tr>
 <tr><th scope="row">Google Vertex</th><td>GCP ADC plus project and location; same sentinel</td></tr>
 <tr><th scope="row"><code translate="no">config.json</code></th><td>Never read for a key. What <code translate="no">api_keys</code> held moves into the store once, at start (<a href="credential-model.html">Companies, ways and credentials</a>).</td></tr>
 </tbody>
 </table>
-<p class="note">One list means the runtime, catalog and status surfaces cannot disagree, and a request chooses among stored keys and environment keys the same way.</p>
+<p class="note">One list means the runtime, catalog and status surfaces cannot disagree, and a request chooses among pasted keys and imported keys the same way.</p>
+
+<p>At first use, the importer identifies key variables from shipped definitions, locally configured providers and any catalogue data already on disk. If the cache is missing or stale, import proceeds with the available definitions. No catalogue download or background refresh starts during credential capture.</p>
+
+<p>The Gemini model adapter requires the selected credential. The Azure OpenAI adapter sends the selected API key, and Bedrock explicitly uses SigV4 when AWS access keys are selected. These SDK paths honour the profile’s choice even if a different token remains in the process environment.</p>
 
 <h2>Calls</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Function</th><th scope="col">Answers</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">credential_failover.with_credential(model, opts, attempt)</code></th><td>Every model request: chooses, prepares and switches credentials (<a href="unified-account-management.html">Provider keys and failover</a>)</td></tr>
-<tr><th scope="row"><code translate="no">resolve_provider_key(provider)</code></th><td>A key-shaped credential (a key, an environment variable, a helper command) or the sentinel, else <code translate="no">None</code>. Sign-in tokens are left out, since these callers send <code translate="no">x-api-key</code> or Bearer and an access token would 401.</td></tr>
+<tr><th scope="row"><code translate="no">resolve_provider_key(provider)</code></th><td>A key-shaped credential (a stored key or a helper command) or the sentinel, else <code translate="no">None</code>. Sign-in tokens are left out, since these callers send <code translate="no">x-api-key</code> or Bearer and an access token would 401.</td></tr>
 <tr><th scope="row"><code translate="no">is_configured(provider_id)</code></th><td>A key, or a satisfied cloud chain</td></tr>
 <tr><th scope="row"><code translate="no">resolve_api_key_with_auth_store(provider_id)</code></th><td>Model listing and probes: the bearer of any kind a request would use now, through <code translate="no">resolve_api_key_sync</code></td></tr>
 <tr><th scope="row"><code translate="no">env_vars_for(provider_id)</code></th><td>The provider's key variables, first preferred, from its connection entry; falls back to models.dev</td></tr>

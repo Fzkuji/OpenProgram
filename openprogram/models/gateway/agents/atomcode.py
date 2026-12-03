@@ -60,7 +60,7 @@ def model_tables(models: list[dict[str, Any]], doc: dict[str, Any]) -> dict[str,
     sets: dict[str, Any] = {}
     for model in models:
         key = prefixed(model["id"])
-        context = window(model) or ATOMCODE_CONTEXT
+        context = window(model, ATOMCODE_CONTEXT)
         leaves: dict[str, Any] = {"account": PROVIDER_ID, "model": model["id"], "context_window": context}
         # an output above the window is cut to it — the window AtomCode is
         # told when the model's isn't known is ATOMCODE_CONTEXT

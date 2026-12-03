@@ -4,6 +4,24 @@ from types import SimpleNamespace
 from ._support import Path, plistlib, sys
 
 
+def test_service_install_imports_keys_before_starting_with_a_clean_environment(tmp_path, monkeypatch):
+    from openprogram.models.auth import store
+    from openprogram.operations.worker import services
+
+    monkeypatch.setattr(store, "_store", None)
+    monkeypatch.setattr(store, "default_root", lambda: tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-install-key")
+
+    def install_with_service_environment():
+        monkeypatch.delenv("OPENAI_API_KEY")
+        rows = store.AuthStore(tmp_path).get("openai").credentials
+        assert [row.payload.auth_value for row in rows] == ["test-install-key"]
+        return 0
+
+    monkeypatch.setattr(services, "_backend", lambda: SimpleNamespace(install=install_with_service_environment))
+    assert services.install() == 0
+
+
 def test_launchd_replacement_unloads_keepalive_before_stopping_worker(
     tmp_path: Path, monkeypatch
 ) -> None:

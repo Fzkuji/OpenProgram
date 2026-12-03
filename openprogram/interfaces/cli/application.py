@@ -91,7 +91,7 @@ def _looks_like_tui_invocation(argv: list[str]) -> bool:
         "worker", "memory", "mcp", "trash", "backup",
         "recordings", "stop", "status", "restart", "upgrade", "help",
         "execution", "jobs", "scheduler-worker", "cron-worker", "self-update", "dev", "versions",
-        "performance", "terminal-setup",
+        "performance", "terminal-setup", "features",
     }
     bypass_flags = {
         "--print", "-p", "--help", "-h", "--version", "--print-prompt",
@@ -293,10 +293,6 @@ def _needs_first_run_setup() -> bool:
     try:
         from openprogram.models.auth.store import get_store
         store = get_store()
-        # A stored key answers without the environment scan, which loads the
-        # model catalogue to learn each provider's variable names.
-        if any(store.stored(p).credentials for p in store.stored_providers()):
-            return False
         return not any(p.credentials for p in store.list_pools())
     except Exception:
         return False  # never block startup on a detection hiccup
@@ -435,7 +431,7 @@ def _prepare_environment(args) -> None:
 
 
 def _dispatch_maintenance_command(args) -> None:
-    """Run rescue, dev, self-update, logs, completion, doctor, diagnostics, performance, trash, backup and terminal-setup."""
+    """Run rescue, dev, self-update, logs, completion, doctor, diagnostics, performance, features, trash, backup and terminal-setup."""
     if args.command == "terminal-setup":
         from openprogram.interfaces.cli.commands.maintenance.terminal_setup import cmd_terminal_setup
         sys.exit(cmd_terminal_setup(args))
@@ -485,6 +481,17 @@ def _dispatch_maintenance_command(args) -> None:
     if args.command == "performance":
         from openprogram.interfaces.cli.commands.maintenance.performance import _cmd_performance
         sys.exit(_cmd_performance(args))
+
+    if args.command == "features":
+        from openprogram.interfaces.cli.commands.maintenance import features as features_command
+        verb = getattr(args, "features_verb", None)
+        if verb == "install":
+            sys.exit(features_command.cmd_features_install(args.feature))
+        if verb == "uninstall":
+            sys.exit(features_command.cmd_features_uninstall(args.feature))
+        if verb == "update":
+            sys.exit(features_command.cmd_features_update())
+        sys.exit(features_command.cmd_features_list(getattr(args, "json", False)))
 
     if args.command == "trash":
         from openprogram.interfaces.cli.commands.maintenance.trash import (
@@ -1319,6 +1326,7 @@ _COMMAND_DISPATCH = {
     "diagnostics": _dispatch_maintenance_command,
     "performance": _dispatch_maintenance_command,
     "trash": _dispatch_maintenance_command,
+    "features": _dispatch_maintenance_command,
     "backup": _dispatch_maintenance_command,
     "programs": _dispatch_catalog_command,
     "skills": _dispatch_catalog_command,

@@ -47,6 +47,7 @@ EXPECTED_CONSUMERS = {
     "self_update.electron",
     "provider.fixed_api",
     "provider.configured_api",
+    "provider.native_api",
     "provider.oauth.fixed",
     "provider.google.sdk",
     "provider.openai.sdk",
@@ -163,12 +164,6 @@ EXPECTED_FIXED_ORIGINS = {
             "https://console.anthropic.com",
             "https://github.com",
             "https://oauth2.googleapis.com",
-        }
-    ),
-    "provider.amazon_bedrock.sdk": frozenset(
-        {
-            "https://bedrock.us-east-1.amazonaws.com",
-            "https://bedrock-runtime.us-east-1.amazonaws.com",
         }
     ),
     "tts.fixed_api": frozenset({"https://api.elevenlabs.io", "https://api.openai.com"}),

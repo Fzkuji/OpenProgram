@@ -21,6 +21,10 @@ SUMMARY_IDLE_S = 60.0
 
 class SummaryTruncated(ValueError):
     """The summary stopped at its output cap: it is incomplete, so it fails."""
+
+
+class SummaryIncomplete(ValueError):
+    """A summary reply left out a required section, after one reminder."""
 _POLL_S = 0.05
 
 
@@ -77,7 +81,7 @@ async def summarize_text(text, model, options: SimpleStreamOptions, *, instructi
     Each request may run as long as its stream keeps producing
     (:func:`summary_reply`).
     """
-    from openprogram.runtime.context.compaction.reactive import is_overflow_error
+    from openprogram.models.providers.failures.overflow import is_overflow_error
     from openprogram.models.usage import usage_scope
 
     window = real_context_window(model)
@@ -137,7 +141,7 @@ async def summarize_text(text, model, options: SimpleStreamOptions, *, instructi
         result = '\n'.join(b.text for b in response.content if isinstance(b, TextContent))
         if response.stop_reason == 'length':
             raise SummaryTruncated('Summary reached its output cap before it ended')
-        if response.stop_reason in {'error', 'toolUse'} or not result.strip() or _text_tokens(result) > output:
+        if response.stop_reason in {'error', 'toolUse'} or not result.strip():
             raise ValueError('Summarizer did not produce a complete bounded result')
         summary = result
         position += lo

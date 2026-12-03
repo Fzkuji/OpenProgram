@@ -45,3 +45,14 @@ def test_mcp_exposed_tools_validates_before_persistence(monkeypatch):
     for invalid in ('{"read": true}', '["read", 7]', "null"):
         assert "error" in set_setting("mcp_server.exposed_tools", invalid)
     assert len(saved) == 1
+
+
+def test_every_setting_the_web_shows_has_its_label_and_help_in_chinese():
+    from openprogram.state import settings
+    # The groups SchemaSettings renders: General, Model Services and Third-Party Harnesses.
+    shown = [s for s in settings.SETTINGS if s.group in ("Ports", "Models", "Harnesses")]
+    assert shown
+    for spec in shown:
+        assert spec.label_zh and spec.help_zh, spec.key
+    row = _setting("ui.web_port")
+    assert row["label_zh"] == "前端端口" and row["help_zh"]

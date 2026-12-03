@@ -71,7 +71,7 @@ def _adapter(monkeypatch, runner):
 
 
 def _request(text, **fields):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     return TurnRequest(SID, text, "main", "web", permission_mode="ask", **AUTHORITY, **fields)
 
 

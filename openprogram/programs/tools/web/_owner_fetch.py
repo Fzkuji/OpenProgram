@@ -6,7 +6,7 @@ def owner_open() -> bool:
     """The current turn is the owner's and ``security.outbound_url.model_tools`` is
     ``open``. A check-in carries the owner's authority yet reads pages nobody
     is watching, so it stays on the strict consumer that refuses private addresses."""
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions.authority import owner_principal_id
     from openprogram.runtime.permissions.identity import check_in
     from openprogram.state.authority import normalize_authority

@@ -4,7 +4,7 @@ import pytest
 
 from openprogram.runtime.agent import agent, llm
 from openprogram import Agent
-from openprogram.runtime.agent.call_state import _current_runtime
+from openprogram.runtime.agent.scopes.state import _current_runtime
 
 
 @pytest.mark.parametrize("operation", [llm, agent])

@@ -5,7 +5,7 @@ it re-reads stored requests to resume a paused turn, continue one after a
 restart, or start a background process's notice. Fields added since then
 are therefore stored only when they say something.
 """
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
 from openprogram.runtime.conversation.production_driver.shared import normalize_agent_turn_payload
 

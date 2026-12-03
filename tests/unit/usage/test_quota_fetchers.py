@@ -16,10 +16,13 @@ from openprogram.models.usage.quota_fetchers import (
     FetchCredential,
     codex_usage,
     deepseek,
+    gemini_cli,
     github_copilot,
     minimax,
+    moonshot,
     opencode_go,
     openrouter,
+    siliconflow,
     zai,
 )
 
@@ -159,13 +162,24 @@ def test_copilot_premium_requests():
 
 def test_only_verified_fetchers_are_sent():
     assert quota_fetchers.fetcher_for("openrouter") is openrouter
-    for provider in ("openai-codex", "opencode-go", "deepseek", "minimax-cn-coding-plan"):
+    for provider in (
+        "openai-codex",
+        "opencode-go",
+        "deepseek",
+        "minimax-cn-coding-plan",
+        "moonshotai",
+        "moonshotai-cn",
+        "siliconflow",
+        "siliconflow-cn",
+        "gemini-subscription",
+        "google-gemini-cli",
+    ):
         assert quota_fetchers.fetcher_for(provider) is not None
     for provider in ("zai", "github-copilot"):
         assert quota_fetchers.fetcher_for(provider) is None
     listed = {row["provider"]: row["verified"] for row in quota_fetchers.sources()}
     assert listed["openrouter"] is True and listed["zai"] is False
-    assert "moonshotai" not in listed
+    assert "mistral" not in listed
 
 
 @pytest.fixture
@@ -239,7 +253,7 @@ def test_a_429_from_the_endpoint_holds_the_key(fake):
 
 
 def test_unverified_and_unknown_providers_send_nothing(fake):
-    assert quota_fetchers.refresh(["github-copilot", "moonshotai", "zai"], reason="manual",
+    assert quota_fetchers.refresh(["github-copilot", "mistral", "zai"], reason="manual",
                                   http_get=fake.http_get, now=NOW) == {}
     assert fake.sent == []
 
@@ -257,7 +271,7 @@ def test_after_failure_schedules_only_for_quota_failures(monkeypatch):
     quota_fetchers.after_failure("openrouter", Failed(402))
     quota_fetchers.after_failure("openrouter", Failed(None, "insufficient_quota"))
     quota_fetchers.after_failure("openrouter", Failed(500))
-    quota_fetchers.after_failure("moonshotai", Failed(402))  # nothing to read
+    quota_fetchers.after_failure("mistral", Failed(402))  # nothing to read
     assert scheduled == [(("openrouter",), "failure"), (("openrouter",), "failure")]
 
 
@@ -368,3 +382,155 @@ def test_a_401_that_does_not_say_the_key_is_refused_leaves_its_row(fake, tmp_pat
         assert quota_fetchers.last_reads("minimax")[cred.id]["error"] == "HTTP 401"
     finally:
         set_store_for_testing(None)
+
+
+def test_openrouter_credits_fallback_and_zai_origin(fake):
+    (exhausted,) = openrouter.parse_secondary(
+        {"data": {"total_credits": 260, "total_usage": 260.192591843}}, NOW
+    )
+    assert exhausted.limit_key == "balance" and exhausted.unit == "usd"
+    assert exhausted.remaining == pytest.approx(-0.192592) and exhausted.status == "exhausted"
+
+    (ok,) = openrouter.parse_secondary({"data": {"total_credits": 50, "total_usage": 12.5}}, NOW)
+    assert ok.remaining == pytest.approx(37.5) and ok.status == "ok"
+
+    # Uncapped /key (limit=None) falls back to /credits and replaces the remaining-less key_limit.
+    fake.answers.append((200, json.dumps({"data": {"limit": None, "limit_remaining": None, "usage": 12.5}}), {}))
+    fake.answers.append((200, json.dumps({"data": {"total_credits": 50, "total_usage": 12.5}}), {}))
+    limits = quota_fetchers.fetch_one(
+        openrouter, FetchCredential("openrouter", "cred-1", "sk-or-test"),
+        http_get=fake.http_get, now=NOW,
+    )
+    assert len(fake.sent) == 2 and fake.sent[1].endswith("/credits")
+    assert len(limits) == 1 and limits[0].limit_key == "balance" and limits[0].remaining == pytest.approx(37.5)
+
+    # Capped /key (limit_remaining is numeric) does not hit /credits.
+    fake.sent.clear()
+    fake.answers.append((200, json.dumps({"data": {"limit": 10, "limit_remaining": 4, "usage": 6}}), {}))
+    capped = quota_fetchers.fetch_one(
+        openrouter, FetchCredential("openrouter", "cred-1", "sk-or-test"),
+        http_get=fake.http_get, now=NOW + 700,
+    )
+    assert len(fake.sent) == 1 and capped[0].limit_key == "key_limit"
+
+    url_cn, _, _ = zai.request(FetchCredential("zhipuai-coding-plan", "c", "zk"))
+    assert url_cn == "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+
+
+def test_moonshot_and_siliconflow_fetchers(fake):
+    assert moonshot.REFUSAL_IS_THE_KEYS is False
+    assert siliconflow.REFUSAL_IS_THE_KEYS is False
+
+    assert moonshot.request(FetchCredential("moonshotai", "c1", "mk"))[0] == "https://api.moonshot.ai/v1/users/me/balance"
+    assert moonshot.request(FetchCredential("moonshotai-cn", "c2", "mk"))[0] == "https://api.moonshot.cn/v1/users/me/balance"
+    assert moonshot.request(FetchCredential("moonshotai", "c3", "mk", "https://proxy.example.com"))[0] == "https://proxy.example.com/v1/users/me/balance"
+
+    assert siliconflow.request(FetchCredential("siliconflow", "c1", "sk"))[0] == "https://api.siliconflow.com/v1/user/info"
+    assert siliconflow.request(FetchCredential("siliconflow-cn", "c2", "sk"))[0] == "https://api.siliconflow.cn/v1/user/info"
+    assert siliconflow.request(FetchCredential("siliconflow-cn", "c3", "sk", "https://sf.example.com/custom/v1/"))[0] == "https://sf.example.com/custom/v1/user/info"
+
+    (m_usd,) = moonshot.parse({"code": 0, "data": {"available_balance": 12.5}}, NOW, FetchCredential("moonshotai", "c1", "mk"))
+    assert m_usd.unit == "usd" and m_usd.remaining == 12.5 and m_usd.status == "ok"
+    (m_cny,) = moonshot.parse({"code": 0, "data": {"available_balance": 0}}, NOW, FetchCredential("moonshotai-cn", "c2", "mk"))
+    assert m_cny.unit == "cny" and m_cny.remaining == 0 and m_cny.status == "exhausted"
+    assert moonshot.parse({"code": 1}, NOW, FetchCredential("moonshotai", "c1", "mk")) == []
+
+    (s_cny,) = siliconflow.parse(
+        {"code": 20000, "data": {"balance": "0.88", "totalBalance": "88.88"}},
+        NOW,
+        FetchCredential("siliconflow-cn", "c2", "sk"),
+    )
+    assert s_cny.unit == "cny" and s_cny.remaining == pytest.approx(88.88) and s_cny.status == "ok"
+    (s_fallback,) = siliconflow.parse(
+        {"code": 20000, "data": {"balance": "-1.0"}},
+        NOW,
+        FetchCredential("siliconflow", "c1", "sk"),
+    )
+    assert s_fallback.unit == "usd" and s_fallback.remaining == pytest.approx(-1.0) and s_fallback.status == "exhausted"
+
+    fake.sent.clear()
+    fake.answers.append((200, json.dumps({"code": 0, "data": {"available_balance": 42.0}}), {}))
+    m_limits = quota_fetchers.fetch_one(
+        moonshot, FetchCredential("moonshotai-cn", "cred-cn", "sk-or-test"),
+        http_get=fake.http_get, now=NOW,
+    )
+    assert m_limits[0].unit == "cny" and m_limits[0].remaining == pytest.approx(42.0)
+
+    fake.answers.append((200, json.dumps({"code": 20000, "data": {"totalBalance": "15.25"}}), {}))
+    s_limits = quota_fetchers.fetch_one(
+        siliconflow, FetchCredential("siliconflow", "cred-us", "sk-or-test"),
+        http_get=fake.http_get, now=NOW,
+    )
+    assert s_limits[0].unit == "usd" and s_limits[0].remaining == pytest.approx(15.25)
+
+
+def test_gemini_cli_fetcher_discovery_and_quota(fake, monkeypatch):
+    from openprogram.models.providers.adapters.google_gemini_cli import google_gemini_cli as cli_adapter
+
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.setattr(cli_adapter, "_cached_project_ids", {})
+    monkeypatch.setattr(gemini_cli, "_cached_project_ids", cli_adapter._cached_project_ids)
+
+    cred = FetchCredential("gemini-subscription", "gcred-1", "ya29.test-token")
+    assert gemini_cli.REFUSAL_IS_THE_KEYS is False
+
+    posted: list[tuple[str, dict]] = []
+
+    def http_post(url, headers, base, body):
+        posted.append((url, body))
+        if url.endswith(":loadCodeAssist"):
+            return (200, json.dumps({"cloudaicompanionProject": "proj-123"}), {})
+        return (
+            200,
+            json.dumps({
+                "buckets": [
+                    {"modelId": "gemini-2.5-pro", "tokenType": "REQUESTS", "remainingFraction": 0.4, "resetTime": "2027-01-01T00:00:00Z"},
+                    {"modelId": "gemini-2.5-pro", "tokenType": "TOKENS", "remainingFraction": 0.9},
+                    {"modelId": "gemini-3-pro-preview", "tokenType": "REQUESTS", "remainingFraction": 0.8},
+                    {"modelId": "gemini-2.5-flash", "tokenType": "REQUESTS", "remainingFraction": 1},
+                    {"modelId": "gemini-2.5-flash-lite", "tokenType": "REQUESTS", "remainingFraction": 0},
+                ]
+            }),
+            {},
+        )
+
+    limits = quota_fetchers.fetch_one(gemini_cli, cred, http_post=http_post, now=NOW)
+    assert len(posted) == 2
+    assert posted[0][0] == "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+    assert posted[1] == ("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota", {"project": "proj-123"})
+
+    assert [lim.limit_key for lim in limits] == ["pro", "flash", "flash_lite"]
+    pro, flash, lite = limits
+    assert pro.remaining == pytest.approx(40.0) and pro.used == pytest.approx(60.0) and pro.resets_at is not None
+    assert flash.remaining == pytest.approx(100.0) and flash.used == pytest.approx(0.0) and flash.status == "ok"
+    assert lite.remaining == pytest.approx(0.0) and lite.status == "exhausted"
+
+    # Cached project skips loadCodeAssist on subsequent calls.
+    posted.clear()
+    quota_fetchers.fetch_one(gemini_cli, cred, http_post=http_post, now=NOW + 60)
+    assert len(posted) == 1 and posted[0][0].endswith(":retrieveUserQuota")
+
+
+def test_credentials_prepares_oauth_before_resolving(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.models.auth import credential_provider, resolver, store
+
+    prepared_called: list[str] = []
+    raw_cred = SimpleNamespace(id="g-oauth", enabled=True, provider_id="gemini-subscription", kind="oauth")
+    fresh_cred = SimpleNamespace(id="g-oauth", enabled=True, provider_id="gemini-subscription", kind="oauth", token="fresh")
+
+    monkeypatch.setattr(store, "get_store", lambda: SimpleNamespace(get=lambda p: SimpleNamespace(credentials=[raw_cred])))
+    monkeypatch.setattr(
+        credential_provider,
+        "get_credential_provider",
+        lambda: SimpleNamespace(prepare=lambda c: (prepared_called.append(c.id), fresh_cred)[1]),
+    )
+    monkeypatch.setattr(
+        resolver,
+        "resolve_connection",
+        lambda c: SimpleNamespace(auth_value="fresh-access" if c is fresh_cred else "stale", base_url=None),
+    )
+
+    creds = quota_fetchers.credentials("gemini-subscription")
+    assert prepared_called == ["g-oauth"]
+    assert len(creds) == 1 and creds[0].token == "fresh-access"

@@ -194,7 +194,7 @@ def test_dispatcher_binds_the_session_id_when_nothing_did(tmp_db):
     ContextVar and say the dispatcher binds it. Where nothing bound it
     (the follow-up thread, merge, the CLI goal turn) it has to."""
     from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.execution.run_control import get_current_session_id
 
     def _go():
@@ -215,7 +215,7 @@ def test_dispatcher_leaves_an_outer_binding_alone(tmp_db):
     stays in charge: a nested turn for another session must not repoint
     the cancel hook or runtime.ask at a session with no turn token."""
     from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.execution.run_control import (
         get_current_session_id,
         set_current_session_id,
@@ -237,7 +237,7 @@ def test_dispatcher_leaves_an_outer_binding_alone(tmp_db):
 
 def test_dispatcher_binds_and_releases_assistant_execution_id(tmp_db):
     from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.execution.run_control import (
         get_current_execution_id,
         reset_current_execution_id,

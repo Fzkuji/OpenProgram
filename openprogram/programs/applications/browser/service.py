@@ -16,7 +16,8 @@ Members:
   command names, checked against the App, for a native presentation command.
 - ``extension``: the user's own browsers, behind
   ``computer_use(type="browser", app=...)`` (``connect``,
-  ``installed_browsers``, ``label``, ``engine``, ``Unavailable``, ``Lost``).
+  ``installed_browsers``, ``status``, ``label``, ``engine``, ``Unavailable``,
+  ``Lost``).
 """
 from __future__ import annotations
 

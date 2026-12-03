@@ -338,7 +338,7 @@ def test_the_permission_decision_is_the_model_calls_one(monkeypatch):
 
 
 def test_the_tool_block_takes_the_view_while_running_and_the_result_at_the_end(tmp_path, monkeypatch):
-    from openprogram.runtime.agent import turn_request
+    from openprogram.runtime.agent.turns import request as turn_request
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.conversation.turn_runtime.stream_tap import make_stream_tap
     from openprogram.runtime.permissions.authority import local_owner_authority

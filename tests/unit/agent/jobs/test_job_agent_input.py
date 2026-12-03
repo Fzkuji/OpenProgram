@@ -140,7 +140,7 @@ def _authority(tier):
 
 
 @pytest.mark.parametrize(("tier", "source", "mode"), [
-    ("owner", "agent_spawn", "bypass"),
+    ("owner", "agent_spawn", "auto"),
     ("owner", "self_update_verify", "bypass"),
     ("paired", "agent_spawn", "ask"),
     (None, "agent_spawn", "ask"),

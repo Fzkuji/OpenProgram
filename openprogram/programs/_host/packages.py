@@ -107,7 +107,7 @@ if hasattr(os, "register_at_fork"):
 
 def programs_root() -> Path:
     """``~/.openprogram/programs``, the user's program source directories."""
-    from openprogram.runtime.agent.program_site import user_program_root
+    from openprogram.runtime.agent.scopes.site import user_program_root
     return Path(user_program_root())
 
 
@@ -142,7 +142,7 @@ def _wait_for_calls(owner: str, timeout: float | None = None) -> bool:
 
 def _bound_entry(entry, fn, owner: str = ""):
     """Call ``entry`` (decorators included) with ``fn`` bound as the running entry."""
-    from openprogram.runtime.agent.program_site import bind_entry
+    from openprogram.runtime.agent.scopes.site import bind_entry
     if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def bound(*args, **kwargs):
@@ -208,7 +208,7 @@ def entry_problems(module) -> list[str]:
 
 def register_entries(module, *, owner: str = "") -> list[str]:
     """Register ``PROGRAM_ENTRIES`` as tools. Returns the tool names."""
-    from openprogram.runtime.agent.agent_method import register_agent_method, wrap_agent_method
+    from openprogram.runtime.agent.methods import register_agent_method, wrap_agent_method
     problems = entry_problems(module)
     if problems:
         raise ImportError("; ".join(problems))
@@ -717,7 +717,7 @@ def _point_finder(name: str, directory: Path) -> None:
 
 def load_user_packages(root: Path | None = None) -> dict[str, PackageStatus]:
     """Load, reload or drop the user's packages to match the directory."""
-    from openprogram.runtime.agent.program_site import add_program_root
+    from openprogram.runtime.agent.scopes.site import add_program_root
     root = root or programs_root()
     with _lock:
         add_program_root(root)

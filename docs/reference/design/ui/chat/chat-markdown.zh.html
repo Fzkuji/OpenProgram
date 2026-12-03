@@ -42,15 +42,33 @@
 </tbody>
 </table>
 
+<h2>提示块</h2>
+<p>同一组扩展也读 Obsidian 提示块，GitHub 的 alert 是它的子集（<code translate="no">callouts.ts</code>；样式在 <code translate="no">app/styles/base/callouts.css</code>）：</p>
+<ul>
+<li>以 <code translate="no">&gt; [!note]</code> 或 <code translate="no">&gt; [!NOTE]</code> 开头的引用显示为带左侧强调边框、该类型图标和颜色的浅色方框，标题取标记后的文字，没有就用类型名。</li>
+<li>紧接在后且不开启新块的无前缀行继续作为提示块段落内容（CommonMark 懒惰续行）。</li>
+<li><code translate="no">[!tip]-</code> 默认折叠，<code translate="no">[!tip]+</code> 默认展开。</li>
+<li>别名归入 Obsidian 的十三种类型（<code translate="no">important</code> 归为 tip，<code translate="no">caution</code> 归为 warning），不认识的类型按 note 显示。</li>
+</ul>
+
+<h2>文档预览</h2>
+<p>不可信文件预览（<code translate="no">document-markdown.ts</code>）在转义原始 HTML 的同时补充共享代码卡片和阅读视图语法：</p>
+<ul>
+<li>GFM 脚注（<code translate="no">[^1]</code>）使用 <code translate="no">marked-footnote</code> 并固定 <code translate="no">backRefLabel</code>，防止不可信标签注入属性。</li>
+<li>围栏代码块通过 <code translate="no">code-card.ts</code> 提供语法高亮、复制按钮、SVG 预览切换和延迟加载的 Mermaid 图表。</li>
+<li>Obsidian 模式（<code translate="no">obsidian-document.ts</code>）增加 <code translate="no">==mark==</code>、<code translate="no">#tag</code>、隐藏的 <code translate="no">%%comments%%</code>、行尾 <code translate="no">^block-id</code> 锚点、<code translate="no">[[wikilinks]]</code>（含 <code translate="no">#^block-id</code>）与 <code translate="no">![[embeds]]</code>。</li>
+</ul>
+
 <p class="note">用户自己的消息和 A2UI 文字使用同一组扩展，但不含公式：人输入的内容保持原样。</p>
 
 <details>
 <summary>代码</summary>
 <ul>
-<li><code translate="no">apps/web/lib/markdown/prose.ts</code>、<code translate="no">cjk-emphasis.ts</code>、<code translate="no">cjk-links.ts</code>、<code translate="no">cjk-blocks.ts</code>、<code translate="no">spaced-path-links.ts</code>、<code translate="no">math.ts</code></li>
-<li><code translate="no">apps/web/lib/runtime-bridge/dom/markdown-render.ts</code>（<code translate="no">renderMd</code>、<code translate="no">typesetMath</code>）</li>
-<li><code translate="no">apps/web/components/chat/messages/bubbles/markdown.ts</code>、<code translate="no">apps/web/lib/format-utils/markdown.tsx</code>、<code translate="no">document-markdown.ts</code></li>
-<li><code translate="no">apps/web/tests/chat/markdown/chinese-prose.test.mjs</code></li>
+<li><code translate="no">apps/web/lib/markdown/prose.ts</code>、<code translate="no">cjk-emphasis.ts</code>、<code translate="no">cjk-links.ts</code>、<code translate="no">cjk-blocks.ts</code>、<code translate="no">spaced-path-links.ts</code>、<code translate="no">callouts.ts</code>、<code translate="no">math.ts</code></li>
+<li><code translate="no">apps/web/lib/runtime-bridge/dom/markdown-render.ts</code>（<code translate="no">renderMd</code>、<code translate="no">typesetMath</code>）与 <code translate="no">apps/web/lib/chat/markdown/code-card.ts</code></li>
+<li><code translate="no">apps/web/components/chat/messages/bubbles/markdown.ts</code>、<code translate="no">apps/web/lib/format-utils/markdown.tsx</code>、<code translate="no">document-markdown.ts</code>、<code translate="no">obsidian-document.ts</code></li>
+<li><code translate="no">apps/web/app/styles/base/callouts.css</code> 与 <code translate="no">apps/web/app/styles/chat/messages/bubbles.css</code></li>
+<li><code translate="no">apps/web/tests/chat/markdown/chinese-prose.test.mjs</code>、<code translate="no">reply-markdown-extras.test.mjs</code>、<code translate="no">apps/web/tests/files/documents/markdown-document-safety.test.mjs</code></li>
 </ul>
 </details>
 

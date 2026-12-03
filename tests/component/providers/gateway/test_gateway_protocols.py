@@ -304,6 +304,23 @@ def test_anthropic_whole_reply_and_errors(client, provider) -> None:
     assert late[-1][0] == "error" and late[-1][1]["error"]["type"] == "api_error"
 
 
+def test_anthropic_invalid_function_parameters_keep_upstream_status(client, monkeypatch):
+    from openprogram.models.providers.streams.stream_retry import ProviderStreamError
+
+    detail = "Invalid schema for function 'Workflow': At schema path /properties/args, schema must specify a type"
+    body = json.dumps({"code": "invalid_function_parameters", "message": detail})
+
+    async def refused(*args, **kwargs):
+        raise ProviderStreamError(f"HTTP 400: {body}", http_status=400, error_text=body)
+        yield  # model adapters return async iterators
+
+    monkeypatch.setattr(FakeProvider, "stream_simple", refused)
+    response = client.post("/gateway/anthropic/v1/messages", json={
+        "model": REF, "max_tokens": 10, "stream": True, "messages": [{"role": "user", "content": "hi"}]})
+    assert response.status_code == 400
+    assert response.json()["error"] == {"type": "invalid_request_error", "message": detail}
+
+
 def test_count_tokens_is_a_local_estimate(client) -> None:
     counted = client.post("/gateway/anthropic/v1/messages/count_tokens", json={
         "model": "anything", "system": "abcd" * 10, "messages": [{"role": "user", "content": "你好"}]}).json()

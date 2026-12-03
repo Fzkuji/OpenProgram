@@ -25,6 +25,7 @@ import { Connectivity } from "./auth/connectivity";
 import { CliInfo, SetupHint } from "./auth/setup-hint";
 import { credentialUrl, readCredentials } from "./detail/credential-model";
 import { CredentialsSection, type CredentialFix } from "./detail/credentials-section";
+import { RemoteAddresses, RemoteQuotas, RemoteSelfNotice, RemoteSharing, useRemoteProvider } from "./detail/remote-settings";
 import { UsagePanel } from "./detail/usage-panel";
 import { ProviderIcon } from "./icons/provider-icon";
 import { ModelList } from "./model-list";
@@ -42,16 +43,7 @@ interface FetchModelsReply { fetched?: number; error?: unknown }
 /** One provider's page (design §5): back to the list, its name, health,
  *  when its status was read and Refresh, the on switch; its credentials;
  *  usage; the models table; Remove provider at the foot. */
-export function Detail({
-  provider,
-  status = null,
-  fix = null,
-  onBack,
-  onRefresh,
-  onToggle,
-  onChanged,
-  onDeleted,
-}: {
+interface DetailProps {
   provider: Provider;
   status?: ProviderStatus | null;
   /** The fix a card sent here (Sign in again, Replace key). */
@@ -61,10 +53,26 @@ export function Detail({
   onToggle: (enabled: boolean) => void;
   onChanged: () => void;
   onDeleted?: () => void;
-}) {
+}
+
+export function Detail(props: DetailProps) {
+  return <ProviderDetail key={`${props.provider.id}:${!!props.provider.remote_openprogram}`} {...props} />;
+}
+
+function ProviderDetail({
+  provider,
+  status = null,
+  fix = null,
+  onBack,
+  onRefresh,
+  onToggle,
+  onChanged,
+  onDeleted,
+}: DetailProps) {
   const { text } = useTranslation();
-  // Kept for the visit: reopening a provider shows its models at once and
-  // reads them again behind; a failed read keeps them and retries quietly.
+  const isRemote = !!provider.remote_openprogram;
+  const remote = useRemoteProvider(provider.id, isRemote);
+  // Reopening a provider uses cached models while it refreshes.
   const modelsUrl = provider.kind === "cli" ? null : providerModelsUrl(provider.id);
   const models = useSettingsData<ModelsReply>(modelsUrl)?.models;
   // The usage panel's own read (30 days by day and model) also gives each
@@ -153,7 +161,7 @@ export function Detail({
     } else {
       try {
         const list = await readCredentials(provider.id);
-        for (const c of list.credentials.filter((row) => !row.env_var)) {
+        for (const c of list.credentials) {
           if ((await settingsSend(credentialUrl(provider.id, c.id), { method: "DELETE", failure })) === null) return;
         }
       } catch { /* nothing saved to remove */ }
@@ -203,6 +211,8 @@ export function Detail({
         <Switch checked={provider.enabled} onCheckedChange={onToggle} aria-label={text("Enable this provider", "启用这个服务商")} />
       </div>
 
+      {isRemote ? <RemoteSelfNotice remote={remote} onChanged={changed} /> : null}
+
       {/* How to connect, until the provider has a credential: the list says the rest. */}
       {provider.setup_hint && (provider.local || !provider.configured) ? (
         <SetupHint key={`${provider.id}:setup`} hint={provider.setup_hint} configured={!!provider.configured} local={!!provider.local} />
@@ -212,16 +222,22 @@ export function Detail({
         <CredentialsSection key={`${provider.id}:credentials`} provider={provider} consoleUrl={status?.console_url ?? null} fix={fix} onChanged={changed} />
       ) : null}
 
-      {provider.api_key_env || provider.local ? (
+      {provider.api_key_env || provider.local || isRemote ? (
         <section className="flex flex-col gap-3" aria-label={text("Endpoint", "接口地址")}>
           <SettingsHeading title={text("Endpoint", "接口地址")} />
-          <BaseUrl key={`${provider.id}:base-url`} provider={provider} onChanged={changed} />
+          <BaseUrl key={`${provider.id}:base-url`} provider={provider} onChanged={() => { changed(); if (isRemote) void remote.reload(); }} />
+          {isRemote ? <RemoteAddresses remote={remote} /> : null}
         </section>
       ) : null}
 
-      <UsagePanel key={`${provider.id}:usage`} providerId={provider.id} status={status} />
+      {isRemote ? <RemoteSharing remote={remote} name={provider.label} /> : null}
 
-      {provider.local ? <Connectivity key={`${provider.id}:check`} providerId={provider.id} local /> : null}
+      <UsagePanel key={`${provider.id}:usage`} providerId={provider.id} status={status} />
+      {isRemote ? <RemoteQuotas remote={remote} /> : null}
+
+      {provider.local || provider.id === "google-vertex" || provider.id === "google-vertex-anthropic" ? (
+        <Connectivity key={`${provider.id}:check`} providerId={provider.id} local={!!provider.local} />
+      ) : null}
 
       {(provider.custom || provider.local) && provider.kind !== "cli" ? (
         <section className="flex flex-col gap-3" aria-label={text("Add model by id", "手动添加模型")}>

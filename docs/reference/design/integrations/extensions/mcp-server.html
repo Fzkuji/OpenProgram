@@ -15,6 +15,7 @@
 </tbody>
 </table>
 <p class="note">Not offered: tool registration, configuration rewriting, credential access, direct file tools. File reads go through <code translate="no">tool_call</code>. Peers: codex two tools, openclaw nine, hermes ten; exposing every tool is excluded.</p>
+<p class="note">The same exposed Runtime tools are also served over the <a href="../model-gateway.html">model gateway</a>'s Streamable HTTP at <code translate="no">/gateway/mcp/openprogram/tools</code>, or one alone at <code translate="no">…/tools/&lt;tool&gt;</code>, under the same three gates. Each agent is a client by its gateway identity, never the owner, and approval is fixed to <code translate="no">ask</code> with no one to approve, so a tool that would ask is refused (<code translate="no">models/gateway/mcp_tools.py</code>).</p>
 
 <h2 id="scope">Three gates on every <code translate="no">tool_call</code></h2>
 <figure>

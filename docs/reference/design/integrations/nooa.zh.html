@@ -137,11 +137,11 @@ def analyze(data):
 <tbody>
 <tr><th scope="row">公开入口</th><td><code translate="no">Agent</code>、<code translate="no">Context</code>、<code translate="no">agent</code>、<code translate="no">agent_async</code></td></tr>
 <tr><th scope="row">Context</th><td><code translate="no">openprogram/runtime/context/model.py</code></td></tr>
-<tr><th scope="row">Agent</th><td><code translate="no">openprogram/runtime/agent/agent_class.py</code></td></tr>
-<tr><th scope="row"><code translate="no">CallScope</code></th><td><code translate="no">openprogram/runtime/agent/call_scope.py</code>。区分记录的操作和轻量函数，同时处理显式元数据和自动作用域</td></tr>
+<tr><th scope="row">Agent</th><td><code translate="no">openprogram/runtime/agent/core.py</code></td></tr>
+<tr><th scope="row"><code translate="no">CallScope</code></th><td><code translate="no">openprogram/runtime/agent/scopes/call.py</code>。区分记录的操作和轻量函数，同时处理显式元数据和自动作用域</td></tr>
 <tr><th scope="row">历史选择</th><td><code translate="no">openprogram/runtime/agent/runtime/history.py</code></td></tr>
 <tr><th scope="row">托管加载</th><td><code translate="no">openprogram/programs/_host/source_loader.py</code>，<code translate="no">programs/_host/runtime.py</code> 的 <code translate="no">_registry</code></td></tr>
-<tr><th scope="row">内部调用状态</th><td><code translate="no">openprogram/runtime/agent/call_state.py</code></td></tr>
+<tr><th scope="row">内部调用状态</th><td><code translate="no">openprogram/runtime/agent/scopes/state.py</code></td></tr>
 <tr><th scope="row">请求</th><td><code translate="no">Runtime.exec</code>，现有 provider、授权、预算、压缩</td></tr>
 <tr><th scope="row">英文界面文字</th><td>ASD-STE100 句式，术语一致</td></tr>
 </tbody>

@@ -168,10 +168,8 @@ export function useChatSubmit({
       sendCommand: sendSlashCommand,
     });
     if (!outcome) return false;
-    if (outcome === "ran") {
-      setComposerInputFor(owner, "");
-      setHistoryIndex(-1);
-    }
+    if (outcome === "ran") setComposerInputFor(owner, "");
+    if (outcome === "ran" || outcome === "filled") setHistoryIndex(-1);
     slash.close();
     return true;
   }, [activeChatKey, currentSessionId, slash, isRunning, sendSlashChat, sendSlashCommand, setComposerInputFor, setHistoryIndex]);

@@ -42,15 +42,33 @@
 </tbody>
 </table>
 
+<h2>Callouts</h2>
+<p>The same extensions read Obsidian callouts, which include GitHub alerts (<code translate="no">callouts.ts</code>; styled in <code translate="no">app/styles/base/callouts.css</code>):</p>
+<ul>
+<li>A quote opening with <code translate="no">&gt; [!note]</code> or <code translate="no">&gt; [!NOTE]</code> becomes a tinted box with an accent left border, the kind's icon and colour, and the text after the marker (or the kind) as title.</li>
+<li>Unquoted lines that do not start another block continue the callout's open paragraph (CommonMark lazy continuation).</li>
+<li><code translate="no">[!tip]-</code> folds it shut and <code translate="no">[!tip]+</code> folds it open.</li>
+<li>Aliases map to Obsidian's thirteen kinds (<code translate="no">important</code> is a tip, <code translate="no">caution</code> a warning); an unknown kind is a note.</li>
+</ul>
+
+<h2>Document previews</h2>
+<p>Untrusted file previews (<code translate="no">document-markdown.ts</code>) add shared code cards and reading-view syntax while keeping raw HTML escaped:</p>
+<ul>
+<li>GFM footnotes (<code translate="no">[^1]</code>) use <code translate="no">marked-footnote</code> with a fixed <code translate="no">backRefLabel</code> so untrusted labels cannot inject attributes.</li>
+<li>Fenced code blocks use <code translate="no">code-card.ts</code> for syntax highlighting, copy buttons, SVG preview toggles, and lazy Mermaid diagrams.</li>
+<li>Obsidian mode (<code translate="no">obsidian-document.ts</code>) adds <code translate="no">==mark==</code>, <code translate="no">#tag</code>, hidden <code translate="no">%%comments%%</code>, trailing <code translate="no">^block-id</code> anchors, <code translate="no">[[wikilinks]]</code> (including <code translate="no">#^block-id</code>), and <code translate="no">![[embeds]]</code>.</li>
+</ul>
+
 <p class="note">The user's own messages and A2UI text get the same extensions without formulas: what a person types stays literal.</p>
 
 <details>
 <summary>Code</summary>
 <ul>
-<li><code translate="no">apps/web/lib/markdown/prose.ts</code>, <code translate="no">cjk-emphasis.ts</code>, <code translate="no">cjk-links.ts</code>, <code translate="no">cjk-blocks.ts</code>, <code translate="no">spaced-path-links.ts</code>, <code translate="no">math.ts</code></li>
-<li><code translate="no">apps/web/lib/runtime-bridge/dom/markdown-render.ts</code> (<code translate="no">renderMd</code>, <code translate="no">typesetMath</code>)</li>
-<li><code translate="no">apps/web/components/chat/messages/bubbles/markdown.ts</code>, <code translate="no">apps/web/lib/format-utils/markdown.tsx</code>, <code translate="no">document-markdown.ts</code></li>
-<li><code translate="no">apps/web/tests/chat/markdown/chinese-prose.test.mjs</code></li>
+<li><code translate="no">apps/web/lib/markdown/prose.ts</code>, <code translate="no">cjk-emphasis.ts</code>, <code translate="no">cjk-links.ts</code>, <code translate="no">cjk-blocks.ts</code>, <code translate="no">spaced-path-links.ts</code>, <code translate="no">callouts.ts</code>, <code translate="no">math.ts</code></li>
+<li><code translate="no">apps/web/lib/runtime-bridge/dom/markdown-render.ts</code> (<code translate="no">renderMd</code>, <code translate="no">typesetMath</code>) and <code translate="no">apps/web/lib/chat/markdown/code-card.ts</code></li>
+<li><code translate="no">apps/web/components/chat/messages/bubbles/markdown.ts</code>, <code translate="no">apps/web/lib/format-utils/markdown.tsx</code>, <code translate="no">document-markdown.ts</code>, <code translate="no">obsidian-document.ts</code></li>
+<li><code translate="no">apps/web/app/styles/base/callouts.css</code> and <code translate="no">apps/web/app/styles/chat/messages/bubbles.css</code></li>
+<li><code translate="no">apps/web/tests/chat/markdown/chinese-prose.test.mjs</code>, <code translate="no">reply-markdown-extras.test.mjs</code>, <code translate="no">apps/web/tests/files/documents/markdown-document-safety.test.mjs</code></li>
 </ul>
 </details>
 

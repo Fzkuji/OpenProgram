@@ -64,6 +64,7 @@ function registerSingleMainWindow({
   recoverErroredWindows,
   onReady,
   afterFirstWindow,
+  onSecondInstance,
   singleInstance = true,
   platform = process.platform,
 }) {
@@ -78,14 +79,16 @@ function registerSingleMainWindow({
     return { primary: false };
   }
 
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv = []) => {
     const existing = BrowserWindow.getAllWindows();
     if (existing.length === 0) {
       void ensureMainWindow();
+      if (typeof onSecondInstance === "function") onSecondInstance(argv);
       return;
     }
     if (typeof recoverErroredWindows === "function") recoverErroredWindows();
     focusExistingWindow(BrowserWindow.getFocusedWindow() || existing[0]);
+    if (typeof onSecondInstance === "function") onSecondInstance(argv);
   });
 
   app.whenReady().then(async () => {

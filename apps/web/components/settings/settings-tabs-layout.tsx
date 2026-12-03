@@ -10,6 +10,7 @@ import {
   Import,
   Keyboard,
   Mic,
+  Package,
   Palette,
   RadioTower,
   Server,
@@ -29,7 +30,7 @@ import { ChromeIcon } from "../animated-icons";
 import { ManagePageHeader } from "../ui/manage-page";
 import { RailGroupLabel, RailItem, RailSplit, RailToggle, SecondaryRail } from "../ui/secondary-rail";
 
-export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "voice" | "keyboard" | "memory" | "import" | "general" | "appearance" | "versions";
+export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "features" | "voice" | "keyboard" | "memory" | "import" | "general" | "appearance" | "versions";
 
 /** Keeps the pre-rail storage key, `settingsNavOpen`. */
 const SETTINGS_RAIL = "settings";
@@ -76,6 +77,7 @@ export function SettingsTabsLayout({
     if (pathname.startsWith("/settings/machines")) return "machines";
     if (pathname.startsWith("/settings/channels")) return "channels";
     if (pathname.startsWith("/settings/browser")) return "browser";
+    if (pathname.startsWith("/settings/features")) return "features";
     if (pathname.startsWith("/settings/voice")) return "voice";
     if (pathname.startsWith("/settings/keyboard")) return "keyboard";
     if (pathname.startsWith("/settings/memory")) return "memory";
@@ -95,6 +97,7 @@ export function SettingsTabsLayout({
       label: text("Personal", "个人"),
       tabs: [
         { id: "general" as const, href: "/settings/general", label: t("settings.tab.general"), Icon: SlidersHorizontal },
+        { id: "features" as const, href: "/settings/features", label: t("settings.tab.features"), Icon: Package },
         { id: "appearance" as const, href: "/settings/appearance", label: t("settings.tab.appearance"), Icon: Palette },
         { id: "keyboard" as const, href: "/settings/keyboard", label: t("settings.tab.keyboard"), Icon: Keyboard },
       ],

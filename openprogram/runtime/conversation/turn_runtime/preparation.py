@@ -17,12 +17,12 @@ import time
 from typing import Any, Optional, TYPE_CHECKING
 
 from openprogram.runtime.events import emit_safe
-from openprogram.runtime.agent.turn_request import _InheritParent
+from openprogram.runtime.agent.turns.request import _InheritParent
 from openprogram.runtime.conversation.turn_runtime.titles import _default_title
 
 if TYPE_CHECKING:
     from openprogram.runtime.conversation.turn_runtime.types import EventCallback
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.turn_runtime.turn_writer import TurnWriter
 
 _log = logging.getLogger(__name__)

@@ -2,8 +2,8 @@
 
 The call core (``openprogram.runtime.agent``) sets these values while a
 call runs; ``Context`` and the renderers read them. They live here, below
-the call core, so ``context`` never imports ``agent``: ``agent.call_state``
-and ``agent.program_site`` import the same objects from this module, and
+the call core, so ``context`` never imports ``agent``: ``agent.scopes.state``
+and ``agent.scopes.site`` import the same objects from this module, and
 there is exactly one copy of each ContextVar.
 """
 from __future__ import annotations
@@ -100,6 +100,7 @@ class CallSite:
 
 _current_site: ContextVar[CallSite | None] = ContextVar("program_call_site", default=None)
 _current_entry: ContextVar[ProgramEntry | None] = ContextVar("program_entry", default=None)
+_current_context: ContextVar[Any] = ContextVar("openprogram_context", default=None)
 
 
 def current_site() -> CallSite | None:
@@ -107,10 +108,26 @@ def current_site() -> CallSite | None:
     return _current_site.get()
 
 
+def current_context() -> Any:
+    """Return the active task-local Context instance, if any."""
+    return _current_context.get()
+
+
+def memory_readable() -> bool:
+    """Return whether recalled memory is readable under the active policy."""
+    try:
+        from openprogram.state.memory.policy import allowed, current
+        return current() is None or allowed()
+    except Exception:
+        return False
+
+
 __all__ = [
     "CallSite",
     "SiteFrame",
     "ProgramEntry",
+    "current_context",
     "current_site",
     "default_expose",
+    "memory_readable",
 ]

@@ -18,6 +18,7 @@ export interface Provider {
   /** User-added (tier-3) provider — a config-only OpenAI-compatible endpoint.
    *  Drives the "custom" badge + delete action + manual model-add input. */
   custom?: boolean;
+  remote_openprogram?: boolean;
   local?: boolean;
   /**
    * Provider-specific setup instructions surfaced in the detail
@@ -66,12 +67,15 @@ export interface CredentialRow {
   display_label: string;
   /** What a sign-in of the provider is called ("ChatGPT"). */
   signin_name?: string;
+  /** Which way of a multi-way company this API key was added through, if known. */
+  added_via?: string | null;
+  added_via_label?: { short: string; short_zh: string } | null;
   kind: string;
-  /** web | cli | import | env */
+  /** web | cli | import | imported_env */
   source: string;
   identity: { email?: string; plan?: string; org?: string; name?: string };
   key_tail: string;
-  /** Set for a key read from the environment, which is shown, never stored. */
+  /** Original variable name for a key imported during profile setup. */
   env_var: string | null;
   read_only: boolean;
   enabled: boolean;

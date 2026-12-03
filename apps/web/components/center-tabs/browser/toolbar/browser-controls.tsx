@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/lib/nav/use-app-router";
 import { Library, MoreVertical } from "lucide-react";
 
 import {
@@ -53,7 +53,7 @@ type BrowserMenuActions = {
 
 function runBrowserAction(
   id: string,
-  router: ReturnType<typeof useRouter>,
+  router: ReturnType<typeof useAppRouter>,
   actions: BrowserMenuActions,
 ) {
   const tabs = useCenterTabs.getState();
@@ -132,7 +132,7 @@ export function BrowserMenu({
   canGoHome?: boolean;
   canOpenExternal?: boolean;
 }) {
-  const router = useRouter();
+  const router = useAppRouter();
   const { text } = useTranslation();
   const visible = useBookmarksBarPreference();
   const bridge = desktopBridge();

@@ -505,7 +505,7 @@ def test_submitted_child_uses_native_transaction_and_new_verifier(
     from fastapi.responses import HTMLResponse
     from openprogram.runtime.permissions.authority import owner_principal_id
     from openprogram.runtime.conversation.turn_runtime import TurnResult
-    from openprogram.runtime.agent.turn_request import (
+    from openprogram.runtime.agent.turns.request import (
         set_turn_request,
         reset_turn_request,
     )

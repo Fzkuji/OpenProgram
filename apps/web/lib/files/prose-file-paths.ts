@@ -79,6 +79,15 @@ export function localPathHref(href: string): string | null {
   return linkHrefPath(raw);
 }
 
+/** The local file path an image `src` attribute could name, or null when
+ *  it is already a web/data/blob/app-route URL. */
+export function imageSrcPath(src: string): string | null {
+  const raw = src.trim();
+  if (!raw || /^(?:https?:|data:|blob:|\/\/|#)/i.test(raw)) return null;
+  if (/^\/(?:api|files|images|document-assets)\//i.test(raw)) return null;
+  return linkHrefPath(raw);
+}
+
 /** A root-relative href whose first segment is one of the app's routes. */
 export function isAppRoute(href: string): boolean {
   if (!href.startsWith("/") || href.startsWith("//")) return false;

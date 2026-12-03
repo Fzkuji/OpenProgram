@@ -682,5 +682,21 @@
   "lody": {
     "file": "lody.png",
     "mono": false
+  },
+  "bub": {
+    "file": "bub.svg",
+    "mono": true
+  },
+  "oi": {
+    "file": "oi.svg",
+    "mono": true
+  },
+  "pi-desktop": {
+    "file": "pi-desktop.png",
+    "mono": false
+  },
+  "orca": {
+    "file": "orca.png",
+    "mono": false
   }
 }

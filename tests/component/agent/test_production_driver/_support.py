@@ -185,7 +185,7 @@ def _committed_tool_ids(store, execution_id):
 
 
 def _prepare_long_turn(tmp_path, execution_id):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.execution.control import RuntimeControlService
     from openprogram.runtime.execution.driver import DriverRegistry

@@ -20,3 +20,4 @@
 </tbody>
 </table>
 <p class="note">Kept distinct: authentication rejection, balance errors, rate limits, transport failures, non-JSON success pages, malformed envelopes, empty lists. Error text never includes API keys or response bodies.</p>
+<p class="note">An address that answers as another computer's OpenProgram is stored with its gateway's Base URL and a <code translate="no">kind</code>, and becomes a <a href="../../integrations/model-gateway.html#remote">remote OpenProgram</a> provider: its models come from that gateway's list, each on the API its provider speaks there, not the rows above. A paired computer's device credential is added as its key; this OpenProgram's own address is refused.</p>

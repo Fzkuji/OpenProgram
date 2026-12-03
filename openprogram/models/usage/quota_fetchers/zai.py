@@ -14,24 +14,26 @@ from urllib.parse import urlsplit
 from ..quota import SOURCE_ENDPOINT, QuotaLimit, window_label
 from . import number
 
-PROVIDERS = ("zai",)
+PROVIDERS = ("zai", "zai-coding-plan", "zhipuai", "zhipuai-coding-plan")
 VERIFIED = False
 ENDPOINT = "GET https://api.z.ai/api/monitor/usage/quota/limit"
 SHAPE_FROM = "oh-my-pi packages/ai/src/usage/zai.ts; ZCode docs/coding-plan-quota-remaining-api.md"
 DEFAULT_ORIGIN = "https://api.z.ai"
+CN_ORIGIN = "https://open.bigmodel.cn"
 
 _UNIT_MINUTES = {3: 60, 4: 1440, 5: 43200, 6: 10080}
 
 
-def _origin(base_url: Optional[str]) -> str:
+def _origin(base_url: Optional[str], provider: Optional[str] = None) -> str:
+    default = CN_ORIGIN if provider in ("zhipuai", "zhipuai-coding-plan") else DEFAULT_ORIGIN
     if not base_url:
-        return DEFAULT_ORIGIN
+        return default
     parts = urlsplit(base_url)
-    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else DEFAULT_ORIGIN
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else default
 
 
 def request(cred: Any) -> tuple[str, dict, Optional[str]]:
-    origin = _origin(cred.base_url)
+    origin = _origin(cred.base_url, getattr(cred, "provider", None))
     return f"{origin}/api/monitor/usage/quota/limit", {"Authorization": cred.token}, origin
 
 

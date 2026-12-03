@@ -27,6 +27,8 @@ import type {
   PickerProvider,
   PickerQuota,
   ProviderQuotaEvent,
+  ProviderQuotaFrame,
+  ProviderStatus,
   ProviderStatusPayload,
   QuotaLimitWire,
   Tone,
@@ -364,4 +366,40 @@ export function applyProviderQuotaFrame(client: QueryClientLike | null | undefin
       }),
     };
   });
+}
+
+/** Fold one key's new quota frame into a `/api/providers/status` payload. */
+export function applyStatusQuotaFrame(
+  payload: ProviderStatusPayload,
+  frame: ProviderQuotaFrame,
+): ProviderStatusPayload {
+  let changed = false;
+  const providers = payload.providers.map((p) => {
+    if (p.id !== frame.provider) return p;
+    const current = p.quota?.account ?? null;
+    // The credential's own row takes its new limits whichever key is in use.
+    const keys = p.keys.map((k) => (k.credential_id === frame.account
+      ? { ...k, quota: { ...k.quota, kind: frame.kind, account: frame.account, fetched_at: frame.fetched_at, stale: frame.stale, limits: frame.limits } }
+      : k));
+    const own = keys.some((k, i) => k !== p.keys[i]);
+    if (current && frame.account && current !== frame.account) {
+      if (!own) return p;
+      changed = true;
+      return { ...p, keys } as ProviderStatus;
+    }
+    changed = true;
+    return {
+      ...p,
+      keys,
+      quota: {
+        ...(p.quota ?? { read_error: null, read_at: null }),
+        kind: frame.kind,
+        account: frame.account || current,
+        fetched_at: frame.fetched_at,
+        stale: frame.stale,
+        limits: frame.limits,
+      },
+    } as ProviderStatus;
+  });
+  return changed ? { ...payload, providers } : payload;
 }

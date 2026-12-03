@@ -130,7 +130,7 @@ export function cred(id, overrides = {}) {
   const state = KEY_STATE[rest.status] ?? "ready";
   return {
     account: id, credential_id: id, kind: "api_key", label: "", email: "", key_tail: "", env_var: null, signin_name: "",
-    status: "ready", enabled: true, active: false, cooldown_until: null, last_error: null, last_used_at: null, use_count: 0,
+    added_via: null, status: "ready", enabled: true, active: false, cooldown_until: null, last_error: null, last_used_at: null, use_count: 0,
     status_at: null, plan: null, spend_usd: null, ...rest,
     health: { state, until: null, detail: null, ...(health ?? {}) },
     quota: { kind: "none", account: id, fetched_at: NOW - 120, stale: false, limits: [], read_error: null, read_at: NOW - 120, ...(quota ?? {}) },

@@ -63,11 +63,25 @@ def _now_ms() -> int:
 # Usability
 # ---------------------------------------------------------------------------
 
+def import_file_missing(cred: Credential) -> bool:
+    """An imported sign-in whose external file no longer exists on disk."""
+    if cred.kind != "import":
+        return False
+    from pathlib import Path
+    path = (cred.payload.data or {}).get("store_path") if cred.payload else None
+    if not path:
+        return False
+    try:
+        return not Path(str(path)).expanduser().exists()
+    except OSError:
+        return False
+
+
 def back_at(cred: Credential, model: str = "", now_ms: Optional[int] = None) -> Optional[int]:
     """When ``cred`` can be used for ``model``: ``0`` now, a time in ms, or
     ``None`` when only a person can bring it back (off, invalid, signed out)."""
     now = _now_ms() if now_ms is None else now_ms
-    if not cred.enabled or cred.status in ("invalid_key", "needs_login"):
+    if not cred.enabled or cred.status in ("invalid_key", "needs_login") or import_file_missing(cred):
         return None
     until = cred.cooldown_until_ms if cred.status in ("cooling", "quota") else 0
     blocked = int(cred.blocked_models.get(model) or 0) if model else 0
@@ -80,7 +94,10 @@ def usable(cred: Credential, model: str = "", now_ms: Optional[int] = None) -> b
 
 
 def state_of(cred: Credential, now_ms: Optional[int] = None) -> str:
-    """The status as it reads now: a cooldown that has passed reads ``ready``."""
+    """The status as it reads now: a missing import file reads ``no_file``,
+    and a cooldown that has passed reads ``ready``."""
+    if import_file_missing(cred):
+        return "no_file"
     now = _now_ms() if now_ms is None else now_ms
     if cred.status in ("cooling", "quota") and cred.cooldown_until_ms <= now:
         return "ready"
@@ -261,6 +278,7 @@ _SAID = {
     "quota": "out of quota",
     "invalid_key": "key refused",
     "needs_login": "sign in again",
+    "no_file": "sign-in file not found",
     "model_blocked": "cannot use this model",
     "off": "turned off",
     "failed": "failed just now",
@@ -272,7 +290,7 @@ def _said(state: str) -> str:
 
 
 def _unavailable(provider: str, pool: CredentialPool, model: str, *, pinned_id: str = "",
-                 exclude: frozenset = frozenset()) -> NoUsableCredential:
+                 exclude: frozenset = frozenset(), agent: str = "") -> NoUsableCredential:
     now = _now_ms()
     rows = [_row_state(c, model, now) for c in pool.credentials]
     for row in rows:
@@ -287,7 +305,19 @@ def _unavailable(provider: str, pool: CredentialPool, model: str, *, pinned_id: 
     if waits and not pinned_id:
         soonest, cred = min(waits, key=lambda w: w[0])
         wait_ms, wait_label = soonest - now, cred.display_label()
-    if pinned_id:
+    from .held_accounts import OWN_AGENT
+    if pinned_id and agent == OWN_AGENT:
+        pin = next((row for row in rows if row["id"] == pinned_id), None)
+        head = f"The {provider} key OpenProgram's own requests are set to use " \
+               f"({pin['label'] if pin else pinned_id}) cannot be used now " \
+               f"({_said(pin['state']) if pin else 'removed'}); they use no other of its keys (the gateway's " \
+               "settings, Accounts by agent)."
+    elif pinned_id and agent:
+        pin = next((r for r in rows if r["id"] == pinned_id), None)
+        head = f"The {provider} key {agent} is set to use ({pin['label'] if pin else pinned_id}) cannot be " \
+               f"used now ({_said(pin['state']) if pin else 'removed'}); {agent}'s requests use no other " \
+               "of its keys (its gateway settings, Accounts by agent)."
+    elif pinned_id:
         pin = next((r for r in rows if r["id"] == pinned_id), None)
         head = f"The {provider} key this conversation is pinned to ({pin['label'] if pin else pinned_id}) " \
                f"cannot be used now ({_said(pin['state']) if pin else 'removed'}). Set the key back to Auto, or pick another."
@@ -301,18 +331,39 @@ def _unavailable(provider: str, pool: CredentialPool, model: str, *, pinned_id: 
 
 
 def choose(provider: str, model: str = "", *, session_id: str = "", record: bool = True,
-           exclude: frozenset = frozenset()) -> Credential:
+           exclude: frozenset = frozenset(), effort: str = "") -> Credential:
     """The credential the next request of ``provider`` uses (module docstring).
 
     ``record`` counts the use, advances ``evenly`` and binds the conversation.
-    Raises :class:`AuthConfigError` when the provider has no credential and
-    :class:`NoUsableCredential` when none can be used."""
+    ``effort``, the reasoning level asked for, puts a sign-in that turned it
+    away within the hour after the others (``held_accounts``). An outside
+    agent held to one credential of the provider (``held_accounts.holding``)
+    is sent on it alone, as a pin. Raises :class:`AuthConfigError` when the
+    provider has no credential and :class:`NoUsableCredential` when none can
+    be used."""
+    from .held_accounts import OWN_AGENT, held as held_to, is_account, takes_effort
     store = get_store()
     provider = canonical_provider(provider)
     pool = store.get(provider)
     if not pool.credentials:
         raise AuthConfigError(f"no credentials for {provider}", provider_id=provider)
     now = _now_ms()
+
+    def takes(cred: Credential) -> bool:
+        return not is_account(cred.kind) or takes_effort(provider, cred.id, model, effort)
+
+    agent, hold = held_to(provider)
+    if agent == OWN_AGENT and session_id and pinned(session_id, provider):
+        # a conversation's own pin is the user's pick for it, over the one
+        # for OpenProgram's requests at large
+        hold = ""
+    if hold and pool.find(hold) is not None:
+        # an outside agent set to this credential: it alone, as a pin
+        # (magpie HeldToAgent); one the provider no longer has holds nothing
+        cred = pool.find(hold)
+        if not usable(cred, model, now) or hold in exclude:
+            raise _unavailable(provider, pool, model, pinned_id=hold, exclude=exclude, agent=agent)
+        return _record(store, pool, cred, session_id, now) if record else cred
     if session_id:
         pin = pinned(session_id, provider)
         if pin:
@@ -322,12 +373,14 @@ def choose(provider: str, model: str = "", *, session_id: str = "", record: bool
             return _record(store, pool, cred, session_id, now) if record else cred
         held = bound(session_id, provider)
         cred = pool.find(held) if held else None
-        if cred is not None and held not in exclude and usable(cred, model, now):
+        if cred is not None and held not in exclude and usable(cred, model, now) and takes(cred):
             return _record(store, pool, cred, session_id, now) if record else cred
     candidates = [c for c in pool.credentials if c.id not in exclude and usable(c, model, now)]
     cursor: Optional[int] = None
     if not candidates:
         raise _unavailable(provider, pool, model, exclude=exclude)
+    # a sign-in that turned the level away is asked after the others (magpie effortMate)
+    candidates = [c for c in candidates if takes(c)] or candidates
     if pool.strategy == "evenly":
         order = [c.id for c in pool.credentials]
         start = pool.cursor % len(order)
@@ -379,9 +432,6 @@ def _scrubbed(row: Credential, message: str) -> str:
     from openprogram.state.secret_removal import remove_secrets
     text = str(message or "")
     value = row.payload.auth_value
-    if row.source == "env":
-        import os
-        value = os.environ.get(row.metadata.get("env_var") or "", "")
     value = (value or "").strip()
     if len(value) >= 8:
         text = text.replace(value, "····" + value[-4:])
@@ -485,6 +535,6 @@ def lease(cred: Credential) -> Lease:
 __all__ = [
     "BINDING_KEY", "Lease", "NoUsableCredential", "PIN_KEY", "STRATEGIES",
     "back_at", "bind", "block_model", "bound", "choose", "clear",
-    "conversation_of", "forget_bindings", "lease", "mark", "pinned", "session_credentials",
-    "set_pin", "state_of", "succeeded", "usable",
+    "conversation_of", "forget_bindings", "import_file_missing", "lease", "mark",
+    "pinned", "session_credentials", "set_pin", "state_of", "succeeded", "usable",
 ]

@@ -340,33 +340,11 @@ function TabItemView({
   ) => void;
 }) {
   const iconRef = useRef<AnimatedNavIconHandle>(null);
-  const tabRef = useRef<HTMLDivElement>(null);
   // 入场动画只在挂载那一次播；播完摘掉 class（.tabEnter 的 overflow:hidden
   // 不能留着，否则会裁掉活动 tab 的 fillet）。
   const [entering, setEntering] = useState(enter);
-  useEffect(() => {
-    if (!active) return;
-    const flow = tabRef.current?.closest<HTMLElement>('[role="tablist"]');
-    // Scroll the strip itself, never scrollIntoView: that also scrolls
-    // every scrollable ancestor, and with an overflowing strip it pushed
-    // the whole centre column sideways and the composer off screen.
-    const revealActiveTab = () => {
-      const tab = tabRef.current;
-      if (!tab || !flow) return;
-      const left = tab.offsetLeft - flow.offsetLeft;
-      const right = left + tab.offsetWidth;
-      if (left < flow.scrollLeft) flow.scrollLeft = left;
-      else if (right > flow.scrollLeft + flow.clientWidth) flow.scrollLeft = right - flow.clientWidth;
-    };
-    revealActiveTab();
-    if (!flow || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(revealActiveTab);
-    observer.observe(flow);
-    return () => observer.disconnect();
-  }, [active]);
   return (
     <div
-      ref={tabRef}
       className={`${styles.tab} ${active ? styles.tabActive : ""} ${entering ? styles.tabEnter : ""} ${closing ? styles.tabExit : ""}`}
       style={shiftStyle(shiftX)}
       // Read by freezeStripWidths: a tab mid-exit must keep its shrinking

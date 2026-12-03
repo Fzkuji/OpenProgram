@@ -649,7 +649,7 @@ esac
 def test_source_development_installer_adds_to_complete_product() -> None:
     installer = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
     assert 'PIP install -e "$HOST_ROOT[all,search]"' in installer
-    assert '"$PY" -m playwright install chromium' in installer
+    assert "playwright install" not in installer
     assert "openprogram programs install research" not in installer
     assert "programs install all" not in installer
     assert "get_program" not in installer

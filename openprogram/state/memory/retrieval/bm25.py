@@ -22,8 +22,6 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from rank_bm25 import BM25Plus
-
 from ..markdown.models import MemoryUnit
 from ..markdown.parser import read_topic_file, settle_ids, topic_files
 from ..workspace_layout import runtime_dir
@@ -79,6 +77,48 @@ def tokenize(text: str) -> list[str]:
             for first, second in zip(characters, characters[1:])
         )
     return tokens
+
+
+def bm25plus_scores(
+    corpus: list[list[str]],
+    query: list[str],
+    *,
+    k1: float = 1.5,
+    b: float = 0.75,
+    delta: float = 1.0,
+) -> list[float]:
+    """BM25+ score of every tokenized document in ``corpus`` for ``query``.
+
+    Trotman et al.'s BM25+ with rank-bm25's defaults and idf
+    ``log((N + 1) / df)``; a query term no document holds adds nothing.
+    rank-bm25 scored the same way, one Python pass per document, and its
+    only use of numpy was the arrays it summed into, which kept numpy (about
+    40 MB) in every runtime.
+    """
+    if not corpus:
+        return []
+    frequencies: list[dict[str, int]] = []
+    documents_with: dict[str, int] = {}
+    for document in corpus:
+        counts: dict[str, int] = {}
+        for word in document:
+            counts[word] = counts.get(word, 0) + 1
+        frequencies.append(counts)
+        for word in counts:
+            documents_with[word] = documents_with.get(word, 0) + 1
+    total = len(corpus)
+    average = sum(len(document) for document in corpus) / total or 1.0
+    norms = [k1 * (1 - b + b * len(document) / average) for document in corpus]
+    scores = [0.0] * total
+    for term in query:
+        found = documents_with.get(term)
+        if not found:
+            continue
+        idf = math.log((total + 1) / found)
+        for index, counts in enumerate(frequencies):
+            frequency = counts.get(term, 0)
+            scores[index] += idf * (delta + frequency * (k1 + 1) / (norms[index] + frequency))
+    return scores
 
 
 #: Words that say nothing about a subject: function words, and what a person
@@ -424,7 +464,7 @@ class MemoryBM25Index:
             return []
 
         corpus = [tokenize(self._search_text(event)) for event in candidates]
-        scores = BM25Plus(corpus).get_scores(query_tokens)
+        scores = bm25plus_scores(corpus, query_tokens)
         max_positive = max((float(score) for score in scores if score > 0), default=0.0)
         coverage = _coverage(content_terms(query), corpus)
         results = []

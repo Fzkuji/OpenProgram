@@ -6,7 +6,7 @@ from types import SimpleNamespace
 def test_tool_discovery_calls_backend_and_denies_paired_or_sandbox(monkeypatch):
     from openprogram.programs.tools.runtime.framework import framework
     from openprogram.programs._authoring import application_client
-    from openprogram.runtime.agent import turn_request as agent_turn_request
+    from openprogram.runtime.agent.turns import request as agent_turn_request
     from openprogram.host import sandbox
     calls = []
     monkeypatch.setattr(application_client, 'request', lambda path, **kw: calls.append(path) or {'operations': []})

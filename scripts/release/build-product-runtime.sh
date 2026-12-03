@@ -73,7 +73,6 @@ restore_previous_runtime() {
 trap restore_previous_runtime EXIT HUP INT TERM
 rm -rf "$repo_root/build"
 mkdir -p \
-  "$runtime_root/assets/playwright" \
   "$runtime_root/assets/tui" \
   "$runtime_root/bin" \
   "$runtime_root/python" \

@@ -8,7 +8,7 @@ def run_on(runtime, function, /, *args, **kwargs):
     Equivalent to calling it from an Agent configured with ``runtime``,
     without adding a graph node of its own.
     """
-    from openprogram.runtime.agent.runtime_scope import execution_scope
+    from openprogram.runtime.agent.scopes.runtime import execution_scope
 
     with execution_scope(runtime=runtime):
         return function(*args, **kwargs)

@@ -19,30 +19,35 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type 
 
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { FilePathMenuContent } from "@/components/files/file-path-menu";
-import { useCurrentProject } from "@/lib/files/files-shared";
+import { absRawFileUrl, useCurrentProject } from "@/lib/files/files-shared";
 import { lookupFilePaths } from "@/lib/files/file-path-lookup";
 import { openLocalFile } from "@/lib/files/open-local-file";
-import { codeSpanPath, linkHrefPath, localPathHref } from "@/lib/files/prose-file-paths";
+import { codeSpanPath, imageSrcPath, linkHrefPath, localPathHref } from "@/lib/files/prose-file-paths";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 
 const LINK = "md-file-link";
+const IMAGE = "md-file-image";
 const CHECKED = "fileChecked";
 /** Path-shaped strings asked about per scan; a reply rarely names more. */
 const MAX_CANDIDATES = 64;
 
 interface Candidate { element: HTMLElement; path: string }
 
-/** Code spans and links of the rendered prose not looked at yet. */
+/** Code spans, links, and local images of the rendered prose not looked at yet. */
 export function proseCandidates(root: ParentNode): Candidate[] {
   const found: Candidate[] = [];
-  for (const element of root.querySelectorAll<HTMLElement>(".md-rendered code, .md-rendered a[href]")) {
+  for (const element of root.querySelectorAll<HTMLElement>(".md-rendered code, .md-rendered a[href], .md-rendered img[data-local-src], .md-rendered img[src]")) {
     if (found.length >= MAX_CANDIDATES) break;
     if (element.dataset[CHECKED]) continue;
     element.dataset[CHECKED] = "1";
     if (element.tagName === "CODE") {
       if (element.closest("pre, a")) continue;
       const path = codeSpanPath(element.textContent ?? "");
+      if (path) found.push({ element, path });
+    } else if (element.tagName === "IMG") {
+      const raw = element.getAttribute("data-local-src") ?? element.getAttribute("src") ?? "";
+      const path = imageSrcPath(raw);
       if (path) found.push({ element, path });
     } else {
       const path = linkHrefPath(element.getAttribute("href") ?? "");
@@ -68,8 +73,19 @@ export function markFileLink(element: HTMLElement, absolutePath: string): void {
   link.tabIndex = 0;
 }
 
+/** Turn a confirmed local image candidate into a live `/api/file-raw` image. */
+export function markFileImage(img: HTMLImageElement, absolutePath: string, sessionId: string): void {
+  img.src = absRawFileUrl(absolutePath, sessionId);
+  img.removeAttribute("data-local-src");
+  img.classList.remove("md-local-img-pending");
+  img.classList.add(IMAGE);
+  img.dataset.filePath = absolutePath;
+  img.setAttribute("role", "button");
+  img.tabIndex = 0;
+}
+
 function fileLinkAt(target: EventTarget | null): HTMLElement | null {
-  return target instanceof Element ? target.closest<HTMLElement>(`.${LINK}[data-file-path]`) : null;
+  return target instanceof Element ? target.closest<HTMLElement>(`.${LINK}[data-file-path], .${IMAGE}[data-file-path]`) : null;
 }
 
 export function ProseFileLinks({ sessionId, settled, children }: {
@@ -96,7 +112,19 @@ export function ProseFileLinks({ sessionId, settled, children }: {
         if (!live) return;
         for (const { element, path } of found) {
           const file = answers.get(path);
-          if (file && element.isConnected) markFileLink(element, file);
+          if (!element.isConnected) continue;
+          if (element.tagName === "IMG") {
+            const img = element as HTMLImageElement;
+            if (file) markFileImage(img, file, sessionId);
+            else if (img.hasAttribute("data-local-src")) {
+              const fallback = element.ownerDocument.createElement("span");
+              fallback.className = "md-local-img-missing";
+              fallback.textContent = img.getAttribute("alt") || path;
+              img.replaceWith(fallback);
+            }
+          } else if (file) {
+            markFileLink(element, file);
+          }
         }
       });
     };

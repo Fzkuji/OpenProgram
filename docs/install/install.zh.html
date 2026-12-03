@@ -144,7 +144,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <li>macOS、Linux：安装到 <code translate="no">~/.openprogram/runtime/cli/releases/&lt;version&gt;</code>，创建 <code translate="no">~/.local/bin/openprogram</code>，并在 shell 配置文件里加一行带标记的内容，把该目录放进 <code translate="no">PATH</code>。</li>
 <li>Windows：安装到 <code translate="no">%USERPROFILE%\.openprogram\runtime\cli\releases</code>，创建 <code translate="no">%LOCALAPPDATA%\OpenProgram\bin\openprogram.cmd</code>，并把该目录加入用户 <code translate="no">PATH</code>。默认的脚本策略不变。</li>
 <li>由每用户锁串行化。不解析产品依赖，不克隆仓库，不构建 JavaScript。</li>
-<li>切换 <code translate="no">current</code> 前依次验证架构匹配的 manifest 和内置 Ink TUI，再验证 Web、provider、MCP、memory、channel、search、Ink 和 Chromium（机器缺少 Chromium 的库时，启动 Chromium 留给浏览器工具首次使用时做），然后冷启动 worker，在系统分配的回环端口上检查健康状态。<a href="upgrade.zh.html#cli-and-server-release">激活与失败</a>。</li>
+<li>切换 <code translate="no">current</code> 前依次验证架构匹配的 manifest 和内置 Ink TUI，再验证 Web、provider、MCP、memory、channel、search、Ink 和 Playwright driver，然后冷启动 worker，在系统分配的回环端口上检查健康状态。<a href="upgrade.zh.html#cli-and-server-release">激活与失败</a>。</li>
 <li><code translate="no">openprogram doctor</code> 报告还缺什么，比如 provider 凭据。</li>
 </ul>
 </details>
@@ -153,7 +153,8 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">说明</th></tr></thead>
 <tbody>
-<tr><th scope="row">包含</th><td>托管 CPython、OpenProgram、预构建 Web UI、私有 Node.js、编译好的 Ink 应用、provider、channel、search、Playwright Chromium；Desktop 另加 Electron。每个版本都包含相同的 product runtime，只有启动外壳不同。</td></tr>
+<tr><th scope="row">包含</th><td>托管 CPython、OpenProgram、预构建 Web UI、私有 Node.js、编译好的 Ink 应用、provider、channel、search、Playwright；Desktop 另加 Electron。不带浏览器：后台浏览器的 Chromium 在<strong>设置 &gt; 功能</strong>里下载，没下载时用这台电脑上的 Chrome 或 Edge。每个版本都包含相同的 product runtime，只有启动外壳不同。</td></tr>
+<tr><th scope="row">之后下载</th><td><strong>设置 &gt; 功能</strong>下载、也能再卸载只有部分人用的部分：后台浏览器的 Chromium、代码语义搜索、Office 编辑、记忆语义检索、本地语音识别和说话人区分。更新后，新版本需要不同文件的，旧版本下载过的会自动重新下载（<code translate="no">openprogram features update</code> 立即更新）。没有窗口的服务器上：<code translate="no">openprogram features install background_browser</code>。</td></tr>
 <tr><th scope="row">不含</th><td>product runtime 明确不含 PyTorch、OpenCV 和 EasyOCR，不捆绑任何 Program。</td></tr>
 <tr><th scope="row">不需要</th><td>系统 Python、Node.js、npm</td></tr>
 <tr><th scope="row">Git</th><td>自带，用于会话和 Memory 历史。</td></tr>

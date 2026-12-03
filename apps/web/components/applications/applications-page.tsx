@@ -33,7 +33,7 @@ const menuItem = itemCls(false) + " " + MENU_ITEM_STATES;
 const dangerItem = itemCls(false, true) + " " + MENU_ITEM_STATES;
 
 export function ApplicationsPage() {
-  const { text } = useTranslation();
+  const { text, locale } = useTranslation();
   const router = useRouter();
   const launcher = useApplicationLauncher(() => router.push("/chat"));
   const { pickFolder, folderPickerDialog } = useFolderPicker();
@@ -65,7 +65,7 @@ export function ApplicationsPage() {
     return () => { stopped = true; clearTimeout(retry); };
   }, []);
 
-  const rows = useMemo(() => applicationRows(listed, builtin), [listed, builtin]);
+  const rows = useMemo(() => applicationRows(listed, builtin, locale === "zh"), [listed, builtin, locale]);
   const shown = rows.filter(row => filter === "all" || (filter === "builtin") === row.builtin);
   const enabledCount = rows.filter(row => row.enabled).length;
 

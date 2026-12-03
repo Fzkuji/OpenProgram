@@ -11,8 +11,8 @@
 <tr><th scope="row"><code translate="no">openai_codex</code></th><td>ChatGPT 后端</td><td>OAuth（ChatGPT 订阅），或导入 <code translate="no">codex</code> 登录</td><td>实时模型列表</td></tr>
 <tr><th scope="row"><code translate="no">azure_openai_responses</code></th><td>Azure OpenAI Responses</td><td><code translate="no">AZURE_OPENAI_API_KEY</code> 和你的 base URL</td><td></td></tr>
 <tr><th scope="row"><code translate="no">google</code></th><td>Google Generative AI</td><td><code translate="no">GEMINI_API_KEY</code>、<code translate="no">GOOGLE_API_KEY</code></td><td>用 token 预算控制思考</td></tr>
-<tr><th scope="row"><code translate="no">google_gemini_cli</code></th><td>Cloud Code Assist</td><td>CLI 凭据：读 <code translate="no">~/.gemini/oauth_creds.json</code>，由 Gemini CLI 刷新</td><td></td></tr>
-<tr><th scope="row"><code translate="no">gemini_subscription</code></th><td>Cloud Code Assist</td><td>CLI 凭据：导入同一文件</td><td>别名 <code translate="no">gemini</code>、<code translate="no">gemini-cli</code></td></tr>
+<tr><th scope="row"><code translate="no">google_gemini_cli</code></th><td>Cloud Code Assist</td><td>OAuth（Google 登录），或 <code translate="no">~/.gemini/oauth_creds.json</code> 里的 CLI 凭据</td><td></td></tr>
+<tr><th scope="row"><code translate="no">gemini_subscription</code></th><td>Cloud Code Assist</td><td>浏览器 PKCE OAuth，或导入 <code translate="no">~/.gemini/oauth_creds.json</code></td><td>别名 <code translate="no">gemini</code>、<code translate="no">gemini-cli</code></td></tr>
 <tr><th scope="row"><code translate="no">amazon_bedrock</code></th><td>Bedrock Converse Stream</td><td>云凭据链，运行时检测</td><td>显式缓存，<code translate="no">cachePoint</code></td></tr>
 <tr><th scope="row"><code translate="no">github_copilot</code></th><td>OpenAI Responses 等</td><td><a href="auth.html">GitHub 设备码或导入 token</a></td><td>不支持思考强度</td></tr>
 <tr><th scope="row"><code translate="no">deepseek</code></th><td>OpenAI Completions</td><td><code translate="no">DEEPSEEK_API_KEY</code></td><td>reasoner 强度不可调</td></tr>
@@ -38,6 +38,14 @@
 <p class="note">API 密钥导入凭据库：<a href="auth.html">认证</a>。所有 Provider 都支持流式。多模态按模型决定，以 UI 为准。提示词缓存仅在标注处经代码验证。</p>
 <h2>自定义 Provider</h2>
 <p>设置 → 模型服务：必填显示名称和 base URL；不填 id 时由名称生成。<code translate="no">https://api.example.com</code> 解析为 <code translate="no">/v1</code>；明确的路径如 <code translate="no">/compatible-mode/v1</code> 保留。<strong>Fetch models</strong> 浏览端点的 <code translate="no">/models</code>。存为 <code translate="no">providers.&lt;id&gt;</code>，带 <code translate="no">source: "custom"</code>。</p>
+<h2 id="remote-sharing">使用另一台 OpenProgram 的资源</h2>
+<p>在<strong>设置 → 模型服务</strong>中打开另一台电脑对应的服务商，在共享区选择本机要使用的资源。</p>
+<ul>
+<li>使用远端技能库。遇到同名技能时优先使用本机安装的版本。对方刚更新了技能时，可以立即同步。</li>
+<li>自动连接客户端。对方已连接、且本机已安装的客户端会在本机接入。你在本机手动断开的客户端会保持断开。</li>
+<li>接入远端 MCP 工具。对方提供 MCP 服务时，可以在本机 MCP 页面通过以该服务商命名的服务器使用这些工具。</li>
+</ul>
+<p>如果同一个网关有多个可达地址，可在接口地址下填写最多八个备用地址。在服务商用量旁可以查看和刷新对方的额度。</p>
 <h2>哪个会话在用哪个模型</h2>
 <p>设置 → 模型服务 打开时是 <strong>Overview</strong>，一张按现在、24 小时或 7 天显示的图。</p>
 <table class="stack">

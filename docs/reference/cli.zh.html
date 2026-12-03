@@ -220,6 +220,7 @@ openprogram mcp serve</code></pre>
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">doctor</code></th><td>端到端健康检查。<code translate="no">--json</code>、<code translate="no">credentials</code>。</td></tr>
+<tr><th scope="row"><code translate="no">features</code></th><td><code translate="no">list</code>（<code translate="no">--json</code>）、<code translate="no">install &lt;id&gt;</code>、<code translate="no">uninstall &lt;id&gt;</code>：在终端里管理设置 &gt; 功能里按需下载的部分</td></tr>
 <tr><th scope="row"><code translate="no">rescue</code></th><td>诊断问题，打印修复命令</td></tr>
 <tr><th scope="row"><code translate="no">diagnostics</code></th><td>脱敏的支持 zip。<code translate="no">--output PATH</code>，默认 <code translate="no">./openprogram-diagnostics-&lt;date&gt;.zip</code>。见<a href="diagnostics.zh.html">诊断包</a>。</td></tr>
 <tr><th scope="row"><code translate="no">performance</code></th><td><code translate="no">report</code>：从 <code translate="no">logs/performance.jsonl</code> 列出最近一周最慢的长帧、Worker 事件循环延迟和回复，按源码函数、路由和动作分组。<code translate="no">--days N</code>、<code translate="no">--top N</code>。</td></tr>

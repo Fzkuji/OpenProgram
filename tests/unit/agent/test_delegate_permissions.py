@@ -113,7 +113,7 @@ def test_an_agents_permissions_are_validated_and_replaced_whole():
 # --- questions --------------------------------------------------------------
 
 def _sub_agent_request(owner, *, asks_through=None, mode="ask"):
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.state.authority import runtime_authority
 
     return TurnRequest(session_id="s1", user_text="go", agent_id="main", source="agent_spawn",
@@ -159,7 +159,7 @@ def test_a_background_sub_agent_is_refused_at_once_with_what_to_do(owner):
     assert wrap_with_approval(_tool(), request, lambda _event: None, _live=False)._interaction_manifest(
         "c1", {"command": "make"}) is None
     # A route on a turn that is not a sub-agent's grants nothing.
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.state.authority import runtime_authority
     other = TurnRequest(session_id="s1", user_text="", agent_id="main", source="cron",
                         asks_through=ROUTE, **runtime_authority(owner, "cron"))

@@ -11,7 +11,7 @@ def read_denier():
     """The host's deny test for a directory walk, plus a check-in's dangerous
     paths, which a walk from a parent directory would otherwise reach."""
     from openprogram.host.sandbox import read_denier as policy_denier
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions.file_safety import dangerous_path, turn_dirs
     from openprogram.runtime.permissions.identity import check_in
 

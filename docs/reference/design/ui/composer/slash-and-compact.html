@@ -4,7 +4,7 @@
 
 <h2>Slash commands</h2>
 <p>When input starts with <code translate="no">/</code> and has no space, the menu opens upward from the <code translate="no">/</code> as the same glass popover as the <code translate="no">@</code> menu, one row per command with an icon, its arguments and description; a built-in has its own icon, a skill, plugin or user command its source's; a space closes it at once.</p>
-<p>Enter runs a registered first word, otherwise sends chat. A menu that is closing does not intercept Enter. Skills, plugins and user commands come from <code translate="no">/api/commands</code>; built-ins win dispatch.</p>
+<p>Enter runs a registered first word, otherwise sends chat. A menu that is closing intercepts neither Enter nor the history arrows. On a bare <code translate="no">/</code> Enter runs nothing until a command is typed or highlighted. Skills, plugins and user commands come from <code translate="no">/api/commands</code>; built-ins win dispatch.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Command</th><th scope="col">Selection or Enter</th></tr></thead>
 <tbody>
@@ -13,11 +13,11 @@
 <tr><th scope="row"><code translate="no">/branch [name]</code></th><td>Runs at once</td></tr>
 <tr><th scope="row"><code translate="no">/context</code></th><td>Opens the ring panel</td></tr>
 <tr><th scope="row"><code translate="no">/clear</code>, <code translate="no">/new</code></th><td>New conversation</td></tr>
-<tr><th scope="row"><code translate="no">/task</code>, <code translate="no">/skill</code>, <code translate="no">/merge</code></th><td>Fill the prefix and wait for required arguments</td></tr>
-<tr><th scope="row"><code translate="no">/help</code></th><td>Sets input to <code translate="no">/</code>, showing the menu again; no separate page</td></tr>
+<tr><th scope="row"><code translate="no">/task</code>, <code translate="no">/skill</code>, <code translate="no">/merge</code></th><td>Fill the prefix and wait for required arguments; sent without a name or prompt, they warn and keep the input</td></tr>
+<tr><th scope="row"><code translate="no">/help</code></th><td>Sets input to <code translate="no">/</code>, showing the menu again; no separate page. A command that writes the box itself keeps that text after the submit</td></tr>
 <tr><th scope="row"><code translate="no">/sandbox</code></th><td>Toggles the system sandbox</td></tr>
 <tr><th scope="row"><code translate="no">/memory</code></th><td>Opens the memory page</td></tr>
-<tr><th scope="row"><code translate="no">/doctor</code></th><td>Runs health checks and shows the report locally, never to the model</td></tr>
+<tr><th scope="row"><code translate="no">/doctor</code></th><td>Runs health checks and shows the report locally, never to the model: a reply in a conversation, a notice in a new chat</td></tr>
 </tbody>
 </table>
 <p class="note">Optional arguments (only <code translate="no">[…]</code>) run at once. Without a session, session commands keep the input and warn "Start a conversation first".</p>
@@ -46,7 +46,7 @@
 <tr><th scope="row">Manual <code translate="no">/compact</code></th><td>From the composer, optionally keeping the latest N tokens. The selected branch's foreground operation (<code translate="no">op_kind: compact</code>): every client shows "Compacting context…" in the run indicator with Stop, a reload too, and Stop sends <code translate="no">operation.cancel</code> with its <code translate="no">op_id</code>. Refused, naming what runs, while that branch is busy; other branches keep running. The ending frame goes out after the slot is free, and its release sends <code translate="no">running_task_clear</code>. The terminal UI shows the progress and the result line.</td><td><code translate="no">action: compact</code>, <code translate="no">handle_compact</code></td></tr>
 <tr><th scope="row">Automatic, before a turn</th><td>Budget at or above <code translate="no">context.auto_compact_percent</code> (default 80). Compact the chain the turn runs on, on any branch; the head stays. Skipped for a background turn.</td><td><code translate="no">loop_runner.py</code></td></tr>
 <tr><th scope="row">Automatic, within a turn</th><td>A round of tool results passes the same threshold: once per turn (<code translate="no">mid_turn</code>), then the turn goes on. A branch moving to a model with a smaller window is compacted before its next turn by the larger model (<code translate="no">model_downshift</code>)</td><td><code translate="no">loop_runner.py</code></td></tr>
-<tr><th scope="row">Overflow recovery</th><td>Model returns 413 or <code translate="no">prompt_too_long</code>: inside the agent loop, compact and send the same request again; once per request, twice per turn, and the turn never reruns from its start</td><td><code translate="no">reactive.py</code></td></tr>
+<tr><th scope="row">Overflow recovery</th><td>Model returns 413 or <code translate="no">prompt_too_long</code>: inside the agent loop, compact and send the same request again; once per request, twice per turn, and the turn never reruns from its start</td><td><code translate="no">models/providers/failures/overflow.py</code></td></tr>
 </tbody>
 </table>
 <p class="note">All of them use <code translate="no">compaction_started</code>, <code translate="no">compaction_finished</code> and <code translate="no">compaction_failed</code>. The start shows in the run indicator. A <code translate="no">/compact</code> adds a system message when it ends; a stopped one reads “Compaction stopped; context unchanged.” A turn's own compaction that fails says nothing: the history is as it was and a later request tries again.</p>
@@ -75,7 +75,7 @@
 <tr><th scope="row">Manual over WS</th><td><code translate="no">openprogram/interfaces/server/websocket_actions/chat/commands.py</code></td></tr>
 <tr><th scope="row">Pipeline</th><td><code translate="no">openprogram/runtime/context/engine.py</code>, <code translate="no">compaction/summarize.py</code></td></tr>
 <tr><th scope="row">Automatic</th><td><code translate="no">openprogram/runtime/conversation/turn_runtime/loop_runner.py</code></td></tr>
-<tr><th scope="row">Overflow</th><td><code translate="no">openprogram/runtime/context/compaction/reactive.py</code></td></tr>
+<tr><th scope="row">Overflow</th><td><code translate="no">openprogram/models/providers/failures/overflow.py</code></td></tr>
 <tr><th scope="row">Frontend events</th><td><code translate="no">apps/web/lib/runtime-bridge/session/chat-handlers.ts</code></td></tr>
 <tr><th scope="row">Ring, panel</th><td><code translate="no">apps/web/components/chat/badges/context-badge.tsx</code>, <code translate="no">context-breakdown-panel.tsx</code></td></tr>
 </tbody>

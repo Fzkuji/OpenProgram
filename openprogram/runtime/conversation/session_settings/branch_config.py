@@ -48,7 +48,7 @@ def freeze_branch_request(values: dict, *, branch_authority: bool = False) -> di
     the Agent at run time) and the Agent it belongs to; the turn writes it
     on its user message.
     """
-    from openprogram.runtime.agent.turn_request import get_turn_request
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.branch_config import (
         branch_identity, config_for_branch, reserved_branch,
@@ -86,7 +86,7 @@ def freeze_branch_request(values: dict, *, branch_authority: bool = False) -> di
         config = row
     else:
         user_id = result.get("user_msg_id")
-        from openprogram.runtime.agent.turn_request import INHERIT_PARENT
+        from openprogram.runtime.agent.turns.request import INHERIT_PARENT
         pending_fork = (
             branch_id not in refs and branch_id != active
             and user_id and branch_id == branch_identity(sid, user_id)

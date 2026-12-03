@@ -7,6 +7,7 @@ google.generativeai package.
 from __future__ import annotations
 
 import json
+import os
 import time
 from typing import Any, AsyncGenerator
 
@@ -121,6 +122,7 @@ def _build_config(
         system_instruction=context.system_prompt or None,
         max_output_tokens=opts.max_tokens or None,
         temperature=opts.temperature,
+        stop_sequences=list(opts.stop) if opts.get("stop") else None,
         tools=tools,
         thinking_config=thinking_config,
         response_mime_type="application/json" if output is not None else None,
@@ -164,6 +166,9 @@ async def stream_simple(
 
     opts = options or SimpleStreamOptions()
     api_key = opts.api_key
+    if not api_key:
+        raise ValueError(f"No API key for provider {model.provider}; add one with: "
+                         f"openprogram providers keys {model.provider} add")
 
     # The SDK's own retries are off (one attempt): the credential layer
     # (``models/providers/streaming/credential_failover.py``) and the stream's re-send see every
@@ -172,10 +177,42 @@ async def stream_simple(
     from openprogram.models.providers.http_transport.http_client import build_google_http_options
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
     sdk_attempts = 1
-    configured_origin = normalize_origin(
-        getattr(model, "base_url", None)
-        or "https://generativelanguage.googleapis.com"
+    base_url = (getattr(model, "base_url", None) or "").strip()
+    is_vertex = (
+        getattr(model, "provider", None) == "google-vertex"
+        or "aiplatform.googleapis.com" in base_url.lower()
     )
+    if is_vertex and api_key and api_key != "<authenticated>":
+        configured_origin = normalize_origin(
+            base_url or "https://aiplatform.googleapis.com"
+        )
+        client_kwargs: dict[str, Any] = {"vertexai": True, "api_key": api_key}
+    elif is_vertex:
+        project = (
+            os.environ.get("GOOGLE_CLOUD_PROJECT")
+            or os.environ.get("GCLOUD_PROJECT")
+            or os.environ.get("GOOGLE_VERTEX_PROJECT")
+            or ""
+        ).strip() or None
+        location = (
+            os.environ.get("GOOGLE_CLOUD_LOCATION")
+            or os.environ.get("GOOGLE_VERTEX_LOCATION")
+            or ""
+        ).strip() or "global"
+        base_origin = normalize_origin(base_url) if base_url else ""
+        if base_origin and base_origin != "https://aiplatform.googleapis.com":
+            configured_origin = base_origin
+        elif location != "global":
+            configured_origin = f"https://{location}-aiplatform.googleapis.com"
+        else:
+            configured_origin = "https://aiplatform.googleapis.com"
+        client_kwargs = {"vertexai": True, "project": project, "location": location}
+    else:
+        configured_origin = normalize_origin(
+            base_url or "https://generativelanguage.googleapis.com"
+        )
+        client_kwargs = {"api_key": api_key}
+
     http_options = build_google_http_options(
         configured_origin,
         owner_exception=OwnerURLException(
@@ -190,7 +227,7 @@ async def stream_simple(
             http_status_codes=[429, 500, 502, 503, 504],
         ),
     )
-    client = genai.Client(api_key=api_key, http_options=http_options)
+    client = genai.Client(**client_kwargs, http_options=http_options)
 
     contents = _build_contents(context, model)
     config = _build_config(model, context, opts)

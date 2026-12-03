@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.runtime.agent.turn_request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.conversation.rewinds.rewind import list_rewind_points, plan_rewind, rewind_to
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore, PromptCheckpoints

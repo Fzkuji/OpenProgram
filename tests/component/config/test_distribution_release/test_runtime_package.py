@@ -44,28 +44,21 @@ def test_desktop_targets_and_embedded_runtime_are_declared() -> None:
     assert package["desktopName"] == "ai.openprogram.OpenProgram.desktop"
 
 
-def test_packaging_leaves_the_runtime_browser_bytes_alone() -> None:
-    # Self-update compares the packaged browser with the installed one byte for byte.
-    ignored = [re.compile(item) for item in _desktop_package()["build"]["mac"]["signIgnore"]]
-    app = "/build/mac-arm64/OpenProgram.app"
-    browser = f"{app}/Contents/Resources/runtime/assets/playwright/chromium-1223/chrome-mac-arm64/Chromium.app"
-    assert any(pattern.search(browser) for pattern in ignored)
-    for signed in (f"{app}/Contents/Resources/runtime/OpenProgram.app",
-                   f"{app}/Contents/Frameworks/Electron Framework.framework"):
-        assert not any(pattern.search(signed) for pattern in ignored)
-    staging = (ROOT / "scripts" / "release" / "build-base.sh").read_text(encoding="utf-8")
-    install = staging.index("playwright install chromium")
-    assert staging.index("codesign --force --deep --sign -", install) > install
-    # macOS and Windows ship the full browser only; every launch asks for it first.
-    assert 'test "$(uname -s)" != Darwin || shell=(--no-shell)' in staging
-    assert "playwright install chromium --no-shell" in (
-        ROOT / "scripts" / "release" / "build-base.ps1").read_text(encoding="utf-8")
+def test_no_package_carries_a_browser() -> None:
+    # Chromium is downloaded from Settings > Features, or the user's Chrome or Edge is used.
+    assert "signIgnore" not in _desktop_package()["build"]["mac"]
+    for script in ("build-base.sh", "build-base.ps1", "build-product-runtime.sh", "build-product-runtime.ps1",
+                   "install-release.sh", "install-release.ps1", "verify-product-runtime.py"):
+        text = (ROOT / "scripts" / "release" / script).read_text(encoding="utf-8")
+        assert "playwright install" not in text, script
+        assert "assets/playwright" not in text and "assets\\playwright" not in text, script
+        assert "PLAYWRIGHT_BROWSERS_PATH" not in text, script
+    # A check that needs a browser tries the downloaded one first, then the user's own.
     for launcher in ("openprogram/operations/self_update/verification/ui_checks.py",
-                     "openprogram/operations/self_update/verification/system_probe.py",
-                     "openprogram/operations/self_update/control/supervisor.py",
-                     "scripts/release/verify-product-runtime.py"):
+                     "openprogram/operations/self_update/verification/system_probe.py"):
         text = (ROOT / launcher).read_text(encoding="utf-8")
-        assert "channel=\"chromium\"" in text or "channel='chromium'" in text, launcher
+        for channel in ("chromium", "chrome", "msedge"):
+            assert f'"channel": "{channel}"' in text, (launcher, channel)
 
 
 @POSIX_SHELL_INTEGRATION
@@ -273,14 +266,16 @@ def test_product_runtime_installs_complete_default_capabilities() -> None:
         encoding="utf-8"
     )
     assert "--frozen --no-dev" in staging
-    assert "--extra all --extra search" in staging
+    assert "--extra all --no-emit-project" in staging
+    # Code search and speaker separation are downloaded on first use.
+    assert "--extra search" not in staging and "--extra meetings" not in staging
     assert "--extra embedding" not in staging
     assert "--require-hashes" in staging
     assert '--no-deps "$wheel"' in staging
     assert '--no-deps "$program_dir"' not in staging
     assert '"${program_dir}[ocr]"' not in staging
     assert "playwright.sync_api" in verifier
-    assert "playwright install chromium" in staging
+    assert "playwright install" not in staging
     assert "easyocr.Reader" not in staging
     assert "program_dir" not in staging
     assert "stage-program-source" not in staging
@@ -292,10 +287,8 @@ def test_product_runtime_installs_complete_default_capabilities() -> None:
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     main_deps = pyproject.split("[project.optional-dependencies]")[0]
     assert "sentence-transformers" not in main_deps
-    assert (
-        "\"sentence-transformers>=6.1,<7; sys_platform != 'darwin' "
-        "or platform_machine != 'x86_64'" in pyproject
-    )
+    assert "sentence-transformers" not in pyproject
+    assert "\"onnxruntime==1.23.2; sys_platform != 'win32' or platform_machine != 'ARM64'\"" in pyproject
     assert '"pypdf>=6.19.0"' in pyproject
     assert '"rich>=13.0"' in pyproject
     assert '"sentence_transformers"' not in verifier
@@ -547,17 +540,15 @@ def test_search_runtime_dependency_supports_macos_x64() -> None:
     )
 
 
-def test_memory_runtime_keeps_macos_x64_core_without_embedding_torch() -> None:
+def test_semantic_memory_runs_on_onnx_runtime_without_torch() -> None:
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     lock = (ROOT / "uv.lock").read_text(encoding="utf-8")
     assert "sys_platform == 'darwin' and platform_machine == 'x86_64'" in pyproject
-    assert (
-        "sentence-transformers>=6.1,<7; sys_platform != 'darwin' "
-        "or platform_machine != 'x86_64'" in pyproject
-    )
-    assert "torch==2.2.2" not in pyproject
-    assert "torch-2.2.2" not in lock
-    assert not re.search(r"torch-[^-]+-.*macosx_[^-]+_x86_64\.whl", lock)
+    # Every platform, Intel Macs included, gets an ONNX Runtime wheel.
+    assert re.search(r"onnxruntime-1\.23\.2-.*macosx_[^-]+_x86_64\.whl", lock)
+    assert re.search(r"onnxruntime-1\.24\.4-.*win_arm64\.whl", lock)
+    assert 'name = "torch"' not in lock
+    assert 'name = "sentence-transformers"' not in lock
 
 
 def test_product_manifest_requires_one_complete_capability_set() -> None:
@@ -616,7 +607,7 @@ def test_packaged_smoke_leaves_linux_to_its_own_script() -> None:
     assert "python3 -c" not in smoke
     assert "run_with_timeout" in smoke
     assert "timed out after" in smoke
-    assert "OPENPROGRAM_SELF_UPDATE_DEFER_BROWSER:=1" in smoke
+    assert "DEFER_BROWSER" not in smoke
     desktop = (ROOT / "scripts/release/smoke-linux-desktop.sh").read_text(encoding="utf-8")
     for image in ("ubuntu:22.04", "ubuntu:24.04"):
         assert image in desktop
@@ -726,11 +717,7 @@ def test_release_manifest_records_hashes(tmp_path: Path) -> None:
 
 
 @POSIX_SHELL_INTEGRATION
-@pytest.mark.parametrize("deferred", [False, True])
-def test_packaged_smoke_passes_verifier_arguments_with_system_bash(
-    tmp_path: Path,
-    deferred: bool,
-) -> None:
+def test_packaged_smoke_passes_verifier_arguments_with_system_bash(tmp_path: Path) -> None:
     runtime = (
         tmp_path / "dist" / "OpenProgram.app" / "Contents" / "Resources" / "runtime"
     )
@@ -753,17 +740,14 @@ def test_packaged_smoke_passes_verifier_arguments_with_system_bash(
             **os.environ,
             "TMPDIR": str(tmp_path),
             "CAPTURE": str(capture),
-            "OPENPROGRAM_SELF_UPDATE_DEFER_BROWSER": "1" if deferred else "0",
         },
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 37, result.stderr
-    expected = ["-I", str(runtime / "bin/verify-product-runtime.py"), str(runtime)]
-    if deferred:
-        expected.append("--allow-deferred-browser")
-    assert capture.read_text().splitlines() == expected
+    assert capture.read_text().splitlines() == [
+        "-I", str(runtime / "bin/verify-product-runtime.py"), str(runtime)]
 
 
 @pytest.mark.parametrize("symlink", [False, True])

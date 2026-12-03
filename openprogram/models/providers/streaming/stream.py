@@ -11,6 +11,7 @@ import time
 from typing import AsyncGenerator, Awaitable, Callable
 
 from ..catalog.api_registry import get_api_provider
+from ..catalog import remote_port
 from .budget import BudgetedRequest
 from ..failures import request_repair
 from .first_token import FirstToken
@@ -263,6 +264,14 @@ async def _delivered(stream_fn, provider, model: Model, context, opts, budget, r
     if getattr(provider, "requires_credentials", True):
         stream_fn = _credentialed(stream_fn)
     resend = Resend(model, opts, governed=governed)
+    # Another computer's OpenProgram with more than one address: the turn
+    # goes first to the one that last answered, and to the next when the
+    # connection was never made (catalog/remote_port.py).
+    ways = remote_port.bases(model)
+    if ways and ways[0] != model.base_url:
+        model = model.model_copy(update={"base_url": ways[0]})
+    way = 0
+    told_way = not ways
     idle_s = _idle_bound(provider)
     started = False
     while True:
@@ -298,11 +307,19 @@ async def _delivered(stream_fn, provider, model: Model, context, opts, budget, r
                     started = True
                 elif kind != "retry":
                     shown = True
+                    if not told_way:
+                        told_way = True
+                        remote_port.answered(model)
                 yield event
             return
         except Exception as exc:
             if recorded:
                 raise
+            if not shown and way + 1 < len(ways) and remote_port.never_connected(exc):
+                # nothing reached anyone: the same request, at the next address
+                way += 1
+                model = model.model_copy(update={"base_url": ways[way]})
+                continue
             if not governed and reached_provider(exc, answered=shown or _usage_seen(partial) > 0):
                 _record_failed(model, partial, opts)
             _read_quota_after(model, exc)

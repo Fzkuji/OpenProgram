@@ -337,7 +337,7 @@ def _digest(token: str) -> str:
 def account_for_token(provider: str, token: Optional[str]) -> Optional[str]:
     """The stored credential a bearer token belongs to.
 
-    Returns its id (an environment variable's row included), ``""`` for a
+    Returns its id, ``""`` for a
     key that is not among the provider's credentials, or ``None`` when there
     is no token. Only a digest of the token is kept, to remember the answer.
     """
@@ -349,11 +349,9 @@ def account_for_token(provider: str, token: Optional[str]) -> Optional[str]:
             return _account_cache[key]
     found = ""
     try:
-        import os
         from openprogram.models.auth.store import get_store
         for cred in get_store().get(provider).credentials:
-            value = (os.environ.get(cred.metadata.get("env_var") or "", "")
-                     if cred.source == "env" else cred.payload.auth_value)
+            value = cred.payload.auth_value
             if value and value.strip() == token:
                 found = cred.id
                 break

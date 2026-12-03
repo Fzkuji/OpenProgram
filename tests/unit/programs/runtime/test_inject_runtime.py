@@ -14,7 +14,7 @@ import inspect
 
 import pytest
 
-from openprogram.runtime.agent.call_state import (
+from openprogram.runtime.agent.scopes.state import (
     _inject_runtime,
     _current_runtime,
 )

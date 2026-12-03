@@ -141,3 +141,66 @@ def test_copy_models_shares_keys_but_not_oauth(tmp_path, monkeypatch):
     config = json.loads((instances.dev_state_dir() / "config.json").read_text())
     assert config == {"ui": {"y": 2}, "providers": {"acme": {"enabled": True}},
                       "last_used_model": {"provider": "acme"}}
+
+
+def test_auth_url_includes_open_session_and_rejects_invalid_id(tmp_path, monkeypatch):
+    python_path = tmp_path / "bin" / "python"
+    python_path.parent.mkdir(parents=True)
+    python_path.write_text("")
+    monkeypatch.setattr(instances, "dev_python", lambda: python_path)
+    monkeypatch.setattr(
+        instances.subprocess,
+        "run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="http://127.0.0.1:18200/#token=" + ("a" * 43) + "\n", stderr=""
+        ),
+    )
+
+    plain = instances.auth_url()
+    assert plain == "http://127.0.0.1:18200/#token=" + ("a" * 43)
+
+    scoped = instances.auth_url("local_abc-123")
+    assert scoped == "http://127.0.0.1:18200/chat?open_session=local_abc-123#token=" + ("a" * 43)
+
+    with pytest.raises(instances.InstanceError, match="invalid session id"):
+        instances.auth_url("../bad")
+
+
+def test_open_dev_app_cold_and_warm_paths(tmp_path, monkeypatch):
+    app_bundle = tmp_path / "OpenProgram Dev.app"
+    (app_bundle / "Contents" / "MacOS").mkdir(parents=True)
+    (app_bundle / "Contents" / "MacOS" / "OpenProgram").write_text("")
+    monkeypatch.setattr(instances, "DEV_APP_PATH", app_bundle)
+    monkeypatch.setattr(instances.sys, "platform", "darwin")
+
+    calls = []
+    monkeypatch.setattr(instances, "_dev_app_running", lambda: False)
+    monkeypatch.setattr(
+        instances.subprocess,
+        "run",
+        lambda cmd, **_kwargs: calls.append(("run", cmd)) or subprocess.CompletedProcess(cmd, 0),
+    )
+    instances.open_dev_app("local_abc-123")
+    assert calls[-1] == ("run", ["open", "-a", str(app_bundle), "--args", "--open-session=local_abc-123"])
+
+    popens = []
+    monkeypatch.setattr(instances, "_dev_app_running", lambda: True)
+    monkeypatch.setattr(instances.subprocess, "Popen", lambda cmd, **_kwargs: popens.append(cmd))
+    instances.open_dev_app("local_abc-123")
+    assert popens == [[str(app_bundle / "Contents" / "MacOS" / "OpenProgram"), "--open-session=local_abc-123"]]
+
+
+def test_cli_dev_parser_accepts_app_and_session():
+    from openprogram.interfaces.cli.parser import build_parser
+
+    parser = build_parser()
+    args_open = parser.parse_args(["dev", "open", "--app", "--session", "local_abc"])
+    assert args_open.command == "dev"
+    assert args_open.dev_verb == "open"
+    assert args_open.app is True
+    assert args_open.session == "local_abc"
+
+    args_url = parser.parse_args(["dev", "auth-url", "--session", "local_abc"])
+    assert args_url.command == "dev"
+    assert args_url.dev_verb == "auth-url"
+    assert args_url.session == "local_abc"

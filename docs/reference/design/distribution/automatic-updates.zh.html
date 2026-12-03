@@ -108,7 +108,8 @@
 <tr><th scope="row">链接</th><td>按 tree 解析，指向 tree 之外的一律拒绝，只写一层的一部分时也一样</td></tr>
 <tr><th scope="row">构建</th><td>用这个提交和预构建的前端构建版本，不跑 Web 构建。<code translate="no">version.json</code> 记录 <code translate="no">official: {commit, sequence, code_layer}</code></td></tr>
 <tr><th scope="row">收尾</th><td>重放、试运行、保留或切换、回滚，见下文。成功后清理当前各层不再用到的对象；外壳的文件不留作对象，只留它的 tree</td></tr>
-<tr><th scope="row">带新外壳重启</th><td>重启以更新会退出 App；一个脱离的脚本（<code translate="no">sh</code>，Windows 上是 PowerShell）等 App 退出，在同一个盘上用两次改名换上新 App（第二次失败就撤回第一次），再打开它。只有换成功后，各自单独 try，Windows 上把卸载项的 <code translate="no">DisplayVersion</code>（HKCU，按 <code translate="no">InstallLocation</code>）改成新版本。调换后留下写着更新键的 <code translate="no">shell/activate</code>；新 App 启动时切换到准备好的版本</td></tr>
+<tr><th scope="row">带新外壳重启</th><td>重启以更新会退出 App；一个脱离的脚本（<code translate="no">sh</code>，Windows 上是 PowerShell）等 App 退出，在同一个盘上换上新 App，再打开它：macOS 用 <code translate="no">RENAME_SWAP</code> 一步互换，其他情况两次改名（第二次失败就撤回第一次）</td></tr>
+<tr><th scope="row">调换之后</th><td>Windows 上把卸载项的 <code translate="no">DisplayVersion</code>（HKCU，按 <code translate="no">InstallLocation</code>）改成新版本，各自单独 try。留下写着更新键的 <code translate="no">shell/activate</code>；新 App 启动时切换到准备好的版本</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">openprogram upgrade --from DIR</code> 从本地副本读取同样的文件（<code translate="no">channel.json</code> 和包）。<code translate="no">upgrade --check --json</code> 报告 <code translate="no">published_days_ago</code>，仅供参考；文本输出在指针超过 60 天时加一句说明。</p>
@@ -127,6 +128,18 @@
 <tr><th scope="row">被保留的更新</th><td>对同一目标再次准备什么都不做；更新的目标会先取消保留的那个。下一次 <code translate="no">upgrade --json</code> 在保留的更新仍是应安装的版本时（离线也一样）切换到它（新 worker 应答后结果为 <code translate="no">activated</code>）；如果 <code translate="no">local</code> 在这之后移动过，就取消它，按常规方式安装。任何需要更新槽的其他更新（包括 <code translate="no">self_update</code> 工具）都会先取消它。<code translate="no">upgrade --check --json</code> 在 <code translate="no">prepared</code> 下列出它</td></tr>
 </tbody>
 </table>
+
+<h2 id="never-stuck">更新器坏了也能更新</h2>
+<p>上面每一步都在被替换的那个版本里运行：它的 <code translate="no">main.js</code> 和它的 Python 更新程序。那一版的更新程序出错时，修好它的新版本就到不了，以前只能手动重装。下面三条路不靠它：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">路</th><th scope="col">做什么</th><th scope="col">什么时候</th></tr></thead>
+<tbody>
+<tr><th scope="row">新版本自己切换</th><td><strong>重启以更新</strong>用准备好的那个版本的 Python 运行 <code translate="no">upgrade</code>；它没有给出结果时，才退回当前版本的</td><td>每次重启以更新</td></tr>
+<tr><th scope="row">外壳的 App 更新<span class="arg"><code translate="no">shell/full-update.js</code>、<code translate="no">shell/layer.js</code></span></th><td>随 App 安装，不属于任何版本。用自带的一份更新格式读 App 层，复用运行中 App 没变的文件、分块和 <code translate="no">objects/</code>，只下其余部分。在 App 旁边拼好，按版本更新程序的方式校验。macOS 用 <code translate="no">renamex_np</code> 的 <code translate="no">RENAME_SWAP</code> 一步互换，磁盘不支持时两次改名；Windows 和 AppImage 用改名。deb 没有层</td><td>只在点击时：版本的更新程序下载或切换失败时，同一个“下载”或“重启以更新”接着做；没有版本能启动时，恢复页提供“下载”。不在后台下载。“重启以更新”时换上</td></tr>
+<tr><th scope="row">新 App 带来新代码</th><td>启动时 App 自带的版本比 <code translate="no">current</code> 新，就用它自带的 <code translate="no">install_seed.py --adopt</code> 并入版本库：代码接到官方线上，你的提交留在 <code translate="no">local</code>，随下一次更新重放；再像恢复页那样移动 <code translate="no">current</code>，旧版本留作回退</td><td>每个自带版本一次。失败照常启动旧版本，6 小时后再试，最多 3 次</td></tr>
+</tbody>
+</table>
+<p class="note">手动装上更新的 App 走的也是第三条：装上就是新代码，对话、设置和保留的版本都不动。</p>
 
 <h2 id="publisher">发布</h2>
 <p>代码不经过 GitHub Actions。<code translate="no">scripts/publishing/publish-github.sh</code> 把 <code translate="no">dev</code> 压成一个提交同步到 <code translate="no">main</code>（<a href="github-publishing.zh.html">GitHub 发布</a>），再运行 <code translate="no">scripts/release/publish-updates.py run</code>。</p>
@@ -191,7 +204,13 @@
 <tr><th scope="row">用下载地址，不用 API</th><td>GitHub REST API 未认证时每小时 60 次，按 IP 共享。发行版下载没有这个限制，并且支持 HTTP Range</td></tr>
 <tr><th scope="row">代码在本机构建，运行时在 CI 构建</th><td>GitHub 上的活动只有每天一次推送和几次上传；CI 完整构建一个发行版约一小时，所以只在运行时变化时才跑 CI。每个平台的运行时要在那个平台上构建</td></tr>
 <tr><th scope="row">拒绝，而不是降级</th><td>新的运行时或外壳需要只有功能版本才带的原生文件；拒绝能让每个安装都停在能运行的版本上</td></tr>
-<tr><th scope="row">App 作为一层，重启时调换</th><td>和 Chrome、Sparkle 增量更新对同一个包的做法一样：签好名的 App 是更新单位，运行中的 App 已有的文件直接复用，调换是 App 关闭时的两次改名。签名在拼好的副本上检查，拼装出错到不了用户手里</td></tr>
+<tr><th scope="row">App 更新放在外壳里</th><td>外壳不随版本替换。和 Chrome 的更新器（Omaha、Keystone）独立于浏览器本身一样，版本里的更新程序坏了，这条路不受影响</td></tr>
+<tr><th scope="row">由新代码切换和并入</th><td>修好的更新逻辑当场作用在带来它的那次更新上，而不是再下一次；1.6.3 的“does not answer”正是旧版本自己的检查拦住了修好它的更新</td></tr>
+<tr><th scope="row">绝不下载整个 App</th><td>没有哪个常规 App 更新时让用户重新下载整个 App。兜底读的是和其他更新相同的层，只花改动的部分：重签名的 1.5.1 App 实测 21 MB</td></tr>
+<tr><th scope="row">只在点击时下载</th><td>什么时候下载由用户决定，和版本更新一样。兜底只需要点了能用；它由外壳运行，任何版本下点都能用</td></tr>
+<tr><th scope="row">一步互换</th><td>两次改名之间注销或断电，App 就不见了，只能重装。<code translate="no">RENAME_SWAP</code> 让任何时刻都有一个完整的 App</td></tr>
+<tr><th scope="row">装上新 App 就跑新代码</th><td>和所有常规 App 一样。以前在已有版本库上装新 App 仍跑旧代码，重装也修不好</td></tr>
+<tr><th scope="row">App 作为一层，重启时调换</th><td>和 Chrome、Sparkle 增量更新对同一个包的做法一样：签好名的 App 是更新单位，运行中的 App 已有的文件直接复用，调换是 App 关闭时的改名。签名在拼好的副本上检查，拼装出错到不了用户手里</td></tr>
 </tbody>
 </table>
 </details>

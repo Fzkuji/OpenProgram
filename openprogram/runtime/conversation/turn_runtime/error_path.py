@@ -27,7 +27,7 @@ from openprogram.runtime.conversation.turn_admission.turn_lifecycle import (
 
 if TYPE_CHECKING:
     from openprogram.runtime.conversation.turn_runtime.types import EventCallback
-    from openprogram.runtime.agent.turn_request import TurnRequest
+    from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.turn_runtime.turn_writer import TurnWriter
 
 _log = logging.getLogger(__name__)

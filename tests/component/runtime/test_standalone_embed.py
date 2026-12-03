@@ -298,7 +298,7 @@ def test_missing_subsystem_fails_fast(no_implicit_state_dir):
 def _request_seen_by(runtime=None):
     """Run one Agent method and return the turn request its body ran under."""
     from openprogram import Agent
-    from openprogram.runtime.agent.turn_request import current_turn_request
+    from openprogram.runtime.agent.turns.request import current_turn_request
 
     seen = []
 
@@ -332,7 +332,7 @@ def test_embedded_run_is_owned_by_the_process(no_implicit_state_dir):
 def test_runtime_passed_by_position_is_the_hosts(no_implicit_state_dir):
     """The host's runtime counts however it is handed to the method."""
     from openprogram import Agent, Runtime
-    from openprogram.runtime.agent.turn_request import current_turn_request
+    from openprogram.runtime.agent.turns.request import current_turn_request
     from openprogram.runtime.permissions.authority import process_owner_principal_id
 
     seen = []
@@ -363,7 +363,7 @@ def test_runtime_passed_by_position_is_the_hosts(no_implicit_state_dir):
 def test_runtime_created_inside_the_method_is_the_hosts(no_implicit_state_dir):
     """A host that builds its client inside the method opens no profile either."""
     from openprogram import Agent, Runtime
-    from openprogram.runtime.agent.turn_request import current_turn_request
+    from openprogram.runtime.agent.turns.request import current_turn_request
     from openprogram.runtime.permissions.authority import process_owner_principal_id
 
     seen = []
@@ -421,7 +421,7 @@ async def _profile_stream(model, context, options=None):
 def test_run_on_the_profiles_model_is_the_profile_owners(tmp_path, monkeypatch):
     """The profile's owner is taken up when the run uses the profile's model."""
     from openprogram import Agent
-    from openprogram.runtime.agent.turn_request import current_turn_request
+    from openprogram.runtime.agent.turns.request import current_turn_request
     from openprogram.runtime.permissions.authority import (
         owner_principal_id, process_owner_principal_id,
     )

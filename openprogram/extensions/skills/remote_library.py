@@ -1,0 +1,168 @@
+"""The Library shared between OpenPrograms: this one's skills told, another's taken in.
+
+After yetone/magpie ``internal/library/borrow.go`` (``Shared``, ``Borrow``,
+``UseRemoteLibrary``) and ``internal/provider/remote_library.go`` (MIT
+License, Copyright (c) yetone): skills managed on one computer, not on
+every computer that uses it.
+
+* :func:`shared` is this OpenProgram's Library as another reads it at
+  ``GET /gateway/openprogram/library``: the user's own skills
+  (``~/.openprogram/skills``), each with its files, base64 in JSON, under
+  :data:`MAX_SHARED` in all. A skill taken in from another OpenProgram is
+  not passed on, as magpie's borrowed sets aren't.
+* :func:`take` keeps a remote's Library here, while its provider's
+  ``library`` switch is on (``remote_openprogram.use_library``): its skills
+  in ``~/.openprogram/cache/openprogram-remotes/<id>/``, a skill source of
+  their own between plugins and the user's (``loader._source_dirs``). The
+  user's own skill of the same name wins and is reported as kept as
+  theirs (magpie's ``Kept``). Each read replaces the whole folder; a
+  Library that didn't change since (its ETag) isn't sent again.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import shutil
+import secrets
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+_log = logging.getLogger(__name__)
+
+#: The most of a Library told to another OpenProgram (magpie keeps its
+#: shared skills under 24 MiB).
+MAX_SHARED = 24 << 20
+#: Folders and files of a skill that aren't shared.
+_SKIPPED = {"__pycache__", ".git", ".DS_Store", "node_modules"}
+
+
+def remotes_dir() -> Path:
+    from openprogram.state.paths import get_state_dir
+    return get_state_dir() / "cache" / "openprogram-remotes"
+
+
+def taken_dirs() -> list[tuple[str, Path]]:
+    """``(provider id, folder)`` of each remote whose Library is taken in."""
+    root = remotes_dir()
+    try:
+        return sorted((entry.name, entry) for entry in root.iterdir()
+                      if entry.is_dir() and not entry.name.startswith("."))
+    except OSError:
+        return []
+
+
+def _files(folder: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for current, dirs, names in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIPPED and not d.startswith("."))
+        for file_name in sorted(names):
+            if file_name in _SKIPPED:
+                continue
+            path = Path(current) / file_name
+            if path.is_symlink() or not path.is_file():
+                continue
+            out[path.relative_to(folder).as_posix()] = base64.b64encode(path.read_bytes()).decode("ascii")
+    return out
+
+
+def shared() -> dict[str, Any]:
+    """``{"skills": [{"name", "description", "files"}], "skipped": [...]}``:
+    the user's own skills, as many as fit :data:`MAX_SHARED`."""
+    from .loader import list_skills, user_dir
+    root = user_dir()
+    skills, skipped, size = [], [], 0
+    for skill in list_skills():
+        if skill.source != "user":
+            continue
+        folder = Path(skill.path).parent
+        try:
+            files = _files(folder)
+        except OSError:
+            skipped.append(skill.name)
+            continue
+        weight = sum(len(v) for v in files.values())
+        if size + weight > MAX_SHARED:
+            skipped.append(skill.name)
+            continue
+        size += weight
+        try:
+            name = folder.relative_to(root).as_posix()
+        except ValueError:
+            name = skill.name
+        skills.append({"name": name, "description": skill.description, "files": files})
+    return {"skills": skills, "skipped": skipped}
+
+
+def _safe(rel: str) -> PurePosixPath:
+    path = PurePosixPath(rel)
+    if not rel or path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
+        raise ValueError(f"{rel!r} is not a path inside a skill")
+    return path
+
+
+def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
+    """Keep the Library ``body`` the remote ``provider_id`` (named
+    ``remote_name``) shares, in place of what was taken in of it before;
+    ``{"added", "kept"}``. Raises ``ValueError`` for a body that isn't one."""
+    del remote_name  # its skills are named by their folders, as there
+    data = json.loads(body or b"null")
+    if not isinstance(data, dict) or not isinstance(data.get("skills"), list):
+        raise ValueError("not a Library")
+    from .loader import user_dir
+    target = remotes_dir() / provider_id
+    stage = remotes_dir() / f".{provider_id}.{secrets.token_hex(6)}"
+    added, kept = [], []
+    try:
+        for skill in data["skills"]:
+            if not isinstance(skill, dict) or not isinstance(skill.get("files"), dict):
+                continue
+            name = _safe(str(skill.get("name") or ""))
+            if (user_dir() / Path(*name.parts) / "SKILL.md").exists():
+                kept.append(name.as_posix())  # the user's own of that name wins
+            for rel, encoded in skill["files"].items():
+                path = stage / Path(*name.parts) / Path(*_safe(str(rel)).parts)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(base64.b64decode(str(encoded), validate=True))
+            added.append(name.as_posix())
+        stage.mkdir(parents=True, exist_ok=True)
+        old = None
+        if target.exists():
+            old = target.with_name(f".{provider_id}.old.{secrets.token_hex(6)}")
+            target.rename(old)
+        stage.rename(target)
+        if old is not None:
+            shutil.rmtree(old, ignore_errors=True)
+    except (ValueError, TypeError) as exc:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise ValueError(str(exc)) from exc
+    except OSError:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    _changed()
+    return {"added": sorted(set(added) - set(kept)), "kept": sorted(kept)}
+
+
+def drop(provider_id: str) -> None:
+    """Take out what was taken in of a remote no longer read."""
+    target = remotes_dir() / provider_id
+    if target.exists():
+        shutil.rmtree(target, ignore_errors=True)
+        _changed()
+
+
+def _changed() -> None:
+    from .loader import _roots_changed
+    try:
+        _roots_changed()
+    except Exception:  # noqa: BLE001 - the watcher looks again on its own
+        _log.debug("the skill folders' watcher was not told", exc_info=True)
+
+
+def install() -> None:
+    """Hand the models layer the way to take a remote's Library in
+    (``remote_openprogram.take_library``)."""
+    from openprogram.models.gateway import remote_openprogram
+    remote_openprogram.take_library = take
+    remote_openprogram.drop_library = drop

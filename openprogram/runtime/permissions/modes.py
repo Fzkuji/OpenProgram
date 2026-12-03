@@ -11,14 +11,26 @@ from typing import Any, Optional
 
 # 权限模式规范值（保留驼峰）。见 docs/reference/design/runtime/security/permission-decision.html。
 # normalize_permission 做大小写不敏感匹配，所以 "acceptedits" 也能规回 "acceptEdits"。
-# 对齐 Claude Code 网页端 Mode 菜单：Ask permissions / Accept edits / Plan mode /
-# Auto mode / Bypass permissions。内部值 ask=default档、auto=LLM分类器档。
+# 对齐 Claude Code 网页端 Mode 菜单：Manual / Auto / Plan / Bypass permissions。
+# 内部值 ask=Manual、auto=LLM分类器档、bypass=Bypass permissions。
 VALID_PERMISSION = {"ask", "acceptEdits", "plan", "auto", "bypass"}
-# The mode a session runs in when neither it nor its project picks one: the
-# selector's Bypass. The stored value stays ``bypass``.
+# The shipped product default when neither the session, its project, nor
+# ``tools.default_permission_mode`` sets one: Auto mode.
 # The Web composer shows the same default (use-permission-mode.ts).
-DEFAULT_PERMISSION = "bypass"
+DEFAULT_PERMISSION = "auto"
 _PERMISSION_BY_LOWER = {m.lower(): m for m in VALID_PERMISSION}
+
+
+def global_default_permission() -> str:
+    """Instance-wide default permission mode from ``tools.default_permission_mode``, else ``DEFAULT_PERMISSION``."""
+    try:
+        from openprogram.state.config import read_config
+        cfg = read_config() or {}
+        tools_cfg = cfg.get("tools") if isinstance(cfg, dict) else None
+        raw = tools_cfg.get("default_permission_mode") if isinstance(tools_cfg, dict) else None
+        return normalize_permission(raw) or DEFAULT_PERMISSION
+    except Exception:
+        return DEFAULT_PERMISSION
 
 
 @dataclass
@@ -39,11 +51,11 @@ def normalize_permission(value: Any) -> Optional[str]:
 
 
 def resolve_mode(session_value: Any, project_value: Any = None) -> str:
-    """The conversation's mode, else its project's, else ``DEFAULT_PERMISSION``.
+    """The conversation's mode, else its project's, else ``global_default_permission()``.
 
     An illegal value counts as absent.
     """
-    return normalize_permission(session_value) or normalize_permission(project_value) or DEFAULT_PERMISSION
+    return normalize_permission(session_value) or normalize_permission(project_value) or global_default_permission()
 
 
 def as_permission_rules(value: Any) -> Optional[PermissionRules]:
@@ -67,5 +79,5 @@ def _as_str_list(value: Any) -> list[str]:
 
 __all__ = [
     "DEFAULT_PERMISSION", "VALID_PERMISSION", "PermissionRules",
-    "as_permission_rules", "normalize_permission", "resolve_mode",
+    "as_permission_rules", "global_default_permission", "normalize_permission", "resolve_mode",
 ]

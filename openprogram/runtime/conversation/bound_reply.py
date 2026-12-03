@@ -368,7 +368,7 @@ def attach(req: Any, assistant_msg_id: str, *, resumed: bool = False) -> Optiona
     checkpoint (see ``delivered_here``). A background turn (an always-on
     check-in) and a turn receiving a handoff message are not replies of
     the chat and send nothing."""
-    from openprogram.runtime.agent.turn_request import owns_conversation_effects
+    from openprogram.runtime.agent.turns.request import owns_conversation_effects
     from openprogram.runtime.permissions.identity import HANDOFF_MESSAGE
     if (not owns_conversation_effects(req)
             or getattr(req, "automation", None) == HANDOFF_MESSAGE):

@@ -78,8 +78,8 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
   // Worker, so opening the page or Add provider asks them again; what was
   // kept is drawn meanwhile, and an unchanged answer redraws nothing.
   useEffect(() => {
-    void revalidateSettings(STATUS_URL);
-    void revalidateSettings(DETECTED_URL);
+    void revalidateSettings(STATUS_URL, 15_000);
+    void revalidateSettings(DETECTED_URL, 15_000);
   }, []);
   const openAdd = (start: AddStart = { step: "pick" }) => {
     void revalidateSettings(DETECTED_URL);

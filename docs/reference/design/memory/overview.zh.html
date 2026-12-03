@@ -345,7 +345,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">随附</th><td>产品运行时不带 PyTorch</td></tr>
-<tr><th scope="row">安装</th><td>设置里的 Install 操作：sentence-transformers 和 torch 放到 <code translate="no">&lt;state&gt;/extras/embedding/&lt;interpreter tag&gt;/</code>，不进已签名的 App</td></tr>
+<tr><th scope="row">安装</th><td>设置里的 Install 操作：ONNX Runtime、tokenizers 和 huggingface_hub 放到 <code translate="no">&lt;state&gt;/extras/embedding/&lt;interpreter tag&gt;/</code>，不进已签名的 App</td></tr>
 <tr><th scope="row">版本</th><td>pip 把运行时的每个包固定到随附版本；先暂存，完整后才移入</td></tr>
 <tr><th scope="row">导入</th><td>追加到 <code translate="no">sys.path</code>，共享依赖解析到运行时的副本</td></tr>
 <tr><th scope="row">可用</th><td>包能导入且模型文件已缓存</td></tr>

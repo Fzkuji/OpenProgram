@@ -7,9 +7,8 @@
 <h2 id="directory-layout">目录结构</h2>
 <pre translate="no" tabindex="0">openprogram/
 ├── runtime/agent/
-│   ├── model_request.py                  # llm()：一次模型调用
-│   ├── agent_function.py       # agent()：模型工具调用循环
-│   └── agent_class.py          # Agent：带方法的具名角色
+│   ├── invoke.py                 # llm() + agent()：单次模型调用与工具循环
+│   └── core.py                   # Agent：带方法的具名角色
 └── programs/
     ├── __init__.py             # TOOLSETS、DEFAULT_TOOLS、agent_tools、apply_tool_policy
     ├── tools/                  # 始终提供给 Agent
@@ -50,9 +49,9 @@
 <table class="stack">
 <thead><tr><th scope="col">入口</th><th scope="col">含义</th><th scope="col">位置</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">llm()</code></th><td>一次模型调用，结构化输出，不带工具循环</td><td><code translate="no">runtime/agent/model_request.py</code></td></tr>
-<tr><th scope="row"><code translate="no">agent()</code></th><td>多轮模型工具调用循环</td><td><code translate="no">runtime/agent/agent_function.py</code></td></tr>
-<tr><th scope="row"><code translate="no">Agent</code></th><td>具名角色，其方法执行模型调用，可以作为工具提供</td><td><code translate="no">runtime/agent/agent_class.py</code></td></tr>
+<tr><th scope="row"><code translate="no">llm()</code></th><td>一次模型调用，结构化输出，不带工具循环</td><td><code translate="no">runtime/agent/invoke.py</code></td></tr>
+<tr><th scope="row"><code translate="no">agent()</code></th><td>多轮模型工具调用循环</td><td><code translate="no">runtime/agent/invoke.py</code></td></tr>
+<tr><th scope="row"><code translate="no">Agent</code></th><td>具名角色，其方法执行模型调用，可以作为工具提供</td><td><code translate="no">runtime/agent/core.py</code></td></tr>
 <tr><th scope="row"><code translate="no">goal()</code></th><td>启动聊天 Goal。属于会话状态，不是原语</td><td><code translate="no">programs/tools/planning/goal/</code></td></tr>
 </tbody>
 </table>

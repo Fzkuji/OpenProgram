@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 from dataclasses import dataclass
+from typing import Any
 
 from openprogram.state.store.session.nodes import Call, Graph
 from openprogram.runtime.context.session_dag.nodes import render_context
@@ -41,6 +42,8 @@ class CompactionView:
     history: list[dict]
     messages: list
     rendered_ids: list[str]
+    audience: str = 'own_prompt'
+    reasoning_for: Any = None
 
     def candidate_messages(self, summary_text: str, cut: int, restored_state: str = '') -> list:
         from openprogram.runtime.context.compaction.persistence import covered_chain_ids, summary_content, SUMMARY_NODE_NAME
@@ -53,7 +56,9 @@ class CompactionView:
                       **({'restored_state': restored_state} if restored_state else {})},
         ))
         ids = render_context(graph, head_id=self.head_id, frame_entry_seq=-1)
-        return render_dag_messages(graph, ids)
+        return render_dag_messages(
+            graph, ids, audience=self.audience, reasoning_for=self.reasoning_for,
+        )
 
     def unchanged(self, db, session_id: str) -> bool:
         """Whether the chain this view was read from still reads the same.
@@ -115,4 +120,7 @@ def load_compaction_view(db, session_id: str, head_id: str | None = None,
                                        reasoning_for=reasoning_for, latest_media=media)
         enriched.append({**row, 'content': _text(rendered),
                          '_context_tokens': estimate_history_tokens(rendered)})
-    return CompactionView(graph, head_id, enriched, messages, ids)
+    return CompactionView(
+        graph, head_id, enriched, messages, ids,
+        audience=audience, reasoning_for=reasoning_for,
+    )

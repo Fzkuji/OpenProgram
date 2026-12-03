@@ -7,7 +7,7 @@
 
 约束:
   * state="summarized" 的 item 跳过 — 已合进 summary item, 不再渲染
-  * state="summary" 的 item 渲染成 AssistantMessage(prefix="[Summary]")
+  * state="summary" 的 item 渲染成 UserMessage(prefix="[Summary]")
   * tool_call 跟它的 tool_result 配对: assistant 节点的 ToolCall 跟同
     context commit 后续的 ToolResultMessage 用 source_node_id 关联
 """
@@ -50,11 +50,10 @@ def render_commit(commit: ContextCommit) -> list[Any]:
                 timestamp=ts,
             ))
         elif item.role == "summary":
-            # summary item 走 assistant message 通道, 前缀 [Summary]
-            # 让 LLM 识别这是合成内容. AssistantMessage 不接受外部
-            # tool call, 只塞文本.
-            out.append(_make_assistant(
-                content=f"[Summary]\n{item.rendered}",
+            # summary item 走 user message 通道, 前缀 [Summary]
+            # 让模型将其视作注入的上下文摘要而非自身发言。
+            out.append(UserMessage(
+                content=[TextContent(text=f"[Summary]\n{item.rendered}")],
                 timestamp=ts,
             ))
         elif item.role == "assistant":

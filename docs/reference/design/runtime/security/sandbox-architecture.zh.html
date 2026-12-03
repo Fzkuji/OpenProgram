@@ -10,7 +10,7 @@
 <tr><th scope="row">沙箱</th><td>已批准的进程能碰什么</td><td>Seatbelt（macOS）或 bubblewrap（Linux）。这一轮所在对话分支的 Sandbox 开关打开时才生效。</td></tr>
 </tbody>
 </table>
-<p class="note">同一契约覆盖 Web、CLI、ACP、频道、嵌套 Agent、定时任务和续接。</p>
+<p class="note">同一契约覆盖 Web、CLI、ACP、频道、嵌套 Agent、定时任务和续接。完整威胁模型与七层纵深防御总览见<a href="security-architecture.zh.html">安全架构与威胁模型</a>。</p>
 
 <h2 id="authority">认证身份</h2>
 <table class="stack fixed">
@@ -46,6 +46,7 @@
 <tr><th scope="row">相对目标</th><td>相对绑定的 worktree 解析；realpath 包含检查覆盖文件和父目录符号链接。共享文件安全助手对独立相对输入保持当前目录语义。</td></tr>
 <tr><th scope="row"><code translate="no">security.risky_tool_delegated</code></th><td>委托的高风险工具检查被 Bypass permissions 或 allow 规则放行</td></tr>
 <tr><th scope="row"><code translate="no">security.path_violation</code></th><td>写入目标被拒绝</td></tr>
+<tr><th scope="row"><code translate="no">security.permission_denied</code></th><td>工具调用被拒绝（仅含拒绝层与原因代码）</td></tr>
 <tr><th scope="row">事件含义</th><td>权限检查，不是执行完成；在构建清单或协调时可能重复</td></tr>
 <tr><th scope="row">载荷</th><td>会话、工具、来源、身份和固定原因。不含命令、代码、目标路径或其他参数文本。origin 为 <code translate="no">system</code>，沿用现有事件日志路由和轮转。</td></tr>
 <tr><th scope="row">投递</th><td>尽力而为，既不授权也不阻塞</td></tr>
@@ -53,7 +54,7 @@
 </table>
 
 <h2 id="modes">模式解析</h2>
-<p>先取这一轮所在对话分支的设置，再取项目默认，最后 Bypass permissions（<code translate="no">DEFAULT_PERMISSION</code>）。解析后的模式用于接纳和界面确认。<a href="permission-decision.zh.html#modes">各模式</a>与判定一起定义。</p>
+<p>先取这一轮所在对话分支的设置，再取项目默认，其次全局设置 <code translate="no">tools.default_permission_mode</code>，最后 Auto（<code translate="no">DEFAULT_PERMISSION</code>）。解析后的模式用于接纳和界面确认。<a href="permission-decision.zh.html#modes">各模式</a>与判定一起定义。</p>
 
 <h2 id="permission-lifecycle">权限的实时变更</h2>
 <table class="stack fixed">
@@ -222,6 +223,6 @@
 <tr><th scope="row">Windows</th><td>已批准文件写入通过本地回归；原生 x64 和 arm64 执行未验证；没有进程沙箱</td></tr>
 <tr><th scope="row">提问等待</th><td>持久声明的端到端验收</td></tr>
 <tr><th scope="row">规则持久化</th><td>永久规则保存失败路径没有用文件系统故障注入验证</td></tr>
-<tr><th scope="row">未实现</th><td>域名和端口网络白名单（需要托管代理和重定向检查）、资源配额、按工具的沙箱覆盖、完整的后台 Auto 分类器界面</td></tr>
+<tr><th scope="row">未实现</th><td>资源配额、按工具的沙箱覆盖、完整的后台 Auto 分类器界面，以及非 macOS 平台的域名代理白名单</td></tr>
 </tbody>
 </table>

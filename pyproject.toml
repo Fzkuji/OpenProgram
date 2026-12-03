@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openprogram"
-version = "1.7.0"
+version = "1.8.0"
 description = "OpenProgram: Self-Programming AI Agent Framework"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -128,9 +128,6 @@ dependencies = [
     # searching memory need this; only writing needs the agent SDK, which
     # is imported where a writer is actually constructed.
     "tiktoken>=0.7",
-    # Memory retrieval ships both lexical and semantic backends. The encoder
-    # weights remain an explicit download from Memory Settings.
-    "rank-bm25>=0.2.2",
 ]
 
 [project.optional-dependencies]
@@ -166,24 +163,28 @@ dev = [
 # ``[openai]`` / ``[gemini]`` extra.
 # Semantic + lexical code search (tree-sitter chunks + Model2Vec static
 # embeddings + BM25) behind the `semble_search` / `semble_find_related`
-# tools. Heavy transitive deps for one leaf tool, so it is opt-in; the
-# tools answer with the install hint when the package is absent.
+# tools. The packaged App does not carry it: the first search, or Settings >
+# Features, downloads it beside the runtime. This extra puts it in a
+# development environment directly.
 search = ["semble>=0.5.3"]
-# Semantic memory recall. Pulls torch via sentence-transformers; product
-# runtimes omit this extra and keep BM25. Source checkouts that need it:
+# Semantic memory recall: all-MiniLM-L6-v2's ONNX export run with ONNX
+# Runtime (state/memory/retrieval/embedding_model.py). The packaged App does
+# not carry it: Settings > Features or the memory settings download it beside
+# the runtime (about 110 MB with the model). Source checkouts that need it:
 #   uv sync --extra embedding
 embedding = [
-    # Intel macOS keeps the core runtime and BM25, but deliberately omits
-    # semantic embeddings because PyPI has no patched torch wheel for it.
-    # The runtime reports this limitation instead of installing torch 2.2.2.
-    "sentence-transformers>=6.1,<7; sys_platform != 'darwin' or platform_machine != 'x86_64'",
-    "torch>=2.13,<3; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    # 1.23.2 is the last ONNX Runtime with wheels for macOS 13 and Intel Macs.
+    "onnxruntime==1.23.2; sys_platform != 'win32' or platform_machine != 'ARM64'",
+    "onnxruntime==1.24.4; sys_platform == 'win32' and platform_machine == 'ARM64'",
+    "tokenizers==0.22.2",
+    "huggingface-hub==1.32.0",
 ]
 # Speaker separation for applications with the ``speech`` capability, such as
 # Meetings (interfaces/speech/diarize.py): sherpa-onnx's offline speaker
 # diarization tells the other people in a call apart. Imported only when a
-# recording is finished; without it the computer's sound
-# stays one "Others" speaker. The two ONNX models download on first use.
+# recording is finished. The packaged App does not carry it: it and the two
+# ONNX models are downloaded on first use or from Settings > Features. This
+# extra puts it in a development environment directly.
 meetings = [
     "sherpa-onnx>=1.10",
     "numpy>=1.26",
@@ -231,10 +232,6 @@ all = [
     "slack_sdk>=3.27.0",
     # Browser tool (run `playwright install chromium` after install)
     "playwright>=1.45.0",
-    # Meetings speaker separation (same as the `meetings` extra): the App
-    # runtime installs `all`, so the packaged App tells speakers apart too.
-    "sherpa-onnx>=1.10",
-    "numpy>=1.26",
     # OpenTelemetry export (same as the `telemetry` extra).
     "opentelemetry-sdk>=1.30,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.30,<2",
@@ -255,9 +252,6 @@ Changelog = "https://github.com/Fzkuji/OpenProgram/releases"
 Discussions = "https://github.com/Fzkuji/OpenProgram/discussions"
 Paper = "https://arxiv.org/abs/2606.15874"
 
-# The optional embedding extra pulls torch on supported platforms. Intel
-# macOS remains a core/BM25 environment; its embedding extra is excluded
-# because no patched torch wheel is published for that platform.
 [tool.uv]
 required-environments = [
     "sys_platform == 'darwin' and platform_machine == 'x86_64'",
@@ -306,6 +300,11 @@ include = ["openprogram", "openprogram.*"]
     "runtime/harnesses/codex/model-manifest.json",
     # The model-list plugin written beside OpenCode's config (models/gateway/agents/opencode_format.py).
     "models/gateway/agents/opencode_models.js",
+    # The tap a Claude plan run's interactive mode preloads (models/gateway/claude_plan_tui.py).
+    "models/gateway/claude_plan_tap.js",
+    # An artifact page's runtime and its viewer's shell (models/gateway/artifact_page.py).
+    "models/gateway/artifact_runtime/*.js",
+    "models/gateway/artifact_runtime/*.css",
 ]
 "openprogram.interfaces.server" = [
     "routes/application-sdk.js",

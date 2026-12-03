@@ -131,7 +131,9 @@ def register(app):
             return JSONResponse(content={"error": "unknown session"}, status_code=404)
         if archived != was_archived:
             from openprogram.runtime.conversation.always_on.runtime import archive_changed
+            from openprogram.runtime.harnesses.archive_sync import schedule_sync
             await asyncio.to_thread(archive_changed, session_id, archived)
+            await run_for_conversation(session_id, schedule_sync, session_id, archived)
         if archived:
             from openprogram.programs.applications.browser.tabs import close_conversation_tabs_soon
             close_conversation_tabs_soon(session_id)
@@ -546,7 +548,7 @@ def run_agent_method_call(
     _precreate_error = None
     for _attempt in range(2):
         try:
-            from openprogram.runtime.agent.call_state import (
+            from openprogram.runtime.agent.scopes.state import (
                 create_pending_call_node as _mk_node,
             )
             from openprogram.state.store import SessionNodeWriter as _GS2

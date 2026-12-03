@@ -137,11 +137,11 @@ def analyze(data):
 <tbody>
 <tr><th scope="row">Public entries</th><td><code translate="no">Agent</code>, <code translate="no">Context</code>, <code translate="no">agent</code>, <code translate="no">agent_async</code></td></tr>
 <tr><th scope="row">Context</th><td><code translate="no">openprogram/runtime/context/model.py</code></td></tr>
-<tr><th scope="row">Agent</th><td><code translate="no">openprogram/runtime/agent/agent_class.py</code></td></tr>
-<tr><th scope="row"><code translate="no">CallScope</code></th><td><code translate="no">openprogram/runtime/agent/call_scope.py</code>. Separates recorded operations from lightweight functions. Handles explicit metadata and automatic scopes</td></tr>
+<tr><th scope="row">Agent</th><td><code translate="no">openprogram/runtime/agent/core.py</code></td></tr>
+<tr><th scope="row"><code translate="no">CallScope</code></th><td><code translate="no">openprogram/runtime/agent/scopes/call.py</code>. Separates recorded operations from lightweight functions. Handles explicit metadata and automatic scopes</td></tr>
 <tr><th scope="row">History selection</th><td><code translate="no">openprogram/runtime/agent/runtime/history.py</code></td></tr>
 <tr><th scope="row">Managed loading</th><td><code translate="no">openprogram/programs/_host/source_loader.py</code>, <code translate="no">_registry</code> in <code translate="no">programs/_host/runtime.py</code></td></tr>
-<tr><th scope="row">Internal call state</th><td><code translate="no">openprogram/runtime/agent/call_state.py</code></td></tr>
+<tr><th scope="row">Internal call state</th><td><code translate="no">openprogram/runtime/agent/scopes/state.py</code></td></tr>
 <tr><th scope="row">Requests</th><td><code translate="no">Runtime.exec</code>, existing providers, authorization, budgets, compaction</td></tr>
 <tr><th scope="row">English interface text</th><td>ASD-STE100 sentence structure, consistent terms</td></tr>
 </tbody>

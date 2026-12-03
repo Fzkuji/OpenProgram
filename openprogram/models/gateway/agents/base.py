@@ -30,13 +30,15 @@ class Field:
     ``options`` (``() -> [(value, label)]``) is a choice, not a model: it is
     picked from those, and a model leaving the catalog never moves it
     (magpie ``Field.Options`` of a non-model field: Codex's "applies to",
-    Kiro Crew's harness)."""
+    Kiro Crew's harness). An option may carry a note as a third item,
+    ``(value, label, note)``, shown with the choice before it is made
+    (magpie ``Option.Note``: what turning Avibe on does)."""
 
     key: str
     label: str
     quiet: bool = False
     follows: str = ""
-    options: Optional[Callable[[], list[tuple[str, str]]]] = None
+    options: Optional[Callable[[], list[tuple[str, ...]]]] = None
     kept: bool = False
     """A choice that is the user's own setting, not wiring (magpie
     ``Field.Own``: agy's effort and fast tools): kept by agent outside the
@@ -192,7 +194,7 @@ class Wiring:
             # carries its key the same way, claudescience_wsl.go)
             from ..keys import path_key
             root += f"/agent/{path_key(self.key)}"
-        elif self.agent.path_named:
+        elif self.agent.path_named or self.agent.keyless:
             root += f"/agent/{self.agent.id}"
         return root + PROTOCOL_PATHS[protocol]
 
@@ -210,19 +212,48 @@ class Wiring:
             (self.previous.get("values") or {}).get("model") == self.model)
 
 
+#: Every macOS bundle id an :class:`App` names, asked of Spotlight in one
+#: query (``desktop_apps.spotlight_apps``, magpie ``spotlightIDs``).
+KNOWN_BUNDLE_IDS: set[str] = set()
+
+
 @dataclass(frozen=True)
 class App:
-    """A desktop app of the agent's that reads its config only as it starts
-    (magpie ``restartable``): its macOS bundle id and the names it is
-    installed under. Where one app runs as two (Claude Desktop beside its
-    copy on a folder of its own), ``instance`` says which running command
-    line is the one OpenProgram wired, and ``reopen``, given that run,
-    restarts it its own way (``None``: the usual Quit and open)."""
+    """A desktop app of the agent's (magpie ``desktopApp``): its macOS bundle
+    id and the names it is installed under. Where one app runs as two (Claude
+    Desktop beside its copy on a folder of its own), ``instance`` says which
+    running command line is the one OpenProgram wired, and ``reopen``, given
+    that run, restarts it its own way (``None``: the usual Quit and open).
+
+    How it is found elsewhere (``desktop_apps.py``): ``win`` is its
+    executable under %LOCALAPPDATA%\\Programs, where a per-user installer
+    puts it ("DeepSeek Harness/DeepSeek Harness.exe"); ``guid`` the key an
+    electron-builder installer registers it under (its install folder and
+    version, wherever the user put it); ``store`` and ``publisher`` a
+    Microsoft Store package's name and publisher id. ``linux`` is the folder
+    the vendor's own Linux package installs it to; ``linux_dirs``,
+    ``linux_exe``, ``linux_name`` and ``linux_scheme`` find one others
+    package for Linux (magpie ``linuxApp``): a folder holding the program
+    and an Electron app's resources, or a desktop entry of that Name
+    handling that scheme's links (an AppImage's)."""
 
     bundle_id: str
     names: tuple[str, ...]
     instance: Optional[Callable[[str], bool]] = None
     reopen: Optional[Callable[[Any], Optional[str]]] = None
+    win: str = ""
+    guid: str = ""
+    store: str = ""
+    publisher: str = ""
+    linux: str = ""
+    linux_dirs: tuple[str, ...] = ()
+    linux_exe: str = ""
+    linux_name: str = ""
+    linux_scheme: str = ""
+
+    def __post_init__(self) -> None:
+        if self.bundle_id:
+            KNOWN_BUNDLE_IDS.add(self.bundle_id)
 
 
 class AppGone(Exception):
@@ -287,9 +318,45 @@ class Agent:
     in one shared file (OpenChamber names OpenCode's): one key there."""
     path_named: bool = False                     # given /gateway/agent/<id>/… (magpie AgentPath)
     path_keyed: bool = False                     # given /gateway/agent/<id>.<mac>/…: its key in the path
+    keyless: bool = False
+    """Given ``/gateway/agent/<id>/…`` and let in there with no key, from
+    this computer only and while it is connected (magpie's gateway takes
+    OpenBot by its ``AgentPath`` alone: OpenBot seals the key of an endpoint
+    it lists, and the OpenCode it runs sends none of its own)."""
     before_copy: bool = False                    # copy its files whole before the first write
     notice: Optional[Callable[[], str]] = None   # advice after a change
-    app: Optional[App] = None                    # a desktop app to offer a restart of
+    notice_off: Optional[Callable[[], str]] = None
+    """Advice right after a disconnect, shown until the next change (magpie's
+    notice after any pick, Disconnect too: "restart Pencil", "quit and reopen
+    Claude Desktop to sign in with Anthropic again")."""
+    on: Optional[Callable[[], bool]] = None
+    """Whether it is on OpenProgram, where that is not its own record's
+    being there (magpie ``Wired`` of a runner: Orca is on exactly while every
+    installed agent it runs is, ``along.py``); its row's ``applied``."""
+    wired: Optional[Callable[[], bool]] = None
+    """On OpenProgram with no record of OpenProgram's: a source the user added
+    by hand (Avibe's, magpie ``Wired``). Its row is connected, and a
+    Disconnect takes it out with ``live.disconnect({})``."""
+    through_app: Optional[Callable[[], str]] = None
+    """On OpenProgram through another app while not connected on its own
+    row: the words its row shows then, ``""`` when it isn't (agy through
+    the Antigravity app's gateway, magpie ``ThroughApp``)."""
+    read_back: Optional[Callable[[], dict[str, str]]] = None
+    """What its picks are as the agent itself has them now, laid over the
+    picks its row shows: Alma's current default model, Shelley's default
+    profile's model, Reasonix's own planner while none is picked (magpie
+    ``Field.Get``)."""
+    after_quit: Optional[Callable[[], None]] = None
+    """Run once its app has quit for a restart and before it opens again
+    (magpie ``appQuitDone``): OpenMausBot's bots moved to the engine as it is
+    now, the Codex app's projects carried to its other accounts."""
+    pick_own: Optional[Callable[[str], bool]] = None
+    """A pick of the agent's own model: the agent disconnects OpenProgram and
+    sets it itself; returns True when it handled the pick (``own_pick.py``)."""
+    app: Optional[App] = None
+    """Its desktop app that reads its config only as it starts: a sign it is
+    here, and, for the apps ``running.RESTART_APPS`` names (magpie
+    ``restartApps``), one its row offers to restart."""
     held_at: Callable[[], list[Path]] = lambda: []  # where its vendor installs it off PATH
     detect: Optional[Callable[[], bool]] = None  # its own sign it is here, beside the others (magpie ``detect``)
     loose: tuple[str, ...] = ()
@@ -412,7 +479,12 @@ class Agent:
             return True
         if self.detect is not None and self.detect():
             return True
-        return self.app is not None and bool(app_bundles(self.app))
+        return self.has_app()
+
+    def has_app(self) -> bool:
+        """Its desktop app is installed here, on any system (magpie ``HasApp``)."""
+        from .desktop_apps import has_app
+        return has_app(self)
 
     def cli_gone(self) -> bool:
         """Its folder is left but nothing here runs it any more (magpie ``cliHeld``)."""
@@ -420,11 +492,17 @@ class Agent:
             return False
         if self.bin_path():
             return False
-        if self.app is not None and app_bundles(self.app):
+        if self.has_app():
             return False
         if self.sign is not None and self.sign():
             return False
-        return not any(path.exists() for path in self.held_at())
+        if any(path.exists() for path in self.held_at()):
+            return False
+        # On Windows a desktop app installs to any folder the user picks and
+        # puts its command where the user says: a folder such an app reads is
+        # never taken for a leftover there (magpie gone.go)
+        from .desktop_apps import apps_of
+        return not (sys.platform == "win32" and bool(apps_of(self.id)))
 
 
 # Detection helpers
@@ -502,29 +580,29 @@ def find_tool(name: str) -> str:
 
 
 def app_bundles(app: App) -> list[Path]:
-    """The installed bundles of a macOS app whose Info.plist names its id."""
+    """The installed bundles of a macOS app whose Info.plist names its id:
+    under one of its names in /Applications or ~/Applications, or a folder of
+    theirs one level down (/Applications/AI/…), then wherever Spotlight knows
+    its bundle id to be, the Trash aside (magpie ``macBundles``). Read on
+    every status, so what each folder and Info.plist said is kept while it
+    stays as it was (``desktop_apps``)."""
     if sys.platform != "darwin":
         return []
-    import plistlib
+    from .desktop_apps import bundle_info, mac_bundles
     found = []
-    for root in (Path("/Applications"), Path.home() / "Applications"):
-        for name in app.names:
-            bundle = root / name
-            try:
-                with open(bundle / "Contents" / "Info.plist", "rb") as handle:
-                    info = plistlib.load(handle)
-            except (OSError, ValueError, plistlib.InvalidFileException):
-                continue
-            if info.get("CFBundleIdentifier") == app.bundle_id and info.get("CFBundleExecutable"):
-                found.append(bundle)
+    for bundle in mac_bundles(app):
+        info = bundle_info(bundle)
+        if info is not None and info.get("id") == app.bundle_id and info.get("exe"):
+            found.append(bundle)
     return found
 
 
 def mac_app_removed(*apps: App) -> bool:
     """The desktop app is gone from this Mac: no bundle of any of its builds
-    (magpie ``macAppRemoved``). An app found by its data folder alone leaves
-    the folder behind when it is uninstalled. Never said elsewhere: where
-    such apps install on Windows and Linux is not checked."""
+    in the app folders or where Spotlight has one (magpie ``macAppRemoved``).
+    An app found by its data folder alone leaves the folder behind when it
+    is uninstalled. Never said elsewhere: where such apps install on Windows
+    and Linux is not checked."""
     return sys.platform == "darwin" and not any(app_bundles(app) for app in apps)
 
 
