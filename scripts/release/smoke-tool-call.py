@@ -279,7 +279,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("a prompt piped to --print came back")
         command = [program, "--print", f"{TURN_MARKER}: run the command tool once",
-                   "--model", f"{PROVIDER_ID}/{MODEL_ID}", "--transcript-file", str(transcript_path)]
+                   "--model", f"{PROVIDER_ID}/{MODEL_ID}", "--permission-mode", "bypass",
+                   "--transcript-file", str(transcript_path)]
         run_as = runnable(command)
         started = time.monotonic()
         done = _run(run_as, env=env, cwd=scratch, input=None, timeout=args.timeout)

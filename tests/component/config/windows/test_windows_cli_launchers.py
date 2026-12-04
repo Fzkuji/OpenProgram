@@ -241,7 +241,7 @@ def test_native_launchers_preserve_unicode_paths_exit_and_console(
     assert data["python"] == str(python)
     assert data["args"] == ["argument with spaces"]
     if flavor.startswith("release_"):
-        assert data["playwright"] == str(runtime / "assets" / "playwright")
+        assert data["playwright"] == os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
     assert str(codepage).encode("ascii") in result.stdout.splitlines()[-1]
 
 
