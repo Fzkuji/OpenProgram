@@ -521,6 +521,23 @@ jobs:
       # A failure keeps only this Windows package out (the gate before the
       # upload); the installer is still built and smoke-tested, so one run
       # reports both.
+      - name: Use the current Windows platform contract tests
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.sha }}"
+          python - "${{ github.sha }}" <<'PY'
+          import subprocess, sys
+          from pathlib import Path
+
+          sha = sys.argv[1]
+          paths = sorted({
+              line.strip().split("::", 1)[0]
+              for line in Path("scripts/release/windows-contracts.txt").read_text(encoding="utf-8").splitlines()
+              if line.strip() and not line.lstrip().startswith("#")
+          })
+          subprocess.run(["git", "checkout", sha, "--", *paths], check=True)
+          PY
       - name: Windows platform contracts
         id: contracts
         if: matrix.platform == 'win'

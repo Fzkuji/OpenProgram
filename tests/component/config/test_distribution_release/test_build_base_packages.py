@@ -162,9 +162,9 @@ def test_the_shell_build_installs_the_lock_with_the_pinned_uv(project: dict, ver
 @pytest.mark.skipif(sys.platform != "win32", reason="build-base.ps1 is the Windows build")
 @pytest.mark.parametrize("verb", ["sync", "install"])
 def test_the_windows_build_installs_the_lock_with_the_pinned_uv(project: dict, verb: str, tmp_path: Path) -> None:
-    script = (RELEASE / "build-base.ps1").read_text(encoding="utf-8")
+    script = (RELEASE / "build-base.ps1").read_text(encoding="utf-8").replace("\r\n", "\n")
     start = script.index("function Install-Packages")
-    function = script[start : script.index("function Install-Browsers", start)]
+    function = script[start : script.index("\n}\n", start) + 3]
     head = script[script.index("function Invoke-Native") : script.index("$RepoRoot =")]
 
     def quote(value: Path | str) -> str:

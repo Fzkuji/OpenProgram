@@ -160,7 +160,7 @@ def test_config_entries_carry_their_shell_and_args():
         def __init__(self):
             self.gates = []
 
-        def subscribe_gate(self, event_type, gate):
+        def subscribe_gate(self, event_type, gate, name=None):
             self.gates.append(gate)
 
         def subscribe(self, fn, types=None):
