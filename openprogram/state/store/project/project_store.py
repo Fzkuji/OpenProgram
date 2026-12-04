@@ -39,6 +39,7 @@ subprocess (no cwd dependence).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -55,11 +56,14 @@ from pathlib import Path
 from typing import Optional
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.state import host_facts
+from openprogram.state.store.project import layout as project_layout
 
 
 DEFAULT_PROJECT_ID = "default"
 #: The machine id of this computer (``openprogram.host.machines.LOCAL_ID``).
 LOCAL_MACHINE_ID = "local"
+#: Maximum allowed size of a stored project logo image.
+MAX_LOGO_BYTES = 8 * 1024 * 1024
 
 
 _log = logging.getLogger(__name__)
@@ -104,6 +108,8 @@ class Project:
     status: str = "active"          # active | paused | done
     created_at: float = field(default_factory=time.time)
     icon: str = ""
+    logo_file: str = ""
+    logo_version: str = ""
     hidden: bool = False
     custom_name: bool = False
     description: str = ""
@@ -131,6 +137,8 @@ class Project:
             hidden=bool(d.get("hidden", False)),
             created_at=float(d.get("created_at", time.time())),
             icon=d.get("icon", ""),
+            logo_file=d.get("logo_file", "") if d.get("logo_file", "") in project_layout.LOGO_MIME_BY_NAME else "",
+            logo_version=str(d.get("logo_version", "") or ""),
             custom_name=bool(d.get("custom_name", False)),
             description=d.get("description", ""),
             source_folders=list(d.get("source_folders", []) or []),
@@ -701,6 +709,83 @@ def update_project(project_id: str, patch: dict) -> Project:
         registry[project_id] = project.to_dict()
         _write_registry(registry)
         return project
+
+
+def set_project_logo(project_id: str, data: bytes, mime: str) -> Project:
+    """Persist an image file as ``project_id``'s logo and update its registry entry."""
+    if not isinstance(project_id, str) or not project_id:
+        raise ValueError("project_id is required")
+    filename = project_layout.LOGO_FILENAMES.get(mime)
+    if not filename:
+        raise ValueError(f"unsupported project logo media type: {mime!r}")
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise ValueError("logo data is empty")
+    raw = bytes(data)
+    if len(raw) > MAX_LOGO_BYTES:
+        raise ValueError(f"logo exceeds maximum size of {MAX_LOGO_BYTES} bytes")
+
+    version = hashlib.sha256(raw).hexdigest()[:12]
+    folder = projects_dir() / project_id
+    with _registry_transaction():
+        registry = _read_registry()
+        if project_id not in registry:
+            raise ValueError("unknown project")
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / filename
+        fd, temporary = tempfile.mkstemp(prefix=".logo.", suffix=".tmp", dir=folder)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                output.write(raw)
+                output.flush()
+                os.fsync(output.fileno())
+            replace_file(temporary, target)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        for old_name in project_layout.LOGO_MIME_BY_NAME:
+            if old_name != filename:
+                (folder / old_name).unlink(missing_ok=True)
+        project = Project.from_dict(registry[project_id])
+        project.logo_file = filename
+        project.logo_version = version
+        registry[project_id] = project.to_dict()
+        _write_registry(registry)
+        return project
+
+
+def clear_project_logo(project_id: str) -> Project:
+    """Remove any stored logo image for ``project_id`` and clear its metadata."""
+    if not isinstance(project_id, str) or not project_id:
+        raise ValueError("project_id is required")
+    folder = projects_dir() / project_id
+    with _registry_transaction():
+        registry = _read_registry()
+        if project_id not in registry:
+            raise ValueError("unknown project")
+        for old_name in project_layout.LOGO_MIME_BY_NAME:
+            (folder / old_name).unlink(missing_ok=True)
+        project = Project.from_dict(registry[project_id])
+        project.logo_file = ""
+        project.logo_version = ""
+        registry[project_id] = project.to_dict()
+        _write_registry(registry)
+        return project
+
+
+def read_project_logo(project_id: str) -> Optional[tuple[bytes, str, str]]:
+    """Return ``(bytes, mime, version)`` for ``project_id``'s logo, or ``None``."""
+    project = get_project(project_id)
+    if project is None or project.logo_file not in project_layout.LOGO_MIME_BY_NAME:
+        return None
+    target = projects_dir() / project.id / project.logo_file
+    try:
+        raw = target.read_bytes()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    mime = project_layout.LOGO_MIME_BY_NAME[project.logo_file]
+    version = project.logo_version or hashlib.sha256(raw).hexdigest()[:12]
+    return raw, mime, version
 
 
 def _normalized_folders(project: Optional[Project], folders: list) -> list[str]:

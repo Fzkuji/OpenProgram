@@ -1,0 +1,160 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+
+export interface ImageModelOption {
+  id: string;
+  name: string;
+  images?: boolean;
+}
+
+export interface ProjectLogoCapabilities {
+  available: boolean;
+  default_model: string;
+  models: ImageModelOption[];
+  auto_generate: boolean;
+  generating: string[];
+}
+
+export interface GenerateLogoReply {
+  ok: boolean;
+  project_id?: string;
+  logo_url?: string;
+  logo_version?: string;
+  model?: string;
+  concept?: string;
+  project?: {
+    id: string;
+    name: string;
+    path: string;
+    icon?: string;
+    logo_url?: string;
+    logo_version?: string;
+    description?: string;
+    source_folders?: string[];
+  };
+  error?: string;
+  code?: string;
+}
+
+export interface BatchGenerateLogosReply {
+  ok: boolean;
+  model?: string;
+  generated?: string[];
+  skipped?: string[];
+  failed?: Array<{ project_id: string; error: string; code?: string }>;
+  error?: string;
+  code?: string;
+}
+
+const EMPTY_CAPABILITIES: ProjectLogoCapabilities = {
+  available: false,
+  default_model: "",
+  models: [],
+  auto_generate: false,
+  generating: [],
+};
+
+export async function fetchProjectLogoCapabilities(
+  signal?: AbortSignal,
+): Promise<ProjectLogoCapabilities> {
+  if (typeof fetch !== "function") return EMPTY_CAPABILITIES;
+  try {
+    const response = await fetch("/api/projects/logo-capabilities", {
+      cache: "no-store",
+      signal,
+    });
+    if (!response.ok) return EMPTY_CAPABILITIES;
+    const data = (await response.json()) as Partial<ProjectLogoCapabilities> | null;
+    if (!data || typeof data !== "object") return EMPTY_CAPABILITIES;
+    return {
+      available: Boolean(data.available),
+      default_model: typeof data.default_model === "string" ? data.default_model : "",
+      models: Array.isArray(data.models) ? data.models : [],
+      auto_generate: Boolean(data.auto_generate),
+      generating: Array.isArray(data.generating) ? data.generating : [],
+    };
+  } catch {
+    return EMPTY_CAPABILITIES;
+  }
+}
+
+export function useProjectLogoCapabilities(): {
+  capabilities: ProjectLogoCapabilities;
+  refresh: () => Promise<void>;
+} {
+  const [capabilities, setCapabilities] = useState<ProjectLogoCapabilities>(EMPTY_CAPABILITIES);
+
+  const refresh = useCallback(async () => {
+    const next = await fetchProjectLogoCapabilities();
+    setCapabilities(next);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchProjectLogoCapabilities(controller.signal).then((next) => {
+      if (!controller.signal.aborted) setCapabilities(next);
+    });
+    const onChanged = () => {
+      void fetchProjectLogoCapabilities().then(setCapabilities);
+    };
+    window.addEventListener("project-changed", onChanged);
+    return () => {
+      controller.abort();
+      window.removeEventListener("project-changed", onChanged);
+    };
+  }, []);
+
+  return { capabilities, refresh };
+}
+
+export async function generateProjectLogo(
+  projectId: string,
+  options: { model?: string; hint?: string } = {},
+): Promise<GenerateLogoReply> {
+  const response = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/logo/generate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(options.model ? { model: options.model } : {}),
+        ...(options.hint ? { hint: options.hint } : {}),
+      }),
+    },
+  );
+  const data = (await response.json().catch(() => null)) as GenerateLogoReply | null;
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+export async function deleteProjectLogo(projectId: string): Promise<GenerateLogoReply> {
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/logo`, {
+    method: "DELETE",
+  });
+  const data = (await response.json().catch(() => null)) as GenerateLogoReply | null;
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+export async function generateAllProjectLogos(
+  options: { model?: string; overwrite?: boolean } = {},
+): Promise<BatchGenerateLogosReply> {
+  const response = await fetch("/api/projects/logos/generate-all", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...(options.model ? { model: options.model } : {}),
+      overwrite: Boolean(options.overwrite),
+    }),
+  });
+  const data = (await response.json().catch(() => null)) as BatchGenerateLogosReply | null;
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `HTTP ${response.status}`);
+  }
+  return data;
+}

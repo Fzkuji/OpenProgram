@@ -152,13 +152,17 @@ export function VoiceSettings() {
       </SettingsSection>
 
       <SettingsSection title={text("Engines on this computer", "这台电脑上的识别服务")}>
-        {status.engines.map((row) => (
-          <SettingsRow key={row.id} label={engineName(row.id)} description={detail(row)}>
-            <Badge variant={row.available ? "default" : "secondary"}>
-              {row.available ? text("Ready", "可用") : text("Not set up", "未配置")}
-            </Badge>
-          </SettingsRow>
-        ))}
+        {[...status.engines]
+          .sort((a, b) => Number(b.available) - Number(a.available))
+          .map((row) => (
+            <SettingsRow key={row.id} label={engineName(row.id)} description={detail(row)}>
+              {row.available ? (
+                <Badge variant="default">{text("Ready", "可用")}</Badge>
+              ) : (
+                <span className="text-fs-xs text-text-muted">{text("Not set up", "未配置")}</span>
+              )}
+            </SettingsRow>
+          ))}
       </SettingsSection>
       </> : null}
 

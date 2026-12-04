@@ -159,3 +159,66 @@ def test_channel_session_lock_cleans_up_entries():
         assert key in _conversation._SESSION_LOCKS
 
     assert key not in _conversation._SESSION_LOCKS
+
+
+def test_shared_rest_ws_validation_helpers():
+    from openprogram.interfaces.server.request_validation import (
+        validate_agent_create_payload,
+        validate_agent_delete,
+        validate_channel_account_payload,
+        validate_channel_binding_payload,
+        validate_set_setting_payload,
+    )
+
+    assert validate_set_setting_payload({"key": "general.language", "value": "en"}) == (
+        "general.language",
+        "en",
+    )
+    with pytest.raises(ValueError, match="only key and value"):
+        validate_set_setting_payload({"key": "x", "extra": 1}, allow_extra_keys=False)
+    assert validate_set_setting_payload(
+        {"type": "set_setting", "key": "general.language", "value": "zh"},
+        allow_extra_keys=True,
+    ) == ("general.language", "zh")
+    with pytest.raises(ValueError, match="credentials are not settings"):
+        validate_set_setting_payload({"key": "custom_api_key", "value": "secret"})
+
+    rest_spec = validate_agent_create_payload(
+        {"name": "Writer", "model": {"provider": "openai", "id": "gpt-5"}},
+    )
+    ws_spec = validate_agent_create_payload(
+        {"id": "", "name": "Writer", "provider": "openai", "model": "gpt-5"},
+        default_thinking_effort="medium",
+        allow_blank_id=True,
+    )
+    assert rest_spec.name == "Writer" and ws_spec.name == "Writer"
+    assert rest_spec.provider == ws_spec.provider == "openai"
+    assert rest_spec.model_id == ws_spec.model_id == "gpt-5"
+    assert ws_spec.agent_id is None and ws_spec.thinking_effort == "medium"
+
+    with pytest.raises(LookupError, match="agent not found"):
+        validate_agent_delete(None)
+    with pytest.raises(PermissionError, match="default agent"):
+        validate_agent_delete(SimpleNamespace(default=True))
+
+    assert validate_channel_account_payload(" Telegram ", " bot1 ", " tok-1 ") == (
+        "telegram",
+        "bot1",
+        "tok-1",
+    )
+    with pytest.raises(ValueError, match="channel, account_id, and token"):
+        validate_channel_account_payload("telegram", "bot1", "   ")
+    with pytest.raises(ValueError, match="telegram/discord/slack"):
+        validate_channel_account_payload("wechat", "default", "tok")
+
+    assert validate_channel_binding_payload(
+        " main ",
+        " telegram ",
+        account_id=" bot1 ",
+        peer=" u42 ",
+        peer_kind=" group ",
+    ) == ("main", {"channel": "telegram", "account_id": "bot1", "peer": {"kind": "group", "id": "u42"}})
+    with pytest.raises(ValueError, match="agent_id"):
+        validate_channel_binding_payload("  ", "telegram")
+    with pytest.raises(ValueError, match="channel"):
+        validate_channel_binding_payload("main", "")

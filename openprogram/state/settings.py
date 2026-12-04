@@ -383,6 +383,18 @@ SETTINGS: list[SettingSpec] = [
         help_zh="通过 OpenProgram 内置的 Tailscale，把这个 OpenProgram 发布到公开的 https://<name>.ts.net 地址，其他设备在任何网络下都能访问，不用装 App。每台设备仍要用一次性验证码配对。在 设置 → 设备 里切换立即生效；在这里设置，下次启动时生效。",
     ),
     SettingSpec(
+        key="projects.auto_generate_logo",
+        path=("projects", "auto_generate_logo"),
+        group="Projects",
+        label="Auto-generate project logos",
+        label_zh="自动生成项目 Logo",
+        widget="toggle",
+        apply=APPLY_LIVE,
+        default=True,
+        help="When a text-to-image model is configured, automatically generate a unified flat-style logo in the background whenever a new project folder is added.",
+        help_zh="已配置文生图大模型时，新增项目文件夹后自动在后台生成统一扁平化风格的项目 Logo。",
+    ),
+    SettingSpec(
         key="mcp_server.exposed_tools",
         path=("mcp_server", "exposed_tools"),
         group="MCP server",

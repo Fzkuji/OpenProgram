@@ -163,22 +163,18 @@ def register(app):
         """Set one schema-declared setting. Credentials are not settings — they
         go through /api/config and the account endpoints, which mask and
         rotate; ``set_setting`` writes plain config with neither."""
-        if not isinstance(body, dict) or not set(body).issubset({"key", "value"}):
-            return JSONResponse(
-                content={"error": "body must contain only key and value"},
-                status_code=400,
-            )
-        key = body.get("key")
-        if not isinstance(key, str) or not key:
-            return JSONResponse(content={"error": "Missing key"}, status_code=400)
-        if is_declared_credential_name(key) or "api_key" in key.lower():
-            return JSONResponse(
-                content={"error": "credentials are not settings"}, status_code=400
-            )
+        from openprogram.interfaces.server.request_validation import (
+            validate_set_setting_payload,
+        )
+
+        try:
+            key, value = validate_set_setting_payload(body, allow_extra_keys=False)
+        except ValueError as exc:
+            return JSONResponse(content={"error": str(exc)}, status_code=400)
         from openprogram.host.worker.ports import with_port_owner_note
         from openprogram.state.settings import set_setting
         res = await asyncio.to_thread(
-            lambda: with_port_owner_note(key, set_setting(key, body.get("value")))
+            lambda: with_port_owner_note(key, set_setting(key, value))
         )
         return JSONResponse(content=res, status_code=400 if res.get("error") else 200)
 

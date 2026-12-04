@@ -9,6 +9,13 @@
   background: var(--bg-secondary);
   color: var(--text-secondary);
   font-size: var(--fs-title);
+  overflow: hidden;
+}
+.detailIcon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .detailTitle {

@@ -26,6 +26,12 @@
   font-size: var(--fs-lg);
   overflow: hidden;
 }
+.preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 .headingCopy { display: grid; gap: 6px; min-width: 0; }
 .label { display: grid; gap: 7px; font-size: var(--fs-sm); color: var(--text-primary); }
 .field { font-size: var(--fs-sm); }

@@ -789,6 +789,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
                     {menuTrigger=><ProjectGroupHeader
                       menuTrigger={menuTrigger}
                       icon={project.icon}
+                      logoUrl={project.logo_url}
                       dragProps={shiftedBy(headerProps(g.key), chatHeaderOffset(g.key))}
                       onMove={(direction) => {
                         const target = visibleProjectGroups[visibleProjectGroups.findIndex(group => group.key === g.key) + direction];

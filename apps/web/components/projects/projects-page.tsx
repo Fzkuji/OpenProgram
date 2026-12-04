@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { FolderSearch } from "lucide-react";
+import { FolderSearch, Sparkles } from "lucide-react";
 
 import shell from "./projects-shell.module.css";
 import { SearchInput } from "@/components/ui/search-input";
@@ -27,7 +27,9 @@ import { SolarIcon } from "@/components/solar-icons";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/changes";
 import { canConfirmInPlace, confirmProjectFolder, locationMessage, locationProblem, notifyProjectLocationChanged, relocateProject, type RelocateReply } from "@/lib/projects/project-location";
+import { generateAllProjectLogos, generateProjectLogo, useProjectLogoCapabilities } from "@/lib/projects/project-logo";
 import { ProjectEditor, type EditableProject } from "@/components/sidebar/projects/project-editor";
+import { ProjectIcon } from "./project-icon";
 import { Button } from "@/components/ui/button";
 import { CHOSEN_OPTION, SECTION_BAR, SECTION_GROOVE, SECTION_OPTION } from "@/components/ui/capsule";
 import { SectionSlide } from "@/components/ui/section-slide";
@@ -107,6 +109,10 @@ export function ProjectsPage({
   const [localQuery, setLocalQuery] = useState("");
   const { pickFolder, openOn, dialogs } = useOpenFolderOn();
   const machines = useMachines((s) => s.items);
+  const { capabilities: logoCaps } = useProjectLogoCapabilities();
+  const [generatingId, setGeneratingId] = useState<string | null>(null);
+  const [generatingAll, setGeneratingAll] = useState(false);
+  const [logoNotice, setLogoNotice] = useState<string | null>(null);
   // A new project picks its machine first when there is more than this computer.
   const [choosingMachine, setChoosingMachine] = useState(false);
   useEffect(() => { void ensureMachines(); }, []);
@@ -154,6 +160,61 @@ export function ProjectsPage({
     [projects, selectedId],
   );
   const selectedProblem = locationProblem(selected);
+  const selectedIsRemote = Boolean(selected?.machine_id && selected.machine_id !== LOCAL_ID);
+  const localNamedProjects = useMemo(
+    () => projects.filter((p) => !p.is_default && !p.hidden && (!p.machine_id || p.machine_id === LOCAL_ID)),
+    [projects],
+  );
+  const missingLogoCount = useMemo(
+    () => localNamedProjects.filter((p) => !p.logo_url).length,
+    [localNamedProjects],
+  );
+
+  const generateSingleLogo = useCallback(async (project: Project) => {
+    setError(null);
+    setLogoNotice(null);
+    setGeneratingId(project.id);
+    try {
+      const reply = await generateProjectLogo(project.id);
+      if (reply.project) {
+        setProjects((items) => items.map((item) => (item.id === project.id ? { ...item, ...reply.project } : item)));
+      }
+      window.dispatchEvent(new Event("project-changed"));
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGeneratingId(null);
+    }
+  }, [refresh]);
+
+  const generateAllLogos = useCallback(async (overwrite: boolean) => {
+    setError(null);
+    setLogoNotice(null);
+    setGeneratingAll(true);
+    try {
+      const summary = await generateAllProjectLogos({ overwrite });
+      const count = summary.generated?.length ?? 0;
+      const failCount = summary.failed?.length ?? 0;
+      window.dispatchEvent(new Event("project-changed"));
+      await refresh();
+      if (failCount > 0) {
+        setError(text(
+          `Generated ${count} logo(s); ${failCount} failed.`,
+          `已生成 ${count} 个 Logo，${failCount} 个失败。`,
+        ));
+      } else {
+        setLogoNotice(text(
+          `Generated ${count} unified flat logo(s).`,
+          `已生成 ${count} 个统一扁平化 Logo。`,
+        ));
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGeneratingAll(false);
+    }
+  }, [refresh, text]);
 
   // A chat belongs to the first bound project that lists it; a chat no
   // project claims is the home project's, as on the server.
@@ -251,6 +312,21 @@ export function ProjectsPage({
             {!embedded && <span className={shell.title}>{text("Projects", "项目")}</span>}
             {queryProp === undefined && (
               <div className="flex items-center gap-[10px] ml-[auto] pb-[2px]">
+                {logoCaps.available && localNamedProjects.length > 0 && (
+                  <Button
+                    variant="elevated"
+                    size="sm"
+                    disabled={generatingAll || generatingId !== null}
+                    onClick={() => void generateAllLogos(missingLogoCount === 0)}
+                  >
+                    <Sparkles size={14} aria-hidden="true" />
+                    {generatingAll
+                      ? text("Generating logos…", "批量生成中…")
+                      : missingLogoCount > 0
+                        ? text(`Generate logos (${missingLogoCount})`, `一键生成 Logo (${missingLogoCount})`)
+                        : text("Regenerate all logos", "重新生成全部 Logo")}
+                  </Button>
+                )}
                 <SearchInput
                   className="flex-1 max-w-[320px]"
                   placeholder={text("Search this project...", "搜索这个项目...")}
@@ -263,6 +339,7 @@ export function ProjectsPage({
         )}
 
         {error && <div className={shared.errorBar} role="alert">{error}</div>}
+        {logoNotice && <div className="px-6 py-1.5 text-fs-xs text-accent-green" role="status">{logoNotice}</div>}
 
         <RailSplit railKey={PROJECTS_RAIL}>
           <SecondaryRail railKey={PROJECTS_RAIL} id="projects-rail" label={text("Projects", "项目")}>
@@ -271,7 +348,15 @@ export function ProjectsPage({
               return (
                 <RailItem
                   key={p.id}
-                  icon={p.icon || <ProjectGlyph size={16} open={p.id === selectedId} />}
+                  icon={
+                    <ProjectIcon
+                      logoUrl={p.logo_url}
+                      icon={p.icon}
+                      size={16}
+                      open={p.id === selectedId}
+                      fallback={<ProjectGlyph size={16} open={p.id === selectedId} />}
+                    />
+                  }
                   label={label(p)}
                   badge={p.hidden ? <RailBadge>{text("Hidden", "已隐藏")}</RailBadge> : undefined}
                   trailing={unavailable ? (
@@ -324,7 +409,9 @@ export function ProjectsPage({
             ) : (
               <>
                 <div className="flex items-center gap-[12px] m-[2px_0_8px]">
-                  <span className={styles.detailIcon} aria-hidden="true">{selected.icon || <ProjectGlyph size={20} />}</span>
+                  <span className={styles.detailIcon} aria-hidden="true">
+                    <ProjectIcon logoUrl={selected.logo_url} icon={selected.icon} size={36} radius="md" fallback={<ProjectGlyph size={20} />} />
+                  </span>
                   <div className="flex-1 min-w-0">
                     <h2 className={styles.detailTitle}>{label(selected)}</h2>
                     {selected.is_default ? (
@@ -336,6 +423,20 @@ export function ProjectsPage({
                     )}
                   </div>
                   {selected.hidden&&<Button variant="elevated" onClick={async()=>{try{const result=await wsRequest<{ok:boolean;error?:string}>("restore_project",{project_id:selected.id},"restore_project_result");if(!result?.ok)throw new Error(result?.error||text("Could not restore project", "无法恢复项目"));await refresh();window.dispatchEvent(new Event("project-changed"));}catch(err){setError(err instanceof Error?err.message:String(err));}}}>{text("Restore to sidebar", "恢复到侧边栏")}</Button>}
+                  {logoCaps.available && !selected.is_default && !selectedIsRemote && (
+                    <Button
+                      variant="elevated"
+                      disabled={generatingAll || generatingId === selected.id}
+                      onClick={() => void generateSingleLogo(selected)}
+                    >
+                      <Sparkles size={14} aria-hidden="true" />
+                      {generatingId === selected.id
+                        ? text("Generating…", "生成中…")
+                        : selected.logo_url
+                          ? text("Regenerate logo", "重新生成 Logo")
+                          : text("Generate logo", "AI 生成 Logo")}
+                    </Button>
+                  )}
                   {!selected.is_default && <Button variant="elevated" onClick={()=>setEditing(true)}>{text("Edit project", "编辑项目")}</Button>}
                 </div>
                 {selectedProblem && (

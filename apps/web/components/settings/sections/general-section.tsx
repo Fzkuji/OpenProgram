@@ -158,6 +158,8 @@ export function GeneralSection() {
 
       <UserSection />
 
+      <SchemaSettings group="Projects" title={text("Projects", "项目")} />
+
       <DesktopAttentionSection />
 
       <WebPushSection />

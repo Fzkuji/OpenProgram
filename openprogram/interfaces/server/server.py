@@ -953,6 +953,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Workdir picker, browse, history, canvas — registered from routes.workdir
     from openprogram.interfaces.server.routes.files import workdir as _routes_workdir
     _routes_workdir.register(app)
+    from openprogram.interfaces.server.routes import projects as _routes_projects
+    _routes_projects.register(app)
 
     # @file mention support — composer search + single-file read.
     from openprogram.interfaces.server.routes.files import file_search as _routes_file_search

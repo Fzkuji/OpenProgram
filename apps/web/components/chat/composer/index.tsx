@@ -312,7 +312,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   // finished recording waiting to go out with the next message.
   const recordingComposer = composerKey(bound);
   const pendingRecording = useRecordingStore((s) => s.pending[recordingComposer]);
-  const activeRecording = useRecordingStore((s) => s.active);
+  const recordingActive = useRecordingStore((s) => Boolean(s.active));
   const [recordDialogOpen, setRecordDialogOpen] = useState(false);
   const openRecordDialog = useCallback(() => setRecordDialogOpen(true), []);
   const [canRecord, setCanRecord] = useState(false);
@@ -658,7 +658,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
       onPickImages={onPickImages}
       onRecord={canRecord && recordingOn ? openRecordDialog : undefined}
       onScreenshot={desktopBridge()?.screenshot ? () => { void desktopBridge()?.screenshot?.start(); } : undefined}
-      recordingActive={!!activeRecording}
+      recordingActive={recordingActive}
       pendingImagesCount={pendingImages.length}
       pendingDocsCount={pendingDocs.length}
       webSearchEnabled={webSearchEnabled}

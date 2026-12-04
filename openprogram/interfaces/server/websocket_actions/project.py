@@ -47,6 +47,7 @@ import json
 import os
 import threading
 import time
+from urllib.parse import quote
 
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
@@ -66,6 +67,13 @@ def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None 
     location_state = "available" if p.is_default else (
         getattr(p, "location_state", "") or "available")
     path_missing = location_state in {"missing", "replaced"}
+    logo_file = getattr(p, "logo_file", "") or ""
+    logo_version = getattr(p, "logo_version", "") or ""
+    logo_url = (
+        f"/api/projects/{quote(str(p.id), safe='')}/logo?v={quote(logo_version, safe='')}"
+        if logo_file and logo_version
+        else ""
+    )
     return {
         "id": p.id,
         "name": p.name,
@@ -87,6 +95,8 @@ def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None 
         "status": p.status,
         "hidden": getattr(p, "hidden", False),
         "icon": getattr(p, "icon", ""),
+        "logo_url": logo_url,
+        "logo_version": logo_version,
         "description": getattr(p, "description", ""),
         "source_folders": list(getattr(p, "source_folders", []) or []),
     }
@@ -274,6 +284,9 @@ async def handle_create_project(ws, cmd: dict):
             error = f"{type(e).__name__}: {e}"
     if ok:
         _projects_changed(proj_dict["id"])
+        if not getattr(proj, "is_default", False) and not getattr(proj, "logo_file", ""):
+            from openprogram.operations.project_logo import maybe_schedule_auto_logo
+            maybe_schedule_auto_logo(proj.id, on_done=_projects_changed)
     await ws.send_text(json.dumps({
         "type": "project_created",
         "data": {"ok": ok, "project": proj_dict, "error": error},

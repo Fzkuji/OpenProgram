@@ -80,13 +80,18 @@ async def handle_start_channel_login(ws, cmd: dict):
 async def handle_add_channel_account(ws, cmd: dict):
     """Token-based registration for discord / telegram / slack."""
     from openprogram.interfaces.channels import accounts as _acc
-    ch = (cmd.get("channel") or "").strip().lower()
-    acct_id = (cmd.get("account_id") or "").strip()
-    token = cmd.get("token") or ""
-    if ch not in {"discord", "telegram", "slack"} or not acct_id or not token:
+    from openprogram.interfaces.server.request_validation import (
+        validate_channel_account_payload,
+    )
+
+    try:
+        ch, acct_id, token = validate_channel_account_payload(
+            cmd.get("channel"), cmd.get("account_id"), cmd.get("token"),
+        )
+    except ValueError as exc:
         await ws.send_text(json.dumps({
             "type": "channel_account_added",
-            "data": {"ok": False, "error": "channel/account_id/token required"},
+            "data": {"ok": False, "error": str(exc)},
         }))
         return
     try:
@@ -137,17 +142,26 @@ async def handle_list_channel_bindings(ws, cmd: dict):
 async def handle_add_binding(ws, cmd: dict):
     from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.channels import bindings as _bindings_mod
+    from openprogram.interfaces.server.request_validation import (
+        validate_channel_binding_payload,
+    )
     from openprogram.operations.worker import current_worker_pid, spawn_detached
-    match: dict = {"channel": cmd.get("channel") or ""}
-    if cmd.get("account_id"):
-        match["account_id"] = cmd["account_id"]
-    if cmd.get("peer"):
-        peer = cmd["peer"]
-        match["peer"] = peer if isinstance(peer, dict) else {
-            "kind": cmd.get("peer_kind") or "direct",
-            "id": str(peer),
-        }
-    entry = _bindings_mod.add(cmd.get("agent_id") or "", match)
+
+    try:
+        agent_id, match = validate_channel_binding_payload(
+            cmd.get("agent_id"),
+            cmd.get("channel"),
+            account_id=cmd.get("account_id"),
+            peer=cmd.get("peer"),
+            peer_kind=cmd.get("peer_kind"),
+        )
+    except ValueError as exc:
+        await ws.send_text(json.dumps({
+            "type": "error",
+            "data": {"message": str(exc)},
+        }, default=str))
+        return
+    entry = _bindings_mod.add(agent_id, match)
     if current_worker_pid() is None:
         spawn_detached()
     _s._broadcast(json.dumps({

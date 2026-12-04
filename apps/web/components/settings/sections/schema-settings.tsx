@@ -115,10 +115,10 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
   const { text } = useTranslation();
   if (row.widget === "status") {
     const ok = !!row.value;
-    return (
-      <Badge variant={ok ? "default" : "secondary"}>
-        {ok ? text("Configured", "已配置") : text("Not configured", "未配置")}
-      </Badge>
+    return ok ? (
+      <Badge variant="default">{text("Configured", "已配置")}</Badge>
+    ) : (
+      <span className="text-fs-xs text-text-muted">{text("Not configured", "未配置")}</span>
     );
   }
   if (row.widget === "toggle") {

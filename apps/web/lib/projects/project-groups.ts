@@ -4,6 +4,9 @@ export interface ProjectGroupSource {
   path: string;
   is_default: boolean;
   hidden?: boolean;
+  icon?: string;
+  logo_url?: string;
+  logo_version?: string;
   session_ids?: readonly string[];
   /** The machine its folder is on; none for this computer. */
   machine_id?: string | null;

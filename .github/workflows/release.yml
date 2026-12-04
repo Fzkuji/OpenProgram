@@ -652,6 +652,12 @@ jobs:
       # first launch to a healthy worker, one real tool call through it, and
       # an uninstall that keeps the data. A failure keeps this App out, as
       # the macOS and Linux checks below do for theirs.
+      - name: Use the current smoke-tool-call harness
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.sha }}"
+          git checkout "${{ github.sha }}" -- scripts/release/smoke-tool-call.py
       - name: Verify the Windows App
         if: matrix.platform == 'win'
         timeout-minutes: 30
@@ -795,6 +801,12 @@ jobs:
           archive="$(find "$GITHUB_WORKSPACE/runtime-artifact" -name '*.tar.gz' -print -quit)"
           bash scripts/release/smoke-linux-bare-install.sh "$archive" "${RELEASE_TAG#v}"
       # Windows PowerShell 5.1, because that is what the public installer hands off to.
+      - name: Use the current smoke-tool-call harness
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.sha }}"
+          git checkout "${{ github.sha }}" -- scripts/release/smoke-tool-call.py
       - name: Install the same complete Windows runtime archive
         if: matrix.platform == 'windows'
         shell: powershell

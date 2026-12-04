@@ -54,6 +54,7 @@ import { openSessionWhenReady, pushUrl } from "./phone-nav";
 import { askDelete, askRename } from "./phone-dialogs";
 import { PhonePortal } from "./phone-portal";
 import { PhoneProjectMenu } from "./phone-project-menu";
+import { ProjectIcon } from "@/components/projects/project-icon";
 import { backTo } from "./phone-router";
 import { pinnedProjectIds, useRecentsView } from "@/lib/prefs/recents-view";
 import { cachedProjects, cacheProjects } from "@/lib/mobile/session-list-cache";
@@ -63,7 +64,7 @@ import { preloadSession, sessionHeld } from "@/lib/tabs/navigation/preload-sessi
 type Row = { conv: LegacyConv; state: ActivityState | null };
 /** `registered`: `id` is a registry project's id, not a name from the
  *  chats before the registry answered. */
-type Group = { id: string; name: string; rows: Row[]; waiting: number; latest: number; registered: boolean; machine: string; pinned: boolean };
+type Group = { id: string; name: string; rows: Row[]; waiting: number; latest: number; registered: boolean; machine: string; pinned: boolean; icon?: string; logoUrl?: string };
 
 const time = (conv: LegacyConv) => conv.updated_at || conv.created_at || 0;
 
@@ -115,7 +116,7 @@ function useGroups(): Group[] {
     const pinned = new Set(pinnedProjectIds(view, projects.find((project) => project.is_default)?.id));
     const convs = (Object.values(conversations) as LegacyConv[]).filter((conv) => !conv.archived);
     const rank = (row: Row) => row.state === "needs_input" ? 0 : row.conv.pinned ? 1 : 2;
-    const toGroup = (id: string, name: string, items: LegacyConv[], registered: boolean, machine = LOCAL_ID): Group => {
+    const toGroup = (id: string, name: string, items: LegacyConv[], registered: boolean, machine = LOCAL_ID, icon?: string, logoUrl?: string): Group => {
       const rows = items.map((conv) => ({ conv, state: activityState(conv, !!runningTasks[conv.id] || !!appActive[conv.id]) }));
       rows.sort((a, b) => rank(a) - rank(b) || time(b.conv) - time(a.conv));
       return {
@@ -127,13 +128,18 @@ function useGroups(): Group[] {
         registered,
         machine,
         pinned: registered && pinned.has(id),
+        icon,
+        logoUrl,
       };
     };
     let groups: Group[];
     if (projects.length) {
       const byId = new Map(projects.map((project) => [project.id, project]));
       groups = projectGroups(projects, convs, [], { sort: "recency" })
-        .map((g) => toGroup(g.key, g.name, g.items, true, projectMachineId(byId.get(g.key))));
+        .map((g) => {
+          const proj = byId.get(g.key);
+          return toGroup(g.key, g.name, g.items, true, projectMachineId(proj), proj?.icon, proj?.logo_url);
+        });
     } else {
       // Before the registry answers, the chats' own project names.
       const byName = new Map<string, LegacyConv[]>();
@@ -483,7 +489,13 @@ function PhoneProjects() {
         footer={`${text(`${group.rows.length} ${group.rows.length === 1 ? "chat" : "chats"}`, `${group.rows.length} 个对话`)}${group.rows[0] ? ` · ${displayTitle(group.rows[0].conv)}` : ""}`}
       >
         <span slot="media" className="phone-project-icon" style={{ background: projectTone(name) }} aria-hidden="true">
-          {[...name.trim()][0]?.toUpperCase() ?? "?"}
+          <ProjectIcon
+            logoUrl={group.logoUrl}
+            icon={group.icon}
+            size={40}
+            radius="lg"
+            fallback={[...name.trim()][0]?.toUpperCase() ?? "?"}
+          />
         </span>
       </ListItem>
     );

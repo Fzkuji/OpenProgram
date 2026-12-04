@@ -113,6 +113,8 @@ def remote_projects(local_session_ids: set[str]) -> list[dict]:
                 "is_default": False,
                 "session_ids": ids,
                 "session_count": len(ids),
+                "logo_url": "",
+                "logo_version": "",
                 "remote": True,
             })
     return projects

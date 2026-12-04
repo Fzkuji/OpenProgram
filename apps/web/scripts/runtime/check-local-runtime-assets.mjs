@@ -57,14 +57,24 @@ assert.equal(
 
 console.log("local runtime assets contract: ok");
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const providerIcons = JSON.parse(read("components/settings/providers/icons/provider-icons.json"));
 for (const [provider, icon] of Object.entries(providerIcons)) {
   // The logo and its dark-theme picture, when it has one.
   for (const file of [icon.file, icon.dark].filter((name) => name !== undefined)) {
-    assert.match(file, /^[a-z0-9-]+\.svg$/, `${provider}: local SVG filename`);
-    const svg = read(`public/images/providers/${file}`);
-    assert.match(svg, /<svg\b/, `${provider}: valid SVG asset`);
-    assert.doesNotMatch(svg, /<script\b|<foreignObject\b|\bon\w+=|(?:href|src)=["']https?:/i);
+    assert.match(file, /^[a-z0-9-]+\.(?:svg|png)$/, `${provider}: local SVG or PNG filename`);
+    const assetUrl = new URL(`public/images/providers/${file}`, root);
+    if (file.endsWith(".svg")) {
+      const svg = readFileSync(assetUrl, "utf8");
+      assert.match(svg, /<svg\b/, `${provider}: valid SVG asset`);
+      assert.doesNotMatch(svg, /<script\b|<foreignObject\b|\bon\w+=|(?:href|src)=["']https?:/i);
+    } else {
+      const bytes = readFileSync(assetUrl);
+      assert.ok(
+        bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE),
+        `${provider}: valid PNG asset`,
+      );
+    }
   }
 }
 for (const provider of ["openai", "openai-codex", "anthropic", "google", "deepseek", "openrouter"]) {

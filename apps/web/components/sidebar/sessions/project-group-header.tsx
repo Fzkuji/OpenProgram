@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { Plus } from "lucide-react";
+import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
 import { MachineIcon } from "@/components/machines/machine-icon";
 import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
@@ -33,7 +34,7 @@ export function ProjectGroupHeader({
   dragProps,
   onMove,
   reorderHint,
-  icon, menuTrigger,
+  icon, logoUrl, menuTrigger,
 }: {
   name: string;
   path: string;
@@ -47,6 +48,7 @@ export function ProjectGroupHeader({
   onMove: (direction: -1 | 1) => void;
   reorderHint: string;
   icon?: string;
+  logoUrl?: string;
   menuTrigger: React.ReactNode;
 }) {
   const remote = !!machineId && machineId !== LOCAL_ID;
@@ -81,9 +83,15 @@ export function ProjectGroupHeader({
     >
       <span className={sidebarNavIconClass}>
         {/* The folder opens and closes with the group — the only
-            expand/collapse cue on the row. A custom icon stays as set. */}
-        {icon ? <span className="truncate" aria-hidden="true">{icon}</span>
-          : <SolarIcon name={collapsed ? "folder" : "folder-open"} size={20} motionPreset="none" className="text-[var(--folder-color)]" aria-hidden="true" />}
+            expand/collapse cue on the row. A custom icon or AI logo stays as set. */}
+        <ProjectIcon
+          logoUrl={logoUrl}
+          icon={icon}
+          size={20}
+          radius="sm"
+          open={!collapsed}
+          fallback={<SolarIcon name={collapsed ? "folder" : "folder-open"} size={20} motionPreset="none" className="text-[var(--folder-color)]" aria-hidden="true" />}
+        />
       </span>
       {/* Like a chat title: no ellipsis, the end fades out, and while the
           buttons show the fade starts earlier so the name passes under both. */}

@@ -13,36 +13,27 @@ async def handle_list_agents(ws, cmd: dict):
 
 async def handle_add_agent(ws, cmd: dict):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.routes.catalog.agents import _short_text, _validated_patch
+    from openprogram.interfaces.server.request_validation import (
+        validate_agent_create_payload,
+    )
     from openprogram.runtime.agent_registry import manager as _A
 
-    raw_effort = cmd.get("thinking_effort") or "medium"
     try:
-        options = _validated_patch({"thinking_effort": raw_effort})
-        thinking_effort = options.get("thinking_effort") or "medium"
-        raw_id = cmd.get("id")
-        if raw_id is not None and str(raw_id).strip():
-            agent_id = _short_text(raw_id, "id", required=True, limit=40)
-            name = _short_text(cmd.get("name") or "", "name", limit=80)
-            a = await asyncio.to_thread(
-                _A.create,
-                agent_id,
-                name=name,
-                provider=str(cmd.get("provider") or ""),
-                model_id=str(cmd.get("model") or ""),
-                thinking_effort=thinking_effort,
-                make_default=bool(cmd.get("default") or False),
-            )
+        spec = validate_agent_create_payload(
+            cmd,
+            default_thinking_effort="medium",
+            allow_blank_id=True,
+        )
+        creation = {
+            "provider": spec.provider,
+            "model_id": spec.model_id,
+            "thinking_effort": spec.thinking_effort,
+            "make_default": spec.make_default,
+        }
+        if spec.agent_id is not None:
+            a = await asyncio.to_thread(_A.create, spec.agent_id, name=spec.name, **creation)
         else:
-            name = _short_text(cmd.get("name"), "name", required=True, limit=80)
-            a = await asyncio.to_thread(
-                _A.create_from_name,
-                name,
-                provider=str(cmd.get("provider") or ""),
-                model_id=str(cmd.get("model") or ""),
-                thinking_effort=thinking_effort,
-                make_default=bool(cmd.get("default") or False),
-            )
+            a = await asyncio.to_thread(_A.create_from_name, spec.name, **creation)
     except (TypeError, ValueError) as exc:
         await ws.send_text(json.dumps({
             "type": "error",
@@ -57,20 +48,19 @@ async def handle_add_agent(ws, cmd: dict):
 
 async def handle_delete_agent(ws, cmd: dict):
     from openprogram.interfaces.server import server as _s
+    from openprogram.interfaces.server.request_validation import (
+        validate_agent_delete,
+    )
     from openprogram.runtime.agent_registry import manager as _A
 
     agent_id = cmd.get("id") or ""
     agent = await asyncio.to_thread(_A.get, agent_id)
-    if agent is None:
+    try:
+        validate_agent_delete(agent)
+    except (LookupError, PermissionError) as exc:
         await ws.send_text(json.dumps({
             "type": "error",
-            "data": {"message": "agent not found"},
-        }, default=str))
-        return
-    if agent.default:
-        await ws.send_text(json.dumps({
-            "type": "error",
-            "data": {"message": "the default agent cannot be deleted"},
+            "data": {"message": str(exc)},
         }, default=str))
         return
     await asyncio.to_thread(_A.delete, agent_id)

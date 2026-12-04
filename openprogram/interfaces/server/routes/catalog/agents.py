@@ -226,25 +226,22 @@ def register(app: FastAPI) -> None:
 
     @app.post("/api/agents")
     def create_agent(body: dict | None = None):
+        from openprogram.interfaces.server.request_validation import (
+            validate_agent_create_payload,
+        )
         from openprogram.runtime.agent_registry import manager as _agents
 
-        raw = body or {}
         try:
-            options = _validated_patch({key: raw[key] for key in ("model", "thinking_effort") if key in raw})
-            model = options.get("model", {})
-            creation = {"provider": model.get("provider", ""),
-                        "model_id": model.get("id", ""), "thinking_effort": options.get("thinking_effort")}
-            explicit_id = raw.get("id")
-            if explicit_id is not None:
-                name = _short_text(raw.get("name", ""), "name", limit=80)
-                agent = _agents.create(
-                    _short_text(explicit_id, "id", required=True, limit=40),
-                    name=name,
-                    **creation,
-                )
+            spec = validate_agent_create_payload(body or {})
+            creation = {
+                "provider": spec.provider,
+                "model_id": spec.model_id,
+                "thinking_effort": spec.thinking_effort,
+            }
+            if spec.agent_id is not None:
+                agent = _agents.create(spec.agent_id, name=spec.name, **creation)
             else:
-                name = _short_text(raw.get("name"), "name", required=True, limit=80)
-                agent = _agents.create_from_name(name, **creation)
+                agent = _agents.create_from_name(spec.name, **creation)
         except (TypeError, ValueError) as exc:
             return JSONResponse(content={"error": str(exc)}, status_code=400)
         return JSONResponse(content={"agent": agent.to_dict()}, status_code=201)
@@ -363,15 +360,16 @@ def register(app: FastAPI) -> None:
 
     @app.delete("/api/agents/{agent_id}")
     def delete_agent(agent_id: str):
+        from openprogram.interfaces.server.request_validation import (
+            validate_agent_delete,
+        )
         from openprogram.runtime.agent_registry import manager as _agents
 
-        agent = _agents.get(agent_id)
-        if agent is None:
-            return JSONResponse(content={"error": "agent not found"}, status_code=404)
-        if agent.default:
-            return JSONResponse(
-                content={"error": "the default agent cannot be deleted"},
-                status_code=409,
-            )
+        try:
+            validate_agent_delete(_agents.get(agent_id))
+        except LookupError as exc:
+            return JSONResponse(content={"error": str(exc)}, status_code=404)
+        except PermissionError as exc:
+            return JSONResponse(content={"error": str(exc)}, status_code=409)
         _agents.delete(agent_id)
         return Response(status_code=204)

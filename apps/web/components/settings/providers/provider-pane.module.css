@@ -99,6 +99,14 @@
   text-align: left;
   font: inherit;
 }
+.providerItem.unconfiguredRow {
+  opacity: 0.68;
+  transition: opacity 120ms ease;
+}
+.providerItem.unconfiguredRow:hover,
+.providerItem.unconfiguredRow.active {
+  opacity: 1;
+}
 .providerItem.active {
   background: var(--bg-hover);
 }

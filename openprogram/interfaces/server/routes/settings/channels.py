@@ -160,18 +160,16 @@ def register(app: FastAPI) -> None:
     def add_account(request: Request, req: AddAccountRequest):
         _require_local_request(request)
         from openprogram.interfaces.channels import accounts as _acc
-        ch = req.channel.strip().lower()
-        acct_id = req.account_id.strip()
-        token = req.token.strip()
-        if ch not in {"telegram", "discord", "slack"}:
-            raise HTTPException(
-                400,
-                "HTTP add-account only supports token-based platforms "
-                "(telegram/discord/slack). For WeChat use the QR login "
-                "via WebSocket action 'start_channel_login' or the CLI.",
+        from openprogram.interfaces.server.request_validation import (
+            validate_channel_account_payload,
+        )
+
+        try:
+            ch, acct_id, token = validate_channel_account_payload(
+                req.channel, req.account_id, req.token,
             )
-        if not acct_id or not token:
-            raise HTTPException(400, "account_id and token required")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         try:
             _acc.create(ch, acct_id)
         except ValueError:
@@ -210,16 +208,22 @@ def register(app: FastAPI) -> None:
     def add_binding(request: Request, req: AddBindingRequest):
         _require_local_request(request)
         from openprogram.interfaces.channels import bindings as _bindings_mod
-        match: dict = {"channel": req.channel}
-        if req.account_id:
-            match["account_id"] = req.account_id
-        if req.peer:
-            match["peer"] = {
-                "kind": req.peer_kind or "direct",
-                "id": req.peer,
-            }
+        from openprogram.interfaces.server.request_validation import (
+            validate_channel_binding_payload,
+        )
+
         try:
-            entry = _bindings_mod.add(req.agent_id, match)
+            agent_id, match = validate_channel_binding_payload(
+                req.agent_id,
+                req.channel,
+                account_id=req.account_id,
+                peer=req.peer,
+                peer_kind=req.peer_kind,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        try:
+            entry = _bindings_mod.add(agent_id, match)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"{type(e).__name__}: {e}")
         return JSONResponse(content={"ok": True, "binding": entry})

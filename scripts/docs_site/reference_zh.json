@@ -772,5 +772,7 @@
   "Jump directly to this session id once opened": "打开后直接跳转到该会话 id",
   "Include ?open_session=<id> so opening the link jumps straight to the session": "附带 ?open_session=<id>，打开链接时直接跳转到该会话",
   "Default permission mode": "默认权限模式",
-  "Fallback permission mode when neither the conversation nor its project sets one. Product default is auto.": "当对话和项目都未单独设置权限模式时使用的全局默认模式。产品默认为 auto。"
+  "Fallback permission mode when neither the conversation nor its project sets one. Product default is auto.": "当对话和项目都未单独设置权限模式时使用的全局默认模式。产品默认为 auto。",
+  "Projects": "项目",
+  "When a text-to-image model is configured, automatically generate a unified flat-style logo in the background whenever a new project folder is added.": "已配置文生图大模型时，新增项目文件夹后自动在后台生成统一扁平化风格的项目 Logo。"
 }

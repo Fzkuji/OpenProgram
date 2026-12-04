@@ -18,7 +18,8 @@ import styles from "./project-settings.module.css";
 
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { ProjectOperationDialog, type ProjectOperation } from "./project-operation-dialog";
-import { projectFolderHere, useMachines } from "@/lib/machines/store";
+import { LOCAL_ID, projectFolderHere, useMachines } from "@/lib/machines/store";
+import { generateProjectLogo, useProjectLogoCapabilities } from "@/lib/projects/project-logo";
 
 const item = itemCls(false) + " " + MENU_ITEM_STATES;
 export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: {
@@ -33,7 +34,11 @@ export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: 
   const [editing,setEditing] = useState(false);
   const [addingSection,setAddingSection] = useState(false);
   const [operation,setOperation] = useState<ProjectOperation|null>(null);
+  const [generatingLogo, setGeneratingLogo] = useState(false);
   const [error,setError] = useState("");
+  const { capabilities: logoCaps } = useProjectLogoCapabilities();
+  const isRemote = Boolean(project.machine_id && project.machine_id !== LOCAL_ID);
+  const canGenerateLogo = logoCaps.available && !project.is_default && !isRemote;
   const pinned = pinnedProjectIds(view, project.is_default ? project.id : null).includes(project.id);
   // The file manager and git worktrees work on this computer's folders only:
   // a project on an SSH host does not offer them.
@@ -41,16 +46,39 @@ export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: 
   function selectSection(section: string) {
     setRecentsView({ projectSections: {...view.projectSections,[project.id]:section} });
   }
+  const generateLogo = async () => {
+    if (generatingLogo) return;
+    setError("");
+    setGeneratingLogo(true);
+    try {
+      const reply = await generateProjectLogo(project.id);
+      onSaved({
+        ...project,
+        ...(reply.project ?? {}),
+        logo_url: reply.logo_url ?? reply.project?.logo_url ?? project.logo_url,
+        logo_version: reply.logo_version ?? reply.project?.logo_version ?? project.logo_version,
+      });
+      window.dispatchEvent(new Event("project-changed"));
+    } catch (err) {
+      setError(String(err instanceof Error ? err.message : err));
+    } finally {
+      setGeneratingLogo(false);
+    }
+  };
   const revealFolder = async()=>{setError("");try{const result=await wsRequest<{ok?:boolean;error?:string}>("project_file_reveal",{project_id:project.id,path:""},"project_file_reveal_result");if(!result?.ok)throw new Error(result?.error||text("Could not reveal folder", "无法显示文件夹"));}catch(err){setError(String(err instanceof Error?err.message:err));}};
   function togglePin() {
     setProjectPinned(project.id, !pinned, !!project.is_default);
   }
   function showMenu(event: MouseEvent<HTMLElement>) {
+    const logoLabel = project.logo_url
+      ? text("Regenerate flat logo", "重新生成 Logo")
+      : text("Generate flat logo", "AI 生成 Logo");
     menu.show(event, [
       { id: "new-chat", label: text("New chat", "新会话"), onSelect: onNewSession },
       { id: "open", label: text("Open project", "打开项目"), onSelect: onOpen },
       { id: "pin", label: pinned ? text("Unpin", "取消置顶") : text("Pin", "置顶"), onSelect: togglePin },
       { id: "edit", label: text("Edit project", "编辑项目"), onSelect: () => setEditing(true) },
+      ...(canGenerateLogo ? [{ id: "generate-logo", label: generatingLogo ? text("Generating logo…", "生成 Logo 中…") : logoLabel, onSelect: () => { void generateLogo(); } }] : []),
       { id: "section", label: text("Section", "分区"), separatorBefore: true, children: [
         ...["", ...view.projectSectionNames].map((section, index) => ({ id: `section:${index}`, label: section || text("Projects", "项目"), checked: (view.projectSections[project.id] || "") === section, onSelect: () => selectSection(section) })),
         { id: "new-section", label: text("New section…", "新建分区…"), separatorBefore: true, onSelect: () => setAddingSection(true) },
@@ -74,6 +102,18 @@ export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: 
         <Menu.Item className={item} onSelect={onOpen}><MenuRow glyph="folder-open" iconClassName="text-[var(--folder-color)]" label={text("Open project", "打开项目")}/></Menu.Item>
         <Menu.Item className={item} onSelect={togglePin}><MenuRow glyph="pin" label={pinned?text("Unpin", "取消置顶"):text("Pin", "置顶")}/></Menu.Item>
         <Menu.Item className={item} onSelect={()=>setEditing(true)}><MenuRow glyph="pen" label={text("Edit project", "编辑项目")}/></Menu.Item>
+        {canGenerateLogo && (
+          <Menu.Item className={item} disabled={generatingLogo} onSelect={()=>{ void generateLogo(); }}>
+            <MenuRow
+              glyph="stars"
+              label={generatingLogo
+                ? text("Generating logo…", "生成 Logo 中…")
+                : project.logo_url
+                  ? text("Regenerate flat logo", "重新生成 Logo")
+                  : text("Generate flat logo", "AI 生成 Logo")}
+            />
+          </Menu.Item>
+        )}
         <Menu.Separator className={MENU_SEPARATOR}/>
         <Menu.Sub><Menu.SubTrigger className={item}><MenuRow glyph="layers" label={text("Section", "分区")} submenu/></Menu.SubTrigger><Menu.Portal><Menu.SubContent sideOffset={8} alignOffset={-4} className={MENU_PANEL+" "+styles.menu+" min-w-[180px]"}>
           {["",...view.projectSectionNames].map(section=><Menu.Item key={section} className={item} onSelect={()=>selectSection(section)}><MenuRow glyph="layers" label={section||text("Projects", "项目")} checked={(view.projectSections[project.id]||"")===section}/></Menu.Item>)}

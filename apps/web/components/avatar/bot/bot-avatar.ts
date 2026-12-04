@@ -20,7 +20,7 @@
  * prepared one per task (./warm). Until its shape is ready, and on the
  * server, a character is its flat glyph in its own colours.
  */
-import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties } from "react";
 import { motion, useAnimation } from "framer-motion";
 import type { MountedAvatar } from "open-bot-avatar/dom";
 
@@ -74,23 +74,17 @@ export function BotAvatar({ shape, color, size, live = false, mood = "idle", lab
   const host = useRef<HTMLSpanElement | null>(null);
   const pop = useAnimation();
   const mounted = useRef<MountedAvatar | null>(null);
-  const [runtime, setRuntime] = useState(loadedBotRuntime);
-
-  useEffect(() => {
-    if (runtime) return;
-    let disposed = false;
-    void loadBotRuntime().then((next) => { if (!disposed) setRuntime(next); }).catch(() => {});
-    return () => { disposed = true; };
-  }, [runtime]);
-
   const hex = BOT_COLORS[isBotColor(color) ? color : DEFAULT_BOT_COLOR];
   const prepared = useSyncExternalStore(watchShapes, () => shapeReady(shape), () => false);
+  const runtime = prepared ? loadedBotRuntime() : undefined;
   const drawn = !!runtime && prepared;
 
   useEffect(() => {
     if (!prepared) wantShape(shape);
-    if (runtime) startWarming(runtime);
-  }, [runtime, prepared, shape]);
+    const existing = loadedBotRuntime();
+    if (existing) startWarming(existing);
+    else void loadBotRuntime().then(startWarming).catch(() => {});
+  }, [prepared, shape]);
   const reduced = useReducedMotion();
   const moving = live && !reduced;
 

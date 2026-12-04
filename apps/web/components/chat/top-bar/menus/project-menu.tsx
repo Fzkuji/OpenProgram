@@ -26,6 +26,7 @@
  */
 import { useEffect, useRef, useState, useCallback } from "react";
 import { ChevronRight } from "lucide-react";
+import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
 import { MachineIcon, useMachineName } from "@/components/machines/machine-icon";
 import { MachineChoiceRows, useOpenFolderOn, type FolderOnMachine } from "@/components/machines/open-folder-on";
@@ -85,6 +86,9 @@ interface Project {
   session_count: number;
   unarchived_session_count?: number;
   source_folders?: string[];
+  icon?: string;
+  logo_url?: string;
+  logo_version?: string;
 }
 
 export function ProjectMenu({
@@ -445,6 +449,9 @@ export function ProjectMenu({
               !busy && !offline && (p.path_missing ? locateFolder(p.id) : unavailable ? locateFolder(p.id) : switchTo(p.id))
             }
           >
+            {(p.logo_url || p.icon) ? (
+              <ProjectIcon logoUrl={p.logo_url} icon={p.icon} size={16} radius="sm" />
+            ) : null}
             <span className="min-w-0 flex-1 truncate">
               {parent && <span className="text-text-muted">{parent} / </span>}
               {p.name}
@@ -496,6 +503,7 @@ export function ProjectBadge() {
   const [gitPath, setGitPath] = useState<string | null>(null);
   const [projectPath, setProjectPath] = useState<string | null>(null);
   const [onDefaultProject, setOnDefaultProject] = useState(false);
+  const [projectIcon, setProjectIcon] = useState<{ icon?: string; logoUrl?: string }>({});
   const setPendingProject = useSessionStore((s) => s.setPendingProject);
   const { openOn, pickFolder, dialogs, dialogOpen } = useOpenFolderOn();
   const machines = useMachines((s) => s.items);
@@ -535,6 +543,7 @@ export function ProjectBadge() {
       setGitPath(!cur.is_default && !cur.path_missing && cur.path ? cur.path : null);
       setProjectPath(cur.path || null);
       setOnDefaultProject(cur.is_default);
+      setProjectIcon({ icon: cur.icon, logoUrl: cur.logo_url });
       return true;
     }
     return false;
@@ -624,7 +633,13 @@ export function ProjectBadge() {
             {missing ? (
               <SolarIcon name="danger-triangle" size={16} fit="fill" />
             ) : (
-              <SolarIcon name="folder-open" size={16} fit="fill" />
+              <ProjectIcon
+                logoUrl={projectIcon.logoUrl}
+                icon={projectIcon.icon}
+                size={16}
+                radius="sm"
+                fallback={<SolarIcon name="folder-open" size={16} fit="fill" />}
+              />
             )}
           </span>
           {/* Always show the project name — "Default" for the unbound

@@ -18,7 +18,11 @@ export function SearchProviderItem({
   const dot = p.available ? "on" : p.configured ? "off" : "unconfigured";
   return (
     <div
-      className={styles.providerItem + (active ? " " + styles.active : "")}
+      className={
+        styles.providerItem
+        + (active ? " " + styles.active : "")
+        + (dot === "unconfigured" ? " " + styles.unconfiguredRow : "")
+      }
       onClick={onSelect}
     >
       <SearchProviderGlyph id={p.id} />
