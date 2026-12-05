@@ -1,78 +1,163 @@
 <title>手机 App</title>
-<meta name="description" content="OpenProgram 手机 App：一个很小的原生外壳，带着网页界面，用设备凭证把请求转发到配对的电脑，界面是一套手机页面：项目、项目里的对话、设置菜单和详情页。">
-<meta name="covers" content="apps/mobile/ openprogram/interfaces/server/owner_auth.py apps/web/lib/net/ws/use-ws.ts apps/web/app/styles/base/phone.css apps/web/components/layout/phone-shell.tsx">
+<meta name="description" content="OpenProgram 的 iPhone App 就是用 Telegram 自己的源码编出来的 Telegram iOS App，配对的电脑站在数据中心的位置：源码怎么复制，项目、对话和回复怎么变成 Telegram 的论坛、话题和消息，手机怎么和电脑配对。">
+<meta name="covers" content="apps/mobile/ openprogram/interfaces/server/owner_auth.py">
 <h1>手机 App</h1>
-<p>手机通过应用商店里的 App 使用 OpenProgram，不再用浏览器标签页。App 自带全部界面，打开时网络上只传数据；和电脑配对一次，之后一直保持登录。对话、文件和账号都留在电脑上，和<a href="../ui/remote-web-access.zh.html">远程 Web 访问</a>一样。</p>
+<p>手机通过应用商店里的 App 使用 OpenProgram。iPhone App 就是 Telegram 的 iOS App，用 Telegram 自己的源码编出来：它的对话列表、对话页、设置、动效。Telegram 的代码要问 Telegram 数据中心的地方，由 App 自己用配对电脑上的内容来回答。对话、文件和账号都留在电脑上，和<a href="../ui/remote-web-access.zh.html">远程 Web 访问</a>一样。</p>
 
 <ol class="flow fig-narrow">
-  <li><strong>电脑：添加设备</strong><small>一次性二维码，带着这台电脑的所有地址</small></li>
-  <li class="via"><strong>App：扫码</strong><small>用码换一份设备凭证，存进钥匙串</small></li>
-  <li class="flow-end"><strong>App：打开</strong><small>界面来自 App，数据来自第一个应答的地址</small></li>
+  <li><strong>Telegram 的界面</strong><small>一个文件一个文件复制，不改</small></li>
+  <li class="via"><strong>Telegram 的内核</strong><small>发 Telegram 的 API 调用，管它自己的数据库</small></li>
+  <li class="via"><strong>App 里的服务端</strong><small>在 App 内用 Telegram 的格式回答这些调用</small></li>
+  <li class="flow-end"><strong>配对的电脑</strong><small>一条 WebSocket：项目、对话、回复</small></li>
 </ol>
 
-<h2 id="why">为什么做 App，为什么是这个形状</h2>
-<p>手机经 Tailscale Funnel 打开网页界面要 10 到 20 秒：大约五十个请求，每个 0.7 到 1 秒，界面自己的文件也在其中，之后对话列表才出来。手机上快的同类产品，都是把界面放在手机上，网络上只传数据。</p>
+<h2 id="why">为什么做 App</h2>
+<p>在手机上经 Tailscale Funnel 打开网页界面要 10 到 20 秒：大约五十个请求，每个 0.7 到 1 秒，界面自己的文件也在其中，之后对话列表才出来。手机上快的同类产品，都是界面放在手机上，网络上只传数据。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">同类</th><th scope="col">手机怎么拿到界面和数据</th><th scope="col">采用</th></tr></thead>
 <tbody>
-<tr><th scope="row">Paseo</th><td>Expo App，界面自己写；经中继或 Tailscale 地址和电脑上的 daemon 之间一条端到端加密的 WebSocket；扫码配对，永不过期；列表和最近消息缓存在手机上</td><td>界面在手机上、网络上只有数据、配对一次不再要求登录、网络问题只是重连而不是登录提示</td></tr>
-<tr><th scope="row">Claude Code、Codex、Copilot CLI</th><td>厂商自己的手机 App；电脑主动连厂商的中继</td><td>商店 App。不采用：要我们运行的中继</td></tr>
-<tr><th scope="row">OpenCode</th><td>网页界面由 service worker 预缓存；启动只发三个请求，其余用到才拉</td><td>启动时请求少</td></tr>
+<tr><th scope="row">Paseo</th><td>Expo App，界面自己写；经中继或 Tailscale 地址和电脑上的 daemon 保持一条端到端加密的 WebSocket；扫码配对，永不过期；列表和最近的消息缓存在手机上</td><td>界面在手机上，网络上只有数据，配对一次不再询问，网络问题只是重连，绝不变成登录提示</td></tr>
+<tr><th scope="row">Claude Code、Codex、Copilot CLI</th><td>厂商自己的手机 App；电脑主动连厂商的中继</td><td>商店 App。不采用：要自己运营的中继</td></tr>
+<tr><th scope="row">OpenCode</th><td>网页界面由 service worker 预缓存；启动只发三个请求，其余用到再取</td><td>启动时请求少</td></tr>
 <tr><th scope="row">DSH Mobile</th><td>电脑提供页面，远程走 Tailscale Funnel，局域网优先</td><td>局域网优先，Funnel 作为远程方式</td></tr>
 </tbody>
 </table>
-<p>App 复用网页界面，不像 Paseo 那样另写一套手机界面：只维护一份界面，手机拥有电脑上的全部功能。它按手机重新排版（<a href="#layout">布局</a>），而不是直接显示网站。</p>
 
-<h2 id="shell">外壳</h2>
-<p><code translate="no">apps/mobile/ios</code> 是一个 SwiftUI App，里面一个 <code translate="no">WKWebView</code>。不用 Capacitor 或 Cordova：需要的只是一个协议处理器和几个原生调用，框架反而会挡在最关键的请求路径上。</p>
+<h2 id="telegram">为什么用 Telegram 自己的代码</h2>
+<p>手机 App 要和 Telegram 看起来、动起来一模一样。之前两版都想靠模仿做到，都是一看就被否掉：一版是原生外壳里放网页界面，用 Framework7 换样式；一版是照着 Telegram 的尺寸手写原生的标签栏和顶栏。</p>
+<p>照着屏幕抄出来的永远不是那块屏幕：模糊、气泡、页面之间的推入，每样都差一点，改好一处又露出下一处。</p>
 <table class="stack fixed">
-<thead><tr><th scope="col">部分</th><th scope="col">做法</th></tr></thead>
+<thead><tr><th scope="col">做法</th><th scope="col">结果</th><th scope="col">决定</th></tr></thead>
 <tbody>
-<tr><th scope="row">界面文件</th><td><code translate="no">apps/web</code> 的静态导出（<code translate="no">output: "export"</code>）在构建时拷进 App，由 <code translate="no">WKURLSchemeHandler</code> 在 <code translate="no">openprogram://app/</code> 提供。界面不经过网络。</td></tr>
-<tr><th scope="row">到电脑的 HTTP</th><td>同一个处理器接住 <code translate="no">/api/</code>、<code translate="no">/hooks/</code> 等服务端路径，通过同一个共享的 <code translate="no">URLSession</code> 转发到当前地址，请求复用它的连接，不必每次重新做 TLS 握手，加上 <code translate="no">Authorization: Bearer opd1.…</code>，不带 <code translate="no">Origin</code>。响应逐块流回，所以服务端事件流照常工作。对页面来说每个请求都是同源：图片、文件预览和下载都不用改。</td></tr>
-<tr><th scope="row">WebSocket</th><td>自定义协议承载不了 WebSocket，所以页面自己连 <code translate="no">wss://&lt;地址&gt;/ws</code>。App 告诉页面连哪里（<code translate="no">window.openprogramMobile.socket</code>）；浏览器的 WebSocket 不能设请求头，凭证放在握手的子协议里：<code translate="no">APP_BEARER_PREFIX</code> 后接凭证，和 <code translate="no">APP_SUBPROTOCOL</code> 一起（都在 <code translate="no">openprogram/interfaces/server/owner_auth.py</code>）。服务端只接受来自 App 源 <code translate="no">openprogram://app</code> 的这种握手，回 <code translate="no">APP_SUBPROTOCOL</code>，绝不回显凭证。</td></tr>
-<tr><th scope="row">凭证</th><td>就是<a href="../ui/remote-web-access.zh.html#paired-devices">配对设备</a>的设备凭证，没有改：兑换一次，在设置 → 设备里吊销，闲置 30 天被忘掉。存在钥匙串里，首次解锁后才可读。</td></tr>
-<tr><th scope="row">原生调用</th><td>扫码（VisionKit）、列出/添加/选择/移除电脑、触感反馈。页面通过一个 <code translate="no">WKScriptMessageHandler</code> 调用；App 把配对的电脑列表交给页面（<code translate="no">window.openprogramMobile.computers</code>）做选择器，页面再请 App 切换（<code translate="no">selectComputer</code>）或配对新电脑（<code translate="no">addComputer</code>）。长按菜单是页面描述、iOS 画出的 UIMenu（<code translate="no">menuPress</code>）；点按打开的菜单用页面自己的。</td></tr>
+<tr><th scope="row">外壳里放网页界面</th><td>电脑和手机一套界面，但网页的滚动、转场和键盘不是 iOS App 的</td><td>App 不采用；手机浏览器仍然用它（<a href="../ui/phone-app.zh.html">浏览器里的手机界面</a>）</td></tr>
+<tr><th scope="row">照 Telegram 的样子重写</th><td>要量的细节成千上万，漏掉哪个都看得出来</td><td>不采用</td></tr>
+<tr><th scope="row">Telegram 的源码，接 OpenProgram 的数据</th><td>每个界面都是 Telegram 的，因为跑的就是 Telegram 的代码；只有 Telegram 没有的部分才在这里写</td><td>采用</td></tr>
 </tbody>
 </table>
+<p>Telegram iOS 以 GNU GPL v2 或更高版本发布，允许这样用，条件是 App 自己的源码也公开，并且 App 不使用 Telegram 的名字和标志。</p>
+<p>App 改的是告诉代码的内容，不是代码。例外是几个补丁，每个只有几行，开头写明原因。</p>
+
+<h2 id="copy">源码怎么复制</h2>
+<p>Telegram 的文件不放进本仓库。脚本下载 Telegram iOS 的一个提交，把它的模块复制进一个 Swift 包 <code translate="no">apps/mobile/ios/TelegramKit</code>，按 Swift Package Manager 读取的方式摆放；<code translate="no">UPSTREAM</code> 记着是哪个提交。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">怎么做</th></tr></thead>
+<tbody>
+<tr><th scope="row">下载</th><td><code translate="no">apps/mobile/scripts/fetch-telegram.sh</code> 下载 <code translate="no">UPSTREAM</code> 里那个提交的压缩包，放在 <code translate="no">~/Library/Caches/openprogram-vendor</code>。</td></tr>
+<tr><th scope="row">内核</th><td><code translate="no">apps/mobile/scripts/vendor-telegram-ui.sh</code> 复制 Telegram 的内核模块，并用 Telegram 自己的生成器生成它构建时生成的源码：由协议表生成的 API 层、FlatBuffers 模型、Lean 同步内核、文案。</td></tr>
+<tr><th scope="row">内核以上的全部</th><td><code translate="no">apps/mobile/scripts/vendor_telegram_modules.py</code> 读 Telegram 的 Bazel <code translate="no">BUILD</code> 文件。从 <code translate="no">TelegramUI</code>（<code translate="no">Modules.roots</code>）出发，取它依赖的每个模块，原样复制源码，并写出 <code translate="no">Package.swift</code> 用来生成 target 的表。不手工维护模块清单。</td></tr>
+<tr><th scope="row">替身</th><td>绑定了 App 不编译的原生库的模块（Telegram 的媒体编解码、通话），保留 Telegram 的公开头文件，其中声明的类和函数什么都不做。原生库是 Swift 的那一个手写在 <code translate="no">Shims/</code> 下。它们之上的代码原样编译。</td></tr>
+<tr><th scope="row">钱包引擎</th><td>每个账号都会启动 Telegram 的钱包引擎，所以它是真的编译出来的，不用替身：缺少归档时，核心脚本把它的 Rust 源码编译成手机和模拟器两份。</td></tr>
+<tr><th scope="row">资源包</th><td>Telegram 的 Metal 着色器放在代码按名字加载的资源包里。模块脚本复制它们的文件，App 的构建阶段 <code translate="no">apps/mobile/scripts/build-telegram-bundles.sh</code> 把每一个编译进它的资源包。这需要 Xcode 的 Metal Toolchain 组件。</td></tr>
+<tr><th scope="row">构建设置</th><td><code translate="no">Modules.roots</code> 还给个别模块补上 Telegram 的构建从别处得到的链接参数。<code translate="no">apps/mobile/ios/Build.xcconfig</code> 放所有 target 都需要的设置（一项给链接器，一项是 Telegram 正式构建用的按体积优化），构建时用 <code translate="no">-xcconfig</code> 传入。<code translate="no">Package.swift</code> 列出手头的 Xcode 优化不了的模块：它的 copy propagation 会让编译器在这些模块上中断，所以它们不经这一步编译。</td></tr>
+<tr><th scope="row">补丁和替换</th><td>放在 <code translate="no">Patches/</code> 和 <code translate="no">Replacements/</code> 下，盖在复制结果上。两类：手头的 Xcode 编不过的那几行（Telegram 用更新的 Xcode 构建），以及 Telegram 显示、这边背后却没有东西的行（见下文）。</td></tr>
+<tr><th scope="row">加在 Telegram 旁边的文件</th><td>两个，也在 <code translate="no">Replacements/</code> 下：一个在内核里，按数据中心发送的方式写出富文本消息和它的实体；一个在 App 代理旁边，给出当前账号的上下文。两个都只是把 Telegram 留在内部的东西露出来，不改它。</td></tr>
+<tr><th scope="row">资源</th><td><code translate="no">apps/mobile/scripts/vendor-telegram-resources.sh</code> 复制 Telegram 的 App target 带的东西：图片、动画、声音、字体、文案和启动画面。</td></tr>
+<tr><th scope="row">文案</th><td><code translate="no">apps/mobile/scripts/telegram_strings.py</code> 把 Telegram 文案里的 Telegram 写成 App 的名字，并套用 <code translate="no">Strings.overrides</code>：两个标签叫 Projects 和 Agents，机器人的标注写成 agent，设备页里讲关联电脑的两句。</td></tr>
+<tr><th scope="row">简体中文</th><td>不在 Telegram 的仓库里：它的 App 从 Telegram 的翻译平台下载语言。资源脚本把那份导出读一次，按同样的方式改写（<code translate="no">Strings.zh-Hans.overrides</code>），由 App 带着。</td></tr>
+<tr><th scope="row">什么时候</th><td>提交、脚本或补丁变了，<code translate="no">apps/mobile/scripts/testflight.sh</code> 就重新复制（<code translate="no">apps/mobile/scripts/stamp.sh</code>）。</td></tr>
+</tbody>
+</table>
+
+<h2 id="server">电脑站在数据中心的位置</h2>
+<p>Telegram 的 App 照常启动：它自己的 <code translate="no">Application</code> 和 App 代理。代理向一个工厂要网络引擎，App 给它一个从不连接 Telegram 的引擎（<code translate="no">OpenProgramNetworkEngine</code>）。</p>
+<p>Telegram 内核发出的每个 API 调用，用 Telegram API 层自带的协议表解码，由 <code translate="no">TelegramServer</code> 用数据中心会发的对象回答；电脑上的变化作为 Telegram 的更新推过去。Telegram 的数据库、缓存和界面像对待任何账号一样处理这些内容。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">OpenProgram</th><th scope="col">Telegram</th></tr></thead>
+<tbody>
+<tr><th scope="row">这部手机</th><td>一个已登录的账号，在 Telegram 的代理启动前写进它的账号列表，写法和 Telegram 从备份恢复账号一样。没有登录页。登录和设置本来会存下的选择一并写入：不同步通讯录，没有通话标签</td></tr>
+<tr><th scope="row">一个项目</th><td>一个论坛：对话是话题的群</td></tr>
+<tr><th scope="row">一个对话</th><td>项目论坛里的一个话题。新话题就是新对话；改名、置顶、删除双向同步</td></tr>
+<tr><th scope="row">用户的一条消息</th><td>一条发出的消息</td></tr>
+<tr><th scope="row">一个智能体</th><td>一个机器人；联系人页列出智能体</td></tr>
+<tr><th scope="row">和一个智能体的对话</th><td>带话题的机器人对话：和这个智能体的每个对话在那里是一个话题，不管它在哪个项目里，所以一个对话既在它的项目里、也在它的智能体那里。写在话题之外的一条消息，在电脑的默认项目里开始一个对话。有对话的智能体是对话列表里的一行，和写过消息的机器人一样</td></tr>
+<tr><th scope="row">消息里的文件</th><td>消息的媒体。电脑把文件写成消息文字里的一个标记，标记说明文件存在哪里；App 读出标记，告诉 Telegram 这是一张照片、一条语音还是一个文件，Telegram 再分段从电脑读它的内容（<code translate="no">/api/file-raw</code>）。用户写的字跟着他的第一个文件，和照片的说明一样；回复的文件排在回复后面。几张照片或几个文件是一个相册</td></tr>
+<tr><th scope="row">从手机发出的文件</th><td>Telegram 把它分段上传到 App 里的服务端，再发一条指明它的消息；服务端把内容随消息交给电脑。电脑回答每个文件存在哪里，从此 Telegram 就按这个位置认这个文件</td></tr>
+<tr><th scope="row">一条回复</th><td>智能体的机器人发来的消息。它的 Markdown 走 Telegram 自己的转换器，读法和 Telegram 读一段从助手那里粘贴来的回复一样：换行还是换行，空行还是空行，和电脑上的聊天一致。标题、列表、表格和代码就是 Telegram 的富文本消息；思考是 Telegram 的思考块，每次工具调用是一个折叠块</td></tr>
+<tr><th scope="row">正在写的回复</th><td>Telegram 的机器人草稿：文字原地变长，带 Telegram 的停止按钮，按下就取消电脑上的运行。停下的草稿留在原处（Telegram 的 keep-on-stop），直到电脑为它存下的那条消息接替这一行</td></tr>
+<tr><th scope="row">智能体在工作</th><td>“……正在输入”</td></tr>
+<tr><th scope="row">有新内容的对话</th><td>未读话题；打开它就在电脑上把对话标为已读</td></tr>
+<tr><th scope="row">电脑没有应答</th><td>对话列表上方 Telegram 的“连接中…”</td></tr>
+<tr><th scope="row">App 关闭期间的变化</th><td>告诉 Telegram 账号在它不在时往前走了，它就重新读聊天列表，每个对话在打开时重新读</td></tr>
+<tr><th scope="row">论坛的序号</th><td>存在文件里（<code translate="no">telegram-points.json</code>），接着上次运行停下的地方往下走：重新读列表时，论坛还停在 Telegram 记得的位置，它就保留这个论坛的话题并在后台逐个重读；论坛的位置变了，它就丢掉这些话题，这一行的第一个话题和对勾也跟着没了</td></tr>
+<tr><th scope="row">App 关闭期间被删除的对话</th><td>重新读聊天列表时删除：电脑不再列出的对话，按给它留的编号删掉它的消息，项目里和智能体那里都删</td></tr>
+<tr><th scope="row">电脑上新建、改名或删除的项目</th><td>被拉进、被改名或被移出的群：对话列表立刻变化</td></tr>
+<tr><th scope="row">电脑已收下的消息</th><td>已发送且已读：两个勾，不论是在手机上写的还是在电脑上写的。从智能体那里打开的对话里，新消息先是一个勾，等 Telegram 再读一次这个智能体的话题才变成两个：群组的话题被对方读到时 Telegram 当场标记，机器人的话题只从话题列表里读</td></tr>
+<tr><th scope="row">聊天列表的一行</th><td>交给 Telegram 的已读位置是用户写的最后一条，而不是对话的最后一条：聊天列表会拿这一行的消息和它两头比较。这一行和它那条消息所在的话题一起回答，Telegram 自己的回答也是这样带的，所以不用先打开项目，这一行就有对勾和第一个话题</td></tr>
+<tr><th scope="row">已配对的电脑</th><td>设置 → 设备。这部手机是当前会话，每台电脑是一个会话；点进另一台电脑即可切换为当前电脑，结束会话就是忘掉这台电脑，“添加设备”扫电脑的配对码</td></tr>
+<tr><th scope="row">权限审批与提问</th><td>以 Telegram 机器人消息配原生内联键盘（<code translate="no">replyInlineMarkup</code> 与 <code translate="no">messages.getBotCallbackAnswer</code>）渲染：点击允许一次、本对话允许、始终允许、选项或拒绝会通过 <code translate="no">execution.wait.answer</code> / <code translate="no">execution.wait.decline</code> 回传并收起按钮</td></tr>
+<tr><th scope="row">对话设置、改动与文件</th><td>从话题/项目资料页或机器人命令（<code translate="no">/settings</code>、<code translate="no">/changes</code>、<code translate="no">/files</code>）推入 Telegram 原生 <code translate="no">ItemListController</code> 页面：切换执行器、模型、智能体、思考强度、权限与开关，查看工作区 Diff 与项目文件。OpenProgram 全局设置从 设置 → OpenProgram 设置 进入</td></tr>
+<tr><th scope="row">语言</th><td>设置 → 语言 列出英文和简体中文；语言下载由 App 用自带的文案回答。系统是中文的手机一开始就是中文</td></tr>
+</tbody>
+</table>
+<h3 id="exact">回答必须分毫不差的地方</h3>
+<table class="stack fixed">
+<thead><tr><th scope="col">Telegram 期待</th><th scope="col">所以 App</th></tr></thead>
+<tbody>
+<tr><th scope="row">每个调用都有回答</th><td>这边没有对应物的调用（动态、贴纸、Premium、支付），按数据中心对一个什么都没有的账号的回答，给空结果。没有回答的调用会一直重试</td></tr>
+<tr><th scope="row">更新装在连接投递它们的信封里</th><td>把推送的每条更新包成那个消息对象；裸的更新会被丢掉</td></tr>
+<tr><th scope="row">连接保管它的监听者</th><td>Telegram 交给每个会话的监听者，会话活多久就保管多久：那是一个别处没人持有的包装，弱引用的话第一条更新之前它就没了</td></tr>
+<tr><th scope="row">富文本消息的正文为空</th><td>回复的文字只作为富文本内容发送</td></tr>
+<tr><th scope="row">对话里的消息按编号排列</th><td>消息按写下的那一秒编号，这个号被占了就用下一个空号，编好就不再变（<code translate="no">TelegramIdentity</code>）。Telegram 会把一个论坛、或和一个智能体的对话，显示成装着所有话题消息的一个对话，所以每个论坛数自己的消息，和智能体的对话共用账号的编号</td></tr>
+<tr><th scope="row">话题里一直有消息</th><td>对话读取前只有一行；读取时让这一行成为对话的最后一条消息，而不是删掉它：没有消息的话题会被 Telegram 丢掉</td></tr>
+<tr><th scope="row">话题按最后一条消息的时间排位</th><td>对话最后一条消息的时间用电脑列表给这个对话的时间。回复的时间是它开始的时间，之后还要写一阵，否则这个话题会排到后来写过的对话下面</td></tr>
+<tr><th scope="row">1 号话题是 General</th><td>话题从 2 开始编号：对话不会成为论坛的 General 话题</td></tr>
+<tr><th scope="row">文件大小和照片尺寸随消息给出</th><td>给出对话的消息之前，先从文件开头的字节读出它们，并按文件路径记下（<code translate="no">TelegramFiles</code>）。语音的时长写在 Ogg 文件的最后一页。电脑上已经没有的文件，在消息文字里写出它的名字</td></tr>
+<tr><th scope="row">发过的文件按编号就能认出</th><td>遇到自己没有存着的文件编号，回答那个让 Telegram 重新上传的错误；一起发出的几个里有一个这样时，错误里写明是第几个，Telegram 就是从错误里读这个位置的</td></tr>
+<tr><th scope="row">消息在哪里未读，就在哪里提醒</th><td>一个对话既在它的项目里、也在它的智能体那里。记住用户上一次在哪边读它或写它；新消息给另一边时，连同“那一边已读到这条”一起给出，所以一条消息只提醒一次。话题自己的未读标记两边都保留</td></tr>
+<tr><th scope="row">按文件发出的文件一直是文件</th><td>在记下的文件信息里记着 Telegram 是按文件发的：这样发出的图片不显示成照片。Telegram 随文件或视频一起上传的小图也一并记下，在消息里交还，气泡上的缩略图就一直在</td></tr>
+<tr><th scope="row">没等到电脑回应的文件</th><td>手机知道的文件信息在发出时就按对话和大小记下，电脑说出文件存在哪里之后再挪到那个路径下：App 可能在电脑回应之前就被关掉</td></tr>
+<tr><th scope="row">只有文件的消息没有文字</th><td>用户没写字时电脑代写的那句（<code translate="no">(see attachment)</code>）不显示</td></tr>
+<tr><th scope="row">发出的消息要么被收下，要么被拒绝</th><td>电脑回答收到之前，消息一直是发送中，文件花多久都一样；电脑回答出错或连接断开时才算没发出</td></tr>
+<tr><th scope="row">话题的标题是创建者输入的那个</th><td>在电脑存下之前一直保持输入的标题，期间读到的列表不会把旧标题放回来。电脑上的自动标题在给对话起名之前，检查的是存储里的对话，不是这一轮开始时的副本</td></tr>
+</tbody>
+</table>
+<h3 id="left-out">Telegram 的界面里去掉了什么</h3>
+<p>一行背后有东西才留下。服务端的回答能让它不出现的，用回答；否则用补丁去掉。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">界面</th><th scope="col">去掉的</th><th scope="col">怎么去掉</th></tr></thead>
+<tbody>
+<tr><th scope="row">标签栏</th><td>通话</td><td>Telegram 自己的开关写下的那项设置</td></tr>
+<tr><th scope="row">设置</th><td>头像、用户名、我的资料、收藏夹、最近通话、对话文件夹、支持页面；Premium、星星和钱包；新增 OpenProgram 设置入口</td><td><code translate="no">PeerInfoScreen.patch</code> 与 <code translate="no">OpenProgramPeerHooks</code>；付费的几行靠服务端的回答</td></tr>
+<tr><th scope="row">设置</th><td>顶栏的二维码和编辑：没有可展示或修改的个人资料</td><td><code translate="no">PeerInfoPaneNode.patch</code></td></tr>
+<tr><th scope="row">智能体</th><td>邀请朋友和添加联系人：智能体来自电脑，在第一次回答前读好，列表不会是空的</td><td><code translate="no">ContactListUI.patch</code></td></tr>
+<tr><th scope="row">智能体的资料页</th><td>名字下面的静音、停用和更多，举报，添加到群组：资料页说明这个智能体是谁，并打开和它的对话</td><td><code translate="no">PeerInfoData.patch</code> 和 <code translate="no">PeerInfoScreen.patch</code>；添加到群组靠机器人自己的标记</td></tr>
+<tr><th scope="row">设置</th><td>通知旁边的警告</td><td><code translate="no">DeviceAccess.patch</code>：没有东西给这部手机发通知</td></tr>
+<tr><th scope="row">设备</th><td>闲置多久后结束会话、每个会话的私密对话和通话、按地址猜的位置；新增当前标记、多电脑切换与退出演示模式</td><td><code translate="no">SettingsUI.patch</code> 与 <code translate="no">OpenProgramDeviceHooks</code></td></tr>
+<tr><th scope="row">项目的菜单和资料</th><td>添加成员、视频聊天、编辑、群组设置，以及“更多”里的助推、清除消息和退出：项目的成员、权限和名字都是电脑上的，项目也不从手机上退出</td><td>论坛自己的权限：账号是管理话题的管理员，不是所有者；论坛说明不添加成员、对话里不置顶、资料不在这里修改。Telegram 给任何管理员都显示编辑、群组设置和更多：<code translate="no">PeerInfoData.patch</code> 和 <code translate="no">PeerInfoScreen.patch</code></td></tr>
+<tr><th scope="row">项目列表与头像</th><td>旧版双栏左栏与圆角方形头像：项目全面启用 Telegram 最新版 Topic Tabs 设计（<code translate="no">displayForumAsTabs</code>，<code translate="no">flags2</code> 第 19 位）并保持圆形头像，推入对话时无左侧边栏且底部药丸自动收起</td><td><code translate="no">TelegramObjects.swift</code>、<code translate="no">TelegramMessages.swift</code>、<code translate="no">TelegramLive.swift</code>、<code translate="no">ChatListV2Screen.patch</code>、<code translate="no">ChatListUI.patch</code>、<code translate="no">AvatarNode.patch</code> 和 <code translate="no">ProfileScreen.patch</code></td></tr>
+<tr><th scope="row">附件菜单</th><td>位置、联系人、投票、清单和文章：消息带的是电脑为对话存下的东西，也就是文字、照片、视频、文件和语音</td><td><code translate="no">TelegramUI.patch</code></td></tr>
+<tr><th scope="row">扫码</th><td>没有去掉：它另外认电脑的配对链接</td><td><code translate="no">QrCodeUI.patch</code></td></tr>
+</tbody>
+</table>
+<p class="note">编号存在一个文件里（<code translate="no">TelegramIdentity</code>）：项目的论坛编号、对话的话题编号、消息的编号跨启动不变，Telegram 的数据库因此一直有效。按另一种编号方式写下的文件会和 Telegram 的数据库一起丢掉，手机重新从电脑读取。</p>
 
 <h2 id="pairing">配对和地址</h2>
+<p>唯一不是 Telegram 的界面是配对，Telegram 没有对应的东西。没有配对电脑时，它盖在 Telegram 的窗口上。</p>
 <table class="stack fixed">
-<thead class="sr"><tr><th scope="col">时机</th><th scope="col">App 怎么做</th></tr></thead>
+<thead class="sr"><tr><th scope="col">时刻</th><th scope="col">App 做什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">第一屏</th><td>一个动作：扫电脑上 设置 → 设备 → 添加设备 显示的码，或者用系统的粘贴按钮粘贴它的链接，不弹授权提示</td></tr>
-<tr><th scope="row">兑换</th><td>不带 <code translate="no">Origin</code> 的 <code translate="no">POST /api/auth/pair</code> 返回 <code translate="no">{"device_id","token"}</code> 而不是 cookie</td></tr>
-<tr><th scope="row">选地址</th><td>链接里有这台电脑所有已打开的地址（同一 Wi-Fi、任何地方）。App 同时向每个地址请求 <code translate="no">/api/auth/session</code>，用第一个应答的；远程地址先答后 300ms 内局域网也答了，仍用局域网。没人需要选地址</td></tr>
-<tr><th scope="row">网络变化或回到 App</th><td>先用上次应答的地址，重新探测</td></tr>
-<tr><th scope="row">地址变化</th><td>页面不重新加载：请求每次读当前地址，页面会收到新的 socket 地址（<code translate="no">openprogram-mobile-address</code>）。从后台回来时，socket 2 秒内不回 ping 就立刻换一个新的</td></tr>
-<tr><th scope="row">启动</th><td>页面在 socket 连上前先显示这台电脑最近一次的对话列表和项目列表（<code translate="no">lib/mobile/session-list-cache.ts</code>）；第一次绘制前视图显示页面本身的底色，不是白色</td></tr>
-<tr><th scope="row">网络失败</th><td>换下一个地址重试，绝不显示成登录问题</td></tr>
-<tr><th scope="row">被吊销</th><td>没有任何地址应答时收到 <code translate="no">401</code>；App 回到这台电脑的扫码页</td></tr>
+<tr><th scope="row">第一屏</th><td>一个动作：扫电脑上 设置 → 设备 → 添加设备 显示的码，或用系统粘贴按钮粘贴它的链接，不需要申请权限</td></tr>
+<tr><th scope="row">兑换</th><td>不带 <code translate="no">Origin</code> 的 <code translate="no">POST /api/auth/pair</code> 返回 <code translate="no">{"device_id","token"}</code>，不是 cookie</td></tr>
+<tr><th scope="row">凭证</th><td>就是<a href="../ui/remote-web-access.zh.html#paired-devices">配对设备</a>的设备凭证：兑换一次，在 设置 → 设备 里吊销，闲置 30 天后失效。存在钥匙串里，首次解锁后才可读</td></tr>
+<tr><th scope="row">选地址</th><td>链接里有这台电脑所有已打开的地址（同一 Wi-Fi、任何地方）。App 同时向每个地址请求 <code translate="no">/api/auth/session</code>，用第一个应答的；本地地址只要比远程晚不超过 300ms 仍然优先。不需要人来选地址</td></tr>
+<tr><th scope="row">WebSocket</th><td>一条连到 <code translate="no">/ws</code> 的 socket 承载全部内容。凭证放在握手的子协议里：<code translate="no">APP_BEARER_PREFIX</code> 加凭证，和 <code translate="no">APP_SUBPROTOCOL</code> 并列（都在 <code translate="no">openprogram/interfaces/server/owner_auth.py</code>）</td></tr>
+<tr><th scope="row">网络变化或回到 App</th><td>先用上次应答的地址，重新探测；失败就换下一个地址重试，绝不显示成登录问题</td></tr>
+<tr><th scope="row">启动</th><td>Telegram 立刻显示它数据库里的内容，再显示变化</td></tr>
 </tbody>
 </table>
-
-<h2 id="layout">布局</h2>
-<p>App 的页面是一套独立的手机界面，在网页界面里用它的数据和渲染写成（<a href="../ui/phone-app.zh.html">手机界面</a>）。</p>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">页面</th><th scope="col">内容</th></tr></thead>
-<tbody>
-<tr><th scope="row">项目</th><td>第一页；点进项目是它的对话，底部固定新对话框</td></tr>
-<tr><th scope="row">对话</th><td>返回和 ⓘ；输入框里一个按钮打开这一轮的设置菜单</td></tr>
-<tr><th scope="row">详情</th><td>改动、文件、活动、资源和对话操作</td></tr>
-</tbody>
-</table>
-<p class="note">从左边缘滑动返回一页。不把电脑的三栏改成对话两边各一个抽屉：那样看起来仍是塞进手机的电脑。</p>
 
 <h2 id="later">实现状态</h2>
 <table class="stack fixed">
 <thead><tr><th scope="col">部分</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">已做</th><td>iOS 外壳、配对、服务端 WebSocket 子协议、手机界面的各个页面（手机浏览器也用）。</td></tr>
-<tr><th scope="row">通知</th><td>通知：商店 App 的推送要经苹果的服务，所需的密钥不能放在用户电脑上，需要一个小的中继。第一版在 App 关闭时不发通知。</td></tr>
-<tr><th scope="row">Android</th><td>Android：同样的设计，界面文件用 <code translate="no">WebViewAssetLoader</code>；先在 GitHub Release 发 APK，因为 Google Play 在中国大陆用不了。</td></tr>
-<tr><th scope="row">还没做</th><td>还没做：设置里的 iOS 分组列表，以及<a href="../ui/phone-app.zh.html#status">手机界面</a>里列出的部分。</td></tr>
-<tr><th scope="row">编译 App</th><td>编译 App 的图标和资源目录需要 Xcode 里装 iOS 模拟器运行时（<code translate="no">xcodebuild -downloadPlatform iOS</code>）；Swift 代码不需要它也能对着 iOS SDK 编译通过。</td></tr>
-<tr><th scope="row">TestFlight</th><td><code translate="no">apps/mobile/scripts/testflight.sh</code> 把网页界面打进 App，先不签名归档，导出时用团队的 Apple Distribution 证书签名，所以不用登记设备，然后上传；构建号由 App Store Connect 编。需要 Xcode 登录团队账号，并已有这个 App 的 App Store Connect 记录。内部测试员安装不用审核。App 在 <code translate="no">PrivacyInfo.xcprivacy</code> 里申报了 UserDefaults 的用途。</td></tr>
-<tr><th scope="row">商店审核</th><td>还没提交：审核员没法配对电脑，要先有演示模式或一台演示电脑。</td></tr>
+<tr><th scope="row">已做</th><td>复制和它的脚本、App 里的服务端、配对、演示模式、内联键盘审批与提问、原生 Telegram 对话设置/改动/文件/OpenProgram 设置、多电脑切换，以及上面列出的界面。</td></tr>
+<tr><th scope="row">Telegram 独有的界面</th><td>Telegram 里在这边没有对应物的部分（通话、动态、Premium、钱包）代码还在；用户够得到的那些，已按<a href="#left-out">上文</a>的办法关掉。</td></tr>
+<tr><th scope="row">文件</th><td>ISO BMFF 视频（<code translate="no">.mp4</code>、<code translate="no">.mov</code>）从 <code translate="no">mvhd</code>/<code translate="no">tkhd</code> 解析时长与尺寸，按 Telegram 原生视频气泡展示。超过 32 MB 的文件会被拒绝，和电脑拒绝它一样；附件提示文案已同步改为 32 MB。</td></tr>
+<tr><th scope="row">多台电脑</th><td>设备页列出已配对电脑、标出当前使用的一台，并支持直接点击切换。</td></tr>
+<tr><th scope="row">通知</th><td>商店 App 的推送要经苹果的服务，所需的密钥不能放在用户的电脑上，所以需要一个小中继。App 关闭时不发任何通知。</td></tr>
+<tr><th scope="row">Android</th><td>还没开始；Telegram 的 Android App 是同样的许可证。</td></tr>
+<tr><th scope="row">TestFlight</th><td><code translate="no">apps/mobile/scripts/testflight.sh</code> 在需要时复制 Telegram 的源码，归档 App 并上传；构建号由 App Store Connect 编。需要 Xcode 登录团队账号，以及 App 在 App Store Connect 里的记录。内部测试者不经审核即可安装。</td></tr>
+<tr><th scope="row">签名</th><td>归档时不签名，所以脚本先用工程的权限文件给归档里的 App 做一次临时签名，导出时再换成商店签名：Telegram 把数据放在 App 的群组里，而导出只认归档里已有的权限。</td></tr>
+<tr><th scope="row">商店审核</th><td>内置演示模式（<code translate="no">Backend/TelegramDemo.swift</code>），审核员可在配对页直接进入体验项目、对话、富文本回复、内联审批、改动、文件与设置。</td></tr>
 </tbody>
 </table>

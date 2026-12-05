@@ -108,7 +108,7 @@ def test_config_hooks_take_http_and_prompt_entries(endpoint, monkeypatch):
         def __init__(self):
             self.gates, self.subs = [], []
 
-        def subscribe_gate(self, event_type, gate):
+        def subscribe_gate(self, event_type, gate, name=None):
             self.gates.append((event_type, gate))
 
         def subscribe(self, function, types):

@@ -92,6 +92,7 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
   platform: process.platform,
   windowId,
   refreshOwnerAuth: () => ipcRenderer.invoke("owner-auth:refresh"),
+  relaunchForPermissions: () => ipcRenderer.invoke("system-access:relaunch"),
   nativeActionCue: (cue) => ipcRenderer.send("native:action-cue", cue),
   nativeControl: (data) => ipcRenderer.send("native:control", data),
   // The keys in force, for the App menu, the screenshot key and web pages (main/keybindings.js).
@@ -225,6 +226,7 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     cancelClose: () => ipcRenderer.send("main-menu:cancel-close"),
     choose: (id, options) => ipcRenderer.send("main-menu:choose", id, options),
     updateItems: (items) => ipcRenderer.send("main-menu:update-items", items),
+    getInitialState: () => ipcRenderer.invoke("main-menu:initial-state"),
     // Overlay document reports its measured panel size so the host view can
     // resize to fit (labels never wrap, rows never clip).
     resize: (size) => ipcRenderer.send("main-menu:resize", size),

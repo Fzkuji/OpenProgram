@@ -161,6 +161,7 @@ def check(
 def update(
     *, layout: Layout | None = None, transport: Transport | None = None, platform: str | None = None,
     trusted_keys: Iterable[str] | None = None, say: Callable[[str], None] | None = None,
+    on_progress: Callable[[str, int, int], None] | None = None,
     found: Discovery | None = None, hold: bool = False,
     apply: Callable[[Plan, dict | None], replay.ReplayResult] | None = None,
 ) -> replay.ReplayResult:
@@ -171,6 +172,8 @@ def update(
     """
     layout = _runtime_layout(layout)
     if found is None:
+        if on_progress is not None:
+            on_progress("checking", 0, 0)
         found = discover(layout=layout, transport=transport, platform=platform, trusted_keys=trusted_keys)
     if found.done is not None:
         return found.done
@@ -178,11 +181,13 @@ def update(
     assert plan is not None
     assemble.check_space(layout, plan)
     try:
-        assemble.download(layout, plan, found.transport, say=say)
+        assemble.download(layout, plan, found.transport, say=say, on_progress=on_progress)
     except ReleaseError as exc:
         raise ReleaseError(f"The download stopped: {exc}. {PROXY_HINT} It resumes from where it stopped.") from exc
     except OSError as exc:
         raise ReleaseError(f"The download could not be saved: {exc}. Nothing was changed.") from exc
+    if on_progress is not None and plan.shell is not None:
+        on_progress("staging_app", 0, 0)
     try:
         assemble.stage_shell(layout, plan, found.transport)
     except OSError as exc:
@@ -192,10 +197,12 @@ def update(
     if plan.shell_only or (plan.needs_swap and not hold):
         return replay.ReplayResult(outcome=SHELL_READY, release=plan.channel.name,
                                    message=f"The new App of {plan.channel.name} is ready; restart to update.")
+    if on_progress is not None:
+        on_progress("building", 0, 0)
     if apply is None:
         from openprogram.operations.self_update.control.official_update import apply_plan
 
-        apply = lambda planned, marks: apply_plan(planned, hold=marks)  # noqa: E731
+        apply = lambda planned, marks: apply_plan(planned, hold=marks, on_progress=on_progress)  # noqa: E731
     if hold:
         with preparing_for_restart():
             result = apply(plan, found.hold())

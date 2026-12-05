@@ -1,0 +1,40 @@
+<title>Session list scaling</title>
+<meta name="description" content="Telegram-style paginated session loading, sidebar declutter, search and safe batch lifecycle.">
+<meta name="covers" content="openprogram/interfaces/server/websocket_actions/session/">
+<h1>Session list scaling</h1>
+
+<p>The session list scales to thousands of chats using a snapshot cache, prioritized cursor pagination, incremental single-row updates, server-backed full-text search and safe archival lifecycle.</p>
+
+<h2>Initial load and sync</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Layer</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Startup snapshot</th><td>The WebSocket connect handler requests the first 150 unarchived rows. Priority rows (pinned, unread, running, waiting for input, external app activity) always appear on page 1 alongside the newest active rows.</td></tr>
+<tr><th scope="row">Cursor pagination</th><td>Scrolling down or expanding a truncated project fetches the next page via <code translate="no">before_ts</code>, <code translate="no">exclude_ids</code>, <code translate="no">project_id</code> and <code translate="no">include_archived</code>. Paged replies carry a critical delivery class so they merge instead of overwriting loaded rows.</td></tr>
+<tr><th scope="row">Client cache</th><td>Desktop, web and mobile persist up to 200 unarchived summary rows locally per profile for instant cold boot before live state catches up.</td></tr>
+<tr><th scope="row">Incremental updates</th><td>Turn launches, flag edits, remote-machine updates and live sync emit <code translate="no">session_updated</code>, <code translate="no">sessions_batch_updated</code>, <code translate="no">sessions_batch_deleted</code> or bounded page-1 frames rather than shipping full history.</td></tr>
+</tbody>
+</table>
+
+<h2>Sidebar presentation</h2>
+<ul>
+<li>Group by Project shows up to 8 chats per project by default, keeping active, pinned, unread and running rows visible and loading more on demand from <code translate="no">unarchived_session_count</code>.</li>
+<li>When active chats reach 250 or more, a dismissible sidebar nudge offers one-click access to archive stale chats.</li>
+<li>Group by Date collapses buckets older than 7 days (Older and month buckets) by default, expanding automatically when the active chat lives inside one.</li>
+<li>Channel and external-harness rows live under the sidebar Source filter instead of top-level sections.</li>
+<li>Selecting chats opens a unified bulk menu (Desktop native menu and Web menu) with Move to project, Archive and Delete.</li>
+</ul>
+
+<h2>Search and archive lifecycle</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Surface</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Search index</th><td>A companion SQLite FTS5 index (<code translate="no">search_index.sqlite</code>) indexes visible messages with CJK character tokenization and O(1) dirty tracking, backed by bounded background cold backfill (<code translate="no">run_search_index_backfill_loop</code>).</td></tr>
+<tr><th scope="row">Command palette</th><td>Empty query lists the 30 most recent active chats. Typing queries all loaded sessions plus a debounced server <code translate="no">search_messages</code> fallback covering titles, centered snippets and archived chats.</td></tr>
+<tr><th scope="row">History page</th><td>Loads archived chats on mount, joins paginated <code translate="no">search_messages</code> snippets with highlighted matches into project chat lists, and offers bulk selection actions.</td></tr>
+<tr><th scope="row">Archive old chats</th><td>Previews (<code translate="no">dry_run</code>) and archives inactive chats older than 7, 30 or 90 days while protecting pinned, unread, running and active Always-on Goal sessions.</td></tr>
+<tr><th scope="row">Auto-archive</th><td>Disabled by default (<code translate="no">sessions.auto_archive_after_days</code>). Launches via WS, HTTP or inbound channel turns on archived chats automatically unarchive them back into Recents.</td></tr>
+</tbody>
+</table>
+
+<p class="next"><a href="project-order.html">Sidebar projects and conversations</a></p>

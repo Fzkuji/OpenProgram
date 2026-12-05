@@ -188,6 +188,7 @@ class MessagesOperations:
             fields["preview"] = message_preview(node.output)
         self._update_index_entry(session_id, **fields)
         self._schedule_index_flush()
+        self._mark_search_dirty(session_id)
 
 
     def append_messages(self, session_id: str, msgs: list[dict[str, shared.Any]]) -> None:
@@ -297,6 +298,8 @@ class MessagesOperations:
                 session_log.stream_node(node_id, {**stream, **spilled}, quiet=quiet)
             else:
                 session_log.patch_node(node_id, changed, stamped, quiet=quiet)
+        if not quiet:
+            self._mark_search_dirty(session_id)
 
 
     def merge_node_metadata_batch(

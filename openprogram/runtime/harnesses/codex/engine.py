@@ -55,7 +55,12 @@ _MODEL_DEFAULTS = {"", "default", "auto"}
 
 
 def permission_settings(mode: Optional[str]) -> dict:
-    approval, sandbox, policy, reviewer = PERMISSION_MODES.get(str(mode or "bypass"), PERMISSION_MODES["bypass"])
+    if not mode:
+        from openprogram.runtime.permissions.modes import global_default_permission
+        resolved = global_default_permission()
+    else:
+        resolved = str(mode)
+    approval, sandbox, policy, reviewer = PERMISSION_MODES.get(resolved, PERMISSION_MODES["auto"])
     return {"approvalPolicy": approval, "sandbox": sandbox, "sandboxPolicy": {"type": policy},
             "approvalsReviewer": reviewer or "user"}
 

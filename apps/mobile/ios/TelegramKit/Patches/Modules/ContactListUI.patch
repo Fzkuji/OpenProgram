@@ -1,0 +1,31 @@
+The contacts tab lists the paired computer's agents. They come from the
+computer, not from an address book or an invitation, so the list leaves out
+Invite Friends and the bar leaves out Add Contact. Nothing else differs
+from Telegram's files.
+
+--- a/Sources/ContactsControllerNode.swift	
++++ b/Sources/ContactsControllerNode.swift	
+@@ -100,9 +100,7 @@
+         
+         let presentation = combineLatest(sortOrder, self.stringsPromise.get())
+         |> map { sortOrder, strings -> ContactListPresentation in
+-            let options = [ContactListAdditionalOption(title: strings.Contacts_InviteFriends, icon: .generic(UIImage(bundleImageName: "Contact List/AddMemberIcon")!), action: {
+-                inviteImpl?()
+-            })]
++            let options: [ContactListAdditionalOption] = []
+             switch sortOrder {
+                 case .presence:
+                     return .orderedByPresence(options: options)
+--- a/Sources/ContactsNavigationButtons.swift	
++++ b/Sources/ContactsNavigationButtons.swift	
+@@ -15,8 +15,8 @@
+     let displaysSort = hasContacts ?? true
+     switch mode {
+     case .navigation:
+-        return (nil, displaysSort ? [.sort, .add] : [.add])
++        return (nil, displaysSort ? [.sort] : [])
+     case .tab:
+-        return (displaysSort ? .sort : nil, [.add])
++        return (displaysSort ? .sort : nil, [])
+     }
+ }

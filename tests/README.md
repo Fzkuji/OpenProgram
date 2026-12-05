@@ -103,7 +103,17 @@ directories, generated package README freshness, and the unit resource
 boundary. Full-suite commands:
 [`CONTRIBUTING.md`](../.github/CONTRIBUTING.md#full-suite).
 
-External-service tests are explicit only:
+External-service and real-provider functional tests live strictly under `tests/live/` (`agent/`, `always_on/`, `app/`, `context/`, `memory/`, `providers/`, `server/`) and are excluded from `affected_tests.py`, default pytest runs (`-m 'not live and not browser'`), and all remote CI / release packaging workflows (which have no API keys). Run them locally with the dedicated runner, which stages credentials read-only into a temporary directory without touching `~/.openprogram*`:
+
+```bash
+uv run --locked --extra dev python -m scripts.testing.live_tests --list-providers
+uv run --locked --extra dev python -m scripts.testing.live_tests --suite core -s
+uv run --locked --extra dev python -m scripts.testing.live_tests --suite providers -s
+```
+
+Available `--suite` targets: `core` (default: `context`, `agent`, `memory`, `server`), `context`, `compaction`, `cache`, `agent`, `workspace`, `memory`, `server`, `providers`, `always_on`, `app`, `all`.
+
+Or run a targeted file with explicit live opt-in:
 
 ```bash
 OPENPROGRAM_TEST_LIVE=1 \

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { HOVER_TIP_DELAY_MS } from "@/components/ui/tooltip";
 import { Kbd } from "@/components/ui/kbd";
 
 /** Names a control on hover with the app's own tip, never the system's.
@@ -16,15 +17,15 @@ import { Kbd } from "@/components/ui/kbd";
  *  controls. A control with a key puts it in `data-tip-keys`
  *  (space-separated, e.g. "⇧1" or "⌘ Z"): the keys show as key caps at the
  *  end of the tip, after all of its text, never as text mixed into it. Only controls and glyph-only marks get tips; text keeps no hover tip,
- *  and no element carries a native `title`. The first tip waits so
- *  a pointer passing over never flashes them; moving on to the next
- *  control swaps it at once. */
+ *  and no element carries a native `title`. Every tip waits
+ *  `HOVER_TIP_DELAY_MS` before showing (no instant carry across controls),
+ *  so passing a pointer across controls never flashes tips. */
 const RAIL = ".sidebar.collapsed :is(.sidebar-nav-item, [data-rail-tip]), .sidebar .sidebar-toggle";
 // An explicit `data-tip` opts any element in: a clickable row built from a
 // div, or a glyph-only mark (a capability icon, a status dot) whose meaning
 // is otherwise invisible.
 const CONTROL = ":is(button, a[href], [role=button], [role=tab], [role=menuitem], [role=switch], summary):is([title], [data-tip]), [data-tip]";
-const DWELL_MS = 600, CARRY_MS = 400, MARGIN = 8;
+const MARGIN = 8;
 
 type Side = "left" | "right" | "top" | "bottom";
 type Tip = { label: string; keys: string[]; x: number; y: number; side: Side };
@@ -72,17 +73,14 @@ function anchor(el: HTMLElement): Omit<Tip, "label" | "keys"> {
 export function ControlTips() {
   const [tip, setTip] = useState<Tip | null>(null);
   useEffect(() => {
-    let timer: number | undefined, current: HTMLElement | null = null, hiddenAt = 0, shown = false;
+    let timer: number | undefined, current: HTMLElement | null = null;
     const place = (el: HTMLElement) => {
       const label = labelOf(el);
       if (!label) return;
-      shown = true;
       setTip(placeTip(el, label));
     };
     const hide = () => {
       window.clearTimeout(timer);
-      if (shown) hiddenAt = performance.now();
-      shown = false;
       current = null;
       setTip(null);
     };
@@ -91,7 +89,6 @@ export function ControlTips() {
       const target = e.target as Element | null;
       const el = target?.closest?.<HTMLElement>(RAIL) ?? target?.closest?.<HTMLElement>(CONTROL) ?? null;
       if (el === current) return;
-      const carry = shown || performance.now() - hiddenAt < CARRY_MS;
       hide();
       // A touch screen has no hover: WebKit also sends a mouse-typed over
       // when a tap changes what lies under the finger (a submenu sheet
@@ -100,11 +97,10 @@ export function ControlTips() {
       current = el;
       // Take the title now, so the system's own tip never comes up.
       if (!el.matches(RAIL)) labelOf(el);
-      if (carry) place(el);
-      else timer = window.setTimeout(() => { if (current === el && el.isConnected) place(el); }, DWELL_MS);
+      timer = window.setTimeout(() => { if (current === el && el.isConnected) place(el); }, HOVER_TIP_DELAY_MS);
     };
     // A press acts on the control: its name is no longer needed.
-    const press = () => { if (current) { window.clearTimeout(timer); shown = false; setTip(null); } };
+    const press = () => { if (current) { window.clearTimeout(timer); setTip(null); } };
     const leave = (e: PointerEvent) => { if (!e.relatedTarget) hide(); };
     document.addEventListener("pointerover", over);
     document.addEventListener("pointerdown", press, true);

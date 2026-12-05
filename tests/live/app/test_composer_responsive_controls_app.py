@@ -21,6 +21,7 @@ def test_real_composer_controls_compact_and_keep_their_popovers():
     if not cdp_url:
         pytest.skip("set OPENPROGRAM_E2E_CDP_URL to the default App CDP endpoint")
 
+    app_url = os.environ.get("OPENPROGRAM_LIVE_APP_URL", "http://127.0.0.1:18200").rstrip("/")
     with playwright.sync_playwright() as runtime:
         browser = attach_to_app(runtime, cdp_url)
         page = next(
@@ -28,12 +29,12 @@ def test_real_composer_controls_compact_and_keep_their_popovers():
                 page
                 for context in browser.contexts
                 for page in context.pages
-                if page.url.startswith("http://127.0.0.1:18100/")
+                if page.url.startswith(f"{app_url}/")
             ),
             None,
         )
         if page is None:
-            pytest.skip("default OpenProgram App page is not open")
+            pytest.skip(f"OpenProgram App page at {app_url} is not open")
 
         row = page.locator(".composer-bottom-row")
         row.wait_for(state="visible")

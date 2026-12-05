@@ -1,0 +1,16 @@
+Telegram marks Settings and its Notifications row when the phone's
+notifications are off. Nothing sends this phone a notification yet (design
+page: Notifications needs a relay), so nothing is marked. Nothing else differs
+from Telegram's file.
+
+--- a/Sources/DeviceAccess.swift	
++++ b/Sources/DeviceAccess.swift	
+@@ -58,7 +58,7 @@
+         case (.allowed, _), (.unreachable, true), (.notDetermined, true):
+             return false
+         default:
+-            return true
++            return false
+     }
+ }
+ 

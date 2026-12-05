@@ -63,7 +63,11 @@ def test_apps_holds_only_the_non_python_clients() -> None:
         text=True,
     ).stdout.splitlines()
     assert {path.split("/")[1] for path in tracked} == {"cli", "desktop", "mobile", "tailnet", "web"}
-    assert [path for path in tracked if path.endswith(".py")] == []
+    # The mobile client's own build pipeline (apps/mobile/scripts/*.sh) runs its two Python
+    # helpers from the same folder; they are build tooling for that client, not a Python
+    # client, and docs/reference/design/distribution/mobile-app.html describes them there.
+    build_tooling = re.compile(r"^apps/mobile/scripts/[^/]+\.py$")
+    assert [path for path in tracked if path.endswith(".py") and not build_tooling.match(path)] == []
 
 
 def test_core_package_has_no_server_or_cli_compatibility_namespace() -> None:

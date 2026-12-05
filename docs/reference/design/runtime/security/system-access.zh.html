@@ -1,5 +1,5 @@
 <title>统一系统访问</title>
-<meta name="description" content="宿主能力注册表：报告、显式请求、操作等待、身份和恢复。">
+<meta name="description" content="宿主能力注册表：报告、显式请求、操作等待、统一身份和恢复。">
 <h1>统一系统访问</h1>
 <p>宿主能力边界，独立于模型工具审批、工作区权限规则、账号凭据和 provider 授权。读取状态绝不弹出系统提示。模型或远程客户端不能授予操作系统能力。</p>
 
@@ -7,15 +7,15 @@
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">id</code></th><th scope="col"><code translate="no">subject</code></th><th scope="col"><code translate="no">request_mode</code></th><th scope="col">范围</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">screen_recording</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td>屏幕与系统录音；<code translate="no">computer_use:desktop</code></td></tr>
-<tr><th scope="row"><code translate="no">accessibility</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td><code translate="no">computer_use:desktop</code></td></tr>
+<tr><th scope="row"><code translate="no">screen_recording</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td>屏幕与系统录音；<code translate="no">computer_use:desktop</code></td></tr>
+<tr><th scope="row"><code translate="no">accessibility</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td><code translate="no">computer_use:desktop</code></td></tr>
 <tr><th scope="row"><code translate="no">apple_events</code></th><td><code translate="no">target_app</code></td><td><code translate="no">targeted</code></td><td>按目标应用</td></tr>
-<tr><th scope="row"><code translate="no">calendar</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td>EventKit 类别授权</td></tr>
-<tr><th scope="row"><code translate="no">reminders</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td>EventKit 类别授权</td></tr>
+<tr><th scope="row"><code translate="no">calendar</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td>EventKit 类别授权</td></tr>
+<tr><th scope="row"><code translate="no">reminders</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td>EventKit 类别授权</td></tr>
 <tr><th scope="row"><code translate="no">file_read</code></th><td><code translate="no">user_selected_path</code></td><td><code translate="no">operation</code></td><td>所选路径或安全作用域书签</td></tr>
 <tr><th scope="row"><code translate="no">file_write</code></th><td><code translate="no">user_selected_path</code></td><td><code translate="no">operation</code></td><td>所选路径或安全作用域书签</td></tr>
-<tr><th scope="row"><code translate="no">microphone</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td>只由使用它的操作请求</td></tr>
-<tr><th scope="row"><code translate="no">camera</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td>只由使用它的操作请求</td></tr>
+<tr><th scope="row"><code translate="no">microphone</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td>macOS 原生；Windows <code translate="no">settings</code>（ConsentStore）；Linux 后端检查</td></tr>
+<tr><th scope="row"><code translate="no">camera</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td>macOS 原生；Windows <code translate="no">settings</code>（ConsentStore）；Linux <code translate="no">/dev/video*</code> 检查</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">openprogram.host.system_access</code> 持有不可变注册表。报告、CLI 和 TUI doctor、HTTP 设置、Web 设置、等待清单、包的用途说明、entitlement、GUI 预检和测试都读取它。导入时校验；构建测试核对包声明和 id。</p>
@@ -25,7 +25,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">字段</th><th scope="col">含义</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">subject</code></th><td>平台检查的身份：<code translate="no">runtime</code>、<code translate="no">containing_app</code>、<code translate="no">target_app</code>、<code translate="no">user_selected_path</code>、<code translate="no">provider_session</code></td></tr>
+<tr><th scope="row"><code translate="no">subject</code></th><td>平台检查的身份：<code translate="no">containing_app</code>、<code translate="no">runtime</code>、<code translate="no">target_app</code>、<code translate="no">user_selected_path</code>、<code translate="no">provider_session</code></td></tr>
 <tr><th scope="row"><code translate="no">check</code></th><td>不弹提示的探测，返回下表的状态</td></tr>
 <tr><th scope="row"><code translate="no">request_mode</code></th><td><code translate="no">native</code>：系统请求。<code translate="no">settings</code>：只能去设置。<code translate="no">targeted</code>：需要目标应用。<code translate="no">operation</code>：只有真实操作能验证。<code translate="no">none</code>：没有请求 API</td></tr>
 <tr><th scope="row"><code translate="no">settings</code></th><td>固定的能力专属系统设置 URL 或说明；所有者点击后才打开</td></tr>
@@ -41,7 +41,7 @@
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">含义</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">granted</code></th><td>指定执行者通过了最新检查</td></tr>
-<tr><th scope="row"><code translate="no">not_granted</code></th><td>检查完成，macOS 表示没有</td></tr>
+<tr><th scope="row"><code translate="no">not_granted</code></th><td>检查完成，操作系统表示未授权</td></tr>
 <tr><th scope="row"><code translate="no">unknown</code></th><td>检查失败、超时或无法证明身份。不算拒绝</td></tr>
 <tr><th scope="row"><code translate="no">unavailable</code></th><td>缺少依赖或原生 API</td></tr>
 <tr><th scope="row"><code translate="no">unsupported</code></th><td>该平台或后端没有实现</td></tr>
@@ -50,29 +50,31 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">接口</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">GET /api/system/access</code></th><td>报告（schema 2）：平台、主机、执行身份、时间戳，每行含 id、类别、状态、详情、说明、请求方式、设置可用性、操作、恢复元数据</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/system/access</code></th><td>报告（schema 2）：平台、主机、执行身份、<code translate="no">process_restart_required</code>、时间戳，每行含 id、类别、状态、<code translate="no">restart_required</code>、详情、说明、请求方式、设置可用性、操作、恢复元数据</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/system/access/waits</code></th><td>未结束的等待，id 和 schema 相同</td></tr>
-<tr><th scope="row"><code translate="no">POST /api/system/access/setup</code></th><td>仅限所有者和回环地址。请求所有已注册的原生 runtime 能力，返回一份合并报告</td></tr>
-<tr><th scope="row"><code translate="no">POST /api/system/access/guide</code></th><td>仅限所有者和回环地址。请求体 <code translate="no">{"capabilities": [id, ...]}</code>。在后台按顺序处理每个缺失项：对话框类能力弹 macOS 自己的对话框，列表类能力打开对应面板并显示拖拽引导。返回 <code translate="no">{"ok": true, "started": [ids]}</code>；非 macOS 时 <code translate="no">started</code> 为空；未知 id 返回 400</td></tr>
-<tr><th scope="row"><code translate="no">POST /api/system/access/{id}</code></th><td>单行：重新检查，可选原生请求，返回新行。<code translate="no">open_settings=true</code> 只打开目标（列表类能力带拖拽引导），绝不声称已授权</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/system/access/setup</code></th><td>仅限所有者和回环地址。按依赖顺序请求所有已注册的原生能力（或打开 Windows 隐私设置），返回一份合并报告</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/system/access/guide</code></th><td>仅限所有者和回环地址。请求体 <code translate="no">{"capabilities": [id, ...]}</code>。经 <code translate="no">ordered_setup_capabilities</code> 排序（先对话框，后 <code translate="no">accessibility</code>，最后 <code translate="no">screen_recording</code>）：对话框类能力弹 macOS 对话框，列表类能力打开对应面板并显示拖拽引导。返回 <code translate="no">{"ok": true, "started": [ids]}</code>；非 macOS 时 <code translate="no">started</code> 为空；未知 id 返回 400</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/system/access/{id}</code></th><td>单行：重新检查，可选原生请求，返回新行。<code translate="no">open_settings=true</code> 只打开目标（macOS 列表类能力带拖拽引导，Windows 打开 <code translate="no">ms-settings:</code>），绝不声称已授权</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/system/access/process-status</code></th><td>已认证的 worker 令牌检查，返回 <code translate="no">needs_permission_restart</code> 与 <code translate="no">screen_recording_in_process</code>，让重启后的桌面外壳立即识别后台仍持有旧录屏令牌的 worker</td></tr>
 </tbody>
 </table>
-<p class="note">响应禁止缓存，不含机密。前两行保持旧的 <code translate="no">screen_recording</code> 和 <code translate="no">accessibility</code> 线路格式；旧回执按旧格式读取。未知 id 是客户端错误，什么也不打开。权限规则、Auto 模式、profile、Worker 和端口不受影响。</p>
+<p class="note">响应禁止缓存，不含机密。前两行保持旧的 <code translate="no">screen_recording</code> 和 <code translate="no">accessibility</code> 线路格式；旧回执（含早期 <code translate="no">ai.openprogram.runtime</code> 回执）按兼容规则读取。未知 id 是客户端错误，什么也不打开。权限规则、Auto 模式、profile、Worker 和端口不受影响。</p>
 
 <h2 id="flow">首次设置和操作</h2>
 <ol>
-<li>Web 设置按产品领域显示注册表、每项用途，每次加载页面做一次只读检查。</li>
-<li>用户选择“Set up all OpenProgram access”，或某行的“Request authorization”/“Open System Settings”。页面挂载、重连、轮询、历史回放和模型输出都不会发请求；唯一的自动动作是工具等待打开时的设置引导。</li>
-<li>后端按执行者串行化原生请求，用指定 runtime 请求后重新检查。macOS 仍可能弹多个对话框，UI 逐项报告结果。</li>
-<li>操作前 Worker 做一次新报告，只为缺失的必需能力创建持久的 <code translate="no">system_access</code> 等待。调用需要哪项操作由工具回答：<code translate="no">computer_use</code> 由目标的 provider 回答，经运行时用 <code translate="no">register_operation_source</code> 装入的来源，所以宿主不点名任何目标。列出应用或显示器、浏览器目标和其他机器都不需要。</li>
-<li>对话里的等待只有一行：按系统设置里的名字写缺哪些面板（<code translate="no">settings_label</code>、<code translate="no">settings_label_zh</code>），写这一步要操作的应用（等待的 <code translate="no">target_app</code>），加一个“授权”按钮，为所有缺失的能力启动引导。在别的电脑上看只有这行字，没有按钮。</li>
-<li>回到应用触发只读刷新。授权后等待经 Worker 对账解除，同一执行从检查点继续：没有伪造回答、重试或新执行。</li>
+<li>Web 设置（“这台电脑”）显示注册表、每项用途、Windows/Linux 跨平台状态、多项缺失时的“一键开启全部权限”按钮，以及屏幕录制生效前的“重启 OpenProgram”提示。</li>
+<li>在 macOS 桌面端，首次运行引导（<code translate="no">FirstRunPermissions</code>，同步检查 <code translate="no">localStorage</code> 标记以保持稳态启动零开销）在首帧之后做一次只读检查，让用户一次性开启所有缺失权限或点击稍后再配。页面挂载、重连、轮询、历史回放和模型输出绝不发原生请求；只有在用户明确点击或工具等待打开引导时才触发。</li>
+<li>macOS 上的批量引导先处理对话框权限（<code translate="no">calendar</code>、<code translate="no">reminders</code>、<code translate="no">microphone</code>、<code translate="no">camera</code>），再到 <code translate="no">accessibility</code>，最后处理 <code translate="no">screen_recording</code>，从而让系统的“退出并重新打开”提示集中在最后一次。</li>
+<li>由于 macOS 屏幕录制在进程启动时缓存 TCC 令牌，TCC 刚授予但后台进程仍持旧令牌时报告会标记 <code translate="no">restart_required</code> / <code translate="no">process_restart_required</code>。等待存储在此时拒绝把 <code translate="no">system_access</code> 等待解除回旧 worker，而是调度重启 worker；桌面外壳重开时，Electron 的 <code translate="no">restartWorkerForPermission()</code> 也会在 <code translate="no">screen_recording_in_process</code> 仍为 <code translate="no">false</code> 时立即重启 worker。</li>
+<li>操作前 Worker 做一次新报告，只为缺失的必需能力创建持久的 <code translate="no">system_access</code> 等待。工具通过 <code translate="no">register_operation_source</code> 声明所需操作。列出应用或显示器、浏览器目标和其他机器都不需要权限。</li>
+<li>在 iOS 端，补全 <code translate="no">zh-Hans.lproj/InfoPlist.strings</code> 中文化描述、扫码配对前的相机权限预检与前往设置引导、Telegram 等待里的 <code translate="no">system_access</code> 专用提示卡片，以及设置页中的本机权限检查与一键请求。</li>
 </ol>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">轮次中</th><th scope="col">报告</th></tr></thead>
 <tbody>
 <tr><th scope="row">已确认授权的能力</th><td>后续步骤不再报告；一次报告要启动进程，约 0.4 秒</td></tr>
 <tr><th scope="row">有能力缺失</th><td>每步都报告，授权后立刻看到</td></tr>
+<tr><th scope="row">等待期间刚开启屏幕录制</th><td><code translate="no">restart_required</code> 保持等待打开，先重启 worker 再从检查点恢复</td></tr>
 <tr><th scope="row">轮次中撤销授权</th><td>桌面后端让该步失败并指出设置项，下一轮重新报告</td></tr>
 <tr><th scope="row">没人能回应等待</th><td>调用以 <code translate="no">PERMISSION_MISSING:</code> 失败，写明缺哪些授权、去哪里授予，模型可以转告用户</td></tr>
 </tbody>
@@ -80,7 +82,7 @@
 
 <h2 id="settings-guide">系统设置引导</h2>
 <p>屏幕录制和辅助功能（注册表标记 <code translate="no">settings_list</code>，行字段 <code translate="no">settings_guide</code>）没有能授权的对话框：授权是系统设置里应用列表中的一个开关，只打开面板会让用户自己找条目。</p>
-<p>OpenAI 的 Codex Computer Use 用一个贴在系统设置窗口上的小辅助窗口解决这个问题（其类名 <code translate="no">SystemSettingsAccessoryWindow</code>、<code translate="no">DraggableApplicationView</code>、<code translate="no">DragHintView</code>）。OpenProgram 照搬这一做法。</p>
+<p>OpenAI 的 Codex Computer Use 用一个贴在系统设置窗口上的小辅助窗口解决这个问题（<code translate="no">SystemSettingsAccessoryWindow</code>、<code translate="no">DraggableApplicationView</code>、<code translate="no">DragHintView</code>）。OpenProgram 采用一致方案，并以宿主桌面应用（<code translate="no">/Applications/OpenProgram.app</code> 或 <code translate="no">/Applications/OpenProgram Dev.app</code>）作为唯一 TCC 主体与拖拽图标。</p>
 <figure>
 <svg viewBox="0 0 520 250" role="img" aria-label="引导面板贴在系统设置窗口下方，用户把应用图标拖进上方列表">
 <rect x="70" y="10" width="380" height="170" rx="10" fill="none" stroke="currentColor" opacity=".5"/>
@@ -102,31 +104,29 @@
 <tbody>
 <tr><th scope="row">面板</th><td>打开确切的隐私面板（<code translate="no">Privacy_ScreenCapture</code>、<code translate="no">Privacy_Accessibility</code>）</td></tr>
 <tr><th scope="row">窗口</th><td>无边框、不激活的浮动面板，居中贴在系统设置窗口下方；屏幕下方没有空间时盖在窗口底边上。每 0.2 秒跟随窗口移动，窗口不在屏幕上时隐藏。用 <code translate="no">CGWindowListCopyWindowInfo</code> 按 <code translate="no">com.apple.systempreferences</code> 的 pid 找系统设置窗口</td></tr>
-<tr><th scope="row">图标</th><td>runtime 应用的图标，是一个 <code translate="no">NSDraggingSource</code>，把应用的文件 URL 拖进列表。第二行提示：应用已在列表里就打开开关</td></tr>
-<tr><th scope="row">身份</th><td>一个由 worker 启动的短命辅助进程（<code translate="no">openprogram.host.system_access.guide</code>），macOS 把它的检查算在 worker 的应用上。辅助进程是普通解释器（runtime 启动器会把每次启动都记成这个版本的一次启动），所以 worker 把自己的应用 bundle 放在 <code translate="no">OPENPROGRAM_GRANTED_APP</code> 里交给它：图标就是这个 bundle。不在应用 bundle 里的 worker 只打开设置面板</td></tr>
-<tr><th scope="row">关闭</th><td>授权后（每 1.5 秒重新检查）、点 ×、系统设置关闭、或 10 分钟后。授权后开始这一批中下一个缺失项；其他方式关闭则结束这一批</td></tr>
-<tr><th scope="row">批次</th><td>同时只有一个引导；新的请求替换正在运行的。对话框类能力（日历、提醒事项、麦克风、摄像头）保留 macOS 自己的对话框，没有引导</td></tr>
+<tr><th scope="row">图标</th><td>宿主桌面应用的图标（<code translate="no">/Applications/OpenProgram.app</code> 或 <code translate="no">OpenProgram Dev.app</code>），是一个 <code translate="no">NSDraggingSource</code>，把应用的文件 URL 拖进列表。第二行提示：应用已在列表里就打开开关</td></tr>
+<tr><th scope="row">身份</th><td>worker 启动的短命辅助进程（<code translate="no">openprogram.host.system_access.guide</code>）运行在桌面宿主包装之下，因此 macOS 把它的检查直接归属到 <code translate="no">ai.openprogram.desktop</code>（或 <code translate="no">ai.openprogram.desktop.dev</code>），并通过 <code translate="no">OPENPROGRAM_GRANTED_APP</code> 展示匹配的宿主应用图标</td></tr>
+<tr><th scope="row">关闭</th><td>授权后（每 0.75 秒重新检查）、点 ×、系统设置关闭、或 10 分钟后。若 <code translate="no">screen_recording</code> 刚授权但当前进程令牌仍旧，则触发重启 worker；其他关闭方式结束这一批</td></tr>
+<tr><th scope="row">批次</th><td>同时只有一个引导；新的请求替换正在运行的。对话框类能力（日历、提醒事项、麦克风、摄像头）先走 macOS 对话框，列表类能力随后且 <code translate="no">screen_recording</code> 排在最后</td></tr>
 </tbody>
 </table>
-<p>显式流程使用它：<code translate="no">POST /api/system/access/guide</code>、<code translate="no">open_settings=true</code> 和“Set up all OpenProgram access”。工具的 <code translate="no">system_access</code> 等待打开时，引导自动启动，每个等待一次，从第一个缺失的列表类能力开始依次处理；任务停在持久等待上，对账看到授权后恢复。</p>
-<p>引导只打开页面和窗口，从不请求或声称授权。</p>
+<p>引导只打开页面和窗口，从不静默声称授权。</p>
 
 <h2 id="identity-and-recovery">身份和恢复</h2>
 <ul>
-<li>macOS 把一个进程的隐私检查算在它的“负责进程”上，默认是启动它的那个应用。从终端、编辑器或别的智能体里启动的 worker 会按调用方的授权检查，打开 OpenProgram 的开关也没用。</li>
-<li>所以 worker 不管怎么启动都由自己负责：launchd 本来就这样启动服务；分离启动（<code translate="no">openprogram worker start</code>）会放弃调用方的归属（<code translate="no">responsibility_spawnattrs_setdisclaim</code>）。</li>
-<li>macOS 的检查和请求都经已签名的 runtime bundle <code translate="no">ai.openprogram.runtime</code>。源码检出可回落到开发解释器。已安装的 App 绝不注册裸 <code translate="no">python3</code>；匿名的 <code translate="no">python3</code>、<code translate="no">node</code> 和过期缓存路径都不是身份。</li>
+<li>macOS 把进程的隐私检查归属到它的“负责进程”（在 <code translate="no">tccd</code> 日志中为 <code translate="no">AUTHREQ_SUBJECT</code>）。过去 worker 位于 <code translate="no">~/.openprogram/runtime/identity/OpenProgram.app</code>（<code translate="no">ai.openprogram.runtime</code>），从 Electron 拉起时 macOS 把权限检查算在 <code translate="no">ai.openprogram.desktop</code> 上，但引导窗口让用户拖入的却是 <code translate="no">ai.openprogram.runtime</code>，从而导致系统设置出现重复条目、“退出并重新打开”无效以及授权后仍无法录屏的问题。</li>
+<li>现在通过 <code translate="no">openprogram.host.system_access.macos_identity</code>，所有启动路径（Electron <code translate="no">spawnManagedWorker</code>、带 <code translate="no">AssociatedBundleIdentifiers</code> 的 <code translate="no">launchd</code> plist、以及分离启动 <code translate="no">spawn_detached</code>）都经由 <code translate="no">&lt;DesktopApp&gt;/Contents/MacOS/OpenProgram -e WORKER_HOST_JS -- ...</code> 配合 <code translate="no">ELECTRON_RUN_AS_NODE=1</code> 和 <code translate="no">OPENPROGRAM_RESPONSIBLE_APP</code> 启动。以 Node 模式运行使所有 worker 与探测子进程稳定归属到单一宿主应用身份（正式版 <code translate="no">ai.openprogram.desktop</code>、开发版 <code translate="no">ai.openprogram.desktop.dev</code>），同时不向 <code translate="no">NSRunningApplication</code> 注册重复图形界面进程。</li>
+<li>由于宿主桌面应用的 designated requirement 基于签名证书和 Team ID（<code translate="no">P7U5M4PX5L</code> 或 <code translate="no">OpenProgram Local Development</code>）而非逐次编译的 cdhash，已授予的 TCC 权限在版本更新、重新构建与重装后都会持久保留。</li>
 <li>读取状态、启动对账、重试和重复事件都不运行 <code translate="no">tccutil</code>，也不重置其他应用。</li>
-<li>经验证的过期回执可授权一次针对固定 OpenProgram bundle 身份的显式迁移；系统调用前写入的标记防止循环。其他情况（未验证代码、未知检查、要求未变、辅助功能迁移、其他应用）都走系统设置。</li>
-<li>产品不能预先授权从未作为目标的应用、从未选择的路径或已撤销的权限。绝不推断完全磁盘访问，也不把它当绕过手段请求。</li>
-<li>Linux portal 和 Windows 完整性规则保持平台专属。浏览器目标和其他机器用自己的 provider 或 session 边界。</li>
+<li>经验证的过期回执可授权一次针对固定 OpenProgram bundle 身份的显式迁移；系统调用前写入的标记防止循环。</li>
+<li>在 Linux 上，<code translate="no">desktop_session</code> 检查 <code translate="no">WAYLAND_DISPLAY</code>（无 portal 绕过时明确标记 <code translate="no">unsupported</code>）、<code translate="no">DISPLAY</code>、<code translate="no">xdotool</code> 和 <code translate="no">gi</code> AT-SPI 绑定，而 <code translate="no">microphone</code>/<code translate="no">camera</code> 检查音频服务和 <code translate="no">/dev/video*</code>。在 Windows 上，<code translate="no">desktop_session</code> 检查 <code translate="no">OpenInputDesktop</code> 与 UIA COM，而 <code translate="no">microphone</code>/<code translate="no">camera</code> 检查注册表 <code translate="no">CapabilityAccessManager\ConsentStore</code> 并在用户点击时打开对应的 <code translate="no">ms-settings:</code> 页面。</li>
 </ul>
 
 <h2 id="trust">信任和并发</h2>
 <ul>
 <li>只有执行主机上的本地所有者能请求或打开设置。回环和 Origin 检查必须通过，转发请求和远程客户端被拒绝。模型可以描述缺失的能力，不能调用设置接口。</li>
 <li>探测在新的有界进程中运行，每轮对账共用一份报告，不枚举屏幕内容。</li>
-<li>等待解除由执行 id、代次、检查点版本和取消状态把关。探测失败时等待保持打开；已终止或已取消的执行不能恢复。</li>
+<li>等待解除由执行 id、代次、检查点版本、<code translate="no">restart_required</code> 检查和取消状态把关。探测失败或进程尚持旧令牌时等待保持打开；已终止或已取消的执行不能恢复。</li>
 </ul>
 
 <details>
@@ -148,13 +148,13 @@
 <ul>
 <li>报告、请求、设置、等待、标签和包声明都来自同一注册表，一致性测试在漂移时失败。</li>
 <li>重复报告、重连、回放和模型输出不产生提示。已授权行不产生请求。</li>
-<li>缺少桌面能力的 GUI 任务在规划前暂停，两项都授权后同一执行恰好恢复一次，不使用提问或审批 API。</li>
-<li>unknown、unavailable、unsupported 和拒绝分开显示。可选项失败不影响安装或聊天的健康状态。</li>
-<li>已安装的 <code translate="no">/Applications/OpenProgram.app</code> 确认执行者身份、当前授权、设置动作，且没有 Python 或 Node 身份迁移。</li>
-<li>自动化：注册表、探测和请求路由、等待恢复、Web 渲染、不自动请求。</li>
+<li>缺少桌面能力的 GUI 任务在规划前暂停，两项都授权后（若 <code translate="no">restart_required</code> 则先重启 worker）同一执行恰好恢复一次，不使用提问或审批 API。</li>
+<li>在 macOS、Windows 和 Linux 上，unknown、unavailable、unsupported 与拒绝清晰区分。可选项失败不影响安装或聊天的健康状态。</li>
+<li>开发版实例（<code translate="no">/Applications/OpenProgram Dev.app</code>，端口 <code translate="no">18200</code>）在 <code translate="no">tccd</code> 日志中确认统一归属为 <code translate="no">ai.openprogram.desktop.dev</code>，并具无 ad-hoc hash 的证书级 designated requirement。</li>
+<li>自动化：注册表、macOS 身份包装器、探测和请求路由、引导排序、等待重启把关、Web 渲染、不自动请求。</li>
 </ul>
 </details>
 
 <h2 id="implementation-status">实现状态</h2>
-<p>已实现：注册表、EventKit 和 AVFoundation 原生检查与请求、带版本的报告、身份元数据、包检查、显式设置 UI、不自动请求的恢复、操作预检、桌面访问不可用或不支持时的终止处理、系统设置拖拽引导。</p>
-<p>待完成：在桌面上手动验证把图标拖进真实的系统设置列表、面板跟随移动的窗口；在端口 <code translate="no">18100</code> 上按当前 macOS 授权验证已安装的默认 App。</p>
+<p>已实现：单一宿主桌面应用 TCC 身份（<code translate="no">macos_identity.py</code>、Electron <code translate="no">ELECTRON_RUN_AS_NODE=1</code> 宿主包装、<code translate="no">launchd</code> 与 <code translate="no">spawn_detached</code> 集成）、基于证书的开发版运行时签名、分组排序引导（<code translate="no">screen_recording</code> 置后）、屏幕录制令牌过期自动重启 worker 与桌面外壳、首次启动 macOS 引导弹窗、Windows ConsentStore 与桌面探测、Linux X11/Wayland/媒体探测、iOS 简体中文权限说明、相机预检、Telegram <code translate="no">system_access</code> 等待卡片与设置页本机权限管理。</p>
+<p>待完成：在 macOS/Windows/Linux/iOS 真实发行版本上的真机物理拖拽与系统重启流程持续回归验证。</p>

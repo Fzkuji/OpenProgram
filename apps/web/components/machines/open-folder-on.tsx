@@ -58,14 +58,13 @@ export function useFolderPickerOn(machineId: string | null | undefined): {
   dialogs: ReactNode;
   dialogOpen: boolean;
 } {
-  const items = useMachines((s) => s.items);
+  const remote = !!machineId && machineId !== LOCAL_ID;
+  const machine = useMachines((s) => (remote ? findMachine(s.items, machineId) : null));
   const { pickFolder: pickHere, folderPickerDialog, manualOpen } = useFolderPicker();
   const { pickRemoteFolder, remoteFolderDialog, remoteOpen } = useRemoteFolderPicker();
-  const remote = !!machineId && machineId !== LOCAL_ID;
   useEffect(() => {
     if (remote) void ensureMachines();
   }, [remote]);
-  const machine = remote ? findMachine(items, machineId) : null;
   const keepsFiles = machineKeepsFiles(machine);
   const pickFolder = useCallback(async (start?: string) => {
     if (keepsFiles && machine) return pickRemoteFolder(machine, start ?? "");

@@ -263,6 +263,13 @@ export interface DesktopUpdateRelease {
   releaseUrl: string;
 }
 
+export type DesktopUpdatePhase =
+  | "checking"
+  | "downloading"
+  | "staging_app"
+  | "building"
+  | "verifying";
+
 export interface DesktopUpdateState {
   status:
     | "idle" | "checking" | "up-to-date" | "available" | "downloading" | "downloaded"
@@ -273,7 +280,7 @@ export interface DesktopUpdateState {
   updateChannel?: "stable" | "preview";
   checkedAt: number | null;
   release: DesktopUpdateRelease | null;
-  progress: { downloaded: number; total: number } | null;
+  progress: { downloaded: number; total: number; phase?: DesktopUpdatePhase } | null;
   error: string | null;
   /** What failed when status is "error". Older shells lack it. */
   errorActivity?: "check" | "download" | "update" | "install" | null;

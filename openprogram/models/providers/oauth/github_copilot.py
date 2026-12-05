@@ -98,11 +98,40 @@ async def login_github_copilot(callbacks: OAuthLoginCallbacks) -> OAuthCredentia
 
 
 async def refresh_github_copilot_token(credentials: OAuthCredentials) -> OAuthCredentials:
-    """GitHub tokens don't expire quickly; return as-is (no refresh endpoint)."""
+    """Validate and refresh GitHub Copilot token expiry against GitHub API."""
+    if not credentials.access:
+        raise RuntimeError("GitHub Copilot token is missing; please sign in again.")
+    headers = {
+        "Authorization": f"token {credentials.access}",
+        "Accept": "application/json",
+        "User-Agent": "OpenProgram",
+    }
+    now_ms = int(time.time() * 1000)
+    expires_at = now_ms + 8 * 3600 * 1000
+    async with safe_async_client("provider.oauth.fixed") as client:
+        resp = await client.get(
+            "https://api.github.com/copilot_internal/v2/token",
+            headers=headers,
+        )
+        if resp.status_code in (401, 403):
+            raise RuntimeError("GitHub Copilot token is invalid or revoked; please sign in again.")
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+            except ValueError:
+                data = {}
+            raw_exp = data.get("expires_at") if isinstance(data, dict) else None
+            if isinstance(raw_exp, (int, float)) and raw_exp * 1000 > now_ms:
+                expires_at = int(raw_exp * 1000)
+        elif resp.status_code == 404 or resp.status_code >= 400:
+            user_resp = await client.get(f"{_DEFAULT_BASE_URL}/user", headers=headers)
+            if user_resp.status_code in (401, 403):
+                raise RuntimeError("GitHub Copilot token is invalid or revoked; please sign in again.")
+            user_resp.raise_for_status()
     return OAuthCredentials(
         refresh=credentials.refresh,
         access=credentials.access,
-        expires=int(time.time() * 1000) + 8 * 3600 * 1000,
+        expires=expires_at,
     )
 
 

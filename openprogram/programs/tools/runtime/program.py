@@ -95,7 +95,7 @@ def execute(
             f"Known: {available}. Call with list_only=true for details."
         )
 
-    entry = entries[program]._python_callable
+    tool = entries[program]
     call_args = dict(args or {})
 
     # Filter out any stray `runtime` the model tried to pass — the
@@ -105,19 +105,33 @@ def execute(
     call_args.pop("exec_runtime", None)
     call_args.pop("review_runtime", None)
 
+    from openprogram.runtime.agent.runtime.shared import _run_async
+    from openprogram.runtime.agent.turns.request import get_turn_request
+    from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
+
+    req = get_turn_request()
+    if req is not None:
+        can_use = getattr(tool, "can_use", None)
+        if callable(can_use) and not can_use():
+            return f"Error: program {program!r} cannot be used in the current context."
+        exec_tool = wrap_with_approval(tool, req, lambda _env: None)
+    else:
+        exec_tool = tool
+
     try:
-        result = entry(**call_args)
+        raw_result = exec_tool.execute("program-call", call_args, None, None)
+        if inspect.isawaitable(raw_result):
+            result = _run_async(raw_result)
+        else:
+            result = raw_result
     except TypeError as e:
         return f"Error: bad arguments to {program}: {e}"
     except Exception as e:
         return f"Error: {program} raised {type(e).__name__}: {e}"
 
-    if inspect.isawaitable(result):
-        from openprogram.runtime.agent.runtime.shared import _run_async
-        try:
-            result = _run_async(result)
-        except Exception as exc:
-            return f"Error: {program} raised {type(exc).__name__}: {exc}"
+    if hasattr(result, "content") and isinstance(getattr(result, "content", None), list):
+        parts = [getattr(block, "text", str(block)) for block in result.content]
+        return "\n".join(part for part in parts if part)
 
     if isinstance(result, str):
         return result

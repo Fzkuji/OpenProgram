@@ -15,12 +15,14 @@
  * (dropped `archived` / `updated_at`, so the status filter was dead and
  * recency was computed off creation time).
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import styles from "./chats-page.module.css";
 import { SearchInput } from "@/components/ui/search-input";
 import { RailCount, RailGroupLabel, RailItem, SecondaryRail } from "@/components/ui/secondary-rail";
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp } from "lucide-react";
+import { CheckSquare, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Square } from "lucide-react";
 import { ManageEmptyState, ManageIconButton } from "@/components/ui/manage-page";
+import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
@@ -32,6 +34,9 @@ import { AGO, LOCAL_DAY, useNow } from "@/lib/clock/use-now";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
+import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
+import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
 import {
   type BucketKey,
   activityTs,
@@ -80,16 +85,36 @@ function writeGroupChoice(choice: Record<string, boolean>) {
   try { window.localStorage.setItem(GROUP_CHOICE_KEY, JSON.stringify(choice)); } catch { /* per-viewer convenience only */ }
 }
 
+interface ServerChatHit {
+  session_id: string;
+  session_title?: string;
+  message_id?: string | null;
+  preview?: string;
+  archived?: boolean;
+  project?: string;
+  updated_at?: number;
+  timestamp?: number;
+  channel?: string | null;
+  harness?: string | null;
+  match_kind?: "title" | "message";
+}
+
 export function ChatsPage({
   embedded,
   query: queryProp,
   include,
+  projectId,
+  projects,
   rail = true,
 }: {
   embedded?: boolean;
   query?: string;
   /** Keep only these chats, e.g. one project's. */
   include?: (conv: ConvSummary) => boolean;
+  /** Project ID for scoped server-side full-text search. */
+  projectId?: string;
+  /** Available target projects for bulk move in organize mode. */
+  projects?: readonly { id: string; name: string }[];
   /** The left rail of recency filters; off inside a project, where the
    *  list stays grouped by recency instead. */
   rail?: boolean;
@@ -99,6 +124,9 @@ export function ChatsPage({
   // WebSocket. Adds / renames / deletes / archive flags land here the
   // moment the runtime-bridge processes `sessions_list`.
   const conversations = useSessionStore((s) => s.conversations);
+  const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
+  const loadingMoreSessions = useSessionStore((s) => s.loadingMoreSessions);
+  const wsOpen = useSessionStore((s) => s.wsStatus === "open");
   const [localQuery, setLocalQuery] = useState("");
   const query = queryProp !== undefined ? queryProp : localQuery;
   const setQuery = setLocalQuery;
@@ -106,6 +134,135 @@ export function ChatsPage({
   const [sort, setSort] = useState<SortKey>("recent");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
+  const [serverSearch, setServerSearch] = useState<{
+    query: string;
+    results: ServerChatHit[];
+    hasMore: boolean;
+    nextOffset: number | null;
+  }>({ query: "", results: [], hasMore: false, nextOffset: null });
+  const [loadingMoreHits, setLoadingMoreHits] = useState(false);
+  const [organize, setOrganize] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [moveProjectId, setMoveProjectId] = useState("");
+  const requestedArchiveRef = useRef(false);
+
+  // Hydrate archived sessions on demand when History is opened.
+  useEffect(() => {
+    if (!wsOpen) {
+      requestedArchiveRef.current = false;
+      return;
+    }
+    if (!archivedLoaded && !loadingMoreSessions && !requestedArchiveRef.current) {
+      requestedArchiveRef.current = true;
+      requestMoreSessions({ includeArchived: true });
+    }
+  }, [wsOpen, archivedLoaded, loadingMoreSessions]);
+
+  // Debounced server-side full-text search across titles, message content, and archived chats.
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void wsRequest<{ results?: ServerChatHit[]; has_more?: boolean; next_offset?: number | null }>(
+        "search_messages",
+        {
+          query: q,
+          project_id: projectId,
+          include_titles: true,
+          include_archived: true,
+          group_by_session: true,
+          limit: 50,
+          offset: 0,
+        },
+        "search_results",
+        { requestId: true, signal: controller.signal },
+      ).then((res) => {
+        if (controller.signal.aborted) return;
+        setServerSearch({
+          query: q,
+          results: Array.isArray(res?.results) ? res.results : [],
+          hasMore: !!res?.has_more,
+          nextOffset: typeof res?.next_offset === "number" ? res.next_offset : null,
+        });
+      }).catch(() => {
+        if (!controller.signal.aborted) {
+          setServerSearch({ query: q, results: [], hasMore: false, nextOffset: null });
+        }
+      });
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, projectId]);
+
+  const activeSearchQuery = query.trim();
+  const searchingServer = activeSearchQuery.length >= 2 && serverSearch.query !== activeSearchQuery;
+  const canLoadMoreHits = activeSearchQuery.length >= 2
+    && serverSearch.query === activeSearchQuery
+    && serverSearch.hasMore
+    && serverSearch.nextOffset !== null;
+
+  async function loadMoreServerHits() {
+    if (!canLoadMoreHits || loadingMoreHits) return;
+    const targetQuery = activeSearchQuery;
+    const offset = serverSearch.nextOffset ?? serverSearch.results.length;
+    setLoadingMoreHits(true);
+    try {
+      const res = await wsRequest<{ results?: ServerChatHit[]; has_more?: boolean; next_offset?: number | null }>(
+        "search_messages",
+        {
+          query: targetQuery,
+          project_id: projectId,
+          include_titles: true,
+          include_archived: true,
+          group_by_session: true,
+          limit: 50,
+          offset,
+        },
+        "search_results",
+        { requestId: true },
+      );
+      setServerSearch((prev) => {
+        if (prev.query !== targetQuery) return prev;
+        const incoming = Array.isArray(res?.results) ? res.results : [];
+        const seen = new Set(prev.results.map((r) => `${r.session_id}:${r.message_id ?? ""}`));
+        const merged = [...prev.results];
+        for (const item of incoming) {
+          const key = `${item.session_id}:${item.message_id ?? ""}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            merged.push(item);
+          }
+        }
+        return {
+          query: targetQuery,
+          results: merged,
+          hasMore: !!res?.has_more,
+          nextOffset: typeof res?.next_offset === "number" ? res.next_offset : null,
+        };
+      });
+    } catch {
+      // Ignore transient pagination errors; user can retry.
+    } finally {
+      setLoadingMoreHits(false);
+    }
+  }
+
+  const serverHits = useMemo(() => {
+    const q = query.trim();
+    return q.length >= 2 && serverSearch.query === q ? serverSearch.results : [];
+  }, [query, serverSearch]);
+
+  const serverHitMap = useMemo(() => {
+    const m = new Map<string, ServerChatHit>();
+    for (const h of serverHits) {
+      if (h.session_id && !m.has(h.session_id)) m.set(h.session_id, h);
+    }
+    return m;
+  }, [serverHits]);
 
   // Buckets are calendar days; every row in one pass is bucketed against
   // the same instant, renewed at local midnight so a page left open
@@ -118,15 +275,29 @@ export function ChatsPage({
   // search-filtered list so the counts agree with what's visible).
   const searched = useMemo(() => {
     const q = query.trim().toLowerCase();
-    let arr = Object.values(conversations) as ConvSummary[];
-    if (include) arr = arr.filter(include);
-    if (q) {
-      // Match what the row shows (the title with its preview fallback,
-      // and the channel the logo stands for), not just the raw title —
-      // otherwise searching for what you can see returns nothing.
-      arr = arr.filter((c) =>
-        `${channelBrand(c.channel)} ${labelFor(c, untitled)}`.toLowerCase().includes(q));
+    const byId = new Map<string, ConvSummary>();
+    for (const c of Object.values(conversations) as ConvSummary[]) {
+      if (include && !include(c)) continue;
+      if (!q || `${channelBrand(c.channel)} ${labelFor(c, untitled)}`.toLowerCase().includes(q) || serverHitMap.has(c.id)) {
+        byId.set(c.id, c);
+      }
     }
+    if (q) {
+      for (const hit of serverHits) {
+        if (!hit.session_id || byId.has(hit.session_id)) continue;
+        byId.set(hit.session_id, {
+          id: hit.session_id,
+          title: hit.session_title || hit.session_id,
+          updated_at: hit.updated_at || hit.timestamp || 0,
+          archived: !!hit.archived,
+          project: hit.project || "",
+          channel: hit.channel || undefined,
+          harness: hit.harness || undefined,
+          preview: hit.preview || null,
+        });
+      }
+    }
+    let arr = Array.from(byId.values());
     if (sourceFilter !== "all") arr = arr.filter((c) => sourceOf(c) === sourceFilter);
     if (statusFilter === "active") {
       arr = arr.filter((c) => !c.archived);
@@ -142,7 +313,7 @@ export function ChatsPage({
       return labelFor(a, untitled).localeCompare(labelFor(b, untitled));
     });
     return arr;
-  }, [conversations, include, query, statusFilter, sourceFilter, sort, untitled]);
+  }, [conversations, include, query, statusFilter, sourceFilter, sort, untitled, serverHits, serverHitMap]);
 
   // The agents chats here come from; the Source select shows only when
   // there is more than OpenProgram.
@@ -204,11 +375,54 @@ export function ChatsPage({
   const anyGroupClosed = visibleGroups.some(([b], index) => !isGroupOpen(b, index));
 
   // Same open path as the sidebar's switchTo: focus-or-create the
-  // session's center tab, THEN navigate. Navigating alone left the chat
-  // with no tab when the user had closed it, so /s/<id> rendered empty.
+  // session's center tab, THEN navigate. When a server content hit matched
+  // a specific message, open directly at that message.
   function openChat(c: ConvSummary) {
+    if (organize) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(c.id)) next.delete(c.id);
+        else next.add(c.id);
+        return next;
+      });
+      return;
+    }
+    const hit = query.trim().length >= 2 ? serverHitMap.get(c.id) : undefined;
+    if (hit?.message_id) {
+      openSessionAtMessage(c.id, hit.message_id);
+      return;
+    }
     useCenterTabs.getState().openSessionTab(c.id, labelFor(c, untitled));
     pushPath(`/s/${c.id}`);
+  }
+
+  function runBulkArchive(archived: boolean) {
+    const ids = Array.from(selectedIds);
+    if (!ids.length) return;
+    wsFire("batch_update_sessions", { session_ids: ids, archived });
+    setSelectedIds(new Set());
+    setOrganize(false);
+  }
+
+  async function runBulkMove(targetProjectId: string) {
+    const ids = Array.from(selectedIds);
+    if (!ids.length || !targetProjectId) return;
+    for (const id of ids) {
+      await wsRequest("move_session_to_project", { session_id: id, project_id: targetProjectId }, "session_moved");
+    }
+    window.dispatchEvent(new Event("project-changed"));
+    setSelectedIds(new Set());
+    setMoveProjectId("");
+    setOrganize(false);
+  }
+
+  function runBulkDelete() {
+    const ids = Array.from(selectedIds);
+    if (!ids.length) return;
+    wsFire("batch_delete_sessions", { session_ids: ids });
+    setSelectedIds(new Set());
+    setOrganize(false);
+    setConfirmBulkDelete(false);
   }
 
   const navGroups: Array<{
@@ -271,6 +485,17 @@ export function ChatsPage({
           ]}
         />
       ) : null}
+      <Button
+        type="button"
+        variant={organize ? "default" : "elevated"}
+        size="sm"
+        onClick={() => {
+          setOrganize((v) => !v);
+          setSelectedIds(new Set());
+        }}
+      >
+        {organize ? text("Done", "完成") : text("Organize", "批量整理")}
+      </Button>
     </>
   );
 
@@ -335,6 +560,62 @@ export function ChatsPage({
                 {selects}
               </div>
             )}
+            {organize ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg-secondary px-3 py-2 text-fs-xs">
+                <span className="font-medium text-text-primary mr-auto">
+                  {text(`${selectedIds.size} selected`, `已选 ${selectedIds.size} 个`)}
+                </span>
+                <Button
+                  type="button"
+                  variant="elevated"
+                  size="sm"
+                  onClick={() => setSelectedIds(new Set(items.map((c) => c.id)))}
+                >
+                  {text("Select all", "全选")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="elevated"
+                  size="sm"
+                  disabled={!selectedIds.size}
+                  onClick={() => runBulkArchive(true)}
+                >
+                  {text("Archive", "归档")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="elevated"
+                  size="sm"
+                  disabled={!selectedIds.size}
+                  onClick={() => runBulkArchive(false)}
+                >
+                  {text("Unarchive", "取消归档")}
+                </Button>
+                {projects && projects.length > 1 ? (
+                  <SimpleSelect
+                    aria-label={text("Move to project", "移到项目")}
+                    value={moveProjectId}
+                    onValueChange={(pid) => {
+                      setMoveProjectId(pid);
+                      if (pid && selectedIds.size) void runBulkMove(pid);
+                    }}
+                    options={[
+                      { value: "", label: text("Move to project…", "移到项目…") },
+                      ...projects.filter((p) => p.id !== projectId).map((p) => ({ value: p.id, label: p.name })),
+                    ]}
+                  />
+                ) : null}
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={!selectedIds.size}
+                  onClick={() => setConfirmBulkDelete(true)}
+                >
+                  {text("Delete", "删除")}
+                </Button>
+              </div>
+            ) : null}
             {items.length === 0 ? (
               <ManageEmptyState
                 compact
@@ -387,6 +668,10 @@ export function ChatsPage({
                               conv={c}
                               locale={locale}
                               untitled={untitled}
+                              matchSnippet={activeSearchQuery.length >= 2 ? serverHitMap.get(c.id)?.preview : undefined}
+                              highlightQuery={activeSearchQuery.length >= 2 ? activeSearchQuery : undefined}
+                              selectable={organize}
+                              selected={selectedIds.has(c.id)}
                               onClick={() => openChat(c)}
                             />
                           ))}
@@ -422,13 +707,49 @@ export function ChatsPage({
                     conv={c}
                     locale={locale}
                     untitled={untitled}
+                    matchSnippet={activeSearchQuery.length >= 2 ? serverHitMap.get(c.id)?.preview : undefined}
+                    highlightQuery={activeSearchQuery.length >= 2 ? activeSearchQuery : undefined}
+                    selectable={organize}
+                    selected={selectedIds.has(c.id)}
                     onClick={() => openChat(c)}
                   />
                 ))}
               </ChatCard>
             )}
+            {searchingServer ? (
+              <div className="px-1 text-fs-xs text-text-muted">
+                {text("Searching history & archives…", "正在搜索历史与已归档会话…")}
+              </div>
+            ) : canLoadMoreHits ? (
+              <div className="flex justify-center pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="elevated"
+                  disabled={loadingMoreHits}
+                  onClick={() => void loadMoreServerHits()}
+                >
+                  {loadingMoreHits
+                    ? text("Loading more matches…", "正在加载更多匹配…")
+                    : text("Load more matches…", "加载更多匹配…")}
+                </Button>
+              </div>
+            ) : null}
           </div>
         </div>
+        {confirmBulkDelete ? (
+          <ConfirmDialog
+            title={text("Delete selected chats", "删除所选会话")}
+            description={text(
+              `Delete ${selectedIds.size} selected conversations permanently? This cannot be undone.`,
+              `确定要永久删除选中的 ${selectedIds.size} 个会话吗？此操作无法撤销。`,
+            )}
+            confirmLabel={t("sidebar.delete")}
+            destructive
+            onCancel={() => setConfirmBulkDelete(false)}
+            onConfirm={runBulkDelete}
+          />
+        ) : null}
       </div>
   );
 
@@ -442,25 +763,58 @@ function ActivityTime({ ts, locale }: { ts: number; locale: Locale }) {
   return <span className="shrink-0 text-fs-xs text-text-muted">{formatRelativeTime(ts, locale, now / 1000)}</span>;
 }
 
+function HighlightText({ text: raw, query }: { text: string; query?: string }) {
+  const q = (query || "").trim();
+  if (!q || q.length < 2) return <>{raw}</>;
+  const low = raw.toLowerCase();
+  const needle = q.toLowerCase();
+  const idx = low.indexOf(needle);
+  if (idx < 0) return <>{raw}</>;
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  let pos = idx;
+  let k = 0;
+  while (pos >= 0 && parts.length < 24) {
+    if (pos > cursor) parts.push(raw.slice(cursor, pos));
+    parts.push(
+      <mark key={k++} className="rounded-xs bg-accent-orange/20 px-0.5 text-text-bright">
+        {raw.slice(pos, pos + q.length)}
+      </mark>,
+    );
+    cursor = pos + q.length;
+    pos = low.indexOf(needle, cursor);
+  }
+  if (cursor < raw.length) parts.push(raw.slice(cursor));
+  return <>{parts}</>;
+}
+
 function ChatRow({
   conv,
   locale,
   untitled,
+  matchSnippet,
+  highlightQuery,
+  selectable,
+  selected,
   onClick,
 }: {
   conv: ConvSummary;
   locale: Locale;
   untitled: string;
+  matchSnippet?: string;
+  highlightQuery?: string;
+  selectable?: boolean;
+  selected?: boolean;
   onClick: () => void;
 }) {
   // Same label the sidebar renders: placeholder titles resolved to the
   // preview, "[attached: …]" markers stripped. A channel chat shows its
   // app's logo in the icon slot instead of the chat bubble.
   const title = labelFor(conv, untitled);
-  // The second line is the latest question asked, so a row says what the
-  // chat is about now. An untitled chat already shows it as its name.
+  // The second line is the matched search snippet (if any) or the latest
+  // question asked. An untitled chat already shows its preview as its name.
   const latest = displayTitle(conv) && conv.preview ? parseAttachments(String(conv.preview)) : null;
-  const asked = latest ? latest.text.trim() || latest.attachments[0]?.filename || "" : "";
+  const asked = matchSnippet || (latest ? latest.text.trim() || latest.attachments[0]?.filename || "" : "");
   // A real <button> to open; the time is last activity, the same timestamp
   // the list sorts and buckets by, so a row can't contradict its section.
   return (
@@ -469,15 +823,25 @@ function ChatRow({
       onClick={onClick}
       className="flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
     >
-      <span className="flex shrink-0 text-text-muted" aria-hidden="true">
-        {conv.channel ? <ChannelLogo channel={conv.channel} size={16} /> : <MessageCircleIcon size={16} />}
-      </span>
+      {selectable ? (
+        <span className="flex shrink-0 text-text-secondary" aria-hidden="true">
+          {selected ? <CheckSquare size={16} /> : <Square size={16} />}
+        </span>
+      ) : (
+        <span className="flex shrink-0 text-text-muted" aria-hidden="true">
+          {conv.channel ? <ChannelLogo channel={conv.channel} size={16} /> : <MessageCircleIcon size={16} />}
+        </span>
+      )}
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-fs-base font-medium text-text-primary">
           {conv.channel ? <span className="sr-only">{channelBrand(conv.channel)}: </span> : null}
-          {title}
+          <HighlightText text={title} query={highlightQuery} />
         </span>
-        {asked ? <span className="truncate text-fs-base text-text-muted">{asked}</span> : null}
+        {asked ? (
+          <span className="truncate text-fs-base text-text-muted">
+            <HighlightText text={asked} query={highlightQuery} />
+          </span>
+        ) : null}
       </span>
       {conv.harness ? (
         // The agent it runs in, by its own logo, as the sidebar marks it.

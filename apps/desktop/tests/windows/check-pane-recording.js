@@ -69,6 +69,12 @@ const ask = (frame, videoRequested = true) => {
   assert.deepEqual(fs.readdirSync(path.join(home, "video")), ["a.mp4"]);
   assert.equal(await handlers["pane-recording:close"](app, "abcdef13", false), null);
 
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pane-recording-out-"));
+  const linkDir = path.join(home, "escape-link");
+  fs.symlinkSync(outside, linkDir);
+  assert.equal(await handlers["pane-recording:open"](app, "abcdef14", path.join(linkDir, "evil.mp4")), false);
+  fs.rmSync(outside, { recursive: true, force: true });
+
   fs.rmSync(home, { recursive: true, force: true });
   console.log("pane recording: ok");
 })().catch((error) => { console.error(error); process.exit(1); });

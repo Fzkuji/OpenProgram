@@ -11,6 +11,7 @@ const {
   Notification,
   session,
   shell,
+  systemPreferences,
   nativeTheme,
 } = require("electron");
 // Process start to first frame, by step (main/startup-timing.js).
@@ -252,18 +253,18 @@ function updateFileFilters() {
  * ``--prepare`` downloads, builds and tries the update and stops before the
  * switch; without it a prepared update is switched to.
  */
-function runVersionStoreUpdate(extraArgs = [], updateChannel = "stable", { versionId = null } = {}) {
+function runVersionStoreUpdate(extraArgs = [], updateChannel = "stable", { versionId = null, onProgress = null } = {}) {
   const launch = shellContext.resolveWorker();
   // Restart to update switches with the prepared version's own updater, so a
   // fix to switching reaches the update that brings it. That version's Python
   // failing to answer at all falls back to this version's.
   const candidate = versionId && candidatePython(versionId);
   if (candidate) {
-    const ownUpdater = () => spawnUpgrade(launch, extraArgs, updateChannel);
-    return spawnUpgrade({ ...launch, authCommand: candidate }, extraArgs, updateChannel)
+    const ownUpdater = () => spawnUpgrade(launch, extraArgs, updateChannel, onProgress);
+    return spawnUpgrade({ ...launch, authCommand: candidate }, extraArgs, updateChannel, onProgress)
       .then((outcome) => (outcome.answered ? outcome : ownUpdater()), ownUpdater);
   }
-  return spawnUpgrade(launch, extraArgs, updateChannel);
+  return spawnUpgrade(launch, extraArgs, updateChannel, onProgress);
 }
 
 /** The Python of a sealed version on this computer, or null. */
@@ -275,8 +276,11 @@ function candidatePython(versionId) {
   return fs.existsSync(python) ? python : null;
 }
 
-function spawnUpgrade(launch, extraArgs, updateChannel) {
+const PROGRESS_LINE_PREFIX = "OPENPROGRAM_PROGRESS ";
+
+function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null) {
   const env = { ...process.env, ...webPort.workerPortEnv(WEB_PORT_CHOICE), ...launch.env };
+  env.OPENPROGRAM_DESKTOP_MANAGED_UPDATES = "1";
   // The worker lists this App among the version store's users, so the last
   // uninstaller knows whether the store is still needed; the updater also
   // stages a newer App shell beside this App, which it names with its version.
@@ -293,15 +297,34 @@ function spawnUpgrade(launch, extraArgs, updateChannel) {
     let output = "";
     // Only the tail of stderr is kept: its last line says why an update stopped.
     let errorOutput = "";
+    let stderrBuffer = "";
+    const handleStderrLine = (rawLine) => {
+      const line = rawLine.replace(/\r$/, "");
+      if (line.startsWith(PROGRESS_LINE_PREFIX)) {
+        if (onProgress) {
+          try {
+            onProgress(JSON.parse(line.slice(PROGRESS_LINE_PREFIX.length)));
+          } catch (_error) { /* ignore malformed progress lines */ }
+        }
+        return;
+      }
+      if (line) errorOutput = `${errorOutput}${line}\n`.slice(-8192);
+    };
     const child = spawn(launch.authCommand, [...launch.authArgs, "upgrade", ...extraArgs, "--json"], {
       stdio: ["ignore", "pipe", "pipe"],
       env,
       windowsHide: process.platform === "win32",
     });
     child.stdout.on("data", (data) => { output += data; });
-    child.stderr.on("data", (data) => { errorOutput = (errorOutput + data).slice(-8192); });
+    child.stderr.on("data", (data) => {
+      stderrBuffer += data;
+      const lines = stderrBuffer.split("\n");
+      stderrBuffer = lines.pop() ?? "";
+      for (const line of lines) handleStderrLine(line);
+    });
     child.on("error", reject);
     child.on("close", (code) => {
+      if (stderrBuffer) handleStderrLine(stderrBuffer);
       const outcome = parseUpgradeOutcome(output, code, errorOutput);
       // Whether the updater got as far as reporting: a JSON line of its own.
       Object.defineProperty(outcome, "answered", { value: /^\s*\{/.test(String(output).trim().split(/\r?\n/).at(-1) || "") });
@@ -343,7 +366,7 @@ function initializeDesktopUpdates() {
     versionStore,
     readCurrentVersion: versionStore ? runningReleaseVersion : null,
     applyVersionUpdate: versionStore ? (channel, options) => runVersionStoreUpdate([], channel, options) : null,
-    prepareVersionUpdate: versionStore ? (channel) => runVersionStoreUpdate(["--prepare"], channel) : null,
+    prepareVersionUpdate: versionStore ? (channel, options) => runVersionStoreUpdate(["--prepare"], channel, options) : null,
     // After the switch the new version's own App code runs from the next start.
     pictureWindow: captureUpdateSnapshot,
     relaunchApp: () => {
@@ -394,19 +417,32 @@ function registerOwnerAuthIpc() {
 }
 
 function registerUpdateIpc() {
-  ipcMain.handle("updates:get-state", () => desktopUpdates?.getState() || null);
-  ipcMain.handle("updates:check", async () => {
+  ipcMain.handle("updates:get-state", (event) => {
+    if (!contextForSender(event)) return null;
+    return desktopUpdates?.getState() || null;
+  });
+  ipcMain.handle("updates:check", async (event) => {
+    if (!contextForSender(event)) return null;
     return await desktopUpdates?.check() || null;
   });
-  ipcMain.handle("updates:set-channel", (_event, channel) => {
+  ipcMain.handle("updates:set-channel", (event, channel) => {
+    if (!contextForSender(event)) return null;
     return desktopUpdates?.setUpdateChannel(channel) || null;
   });
-  ipcMain.handle("updates:set-automatic-checks", (_event, enabled) => {
+  ipcMain.handle("updates:set-automatic-checks", (event, enabled) => {
+    if (!contextForSender(event)) return null;
     return desktopUpdates?.setAutomaticChecks(enabled) || null;
   });
-  ipcMain.handle("updates:download", () => desktopUpdates?.download() || null);
-  ipcMain.handle("updates:install", () => desktopUpdates?.install() || null);
-  ipcMain.handle("updates:open-release", () => {
+  ipcMain.handle("updates:download", (event) => {
+    if (!contextForSender(event)) return null;
+    return desktopUpdates?.download() || null;
+  });
+  ipcMain.handle("updates:install", (event) => {
+    if (!contextForSender(event)) return null;
+    return desktopUpdates?.install() || null;
+  });
+  ipcMain.handle("updates:open-release", (event) => {
+    if (!contextForSender(event)) return null;
     const releaseUrl = desktopUpdates?.getState().release?.releaseUrl;
     return releaseUrl ? shell.openExternal(releaseUrl) : null;
   });
@@ -416,15 +452,30 @@ function appDocumentWindow(sender) {
   return BrowserWindow.getAllWindows().find((win) => !win.isDestroyed() && win.webContents === sender) || null;
 }
 
+function playSystemSound(name) {
+  const safeName = path.basename(String(name || "Pop"));
+  if (process.platform === "darwin") {
+    execFile("/usr/bin/afplay", [path.join("/System/Library/Sounds", `${safeName}.aiff`)], () => {});
+    return;
+  }
+  if (process.platform === "win32") {
+    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[System.Media.SystemSounds]::Asterisk.Play()"], { windowsHide: true }, () => {});
+    return;
+  }
+  if (process.platform === "linux") {
+    execFile("paplay", ["/usr/share/sounds/freedesktop/stereo/complete.oga"], () => {});
+  }
+}
+
 // Notifications and keep-awake are reported by every app window; the
 // service collapses them into one notification and one power hold.
 function registerAttentionIpc() {
   const attention = new DesktopAttentionService({
     statePath: path.join(app.getPath("userData"), "attention-prefs.json"),
     createNotification: (options) => new Notification(options),
-    listSystemSounds: () => process.platform !== "darwin" ? [] : fs.readdirSync("/System/Library/Sounds")
+    listSystemSounds: () => process.platform !== "darwin" ? ["default"] : fs.readdirSync("/System/Library/Sounds")
       .filter((file) => file.endsWith(".aiff")).map((file) => file.slice(0, -".aiff".length)),
-    playSound: (name) => execFile("/usr/bin/afplay", [path.join("/System/Library/Sounds", `${name}.aiff`)], () => {}),
+    playSound: playSystemSound,
     notificationsSupported: () => Notification.isSupported(),
     powerSaveBlocker,
     isAppFocused: () => Boolean(BrowserWindow.getFocusedWindow()),
@@ -633,6 +684,26 @@ function probe(url, timeoutMs) {
   });
 }
 
+const MACOS_WORKER_HOST_JS =
+  'const { spawn } = require("node:child_process");'
+  + 'const env = { ...process.env };'
+  + 'delete env.ELECTRON_RUN_AS_NODE;'
+  + 'const child = spawn(process.argv[1], process.argv.slice(2), { stdio: "inherit", env });'
+  + 'for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) {'
+  + '  process.on(sig, () => { try { child.kill(sig); } catch {} });'
+  + '}'
+  + 'child.on("error", (err) => { console.error(err && err.message ? err.message : String(err)); process.exit(127); });'
+  + 'child.on("exit", (code, signal) => {'
+  + '  if (signal) { try { process.kill(process.pid, signal); } catch {} process.exit(128); }'
+  + '  process.exit(code ?? 1);'
+  + '});';
+
+function macosAppBundlePath() {
+  if (process.platform !== "darwin" || !app.isPackaged) return null;
+  const bundle = path.resolve(process.execPath, "..", "..", "..");
+  return bundle.endsWith(".app") ? bundle : null;
+}
+
 // A sealed version's worker starts through the launcher, so its version guard
 // counts the attempt. An attempt that dies is retried by the recovery cycle
 // until the guard moves the pointer back or the recovery page takes over.
@@ -648,13 +719,23 @@ async function spawnManagedWorker(action) {
     return;
   }
   const env = { ...process.env, ...webPort.workerPortEnv(WEB_PORT_CHOICE), ...launch.env };
+  env.OPENPROGRAM_DESKTOP_MANAGED_UPDATES = "1";
   // The worker lists this App among the version store's users, so the last
   // uninstaller knows whether the store is still needed.
   if (app.isPackaged) env.OPENPROGRAM_APP_PATH = path.dirname(process.execPath);
+  const appBundle = macosAppBundlePath();
+  let command = launch.command;
+  let args = launch.args;
+  if (appBundle) {
+    env.OPENPROGRAM_RESPONSIBLE_APP = appBundle;
+    env.ELECTRON_RUN_AS_NODE = "1";
+    command = process.execPath;
+    args = ["-e", MACOS_WORKER_HOST_JS, "--", launch.command, ...launch.args];
+  }
   delete env.PYTHONHOME;
   if (!launch.env.PYTHONPATH) delete env.PYTHONPATH;
   const log = fs.openSync(launch.logFile, "a");
-  const child = spawn(launch.command, launch.args, {
+  const child = spawn(command, args, {
     detached: true,
     stdio: ["ignore", log, log],
     env,
@@ -681,6 +762,12 @@ function spawnWorker(action = "start") {
     return;
   }
   const env = { ...process.env, ...webPort.workerPortEnv(WEB_PORT_CHOICE) };
+  env.OPENPROGRAM_DESKTOP_MANAGED_UPDATES = "1";
+  const appBundle = macosAppBundlePath();
+  if (appBundle) {
+    env.OPENPROGRAM_RESPONSIBLE_APP = appBundle;
+    env.OPENPROGRAM_APP_PATH = path.dirname(process.execPath);
+  }
   delete env.PYTHONHOME;
   delete env.PYTHONPATH;
   let launch;
@@ -844,6 +931,27 @@ async function workerVersionSettled() {
   return true;
 }
 
+let permissionRestartChecked = false;
+async function restartWorkerForPermission(authenticatedUrl) {
+  if (permissionRestartChecked || process.platform !== "darwin") return false;
+  const token = ownerAuthTokenFromStartUrl(authenticatedUrl);
+  if (!token) return false;
+  const status = await readLocalJson(
+    new URL("/api/system/access/process-status", START_URL).toString(),
+    { Authorization: `Bearer ${token}` },
+  );
+  if (!status || typeof status !== "object") return false;
+  permissionRestartChecked = true;
+  const staleScreenCapture =
+    systemPreferences?.getMediaAccessStatus?.("screen") === "granted"
+    && status.screen_recording_in_process === false;
+  if (status.needs_permission_restart !== true && !staleScreenCapture) return false;
+  console.log("[desktop] restarting background worker to apply newly granted system permissions");
+  recoveryCoordinator.workerSpawned = true;
+  spawnWorker("restart");
+  return true;
+}
+
 async function resolveStartUrl() {
   if (followMovedWebPort()) return errorPageUrl();
   let workerWasReachable = false;
@@ -855,6 +963,7 @@ async function resolveStartUrl() {
       workerWasReachable = true;
       recoveryCoordinator.workerSpawned = false;
       if (await restartWorkerFromOtherVersion(authenticated)) return errorPageUrl();
+      if (await restartWorkerForPermission(authenticated)) return errorPageUrl();
       return authenticated;
     }
     if (portHeldBy !== null) {
@@ -1536,6 +1645,10 @@ function registerWebTabIpc() {
     const ctx = contextForMenuSender(event);
     if (ctx) resizeMenuOverlay(ctx, normalizedRendererBounds(event, size));
   });
+  ipcMain.handle("main-menu:initial-state", (event) => {
+    const ctx = contextForMenuSender(event);
+    return ctx?.mainMenuInitialState || null;
+  });
   ipcMain.on("main-menu:update-items", (event, items) => {
     const ctx = nativeMenuOwner(event);
     const view = ctx?.mainMenuView;
@@ -1732,21 +1845,24 @@ function registerWebTabIpc() {
     owner.record.actionCueReady = true;
     sendPendingCue(owner.record);
   });
-  ipcMain.handle("history:list", (_event, options) => {
+  ipcMain.handle("history:list", (event, options) => {
+    if (!contextForSender(event)) return [];
     try {
       return listHistory(browsingHistoryFile(), options || {});
     } catch (_error) {
       return [];
     }
   });
-  ipcMain.handle("history:delete", (_event, url, visitedAt) => {
+  ipcMain.handle("history:delete", (event, url, visitedAt) => {
+    if (!contextForSender(event)) return false;
     try {
       return deleteHistoryEntry(browsingHistoryFile(), url, visitedAt);
     } catch (_error) {
       return false;
     }
   });
-  ipcMain.handle("history:clear", () => {
+  ipcMain.handle("history:clear", (event) => {
+    if (!contextForSender(event)) return false;
     try {
       return clearHistory(browsingHistoryFile());
     } catch (_error) {
@@ -1899,7 +2015,8 @@ function registerWebTabIpc() {
     timers: { setTimeout, clearTimeout, setInterval, clearInterval },
   });
 
-  ipcMain.on("desktop:open-external", (_e, url) => {
+  ipcMain.on("desktop:open-external", (event, url) => {
+    if (!contextForSender(event)) return;
     try {
       const u = new URL(url);
       if (u.protocol === "http:" || u.protocol === "https:") shell.openExternal(url);
@@ -1907,9 +2024,21 @@ function registerWebTabIpc() {
       /* invalid url, ignore */
     }
   });
+  ipcMain.handle("system-access:relaunch", async (event) => {
+    if (!contextForSender(event)) return false;
+    if (shellContext?.stopWorker) {
+      await shellContext.stopWorker().catch(() => {});
+    } else if (process.platform === "darwin") {
+      spawnWorker("restart");
+    }
+    app.relaunch(shellContext?.relaunchOptions?.());
+    app.exit(0);
+    return true;
+  });
   // Renderer closed its last tab → close its window. macOS keeps the app
   // alive with no windows (see window-all-closed), so this never quits.
   ipcMain.on("window:close-self", (event) => {
+    if (!contextForSender(event)) return;
     BrowserWindow.fromWebContents(event.sender)?.close();
   });
   // Single-tab drag moves the whole window. The renderer sends absolute cursor
@@ -1917,6 +2046,7 @@ function registerWebTabIpc() {
   // process so it isn't starved by the macOS modal drag loop the way a
   // renderer's own frame math would be — and it never fights app-region.
   ipcMain.on("window:move-by", (event, dx, dy) => {
+    if (!contextForSender(event)) return;
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return;
     const [x, y] = win.getPosition();
@@ -2577,21 +2707,48 @@ const registerMainWindow = () => registerSingleMainWindow({
       ipcMain, shell, fs, path, platform: process.platform, contextForSender,
     });
     registerUpdateIpc();
+    const ownsPage = (event) => Boolean(contextForSender(event));
     require("./main/windows/pointer-follow").createPointerFollow({
-      ipcMain, screen: require("electron").screen, spawn: require("node:child_process").spawn,
+      ipcMain, screen: require("electron").screen, spawn: require("node:child_process").spawn, ownsPage,
     });
     registerAttentionIpc();
     require("./main/windows/recording-bar").createRecordingBar({
       BrowserWindow, ipcMain, path, screen: require("electron").screen,
-      uiOrigin: overlayUiOrigin,
+      uiOrigin: overlayUiOrigin, ownsPage,
     });
+    const requestScreenPermission = async () => {
+      try {
+        const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
+        const target = new URL("/api/system/access/guide", START_URL);
+        const mod = target.protocol === "https:" ? https : http;
+        const body = JSON.stringify({ capabilities: ["screen_recording"] });
+        await new Promise((resolve) => {
+          const req = mod.request(target, {
+            method: "POST",
+            timeout: 4000,
+            headers: {
+              "Content-Type": "application/json",
+              "Content-Length": Buffer.byteLength(body),
+              Origin: START_URL,
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+          }, (res) => { res.resume(); resolve(); });
+          req.on("timeout", () => { req.destroy(); resolve(); });
+          req.on("error", () => resolve());
+          req.end(body);
+        });
+      } catch (_error) { /* best effort */ }
+    };
     screenshots = require("./main/windows/screenshot").createScreenshot({
       app, BrowserWindow, Menu, ipcMain, clipboard, dialog, path, fs,
       globalShortcut: require("electron").globalShortcut,
       desktopCapturer: require("electron").desktopCapturer,
       screen: require("electron").screen,
       nativeImage: require("electron").nativeImage,
+      systemPreferences,
+      requestScreenPermission,
       uiOrigin: overlayUiOrigin,
+      ownsPage,
       fetchJson: async (route) => {
         const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
         return readLocalJson(new URL(route, START_URL).toString(), token ? { Authorization: `Bearer ${token}` } : {}, 4000);
@@ -2609,6 +2766,7 @@ const registerMainWindow = () => registerSingleMainWindow({
     });
     embeddedWindows = require("./main/windows/embedded-windows").createEmbeddedWindows({
       ipcMain, desktopCapturer: require("electron").desktopCapturer, screen: require("electron").screen,
+      systemPreferences, requestScreenPermission,
       contextForSender, platform: process.platform, pid: process.pid, setTimeout, clearTimeout,
     });
     require("./main/windows/pane-recording").createPaneRecording({

@@ -99,8 +99,10 @@ class CursorTurn:
         self.usage: dict = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
                             "provider_request_count": 0, "agent_iteration_count": 0, "context_tokens": 0}
         _, self.model_id = split_ref(getattr(req, "model_override", None))
+        from openprogram.runtime.harnesses.permissions import has_deny_rules
         from openprogram.runtime.permissions.modes import global_default_permission
-        self.force = str(getattr(req, "permission_mode", None) or global_default_permission()) == "bypass"
+        self.permission_mode = str(getattr(req, "permission_mode", None) or global_default_permission())
+        self.force = self.permission_mode == "bypass" and not has_deny_rules(req)
         self.chat_id: Optional[str] = None
         self.cwd: Optional[str] = None
         self.before: list[str] = []
@@ -172,6 +174,7 @@ class CursorTurn:
         return os.path.expanduser("~")
 
     def _text(self, note: Optional[str]) -> str:
+        from openprogram.runtime.harnesses.permissions import plan_mode_prefix
         from openprogram.state.authority import render_outside_input
         text = render_outside_input(self.req, self.req.user_text or "")
         images = [a for a in self.req.attachments or [] if isinstance(a, dict) and a.get("type") == "image"]
@@ -179,7 +182,8 @@ class CursorTurn:
             # Never dropped unsaid: the agent can tell the person it did not see them.
             text += (f"\n\n[{len(images)} attached image{'s' if len(images) > 1 else ''} could not be passed on "
                      f"to {LABEL}.]")
-        return f"{note}\n\n{text}" if note else text
+        parts = [p for p in (plan_mode_prefix(self.req), note, text) if p]
+        return "\n\n".join(parts)
 
     def _open(self, db, binary: str, *, start_over: bool = False) -> str:
         """The branch's chat (a new one when it has none, or ``start_over``), its folder, and

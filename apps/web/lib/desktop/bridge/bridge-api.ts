@@ -21,6 +21,8 @@ export interface DesktopBridge {
   selfUpdateCapture?(nonce: string): Promise<{ ok: boolean; reason?: string }>;
   /** One-time owner token after worker credential rotation. Never persisted. */
   refreshOwnerAuth?(): Promise<string | null>;
+  /** Restart the desktop shell and worker so new OS TCC permissions apply immediately. */
+  relaunchForPermissions?(): Promise<boolean>;
   /** Update-triggered original-session recovery; absent in older shells. */
   selfUpdateReopen?: {
     getState(): Promise<DesktopReopenState | null>;

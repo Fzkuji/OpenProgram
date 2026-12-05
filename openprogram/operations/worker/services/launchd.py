@@ -82,6 +82,11 @@ def _previous_environment() -> dict[str, str]:
 
 
 def _build_plist(environ: dict[str, str] | None = None) -> dict[str, Any]:
+    from openprogram.host.system_access.macos_identity import (
+        bundle_info,
+        desktop_app_bundle,
+        wrap_with_desktop_app_host,
+    )
     from openprogram.operations.worker.lifecycle import _detached_worker_command
     from openprogram.operations.worker.services.systemd import _service_environment
 
@@ -95,9 +100,11 @@ def _build_plist(environ: dict[str, str] | None = None) -> dict[str, Any]:
             environment["OPENPROGRAM_APP_PATH"] = app_path
     environment.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
     environment["HOME"] = str(Path.home())
-    return {
+    command, extra_env = wrap_with_desktop_app_host(_detached_worker_command(), environ=environment)
+    environment.update(extra_env)
+    plist: dict[str, Any] = {
         "Label": _label(),
-        "ProgramArguments": _detached_worker_command(),
+        "ProgramArguments": command,
         "EnvironmentVariables": environment,
         "WorkingDirectory": str(Path.home()),
         "RunAtLoad": True,
@@ -109,6 +116,12 @@ def _build_plist(environ: dict[str, str] | None = None) -> dict[str, Any]:
         "StandardOutPath": log,
         "StandardErrorPath": log,
     }
+    bundle = desktop_app_bundle(environ=environment)
+    if bundle is not None:
+        info = bundle_info(bundle)
+        if info.get("bundle_id"):
+            plist["AssociatedBundleIdentifiers"] = [info["bundle_id"]]
+    return plist
 
 
 def started_by_launchd() -> bool:

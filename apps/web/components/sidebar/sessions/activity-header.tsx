@@ -22,8 +22,8 @@ import { toggleActivityView, useRecentsView } from "@/lib/prefs/recents-view";
 import { anyNeedsInput } from "./activity";
 import type { LegacyConv } from "./helpers";
 
-// The Recents filter button's box, so the two sit as a pair.
-const BUTTON =
+// The Recents header action button's box, shared across search, Activity bell and filter.
+export const HEADER_ACTION_BUTTON =
   "relative flex size-(--ui-button-h-xs) items-center justify-center rounded-sm" +
   " transition-colors hover:bg-bg-hover outline-none";
 
@@ -54,7 +54,7 @@ export function ActivityBell() {
       }}
       onMouseEnter={() => iconRef.current?.startAnimation?.()}
       onMouseLeave={() => iconRef.current?.stopAnimation?.()}
-      className={BUTTON + (on ? " bg-bg-hover text-text-secondary" : " text-text-muted")}
+      className={HEADER_ACTION_BUTTON + (on ? " bg-bg-hover text-text-secondary" : " text-text-muted")}
     >
       <BellIcon ref={iconRef} size={20} aria-hidden="true" />
       {waiting ? (
@@ -78,7 +78,7 @@ export function ActivityMenu({ unread, onMarkAllRead }: { unread: number; onMark
           type="button"
           aria-label={text("Activity options", "动态选项")}
           onClick={(event) => event.stopPropagation()}
-          className={BUTTON + (open ? " bg-bg-hover text-text-secondary" : " text-text-muted")}
+          className={HEADER_ACTION_BUTTON + (open ? " bg-bg-hover text-text-secondary" : " text-text-muted")}
         >
           <MoreHorizontal size={16} aria-hidden="true" />
         </button>

@@ -4,6 +4,8 @@ import Security
 
 /// A computer this phone is paired with. The credential is not here: it lives in the Keychain.
 struct Computer: Codable, Identifiable, Equatable {
+    static let demoID = "demo"
+
     /// The device id the computer gave this phone when it paired.
     let id: String
     var name: String
@@ -130,6 +132,12 @@ final class ComputerStore: ObservableObject {
     // MARK: Choosing and forgetting
 
     func select(_ id: String) {
+        // The one in use until now was last used now.
+        let now = Date().timeIntervalSince1970
+        if let before = currentID {
+            defaults.set(now, forKey: "used.v1." + before)
+        }
+        defaults.set(now, forKey: "used.v1." + id)
         currentID = id
         address = defaults.string(forKey: "address.v1." + id)
         save()
@@ -139,6 +147,7 @@ final class ComputerStore: ObservableObject {
     /// The computer refused this phone (revoked), or the user removed it.
     func forget(_ id: String) {
         Keychain.remove(for: id)
+        defaults.removeObject(forKey: "used.v1." + id)
         computers.removeAll { $0.id == id }
         if currentID == id {
             currentID = computers.first?.id
@@ -148,7 +157,24 @@ final class ComputerStore: ObservableObject {
         connect()
     }
 
+    func enterDemoMode() {
+        let demo = Computer(id: Computer.demoID, name: "OpenProgram Demo", addresses: [])
+        computers.removeAll { $0.id == Computer.demoID }
+        computers.append(demo)
+        select(Computer.demoID)
+    }
+
+    func exitDemoMode() {
+        forget(Computer.demoID)
+    }
+
     func credential(for id: String) -> String? { Keychain.get(for: id) }
+
+    /// When a computer was last the one in use.
+    func lastUsed(_ id: String) -> Date? {
+        let stamp = defaults.double(forKey: "used.v1." + id)
+        return stamp > 0 ? Date(timeIntervalSince1970: stamp) : nil
+    }
 
     private func save() {
         defaults.set(try? JSONEncoder().encode(computers), forKey: "computers.v1")
@@ -161,7 +187,7 @@ final class ComputerStore: ObservableObject {
     /// Called at start, when the network changes and when the app comes back.
     func connect() {
         probing?.cancel()
-        guard let computer = current, let token = credential(for: computer.id) else { return }
+        guard let computer = current, computer.id != Computer.demoID, let token = credential(for: computer.id) else { return }
         probing = Task { [weak self] in
             while !Task.isCancelled {
                 switch await Self.firstAnswering(computer.addresses, token: token) {

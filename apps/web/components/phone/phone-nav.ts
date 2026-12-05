@@ -9,10 +9,7 @@
  * one page back.
  */
 
-import { useSessionHistory } from "@/lib/chat/history/session-history";
-import { useSessionStore } from "@/lib/session-store";
 import { openSession } from "@/lib/tabs/navigation/open-session";
-import { preloadSession, sessionHeld } from "@/lib/tabs/navigation/preload-session";
 
 /** `step`: one step of the transcript a tap opened, which the desktop
  *  shows in the right panel's Details. */
@@ -29,38 +26,12 @@ export function openDetails(sessionId: string, page?: DetailsPage): void {
 
 export { goBack } from "./phone-router";
 
-let opening: { id: string; stop: () => void } | null = null;
-
 /**
- * Open a conversation once its messages are here, waiting at most
- * `OPEN_WAIT_MS`. The page slides in only after that: opened at once, a
- * chat the phone had not read yet slid in as an empty New chat (its
- * placeholder, its default model) and turned into the conversation a
- * moment later, which read as the page jumping. A chat already read opens
- * at once.
+ * Open a conversation. Its page is pushed at once and slides in when its
+ * messages have drawn (phone-router.ts whenDrawn), so the read of a chat
+ * the phone does not hold yet and the page's first draw share one wait,
+ * and the page never slides in as an empty New chat.
  */
-const OPEN_WAIT_MS = 700;
 export function openSessionWhenReady(sessionId: string): void {
-  if (opening?.id === sessionId) return;
-  opening?.stop();
-  if (sessionHeld(sessionId)) { openSession(sessionId); return; }
-  preloadSession(sessionId);
-  let done = false;
-  const finish = () => {
-    if (done) return;
-    stop();
-    openSession(sessionId);
-  };
-  const check = () => { if (sessionHeld(sessionId)) finish(); };
-  const offStore = useSessionStore.subscribe(check);
-  const offHistory = useSessionHistory.subscribe(check);
-  const timer = window.setTimeout(finish, OPEN_WAIT_MS);
-  const stop = () => {
-    done = true;
-    offStore();
-    offHistory();
-    window.clearTimeout(timer);
-    if (opening?.id === sessionId) opening = null;
-  };
-  opening = { id: sessionId, stop };
+  openSession(sessionId);
 }

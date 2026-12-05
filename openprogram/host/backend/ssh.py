@@ -60,9 +60,11 @@ class SshBackend(Backend):
         start = cwd or self.workdir
         if not start:
             return command
-        # A leading ~ must reach the remote shell unquoted to expand there.
-        if start == "~" or start.startswith("~/"):
-            quoted = "~" + (shlex.quote(start[1:]) if len(start) > 1 else "")
+        # A leading ~ must reach the remote shell unquoted to expand in POSIX sh/bash and zsh.
+        if start == "~":
+            quoted = "~"
+        elif start.startswith("~/"):
+            quoted = "~/" + shlex.quote(start[2:])
         else:
             quoted = shlex.quote(start)
         return f"cd {quoted} && {command}"

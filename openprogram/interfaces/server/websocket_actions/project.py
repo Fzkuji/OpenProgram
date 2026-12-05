@@ -804,41 +804,49 @@ async def handle_project_operation(ws, cmd: dict):
                 _worktree_cancels.pop(project_id, None)
             result.update(ok=True, project=_project_dict(project))
         elif action == "archive_project_chats":
+            import time as _time
+            from openprogram.interfaces.server.websocket_actions.session.batch import (
+                archive_sessions_batch,
+                select_stale_candidates,
+            )
             from openprogram.runtime.context.session_database import default_db
+
             db = default_db()
             project = projects.get_project(project_id)
-            archived = []
-            result["session_ids"] = archived
             session_ids = list(project.session_ids)
             if project.is_default:
                 claimed = {sid for p in projects.list_projects() for sid in p.session_ids}
                 session_ids.extend(row["id"] for row in db.list_sessions(limit=100_000, include_archived=True)
                                    if row.get("id") and row["id"] not in claimed)
-            def archive(sid):
-                # Under the conversation's lock: run in its lane.
-                row = db.get_session(sid)
-                if not row:
-                    return None
-                was = bool(row.get("archived"))
-                db.update_session(sid, archived=True)
-                return was
 
-            for sid in session_ids:
-                was_archived = await run_for_conversation(sid, archive, sid)
-                if was_archived is None:
-                    continue
-                archived.append(sid)
-                if not was_archived:
-                    from openprogram.runtime.conversation.always_on.runtime import archive_changed
-                    from openprogram.runtime.harnesses.archive_sync import schedule_sync
-                    await asyncio.to_thread(archive_changed, sid, True)
-                    await run_for_conversation(sid, schedule_sync, sid, True)
-                from openprogram.programs.applications.browser.tabs import close_conversation_tabs_soon
-                close_conversation_tabs_soon(sid)
-                with server._sessions_lock:
-                    if sid in server._sessions:
-                        server._sessions[sid]["archived"] = True
-                server._broadcast(json.dumps({"type": "session_updated", "data": {"id": sid, "archived": True}}))
+            older_than_days = cmd.get("older_than_days")
+            if older_than_days is not None:
+                days = max(1, int(older_than_days))
+                cutoff_ts = _time.time() - days * 86400.0
+                scoped_rows = [
+                    r for r in db.list_sessions(limit=100_000, include_archived=False)
+                    if r.get("id") in set(session_ids)
+                ]
+                with server._running_tasks_lock:
+                    running_ids = {sid for sid in server._running_tasks if sid}
+                session_ids, _ = select_stale_candidates(
+                    scoped_rows,
+                    cutoff_ts=cutoff_ts,
+                    running_ids=running_ids,
+                    current_session_id=cmd.get("current_session_id") or None,
+                )
+
+            archived: list[str] = []
+            result["session_ids"] = archived
+            await archive_sessions_batch(
+                session_ids,
+                archived=True,
+                sync_external=True,
+                project_id=project_id,
+                emit_projects_changed=False,
+                raise_on_error=True,
+                completed_ids=archived,
+            )
             result["ok"] = True
         else:
             raise ValueError("unknown project operation")

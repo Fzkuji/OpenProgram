@@ -7,8 +7,8 @@
  * button asks what the device is and then one thing (``devices/add-device-dialog``);
  * Open this computer from switches the ways in (``devices/access-section``).
  *
- * This computer's row opens what OpenProgram may use on it, and whether
- * paired devices may operate it (``devices/this-computer-dialog``). Each
+ * This computer's row opens the unified Settings -> Permissions page
+ * (``settings/permissions``), where OS grants and paired-device access live. Each
  * other row's menu edits, tests,
  * switches off or removes a computer, or renames or revokes a phone.
  * Same registry as ``openprogram machines``; every change is broadcast so
@@ -53,7 +53,8 @@ import { AccessSection, useWays } from "./devices/access-section";
 import { AddDeviceDialog } from "./devices/add-device-dialog";
 import { machineRequest, readPairedDevices, TEST_WAIT_MS, type PairedDevice, type Text } from "./devices/device-requests";
 import { ManualDeviceDialog } from "./devices/manual-device-dialog";
-import { permissionsReady, switchable, ThisComputerDialog } from "./devices/this-computer-dialog";
+import { openPermissionsSettings } from "@/lib/access/open-permissions-settings";
+import { permissionsReady, switchable } from "./devices/this-computer-dialog";
 
 function summary(machine: MachineInfo, kinds: ReturnType<typeof useMachines.getState>["kinds"], locale: string, text: Text): string {
   if (machine.id === LOCAL_ID) return text("Runs your conversations", "运行你的对话");
@@ -105,7 +106,6 @@ export function MachinesSettings() {
   const [status, setStatus] = useState<Record<string, { ok: boolean; msg: string }>>({});
   const [adding, setAdding] = useState(false);
   const [manual, setManual] = useState<MachineInfo | null | undefined>(undefined);
-  const [thisComputer, setThisComputer] = useState(false);
   const [renaming, setRenaming] = useState<{ id: string; label: string } | null>(null);
   const lang = locale === "zh" ? "zh" : "en";
 
@@ -212,7 +212,7 @@ export function MachinesSettings() {
                 key={machine.id}
                 className={`${styles.row} ${local ? "cursor-pointer" : ""}`}
                 data-machine={machine.id}
-                onClick={local ? () => setThisComputer(true) : undefined}
+                onClick={local ? () => openPermissionsSettings({ capabilities: [], returnTo: "/settings/machines", source: "devices" }) : undefined}
               >
                 <MachineIcon machine={machine} size={20} />
                 <div className={`${styles.label} min-w-0 flex-1`}>
@@ -314,7 +314,6 @@ export function MachinesSettings() {
         />
       ) : null}
       {manual !== undefined ? <ManualDeviceDialog machine={manual} onClose={() => setManual(undefined)} /> : null}
-      {thisComputer ? <ThisComputerDialog onClose={() => setThisComputer(false)} /> : null}
     </SettingsPage>
   );
 }

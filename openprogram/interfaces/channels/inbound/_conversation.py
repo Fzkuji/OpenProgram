@@ -565,6 +565,14 @@ def _run_turn_core(
         peer=peer,
         user_display=user_display or str(peer_id),
     )
+    if meta and meta.get("archived"):
+        try:
+            from openprogram.runtime import interface_link
+
+            if interface_link.auto_unarchive_session(session_key):
+                interface_link.broadcast_session_upsert(session_key)
+        except Exception:
+            _log.debug("inbound auto-unarchive failed for %s", session_key, exc_info=True)
 
     # ---- run config 加载 (permission/tools/effort) ---------------------
     from openprogram.runtime.conversation.session_settings.session_config import load_session_run_config

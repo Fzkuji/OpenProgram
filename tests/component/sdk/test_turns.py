@@ -43,7 +43,7 @@ def test_a_tool_call_and_its_result_arrive_as_events(worker):
 
     async def go():
         async with AsyncOpenProgram(url=worker.url, token=worker.token) as op:
-            turn = await op.session().send("look it up")
+            turn = await op.session().send("look it up", permission_mode="bypass")
             events = [event async for event in turn]
             return events, await turn.result()
 

@@ -184,6 +184,7 @@ class BranchesOperations:
                     idx.meta = meta
                     idx.head_id = head_id
                 session_log.write_meta(meta)
+        self._mark_search_dirty(session_id)
 
 
 
@@ -299,6 +300,7 @@ class BranchesOperations:
                     if updated.get("agent_id") != durable.get("agent_id"):
                         self._update_index_entry(session_id, agent_id=updated.get("agent_id"))
                         self._schedule_index_flush()
+                    self._mark_search_dirty(session_id)
                     return True
                 finally:
                     pass

@@ -1,5 +1,5 @@
 <title>Unified system access</title>
-<meta name="description" content="The host capability registry: report, explicit requests, operation waits, identity and recovery.">
+<meta name="description" content="The host capability registry: report, explicit requests, operation waits, unified identity and recovery.">
 <h1>Unified system access</h1>
 <p>A host capability boundary, separate from model tool approval, workspace permission rules, account credentials and provider authorization. A status read never opens a native prompt. A model or remote client cannot grant an operating-system capability.</p>
 
@@ -7,15 +7,15 @@
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">id</code></th><th scope="col"><code translate="no">subject</code></th><th scope="col"><code translate="no">request_mode</code></th><th scope="col">Scope</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">screen_recording</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td>Screen &amp; System Audio Recording; <code translate="no">computer_use:desktop</code></td></tr>
-<tr><th scope="row"><code translate="no">accessibility</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td><code translate="no">computer_use:desktop</code></td></tr>
+<tr><th scope="row"><code translate="no">screen_recording</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td>Screen &amp; System Audio Recording; <code translate="no">computer_use:desktop</code></td></tr>
+<tr><th scope="row"><code translate="no">accessibility</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td><code translate="no">computer_use:desktop</code></td></tr>
 <tr><th scope="row"><code translate="no">apple_events</code></th><td><code translate="no">target_app</code></td><td><code translate="no">targeted</code></td><td>Per target application</td></tr>
-<tr><th scope="row"><code translate="no">calendar</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td>EventKit category consent</td></tr>
-<tr><th scope="row"><code translate="no">reminders</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td>EventKit category consent</td></tr>
+<tr><th scope="row"><code translate="no">calendar</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td>EventKit category consent</td></tr>
+<tr><th scope="row"><code translate="no">reminders</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td>EventKit category consent</td></tr>
 <tr><th scope="row"><code translate="no">file_read</code></th><td><code translate="no">user_selected_path</code></td><td><code translate="no">operation</code></td><td>Selected path or security-scoped bookmark</td></tr>
 <tr><th scope="row"><code translate="no">file_write</code></th><td><code translate="no">user_selected_path</code></td><td><code translate="no">operation</code></td><td>Selected path or security-scoped bookmark</td></tr>
-<tr><th scope="row"><code translate="no">microphone</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td>Only operations that use it</td></tr>
-<tr><th scope="row"><code translate="no">camera</code></th><td><code translate="no">runtime</code></td><td><code translate="no">native</code></td><td>Only operations that use it</td></tr>
+<tr><th scope="row"><code translate="no">microphone</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td>macOS native; Windows <code translate="no">settings</code> (ConsentStore); Linux backend check</td></tr>
+<tr><th scope="row"><code translate="no">camera</code></th><td><code translate="no">containing_app</code></td><td><code translate="no">native</code></td><td>macOS native; Windows <code translate="no">settings</code> (ConsentStore); Linux <code translate="no">/dev/video*</code> check</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">openprogram.host.system_access</code> owns the immutable registry. Report, CLI and TUI doctor, HTTP setup, Web settings, wait manifests, package usage descriptions, entitlements, GUI preflight and tests all consume it. Validated at import; package declarations are checked against the ids in build tests.</p>
@@ -25,7 +25,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">subject</code></th><td>Identity the platform checks: <code translate="no">runtime</code>, <code translate="no">containing_app</code>, <code translate="no">target_app</code>, <code translate="no">user_selected_path</code>, <code translate="no">provider_session</code></td></tr>
+<tr><th scope="row"><code translate="no">subject</code></th><td>Identity the platform checks: <code translate="no">containing_app</code>, <code translate="no">runtime</code>, <code translate="no">target_app</code>, <code translate="no">user_selected_path</code>, <code translate="no">provider_session</code></td></tr>
 <tr><th scope="row"><code translate="no">check</code></th><td>Non-prompting probe returning a status below</td></tr>
 <tr><th scope="row"><code translate="no">request_mode</code></th><td><code translate="no">native</code>: OS request. <code translate="no">settings</code>: settings only. <code translate="no">targeted</code>: a target application is required. <code translate="no">operation</code>: only the real operation verifies it. <code translate="no">none</code>: no request API</td></tr>
 <tr><th scope="row"><code translate="no">settings</code></th><td>Fixed capability-specific System Settings URL or instruction; opened only after the owner clicks</td></tr>
@@ -41,7 +41,7 @@
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">granted</code></th><td>The named executor passed a fresh check</td></tr>
-<tr><th scope="row"><code translate="no">not_granted</code></th><td>The check completed and macOS says absent</td></tr>
+<tr><th scope="row"><code translate="no">not_granted</code></th><td>The check completed and the operating system says absent</td></tr>
 <tr><th scope="row"><code translate="no">unknown</code></th><td>Check failed, timed out or could not prove identity. Not a denial</td></tr>
 <tr><th scope="row"><code translate="no">unavailable</code></th><td>Dependency or native API is missing</td></tr>
 <tr><th scope="row"><code translate="no">unsupported</code></th><td>No implementation on this platform or backend</td></tr>
@@ -50,29 +50,31 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Endpoint</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">GET /api/system/access</code></th><td>Report (schema 2): platform, host, executing identity, timestamp, rows with id, category, status, detail, instruction, request mode, settings availability, operations, recovery metadata</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/system/access</code></th><td>Report (schema 2): platform, host, executing identity, <code translate="no">process_restart_required</code>, timestamp, rows with id, category, status, <code translate="no">restart_required</code>, detail, instruction, request mode, settings availability, operations, recovery metadata</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/system/access/waits</code></th><td>Open waits, with the same ids and schema</td></tr>
-<tr><th scope="row"><code translate="no">POST /api/system/access/setup</code></th><td>Owner and loopback only. Requests every registered native runtime capability, one consolidated report</td></tr>
-<tr><th scope="row"><code translate="no">POST /api/system/access/guide</code></th><td>Owner and loopback only. Body <code translate="no">{"capabilities": [id, ...]}</code>. Takes each missing one in order in the background: a dialog capability gets macOS's dialog, a list capability its pane and the drag guide. Returns <code translate="no">{"ok": true, "started": [ids]}</code>; off macOS <code translate="no">started</code> is empty; an unknown id is a 400</td></tr>
-<tr><th scope="row"><code translate="no">POST /api/system/access/{id}</code></th><td>Per-row: recheck, optional native request, fresh row. <code translate="no">open_settings=true</code> only opens the destination (with the drag guide for a list capability) and never claims a grant</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/system/access/setup</code></th><td>Owner and loopback only. Requests every registered native capability in dependency order (or opens Windows Privacy Settings), returning one consolidated report</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/system/access/guide</code></th><td>Owner and loopback only. Body <code translate="no">{"capabilities": [id, ...]}</code>. Ordered via <code translate="no">ordered_setup_capabilities</code> (dialogs first, <code translate="no">accessibility</code> next, <code translate="no">screen_recording</code> last): a dialog capability gets macOS's dialog, a list capability its pane and the drag guide. Returns <code translate="no">{"ok": true, "started": [ids]}</code>; off macOS <code translate="no">started</code> is empty; an unknown id is a 400</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/system/access/{id}</code></th><td>Per-row: recheck, optional native request, fresh row. <code translate="no">open_settings=true</code> only opens the destination (with the drag guide on macOS or <code translate="no">ms-settings:</code> on Windows) and never claims a grant</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/system/access/process-status</code></th><td>Authenticated worker-token check returning <code translate="no">needs_permission_restart</code> and <code translate="no">screen_recording_in_process</code> so the relaunched desktop shell sees stale background Screen Recording tokens immediately</td></tr>
 </tbody>
 </table>
-<p class="note">Responses are no-store and hold no secrets. The first two rows keep the old <code translate="no">screen_recording</code> and <code translate="no">accessibility</code> wire shape; old receipts are read with the legacy shape. An unknown id is a client error and opens nothing. Permission rules, Auto mode, profiles, Workers and ports are unaffected.</p>
+<p class="note">Responses are no-store and hold no secrets. The first two rows keep the old <code translate="no">screen_recording</code> and <code translate="no">accessibility</code> wire shape; old receipts (including legacy <code translate="no">ai.openprogram.runtime</code> receipts) are read with compatibility rules. An unknown id is a client error and opens nothing. Permission rules, Auto mode, profiles, Workers and ports are unaffected.</p>
 
 <h2 id="flow">First run and operations</h2>
 <ol>
-<li>Web settings shows the registry by product area, why each is needed, and one read-only check per page load.</li>
-<li>The user chooses “Set up all OpenProgram access” or a row's “Request authorization” / “Open System Settings”. Page mount, reconnect, polling, history replay and model output never send a request; the one automatic action is the settings guide when a tool's wait opens.</li>
-<li>The backend serializes one native request per executor, using the named runtime, then checks afresh. macOS may still show separate dialogs; the UI reports each result.</li>
-<li>Before an operation, the Worker runs one fresh report and creates a durable <code translate="no">system_access</code> wait only for missing required capabilities. The tool says which operation a call needs: for <code translate="no">computer_use</code> the target's provider answers, through the source the runtime installs with <code translate="no">register_operation_source</code>, so the host names no target. Listing applications or displays, browser targets and other machines need nothing.</li>
-<li>The conversation shows the wait as one line: the panes as System Settings names them (<code translate="no">settings_label</code>, <code translate="no">settings_label_zh</code>), the application the step works in (the wait's <code translate="no">target_app</code>), and one Allow button that starts the guide for every missing capability. A viewer on another computer gets the line without the button.</li>
-<li>Returning to the app triggers a read-only refresh. A grant resolves the wait through Worker reconciliation and continues the same execution from its checkpoint: no fake answer, retry or new execution.</li>
+<li>Web settings (“This computer”) shows the registry, why each permission is needed, cross-platform Windows/Linux statuses, a consolidated “Turn on all” action when multiple grants are missing, and a one-click “Restart OpenProgram” notice when Screen Recording needs a restart.</li>
+<li>On macOS desktop, first-run onboarding (<code translate="no">FirstRunPermissions</code>) checks a <code translate="no">localStorage</code> flag synchronously, runs one deferred read-only check, and lets users authorize all missing permissions in one pass or defer. Page mount, reconnect, polling, history replay and model output never send a native request; only user clicks (or the wait guide) open prompts or Settings.</li>
+<li>On macOS, setup orders dialog permissions (<code translate="no">calendar</code>, <code translate="no">reminders</code>, <code translate="no">microphone</code>, <code translate="no">camera</code>) before <code translate="no">accessibility</code> and puts <code translate="no">screen_recording</code> last so a macOS “Quit &amp; Reopen” prompt happens once at the end rather than interrupting earlier grants.</li>
+<li>Because macOS Screen Recording uses a per-process TCC token acquired at launch, a fresh grant in TCC while the worker is running flags <code translate="no">restart_required</code> / <code translate="no">process_restart_required</code>. The wait store refuses to resolve <code translate="no">system_access</code> waits into a stale worker and schedules a worker restart; on shell relaunch, Electron's <code translate="no">restartWorkerForPermission()</code> also restarts any running worker whose <code translate="no">screen_recording_in_process</code> is still <code translate="no">false</code>.</li>
+<li>Before an operation, the Worker runs one fresh report and creates a durable <code translate="no">system_access</code> wait only for missing required capabilities. The tool says which operation a call needs through <code translate="no">register_operation_source</code>. Listing applications or displays, browser targets and other machines need nothing.</li>
+<li>On iOS, localized usage descriptions (<code translate="no">zh-Hans.lproj/InfoPlist.strings</code>), camera authorization preflight during QR pairing, dedicated <code translate="no">system_access</code> wait cards explaining computer-side authorization, and an on-device permissions section in settings keep mobile and desktop permission UX consistent.</li>
 </ol>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">During a turn</th><th scope="col">Report</th></tr></thead>
 <tbody>
 <tr><th scope="row">Capabilities found granted</th><td>Not reported again for later steps; a report starts a process, about 0.4 s</td></tr>
 <tr><th scope="row">A capability is missing</th><td>Every step reports, so a grant is seen at once</td></tr>
+<tr><th scope="row">Screen Recording granted mid-wait</th><td><code translate="no">restart_required</code> keeps the wait open and restarts the worker before resuming the checkpoint</td></tr>
 <tr><th scope="row">A grant withdrawn mid-turn</th><td>The desktop backend fails the step and names the setting; the next turn reports again</td></tr>
 <tr><th scope="row">Nobody can answer the wait</th><td>The call fails with <code translate="no">PERMISSION_MISSING:</code>, the missing grants and where to give them, so the model can tell the user</td></tr>
 </tbody>
@@ -80,7 +82,7 @@
 
 <h2 id="settings-guide">System Settings guide</h2>
 <p>Screen Recording and Accessibility (registry flag <code translate="no">settings_list</code>, row field <code translate="no">settings_guide</code>) have no dialog that grants them: the grant is a switch in a list of applications in System Settings, and opening the pane alone leaves the user hunting for the right entry.</p>
-<p>OpenAI's Codex Computer Use solves this with a small accessory window pinned to the System Settings window (its classes <code translate="no">SystemSettingsAccessoryWindow</code>, <code translate="no">DraggableApplicationView</code>, <code translate="no">DragHintView</code>). OpenProgram copies it.</p>
+<p>OpenAI's Codex Computer Use solves this with a small accessory window pinned to the System Settings window (<code translate="no">SystemSettingsAccessoryWindow</code>, <code translate="no">DraggableApplicationView</code>, <code translate="no">DragHintView</code>). OpenProgram mirrors it using the containing desktop app bundle (<code translate="no">/Applications/OpenProgram.app</code> or <code translate="no">/Applications/OpenProgram Dev.app</code>) as both the TCC subject and the dragged icon.</p>
 <figure>
 <svg viewBox="0 0 520 250" role="img" aria-label="The guide panel sits just below the System Settings window; the user drags the app icon up into the list">
 <rect x="70" y="10" width="380" height="170" rx="10" fill="none" stroke="currentColor" opacity=".5"/>
@@ -102,31 +104,29 @@
 <tbody>
 <tr><th scope="row">Pane</th><td>The exact Privacy pane opens (<code translate="no">Privacy_ScreenCapture</code>, <code translate="no">Privacy_Accessibility</code>)</td></tr>
 <tr><th scope="row">Window</th><td>A borderless non-activating floating panel, centred just below the System Settings window, or over its bottom edge when the screen has no room below. It follows the window on a 0.2 s timer and hides while the window is off screen. System Settings is found with <code translate="no">CGWindowListCopyWindowInfo</code> by the pid of <code translate="no">com.apple.systempreferences</code></td></tr>
-<tr><th scope="row">Icon</th><td>The runtime app's icon, an <code translate="no">NSDraggingSource</code> that drags the app's file URL into the list. Line two says to turn the switch on when the app is already listed</td></tr>
-<tr><th scope="row">Identity</th><td>A short-lived helper process the worker starts (<code translate="no">openprogram.host.system_access.guide</code>), so macOS attributes its checks to the worker's application. The helper is a plain interpreter (the runtime launcher would count each helper as a start of the version), so the worker hands it its own application bundle in <code translate="no">OPENPROGRAM_GRANTED_APP</code>: that bundle is the icon. A worker outside an application bundle opens the pane only</td></tr>
-<tr><th scope="row">Closes</th><td>On the grant (a fresh check every 1.5 s), the × button, System Settings closing, or after 10 minutes. On a grant the next missing capability of the batch starts; any other close ends the batch</td></tr>
-<tr><th scope="row">Batch</th><td>One guide at a time; a newer request replaces the running one. Dialog capabilities (Calendar, Reminders, Microphone, Camera) keep macOS's own dialog and get no guide</td></tr>
+<tr><th scope="row">Icon</th><td>The containing desktop app's icon (<code translate="no">/Applications/OpenProgram.app</code> or <code translate="no">OpenProgram Dev.app</code>), an <code translate="no">NSDraggingSource</code> that drags the app's file URL into the list. Line two says to turn the switch on when the app is already listed</td></tr>
+<tr><th scope="row">Identity</th><td>A short-lived helper process the worker starts (<code translate="no">openprogram.host.system_access.guide</code>) under the wrapped desktop host, so macOS attributes its checks directly to <code translate="no">ai.openprogram.desktop</code> (or <code translate="no">ai.openprogram.desktop.dev</code>) and receives the matching containing app via <code translate="no">OPENPROGRAM_GRANTED_APP</code></td></tr>
+<tr><th scope="row">Closes</th><td>On the grant (a fresh check every 0.75 s), the × button, System Settings closing, or after 10 minutes. On a grant of <code translate="no">screen_recording</code> with a stale in-process token, triggers worker restart; any other close ends the batch</td></tr>
+<tr><th scope="row">Batch</th><td>One guide at a time; a newer request replaces the running one. Dialog capabilities (Calendar, Reminders, Microphone, Camera) run first with macOS's own dialog; list capabilities follow with <code translate="no">screen_recording</code> last</td></tr>
 </tbody>
 </table>
-<p>The explicit flows use it: <code translate="no">POST /api/system/access/guide</code>, <code translate="no">open_settings=true</code> and “Set up all OpenProgram access”. When a tool's <code translate="no">system_access</code> wait opens, the guide starts by itself, once per wait, at the first missing list capability and goes on through the rest; the task waits on the durable wait and resumes when reconciliation sees the grant.</p>
-<p>The guide opens a page and a window; it never requests or claims a grant.</p>
+<p>The guide opens a page and a window; it never claims a grant silently.</p>
 
 <h2 id="identity-and-recovery">Identity and recovery</h2>
 <ul>
-<li>macOS attributes a process's privacy checks to its responsible process, by default the application that started it. A worker started from a terminal, an editor or another agent would be checked against that caller's grants, and switching OpenProgram on would change nothing.</li>
-<li>So the worker is its own responsible process however it starts: launchd starts the service that way, and a detached start (<code translate="no">openprogram worker start</code>) disclaims the caller's responsibility (<code translate="no">responsibility_spawnattrs_setdisclaim</code>).</li>
-<li>macOS checks and requests run through the signed runtime bundle <code translate="no">ai.openprogram.runtime</code>. A source checkout may fall back to its development interpreter. An installed App never registers a bare <code translate="no">python3</code>; anonymous <code translate="no">python3</code>, <code translate="no">node</code> and stale cache paths are not identities.</li>
+<li>macOS attributes a process's privacy checks to its responsible process (its Apple <code translate="no">AUTHREQ_SUBJECT</code> in <code translate="no">tccd</code>). Historically, a worker inside <code translate="no">~/.openprogram/runtime/identity/OpenProgram.app</code> (<code translate="no">ai.openprogram.runtime</code>) caused TCC checks to go to <code translate="no">ai.openprogram.desktop</code> when launched from Electron while the guide dragged <code translate="no">ai.openprogram.runtime</code> — producing duplicate entries in System Settings, broken Quit &amp; Reopen events, and unreadable screens.</li>
+<li>Now (<code translate="no">openprogram.host.system_access.macos_identity</code>), every launch path (Electron <code translate="no">spawnManagedWorker</code>, <code translate="no">launchd</code> plists with <code translate="no">AssociatedBundleIdentifiers</code>, and detached <code translate="no">spawn_detached</code>) wraps the worker through <code translate="no">&lt;DesktopApp&gt;/Contents/MacOS/OpenProgram -e WORKER_HOST_JS -- ...</code> with <code translate="no">ELECTRON_RUN_AS_NODE=1</code> and <code translate="no">OPENPROGRAM_RESPONSIBLE_APP</code>. Running as Node gives every worker and probe child the single containing app TCC identity (<code translate="no">ai.openprogram.desktop</code> for stable, <code translate="no">ai.openprogram.desktop.dev</code> for Dev) without registering a duplicate GUI <code translate="no">NSRunningApplication</code>.</li>
+<li>Because the containing desktop app's designated requirement is certificate/Team-ID-based rather than hash-pinned (<code translate="no">P7U5M4PX5L</code> or <code translate="no">OpenProgram Local Development</code>), TCC grants persist unchanged across runtime updates, builds, and reinstalls.</li>
 <li>Status reads, startup reconciliation, retries and duplicate events never run <code translate="no">tccutil</code> and never reset another application.</li>
-<li>A verified stale receipt can authorize one explicit migration for the fixed OpenProgram bundle identity; a marker written before the OS call prevents loops. Everything else (unverified code, unknown checks, unchanged requirements, Accessibility migration, other applications) goes through System Settings.</li>
-<li>The product cannot pre-authorize an application it never targeted, a path never selected, or a revoked permission. Full Disk Access is never inferred or requested as a workaround.</li>
-<li>Linux portals and Windows integrity rules stay platform-specific. Browser targets and other machines use their provider or session boundary.</li>
+<li>A verified stale receipt can authorize one explicit migration for the fixed OpenProgram bundle identity; a marker written before the OS call prevents loops.</li>
+<li>On Linux, <code translate="no">desktop_session</code> probes <code translate="no">WAYLAND_DISPLAY</code> (explicitly <code translate="no">unsupported</code> without portal bypass), <code translate="no">DISPLAY</code>, <code translate="no">xdotool</code> and <code translate="no">gi</code> AT-SPI bindings, while <code translate="no">microphone</code>/<code translate="no">camera</code> inspect audio servers and <code translate="no">/dev/video*</code>. On Windows, <code translate="no">desktop_session</code> checks <code translate="no">OpenInputDesktop</code> and UIA COM availability while <code translate="no">microphone</code>/<code translate="no">camera</code> inspect <code translate="no">CapabilityAccessManager\ConsentStore</code> and open <code translate="no">ms-settings:</code> pages on explicit click.</li>
 </ul>
 
 <h2 id="trust">Trust and concurrency</h2>
 <ul>
 <li>Only the local owner on the execution host can request or open settings. Loopback and Origin checks are mandatory; forwarded requests and remote clients are rejected. The model can describe a missing capability, not invoke setup.</li>
 <li>Probes run in a fresh bounded process, share one report per reconciliation pass and do not enumerate screen contents.</li>
-<li>Wait resolution is guarded by execution id, generation, checkpoint version and cancellation. A failed probe keeps the wait open; a terminal or cancelled execution cannot resume.</li>
+<li>Wait resolution is guarded by execution id, generation, checkpoint version, <code translate="no">restart_required</code> checks, and cancellation. A failed probe or stale process keeps the wait open; a terminal or cancelled execution cannot resume.</li>
 </ul>
 
 <details>
@@ -148,13 +148,13 @@
 <ul>
 <li>One registry is the source for report, request, settings, waits, labels and package declarations; a consistency test fails on drift.</li>
 <li>Repeated reports, reconnects, replay and model output cause zero prompts. Granted rows cause zero requests.</li>
-<li>A GUI task missing a desktop capability pauses before planning, resumes the same execution exactly once after both are granted, and never uses the question or approval API.</li>
-<li>Unknown, unavailable and unsupported display distinctly from denied. Optional failures do not make installation or chat unhealthy.</li>
-<li>Installed <code translate="no">/Applications/OpenProgram.app</code> confirms executor identity, current grants, settings actions and no Python or Node identity migration.</li>
-<li>Automated: registry, probe and request routes, wait recovery, Web rendering, no auto-request.</li>
+<li>A GUI task missing a desktop capability pauses before planning, resumes the same execution exactly once after both are granted (restarting the worker first if <code translate="no">restart_required</code>), and never uses the question or approval API.</li>
+<li>Unknown, unavailable and unsupported display distinctly from denied across macOS, Windows, and Linux. Optional failures do not make installation or chat unhealthy.</li>
+<li>Live Dev instance (<code translate="no">/Applications/OpenProgram Dev.app</code>, port <code translate="no">18200</code>) confirms unified <code translate="no">ai.openprogram.desktop.dev</code> TCC attribution in <code translate="no">tccd</code> logs and certificate-based designated requirements without ad-hoc hashes.</li>
+<li>Automated: registry, macOS identity wrapper, probe and request routes, guide ordering, wait restart guard, Web rendering, no auto-request.</li>
 </ul>
 </details>
 
 <h2 id="implementation-status">Implementation status</h2>
-<p>Implemented: registry, native EventKit and AVFoundation checks and requests, versioned report, identity metadata, package checks, explicit setup UI, no-auto-request recovery, operation preflight, terminal handling for unavailable or unsupported desktop access, the System Settings drag guide.</p>
-<p>Open: dragging the icon into a real System Settings list and the panel following a moved window, checked by hand on a desktop; verifying the installed default App on port <code translate="no">18100</code> against its current macOS grants.</p>
+<p>Implemented: single containing-app macOS identity (<code translate="no">macos_identity.py</code>, Electron <code translate="no">ELECTRON_RUN_AS_NODE=1</code> host wrapper, <code translate="no">launchd</code> and <code translate="no">spawn_detached</code> integration), certificate-based dev runtime signing, ordered setup (<code translate="no">screen_recording</code> last), automatic worker and shell restart for stale Screen Recording tokens, first-run macOS onboarding, Windows ConsentStore and desktop probes, Linux X11/Wayland/media probes, iOS localized strings, camera preflight, Telegram <code translate="no">system_access</code> cards, and on-device settings permissions.</p>
+<p>Open: physical drag-and-drop and Quit &amp; Reopen UX verified against real OS prompts on end-user machines across macOS/Windows/Linux/iOS releases.</p>

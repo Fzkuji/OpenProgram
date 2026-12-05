@@ -1,0 +1,16 @@
+--- a/Sources/ChatPresentationInterfaceState.swift
++++ b/Sources/ChatPresentationInterfaceState.swift
+@@ -467,5 +467,5 @@
+         public init(from decoder: any Decoder) throws {
+             let container = try decoder.container(keyedBy: CodingKeys.self)
+-            self.topicListPanelLocation = TopicListPanelLocation(rawValue: try container.decode(Int32.self, forKey: .topicListPanelLocation)) ?? .top
++            self.topicListPanelLocation = TopicListPanelLocation(rawValue: try container.decode(Int32.self, forKey: .topicListPanelLocation)) ?? .side
+         }
+         
+@@ -699,5 +699,5 @@
+         self.disallowedGifts = nil
+         self.persistentData = PersistentPeerData(
+-            topicListPanelLocation: .top
++            topicListPanelLocation: .side
+         )
+         self.removePaidMessageFeeData = nil

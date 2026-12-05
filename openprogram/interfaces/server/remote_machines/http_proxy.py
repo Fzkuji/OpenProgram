@@ -1,0 +1,443 @@
+"""Forward REST API requests for remote machines' sessions and projects.
+
+WebSocket commands are forwarded by :mod:`openprogram.interfaces.server.remote_machines.forward`.
+This module extends parity to HTTP REST endpoints (`/api/session/...`,
+`/api/sessions/...`, `/api/projects/...`, `/api/chat/...`, `/api/file-*`,
+`/files/raw`, `/api/documents/...`, etc.) so opening, exporting, reading files
+from, or managing branches of a paired machine's conversation or project works
+without returning local 404s.
+
+Only requests already authenticated by ``OwnerAuthMiddleware`` reach this
+middleware; local authentication headers/cookies are stripped and replaced
+with the paired peer's device bearer token (`Authorization: Bearer <token>`)
+and a loop-guard header (`X-OpenProgram-Remote-Hop: 1`).
+"""
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import re
+from typing import Any
+from urllib.parse import parse_qsl, quote, unquote, urlencode
+
+import httpx
+from starlette.responses import JSONResponse, Response
+
+from openprogram.interfaces.server.remote_machines import links
+
+_log = logging.getLogger(__name__)
+
+REMOTE_HOP_HEADER = "x-openprogram-remote-hop"
+REMOTE_SESSION_HEADER = "x-openprogram-session-id"
+_MAX_BODY_PEEK_BYTES = 4 * 1024 * 1024
+
+_LOCAL_ONLY_PATHS = frozenset(
+    {
+        "/api/auth",
+        "/api/devices",
+        "/api/projects/logo-capabilities",
+        "/api/projects/logos/generate-all",
+        "/api/sessions/import",
+        "/api/sessions/import/candidates",
+        "/api/sessions/archive",
+        "/api/sessions/unarchive",
+        "/api/computer-use/call",
+    }
+)
+_LOCAL_ONLY_PREFIXES = (
+    "/api/auth/",
+    "/api/devices/",
+    "/api/remote-access",
+)
+_IGNORED_SESSION_SEGMENTS = frozenset({"archive", "unarchive", "import"})
+
+_SESSION_PATH_RE = re.compile(r"^/api/sessions?/([^/]+)(/.*)?$")
+_PROJECT_ENCODED_RE = re.compile(r"^/api/projects/([^/]+)(/.*)?$")
+_PROJECT_SLASH_RE = re.compile(r"^/api/projects/@([^/]+)/([^/]+)(/.*)?$")
+_EXECUTION_COMMAND_RE = re.compile(r"^/api/execution/command/([^/]+)(/.*)?$")
+_EXECUTION_PATH_RE = re.compile(r"^/api/execution/([^/]+)(/.*)?$")
+_EXECUTION_ACTION_SEGMENTS = frozenset({"steer", "pause", "resume", "cancel", "wait", "revision", "command"})
+
+_STRIPPED_REQUEST_HEADERS = frozenset(
+    {
+        "host",
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "cookie",
+        "authorization",
+        "origin",
+        "referer",
+        "content-length",
+        REMOTE_HOP_HEADER,
+        REMOTE_SESSION_HEADER,
+    }
+)
+
+_STRIPPED_RESPONSE_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "transfer-encoding",
+        "content-encoding",
+        "content-length",
+        "set-cookie",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "upgrade",
+    }
+)
+
+
+def resolve_remote_http_target(
+    path: str,
+    query_items: list[tuple[str, str]],
+    *,
+    body_json: dict[str, Any] | None = None,
+    session_header: str | None = None,
+) -> tuple[str, str, list[tuple[str, str]], dict[str, Any] | None] | None:
+    """Resolve ``(machine_id, upstream_path, upstream_query, upstream_body_json)`` or ``None``."""
+    if not (path.startswith("/api/") or path == "/files/raw"):
+        return None
+    if path in _LOCAL_ONLY_PATHS or path.startswith(_LOCAL_ONLY_PREFIXES):
+        return None
+
+    machine_id: str | None = None
+    rewritten_path = path
+
+    session_match = _SESSION_PATH_RE.match(path)
+    if session_match is not None:
+        raw_sid = unquote(session_match.group(1))
+        if raw_sid not in _IGNORED_SESSION_SEGMENTS:
+            owner = links.owner_of(raw_sid)
+            if owner is not None:
+                machine_id = owner
+
+    if machine_id is None:
+        slash_match = _PROJECT_SLASH_RE.match(path)
+        if slash_match is not None:
+            cand_key = f"@{unquote(slash_match.group(1))}/{unquote(slash_match.group(2))}"
+            split = links.split_project_key(cand_key)
+            if split is not None:
+                machine_id = split[0]
+                rest = slash_match.group(3) or ""
+                rewritten_path = f"/api/projects/{quote(split[1], safe='')}{rest}"
+        else:
+            enc_match = _PROJECT_ENCODED_RE.match(path)
+            if enc_match is not None:
+                raw_pid = unquote(enc_match.group(1))
+                split = links.split_project_key(raw_pid)
+                if split is not None:
+                    machine_id = split[0]
+                    rest = enc_match.group(2) or ""
+                    rewritten_path = f"/api/projects/{quote(split[1], safe='')}{rest}"
+
+    rewritten_query: list[tuple[str, str]] = []
+    for k, v in query_items:
+        if k in ("session_id", "conversation_session_id") and v:
+            owner = links.owner_of(v)
+            if owner is not None:
+                if machine_id is not None and machine_id != owner:
+                    return None
+                machine_id = owner
+            rewritten_query.append((k, v))
+        elif k == "project_id" and v:
+            split = links.split_project_key(v)
+            if split is not None:
+                if machine_id is not None and machine_id != split[0]:
+                    return None
+                machine_id = split[0]
+                rewritten_query.append((k, split[1]))
+            else:
+                rewritten_query.append((k, v))
+        else:
+            rewritten_query.append((k, v))
+
+    rewritten_body: dict[str, Any] | None = None
+    if isinstance(body_json, dict):
+        for sid_key in ("session_id", "conversation_session_id"):
+            sid_val = body_json.get(sid_key)
+            if isinstance(sid_val, str) and sid_val:
+                owner = links.owner_of(sid_val)
+                if owner is not None:
+                    if machine_id is not None and machine_id != owner:
+                        return None
+                    machine_id = owner
+        pid_val = body_json.get("project_id")
+        if isinstance(pid_val, str) and pid_val:
+            split = links.split_project_key(pid_val)
+            if split is not None:
+                if machine_id is not None and machine_id != split[0]:
+                    return None
+                machine_id = split[0]
+                rewritten_body = copy.copy(body_json)
+                rewritten_body["project_id"] = split[1]
+                sid_val = body_json.get("session_id")
+                if isinstance(sid_val, str) and sid_val:
+                    links.claim(sid_val, machine_id)
+
+    if machine_id is None:
+        cmd_match = _EXECUTION_COMMAND_RE.match(path)
+        if cmd_match is not None:
+            machine_id = links.command_owner(unquote(cmd_match.group(1)))
+        if machine_id is None:
+            exec_match = _EXECUTION_PATH_RE.match(path)
+            if exec_match is not None:
+                seg = unquote(exec_match.group(1))
+                if seg not in _EXECUTION_ACTION_SEGMENTS:
+                    machine_id = links.execution_owner(seg)
+        if machine_id is None and isinstance(body_json, dict):
+            eid = body_json.get("execution_id")
+            cid = body_json.get("command_id")
+            machine_id = links.execution_owner(eid) or links.command_owner(cid)
+        if machine_id is None and isinstance(session_header, str) and session_header:
+            machine_id = links.owner_of(session_header.strip())
+
+    if machine_id is None:
+        return None
+    if isinstance(body_json, dict):
+        links.claim_execution(body_json.get("execution_id"), machine_id)
+        links.claim_command(body_json.get("command_id"), machine_id)
+    return machine_id, rewritten_path, rewritten_query, rewritten_body
+
+
+async def forward_http_request(
+    *,
+    machine_id: str,
+    method: str,
+    path: str,
+    query_items: list[tuple[str, str]],
+    headers: list[tuple[bytes, bytes]],
+    body: bytes,
+) -> Response:
+    """Forward an authenticated HTTP request to a paired remote machine's Worker."""
+    from openprogram.host.machines import get_machine
+    from openprogram.host.machines.peer import _trust_env, credential, is_paired
+
+    machine = get_machine(machine_id)
+    if machine is None or not machine.enabled or not is_paired(machine):
+        return JSONResponse(
+            {"detail": f"remote machine '{machine_id}' is unavailable"},
+            status_code=503,
+        )
+
+    routes, token = credential(machine)
+    known = links.route_of(machine_id)
+    if known and known in routes:
+        routes = [known] + [route for route in routes if route != known]
+    if not routes or not token:
+        return JSONResponse(
+            {"detail": f"remote machine '{machine_id}' has no route or credential"},
+            status_code=503,
+        )
+
+    fwd_headers: list[tuple[str, str]] = []
+    for raw_k, raw_v in headers:
+        key = raw_k.decode("latin-1")
+        if key.lower() in _STRIPPED_REQUEST_HEADERS:
+            continue
+        fwd_headers.append((key, raw_v.decode("latin-1")))
+    fwd_headers.append(("authorization", f"Bearer {token}"))
+    fwd_headers.append((REMOTE_HOP_HEADER, "1"))
+
+    qs = urlencode(query_items, doseq=True)
+    suffix = f"{path}?{qs}" if qs else path
+
+    for route in routes:
+        url = route.rstrip("/") + suffix
+        try:
+            async with httpx.AsyncClient(
+                trust_env=_trust_env(route),
+                timeout=httpx.Timeout(connect=8.0, read=60.0, write=30.0, pool=8.0),
+                follow_redirects=False,
+            ) as client:
+                upstream = await client.request(
+                    method,
+                    url,
+                    headers=fwd_headers,
+                    content=body,
+                )
+        except (httpx.TransportError, OSError):
+            _log.debug("remote HTTP forward to %s via %s failed", machine_id, route, exc_info=True)
+            continue
+
+        resp_headers = {
+            k: v
+            for k, v in upstream.headers.items()
+            if k.lower() not in _STRIPPED_RESPONSE_HEADERS
+        }
+        if upstream.status_code < 400 and (
+            path.startswith("/api/execution/") or path.startswith("/api/session/")
+        ):
+            _claim_response_refs(upstream.content, machine_id)
+        return Response(
+            content=upstream.content,
+            status_code=upstream.status_code,
+            headers=resp_headers,
+        )
+
+    return JSONResponse(
+        {"detail": f"remote machine '{machine_id}' unreachable"},
+        status_code=502,
+    )
+
+
+def _claim_response_refs(content: bytes, machine_id: str) -> None:
+    if not content or len(content) > _MAX_BODY_PEEK_BYTES:
+        return
+    try:
+        payload = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return
+    if not isinstance(payload, dict):
+        return
+    candidates = [payload]
+    for key in ("snapshot", "execution", "command", "data"):
+        sub = payload.get(key)
+        if isinstance(sub, dict):
+            candidates.append(sub)
+    items = payload.get("items")
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                candidates.append(item)
+                if isinstance(item.get("snapshot"), dict):
+                    candidates.append(item["snapshot"])
+    for obj in candidates:
+        links.claim_execution(obj.get("execution_id"), machine_id)
+        links.claim_command(obj.get("command_id"), machine_id)
+
+
+async def _read_all_body(receive) -> tuple[bytes, bool]:
+    chunks: list[bytes] = []
+    more_body = True
+    while more_body:
+        message = await receive()
+        msg_type = message.get("type")
+        if msg_type == "http.disconnect":
+            return b"".join(chunks), True
+        if msg_type != "http.request":
+            continue
+        chunk = message.get("body", b"")
+        if chunk:
+            chunks.append(chunk)
+        more_body = bool(message.get("more_body", False))
+    return b"".join(chunks), False
+
+
+def _replay_receive(body: bytes, original_receive):
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await original_receive()
+
+    return receive
+
+
+class RemoteMachineHttpProxyMiddleware:
+    """ASGI middleware proxying remote-machine REST calls after owner authentication."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers: list[tuple[bytes, bytes]] = list(scope.get("headers") or ())
+        if any(k.lower() == REMOTE_HOP_HEADER.encode("latin-1") for k, _ in headers):
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path") or ""
+        if not (path.startswith("/api/") or path == "/files/raw"):
+            await self.app(scope, receive, send)
+            return
+
+        query_items = parse_qsl(
+            (scope.get("query_string") or b"").decode("latin-1"),
+            keep_blank_values=True,
+        )
+        session_header = next(
+            (
+                v.decode("latin-1").strip()
+                for k, v in headers
+                if k.lower() == REMOTE_SESSION_HEADER.encode("latin-1")
+            ),
+            None,
+        )
+        resolved = resolve_remote_http_target(path, query_items, session_header=session_header)
+
+        buffered_body: bytes | None = None
+        if (
+            resolved is None
+            and scope.get("method") == "POST"
+            and path.startswith(("/api/chat/", "/api/execution/"))
+        ):
+            content_type = ""
+            content_length = 0
+            for raw_k, raw_v in headers:
+                low = raw_k.lower()
+                if low == b"content-type":
+                    content_type = raw_v.decode("latin-1").lower()
+                elif low == b"content-length":
+                    try:
+                        content_length = int(raw_v.decode("latin-1"))
+                    except ValueError:
+                        content_length = 0
+            if "application/json" in content_type and content_length <= _MAX_BODY_PEEK_BYTES:
+                buffered_body, disconnected = await _read_all_body(receive)
+                if len(buffered_body) <= _MAX_BODY_PEEK_BYTES:
+                    try:
+                        parsed = json.loads(buffered_body.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError):
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        resolved = resolve_remote_http_target(
+                            path,
+                            query_items,
+                            body_json=parsed,
+                            session_header=session_header,
+                        )
+                if resolved is None:
+                    replay = receive if disconnected else _replay_receive(buffered_body, receive)
+                    await self.app(scope, replay, send)
+                    return
+
+        if resolved is None:
+            await self.app(scope, receive, send)
+            return
+
+        machine_id, upstream_path, upstream_query, rewritten_body_json = resolved
+        if rewritten_body_json is not None:
+            body = json.dumps(rewritten_body_json, ensure_ascii=False).encode("utf-8")
+            headers = [
+                (k, v) for k, v in headers if k.lower() != b"content-type"
+            ] + [(b"content-type", b"application/json")]
+        elif buffered_body is not None:
+            body = buffered_body
+        else:
+            body, _ = await _read_all_body(receive)
+
+        response = await forward_http_request(
+            machine_id=machine_id,
+            method=scope.get("method") or "GET",
+            path=upstream_path,
+            query_items=upstream_query,
+            headers=headers,
+            body=body,
+        )
+        await response(scope, receive, send)

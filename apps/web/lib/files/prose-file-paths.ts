@@ -33,12 +33,14 @@ function withoutLocation(path: string): string {
 function pathShaped(path: string): boolean {
   if (!path || path.length > MAX_PATH) return false;
   if (/[\x00-\x1f\x7f<>|"`*?$={};]/.test(path)) return false;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !DRIVE.test(path)) return false;
-  const name = path.replace(/\/+$/, "").split("/").pop() ?? "";
+  const hasDrive = DRIVE.test(path);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !hasDrive) return false;
+  const sep = hasDrive ? /[\\/]/ : /\//;
+  const name = path.replace(/[\\/]+$/, "").split(sep).pop() ?? "";
   if (!name || name === "." || name === "..") return false;
   // A trailing slash names a folder, which nothing here opens.
-  if (path.endsWith("/")) return false;
-  if (path.includes("/")) return !/\s{2,}/.test(path) && !/^\s|\s$/.test(path);
+  if (path.endsWith("/") || (hasDrive && path.endsWith("\\"))) return false;
+  if (sep.test(path)) return !/\s{2,}/.test(path) && !/^\s|\s$/.test(path);
   return /^[^\s/][^/]*\.[A-Za-z0-9]{1,8}$/.test(name) && !/\s/.test(name.slice(name.lastIndexOf(".")));
 }
 

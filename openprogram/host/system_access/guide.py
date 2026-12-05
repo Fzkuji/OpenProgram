@@ -50,7 +50,7 @@ PANEL_SIZE = (440.0, 84.0)
 PANEL_GAP = 8.0       # between the Settings window's bottom edge and the panel
 PANEL_INSET = 12.0    # inside the Settings window when there is no room below
 TICK_SECONDS = 0.2    # how often the panel follows the Settings window
-CHECK_SECONDS = 1.5   # how often the helper checks the grant afresh
+CHECK_SECONDS = 0.75  # how often the helper checks the grant afresh
 SETTINGS_WAIT_SECONDS = 15.0   # how long the helper waits for Settings to appear
 GUIDE_SECONDS = 600.0          # the whole guide closes after ten minutes
 
@@ -264,6 +264,9 @@ def _run(capabilities: list[str], cancel: threading.Event, state: dict) -> None:
             return
         if process.returncode != EXIT_GRANTED:
             return
+        if (capability == 'screen_recording'
+                and system_access.screen_recording_restart_required('granted')):
+            system_access.schedule_worker_restart_for_permission()
 
 
 def _begin(capabilities: list[str]) -> list[str]:
@@ -325,7 +328,7 @@ def start_after_check(capabilities: Iterable[str]) -> list[str]:
         if (system_access.capability_spec(capability).request_mode == 'native'
                 and capability not in taken):
             taken.append(capability)
-    return _begin(taken)
+    return _begin(system_access.ordered_setup_capabilities(taken))
 
 
 def start_for_wait(wait_id: str, required_capabilities: Iterable[str]) -> list[str]:
@@ -335,6 +338,7 @@ def start_for_wait(wait_id: str, required_capabilities: Iterable[str]) -> list[s
     starts at the first list capability among them and goes on to the rest;
     dialog capabilities are left to the explicit setup the user chooses.
     """
+    from openprogram.host import system_access
     if platform.system() != 'Darwin' or not wait_id:
         return []
     with _STATE_LOCK:
@@ -351,7 +355,7 @@ def start_for_wait(wait_id: str, required_capabilities: Iterable[str]) -> list[s
                 guided.append(str(capability))
         except ValueError:
             continue
-    return _begin(guided)
+    return _begin(system_access.ordered_setup_capabilities(guided))
 
 
 # -- Helper side: the accessory window ----------------------------------------

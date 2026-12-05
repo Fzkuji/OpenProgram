@@ -55,7 +55,6 @@ function createMenus({
     }
     const q = new URLSearchParams();
     if (MENU_THEME_ID_SET.has(theme)) q.set("theme", theme);
-    if (items) q.set("items", JSON.stringify(items));
     if (anchor) {
       q.set("x", String(anchor.x));
       q.set("y", String(anchor.y));
@@ -78,6 +77,7 @@ function createMenus({
     ctx.mainMenuAnchor = null;
     ctx.mainMenuCascade = false;
     ctx.mainMenuPendingUpdate = null;
+    ctx.mainMenuInitialState = null;
     if (view) {
       try {
         if (!ctx.win.isDestroyed()) ctx.win.contentView.removeChildView(view);
@@ -149,6 +149,7 @@ function createMenus({
       };
       reusable.webContents.setZoomFactor(menuZoom);
       reusable.setBounds(geometry.bounds);
+      ctx.mainMenuInitialState = update;
       if (reusable.webContents.isLoadingMainFrame()) ctx.mainMenuPendingUpdate = update;
       else {
         reusable.webContents.send("main-menu:update", update);
@@ -277,6 +278,15 @@ function createMenus({
     }
 
     const theme = opts && opts.theme;
+    ctx.mainMenuInitialState = items
+      ? {
+          items,
+          x: overlayAnchor ? overlayAnchor.x : panelX,
+          y: overlayAnchor ? overlayAnchor.y : panelY,
+          theme,
+          width: overlayWidth ?? 0,
+        }
+      : null;
     view.webContents
       .loadURL(menuOverlayUrl(theme, items, overlayAnchor, overlayWidth, cascadeMenu))
       .then(() => {
@@ -284,6 +294,8 @@ function createMenus({
           if (ctx.mainMenuPendingUpdate) {
             view.webContents.send("main-menu:update", ctx.mainMenuPendingUpdate);
             ctx.mainMenuPendingUpdate = null;
+          } else if (ctx.mainMenuInitialState) {
+            view.webContents.send("main-menu:update", ctx.mainMenuInitialState);
           }
           view.webContents.focus();
         }

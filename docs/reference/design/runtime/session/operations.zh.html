@@ -220,7 +220,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">时机</th><td>第 1、6、16、40 次回复；首条用户消息是寒暄时再加 2、3。有 <code translate="no">_user_titled</code> 时不做。</td></tr>
+<tr><th scope="row">时机</th><td>第 1、6、16、40 次回复；首条用户消息是寒暄时再加 2、3。有 <code translate="no">_user_titled</code> 时不做；它在这一轮结束时从存储的行里读，所以这一轮运行期间输入的标题会保留。</td></tr>
 <tr><th scope="row">第 1 次回复，立即</th><td><code translate="no">_title_from_text(首条用户消息)</code>：去标记，取首行，50 字符 + "…"；<code translate="no">_auto_titled=True</code>、<code translate="no">_title_gen_count=1</code></td></tr>
 <tr><th scope="row">然后，后台</th><td>LLM 标题替换记下的标题，<code translate="no">_title_gen_count=N+1</code>，广播 <code translate="no">session_updated</code>。期间出现 <code translate="no">_user_titled</code> 或标题变化则放弃。</td></tr>
 <tr><th scope="row">摘录</th><td><code translate="no">build_title_context(get_branch(id))</code>，1,000 字符内（<code translate="no">2 × _MAX_INPUT_CHARS</code>）。用户文本和每轮最终回复；不含工具记录、附件标记和 <code translate="no">&lt;think&gt;</code>。</td></tr>

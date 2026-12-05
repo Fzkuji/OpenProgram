@@ -125,7 +125,7 @@ export const MessageRow = memo(function MessageRow({
   // A reply a restart cut off is drawn by the reply that continues it.
   const continued = useSessionStore((s) => !!selectRow(scope.viewKey, msg?.continuedBy)(s));
   const bot = useContext(BotViewContext) !== null;
-  if (!msg || continued || (!bot && msg.steeringReplyId)) return null;
+  if (!msg || continued || msg.steeringReplyId) return null;
   return (
     <TranscriptScopeContext.Provider value={scope}>
       {bot ? <BotMessage msg={msg} sessionIdOverride={scope.sessionId ?? undefined} /> : dispatch(msg.rowKind, msg, scope)}

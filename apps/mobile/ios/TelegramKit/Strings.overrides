@@ -1,0 +1,23 @@
+/* This app's words in Telegram's places (scripts/telegram_strings.py):
+   the chat list lists projects, and the contacts are the agents. */
+"DialogList.TabTitle" = "Projects";
+"DialogList.Title" = "Projects";
+"Contacts.TabTitle" = "Agents";
+"Contacts.Title" = "Agents";
+"Bot.GenericBotStatus" = "agent";
+/* Devices lists the computers this phone is paired with, and links another
+   by the code the computer shows (Backend/TelegramComputers.swift). */
+"AuthSessions.HeaderInfo" = "Link a computer running OpenProgram by scanning a QR code.";
+"AuthSessions.AddDevice.ScanInstallInfo" = "In OpenProgram on the computer, open Settings → Devices → Add device to get the QR code";
+/* Uploads larger than TelegramFiles.limit (32 MB) are refused. */
+"Conversation.UploadFileTooLarge" = "File could not be sent, because it is larger than 32 MB.\n\nYou can send as many files as you like, but each must be smaller than 32 MB.";
+"Attachment.FilesIntro" = "Send and receive files of any type, up to 32 MB\nin size each, access them instantly\non your paired computer.";
+"Attachment.MediaAccessText" = "Share photos and videos of up to 32 MB each.";
+"Attachment.MediaAccessStoryText" = "Share photos and videos of up to 32 MB each.";
+/* A project's header counts its sessions instead of Telegram's group members. */
+"Conversation.StatusMembers_0" = "%@ sessions";
+"Conversation.StatusMembers_1" = "1 session";
+"Conversation.StatusMembers_2" = "2 sessions";
+"Conversation.StatusMembers_3_10" = "%@ sessions";
+"Conversation.StatusMembers_many" = "%@ sessions";
+"Conversation.StatusMembers_any" = "%@ sessions";

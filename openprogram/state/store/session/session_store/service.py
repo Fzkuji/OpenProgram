@@ -81,8 +81,59 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         self._index_generation = 0
         self._index_lock = shared.threading.Lock()
         self._index_write_lock = shared.threading.Lock()
+        self._search_index = None
+        self._search_dirty: set[str] = set()
+        self._search_deleted: set[str] = set()
+        self._search_state_lock = shared.threading.Lock()
         self._load_index()
         shared.atexit.register(self._flush_index)
+        shared.atexit.register(self._close_search_index)
+
+    def _mark_search_dirty(self, session_id: str) -> None:
+        if not session_id:
+            return
+        with self._search_state_lock:
+            self._search_deleted.discard(session_id)
+            self._search_dirty.add(session_id)
+
+    def _mark_search_deleted(self, session_id: str) -> None:
+        if not session_id:
+            return
+        with self._search_state_lock:
+            self._search_dirty.discard(session_id)
+            self._search_deleted.add(session_id)
+
+    def _drain_search_queues(
+        self, target_session_id: shared.Optional[str] = None,
+    ) -> tuple[list[str], list[str]]:
+        with self._search_state_lock:
+            if target_session_id:
+                dirty = [target_session_id] if target_session_id in self._search_dirty else []
+                deleted = [target_session_id] if target_session_id in self._search_deleted else []
+                self._search_dirty.discard(target_session_id)
+                self._search_deleted.discard(target_session_id)
+                return dirty, deleted
+            dirty = list(self._search_dirty)
+            deleted = list(self._search_deleted)
+            self._search_dirty.clear()
+            self._search_deleted.clear()
+            return dirty, deleted
+
+    def get_search_index(self):
+        """Return the store's persistent SQLite FTS5 search index."""
+        with self._search_state_lock:
+            if self._search_index is None:
+                from ..reading.search_index import SessionSearchIndex, _INDEX_FILENAME
+
+                self._search_index = SessionSearchIndex(self.root_path / _INDEX_FILENAME)
+            return self._search_index
+
+    def _close_search_index(self) -> None:
+        with self._search_state_lock:
+            idx = self._search_index
+            self._search_index = None
+        if idx is not None:
+            idx.close()
 
 
     def invalidate_cache(self, session_id: str) -> None:
@@ -103,6 +154,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         with self._session_lock(session_id):
             with self._lock:
                 self._sessions.pop(session_id, None)
+        self._mark_search_dirty(session_id)
         shared.report_foreign_change(session_id)
 
 
@@ -169,6 +221,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
             return changed, None
 
         self._update_meta(session_log, idx, _apply, keys=("merged_heads",))
+        self._mark_search_dirty(session_id)
 
 
     def merged_heads(self, session_id: str) -> set[str]:
@@ -368,11 +421,12 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         session_id: shared.Optional[str] = None,
         agent_id: shared.Optional[str] = None,
         limit: int = 50,
+        offset: int = 0,
     ) -> list[dict[str, shared.Any]]:
         from ..reading.search import search_messages as _do_search
         return _do_search(
             self, query,
-            session_id=session_id, agent_id=agent_id, limit=limit,
+            session_id=session_id, agent_id=agent_id, limit=limit, offset=offset,
         )
 
 

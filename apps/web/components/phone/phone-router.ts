@@ -23,6 +23,8 @@
 import { useEffect, useState } from "react";
 import type { Router } from "framework7/types";
 
+import { callMobile } from "@/lib/mobile/bridge";
+
 /** The View's router once it is up. */
 let router: Router.Router | null = null;
 /** The entries of the history the app has seen, and the one it is on. */
@@ -93,6 +95,10 @@ function schedule(change: Change): void {
 }
 
 let installed = false;
+let origPushState: History["pushState"] | null = null;
+let origReplaceState: History["replaceState"] | null = null;
+let popStateListener: (() => void) | null = null;
+
 function install(): void {
   if (installed) return;
   installed = true;
@@ -100,6 +106,8 @@ function install(): void {
   index = 0;
   const push = window.history.pushState.bind(window.history);
   const replace = window.history.replaceState.bind(window.history);
+  origPushState = window.history.pushState;
+  origReplaceState = window.history.replaceState;
   window.history.pushState = (...args: Parameters<History["pushState"]>) => {
     push(...args);
     const url = here();
@@ -118,7 +126,7 @@ function install(): void {
     stack[index] = url;
     schedule({ kind: "replace", url, goesBack });
   };
-  window.addEventListener("popstate", () => {
+  popStateListener = () => {
     const url = here();
     let kind: Change["kind"] = "back";
     if (stack[index - 1] === url) index -= 1;
@@ -131,7 +139,52 @@ function install(): void {
     if (expected === url) { expected = null; return; }
     expected = null;
     schedule({ kind, url });
-  });
+  };
+  window.addEventListener("popstate", popStateListener);
+}
+
+/** Restore the native History methods and clear router listener/state on unmount. */
+export function stopPhoneRouter(): void {
+  if (!installed) return;
+  if (origPushState) window.history.pushState = origPushState;
+  if (origReplaceState) window.history.replaceState = origReplaceState;
+  if (popStateListener) window.removeEventListener("popstate", popStateListener);
+  origPushState = null;
+  origReplaceState = null;
+  popStateListener = null;
+  installed = false;
+  router = null;
+  stack.length = 0;
+  index = -1;
+  expected = null;
+  replaceGoesBack = false;
+}
+
+/** The longest a page is waited for before its slide starts. */
+const DRAW_WAIT_MS = 900;
+
+/** Whether the page being pushed has what it opens on: a chat its
+ *  messages (a new chat has none to wait for), any other page itself. */
+function hasContent(page: HTMLElement | undefined): boolean {
+  const transcript = page?.querySelector(".chat-messages");
+  if (!transcript || window.location.pathname === "/chat") return true;
+  return !!transcript.querySelector(".message") || transcript.textContent !== "";
+}
+
+/** Runs once the page being pushed has drawn: its content is in and two
+ *  frames in a row came on time. */
+function whenDrawn(page: HTMLElement | undefined, run: () => void): void {
+  const start = performance.now();
+  let last = start;
+  let onTime = 0;
+  const frame = () => {
+    const now = performance.now();
+    onTime = now - last < 34 ? onTime + 1 : 0;
+    last = now;
+    if (now - start > DRAW_WAIT_MS || (onTime >= 2 && hasContent(page))) run();
+    else requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
 }
 
 /** The View's router, once it is up. When the View moves on its own (its
@@ -140,6 +193,42 @@ function install(): void {
  *  app opened on directly, which brings in Projects). */
 export function attachRouter(next: Router.Router): void {
   router = next;
+  // Telegram pushes a page once it is ready (its controller's `ready`), so
+  // the page slides in drawn. Framework7 starts the slide as soon as the
+  // page is mounted, while React is still drawing it: the main thread is
+  // busy for the slide's whole length and the page is simply there at the
+  // end. The slide waits for the page to have drawn, and then runs on the
+  // compositor, whatever the main thread is doing.
+  const r = next as unknown as { animate: (...args: unknown[]) => void };
+  const animate = r.animate.bind(next);
+  // The native tab bar (TelegramShell.swift) turns with the page, not
+  // after it: the View's Back changes the address only once it has played.
+  let turning: string | null = null;
+  const turn = () => {
+    if (turning === null) return;
+    callMobile("route", { url: turning });
+    turning = null;
+  };
+  next.on("routeChange", (route: Router.Route) => {
+    turning = route.url;
+    // A push takes it when its slide starts; any other turn has it now.
+    queueMicrotask(turn);
+  });
+  r.animate = (...args: unknown[]) => {
+    if (args[2] !== "forward") { animate(...args); return; }
+    const url = turning;
+    turning = null;
+    const page = (args[1] as ArrayLike<HTMLElement>)[0];
+    // Off to the right the page is not painted, and its first frame of the
+    // slide would wait for that: it is painted in place, all but clear,
+    // while it waits (phone-app.css).
+    page?.classList.add("phone-page-drawing");
+    whenDrawn(page, () => {
+      page?.classList.remove("phone-page-drawing");
+      if (url !== null) callMobile("route", { url });
+      animate(...args);
+    });
+  };
   next.on("routeChanged", (route: Router.Route) => {
     if (route.url === here()) return;
     if (stack[index - 1] === route.url) {

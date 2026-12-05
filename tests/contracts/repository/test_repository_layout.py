@@ -141,7 +141,10 @@ def test_developer_scripts_do_not_live_at_the_repository_root() -> None:
 
 
 def _finder_numbered_duplicates(root: Path) -> list[str]:
-    numbered_copy = re.compile(r".* [2-9][0-9]*(?:\..*)?$")
+    # A Finder copy is a name with " N" (N >= 2) before the extension AND the
+    # un-numbered original next to it. A numbered name on its own is a name,
+    # not a copy: the iOS asset catalogs ship "Diamond 40.pdf", "Logo 2.svg".
+    numbered_copy = re.compile(r"(?P<stem>.*) [2-9][0-9]*(?P<suffix>(?:\..*)?)$")
     source_roots = ("openprogram", "apps", "scripts", "tests", "docs/reference")
     generated_roots = (
         "openprogram/interfaces/server/_frontend/",
@@ -155,6 +158,13 @@ def _finder_numbered_duplicates(root: Path) -> list[str]:
                 return True
         return False
 
+    def is_finder_copy(path: Path) -> bool:
+        match = numbered_copy.fullmatch(path.name)
+        if match is None:
+            return False
+        original = path.with_name(match["stem"] + match["suffix"])
+        return original.exists() or original.is_symlink()
+
     duplicates = sorted(
         path.relative_to(root).as_posix()
         for source_root in source_roots
@@ -163,7 +173,7 @@ def _finder_numbered_duplicates(root: Path) -> list[str]:
         and "__pycache__" not in path.parts
         and "node_modules" not in path.parts
         and not path.relative_to(root).as_posix().startswith(generated_roots)
-        and numbered_copy.fullmatch(path.name)
+        and is_finder_copy(path)
     )
 
     return duplicates
@@ -179,11 +189,14 @@ def test_finder_duplicate_check_covers_files_and_directories_but_skips_nested_gi
     tmp_path: Path,
 ) -> None:
     (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "Makefile").touch()
     (tmp_path / "scripts" / "Makefile 2").touch()
+    (tmp_path / "tests" / "fixtures").mkdir(parents=True)
     (tmp_path / "tests" / "fixtures 3").mkdir(parents=True)
     runtime = tmp_path / "openprogram/programs/workflow/user_workflow"
     runtime.mkdir(parents=True)
     (runtime / ".git").write_text("gitdir: /tmp/user-workflow.git\n")
+    (runtime / "workflow.py").touch()
     (runtime / "workflow 2.py").touch()
 
     assert _finder_numbered_duplicates(tmp_path) == [
@@ -192,11 +205,28 @@ def test_finder_duplicate_check_covers_files_and_directories_but_skips_nested_gi
     ]
 
 
+def test_finder_duplicate_check_keeps_a_numbered_name_without_its_original(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "apps").mkdir()
+    (tmp_path / "apps" / "Diamond 40.pdf").touch()
+    (tmp_path / "apps" / "report.pdf").touch()
+    (tmp_path / "apps" / "report 2.pdf").touch()
+    (tmp_path / "apps" / "notes.txt 2").touch()
+    (tmp_path / "apps" / "notes.txt").touch()
+
+    assert _finder_numbered_duplicates(tmp_path) == [
+        "apps/notes.txt 2",
+        "apps/report 2.pdf",
+    ]
+
+
 def test_finder_duplicate_check_does_not_escape_repository_root(
     tmp_path: Path,
 ) -> None:
     (tmp_path / ".git").mkdir()
     checkout = tmp_path / "checkout"
+    (checkout / "scripts/helpers").mkdir(parents=True)
     (checkout / "scripts/helpers 2").mkdir(parents=True)
 
     assert _finder_numbered_duplicates(checkout) == ["scripts/helpers 2"]

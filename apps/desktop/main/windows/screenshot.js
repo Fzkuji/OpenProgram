@@ -75,13 +75,15 @@ function zoomedBounds(bounds, size, scale, anchor) {
 
 function createScreenshot({
   app, BrowserWindow, Menu, ipcMain, globalShortcut, desktopCapturer, screen, clipboard, dialog,
-  nativeImage, path, fs, uiOrigin, fetchJson, targetWindow, platform = process.platform,
+  nativeImage, path, fs, uiOrigin, fetchJson, targetWindow, ownsPage = () => true, platform = process.platform,
+  systemPreferences = null, requestScreenPermission = null,
   setTimeout: later = setTimeout, setInterval: every = setInterval, clearInterval: stopEvery = clearInterval,
 }) {
   const overlays = new Map(); // display id -> { win, ready }
   const pins = new Map();     // pin id -> { win, png, size, scale, opacity, drag }
   let session = null;          // { frames: Map(display id -> payload), windows: Promise, started }
   let capturing = false;
+  let overlaysStale = false;
   let nextPin = 1;
   const preload = path.join(__dirname, "..", "preload.js");
 
@@ -89,13 +91,23 @@ function createScreenshot({
   const pinFor = (event) => [...pins.values()].find((p) => p.win.webContents === event.sender) || null;
   const overlayFor = (event) => [...overlays.entries()].find(([, o]) => o.win.webContents === event.sender) || null;
 
+  function stopPinDrag(record) {
+    if (!record || !record.drag) return;
+    stopEvery(record.drag.timer);
+    record.drag = null;
+  }
+
   function dropOverlays() {
     for (const { win } of overlays.values()) if (!win.isDestroyed()) win.destroy();
     overlays.clear();
+    overlaysStale = false;
   }
   // A display added, removed or changed gets a fresh overlay next time.
   for (const name of ["display-added", "display-removed", "display-metrics-changed"]) {
-    screen.on(name, () => { if (!session) dropOverlays(); });
+    screen.on(name, () => {
+      if (!session) dropOverlays();
+      else overlaysStale = true;
+    });
   }
 
   function overlayWindow(display) {
@@ -184,6 +196,12 @@ function createScreenshot({
 
   async function start() {
     if (capturing || session) return false;
+    if (platform === "darwin" && typeof systemPreferences?.getMediaAccessStatus === "function") {
+      if (systemPreferences.getMediaAccessStatus("screen") !== "granted") {
+        void requestScreenPermission?.();
+        return false;
+      }
+    }
     capturing = true;
     try {
       // The App window to send to is the one in front now, before an overlay takes the focus.
@@ -191,7 +209,10 @@ function createScreenshot({
       const displays = screen.getAllDisplays();
       const cursor = screen.getCursorScreenPoint();
       const frames = await capture(displays);
-      if (!frames.size) return false;
+      if (!frames.size) {
+        if (platform === "darwin") void requestScreenPermission?.();
+        return false;
+      }
       session = { frames, displays, cursor, target, windows: Promise.resolve(new Map()), started: Date.now() };
       const shown = displays.filter((display) => frames.has(display.id)).map(overlayWindow);
       // Listed once the overlays exist, so they are left out of the list.
@@ -210,6 +231,10 @@ function createScreenshot({
 
   function end() {
     session = null;
+    if (overlaysStale) {
+      dropOverlays();
+      return;
+    }
     for (const { win } of overlays.values()) {
       if (win.isDestroyed()) continue;
       win.hide();
@@ -267,8 +292,9 @@ function createScreenshot({
     const record = { win, png, size: { width: bounds.width, height: bounds.height }, scale: 1, opacity: 1, drag: null };
     pins.set(id, record);
     win.once("ready-to-show", () => { if (!win.isDestroyed()) win.showInactive(); });
+    win.on("blur", () => { stopPinDrag(record); });
     win.on("closed", () => {
-      if (record.drag) stopEvery(record.drag.timer);
+      stopPinDrag(record);
       pins.delete(id);
     });
     win.loadURL(`${uiOrigin()}/menu-overlay/screenshot-pin?id=${id}`).catch(() => {});
@@ -287,6 +313,7 @@ function createScreenshot({
 
   // -- overlay pages
   ipcMain.handle("screenshot:start", (event) => {
+    if (!ownsPage(event)) return false;
     // From an App page (the + menu): wait for the menu to close first.
     later(() => { void start(); }, MENU_CLOSE_MS);
     return true;
@@ -388,9 +415,8 @@ function createScreenshot({
         record.win.setPosition(Math.round(point.x - drag.dx), Math.round(point.y - drag.dy));
       }, DRAG_FRAME_MS);
       record.drag = drag;
-    } else if (phase === "end" && record.drag) {
-      stopEvery(record.drag.timer);
-      record.drag = null;
+    } else if (phase === "end") {
+      stopPinDrag(record);
     }
   });
 

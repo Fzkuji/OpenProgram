@@ -189,6 +189,16 @@ const EXTRA = {
 
 // Local tweaks to a fetched body, applied before it is written out.
 const ADJUST = {
+  // Closed folder: render the body at full currentColor (matching the
+  // bright front flap of folder-open, since a closed folder's front cover
+  // sits on top) and punch the upper-right bar out with evenodd, matching
+  // folder-open's cutout bar.
+  "folder": (body) =>
+    body.replace(
+      /^<g fill="currentColor"><path d="([^"]+)" opacity="\.5"\/><path d="([^"]+)"\/><\/g>$/,
+      (_, outer, bar) =>
+        `<g fill="currentColor"><path fill-rule="evenodd" d="${outer}${bar}" clip-rule="evenodd"/></g>`,
+    ),
   // The microphone head (every path after the stand) is stretched 10 %
   // upward from its bottom edge at y = 16.5, at the same width, so the
   // capsule reads taller at 16 px; its top lands at y = 0.55. The glyph

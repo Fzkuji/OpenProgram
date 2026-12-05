@@ -1,0 +1,123 @@
+--- a/Sources/AvatarNode.swift
++++ b/Sources/AvatarNode.swift
+@@ -273,7 +273,8 @@
+             context.clip()
+         } else if case .roundedRect = parameters.clipStyle {
+             context.beginPath()
+-            context.addPath(UIBezierPath(roundedRect: CGRect(x: 0.0, y: 0.0, width: bounds.size.width, height: bounds.size.height), cornerRadius: floor(bounds.size.width * 0.25)).cgPath)
++            context.addEllipse(in: CGRect(x: 0.0, y: 0.0, width: bounds.size.width, height:
++                bounds.size.height))
+             context.clip()
+         } else if case .bubble = parameters.clipStyle {
+             context.beginPath()
+@@ -976,12 +977,9 @@
+             case .none:
+                 self.imageNode.clipsToBounds = false
+                 self.imageNode.cornerRadius = 0.0
+-            case .round:
++            case .round, .roundedRect:
+                 self.imageNode.clipsToBounds = true
+                 self.imageNode.cornerRadius = displayDimensions.height * 0.5
+-            case .roundedRect:
+-                self.imageNode.clipsToBounds = true
+-                self.imageNode.cornerRadius = displayDimensions.height * 0.25
+             case .bubble:
+                 break
+             }
+@@ -1474,7 +1472,7 @@
+                         unseenCount: storyStats.unseenCount
+                     ),
+                     progress: mappedProgress,
+-                    isRoundedRect: self.contentNode.clipStyle == .roundedRect || storyPresentationParams.forceRoundedRect
++                    isRoundedRect: false
+                 )),
+                 environment: {},
+                 containerSize: indicatorSize
+--- a/Sources/PeerAvatar.swift
++++ b/Sources/PeerAvatar.swift
+@@ -105,11 +105,7 @@
+     
+     let clipStyle: AvatarNodeClipStyle
+     if round {
+-        if case let .channel(channel) = peer, channel.isForumOrMonoForum {
+-            clipStyle = .roundedRect
+-        } else {
+-            clipStyle = .round
+-        }
++        clipStyle = .round
+     } else {
+         clipStyle = .none
+     }
+@@ -200,14 +196,11 @@
+                             switch clipStyle {
+                             case .none:
+                                 break
+-                            case .round:
++                            case .round, .roundedRect:
+                                 if displayDimensions.width != 60.0 {
+                                     context.addEllipse(in: CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset))
+                                     context.clip()
+                                 }
+-                            case .roundedRect:
+-                                context.addPath(UIBezierPath(roundedRect: CGRect(x: 0.0, y: 0.0, width: displayDimensions.width, height: displayDimensions.height).insetBy(dx: inset, dy: inset), cornerRadius: floor(displayDimensions.width * 0.25)).cgPath)
+-                                context.clip()
+                             case .bubble:
+                                 let rect = CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset)
+                                 context.translateBy(x: rect.midX, y: rect.midY)
+@@ -262,13 +255,11 @@
+                             switch clipStyle {
+                             case .none:
+                                 break
+-                            case .round:
++                            case .round, .roundedRect:
+                                 if displayDimensions.width == 60.0 {
+                                     context.setBlendMode(.destinationOut)
+                                     context.draw(roundCorners.cgImage!, in: CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset))
+                                 }
+-                            case .roundedRect:
+-                                break
+                             case .bubble:
+                                 break
+                             }
+@@ -279,12 +270,8 @@
+                                 switch clipStyle {
+                                 case .none:
+                                     context.fill(CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset))
+-                                case .round:
++                                case .round, .roundedRect:
+                                     context.fillEllipse(in: CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset))
+-                                case .roundedRect:
+-                                    context.beginPath()
+-                                    context.addPath(UIBezierPath(roundedRect: CGRect(x: 0.0, y: 0.0, width: displayDimensions.width, height: displayDimensions.height).insetBy(dx: inset, dy: inset), cornerRadius: floor(displayDimensions.width * 0.25)).cgPath)
+-                                    context.fillPath()
+                                 case .bubble:
+                                     let rect = CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset)
+                                     context.translateBy(x: rect.midX, y: rect.midY)
+@@ -305,12 +292,8 @@
+                         switch clipStyle {
+                         case .none:
+                             context.fill(CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset))
+-                        case .round:
++                        case .round, .roundedRect:
+                             context.fillEllipse(in: CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset))
+-                        case .roundedRect:
+-                            context.beginPath()
+-                            context.addPath(UIBezierPath(roundedRect: CGRect(x: 0.0, y: 0.0, width: displayDimensions.width, height: displayDimensions.height).insetBy(dx: inset, dy: inset), cornerRadius: floor(displayDimensions.width * 0.25)).cgPath)
+-                            context.fillPath()
+                         case .bubble:
+                             let rect = CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset)
+                             context.translateBy(x: rect.midX, y: rect.midY)
+@@ -353,12 +336,8 @@
+                             switch clipStyle {
+                             case .none:
+                                 context.fill(CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset))
+-                            case .round:
++                            case .round, .roundedRect:
+                                 context.fillEllipse(in: CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset))
+-                            case .roundedRect:
+-                                context.beginPath()
+-                                context.addPath(UIBezierPath(roundedRect: CGRect(x: 0.0, y: 0.0, width: displayDimensions.width, height: displayDimensions.height).insetBy(dx: inset, dy: inset), cornerRadius: floor(displayDimensions.width * 0.25)).cgPath)
+-                                context.fillPath()
+                             case .bubble:
+                                 let rect = CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset)
+                                 context.translateBy(x: rect.midX, y: rect.midY)

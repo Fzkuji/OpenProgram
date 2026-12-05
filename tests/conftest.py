@@ -131,6 +131,9 @@ def _no_browser_of_its_own(monkeypatch):
 def _no_provider_keys_from_the_shell(monkeypatch):
     """Keep the first-run import from copying developer keys into test profiles."""
     import os as _os
+    if _os.environ.get("OPENPROGRAM_TEST_LIVE") == "1":
+        yield
+        return
     from openprogram.models.auth.login.login_method_registry import listed_providers, provider_auth
 
     from openprogram.models.auth.services import SERVICES
@@ -299,34 +302,6 @@ _HOST_GUARD = _host_guard.Guard(
     guard_state=os.environ.get("OPENPROGRAM_TEST_REAL_HOME") != "1",
 )
 _host_guard.install(_HOST_GUARD)
-
-
-# ---------------------------------------------------------------------------
-# Environment probes for conditional skips (keep CI green without masking
-# real failures — see docs/design or the providers/integration tests).
-# ---------------------------------------------------------------------------
-
-
-def _has_default_provider() -> bool:
-    """True if a real model call can actually be made here.
-
-    Resolves a model the way the agent does, rather than asking
-    ``detect_provider()`` whether a CLI binary exists. The two disagree:
-    with the codex CLI on PATH but no enabled models in the (isolated)
-    state dir, detection says yes while the agent raises "No model is
-    configured" — so the skip marker let provider-dependent tests run
-    straight into that error.
-
-    False in a bare CI checkout, and under the temp HOME this suite runs
-    in unless the developer's config was copied there.
-    """
-    try:
-        from openprogram.runtime.conversation.turn_runtime import _load_agent_profile
-        from openprogram.runtime.conversation.model_tools import resolve_model
-
-        return resolve_model(_load_agent_profile("main") or {}) is not None
-    except Exception:
-        return False
 
 
 # ---------------------------------------------------------------------------
@@ -501,12 +476,14 @@ def _forget_learned_provider_limits():
     from openprogram.models.auth.selection import forget_bindings
     from openprogram.models.providers.failures import body_limit, prefill
     from openprogram.models.providers.shared import bedrock_auth
+    from openprogram.runtime.context.compaction import fork as compaction_fork
     from openprogram.runtime.context.compaction.hold import default_hold
 
     body_limit.forget()
     prefill.forget()
     bedrock_auth.forget_mantle_routes()
     default_hold.clear()
+    compaction_fork.forget()
     forget_bindings()
 
 

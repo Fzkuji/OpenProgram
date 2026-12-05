@@ -1472,6 +1472,54 @@
     "ws": 2
    }
   },
+  "settings_permissions": {
+   "N": {
+    "api": 3,
+    "commits": 10,
+    "components.CenterTabStrip": 95,
+    "components.Composer": 219,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 28,
+    "components.Sidebar": 8,
+    "dom_nodes": 2254,
+    "external": 0,
+    "forced_layouts": 0,
+    "forced_styles": 3,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 3,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 6408,
+    "storage_writes": 1,
+    "ws": 2
+   },
+   "10N": {
+    "api": 3,
+    "commits": 10,
+    "components.CenterTabStrip": 635,
+    "components.Composer": 219,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 28,
+    "components.Sidebar": 548,
+    "dom_nodes": 6214,
+    "external": 0,
+    "forced_layouts": 1,
+    "forced_styles": 4,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 3,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 48210,
+    "storage_writes": 1,
+    "ws": 2
+   }
+  },
   "settings_memory": {
    "N": {
     "api": 1,

@@ -49,7 +49,6 @@ BASE = "/gateway/openai/v1/openprogram"
 QUOTA_WAIT = 12.0
 #: How often an idle route-events stream is sent a heartbeat (magpie ``routeEventsBeat``).
 BEAT = 15.0
-_LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -59,9 +58,8 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 def _local(request: Request) -> bool:
     """A request made on this computer: from loopback, through no proxy."""
-    host = getattr(request.client, "host", "") if request.client else ""
-    forwarded = any(request.headers.get(h) for h in ("x-forwarded-for", "forwarded", "x-real-ip"))
-    return host in _LOOPBACK and not forwarded
+    from openprogram.interfaces.server.owner_auth import is_local_loopback_request
+    return is_local_loopback_request(request)
 
 
 def _only(request: Request) -> list[str]:

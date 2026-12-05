@@ -39,7 +39,10 @@ function sourceFor(sources, windowId) {
     && String(source.id).split(":")[1] === wanted) || null;
 }
 
-function createEmbeddedWindows({ ipcMain, desktopCapturer, screen, contextForSender, platform, pid, setTimeout, clearTimeout }) {
+function createEmbeddedWindows({
+  ipcMain, desktopCapturer, screen, contextForSender, platform, pid, setTimeout, clearTimeout,
+  systemPreferences = null, requestScreenPermission = null,
+}) {
   const counts = new Map();    // webContents id -> embedded windows in that page
   const waiting = new Map();   // webContents id -> finish()
 
@@ -83,6 +86,12 @@ function createEmbeddedWindows({ ipcMain, desktopCapturer, screen, contextForSen
 
   ipcMain.handle("embedded-window:source", async (event, windowId) => {
     if (!ownPage(event) || !Number.isSafeInteger(windowId) || windowId <= 0) return null;
+    if (platform === "darwin" && typeof systemPreferences?.getMediaAccessStatus === "function") {
+      if (systemPreferences.getMediaAccessStatus("screen") !== "granted") {
+        void requestScreenPermission?.();
+        return null;
+      }
+    }
     try {
       const sources = await desktopCapturer.getSources({
         types: ["window"], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false,

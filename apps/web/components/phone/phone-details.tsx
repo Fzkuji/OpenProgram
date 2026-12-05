@@ -14,6 +14,7 @@ import { Block, BlockTitle, Button, List, ListButton, ListItem, Navbar, Page, Se
 
 import { useSessionActions } from "@/components/chat/pane/session-actions-menu";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
+import { FileTabPane } from "@/components/center-tabs/files/file-tab-pane";
 import { ReviewTabPane } from "@/components/center-tabs/review/review-tab-pane";
 import { FileTree } from "@/components/files/tree/file-tree";
 import { DetailPanel } from "@/components/right-sidebar/detail-panel";
@@ -25,6 +26,7 @@ import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { copyConversation } from "@/lib/chat/copy-conversation";
 import { useCurrentProject } from "@/lib/files/files-shared";
 import { useTranslation } from "@/lib/i18n";
+import { projectFolderHere, useMachines } from "@/lib/machines/store";
 import { agentName } from "@/lib/models/harnesses";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { setSessionTranscriptView, type TranscriptView } from "@/lib/prefs/transcript-view";
@@ -88,27 +90,49 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
   // A deleted conversation leaves for the list, not for a new chat.
   const { conv, transcriptView, actions, rename, remove, title: name } = useSessionActions(() => {
     setTimeout(() => window.history.replaceState(null, "", "/chats"), 0);
-  });
+  }, sessionId);
   const project = useCurrentProject({ sessionId, chatKey: sessionId });
+  const folderHere = useMachines((s) => projectFolderHere(project, s.items));
+  const [previewFile, setPreviewFile] = useState<string | null>(null);
   const title = (conv && displayTitle(conv as LegacyConv)) || text("New chat", "新对话");
   const lines = useChangedLines(page ? undefined : project?.path);
+
+  useEffect(() => {
+    if (page !== "files") setPreviewFile(null);
+  }, [page]);
 
   if (page) {
     const names: Record<DetailsPage, string> = {
       changes: text("Changes", "改动"),
-      files: text("Files", "文件"),
+      files: previewFile ? (previewFile.split("/").pop() || text("Files", "文件")) : text("Files", "文件"),
       activity: text("Activity", "活动"),
       resources: text("Resources", "资源"),
       step: text("Step", "步骤"),
     };
     return (
       <Page pageContent={false} className="phone-details-page" data-page={page}>
-        <Navbar {...backTo(page === "step" ? text("Chat", "对话") : text("Details", "详情"))} title={names[page]} />
+        {page === "files" && previewFile ? (
+          <Navbar
+            backLink={text("Files", "文件")}
+            onBackClick={() => setPreviewFile(null)}
+            title={names[page]}
+          />
+        ) : (
+          <Navbar {...backTo(page === "step" ? text("Chat", "对话") : text("Details", "详情"))} title={names[page]} />
+        )}
         <div className="phone-details-panel" data-not-f7>
           {page === "changes" ? <ReviewTabPane sessionId={sessionId} initialScope="unstaged" /> : null}
-          {page === "files" ? (project?.id
-            ? <FileTree projectId={project.id} />
-            : <p className="phone-details-empty">{text("This chat has no project folder", "这个对话没有绑定项目文件夹")}</p>) : null}
+          {page === "files" ? (
+            !project?.id ? (
+              <p className="phone-details-empty">{text("This chat has no project folder", "这个对话没有绑定项目文件夹")}</p>
+            ) : !folderHere ? (
+              <p className="phone-details-empty">{text("Files live on the remote machine", "文件位于远程机器上")}</p>
+            ) : previewFile ? (
+              <FileTabPane projectId={project.id} path={previewFile} sessionId={sessionId} readOnly />
+            ) : (
+              <FileTree projectId={project.id} onOpenFile={setPreviewFile} />
+            )
+          ) : null}
           {page === "activity" ? <RunningPanel sessionId={sessionId} active /> : null}
           {page === "resources" ? <SessionResourcesPanel sessionId={sessionId} active /> : null}
           {page === "step" ? <DetailPanel /> : null}

@@ -56,6 +56,21 @@ def call(action='describe', operation='', arguments=None):
     found = request('/api/framework/operations?query=' + quote(operation, safe=''))
     if not any(row['id'] == operation for row in found['operations']):
         raise ValueError('unknown_framework_operation')
+    from openprogram.runtime.permissions import refusal
+    req_body = values.get('body') or {}
+    if operation == 'POST /api/settings' and isinstance(req_body, dict):
+        setting_key = str(req_body.get('key') or '')
+        if (
+            setting_key == 'tools.default_permission_mode'
+            or setting_key.startswith('tools.permission_rules')
+            or setting_key.startswith('sandbox.')
+        ):
+            raise refusal.framework_permission_settings(operation)
+    elif operation == 'PATCH /api/agents/{agent_id}' and isinstance(req_body, dict):
+        if 'permissions' in req_body or 'isolation' in req_body:
+            raise refusal.framework_permission_settings(operation)
+    elif template.startswith(('/api/config', '/api/channels')):
+        raise refusal.framework_permission_settings(operation)
     if operation == 'POST /api/application-instances/{key}/operations/{operation}':
         if 'content_base64' in values or values.get('content_type', 'application/json') != 'application/json':
             raise ValueError('application_operation_requires_json')

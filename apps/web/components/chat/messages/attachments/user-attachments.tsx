@@ -172,7 +172,15 @@ function FileGlyph() {
  *  instead of a file glyph. A path-less chip (upload still in flight,
  *  legacy inlined `<file>` block, oversize file that was never stored)
  *  stays a plain label — there is nothing to open. */
-export function AttachmentChips({ items, sessionId: ownerSessionId }: { items: ParsedAttachment[]; sessionId?: string | null }) {
+export function AttachmentChips({
+  items,
+  sessionId: ownerSessionId,
+  pendingPreviews,
+}: {
+  items: ParsedAttachment[];
+  sessionId?: string | null;
+  pendingPreviews?: ReadonlyMap<string, string>;
+}) {
   const { text } = useTranslation();
   const rowSessionId = useRowSessionId();
   const sessionId = ownerSessionId === undefined ? rowSessionId : ownerSessionId;
@@ -183,16 +191,21 @@ export function AttachmentChips({ items, sessionId: ownerSessionId }: { items: P
       {items.map((a, i) => {
         const key = `${a.filename}-${i}`;
         const label = a.meta || text("file", "文件");
+        const isImage = isImageAttachment(a);
         if (!a.path) {
+          const previewUrl = isImage ? pendingPreviews?.get(a.filename) : undefined;
           return (
-            <span key={key} className="user-attach-chip">
-              <FileGlyph />
+            <span key={key} className={"user-attach-chip" + (previewUrl ? " user-attach-image" : "")}>
+              {previewUrl ? (
+                <img className="user-attach-thumb" src={previewUrl} alt={a.filename} />
+              ) : (
+                <FileGlyph />
+              )}
               <span className="user-attach-name">{a.filename}</span>
               <span className="user-attach-meta">{label}</span>
             </span>
           );
         }
-        const isImage = isImageAttachment(a);
         return (
           <button
             key={key}

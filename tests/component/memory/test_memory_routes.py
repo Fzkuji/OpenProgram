@@ -248,7 +248,14 @@ def test_embedding_install_downloads_snapshot_without_loading_encoder(
 
     from openprogram.state.memory.retrieval import embedding, embedding_model
 
-    monkeypatch.setattr(embedding_model, "install_default_model", lambda: embedding_job.model.append(1))
+    monkeypatch.setattr(
+        embedding_model,
+        "install_default_model",
+        lambda *_a, **_k: (
+            embedding_job.model.append(1),
+            embedding_job.threads.append(threading.current_thread()),
+        ),
+    )
     monkeypatch.setattr(
         embedding,
         "load_default_encoder",
@@ -273,7 +280,7 @@ def test_embedding_install_returns_a_retryable_error(client, monkeypatch, embedd
     monkeypatch.setattr(
         embedding_model,
         "install_default_model",
-        lambda: (_ for _ in ()).throw(OSError("offline")),
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("offline")),
     )
 
     response = client.post("/api/memory/embedding/install")
@@ -288,7 +295,7 @@ def test_embedding_install_returns_a_retryable_error(client, monkeypatch, embedd
 def test_embedding_install_rejects_an_unverified_download(client, monkeypatch, embedding_job):
     from openprogram.state.memory.retrieval import embedding_model
 
-    monkeypatch.setattr(embedding_model, "install_default_model", lambda: None)
+    monkeypatch.setattr(embedding_model, "install_default_model", lambda *_a, **_k: None)
 
     response = client.post("/api/memory/embedding/install")
 

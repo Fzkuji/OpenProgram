@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import shutil
+import threading
 
 from openprogram.host._platform import runtime_layout as paths
 from openprogram.host._platform.filesystem import replace_file
@@ -121,9 +122,41 @@ class Plan:
         return kept
 
 
+def _watch_scratch(
+    stop_event: threading.Event, scratch_dir: Path, span_sizes: dict[str, int],
+    completed_bytes: int, total_bytes: int, on_progress: Callable[[str, int, int], None],
+) -> None:
+    """Tell ``on_progress`` how much of the pack being fetched has arrived in ``scratch_dir``.
+
+    A span's file is written there whole, so its size on disk is how much of that
+    span has come; ``span_sizes`` caps it at what was asked for. Runs until
+    ``stop_event`` is set, on its own thread.
+    """
+    last_reported = completed_bytes
+    while not stop_event.wait(0.25):
+        active = 0
+        try:
+            entries = list(scratch_dir.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            cap = span_sizes.get(entry.name)
+            if cap is None:
+                continue
+            try:
+                active += min(entry.stat().st_size, cap)
+            except OSError:
+                pass  # a file being replaced under us: the next look sees it
+        current = min(completed_bytes + active, total_bytes)
+        if current > last_reported:
+            last_reported = current
+            on_progress("downloading", current, total_bytes)
+
+
 def _fetch_objects(
     layout: Layout, transport: Transport, wanted: dict[str, Location],
     say: Callable[[str], None] | None = None, sizes: dict[str, int] | None = None,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> None:
     """Fetch ``sha256 -> location`` into the object store, ranges merged per pack.
 
@@ -135,19 +168,43 @@ def _fetch_objects(
     for digest, where in wanted.items():
         if not store.has(digest):
             by_pack.setdefault(where.pack, []).append((digest, where.offset, where.length))
-    for pack, items in sorted(by_pack.items()):
-        spans = objects.merge_ranges(items)
+    pack_spans = [(pack, objects.merge_ranges(items)) for pack, items in sorted(by_pack.items())]
+    total_bytes = sum(span.end - span.start for _pack, spans in pack_spans for span in spans)
+    if on_progress is not None and total_bytes > 0:
+        on_progress("downloading", 0, total_bytes)
+    completed_bytes = 0
+    for pack, spans in pack_spans:
+        pack_total = sum(span.end - span.start for span in spans)
         if say is not None:
-            size = sum(span.end - span.start for span in spans)
-            say(f"Downloading {len(items)} files from {pack} ({size / 1024 ** 2:.1f} MB in {len(spans)} requests)")
+            item_count = sum(len(span.members) for span in spans)
+            say(f"Downloading {item_count} files from {pack} ({pack_total / 1024 ** 2:.1f} MB in {len(spans)} requests)")
+        span_sizes = {f"{pack}.{index}": span.end - span.start for index, span in enumerate(spans)}
         with channels.scratch(layout) as scratch:
-            files = transport.spans(pack, spans, Path(scratch))
+            scratch_dir = Path(scratch)
+            stop_event = threading.Event()
+            watcher: threading.Thread | None = None
+            if on_progress is not None and total_bytes > 0:
+                watcher = threading.Thread(
+                    target=_watch_scratch,
+                    args=(stop_event, scratch_dir, span_sizes, completed_bytes, total_bytes, on_progress),
+                    name="update-fetch-progress", daemon=True,
+                )
+                watcher.start()
+            try:
+                files = transport.spans(pack, spans, scratch_dir)
+            finally:
+                stop_event.set()
+                if watcher is not None:
+                    watcher.join(timeout=2.0)
             for span, path in zip(spans, files, strict=True):
                 with open(path, "rb") as stream:
                     for digest, offset, length in span.members:
                         stream.seek(offset - span.start)
                         store.put(digest, objects.unpack_object(stream.read(length), digest, sizes.get(digest)))
                 path.unlink()
+        completed_bytes += pack_total
+        if on_progress is not None and total_bytes > 0:
+            on_progress("downloading", min(completed_bytes, total_bytes), total_bytes)
 
 
 def load_layer(layout: Layout, transport: Transport, name: str, ref: LayerRef) -> Layer:
@@ -320,10 +377,16 @@ def check_space(layout: Layout, update: Plan) -> None:
         )
 
 
-def download(layout: Layout, update: Plan, transport: Transport, *, say: Callable[[str], None] | None = None) -> None:
+def download(
+    layout: Layout, update: Plan, transport: Transport, *,
+    say: Callable[[str], None] | None = None,
+    on_progress: Callable[[str, int, int], None] | None = None,
+) -> None:
     """Put every object ``update`` needs into the object store."""
     store = object_store(layout)
     files = update.files()
+    if on_progress is not None and update.local:
+        on_progress("checking", 0, 0)
     for digest, local in list(update.local.items()):
         layer, entry = files[digest]
         if (entry.size == _size(local) and store.adopt(digest, local) is not None) or store.has(digest):
@@ -333,7 +396,7 @@ def download(layout: Layout, update: Plan, transport: Transport, *, say: Callabl
             store.take_pieces(entry, local)
         update.missing.update(layer.wanted(entry, store.has))
         del update.local[digest]
-    _fetch_objects(layout, transport, update.missing, say=say, sizes=update.sizes())
+    _fetch_objects(layout, transport, update.missing, say=say, sizes=update.sizes(), on_progress=on_progress)
     update.missing.clear()
     pieces = set()
     for _layer, entry in files.values():

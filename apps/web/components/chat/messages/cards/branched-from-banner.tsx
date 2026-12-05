@@ -49,9 +49,10 @@ export function branchedFromOf(sessionId: string | null): BranchedFrom | null {
   return lineage;
 }
 
-export function BranchedFromBanner() {
+export function BranchedFromBanner({ sessionId: explicitSessionId }: { sessionId?: string | null } = {}) {
   const { text } = useTranslation();
-  const sessionId = useSessionStore((s) => s.currentSessionId);
+  const currentSessionId = useSessionStore((s) => s.currentSessionId);
+  const sessionId = explicitSessionId === undefined ? currentSessionId : explicitSessionId;
   // Re-read after each load of this session (it refreshes the branch list).
   const loading = useSessionStore((s) => s.transcriptLoadingId);
   const [lineage, setLineage] = useState<BranchedFrom | null>(null);

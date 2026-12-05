@@ -11,7 +11,13 @@ from typing import Any, Mapping, Optional, Protocol
 
 
 class HarnessEngine(Protocol):
-    """Runs one turn of a conversation in an outside agent."""
+    """Runs one turn of a conversation in an outside agent.
+
+    An engine may declare ``keeps_helper_threads_apart = True`` when a helper
+    the ``agent`` tool started gets a thread of its own, apart from the branch
+    its caller is on: only then may a helper that runs beside the conversation
+    (``advance_head=False``) run in it (see ``turn_engine``).
+    """
 
     provider: str
     label: str
@@ -105,12 +111,65 @@ def turn_provider(req: Any) -> Optional[str]:
     return branch_setting(req, "provider_override")
 
 
+def _field(req: Any, name: str, default: Any = None) -> Any:
+    return req.get(name, default) if isinstance(req, Mapping) else getattr(req, name, default)
+
+
+def _has_explicit_tool_restriction(tools_override: Any) -> bool:
+    if tools_override is None:
+        return False
+    if isinstance(tools_override, Mapping):
+        return not bool(tools_override.get("inherit"))
+    return True
+
+
+#: The source of a helper the ``agent`` tool started (synchronous or as a Job).
+HELPER_SPAWN_SOURCE = "agent_spawn"
+
+
+def _keeps_helper_threads_apart(engine: Any) -> bool:
+    """Whether ``engine`` keeps a helper's thread under a key of its own, apart from the branch
+    its caller is on. ``AntigravityEngine`` does (``agent:<the helper's first message>``)."""
+    return bool(getattr(engine, "keeps_helper_threads_apart", False))
+
+
+def _harness_provider(req: Any) -> Optional[str]:
+    """The harness provider ``req`` runs in, or None when the turn stays on OpenProgram's loop.
+
+    A turn with an explicit tool restriction (``tools_override``) stays native,
+    which enforces the allowlist.
+
+    A turn that does not advance the head (``advance_head=False``) runs beside the
+    conversation the person is on: an always-on check-in, a scheduled run, or a
+    helper the ``agent`` tool started. Only a helper reaches a harness, and only
+    where the engine keeps a helper's thread apart from the branch's, so it can
+    neither resume nor overwrite the thread the conversation is on.
+    """
+    if _has_explicit_tool_restriction(_field(req, "tools_override")):
+        return None
+    beside = _field(req, "advance_head", True) is False
+    if beside and _field(req, "source") != HELPER_SPAWN_SOURCE:
+        return None
+    provider = turn_provider(req)
+    if not is_harness_provider(provider):
+        return None
+    if beside and not _keeps_helper_threads_apart(engine_for(provider)):
+        return None
+    return provider
+
+
 def turn_engine(req: Any) -> Optional[HarnessEngine]:
-    """The harness engine a turn runs in, or None."""
-    return engine_for(turn_provider(req))
+    """The harness engine a turn runs in, or None (see :func:`_harness_provider`)."""
+    provider = _harness_provider(req)
+    return engine_for(provider) if provider else None
+
+
+def runs_in_harness(req: Any) -> bool:
+    """Whether ``req`` executes inside an outside harness engine."""
+    return _harness_provider(req) is not None
 
 
 __all__ = [
     "HARNESS_IDS", "HarnessEngine", "branch_setting", "engine_for", "harness_providers",
-    "is_harness_provider", "provider_of", "split_ref", "turn_engine", "turn_provider",
+    "is_harness_provider", "provider_of", "runs_in_harness", "split_ref", "turn_engine", "turn_provider",
 ]

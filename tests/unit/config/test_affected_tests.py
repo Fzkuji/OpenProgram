@@ -266,3 +266,19 @@ def test_a_change_to_the_rules_or_baselines_checks_every_file(tmp_path: Path) ->
     assert ("apps/web", ["node", "scripts/lint/ratchet.mjs", "--all"]) in planned
     assert any(argv[1:] == ["-m", "scripts.checks.async_blocking"] for _directory, argv in planned)
     assert {affected_tests._label(argv) for _directory, argv in planned} >= {"lint ratchet", "async blocking check"}
+
+
+def test_live_tests_are_excluded_from_offline_selection_with_note(tmp_path: Path) -> None:
+    files = _repository(tmp_path, {
+        "tests/live/context/test_live_compaction.py": (
+            "from openprogram.runtime.engine import run\n"
+            "def test_live(): pass\n"
+        ),
+    })
+
+    for changed in (["openprogram/runtime/engine.py"], ["tests/live/context/test_live_compaction.py"]):
+        selection = select(changed, tmp_path, files)
+        assert not any(path.startswith("tests/live/") for path in selection.python_tests)
+
+    live_edit = select(["tests/live/context/test_live_compaction.py"], tmp_path, files)
+    assert any("scripts.testing.live_tests" in note for note in live_edit.notes)

@@ -74,8 +74,17 @@ def keeps_screen_review(tool_name: str) -> bool:
     return _screen_profile(tool_name) is not None
 
 
+_TOOL_NAME_ALIASES: dict[str, str] = {
+    "read_file": "read",
+    "write_file": "write",
+    "edit_file": "edit",
+}
+
+
 def _tool_name_matches(rule_tool: str, tool_name: str) -> bool:
     """Match an exact tool name or a glob pattern such as ``mcp__slack__*``."""
+    rule_tool = _TOOL_NAME_ALIASES.get(rule_tool, rule_tool)
+    tool_name = _TOOL_NAME_ALIASES.get(tool_name, tool_name)
     if rule_tool == tool_name:
         return True
     if any(ch in rule_tool for ch in "*?["):

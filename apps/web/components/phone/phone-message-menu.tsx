@@ -30,7 +30,7 @@ function actionsOf(message: HTMLElement): Action[] {
     ".message-actions-footer .message-action-btn, .message-actions-footer .message-nav-btn",
   );
   return [...buttons]
-    .filter((button) => button.closest(".message") === message)
+    .filter((button) => button.closest(".message, .bot-row") === message)
     // The button's own icon, so the sheet row shows what the bar shows.
     .map((button) => ({ label: button.getAttribute("aria-label") ?? "", icon: button.querySelector("svg")?.outerHTML ?? "", symbol: button.dataset.symbol, disabled: button.disabled, button }))
     .filter((action) => action.label);
@@ -40,7 +40,7 @@ function actionsOf(message: HTMLElement): Action[] {
  *  taller than the screen (lib/mobile/native-menu.ts keeps it to the screen). */
 function visiblePart(message: HTMLElement, target: HTMLElement): HTMLElement {
   // A turn has a text block between each step: the one pressed.
-  return target.closest<HTMLElement>(".message-content") ?? message;
+  return target.closest<HTMLElement>(".message-content, .bot-bubble") ?? message;
 }
 
 export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLElement | null>; children: ReactNode }) {
@@ -61,7 +61,7 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
       const target = event.target as HTMLElement;
       // Controls, the editor and the composer keep their own press.
       if (target.closest("button, a, input, textarea, [contenteditable], .tl, [data-composer-input-area]")) return;
-      const message = target.closest<HTMLElement>(".message[data-msg-id]");
+      const message = target.closest<HTMLElement>(".message[data-msg-id], .bot-row[data-msg-id]");
       if (!message || message.classList.contains("is-editing")) return;
       x = event.touches[0].clientX;
       y = event.touches[0].clientY;
@@ -70,7 +70,8 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
       // its actions show as the system's menu.
       if (nativeMenus()) {
         // In a turn, its text: a step's row is not the message.
-        if (message.classList.contains("assistant") && !target.closest(".message-content")) return;
+        const isAssistant = message.classList.contains("assistant") || message.classList.contains("bot-row");
+        if (isAssistant && !target.closest(".message-content, .bot-bubble")) return;
         const found = actionsOf(message);
         if (!found.length) return;
         armNativePress(visiblePart(message, target), found.map((action) => ({
@@ -78,7 +79,7 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
           icon: action.symbol,
           disabled: action.disabled,
           run: () => action.button.click(),
-        })), 18, message.classList.contains("assistant") ? 12 : 0, message.closest(".chat-messages"));
+        })), 18, isAssistant ? 12 : 0, message.closest(".chat-messages"));
         return;
       }
       timer = window.setTimeout(() => {

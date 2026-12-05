@@ -334,7 +334,11 @@ class ClaudeTurn:
         if model and model.startswith(GATEWAY_PREFIX):
             model = model[len(GATEWAY_PREFIX):]
         effort = claude_effort(getattr(self.req, "thinking_effort", None), self._listed_efforts())
-        mode = PERMISSION_MODES.get(str(getattr(self.req, "permission_mode", None) or "bypass"), "bypassPermissions")
+        raw_mode = getattr(self.req, "permission_mode", None)
+        if not raw_mode:
+            from openprogram.runtime.permissions.modes import global_default_permission
+            raw_mode = global_default_permission()
+        mode = PERMISSION_MODES.get(str(raw_mode), PERMISSION_MODES["auto"])
         return model, effort, mode
 
     def _gateway_ref(self) -> Optional[str]:
@@ -362,9 +366,10 @@ class ClaudeTurn:
 
     def _launch(self, binary: str, session_args: list[str], agent: Optional[str]) -> list[str]:
         model, effort, mode = self._wanted()
-        # Full access can be chosen later in the running process (Paseo).
-        argv = [*client.stream_args(binary), *session_args, "--allow-dangerously-skip-permissions",
-                "--permission-mode", mode]
+        argv = [*client.stream_args(binary), *session_args]
+        if mode == "bypassPermissions":
+            argv.append("--allow-dangerously-skip-permissions")
+        argv += ["--permission-mode", mode]
         reference = self._gateway_ref()
         if reference:
             # OpenProgram's model, through the gateway: a settings file of the

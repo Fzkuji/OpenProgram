@@ -356,10 +356,17 @@ def _is_absolute(path: str) -> bool:
     )
 
 
+def _expand_tilde(path: str) -> str:
+    if path == "~" or path.startswith(("~/", "~\\")):
+        return os.path.expanduser(path)
+    return path
+
+
 def _canon_path(path: object) -> str:
     normalized = _normalize_text(path)
     if not normalized:
         return normalized
+    normalized = _expand_tilde(normalized)
     # Only absolute paths resolve here. Relative paths must stay relative:
     # callers (_path_is_safe, _targets_agentics) anchor them to the session
     # worktree, not the process cwd that realpath would use.
@@ -388,6 +395,7 @@ def _patch_paths(patch: object) -> list[str]:
 
 
 def _realpath_glob_pattern(pattern: str) -> str:
+    pattern = _expand_tilde(pattern)
     idx = next((i for i, ch in enumerate(pattern) if ch in "*?["), None)
     if idx is None:
         return _resolved(pattern) if pattern else pattern
@@ -617,15 +625,18 @@ def rule_origin(session_id: str, raw: str | None, behavior: str) -> str:
 
 
 def _pattern_spellings(pattern: str) -> list[str]:
-    """The pattern as written, plus its native-separator form on Windows.
-
-    A call value there is already spelled with backslashes, and ``fnmatch``
-    treats a slash as an ordinary character, so ``**/.env`` copied from a
-    Mac would otherwise never meet ``C:\\proj\\.env``.
-    """
-    if os.name == "nt" and "/" in pattern:
-        return [pattern, pattern.replace("/", "\\")]
-    return [pattern]
+    """The pattern as written, plus tilde-expanded and native-separator forms."""
+    spellings = [pattern]
+    expanded = _expand_tilde(pattern)
+    if expanded != pattern:
+        spellings.append(expanded)
+    if os.name == "nt":
+        for item in list(spellings):
+            if "/" in item:
+                alt = item.replace("/", "\\")
+                if alt not in spellings:
+                    spellings.append(alt)
+    return spellings
 
 
 def _extract_substitutions(text: str) -> list[str]:
@@ -869,22 +880,31 @@ def _match_one(pattern: str, value: str, *, allow: bool) -> bool:
 
     if pattern.endswith(":*"):
         prefix = pattern[:-2]
+        attached = prefix.endswith(("/", "=", "~"))
         candidate = _effective_shell_command(value, allow=allow)
-        if candidate is not None and (candidate == prefix or candidate.startswith(prefix + " ")):
+        if candidate is not None and (
+            candidate == prefix
+            or candidate.startswith(prefix + " ")
+            or (not allow and attached and candidate.startswith(prefix))
+        ):
             return True
         if allow:
             return False
         wanted = prefix.casefold()
         for seg in _shell_deny_candidates(value):
             low_seg = seg.casefold()
-            if low_seg == wanted or low_seg.startswith(wanted + " "):
+            if (
+                low_seg == wanted
+                or low_seg.startswith(wanted + " ")
+                or (attached and low_seg.startswith(wanted))
+            ):
                 return True
         # A value that is not a command (``app grandma's notes``, ``app notes & co``)
         # may not survive shell parsing or come back quoted; deny and ask also
         # read it as words. This only widens them: a parsed command that failed
         # starts with a marker no rule names.
         text = value.casefold()
-        return text == wanted or text.startswith(wanted + " ")
+        return text == wanted or text.startswith(wanted + " ") or (attached and text.startswith(wanted))
 
     def _cmp(pat: str, val: str) -> bool:
         # A host path can mix Git/POSIX slashes with native separators.

@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { SimpleSelect } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { currentReturnPath, openPermissionsSettings } from "@/lib/access/open-permissions-settings";
 import { useTranslation } from "@/lib/i18n";
 import { startRecording, type RecordingStartError } from "@/lib/recording/recording-store";
 
@@ -30,7 +31,7 @@ function readMicPref(): boolean {
 }
 
 /** The setup's state and Start. `onStarted` runs once the recording is live. */
-export function useRecordSetup(composer: string, onStarted: () => void) {
+export function useRecordSetup(composer: string, onStarted: () => void, onNavigateToPermissions?: () => void) {
   const { text } = useTranslation();
   const [mic, setMic] = useState(readMicPref);
   const [devices, setDevices] = useState<{ value: string; label: string }[]>([]);
@@ -64,14 +65,27 @@ export function useRecordSetup(composer: string, onStarted: () => void) {
     }
     const failed = await startRecording(composer, { mic: narration, deviceId: deviceId || undefined });
     setBusy(false);
-    if (failed) setError(failed);
-    else onStarted();
+    if (failed) {
+      setError(failed);
+      if (failed.capability && openPermissionsSettings(
+        { capabilities: [failed.capability], returnTo: currentReturnPath(), source: "recording" },
+        { auto: true },
+      )) {
+        onNavigateToPermissions?.();
+      }
+    } else {
+      onStarted();
+    }
   };
 
-  const openSettings = async () => {
+  const openSettings = () => {
     if (!error?.capability) return;
-    await fetch(`/api/system/access/${encodeURIComponent(error.capability)}?open_settings=true`, { method: "POST" })
-      .catch(() => {});
+    openPermissionsSettings({
+      capabilities: [error.capability],
+      returnTo: currentReturnPath(),
+      source: "recording",
+    });
+    onNavigateToPermissions?.();
   };
 
   const rows = [
@@ -148,7 +162,7 @@ export function RecordSetupFields({ setup }: { setup: ReturnType<typeof useRecor
           <span>{error.message}</span>
           {error.capability ? (
             <Button type="button" variant="elevated" onClick={openSettings}>
-              {text("Open Settings", "打开设置")}
+              {text("Open Permissions", "前往权限设置")}
             </Button>
           ) : null}
         </div>
@@ -158,7 +172,7 @@ export function RecordSetupFields({ setup }: { setup: ReturnType<typeof useRecor
 }
 
 export function RecordDialog({ composer, onClose }: { composer: string; onClose(): void }) {
-  const setup = useRecordSetup(composer, onClose);
+  const setup = useRecordSetup(composer, onClose, onClose);
   const { text, busy, start } = setup;
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>

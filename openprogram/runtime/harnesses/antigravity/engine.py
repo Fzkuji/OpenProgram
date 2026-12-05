@@ -76,6 +76,11 @@ APP, AGY = "app", "agy"
 class AntigravityEngine:
     provider = PROVIDER
     label = LABEL
+    #: A helper the ``agent`` tool started runs beside its caller's branch
+    #: (``advance_head=False``). Its thread is kept under ``agent:<its first
+    #: message>`` (``_thread_key``), so the helper can neither resume nor
+    #: overwrite the thread the caller's conversation is on, and it runs in agy.
+    keeps_helper_threads_apart = True
 
     def run_turn(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> tuple[str, dict, list[dict]]:
@@ -176,6 +181,7 @@ class AntigravityTurn:
         return self._home() / "brain" / cid / TRANSCRIPT
 
     def _text(self, note: Optional[str]) -> str:
+        from openprogram.runtime.harnesses.permissions import plan_mode_prefix
         from openprogram.state.authority import render_outside_input
         text = render_outside_input(self.req, self.req.user_text or "")
         if self.via == AGY:
@@ -185,7 +191,9 @@ class AntigravityTurn:
                 # Never dropped unsaid: the agent can tell the person it did not see them.
                 text += (f"\n\n[{len(images)} attached image{'s' if len(images) > 1 else ''} could not be passed on "
                          f"to {LABEL}.]")
-        return f"{note}\n\n{text}" if note else text
+            return f"{note}\n\n{text}" if note else text
+        parts = [p for p in (plan_mode_prefix(self.req), note, text) if p]
+        return "\n\n".join(parts)
 
     def _pictures(self) -> list[tuple[str, bytes]]:
         """The person's attached images: (media type, bytes)."""

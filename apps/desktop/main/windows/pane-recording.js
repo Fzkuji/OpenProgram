@@ -32,13 +32,41 @@ function createPaneRecording({ ipcMain, session, fs, path, homeDir, ownsPage }) 
     callback({ video: request.frame });
   });
 
+  function resolveThroughExistingAncestor(targetPath) {
+    let cursor = path.dirname(targetPath);
+    const trailing = [path.basename(targetPath)];
+    while (true) {
+      try {
+        const realParent = fs.realpathSync(cursor);
+        return path.join(realParent, ...trailing.reverse());
+      } catch (_error) {
+        const parent = path.dirname(cursor);
+        if (parent === cursor) return targetPath;
+        trailing.push(path.basename(cursor));
+        cursor = parent;
+      }
+    }
+  }
+
   // The file a recording may be written to: an .mp4 under the home directory.
   function allowedTarget(value) {
     if (typeof value !== "string" || !path.isAbsolute(value)) return null;
     const target = path.resolve(value);
-    const root = path.resolve(homeDir);
     if (path.extname(target).toLowerCase() !== ".mp4") return null;
-    if (!target.startsWith(root + path.sep)) return null;
+    let root;
+    try {
+      root = fs.realpathSync(path.resolve(homeDir));
+    } catch (_error) {
+      root = path.resolve(homeDir);
+    }
+    const realTarget = resolveThroughExistingAncestor(target);
+    const fold = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+    if (!fold(realTarget).startsWith(fold(root) + path.sep)) return null;
+    try {
+      if (fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) return null;
+    } catch (_error) {
+      return null;
+    }
     return target;
   }
 

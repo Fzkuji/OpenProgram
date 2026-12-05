@@ -1,0 +1,121 @@
+A message carries what the computer keeps for a chat: words, photos, videos,
+files and voice. Nothing stands behind a location, a contact, a poll, a
+checklist or an article sent to an agent, so the attach menu keeps Gallery,
+File and Music. Project forums with tabs also use the managed new-topic
+thread flow and UI. Nothing else differs from Telegram's files.
+
+--- a/Sources/ChatControllerOpenAttachmentMenu.swift
++++ b/Sources/ChatControllerOpenAttachmentMenu.swift
+@@ -267,18 +267,7 @@
+                 }
+             } else {
+                 availableButtons = [.gallery, .file]
+-                if banSendText == nil {
+-                    availableButtons.append(.location)
+-                    availableButtons.append(.contact)
+-                }
+-
+-                if canSendPolls {
+-                    availableButtons.insert(.poll, at: max(0, availableButtons.count - 1))
+-                }
+-
+-                if canSendTodos {
+-                    availableButtons.insert(.todo, at: max(0, availableButtons.count - 1))
+-                }
++                let _ = (canSendPolls, canSendTodos)
+ 
+                 if "".isEmpty {
+                     availableButtons.insert(.audio, at: max(0, availableButtons.count - 1))
+@@ -421,13 +410,6 @@
+                     if !premiumGiftOptions.isEmpty {
+                         buttons.insert(.gift, at: 1)
+                     }
+-                    let firstBotIndex = buttons.firstIndex(where: { button in
+-                        if case .app = button {
+-                            return true
+-                        }
+-                        return false
+-                    }) ?? buttons.endIndex
+-                    buttons.insert(.richText, at: firstBotIndex)
+                 }
+                 
+                 guard let initialButton = initialButton else {
+--- a/Sources/ChatController.swift
++++ b/Sources/ChatController.swift
+@@ -2743,7 +2743,7 @@
+                     
+                     var targetThreadId: Int64?
+                     var clearMainThreadForward = false
+-                    if strongSelf.chatLocation.threadId == nil, let user = strongSelf.presentationInterfaceState.renderedPeer?.peer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), botInfo.flags.contains(.forumManagedByUser) {
++                    if strongSelf.chatLocation.threadId == nil, (((strongSelf.presentationInterfaceState.renderedPeer?.peer as? TelegramUser)?.botInfo.map({ $0.flags.contains(.hasForum) && $0.flags.contains(.forumManagedByUser) }) ?? false) || ((strongSelf.presentationInterfaceState.renderedPeer?.peer as? TelegramChannel).map({ $0.isForum && $0.flags.contains(.displayForumAsTabs) }) ?? false)) {
+                         if let message = messages.first {
+                             switch message {
+                             case let .message(_, _, _, _, _, replyToMessageId, _, _, _, _):
+@@ -9077,7 +9077,7 @@
+         var defaultReplyMessageSubject: EngineMessageReplySubject?
+         switch self.chatLocation {
+         case .peer:
+-            if let user = self.presentationInterfaceState.renderedPeer?.peer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), botInfo.flags.contains(.forumManagedByUser) {
++            if ((self.presentationInterfaceState.renderedPeer?.peer as? TelegramUser)?.botInfo.map({ $0.flags.contains(.hasForum) && $0.flags.contains(.forumManagedByUser) }) ?? false) || ((self.presentationInterfaceState.renderedPeer?.peer as? TelegramChannel).map({ $0.isForum && $0.flags.contains(.displayForumAsTabs) }) ?? false) {
+                 defaultThreadId = EngineMessage.newTopicThreadId
+             }
+         case let .replyThread(replyThreadMessage):
+@@ -9427,7 +9427,7 @@
+                 
+                 var targetThreadId: Int64?
+                 var clearMainThreadForward = false
+-                if strongSelf.chatLocation.threadId == nil, let user = strongSelf.presentationInterfaceState.renderedPeer?.peer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), botInfo.flags.contains(.forumManagedByUser) {
++                if strongSelf.chatLocation.threadId == nil, (((strongSelf.presentationInterfaceState.renderedPeer?.peer as? TelegramUser)?.botInfo.map({ $0.flags.contains(.hasForum) && $0.flags.contains(.forumManagedByUser) }) ?? false) || ((strongSelf.presentationInterfaceState.renderedPeer?.peer as? TelegramChannel).map({ $0.isForum && $0.flags.contains(.displayForumAsTabs) }) ?? false)) {
+                     if let message = messages.first {
+                         switch message {
+                         case let .message(_, _, _, _, _, replyToMessageId, _, _, _, _):
+--- a/Sources/ChatControllerNode.swift
++++ b/Sources/ChatControllerNode.swift
+@@ -6001,7 +6001,7 @@
+                 
+                 var targetThreadId: Int64?
+                 var clearMainThreadForward = false
+-                if self.chatLocation.threadId == nil, let user = self.chatPresentationInterfaceState.renderedPeer?.peer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), botInfo.flags.contains(.forumManagedByUser) {
++                if self.chatLocation.threadId == nil, (((self.chatPresentationInterfaceState.renderedPeer?.peer as? TelegramUser)?.botInfo.map({ $0.flags.contains(.hasForum) && $0.flags.contains(.forumManagedByUser) }) ?? false) || ((self.chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel).map({ $0.isForum && $0.flags.contains(.displayForumAsTabs) }) ?? false)) {
+                     if let message = messages.first {
+                         switch message {
+                         case let .message(_, _, _, _, _, replyToMessageId, _, _, _, _):
+--- a/Sources/ChatHistoryEntriesForView.swift
++++ b/Sources/ChatHistoryEntriesForView.swift
+@@ -359,7 +359,15 @@
+     }
+     
+     var addBotForumHeader = false
+-    if location.threadId == nil, let user = chatPeer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), botInfo.flags.contains(.forumManagedByUser), !entries.isEmpty, !view.holeEarlier, !view.isLoading {
++    let isManagedForum: Bool
++    if let user = chatPeer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), botInfo.flags.contains(.forumManagedByUser) {
++        isManagedForum = true
++    } else if let channel = chatPeer as? TelegramChannel, channel.isForum, channel.flags.contains(.displayForumAsTabs) {
++        isManagedForum = true
++    } else {
++        isManagedForum = false
++    }
++    if location.threadId == nil, isManagedForum, !entries.isEmpty, !view.holeEarlier, !view.isLoading {
+         addBotForumHeader = true
+         outer: for i in (0 ..< entries.count).reversed() {
+             switch entries[i] {
+--- a/Sources/ChatInterfaceTitlePanelNodes.swift
++++ b/Sources/ChatInterfaceTitlePanelNodes.swift
+@@ -355,7 +355,7 @@
+                 theme: chatPresentationInterfaceState.theme,
+                 strings: chatPresentationInterfaceState.strings,
+                 peerId: peerId,
+-                kind: .forum,
++                kind: channel.flags.contains(.displayForumAsTabs) ? .botForum(forumManagedByUser: true) : .forum,
+                 location: chatPresentationInterfaceState.persistentData.topicListPanelLocation == .top ? .top : .bottom,
+                 topicId: chatPresentationInterfaceState.chatLocation.threadId,
+                 controller: { [weak interfaceInteraction] in
+@@ -480,7 +480,7 @@
+                 strings: chatPresentationInterfaceState.strings,
+                 location: .side,
+                 peerId: peerId,
+-                kind: .forum,
++                kind: channel.flags.contains(.displayForumAsTabs) ? .botForum(forumManagedByUser: true) : .forum,
+                 topicId: chatPresentationInterfaceState.chatLocation.threadId,
+                 controller: { [weak interfaceInteraction] in
+                     return interfaceInteraction?.chatController()

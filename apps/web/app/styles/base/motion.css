@@ -115,6 +115,15 @@
 .history-edge.fork-edge {
   animation: forkEdgeFlow 1.2s linear infinite;
 }
+
+@keyframes updateProgressIndeterminate {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+.updateProgressIndeterminate {
+  width: 35%;
+  animation: updateProgressIndeterminate 1.4s ease-in-out infinite;
+}
 /* ===== Reduced motion =====
    Blanket opt-out for users who asked the OS to stop animating things.
    Roughly twenty infinite animations (.spinner,

@@ -13,7 +13,7 @@
  * 回复里声明了任务的那一轮（lib/chat/transcript/task-blocks.ts）刻度和普通的
  * 一样长：只有章节更长。它的预览卡列出任务标题，点一条滚到那个任务块并展开。
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
@@ -21,23 +21,21 @@ import { announceReaderSeek, whenAreaScrollSettles } from "@/lib/chat/history/ch
 import type { TurnFileSummary } from "@/lib/session-store/types";
 import { Markdown } from "@/lib/format-utils/markdown";
 import { parseAttachments, AttachmentChips } from "../attachments/user-attachments";
-import { maskSecrets } from "@/lib/chat/transcript/secret-mask";
 import { TurnFilesChips } from "../turn-files/turn-files-chips";
 import {
-  fileWriteState,
   shouldRenderTurnFiles,
   type FileWriteState,
 } from "../turn-files/turn-files-presentation";
 import {
+  buildRailRows,
   packRailRow,
   unpackRailRow,
   type RailMsg,
   type RailTask,
 } from "./message-rail-row";
-import { placedAnchor, railRange, useTaskStore, type TaskSegment } from "@/lib/chat/transcript/task-blocks";
+import { useTaskStore, type TaskSegment } from "@/lib/chat/transcript/task-blocks";
 import { revealTask } from "@/lib/chat/transcript/use-row-tasks";
 import { useTranslation } from "@/lib/i18n";
-import { isLive } from "@/lib/chat/transcript/row-status";
 
 const EMPTY_ORDER: string[] = [];
 
@@ -52,7 +50,7 @@ const GAP = 10; // 刻度间距 px（固定，不随消息数压缩；超长时 
  *  shallowly — `useShallow` only looks one level deep, and fresh row
  *  OBJECTS would defeat it on every read. */
 
-function useUserMessages(): RailMsg[] {
+function useUserMessages(sessionIdOverride?: string | null): RailMsg[] {
   // Derived in the selector and shallow-compared as flat strings. The
   // rail used to subscribe to the whole row map, so every
   // streaming token invalidated it: an O(n²) rebuild plus three effects
@@ -61,102 +59,44 @@ function useUserMessages(): RailMsg[] {
   // on USER turns and the head of each reply, neither of which moves
   // while the assistant streams — the compare makes those deltas free.
   // Task segments change only when a task tool runs, not per token.
-  const sessionId = useSessionStore((s) => s.currentSessionId);
+  const storeSessionId = useSessionStore((s) => s.currentSessionId);
+  const sessionId = sessionIdOverride !== undefined ? sessionIdOverride : storeSessionId;
   const segments = useTaskStore((s) => (sessionId ? s.segmentsBySession[sessionId] : undefined) ?? NO_SEGMENTS);
   const packed = useSessionStore(
     useShallow((s): string[] => {
-      const sid = s.currentSessionId;
+      const sid = sessionIdOverride !== undefined ? sessionIdOverride : s.currentSessionId;
       const order = (sid ? s.messageOrder[sid] : undefined) || EMPTY_ORDER;
-      const out: string[] = [];
       const rows = selectViewRows(sid)(s);
-      for (let i = 0; i < order.length; i++) {
-        const m = rows[order[i]];
-        if (!m || m.role !== "user") continue;
-        if (m.rowKind === "silent") continue;
-        const content = maskSecrets(m.content || "");
-        const preview = content.replace(/\s+/g, " ").trim();
-        if (!preview) continue;
-        // 紧随其后的第一条非-runtime 助手回复：取它的 id + 开头摘要。
-        let assistantId: string | undefined;
-        let assistantSummary: string | undefined;
-      let assistantTurnFiles: TurnFileSummary | undefined;
-      let assistantFileWriteState: FileWriteState = "none";
-        let assistantReverted = false;
-        // The tasks of the turn's replies, the conversation's own agent only.
-        const tasks: RailTask[] = [];
-        if (segments.length) {
-          const replies = new Set<string>();
-          for (let j = i + 1; j < order.length; j++) {
-            const a = rows[order[j]];
-            if (a?.role === "user" && a.rowKind !== "silent") break;
-            if (a?.role === "assistant") replies.add(a.id);
-          }
-          for (const segment of segments) {
-            if (segment.legacy || segment.scope) continue;
-            const anchor = placedAnchor(segment.anchorId, rows);
-            if (!replies.has(anchor) || tasks.some((task) => task.id === segment.taskId && task.anchor === anchor)) continue;
-            tasks.push({ id: segment.taskId, title: segment.title, anchor, ...railRange(segment) });
-          }
-        }
-        for (let j = i + 1; j < order.length; j++) {
-          const a = rows[order[j]];
-          if (!a) continue;
-          if (a.role === "user") break;
-          if (a.rowKind !== "assistant" && a.rowKind !== "silent") continue;
-          assistantId = a.id;
-          const live = isLive(a.status);
-          if (!live) {
-            // A reply with a task lists the task above; the text under it is
-            // the answer after the last call, not what was said inside a step.
-            const blocks = a.blocks ?? [];
-            const answer = tasks.some((task) => task.anchor === a.id)
-              ? blocks.slice(blocks.findLastIndex((b) => b.type === "tool") + 1)
-              : blocks;
-            const t = answer.find((b) => b.type === "text")?.text ?? (answer === blocks ? a.content : "") ?? "";
-            // 保留原始空白/换行，让预览卡按 markdown 渲染；只按长度截断。
-            assistantSummary = t.trim().slice(0, 200);
-          }
-          assistantTurnFiles = a.turnFiles;
-          assistantFileWriteState = fileWriteState(a.blocks);
-          assistantReverted = Boolean(a.reverted);
-          break;
-        }
-        out.push(
-          packRailRow({
-            id: order[i],
-            content,
-            preview: preview.slice(0, 60),
-            assistantId,
-            assistantSummary: assistantSummary || undefined,
-            assistantTurnFiles,
-            assistantFileWriteState,
-            assistantReverted,
-            chapter: Boolean(m.chapterPinnedAt),
-            tasks,
-          }),
-        );
-      }
-      return out;
+      return buildRailRows(order, rows, segments).map(packRailRow);
     }),
   );
   return useMemo(() => packed.map(unpackRailRow), [packed]);
 }
 
-function scrollToMsg(id: string, onSeek?: (id: string) => void): void {
-  onSeek?.(id);
-  const container = document.getElementById("chatMessages");
+function scrollToMsg(
+  msg: Pick<RailMsg, "id" | "steeringParentId">,
+  onSeek?: (id: string) => void,
+  areaEl?: HTMLElement | null,
+  containerEl?: HTMLElement | null,
+): void {
+  const { id, steeringParentId } = msg;
+  onSeek?.(steeringParentId ?? id);
+  const container = containerEl ?? document.getElementById("chatMessages");
   if (!container) return;
-  const esc = window.CSS && CSS.escape ? CSS.escape(id) : id;
+  const cssEsc = (value: string) => (window.CSS && CSS.escape ? CSS.escape(value) : value);
+  const esc = cssEsc(id);
   const el = container.querySelector(`[data-msg-id="${esc}"]`) as HTMLElement | null;
+  const fallbackId = steeringParentId ? cssEsc(steeringParentId) : esc;
   const slot = el
     ? null
-    : (container.querySelector(`[data-msg-slot="${esc}"]`) as HTMLElement | null);
+    : (container.querySelector(`[data-msg-slot="${fallbackId}"]`) as HTMLElement | null);
   const target = el ?? slot;
   if (!target) return;
   const flash = () => {
     const live = container.querySelector(`[data-msg-id="${esc}"]`) as HTMLElement | null;
     if (!live) return;
-    const bubble = (live.querySelector(".message-content") as HTMLElement) ?? live;
+    if (!el) live.scrollIntoView({ behavior: "smooth", block: "start" });
+    const bubble = (live.querySelector(".message-content, .bot-bubble") as HTMLElement) ?? live;
     // 橙色背景闪烁一下（滚到位后触发）。
     bubble.classList.remove("rail-flash");
     void bubble.offsetWidth;
@@ -164,7 +104,7 @@ function scrollToMsg(id: string, onSeek?: (id: string) => void): void {
     window.setTimeout(() => bubble.classList.remove("rail-flash"), 1400);
   };
 
-  const area = document.getElementById("chatArea");
+  const area = areaEl ?? document.getElementById("chatArea");
   // The reader is moving: a reply that grows meanwhile must not snap the
   // view back to the latest (a keyboard activation reaches no area listener).
   announceReaderSeek(target);
@@ -268,10 +208,18 @@ function PreviewCard({
 
 export function MessageRail({
   onSeek,
+  sessionId,
+  areaRef,
+  containerRef,
+  composerHostRef,
 }: {
   onSeek?: (id: string) => void;
+  sessionId?: string | null;
+  areaRef?: RefObject<HTMLElement | null>;
+  containerRef?: RefObject<HTMLElement | null>;
+  composerHostRef?: RefObject<HTMLElement | null>;
 }) {
-  const msgs = useUserMessages();
+  const msgs = useUserMessages(sessionId);
   const [activeId, setActiveId] = useState<string | null>(null);
   // 光标最靠近的刻度索引；null = 鼠标不在条上。预览卡、加宽、加亮
   // 都锁到这同一条，保证"指哪条就是哪条"。
@@ -295,8 +243,8 @@ export function MessageRail({
 
   // 当前可视消息跟随：滚动时取视口上缘 40% 处之前最近的一条用户消息。
   useEffect(() => {
-    const area = document.getElementById("chatArea");
-    const container = document.getElementById("chatMessages");
+    const area = areaRef ? areaRef.current : document.getElementById("chatArea");
+    const container = containerRef ? containerRef.current : document.getElementById("chatMessages");
     if (!area || !container || msgs.length === 0) return;
     let raf = 0;
     const update = () => {
@@ -339,8 +287,10 @@ export function MessageRail({
   // 对不准真实 composer 高度，直接量几何算。
   useEffect(() => {
     const rail = railRef.current;
-    const area = document.getElementById("chatArea");
-    const ia = document.querySelector('[class*="inputArea"]');
+    const area = areaRef ? areaRef.current : document.getElementById("chatArea");
+    const ia = (composerHostRef?.current?.firstElementChild as HTMLElement | null)
+      ?? (area?.parentElement?.querySelector('[class*="inputArea"]') as HTMLElement | null)
+      ?? document.querySelector('[class*="inputArea"]');
     if (!rail || !area || !ia) return;
     const syncFade = () => {
       rail.classList.toggle("fade-top", rail.scrollTop > 1);
@@ -434,7 +384,9 @@ export function MessageRail({
         onMouseLeave={() => leaveRail(hoverIdx)}
         onClick={(e) => {
           const i = idxFromY(e.clientY);
-          if (i != null && msgs[i]) scrollToMsg(msgs[i].id, onSeek);
+          const areaEl = areaRef ? areaRef.current : document.getElementById("chatArea");
+          const containerEl = containerRef ? containerRef.current : document.getElementById("chatMessages");
+          if (i != null && msgs[i]) scrollToMsg(msgs[i], onSeek, areaEl, containerEl);
         }}
       >
         {msgs.map((m, i) => (
@@ -461,7 +413,9 @@ export function MessageRail({
             onBlur={() => setHoverIdx((cur) => (cur === i ? null : cur))}
             onClick={(e) => {
               e.stopPropagation();
-              scrollToMsg(m.id, onSeek);
+              const areaEl = areaRef ? areaRef.current : document.getElementById("chatArea");
+              const containerEl = containerRef ? containerRef.current : document.getElementById("chatMessages");
+              scrollToMsg(m, onSeek, areaEl, containerEl);
             }}
           />
         ))}

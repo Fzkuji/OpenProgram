@@ -8,7 +8,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { SolarIcon } from "@/components/solar-icons";
 import { Button } from "@/components/ui/button";
-import { useFolderPicker } from "@/components/ui/folder-picker";
+import { useFolderPickerOn } from "@/components/machines/open-folder-on";
+import { projectMachineId } from "@/lib/machines/store";
 import { useTranslation } from "@/lib/i18n";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { useSessionStore } from "@/lib/session-store";
@@ -21,9 +22,9 @@ import styles from "./files-panel.module.css";
 
 export function ProjectLocationNotice({ projectId, onRepaired }: { projectId: string; onRepaired(): void }) {
   const { text } = useTranslation();
-  const { pickFolder, folderPickerDialog } = useFolderPicker();
   const sessionId = useSessionStore(s => s.currentSessionId);
   const [project, setProject] = useState<ProjectLocation | null>(null);
+  const { pickFolder, dialogs: folderPickerDialog } = useFolderPickerOn(projectMachineId(project));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 

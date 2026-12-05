@@ -55,6 +55,29 @@ const EMPTY_CAPABILITIES: ProjectLogoCapabilities = {
   generating: [],
 };
 
+let cachedCapabilities: ProjectLogoCapabilities | null = null;
+
+function sameCapabilities(a: ProjectLogoCapabilities, b: ProjectLogoCapabilities): boolean {
+  if (
+    a.available !== b.available
+    || a.default_model !== b.default_model
+    || a.auto_generate !== b.auto_generate
+    || a.generating.length !== b.generating.length
+    || a.models.length !== b.models.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.generating.length; i += 1) {
+    if (a.generating[i] !== b.generating[i]) return false;
+  }
+  for (let i = 0; i < a.models.length; i += 1) {
+    const am = a.models[i];
+    const bm = b.models[i];
+    if (am.id !== bm.id || am.name !== bm.name || am.images !== bm.images) return false;
+  }
+  return true;
+}
+
 export async function fetchProjectLogoCapabilities(
   signal?: AbortSignal,
 ): Promise<ProjectLogoCapabilities> {
@@ -83,27 +106,34 @@ export function useProjectLogoCapabilities(): {
   capabilities: ProjectLogoCapabilities;
   refresh: () => Promise<void>;
 } {
-  const [capabilities, setCapabilities] = useState<ProjectLogoCapabilities>(EMPTY_CAPABILITIES);
+  const [capabilities, setCapabilities] = useState<ProjectLogoCapabilities>(
+    () => cachedCapabilities ?? EMPTY_CAPABILITIES,
+  );
+
+  const applyCapabilities = useCallback((next: ProjectLogoCapabilities) => {
+    cachedCapabilities = next;
+    setCapabilities((prev) => (sameCapabilities(prev, next) ? prev : next));
+  }, []);
 
   const refresh = useCallback(async () => {
     const next = await fetchProjectLogoCapabilities();
-    setCapabilities(next);
-  }, []);
+    applyCapabilities(next);
+  }, [applyCapabilities]);
 
   useEffect(() => {
     const controller = new AbortController();
     void fetchProjectLogoCapabilities(controller.signal).then((next) => {
-      if (!controller.signal.aborted) setCapabilities(next);
+      if (!controller.signal.aborted) applyCapabilities(next);
     });
     const onChanged = () => {
-      void fetchProjectLogoCapabilities().then(setCapabilities);
+      void fetchProjectLogoCapabilities().then(applyCapabilities);
     };
     window.addEventListener("project-changed", onChanged);
     return () => {
       controller.abort();
       window.removeEventListener("project-changed", onChanged);
     };
-  }, []);
+  }, [applyCapabilities]);
 
   return { capabilities, refresh };
 }

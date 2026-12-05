@@ -107,6 +107,7 @@
 <tr><th scope="row">用哪个 Codex</th><td>用户自己安装的那个：设置了 <code translate="no">harnesses.codex.binary</code> 就用它，否则用 PATH 上的 <code translate="no">codex</code>，再否则用登录 shell 找到的。Codex 只列出它这个版本能运行的模型，更新 Codex 就能看到最新的模型。</td></tr>
 <tr><th scope="row">文件夹</th><td>每次 <code translate="no">turn/start</code> 都带上对话当前的文件夹。</td></tr>
 <tr><th scope="row">分支</th><td>每个分支有自己的 Codex 线程，以及它看到的最后一条消息的 id。</td></tr>
+<tr><th scope="row">哪些轮次</th><td>自带工具允许清单的轮次留在 OpenProgram 自己的循环里，由它执行这份清单。跑在对话旁边的轮次（always-on 签到、定时任务、<code translate="no">agent</code> 工具启动的助手），只有在引擎把助手的线程和分支的线程分开保存时才交给引擎（Antigravity：<code translate="no">agent:&lt;它的第一条消息&gt;</code>）；其他引擎上它留在 OpenProgram 的循环里，正在用的线程不会被恢复，也不会被覆盖。</td></tr>
 <tr><th scope="row">交接</th><td>线程在已有历史的对话上开始，或在它没运行的轮次之后恢复时，先收到这些轮次的限长记录，保留最新的。切回 OpenProgram 不需要交接：Codex 的轮次已按普通消息和工具调用保存。</td></tr>
 <tr><th scope="row">从网关移回</th><td>从网关 provider 移回的线程先改成可移植的：不是 OpenAI 封装的推理项改成 Codex 会跳过的 <code translate="no">openprogram_reasoning</code>，在压缩历史里直接去掉；行长不变，在 Codex 的写入锁下进行（magpie 的 <code translate="no">PortCodexRollouts</code>）。关掉网关时在后台对所有线程做同样的事</td></tr>
 <tr><th scope="row">崩溃</th><td>进程退出会让正在进行的一轮失败；下一轮启动新进程并恢复线程。一轮还在跑时来的第二轮用它自己的进程，结束时关掉；保留的那个进程在下一轮前重新载入线程。</td></tr>

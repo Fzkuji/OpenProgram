@@ -48,9 +48,14 @@ export function CapabilitiesPage() {
   const listQuery = useDeferredValue(query);
   const [mcpReloadNonce, setMcpReloadNonce] = useState(0);
   const [programReloadNonce, setProgramReloadNonce] = useState(0);
-  if (typeof window !== "undefined") {
+
+  useEffect(() => {
+    setKind(kindFromPath(pathname));
+  }, [pathname]);
+
+  useEffect(() => {
     try { sessionStorage.setItem("op.ability.kind", kind); } catch { /* ignore */ }
-  }
+  }, [kind]);
 
   useEffect(() => {
     const onPop = () => setKind(kindFromPath(window.location.pathname));

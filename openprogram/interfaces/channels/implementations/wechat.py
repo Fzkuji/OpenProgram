@@ -363,6 +363,9 @@ def _qr_to_ascii(payload: str) -> Optional[str]:
 def login_account_event_driven(
     account_id: str,
     on_event,        # callable(dict) — receives qr_login envelopes
+    *,
+    stop_event: Optional[threading.Event] = None,
+    timeout_s: float = 300.0,
 ) -> Optional[dict]:
     """QR-login that pushes status envelopes through ``on_event``
     instead of printing. Same flow as ``login_account`` / ``_qr_login``
@@ -414,7 +417,19 @@ def login_account_event_driven(
         "ascii": _qr_to_ascii(qr_url),
     })
 
+    deadline = time.monotonic() + max(1.0, float(timeout_s))
+    def _sleep(delay: float) -> bool:
+        if stop_event is not None:
+            return stop_event.wait(delay)
+        time.sleep(delay)
+        return False
+
     while True:
+        if stop_event is not None and stop_event.is_set():
+            return None
+        if time.monotonic() >= deadline:
+            on_event({"phase": "expired"})
+            return None
         try:
             with _wechat_client(DEFAULT_BASE_URL) as client:
                 resp = client.get(
@@ -423,9 +438,12 @@ def login_account_event_driven(
                 )
             data = resp.json()
         except Exception as e:  # noqa: BLE001
+            if stop_event is not None and stop_event.is_set():
+                return None
             on_event({"phase": "error",
                       "message": f"status poll failed ({type(e).__name__})"})
-            time.sleep(3)
+            if _sleep(3):
+                return None
             continue
 
         status = data.get("status")
@@ -452,12 +470,12 @@ def login_account_event_driven(
             _acct.create("wechat", account_id) if not _acct.get(
                 "wechat", account_id) else None
             _save_login(account_id, creds)
-            on_event({"phase": "done", "credentials": creds,
-                      "already_configured": False})
+            on_event({"phase": "done", "already_configured": False})
             return creds
         on_event({"phase": "error",
                   "message": f"unexpected status {status!r}"})
-        time.sleep(2)
+        if _sleep(2):
+            return None
 
 
 # --- Misc helpers -----------------------------------------------------------

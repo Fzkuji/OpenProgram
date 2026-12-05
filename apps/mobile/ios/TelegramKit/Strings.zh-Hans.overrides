@@ -1,0 +1,14 @@
+/* This app's words in Telegram's places, in Simplified Chinese
+   (scripts/telegram_strings.py): the same keys as Strings.overrides. */
+"DialogList.TabTitle" = "项目";
+"DialogList.Title" = "项目";
+"Contacts.TabTitle" = "智能体";
+"Contacts.Title" = "智能体";
+"Bot.GenericBotStatus" = "智能体";
+"AuthSessions.HeaderInfo" = "扫描二维码，关联运行 OpenProgram 的电脑。";
+"AuthSessions.AddDevice.ScanInstallInfo" = "在电脑的 OpenProgram 里打开 设置 → 设备 → 添加设备 获取二维码";
+"Conversation.UploadFileTooLarge" = "文件无法发送，因为它大于 32 MB。\n\n您可以发送任意数量的文件，但每个文件必须小于 32 MB。";
+"Attachment.FilesIntro" = "收发任意类型的文件，每个可达 32 MB，\n在配对的电脑上随时查看。";
+"Attachment.MediaAccessText" = "分享照片和视频，每个文件大小限制为 32 MB。";
+"Attachment.MediaAccessStoryText" = "分享照片和视频，每个文件大小限制为 32 MB。";
+"Conversation.StatusMembers_any" = "%@ 个会话";

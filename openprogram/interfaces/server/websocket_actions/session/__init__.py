@@ -38,13 +38,26 @@ from .computer_use import handle_computer_use_apps
 from .run_config import handle_set_working_dirs
 from .run_config import handle_set_sandbox
 from .search import handle_search_messages
+from .listing import build_session_row
 from .listing import build_sessions_list
+from .listing import build_sessions_page
+from .listing import broadcast_session_upsert
 from .listing import broadcast_sessions_list
 from .listing import handle_list_sessions
 from .lifecycle import handle_mark_session_read
 from .lifecycle import handle_mark_sessions_read
 from .lifecycle import handle_set_window_hidden
 from .chapter import handle_set_message_chapter
+from .batch import (
+    archive_sessions_batch,
+    batch_update_sessions,
+    delete_sessions_batch,
+    handle_archive_stale_sessions,
+    handle_batch_delete_sessions,
+    handle_batch_update_sessions,
+    has_active_always_on_goal,
+    is_stale_archive_eligible,
+)
 
 
 ACTIONS = {
@@ -77,6 +90,9 @@ ACTIONS = {
     "list_security_audit_events": handle_list_security_audit_events,
     "computer_use_apps": handle_computer_use_apps,
     "set_message_chapter": handle_set_message_chapter,
+    "archive_stale_sessions": handle_archive_stale_sessions,
+    "batch_update_sessions": handle_batch_update_sessions,
+    "batch_delete_sessions": handle_batch_delete_sessions,
 }
 
 __all__ = [
@@ -110,13 +126,24 @@ __all__ = [
     "handle_set_working_dirs",
     "handle_set_sandbox",
     "handle_search_messages",
+    "build_session_row",
     "build_sessions_list",
+    "build_sessions_page",
+    "broadcast_session_upsert",
     "broadcast_sessions_list",
     "handle_list_sessions",
     "handle_mark_session_read",
     "handle_mark_sessions_read",
     "handle_set_window_hidden",
     "handle_set_message_chapter",
+    "archive_sessions_batch",
+    "batch_update_sessions",
+    "delete_sessions_batch",
+    "handle_archive_stale_sessions",
+    "handle_batch_update_sessions",
+    "handle_batch_delete_sessions",
+    "has_active_always_on_goal",
+    "is_stale_archive_eligible",
     "ACTIONS",
     "handle_close_view",
 ]

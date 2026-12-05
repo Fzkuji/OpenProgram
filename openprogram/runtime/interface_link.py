@@ -51,6 +51,12 @@ class InterfaceLink(Protocol):
     def document_file(self, page: str) -> str:
         """The installed file of one product documentation page, or ``""``."""
 
+    def auto_unarchive_session(self, session_id: str) -> bool:
+        """Restore an archived session because new activity arrived on it."""
+
+    def broadcast_session_upsert(self, session_id: str) -> None:
+        """Send one up-to-date session summary row to every client."""
+
 
 _link: InterfaceLink | Any | None = None
 
@@ -120,3 +126,17 @@ def set_active_head(session_id: str, head_id: str) -> bool:
 def document_file(page: str) -> str:
     """The installed file of a product documentation page (``capabilities/workflows/authoring``)."""
     return _link.document_file(page) if _link is not None else ""
+
+
+def auto_unarchive_session(session_id: str) -> bool:
+    """Restore an archived session when new activity arrives on it.
+
+    With no interface registered nothing is restored and this reports False.
+    """
+    return bool(_link.auto_unarchive_session(session_id)) if _link is not None else False
+
+
+def broadcast_session_upsert(session_id: str) -> None:
+    """Send one up-to-date session summary row to every client."""
+    if _link is not None:
+        _link.broadcast_session_upsert(session_id)

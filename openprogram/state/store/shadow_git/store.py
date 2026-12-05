@@ -16,13 +16,25 @@ import logging
 import os
 import shutil
 import subprocess
-import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
+
+from openprogram.host._platform.locking import KeyedLocks, advisory_lock
+from openprogram.host._platform.process_ownership import no_window_creation_flags
 
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 5.0
+_repo_locks = KeyedLocks(reentrant=True)
+
+
+@contextmanager
+def _lock_for_repo(repo: Path):
+    lock_file = repo.with_name(repo.name + ".lock")
+    with _repo_locks(str(repo)):
+        with advisory_lock(lock_file, reentrant=True):
+            yield
 
 # The shadow repository holds exact copies of project files and is read back
 # by this module alone, so it never follows the user's Git configuration:
@@ -95,19 +107,26 @@ def _release(repo: Path, gone: set[str]) -> bool:
     same moment (:meth:`ShadowGitStore.note_session`) either keeps the
     repository or finds the list gone and starts a new one.
     """
-    owners = _owners(repo)
-    if owners is None or not owners & gone:
-        return False
-    for session_id in owners & gone:
+    with _lock_for_repo(repo):
+        owners = _owners(repo)
+        if owners is None or not owners & gone:
+            return False
+        for session_id in owners & gone:
+            try:
+                os.unlink(repo / ".git" / OWNERS_DIR / session_id)
+            except OSError:
+                return False
         try:
-            os.unlink(repo / ".git" / OWNERS_DIR / session_id)
+            os.rmdir(repo / ".git" / OWNERS_DIR)
         except OSError:
             return False
-    try:
-        os.rmdir(repo / ".git" / OWNERS_DIR)
-    except OSError:
-        return False
-    return _remove_repo(repo)
+        removed = _remove_repo(repo)
+    if removed:
+        try:
+            repo.with_name(repo.name + ".lock").unlink(missing_ok=True)
+        except OSError:
+            pass
+    return removed
 
 
 def _remove_repo(repo: Path) -> bool:
@@ -168,14 +187,15 @@ class ShadowGitStore:
     def __init__(self, project_path: str):
         self.project_path = Path(project_path).expanduser().resolve()
         self.repo_path = _repo_dir_for(str(self.project_path))
-        self._lock = threading.Lock()
+        self._lock = _repo_locks(str(self.repo_path))
         self._initialized = False
 
+    def _repo_lock(self):
+        return _lock_for_repo(self.repo_path)
+
     def _ensure_init(self) -> bool:
-        if self._initialized:
-            return True
-        with self._lock:
-            if self._initialized:
+        with self._repo_lock():
+            if self._initialized and (self.repo_path / ".git").exists():
                 return True
             try:
                 self.repo_path.mkdir(parents=True, exist_ok=True)
@@ -198,26 +218,29 @@ class ShadowGitStore:
         the repository outlives it only while another one is listed
         (:func:`release_session`). Called before the conversation's commit."""
         if (not session_id or session_id in {".", ".."} or "/" in session_id
-                or "\\" in session_id or not self._ensure_init()):
+                or "\\" in session_id):
             return
-        owner = self.repo_path / ".git" / OWNERS_DIR / session_id
-        try:
-            owner.touch()
-            return
-        except OSError:
-            pass
-        if (self.repo_path / ".git").exists():
-            # A repository made without the list keeps none; it stays.
-            logger.debug("shadow-git owner not recorded for %s", session_id)
-            return
-        # The last conversation listed here was deleted just now and the
-        # repository went with it: this one starts the next.
-        self._initialized = False
-        if self._ensure_init():
+        with self._repo_lock():
+            if not self._ensure_init():
+                return
+            owner = self.repo_path / ".git" / OWNERS_DIR / session_id
             try:
                 owner.touch()
+                return
             except OSError:
-                logger.debug("shadow-git owner not recorded for %s", session_id, exc_info=True)
+                pass
+            if (self.repo_path / ".git").exists():
+                # A repository made without the list keeps none; it stays.
+                logger.debug("shadow-git owner not recorded for %s", session_id)
+                return
+            # The last conversation listed here was deleted just now and the
+            # repository went with it: this one starts the next.
+            self._initialized = False
+            if self._ensure_init():
+                try:
+                    owner.touch()
+                except OSError:
+                    logger.debug("shadow-git owner not recorded for %s", session_id, exc_info=True)
 
     def commit_turn(
         self,
@@ -230,50 +253,51 @@ class ShadowGitStore:
         ``changed_files`` are absolute paths in the real project.
         Returns the commit sha, or None if nothing changed / error.
         """
-        if not self._ensure_init():
-            return None
         if not changed_files:
             return None
-        try:
-            copied = 0
-            for abs_path in changed_files:
-                src = Path(abs_path)
-                if not src.is_file():
+        with self._repo_lock():
+            if not self._ensure_init():
+                return None
+            try:
+                copied = 0
+                for abs_path in changed_files:
+                    src = Path(abs_path)
+                    if not src.is_file():
+                        rel = _safe_rel(src, self.project_path)
+                        if rel is None:
+                            continue
+                        shadow_path = self.repo_path / rel
+                        if shadow_path.exists():
+                            shadow_path.unlink()
+                            self._git("add", str(rel))
+                            copied += 1
+                        continue
                     rel = _safe_rel(src, self.project_path)
                     if rel is None:
                         continue
                     shadow_path = self.repo_path / rel
-                    if shadow_path.exists():
-                        shadow_path.unlink()
-                        self._git("add", str(rel))
-                        copied += 1
-                    continue
-                rel = _safe_rel(src, self.project_path)
-                if rel is None:
-                    continue
-                shadow_path = self.repo_path / rel
-                shadow_path.parent.mkdir(parents=True, exist_ok=True)
-                _mirror(str(src), shadow_path)
-                self._git("add", str(rel))
-                copied += 1
+                    shadow_path.parent.mkdir(parents=True, exist_ok=True)
+                    _mirror(str(src), shadow_path)
+                    self._git("add", str(rel))
+                    copied += 1
 
-            if copied == 0:
+                if copied == 0:
+                    return None
+
+                staged = self._git("diff", "--cached", "--name-only").strip()
+                if not staged:
+                    return None
+
+                label = message or f"turn {turn_id[:8]}"
+                self._git("commit", "-m", f"[{turn_id[:8]}] {label}", "--quiet")
+                sha = self._git("rev-parse", "HEAD").strip()
+                logger.debug("shadow-git commit %s for turn %s", sha[:8], turn_id[:8])
+                return sha
+            except Exception:
+                logger.debug("shadow-git commit failed for turn %s",
+                             turn_id, exc_info=True)
+                self._git("reset", "--mixed", "HEAD", check=False)
                 return None
-
-            staged = self._git("diff", "--cached", "--name-only").strip()
-            if not staged:
-                return None
-
-            label = message or f"turn {turn_id[:8]}"
-            self._git("commit", "-m", f"[{turn_id[:8]}] {label}", "--quiet")
-            sha = self._git("rev-parse", "HEAD").strip()
-            logger.debug("shadow-git commit %s for turn %s", sha[:8], turn_id[:8])
-            return sha
-        except Exception:
-            logger.debug("shadow-git commit failed for turn %s",
-                         turn_id, exc_info=True)
-            self._git("reset", "--mixed", "HEAD", check=False)
-            return None
 
     def seed_baseline(self, items: "list[tuple[str, str]]") -> bool:
         """Commit pre-turn images of files the shadow has never seen.
@@ -286,31 +310,32 @@ class ShadowGitStore:
 
         Returns True when a baseline commit was made.
         """
-        if not self._ensure_init():
-            return False
-        try:
-            staged = 0
-            for abs_path, backup_src in items:
-                rel = _safe_rel(Path(abs_path), self.project_path)
-                if rel is None:
-                    continue
-                shadow_path = self.repo_path / rel
-                if shadow_path.exists() or not Path(backup_src).is_file():
-                    continue
-                shadow_path.parent.mkdir(parents=True, exist_ok=True)
-                _mirror(backup_src, shadow_path)
-                self._git("add", str(rel))
-                staged += 1
-            if staged == 0:
+        with self._repo_lock():
+            if not self._ensure_init():
                 return False
-            if not self._git("diff", "--cached", "--name-only").strip():
+            try:
+                staged = 0
+                for abs_path, backup_src in items:
+                    rel = _safe_rel(Path(abs_path), self.project_path)
+                    if rel is None:
+                        continue
+                    shadow_path = self.repo_path / rel
+                    if shadow_path.exists() or not Path(backup_src).is_file():
+                        continue
+                    shadow_path.parent.mkdir(parents=True, exist_ok=True)
+                    _mirror(backup_src, shadow_path)
+                    self._git("add", str(rel))
+                    staged += 1
+                if staged == 0:
+                    return False
+                if not self._git("diff", "--cached", "--name-only").strip():
+                    return False
+                self._git("commit", "-m", "[baseline] pre-turn images", "--quiet")
+                return True
+            except Exception:
+                logger.debug("shadow-git baseline seed failed", exc_info=True)
+                self._git("reset", "--mixed", "HEAD", check=False)
                 return False
-            self._git("commit", "-m", "[baseline] pre-turn images", "--quiet")
-            return True
-        except Exception:
-            logger.debug("shadow-git baseline seed failed", exc_info=True)
-            self._git("reset", "--mixed", "HEAD", check=False)
-            return False
 
     def head_sha(self) -> Optional[str]:
         """Current HEAD sha, or None if the repo has no commits / failed."""
@@ -447,7 +472,10 @@ class ShadowGitStore:
 
     def _git_bytes(self, *args: str) -> bytes:
         cmd = ["git", *_GIT_CONFIG, "-C", str(self.repo_path), *args]
-        cp = subprocess.run(cmd, capture_output=True, timeout=_TIMEOUT)
+        cp = subprocess.run(
+            cmd, capture_output=True, timeout=_TIMEOUT,
+            creationflags=no_window_creation_flags(),
+        )
         if cp.returncode != 0:
             raise RuntimeError(
                 f"shadow-git {' '.join(args)} → exit {cp.returncode}: "
@@ -461,6 +489,7 @@ class ShadowGitStore:
             cp = subprocess.run(
                 cmd, capture_output=True, text=True,
                 timeout=_TIMEOUT, encoding="utf-8", errors="replace",
+                creationflags=no_window_creation_flags(),
             )
         except (OSError, subprocess.TimeoutExpired) as e:
             if check:

@@ -20,7 +20,8 @@ import { LOCAL_ID, ensureMachines, environmentMachines, findMachine, useMachines
 import styles from "./projects-page.module.css";
 import { ManageEmptyState, managePageStyles as shared } from "@/components/ui/manage-page";
 import { isAbort, keep, lastKept, readUntilAnswered } from "@/lib/abilities/kept-read";
-import { HISTORY_PROJECTS_KEY, readHistoryProjects, systemFirst } from "@/lib/projects/history-projects";
+import { HISTORY_PROJECTS_KEY, readHistoryProjects } from "@/lib/projects/history-projects";
+import { forgetProjectLists } from "@/lib/projects/list-projects";
 import { RailBadge, RailItem, RailSeparator, RailSplit, SecondaryRail } from "@/components/ui/secondary-rail";
 import { useTranslation } from "@/lib/i18n";
 import { SolarIcon } from "@/components/solar-icons";
@@ -121,7 +122,11 @@ export function ProjectsPage({
 
   const show = useCallback((list: Project[]) => {
     keep(HISTORY_PROJECTS_KEY, list);
-    setProjects(list);
+    setProjects((prev) =>
+      prev.length === list.length && JSON.stringify(prev) === JSON.stringify(list)
+        ? prev
+        : list,
+    );
     setSelectedId((cur) => cur ?? (list[0]?.id ?? null));
     setLoaded(true);
   }, []);
@@ -131,11 +136,13 @@ export function ProjectsPage({
   // keeps the last list and only warns; the socket opening again or the
   // next change reads again.
   const refresh = useCallback(async () => {
-    const data = await wsRequest<{ projects: Project[] | null }>(
-      "list_projects", {}, "projects_list",
-    );
-    if (data && Array.isArray(data.projects)) show(systemFirst(data.projects));
-    else console.warn("[projects] list read failed");
+    forgetProjectLists();
+    try {
+      const list = await readHistoryProjects<Project>();
+      show(list);
+    } catch {
+      console.warn("[projects] list read failed");
+    }
   }, [show]);
 
   // Opening: the sidebar's list (usually already here), tried again
@@ -153,7 +160,7 @@ export function ProjectsPage({
   useEffect(() => { if (selectedId) lastSelectedProject = selectedId; }, [selectedId]);
 
   useEffect(() => { if (requestedProject) setSelectedId(requestedProject); }, [requestedProject]);
-  useEffect(() => { setTab(initialTab); }, [initialTab]);
+  useEffect(() => { setTab(requestedTab ?? initialTab); }, [requestedTab, initialTab]);
 
   const selected = useMemo(
     () => projects.find((p) => p.id === selectedId) || null,
@@ -261,12 +268,23 @@ export function ProjectsPage({
   }, [refresh, text]);
   const locateProject = useCallback(async (project: Project) => {
     try {
+      const remoteMachineId = project.machine_id && project.machine_id !== LOCAL_ID ? project.machine_id : null;
+      if (remoteMachineId) {
+        const machine = findMachine(machines, remoteMachineId);
+        if (!machine) {
+          setError(text("This project's remote machine is no longer configured.", "该项目的远程机器已不在配置中。"));
+          return;
+        }
+        const chosen = await openOn(machine);
+        if (chosen?.path) await repairProject(() => relocateProject(project, chosen.path));
+        return;
+      }
       const path = await pickFolder(project.path);
       if (path) await repairProject(() => relocateProject(project, path));
     } catch (e) {
       setError(String(e));
     }
-  }, [pickFolder, repairProject]);
+  }, [machines, openOn, pickFolder, repairProject, text]);
 
   const addProjectOn = useCallback(async (machine: MachineInfo) => {
     setChoosingMachine(false);
@@ -394,6 +412,22 @@ export function ProjectsPage({
                 </div>
               </PopoverContent>
             </Popover>
+            {embedded && queryProp !== undefined && logoCaps.available && localNamedProjects.length > 0 && (
+              <RailItem
+                quiet
+                icon={<Sparkles size={16} aria-hidden="true" />}
+                label={generatingAll
+                  ? text("Generating logos…", "批量生成中…")
+                  : missingLogoCount > 0
+                    ? text(`Generate logos (${missingLogoCount})`, `一键生成 Logo (${missingLogoCount})`)
+                    : text("Regenerate all logos", "重新生成全部 Logo")}
+                className={generatingAll || generatingId !== null ? "opacity-50 pointer-events-none" : undefined}
+                onClick={() => {
+                  if (generatingAll || generatingId !== null) return;
+                  void generateAllLogos(missingLogoCount === 0);
+                }}
+              />
+            )}
           </SecondaryRail>
 
           {/* 右栏：选中项目的内容 */}
@@ -498,6 +532,8 @@ export function ProjectsPage({
                     rail={false}
                     query={query}
                     include={includeSelected}
+                    projectId={selected.id}
+                    projects={projects.filter((p) => !p.hidden).map((p) => ({ id: p.id, name: label(p) }))}
                   />
                 )}
 
@@ -527,7 +563,13 @@ export function ProjectsPage({
                         </span>
                       </SettingsRow>
                       <SettingsRow label={selected.is_default ? text("Working folder", "工作目录") : text("Path", "路径")}><InfoCode>{selected.path}</InfoCode></SettingsRow>
-                      <SettingsRow label={text("Stored in", "存放位置")}><InfoCode>{`~/.openprogram/projects/${selected.id}/`}</InfoCode></SettingsRow>
+                      <SettingsRow label={text("Stored in", "存放位置")}>
+                        <InfoCode>
+                          {selectedIsRemote
+                            ? `${findMachine(machines, selected.machine_id)?.name ?? selected.machine_id}: ${selected.path}`
+                            : `OpenProgram data dir / projects / ${selected.id}`}
+                        </InfoCode>
+                      </SettingsRow>
                       <SettingsRow label={text("Status", "状态")}>
                         <span className="text-fs-base text-text-muted">
                           {({ active: text("Active", "进行中"), paused: text("Paused", "已暂停"), done: text("Done", "已完成") } as Record<string, string>)[selected.status] ?? selected.status}

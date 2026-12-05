@@ -174,5 +174,6 @@ OpenProgram follows, and in places ports code from, these open-source projects. 
 - [OpenCode](https://github.com/sst/opencode): context handling and config reading
 - [Claude Code UI](https://github.com/siteboon/claudecodeui): live session detection
 - [cua](https://github.com/trycua/cua): background computer use on macOS
+- [Telegram iOS](https://github.com/TelegramMessenger/Telegram-iOS): the iPhone app is built from its source (GNU GPL v2 or later), with OpenProgram's computer in a datacenter's place
 - [Snow Shot](https://github.com/mg-chao/snow-shot): screenshot and annotation
 - [dsh-mobile](https://github.com/saya-ch/dsh-mobile): phone layout and Web Push

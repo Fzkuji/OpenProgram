@@ -589,6 +589,45 @@ def test_system_access_reconciliation_uses_one_fresh_report_per_pass(tmp_path, m
     }
 
 
+def test_system_access_wait_with_restart_required_keeps_wait_open_and_schedules_restart(tmp_path, monkeypatch):
+    executions, attempts, execution, attempt = _active_execution(tmp_path)
+    activations = []
+    restarts = []
+
+    async def activate(next_attempt, activation):
+        activations.append(next_attempt.attempt_id)
+
+    service = RuntimeControlService(
+        executions, attempts, DriverRegistry(), activator=activate,
+    )
+    suspended = service.open_wait_at_safe_point(
+        execution_id=execution.execution_id, attempt_id=attempt.attempt_id,
+        generation=attempt.generation, expected_version=execution.status_version,
+        fragment=_decision_fragment(), kind="system_access",
+        request={"tool": "gui_agent", "required_capabilities": ["screen_recording"]},
+        policy_snapshot={"version": 1, "kind": "system_access", "on_grant": "continue"},
+        expires_at=0, wait_id="wait_system_restart_required",
+    )
+    monkeypatch.setattr(
+        "openprogram.host.system_access.report",
+        lambda: {
+            "capabilities": [
+                {"id": "screen_recording", "status": "granted", "restart_required": True},
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        "openprogram.host.system_access.schedule_worker_restart_for_permission",
+        lambda: restarts.append("restart") or True,
+    )
+
+    asyncio.run(service.recover_wait_outcomes())
+    assert activations == []
+    assert restarts == ["restart"]
+    assert DurableWaitStore(executions).get_wait(suspended.wait.wait_id).status is WaitStatus.OPEN
+
+
+
 @pytest.mark.parametrize('change', ['unchanged', 'modified', 'deleted'])
 def test_file_approval_rechecks_durable_state_on_resume(tmp_path, monkeypatch, change):
     from types import SimpleNamespace

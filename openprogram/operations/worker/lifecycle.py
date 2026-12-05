@@ -260,9 +260,13 @@ def rotate_worker_log(path: Path | None = None, *, limit_bytes: int = WORKER_LOG
         with open(log_file, "rb") as current, open(log_file.with_name(f"{log_file.name}.1"), "wb") as previous:
             while chunk := current.read(1024 * 1024):
                 previous.write(chunk)
-        os.truncate(log_file, 0)
-    except OSError:
-        logging.getLogger(__name__).debug("worker log rotation failed", exc_info=True)
+        try:
+            os.truncate(log_file, 0)
+        except OSError:
+            with open(log_file, "r+b") as handle:
+                handle.truncate(0)
+    except OSError as exc:
+        logging.getLogger(__name__).warning("worker log rotation failed for %s: %s", log_file, exc)
         return False
     return True
 
@@ -302,17 +306,27 @@ def spawn_detached(
     # -u: unbuffered, so 'worker status' shows fresh output immediately.
     # --foreground: re-exec must not loop back through spawn_detached.
     cmd = _detached_worker_command()
+    wrapped = False
     log = open(log_file, "a", buffering=1, encoding="utf-8")
     log.write(f"\n--- worker starting at {time.ctime()} ---\n")
     log.flush()
     try:
         if sys.platform == "darwin":
             # Its own responsible process: macOS then checks the worker's
-            # privacy grants against OpenProgram, not against the terminal,
-            # editor or agent that ran this command.
+            # privacy grants against OpenProgram's desktop App identity, not
+            # against the terminal, editor or agent that ran this command.
             from openprogram.host._platform import own_responsibility
-            proc = own_responsibility.spawn(cmd, output=log.fileno(), cwd=str(Path.home()),
-                                            environment=environment)
+            from openprogram.host.system_access.macos_identity import wrap_with_desktop_app_host
+
+            launch_cmd, extra_env = wrap_with_desktop_app_host(cmd, environ=environment)
+            wrapped = launch_cmd != cmd
+            spawn_env = (
+                {**(os.environ if environment is None else environment), **extra_env}
+                if extra_env
+                else environment
+            )
+            proc = own_responsibility.spawn(launch_cmd, output=log.fileno(), cwd=str(Path.home()),
+                                            environment=spawn_env)
         else:
             proc = subprocess.Popen(
                 cmd,
@@ -346,6 +360,18 @@ def spawn_detached(
     # session; doing so leaked one descriptor on every worker recovery.
     log.close()
 
+    def _matches_spawned(worker_pid: Optional[int]) -> bool:
+        if worker_pid is None:
+            return False
+        if worker_pid == proc.pid:
+            return True
+        if not wrapped:
+            return False
+        try:
+            return os.getpgid(worker_pid) == proc.pid
+        except OSError:
+            return False
+
     deadline = time.time() + 5.0
     while time.time() < deadline:
         time.sleep(0.2)
@@ -359,10 +385,11 @@ def spawn_detached(
             except OSError:
                 pass
             return 1
-        if current_worker_pid() == proc.pid:
+        worker_pid = current_worker_pid()
+        if _matches_spawned(worker_pid):
             port = read_worker_port()
             port_str = f", port {port}" if port else ""
-            print(f"openprogram started (PID {proc.pid}{port_str}). Logs: {log_file}")
+            print(f"openprogram started (PID {worker_pid}{port_str}). Logs: {log_file}")
             return 0
 
     print(f"openprogram starting (PID {proc.pid}); not yet ready. Watch {log_file}.")
@@ -380,7 +407,7 @@ def _starting_worker_pid(timeout: float = 30.0) -> Optional[int]:
     from openprogram.host.worker.lock import WorkerLock
 
     probe = WorkerLock()
-    if probe.try_acquire():
+    if probe.try_acquire(claim=False):
         probe.release()
         return None
     deadline = time.time() + timeout
@@ -390,7 +417,7 @@ def _starting_worker_pid(timeout: float = 30.0) -> Optional[int]:
         if pid is not None:
             return pid
         probe = WorkerLock()
-        if probe.try_acquire():
+        if probe.try_acquire(claim=False):
             probe.release()
             return None
     return None

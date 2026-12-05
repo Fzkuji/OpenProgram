@@ -1,16 +1,17 @@
 <title>Mobile app</title>
-<meta name="description" content="The OpenProgram phone app: a small native shell that carries the web UI, forwards its requests to a paired computer with a device credential, and lays the UI out as a phone app: a list of chats, a conversation, a settings menu and a details page.">
-<meta name="covers" content="apps/mobile/ openprogram/interfaces/server/owner_auth.py apps/web/lib/net/ws/use-ws.ts apps/web/app/styles/base/phone.css apps/web/components/layout/phone-shell.tsx">
+<meta name="description" content="The OpenProgram iPhone app is Telegram's iOS app built from Telegram's own source, with the paired computer in a datacenter's place: how the source is copied, how projects, chats and replies become Telegram's forums, topics and messages, and how the phone pairs with a computer.">
+<meta name="covers" content="apps/mobile/ openprogram/interfaces/server/owner_auth.py">
 <h1>Mobile app</h1>
-<p>A phone uses OpenProgram through an app from the store, not a browser tab. The app carries the whole UI, so opening it reads nothing over the network but data; it pairs with a computer once and stays signed in. Conversations, files and accounts stay on the computer, as in <a href="../ui/remote-web-access.html">remote web access</a>.</p>
+<p>A phone uses OpenProgram through an app from the store. The iPhone app is Telegram's iOS app, built from Telegram's own source: its chat list, its chat, its settings, its motion. Where Telegram's code would ask a Telegram datacenter, the app answers itself from the paired computer. Conversations, files and accounts stay on the computer, as in <a href="../ui/remote-web-access.html">remote web access</a>.</p>
 
 <ol class="flow fig-narrow">
-  <li><strong>Computer: Add device</strong><small>A one-time QR code with every address of this computer</small></li>
-  <li class="via"><strong>App: scan</strong><small>Redeems the code for a device credential, kept in the Keychain</small></li>
-  <li class="flow-end"><strong>App: open</strong><small>UI from the app, data from the first address that answers</small></li>
+  <li><strong>Telegram's screens</strong><small>Copied file by file, unchanged</small></li>
+  <li class="via"><strong>Telegram's core</strong><small>Makes Telegram's API calls and keeps its database</small></li>
+  <li class="via"><strong>The app's server</strong><small>Answers those calls in the app, in Telegram's own format</small></li>
+  <li class="flow-end"><strong>The paired computer</strong><small>One WebSocket: projects, chats, replies</small></li>
 </ol>
 
-<h2 id="why">Why an app, and why this shape</h2>
+<h2 id="why">Why an app</h2>
 <p>Opening the web UI through Tailscale Funnel took 10 to 20 seconds on a phone: about fifty requests at 0.7 to 1 second each, the UI's own files included, before the conversation list arrived. Every peer that is fast on a phone ships its UI on the phone and sends only data.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Peer</th><th scope="col">How the phone gets the UI and data</th><th scope="col">Taken</th></tr></thead>
@@ -21,58 +22,142 @@
 <tr><th scope="row">DSH Mobile</th><td>Served by the computer, Tailscale Funnel for remote, LAN first</td><td>LAN first, Funnel as the remote way</td></tr>
 </tbody>
 </table>
-<p>The app reuses the web UI instead of a second UI written for the phone (Paseo's way): one UI to keep, and the phone gets every feature the computer has. It is restyled for the phone (<a href="#layout">layout</a>) rather than shown as the website.</p>
 
-<h2 id="shell">The shell</h2>
-<p><code translate="no">apps/mobile/ios</code> is a SwiftUI app around one <code translate="no">WKWebView</code>. It does not use Capacitor or Cordova: what it needs is one scheme handler and a few native calls, and a framework would sit in the way of the one part that matters, the request path.</p>
+<h2 id="telegram">Why Telegram's own code</h2>
+<p>The phone app is meant to look and move exactly as Telegram does. Two earlier builds tried to get there by imitation and both were rejected on sight: the web UI in a native shell, restyled with Framework7, and a native tab bar and header drawn by hand from Telegram's measurements.</p>
+<p>A copy made by reading a screen is never the screen: the blur, the bubble, the push between pages each came out slightly wrong, and every fix exposed the next difference.</p>
 <table class="stack fixed">
-<thead><tr><th scope="col">Part</th><th scope="col">How</th></tr></thead>
+<thead><tr><th scope="col">Way</th><th scope="col">Result</th><th scope="col">Decision</th></tr></thead>
 <tbody>
-<tr><th scope="row">UI files</th><td>The static export of <code translate="no">apps/web</code> (<code translate="no">output: "export"</code>) is copied into the app at build time and served at <code translate="no">openprogram://app/</code> by a <code translate="no">WKURLSchemeHandler</code>. Nothing of the UI crosses the network.</td></tr>
-<tr><th scope="row">HTTP to the computer</th><td>The same handler takes <code translate="no">/api/</code>, <code translate="no">/hooks/</code> and the other server paths and forwards them through one shared <code translate="no">URLSession</code>, so requests reuse its connections instead of paying a TLS handshake each, to the current address, adding <code translate="no">Authorization: Bearer opd1.…</code> and no <code translate="no">Origin</code>. Responses stream back chunk by chunk, so server-sent events work. To the page every request is same-origin: images, file previews and downloads need no change.</td></tr>
-<tr><th scope="row">WebSocket</th><td>A custom scheme cannot carry WebSockets, so the page opens <code translate="no">wss://&lt;address&gt;/ws</code> itself. The app tells the page where (<code translate="no">window.openprogramMobile.socket</code>), and the credential goes in the handshake as a subprotocol, <code translate="no">APP_BEARER_PREFIX</code> followed by the credential, next to <code translate="no">APP_SUBPROTOCOL</code> (both in <code translate="no">openprogram/interfaces/server/owner_auth.py</code>), because a browser WebSocket cannot set headers. The server accepts this only from the app's origin <code translate="no">openprogram://app</code>, answers with <code translate="no">APP_SUBPROTOCOL</code>, and never echoes the credential.</td></tr>
-<tr><th scope="row">Credential</th><td>The device credential of <a href="../ui/remote-web-access.html#paired-devices">paired devices</a>, unchanged: redeemed once, revoked from Settings → Devices, forgotten after 30 idle days. Kept in the Keychain, readable only after the first unlock.</td></tr>
-<tr><th scope="row">Native calls</th><td>Scan a code (VisionKit), list, add, choose and forget computers, and haptics. The page calls them through one <code translate="no">WKScriptMessageHandler</code>; the app hands the page the paired computers (<code translate="no">window.openprogramMobile.computers</code>) for its picker, which asks the app to switch (<code translate="no">selectComputer</code>) or pair another (<code translate="no">addComputer</code>). Long-press menus are UIMenus the page describes (<code translate="no">menuPress</code>); menus opened by a tap are the page's own.</td></tr>
+<tr><th scope="row">Web UI in a shell</th><td>One UI for computer and phone, but a web page's scrolling, transitions and keyboard are not an iOS app's</td><td>Rejected for the app; a phone's browser still gets it (<a href="../ui/phone-app.html">phone app in a browser</a>)</td></tr>
+<tr><th scope="row">Telegram's look, written again</th><td>Thousands of details to measure, and each one that is missed shows</td><td>Rejected</td></tr>
+<tr><th scope="row">Telegram's source, with OpenProgram's data</th><td>Every screen is Telegram's because it is Telegram's code; only what Telegram does not have is written here</td><td>Taken</td></tr>
+</tbody>
+</table>
+<p>Telegram iOS is published under the GNU GPL v2 or later, which allows this as long as the app's own source is published too and the app does not use Telegram's name or logo.</p>
+<p>The app changes what the code is told, not the code. The exceptions are patches of a few lines each, and each says why at its top.</p>
+
+<h2 id="copy">How the source is copied</h2>
+<p>Nothing of Telegram's is kept in this repository. Scripts download one commit of Telegram iOS and copy its modules into a Swift package, <code translate="no">apps/mobile/ios/TelegramKit</code>, laid out the way Swift Package Manager reads them; <code translate="no">UPSTREAM</code> names the commit.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Download</th><td><code translate="no">apps/mobile/scripts/fetch-telegram.sh</code> downloads the archive of the commit in <code translate="no">UPSTREAM</code> and keeps it under <code translate="no">~/Library/Caches/openprogram-vendor</code>.</td></tr>
+<tr><th scope="row">Core</th><td><code translate="no">apps/mobile/scripts/vendor-telegram-ui.sh</code> copies Telegram's core modules and runs Telegram's own generators for the sources its build generates: the API layer from its schema, its FlatBuffers models, its Lean sync core, its strings.</td></tr>
+<tr><th scope="row">Everything above the core</th><td><code translate="no">apps/mobile/scripts/vendor_telegram_modules.py</code> reads Telegram's Bazel <code translate="no">BUILD</code> files. Starting from <code translate="no">TelegramUI</code> (<code translate="no">Modules.roots</code>) it takes every module that one depends on, copies their sources unchanged and writes the table <code translate="no">Package.swift</code> turns into targets. No module list is kept by hand.</td></tr>
+<tr><th scope="row">Stand-ins</th><td>Modules that bind a native library the app does not build (Telegram's media codecs and calls) keep Telegram's public headers, with every class and function they declare doing nothing. One whose library is Swift is written by hand under <code translate="no">Shims/</code>. Everything above them compiles as it is.</td></tr>
+<tr><th scope="row">Wallet engine</th><td>Every account starts Telegram's wallet engine, so it is built, not stood in for: the core script compiles its Rust source for the phone and the simulator when the archive is missing.</td></tr>
+<tr><th scope="row">Resource bundles</th><td>Telegram's Metal shaders live in bundles its code loads by name. The module script copies their files, and <code translate="no">apps/mobile/scripts/build-telegram-bundles.sh</code>, a build phase of the app, compiles each into its bundle. This needs Xcode's Metal Toolchain component.</td></tr>
+<tr><th scope="row">Build settings</th><td><code translate="no">Modules.roots</code> also gives single modules the linker flags Telegram's build gets another way. <code translate="no">apps/mobile/ios/Build.xcconfig</code> holds the settings every target needs (one for the linker, and Telegram's size optimization for a release build), and a build passes it with <code translate="no">-xcconfig</code>. <code translate="no">Package.swift</code> names the modules the Xcode at hand cannot optimize: its copy propagation stops the compiler on them, so they are compiled without that pass.</td></tr>
+<tr><th scope="row">Patches and replacements</th><td>Kept under <code translate="no">Patches/</code> and <code translate="no">Replacements/</code> and applied over the copy. Two kinds: lines the Xcode at hand cannot compile (Telegram builds with a newer one), and rows Telegram shows that this app has nothing behind (below).</td></tr>
+<tr><th scope="row">Files added beside Telegram's</th><td>Two, also under <code translate="no">Replacements/</code>: one in the core that writes a rich message and its entities the way a datacenter sends them, and one beside the app delegate that hands out the running account's context. Both expose what Telegram keeps internal; neither changes it.</td></tr>
+<tr><th scope="row">Resources</th><td><code translate="no">apps/mobile/scripts/vendor-telegram-resources.sh</code> copies what Telegram's app target carries: its images, animations, sounds, fonts, strings and launch screen.</td></tr>
+<tr><th scope="row">Strings</th><td><code translate="no">apps/mobile/scripts/telegram_strings.py</code> writes the app's name wherever Telegram's strings say Telegram, and applies <code translate="no">Strings.overrides</code>: the two tabs named Projects and Agents, a bot's label reading agent, and the Devices screen's two lines about linking a computer.</td></tr>
+<tr><th scope="row">Simplified Chinese</th><td>Not in Telegram's repository: its app downloads a language from Telegram's translation platform. The resource script reads that export once, rewrites it the same way (<code translate="no">Strings.zh-Hans.overrides</code>) and the app carries it.</td></tr>
+<tr><th scope="row">When</th><td><code translate="no">apps/mobile/scripts/testflight.sh</code> copies again whenever the commit, a script or a patch has changed (<code translate="no">apps/mobile/scripts/stamp.sh</code>).</td></tr>
 </tbody>
 </table>
 
+<h2 id="server">The computer in a datacenter's place</h2>
+<p>Telegram's app starts as it always does: its own <code translate="no">Application</code> and app delegate. Its delegate asks a factory for its network engine, and the app gives it one that never opens a connection to Telegram (<code translate="no">OpenProgramNetworkEngine</code>).</p>
+<p>Each API call Telegram's core makes is decoded with the schema table Telegram's API layer carries and answered by <code translate="no">TelegramServer</code> with the objects a datacenter would send; changes on the computer are pushed as Telegram's updates. Telegram's database, caches and screens work on these as on any account.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">OpenProgram</th><th scope="col">Telegram</th></tr></thead>
+<tbody>
+<tr><th scope="row">The phone</th><td>A signed-in account, written into Telegram's account list before its delegate starts, the way Telegram restores an account from a backup. There is no sign-in screen. The answers sign-in and Settings would have stored are written with it: contacts not synced, no Calls tab</td></tr>
+<tr><th scope="row">A project</th><td>A forum: a group whose chats are topics</td></tr>
+<tr><th scope="row">A chat</th><td>A topic of its project's forum. A new topic is a new chat; rename, pin and delete go both ways</td></tr>
+<tr><th scope="row">A message of the user</th><td>An outgoing message</td></tr>
+<tr><th scope="row">An agent</th><td>A bot; the Contacts tab lists the agents</td></tr>
+<tr><th scope="row">The chats with an agent</th><td>The bot's chat with topics: each chat with that agent is a topic there, whatever project it is in, so a chat is shown in its project and with its agent. A message written outside any topic begins a chat in the computer's default project. An agent with chats is a row of the chat list, as a bot one has written to is</td></tr>
+<tr><th scope="row">A file in a message</th><td>The message's media. The computer writes a file into a message's text as a marker naming where it keeps the file; the app reads the marker and tells Telegram a photo, a voice message or a file, and Telegram reads its bytes from the computer in parts (<code translate="no">/api/file-raw</code>). The person's words go with their first file, as a photo's caption does; a reply is followed by its files. Several photos, or several files, are an album</td></tr>
+<tr><th scope="row">A file sent from the phone</th><td>Telegram uploads it to the app's server in parts and sends a message naming it; the server hands the bytes to the computer with the message. The computer answers where it kept each file, which is what Telegram knows the file by from then on</td></tr>
+<tr><th scope="row">A reply</th><td>A message from the agent's bot. Its Markdown goes through Telegram's own converter, read the way Telegram reads a reply pasted from an assistant: a line break stays a line break and a blank line a blank line, as in the computer's chat. Headings, lists, tables and code are Telegram's rich message; thinking is Telegram's thinking block and each tool call a folded block</td></tr>
+<tr><th scope="row">A reply being written</th><td>Telegram's bot draft: the text grows in place, with Telegram's Stop button, which cancels the run on the computer. A stopped draft stays in place (Telegram's keep-on-stop) until the message the computer saved of it takes its row</td></tr>
+<tr><th scope="row">An agent at work</th><td>"… is typing"</td></tr>
+<tr><th scope="row">A chat with something new</th><td>An unread topic; opening it marks the chat read on the computer</td></tr>
+<tr><th scope="row">The computer not answering</th><td>Telegram's "Connecting…" over the chat list</td></tr>
+<tr><th scope="row">Changes while the app was closed</th><td>Telegram is told the account went on without it, and reads the chat list again and each chat when it is opened</td></tr>
+<tr><th scope="row">A forum's sequence</th><td>Kept in a file (<code translate="no">telegram-points.json</code>) and goes on from where the last run left it: reading the list again, Telegram keeps the topics of a forum that stands where it left it and reads each of them again in the background, while it drops those of a forum that moved, and with them the row's first topic and its ticks</td></tr>
+<tr><th scope="row">A chat deleted while the app was closed</th><td>Deleted as the chat list is read again: its messages are the numbers kept for a chat the computer no longer lists, in its project and with its agent</td></tr>
+<tr><th scope="row">A project created, renamed or deleted on the computer</th><td>A group one was added to, that was renamed, or that one was removed from: the chat list changes at once</td></tr>
+<tr><th scope="row">A message the computer has taken</th><td>Sent and read: two ticks, whether it was written on the phone or on the computer. In a chat opened from its agent a new message keeps one tick until Telegram reads the agent's topics again: Telegram marks a group's topic read by the other side as it happens, and a bot's topic only from the topic list</td></tr>
+<tr><th scope="row">A row of the chat list</th><td>The read mark Telegram is given is the last message the person wrote, not the chat's last one: the chat list compares its row's message with it both ways. A row is answered together with the topic its message lies in, as Telegram's own answers carry it, so the row has its ticks and its first topic before the project is opened</td></tr>
+<tr><th scope="row">The paired computers</th><td>Settings → Devices. This phone is the current session and each computer a session; tapping another computer lets the user switch to it, ending a session forgets the computer, and Link Desktop Device scans a computer's pairing code</td></tr>
+<tr><th scope="row">Approvals and questions</th><td>Rendered as Telegram bot messages with native inline keyboards (<code translate="no">replyInlineMarkup</code> and <code translate="no">messages.getBotCallbackAnswer</code>): tapping Allow Once, Allow for Chat, Always Allow, an option, or Decline answers <code translate="no">execution.wait.answer</code> / <code translate="no">execution.wait.decline</code> and removes the keyboard</td></tr>
+<tr><th scope="row">Turn settings, diff and files</th><td>Native Telegram <code translate="no">ItemListController</code> screens pushed from a chat's or project's info page and via bot commands (<code translate="no">/settings</code>, <code translate="no">/changes</code>, <code translate="no">/files</code>): harness, model, agent, thinking effort, permissions, toggles, workspace diffs and project files. OpenProgram's global settings open from Settings → OpenProgram Settings</td></tr>
+<tr><th scope="row">The language</th><td>Settings → Language lists English and Simplified Chinese; the app answers the language download from the strings it carries. A phone set to Chinese starts in Chinese</td></tr>
+</tbody>
+</table>
+<h3 id="exact">Where the answer has to be exact</h3>
+<table class="stack fixed">
+<thead><tr><th scope="col">Telegram expects</th><th scope="col">So the app</th></tr></thead>
+<tbody>
+<tr><th scope="row">An answer to every call</th><td>Answers calls with no counterpart (stories, stickers, Premium, payments) with the empty result a datacenter gives an account that has none. An unanswered call is retried forever</td></tr>
+<tr><th scope="row">Updates in the envelope a connection delivers them in</th><td>Wraps each pushed update as that message object; a bare update is dropped</td></tr>
+<tr><th scope="row">The connection to keep what listens to it</th><td>Keeps the listener Telegram hands each session for as long as the session lives: it is a wrapper nothing else holds, and held weakly it is gone before the first update</td></tr>
+<tr><th scope="row">A rich message's text to be empty</th><td>Sends a reply's text only as the rich content</td></tr>
+<tr><th scope="row">A chat's messages in the order of their ids</th><td>Numbers a message by the second it was written, by the next free number when that one is taken, and keeps the number (<code translate="no">TelegramIdentity</code>). Telegram shows a forum, or the chat with an agent, as one chat with every topic's messages in it, so a forum counts its own messages and the chats with agents share the account's</td></tr>
+<tr><th scope="row">A topic to keep a message</th><td>Makes the one line a chat has before it is read the chat's last message when it is read, instead of deleting it: Telegram drops a topic left without a message</td></tr>
+<tr><th scope="row">A topic's place by its last message's date</th><td>Dates a chat's last message by the time the computer's list gives the chat. A reply is dated when it began and written for a while after, and the topic would sort below chats written to since</td></tr>
+<tr><th scope="row">Topic 1 to be General</th><td>Numbers topics from 2: a chat is never the forum's General topic</td></tr>
+<tr><th scope="row">A file's size and a photo's dimensions with the message</th><td>Reads them from the first bytes of the file before the chat's messages are given, and keeps them by the file's path (<code translate="no">TelegramFiles</code>). A voice message's length is in the last page of its Ogg file. A file the computer no longer has is named in the message's text</td></tr>
+<tr><th scope="row">A file it sent before to be known by its id</th><td>Answers a file named by an id it does not hold with the error that has Telegram upload it again; for one of several sent together the error names which, as Telegram reads the place out of it</td></tr>
+<tr><th scope="row">A message to be told of where it is unread</th><td>A chat is shown in its project and with its agent. Remembers where the person last read it or wrote in it, and gives a new message to the other place together with that place read up to it, so one message is told of once. The topic's own unread mark stays in both</td></tr>
+<tr><th scope="row">A file sent as a file to stay a file</th><td>Keeps, with what it knows of the file, that Telegram sent it as a document: a picture sent so is not shown as a photo. The small picture Telegram uploads beside a file or a video is kept with it and given back in the message, so the bubble keeps its thumbnail</td></tr>
+<tr><th scope="row">A file whose answer the app did not wait for</th><td>What the phone knows of a file is written down as it is sent, by chat and size, and moved to where the computer keeps the file once it says so: the app may be closed before the computer answers</td></tr>
+<tr><th scope="row">A message of files alone to have no text</th><td>Drops the words the computer writes where the person wrote none (<code translate="no">(see attachment)</code>)</td></tr>
+<tr><th scope="row">A sent message to be taken or refused</th><td>Leaves the message on its way until the computer answers that it has it, however long a file takes, and refuses it when the computer answers with an error or the connection is lost</td></tr>
+<tr><th scope="row">A topic's title to be the one its creator typed</th><td>Holds the typed title until the computer has stored it, so the list read meanwhile cannot put the old one back. On the computer, the automatic title checks the stored chat, not the copy the turn started with, before it names a chat</td></tr>
+</tbody>
+</table>
+<h3 id="left-out">What is left out of Telegram's screens</h3>
+<p>A row stays only if something stands behind it. Where the server's answer can hide a row, the answer does it; otherwise a patch removes the row.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Screen</th><th scope="col">Left out</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Tab bar</th><td>Calls</td><td>The stored setting Telegram's own switch writes</td></tr>
+<tr><th scope="row">Settings</th><td>Profile photo, username, My Profile, Saved Messages, Recent Calls, Chat Folders, the support pages; Premium, Stars and the wallet; adds OpenProgram Settings</td><td><code translate="no">PeerInfoScreen.patch</code> and <code translate="no">OpenProgramPeerHooks</code>; the paid rows by the server's answers</td></tr>
+<tr><th scope="row">Settings</th><td>The bar's QR code and Edit: there is no profile to show or change</td><td><code translate="no">PeerInfoPaneNode.patch</code></td></tr>
+<tr><th scope="row">Agents</th><td>Invite Friends and Add Contact: agents come from the computer, read before the first answer so the list is never empty</td><td><code translate="no">ContactListUI.patch</code></td></tr>
+<tr><th scope="row">An agent's profile</th><td>Mute, Stop and More under the name, Report, and Add to Group: the profile says who the agent is and opens the chat with it</td><td><code translate="no">PeerInfoData.patch</code> and <code translate="no">PeerInfoScreen.patch</code>; Add to Group by the bot's own flag</td></tr>
+<tr><th scope="row">Settings</th><td>The warning beside Notifications</td><td><code translate="no">DeviceAccess.patch</code>: nothing sends this phone a notification</td></tr>
+<tr><th scope="row">Devices</th><td>Ending idle sessions after a time, secret chats and calls per session, a place guessed from an address; adds active indicator, computer switching and Exit Demo Mode</td><td><code translate="no">SettingsUI.patch</code> and <code translate="no">OpenProgramDeviceHooks</code></td></tr>
+<tr><th scope="row">A project's menu and info</th><td>Add Member, Video Chat, Edit, Group Settings, and More with Boost, Clear Messages and Leave: a project's members, rights and name are the computer's, and a project is not left from the phone</td><td>The forum's own rights: the account is an admin that runs the topics, not the owner, and the forum says members are not added, nothing is pinned in a chat and its info is not changed. Telegram offers any admin Edit, Group Settings and More: <code translate="no">PeerInfoData.patch</code> and <code translate="no">PeerInfoScreen.patch</code></td></tr>
+<tr><th scope="row">Project list and avatars</th><td>Legacy inline forum left rail and rounded-square avatars: projects use Telegram's newest Topic Tabs design (<code translate="no">displayForumAsTabs</code>, <code translate="no">flags2</code> bit 19) with circular avatars, no left rail, and the bottom floating pill tab bar slides away on push</td><td><code translate="no">TelegramObjects.swift</code>, <code translate="no">TelegramMessages.swift</code>, <code translate="no">TelegramLive.swift</code>, <code translate="no">ChatListV2Screen.patch</code>, <code translate="no">ChatListUI.patch</code>, <code translate="no">AvatarNode.patch</code> and <code translate="no">ProfileScreen.patch</code></td></tr>
+<tr><th scope="row">Attach menu</th><td>Location, Contact, Poll, Checklist and Article: a message carries what the computer keeps for a chat, which is words, photos, videos, files and voice</td><td><code translate="no">TelegramUI.patch</code></td></tr>
+<tr><th scope="row">QR scanner</th><td>Nothing: it also takes a computer's pairing link</td><td><code translate="no">QrCodeUI.patch</code></td></tr>
+</tbody>
+</table>
+<p class="note">Ids are kept in a file (<code translate="no">TelegramIdentity</code>): a project keeps its forum id, a chat its topic id and a message its number across launches, so Telegram's database stays valid. A file written with another way of numbering is dropped together with Telegram's database, and the phone reads the computer again.</p>
+
 <h2 id="pairing">Pairing and addresses</h2>
+<p>The one screen that is not Telegram's is pairing, which Telegram has no counterpart for. It covers Telegram's window while no computer is paired.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Moment</th><th scope="col">What the app does</th></tr></thead>
 <tbody>
 <tr><th scope="row">First screen</th><td>One action: scan the code from Settings → Devices → Add device on the computer, or paste its link with the system paste button, which asks no permission</td></tr>
 <tr><th scope="row">Redeem</th><td><code translate="no">POST /api/auth/pair</code> with no <code translate="no">Origin</code> returns <code translate="no">{"device_id","token"}</code> instead of a cookie</td></tr>
+<tr><th scope="row">Credential</th><td>The device credential of <a href="../ui/remote-web-access.html#paired-devices">paired devices</a>: redeemed once, revoked from Settings → Devices, forgotten after 30 idle days. Kept in the Keychain, readable only after the first unlock</td></tr>
 <tr><th scope="row">Choose an address</th><td>The link names every open address of the computer (Same Wi-Fi, Anywhere). The app asks every one <code translate="no">/api/auth/session</code> at once and uses the first that answers; a local answer within 300ms of a remote one still wins. Nobody picks an address</td></tr>
-<tr><th scope="row">Network change or return</th><td>Starts from the address that answered last time and asks again</td></tr>
-<tr><th scope="row">Address change</th><td>The page stays: requests read the current address, and the page is told the new socket address (<code translate="no">openprogram-mobile-address</code>). Back from the background, a socket that does not answer a ping within 2s is replaced at once</td></tr>
-<tr><th scope="row">Start</th><td>The page shows the last chat list and project list of that computer before the socket is up (<code translate="no">lib/mobile/session-list-cache.ts</code>); until the first paint the view shows the page's own background, not white</td></tr>
-<tr><th scope="row">Network failure</th><td>Retried on the next address, never shown as a sign-in problem</td></tr>
-<tr><th scope="row">Revoked</th><td>A <code translate="no">401</code> while no address answers; the app returns to the scan screen for that computer</td></tr>
+<tr><th scope="row">WebSocket</th><td>One socket to <code translate="no">/ws</code> carries everything. The credential goes in the handshake as a subprotocol, <code translate="no">APP_BEARER_PREFIX</code> followed by the credential, next to <code translate="no">APP_SUBPROTOCOL</code> (both in <code translate="no">openprogram/interfaces/server/owner_auth.py</code>)</td></tr>
+<tr><th scope="row">Network change or return</th><td>Starts from the address that answered last time and asks again; a failure is retried on the next address and never shown as a sign-in problem</td></tr>
+<tr><th scope="row">Start</th><td>Telegram shows what its database holds at once, then what changed</td></tr>
 </tbody>
 </table>
-
-<h2 id="layout">Layout</h2>
-<p>The app's screens are a phone app of their own, built inside the web UI from its data and renderers (<a href="../ui/phone-app.html">phone app</a>).</p>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Screen</th><th scope="col">Holds</th></tr></thead>
-<tbody>
-<tr><th scope="row">Projects</th><td>The first page; a project opens its chats, with a docked new-chat field</td></tr>
-<tr><th scope="row">Conversation</th><td>Back and ⓘ; one composer menu for the turn's settings</td></tr>
-<tr><th scope="row">Details</th><td>Changes, files, activity, resources and the chat's actions</td></tr>
-</tbody>
-</table>
-<p class="note">A swipe from the left edge goes one page back. The desktop's three columns as two drawers around the chat is rejected: it reads as a computer on a phone.</p>
 
 <h2 id="later">Implementation status</h2>
 <table class="stack fixed">
 <thead><tr><th scope="col">Part</th><th scope="col">State</th></tr></thead>
 <tbody>
-<tr><th scope="row">Built</th><td>The iOS shell, pairing, the server's WebSocket subprotocol, and the phone app's screens, which a phone's browser gets too.</td></tr>
-<tr><th scope="row">Notifications</th><td>Notifications: a store app's push goes through Apple's service with a key that cannot live on the user's computer, so it needs a small relay. The first version notifies nothing while the app is closed.</td></tr>
-<tr><th scope="row">Android</th><td>Android: the same design, with <code translate="no">WebViewAssetLoader</code> for the files; published as an APK on the GitHub release first, since Google Play does not reach mainland China.</td></tr>
-<tr><th scope="row">Not built yet</th><td>Not built yet: iOS grouped lists in Settings, and the rest listed under the <a href="../ui/phone-app.html#status">phone app</a>.</td></tr>
-<tr><th scope="row">Building the app</th><td>Compiling the app's icon and asset catalog needs an iOS Simulator runtime in Xcode (<code translate="no">xcodebuild -downloadPlatform iOS</code>); the Swift code compiles against the iOS SDK without it.</td></tr>
-<tr><th scope="row">TestFlight</th><td><code translate="no">apps/mobile/scripts/testflight.sh</code> builds the web UI into the app, archives it unsigned and exports it signed with the team's Apple Distribution certificate, so no device has to be registered, then uploads it; App Store Connect numbers the builds. It needs Xcode signed in to the team and the app's App Store Connect record. Internal testers install without review. The app declares its UserDefaults use in <code translate="no">PrivacyInfo.xcprivacy</code>.</td></tr>
-<tr><th scope="row">Store review</th><td>Not submitted: a reviewer cannot pair a computer, so review needs a demo mode or a demo computer first.</td></tr>
+<tr><th scope="row">Built</th><td>The copy and its scripts, the in-app server, pairing, demo mode, inline approval and question keyboards, native Telegram Turn Settings, Changes (diff), Files, OpenProgram Settings, multi-computer switching, and the screens listed above.</td></tr>
+<tr><th scope="row">Telegram-only screens</th><td>Parts of Telegram with no counterpart here (calls, stories, Premium, wallet) are still in the code; the ones a user can reach are closed as <a href="#left-out">above</a>.</td></tr>
+<tr><th scope="row">Files</th><td>ISO BMFF videos (<code translate="no">.mp4</code>, <code translate="no">.mov</code>) parse duration and dimensions from <code translate="no">mvhd</code>/<code translate="no">tkhd</code> to render as native Telegram videos. A file over 32 MB is refused, as the computer refuses it; attachment strings match the 32 MB limit.</td></tr>
+<tr><th scope="row">Several computers</th><td>Devices lists paired computers, marks the active one, and switches directly on tap.</td></tr>
+<tr><th scope="row">Notifications</th><td>A store app's push goes through Apple's service with a key that cannot live on the user's computer, so it needs a small relay. Nothing is notified while the app is closed.</td></tr>
+<tr><th scope="row">Android</th><td>Not started; Telegram's Android app is under the same licence.</td></tr>
+<tr><th scope="row">TestFlight</th><td><code translate="no">apps/mobile/scripts/testflight.sh</code> copies Telegram's source if needed, archives the app and uploads it; App Store Connect numbers the builds. It needs Xcode signed in to the team and the app's App Store Connect record. Internal testers install without review.</td></tr>
+<tr><th scope="row">Signing</th><td>The archive is built unsigned, so the script signs the archived app ad hoc with the project's entitlements before the export signs it for the store: Telegram keeps its data in the app's group, and an export finds entitlements only in the archive.</td></tr>
+<tr><th scope="row">Store review</th><td>Demo mode (<code translate="no">Backend/TelegramDemo.swift</code>) lets a reviewer explore projects, chats, rich replies, inline approvals, diffs, files and settings from the pairing screen without a computer.</td></tr>
 </tbody>
 </table>

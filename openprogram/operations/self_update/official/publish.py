@@ -62,7 +62,7 @@ SHELL_PLATFORMS = ("macos-arm64", "macos-x86_64", "windows-x86_64", "linux-x86_6
 #: A layer the Release workflow uploaded, waiting for the publish that names it:
 #: ``runtime-<platform>-<base>.json`` or ``shell-<platform>-<version>.json``.
 LAYER_RECORD = re.compile(r"(?:runtime-(?:macos|linux|windows)-(?:arm64|x86_64)-py\d+\.\d+-[0-9a-f]{16}"
-                          r"|shell-(?:macos|windows|linux)-(?:arm64|x86_64)-\d+\.\d+\.\d+)\.json")
+                          r"|shell-(?:macos|windows|linux)-(?:arm64|x86_64)-\d+\.\d+\.\d+(?:\.\d+)?)\.json")
 
 
 _RELEASED_APP = re.compile(r"desktop-(?P<layout>full|thin)-(?P<platform>mac|win|linux)-(?P<arch>arm64|x86_64)/(?P<name>[^/]+)")

@@ -1,0 +1,191 @@
+Settings lists the rows this app has something behind: Devices (the paired
+computers), OpenProgram Settings (OpenProgramPeerHooks), and Telegram's own
+settings. Telegram's rows for a profile photo, a username, My Profile, Saved
+Messages, Recent Calls, Chat Folders and its support pages are left out;
+nothing here stands behind them. An agent's profile leaves out Report: the
+agents are the person's own. A project's or topic's info adds Turn Settings,
+Changes and Files via OpenProgramPeerHooks, and leaves out Group Settings
+unless the account may change the group's info: the account runs a project's
+topics, and its members, rights and name are the computer's. Nothing else
+differs from Telegram's files.
+
+--- a/Sources/PeerInfoSettingsItems.swift
++++ b/Sources/PeerInfoSettingsItems.swift
+@@ -73,16 +73,7 @@
+         }))
+     }
+     
+-    items[.edit]!.append(PeerInfoScreenActionItem(id: 2, text: setPhotoTitle, icon: UIImage(bundleImageName: "Settings/SetAvatar"), action: {
+-        interaction.openSettings(.avatar)
+-    }))
+     
+-    if let peer = data.peer, (peer.addressName ?? "").isEmpty {
+-        items[.edit]!.append(PeerInfoScreenActionItem(id: 3, text: presentationData.strings.Settings_SetUsername, icon: UIImage(bundleImageName: "Settings/SetUsername"), action: {
+-            interaction.openSettings(.username)
+-        }))
+-    }
+-    
+     if let settings = data.globalSettings {
+         if settings.premiumGracePeriod {
+             items[.phone]!.append(PeerInfoScreenInfoItem(id: 0, title: "Your access to Telegram Premium will expire soon!", text: .markdown("Unfortunately, your latest payment didn't come through. To keep your access to exclusive features, please renew the subscription."), isWarning: true, linkAction: nil))
+@@ -151,10 +142,6 @@
+             }))
+         }
+         
+-        items[.myProfile]!.append(PeerInfoScreenDisclosureItem(id: 0, text: presentationData.strings.Settings_MyProfile, icon: PresentationResourcesSettings.myProfile, action: {
+-            interaction.openSettings(.profile)
+-        }))
+-        
+         if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable {
+             let balanceText: NSAttributedString
+             if let balance = settings.walletBalance, balance > 10_000_000 {
+@@ -224,12 +211,6 @@
+         }
+     }
+     
+-    items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 1, text: presentationData.strings.Settings_SavedMessages, icon: PresentationResourcesSettings.savedMessages, action: {
+-        interaction.openSettings(.savedMessages)
+-    }))
+-    items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 2, text: presentationData.strings.CallSettings_RecentCalls, icon: PresentationResourcesSettings.recentCalls, action: {
+-        interaction.openSettings(.recentCalls)
+-    }))
+     // Premium from the settings data's own account peer, which rebuilds these rows: `context.isPremium` follows it later,
+     // so a purchase made here would leave Contacts' row out while the tab bar already swapped Contacts for News.
+     var isAccountPremium = context.isPremium
+@@ -257,8 +238,9 @@
+     items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 3, label: .text(devicesLabel), text: presentationData.strings.Settings_Devices, icon: PresentationResourcesSettings.devices, action: {
+         interaction.openSettings(.devices)
+     }))
+-    items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 4, text: presentationData.strings.Settings_ChatFolders, icon: PresentationResourcesSettings.chatFolders, action: {
+-        interaction.openSettings(.chatFolders)
++    let openProgramTitle = OpenProgramPeerHooks.isChinese?() == true ? "OpenProgram 设置" : "OpenProgram Settings"
++    items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 4, label: .none, text: openProgramTitle, icon: PresentationResourcesSettings.settings, action: {
++        interaction.openSettings(.openProgramSettings)
+     }))
+     
+     let notificationsWarning: Bool
+@@ -356,15 +338,6 @@
+         }
+     }
+     
+-    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 0, text: presentationData.strings.Settings_Support, icon: PresentationResourcesSettings.support, action: {
+-        interaction.openSettings(.support)
+-    }))
+-    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 1, text: presentationData.strings.Settings_FAQ, icon: PresentationResourcesSettings.faq, action: {
+-        interaction.openSettings(.faq)
+-    }))
+-    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 2, text: presentationData.strings.Settings_Tips, icon: PresentationResourcesSettings.tips, action: {
+-        interaction.openSettings(.tips)
+-    }))
+     
+     var result: [(AnyHashable, [PeerInfoScreenItem])] = []
+     for section in SettingsSection.allCases {
+--- a/Sources/PeerInfoProfileItems.swift
++++ b/Sources/PeerInfoProfileItems.swift
+@@ -612,11 +612,7 @@
+                     }))
+                 }
+                 
+-                if let botInfo = user.botInfo, !botInfo.flags.contains(.canEdit) {
+-                    items[currentPeerInfoSection]!.append(PeerInfoScreenActionItem(id: ItemBotReport, text: presentationData.strings.ReportPeer_Report, action: {
+-                        interaction.openReport(.default)
+-                    }))
+-                }
++                let _ = ItemBotReport
+                                 
+                 if let verification = (data.cachedData as? CachedUserData)?.verification {
+                     let attributedPrefix = NSMutableAttributedString(string: "  ")
+@@ -876,9 +872,11 @@
+                     case .group:
+                         settingsTitle = presentationData.strings.Group_Info_Settings
+                     }
++                    if channel.flags.contains(.isCreator) || channel.hasPermission(.changeInfo) {
+                     items[section]!.append(PeerInfoScreenDisclosureItem(id: ItemEdit, label: .none, text: settingsTitle, icon: PresentationResourcesSettings.settings, action: {
+                         interaction.openEditing()
+                     }))
++                    }
+                 }
+                 
+                 if channel.hasPermission(.manageDirect), let personalChannel = data.personalChannel {
+@@ -971,6 +969,28 @@
+                 interaction.openMemberContextMenu(member, node, gesture)
+             }, openStories: { sourceView in
+                 interaction.performMemberAction(member, .openStories(sourceView: sourceView))
++            }))
++        }
++    }
++    
++    if let peer = data.peer {
++        var threadId: Int64?
++        if case let .replyThread(message) = chatLocation {
++            threadId = message.threadId
++        }
++        if let summary = OpenProgramPeerHooks.chatSummary?(peer.id, threadId) {
++            let zh = OpenProgramPeerHooks.isChinese?() == true
++            if summary.isTopic {
++                let valueText = [summary.model, summary.permission].filter { !$0.isEmpty }.joined(separator: " · ")
++                items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: 95001, label: valueText.isEmpty ? .none : .text(valueText), text: zh ? "对话设置" : "Turn Settings", icon: PresentationResourcesSettings.settings, action: {
++                    interaction.openSettings(.chatTurnSettings)
++                }))
++            }
++            items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: 95002, label: summary.changes.isEmpty ? .none : .text(summary.changes), text: zh ? "改动" : "Changes", icon: PresentationResourcesSettings.dataAndStorage, action: {
++                interaction.openSettings(.chatChanges)
++            }))
++            items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: 95003, label: .none, text: zh ? "文件" : "Files", icon: PresentationResourcesSettings.chatFolders, action: {
++                interaction.openSettings(.chatFiles)
+             }))
+         }
+     }
+--- a/Sources/PeerInfoScreen.swift
++++ b/Sources/PeerInfoScreen.swift
+@@ -202,6 +202,10 @@
+     case stars
+     case ton
+     case wallet
++    case openProgramSettings
++    case chatTurnSettings
++    case chatChanges
++    case chatFiles
+ }
+ 
+ enum PeerInfoReportType {
+--- a/Sources/PeerInfoScreenSettingsActions.swift
++++ b/Sources/PeerInfoScreenSettingsActions.swift
+@@ -307,6 +307,37 @@
+             if let tonContext = self.controller?.tonContext {
+                 push(self.context.sharedContext.makeStarsTransactionsScreen(context: self.context, starsContext: tonContext))
+             }
++        case .openProgramSettings:
++            if let navigationController = self.controller?.navigationController as? NavigationController {
++                OpenProgramPeerHooks.openServerSettings?(self.context, navigationController)
++            }
++        case .chatTurnSettings:
++            if let navigationController = self.controller?.navigationController as? NavigationController,
++               let peerId = self.data?.peer?.id ?? self.chatLocation.peerId {
++                var threadId: Int64?
++                if case let .replyThread(message) = self.chatLocation {
++                    threadId = message.threadId
++                }
++                OpenProgramPeerHooks.openChatTurnSettings?(self.context, navigationController, peerId, threadId)
++            }
++        case .chatChanges:
++            if let navigationController = self.controller?.navigationController as? NavigationController,
++               let peerId = self.data?.peer?.id ?? self.chatLocation.peerId {
++                var threadId: Int64?
++                if case let .replyThread(message) = self.chatLocation {
++                    threadId = message.threadId
++                }
++                OpenProgramPeerHooks.openChatChanges?(self.context, navigationController, peerId, threadId)
++            }
++        case .chatFiles:
++            if let navigationController = self.controller?.navigationController as? NavigationController,
++               let peerId = self.data?.peer?.id ?? self.chatLocation.peerId {
++                var threadId: Int64?
++                if case let .replyThread(message) = self.chatLocation {
++                    threadId = message.threadId
++                }
++                OpenProgramPeerHooks.openChatFiles?(self.context, navigationController, peerId, threadId)
++            }
+         case .wallet:
+             guard WalletConfiguration.with(appConfiguration: self.context.currentAppConfiguration.with { $0 }).isAvailable else {
+                 // `wallet_available` can be stale (the `updateConfig` that turns it on is not replayed to an app that

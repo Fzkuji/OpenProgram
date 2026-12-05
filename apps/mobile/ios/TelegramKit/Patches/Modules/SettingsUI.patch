@@ -1,0 +1,141 @@
+Devices lists this phone and the computers it is paired with
+(Backend/TelegramComputers.swift), marks the active computer and lets the user
+switch between paired computers or exit Demo mode (OpenProgramDeviceHooks).
+What Telegram's screen has that a paired computer has not is left out: the time
+after which an idle session ends, whether a session takes secret chats and
+calls, and a place guessed from an address. Nothing else differs from
+Telegram's files.
+
+--- a/Sources/Privacy and Security/Recent Sessions/RecentSessionsController.swift	
++++ b/Sources/Privacy and Security/Recent Sessions/RecentSessionsController.swift	
+@@ -577,9 +577,6 @@
+                 entries.append(.devicesInfo(SortIndex(section: 6, item: 0), presentationData.strings.AuthSessions_OtherDevices))
+             }
+         }
+-        
+-        entries.append(.ttlHeader(SortIndex(section: 7, item: 0), presentationData.strings.AuthSessions_TerminateIfAwayTitle.uppercased()))
+-        entries.append(.ttlTimeout(SortIndex(section: 7, item: 1), presentationData.strings.AuthSessions_TerminateIfAwayFor, timeIntervalString(strings: presentationData.strings, value: sessionsState.ttlDays * 24 * 60 * 60)))
+     }
+     
+     return entries
+--- a/Sources/Privacy and Security/Recent Sessions/ItemListRecentSessionItem.swift	
++++ b/Sources/Privacy and Security/Recent Sessions/ItemListRecentSessionItem.swift	
+@@ -313,12 +313,15 @@
+             let label: String
+             if item.session.isCurrent {
+                 label = item.presentationData.strings.Presence_online
++            } else if OpenProgramDeviceHooks.activeComputerHash?() == item.session.hash {
++                label = Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "当前使用" : "Active"
+             } else {
+                 let timestamp = Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)
+                 label = stringForRelativeActivityTimestamp(strings: item.presentationData.strings, dateTimeFormat: item.dateTimeFormat, relativeTimestamp: item.session.activityDate, relativeTo: timestamp)
+             }
+             
+-            locationAttributedString = NSAttributedString(string: "\(trimmedLocationName(item.session)) • \(label)", font: textFont, textColor: item.presentationData.theme.list.itemSecondaryTextColor)
++            let location = trimmedLocationName(item.session)
++            locationAttributedString = NSAttributedString(string: location.isEmpty ? label : "\(location) • \(label)", font: textFont, textColor: item.presentationData.theme.list.itemSecondaryTextColor)
+                         
+             let leftInset: CGFloat = 59.0 + params.leftInset
+             
+--- a/Sources/Privacy and Security/RecentSessionScreen.swift	
++++ b/Sources/Privacy and Security/RecentSessionScreen.swift	
+@@ -205,14 +205,8 @@
+             super.init()
+             
+             switch subject {
+-            case let .session(session):
+-                if !session.flags.contains(.passwordPending) && session.apiId != 22 {
+-                    self.allowIncomingCalls = session.flags.contains(.acceptsIncomingCalls)
+-                    
+-                    if ![2040, 2496].contains(session.apiId) {
+-                        self.allowSecretChats = session.flags.contains(.acceptsSecretChats)
+-                    }
+-                }
++            case .session:
++                break
+             case .website:
+                 break
+             case let .connectedBot(connectedBot):
+@@ -530,7 +524,7 @@
+                 
+                 buttonString = !session.isCurrent ? strings.AuthSessions_View_TerminateSession : nil
+                 clientSectionHeader = nil
+-                clientSectionFooter = strings.AuthSessions_View_LocationInfo
++                clientSectionFooter = locationString.isEmpty ? nil : strings.AuthSessions_View_LocationInfo
+                 connectedBot = nil
+             case let .website(website, peer):
+                 titleString = peer?.compactDisplayTitle ?? ""
+@@ -724,6 +718,7 @@
+                 )
+             }
+             
++            if !locationString.isEmpty {
+             clientSectionItems.append(
+                 AnyComponentWithIdentity(id: "region", component: AnyComponent(
+                     ListActionItemComponent(
+@@ -758,6 +753,7 @@
+                     )
+                 ))
+             )
++            }
+             
+             if let dateString {
+                 clientSectionItems.append(
+@@ -796,6 +792,57 @@
+                 )
+             }
+             
++            if case let .session(session) = component.subject {
++                let isZh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
++                if !session.isCurrent && OpenProgramDeviceHooks.activeComputerHash?() != session.hash {
++                    let switchTitle = isZh ? "切换到此电脑" : "Switch to This Computer"
++                    clientSectionItems.append(
++                        AnyComponentWithIdentity(id: "switchComputer", component: AnyComponent(
++                            ListActionItemComponent(
++                                theme: theme,
++                                style: .glass,
++                                title: AnyComponent(MultilineTextComponent(
++                                    text: .plain(NSAttributedString(
++                                        string: switchTitle,
++                                        font: Font.regular(17.0),
++                                        textColor: theme.list.itemAccentColor
++                                    )),
++                                    maximumNumberOfLines: 1
++                                )),
++                                accessory: nil,
++                                action: { _ in
++                                    OpenProgramDeviceHooks.switchComputer?(session.hash)
++                                    component.cancel(true)
++                                }
++                            )
++                        ))
++                    )
++                } else if session.isCurrent && OpenProgramDeviceHooks.isDemoMode?() == true {
++                    let exitTitle = isZh ? "退出演示模式" : "Exit Demo Mode"
++                    clientSectionItems.append(
++                        AnyComponentWithIdentity(id: "exitDemo", component: AnyComponent(
++                            ListActionItemComponent(
++                                theme: theme,
++                                style: .glass,
++                                title: AnyComponent(MultilineTextComponent(
++                                    text: .plain(NSAttributedString(
++                                        string: exitTitle,
++                                        font: Font.regular(17.0),
++                                        textColor: theme.list.itemDestructiveColor
++                                    )),
++                                    maximumNumberOfLines: 1
++                                )),
++                                accessory: nil,
++                                action: { _ in
++                                    OpenProgramDeviceHooks.exitDemoMode?()
++                                    component.cancel(true)
++                                }
++                            )
++                        ))
++                    )
++                }
++            }
++            
+             let clientSection = clientSection.update(
+                 component: ListSectionComponent(
+                     theme: theme,

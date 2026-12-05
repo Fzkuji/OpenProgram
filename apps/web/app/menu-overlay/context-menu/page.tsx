@@ -56,6 +56,7 @@ interface MainMenuBridge {
   scheduleClose?(delay?: number): void;
   cancelClose?(): void;
   resize?(size: { width: number; height: number }): void;
+  getInitialState?(): Promise<Partial<MenuState> | null>;
   onUpdate?(cb: (state: Partial<MenuState>) => void): () => void;
 }
 
@@ -241,6 +242,7 @@ function ContextMenuOverlayPage() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const hydratedRef = useRef(false);
+  const updatedByPushRef = useRef(false);
   const initialState = useMemo<MenuState>(() => ({
     items: parseItems(params.get("items")),
     x: Number(params.get("x")) || 0,
@@ -280,7 +282,23 @@ function ContextMenuOverlayPage() {
     mainMenuBridge()?.choose("tablist:hydrate", { keepOpen: true });
   }, [isHydrateStub]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const bridge = mainMenuBridge();
+    if (!bridge?.getInitialState) return undefined;
+    void bridge.getInitialState().then((state) => {
+      if (cancelled || updatedByPushRef.current || !state) return;
+      setMenuState((previous) => ({
+        ...previous,
+        ...state,
+        items: Array.isArray(state.items) ? state.items : previous.items,
+      }));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
   useEffect(() => mainMenuBridge()?.onUpdate?.((state) => {
+    updatedByPushRef.current = true;
     if (state.reset) {
       setGeneration(value => value + 1);
       setQuery("");

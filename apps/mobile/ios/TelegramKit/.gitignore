@@ -1,0 +1,10 @@
+# Telegram's files, copied by scripts/vendor-telegram-ui.sh from the commit in
+# UPSTREAM (scripts/fetch-telegram.sh downloads it), and the table of them
+# Package.swift reads.
+/Sources/
+/Standins/
+/Bundles/
+/Modules.json
+/.previous/
+/.swiftpm/
+/Binaries/wallet_engine.xcframework/

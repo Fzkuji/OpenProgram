@@ -1,0 +1,44 @@
+An agent's profile says who the agent is and opens the chat with it.
+Nothing stands behind muting or blocking an agent, or behind the More
+menu's entries, so a bot's profile keeps Message alone under its name.
+A project's info keeps Mute and Search: Edit is for an account that may
+change the group's info, and a project is not left, boosted or cleared from
+the phone, so the account's being its admin offers neither Edit nor More.
+Nothing else differs from Telegram's file.
+
+--- a/Sources/PeerInfoData.swift	
++++ b/Sources/PeerInfoData.swift	
+@@ -2721,6 +2721,9 @@
+ public func peerInfoHeaderButtons(peer: EnginePeer?, cachedData: EngineCachedPeerData?, isOpenedFromChat: Bool, isExpanded: Bool, videoCallsEnabled: Bool, isSecretChat: Bool, isContact: Bool, threadInfo: EngineMessageHistoryThread.Info?) -> [PeerInfoHeaderButtonKey] {
+     var result: [PeerInfoHeaderButtonKey] = []
+     if case let .user(user) = peer {
++        if user.botInfo != nil {
++            return isOpenedFromChat ? [] : [.message]
++        }
+         if !isOpenedFromChat {
+             result.append(.message)
+         }
+@@ -2770,13 +2773,7 @@
+                 hasDiscussion = false
+             }
+             
+-            let canLeave: Bool
+-            switch channel.participationStatus {
+-            case .member:
+-                canLeave = true
+-            default:
+-                canLeave = false
+-            }
++            let canLeave = false
+             
+             let canViewStats: Bool
+             if let cachedChannelData = cachedData as? CachedChannelData {
+@@ -2882,8 +2879,6 @@
+             if peer.flags.contains(.isCreator) {
+                 return true
+             } else if peer.hasPermission(.changeInfo) {
+-                return true
+-            } else if let _ = peer.adminRights {
+                 return true
+             }
+             return false

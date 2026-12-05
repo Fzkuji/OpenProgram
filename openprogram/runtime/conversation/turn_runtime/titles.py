@@ -372,7 +372,13 @@ def _maybe_auto_title(db, session_id: str, session: dict,
     names the greeting. Every LLM call titles the current branch through
     ``build_title_context``.
     """
-    extra = (session.get("extra_meta") or {})
+    # ``session`` is the turn's snapshot from before it ran: a title typed
+    # while the turn was running is only in the stored row.
+    try:
+        stored = db.get_session(session_id) or session
+    except Exception:
+        stored = session
+    extra = (stored.get("extra_meta") or {})
     if extra.get("_user_titled"):
         return
     stripped = (user_text or "").strip()

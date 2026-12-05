@@ -231,3 +231,15 @@ def test_retitle_keeps_a_title_changed_during_the_call(db, monkeypatch):
     monkeypatch.setattr(titles, "_generate_title_from_context", generate)
     _turn(db, 1)
     assert db.get_session(SID)["title"] == "Generated meanwhile"
+
+
+def test_title_typed_while_the_first_turn_runs_is_kept(db, model, monkeypatch):
+    # The turn holds the session as it was when it began; the rename lands
+    # while it runs, as a phone names a chat it has just begun.
+    began = db.get_session(SID)
+    _append(db, [GITHUB_TURNS[1]], start=0)
+    _rename(db, monkeypatch, title="Phone test two")
+    user, reply = GITHUB_TURNS[1]
+    titles._maybe_auto_title(db, SID, began, user, reply)
+    assert db.get_session(SID)["title"] == "Phone test two"
+    assert model == []

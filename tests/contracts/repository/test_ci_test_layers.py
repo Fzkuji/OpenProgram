@@ -160,3 +160,17 @@ def test_contributor_commands_match_required_ci_entrypoints() -> None:
         "python -m pytest -q -n 4 tests/contracts tests/unit tests/component tests/integration tests/e2e",
     ):
         assert command in contributing
+
+
+def test_remote_workflows_never_invoke_live_credential_tests() -> None:
+    """Remote GitHub Actions (CI, release, packaging smoke) have no API keys and must
+    never run tests/live or require live credentials."""
+    forbidden = ("tests/live", "-m live", "OPENPROGRAM_TEST_LIVE", "scripts.testing.live_tests")
+    offenders: list[str] = []
+    for workflow_path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        text = workflow_path.read_text(encoding="utf-8")
+        for token in forbidden:
+            if token in text:
+                offenders.append(f"{workflow_path.relative_to(ROOT).as_posix()}: {token}")
+
+    assert offenders == []

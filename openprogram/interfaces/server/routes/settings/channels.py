@@ -26,17 +26,22 @@ specific envelope 类型). WeChat QR 登录因为是流式仍走 WS
 """
 from __future__ import annotations
 
+import json
+import logging
 import time
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+_log = logging.getLogger(__name__)
+
 
 class AddAccountRequest(BaseModel):
     channel: str
     account_id: str
     token: str
+    app_token: str | None = None
 
 
 class AddGroupUserRequest(BaseModel):
@@ -161,12 +166,12 @@ def register(app: FastAPI) -> None:
         _require_local_request(request)
         from openprogram.interfaces.channels import accounts as _acc
         from openprogram.interfaces.server.request_validation import (
-            validate_channel_account_payload,
+            validate_channel_account_credentials,
         )
 
         try:
-            ch, acct_id, token = validate_channel_account_payload(
-                req.channel, req.account_id, req.token,
+            ch, acct_id, creds = validate_channel_account_credentials(
+                req.channel, req.account_id, req.token, req.app_token,
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -176,7 +181,7 @@ def register(app: FastAPI) -> None:
             # already exists — fall through to credential update
             pass
         try:
-            _acc.save_credentials(ch, acct_id, {"bot_token": token})
+            _acc.save_credentials(ch, acct_id, creds)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"{type(e).__name__}: {e}")
         return JSONResponse(
@@ -191,6 +196,8 @@ def register(app: FastAPI) -> None:
         try:
             _bindings_mod.remove_for_account(channel, account_id)
             _acc.delete(channel, account_id)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"{type(e).__name__}: {e}")
         return JSONResponse(
@@ -208,9 +215,11 @@ def register(app: FastAPI) -> None:
     def add_binding(request: Request, req: AddBindingRequest):
         _require_local_request(request)
         from openprogram.interfaces.channels import bindings as _bindings_mod
+        from openprogram.interfaces.server import server as _s
         from openprogram.interfaces.server.request_validation import (
             validate_channel_binding_payload,
         )
+        from openprogram.operations.worker import current_worker_pid, spawn_detached
 
         try:
             agent_id, match = validate_channel_binding_payload(
@@ -226,6 +235,15 @@ def register(app: FastAPI) -> None:
             entry = _bindings_mod.add(agent_id, match)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"{type(e).__name__}: {e}")
+        if current_worker_pid() is None:
+            spawn_detached()
+        try:
+            _s._broadcast(json.dumps({
+                "type": "binding_changed",
+                "data": {"action": "added", "binding": entry},
+            }, default=str))
+        except Exception:  # noqa: BLE001 - the binding is saved; only its notice is missing
+            _log.warning("binding_changed notice not sent for %s", entry, exc_info=True)
         return JSONResponse(content={"ok": True, "binding": entry})
 
     @app.delete("/api/channels/bindings/{binding_id}")

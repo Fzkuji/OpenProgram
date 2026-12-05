@@ -27,16 +27,20 @@
 
 import { copyText } from "@/lib/clipboard";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { SearchIcon, type AnimatedNavIconHandle } from "@/components/animated-icons";
+import { SearchInput } from "@/components/ui/search-input";
 import { useAppRouter } from "@/lib/nav/use-app-router";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useCurrentSessionId } from "../use-window-globals";
+import { writeLocal } from "@/lib/storage/local-storage";
 import { useSessionStore } from "@/lib/session-store";
 import type { ConvSummary } from "@/lib/session-store";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { useTranslation } from "@/lib/i18n";
 import { pinnedProjectIds, useRecentsView, setRecentsView } from "@/lib/prefs/recents-view";
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
-import { wsRequest } from "@/lib/net/ws/ws-request";
+import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { projectGroups, moveProject, filterProjectItems } from "@/lib/projects/project-groups";
 import { EMPTY_SELECTION, pickChat, type ChatSelection } from "@/lib/sidebar/chat-selection";
@@ -51,7 +55,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
-import { deleteSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
+import { deleteSessionAndRefocus, forgetSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
 import { type LegacyConv, wsSend, labelFor } from "./helpers";
 import { recentsConversationsEqual, runningIdSetEqual } from "./recents-select";
 import { useStoreWithEqualityFn } from "zustand/traditional";
@@ -61,10 +65,13 @@ import { buildSections } from "./sections";
 import { ProjectGroupHeader } from "./project-group-header";
 import { ConvRow, type ConvRowActivity, type ConvRowSource } from "./conv-item";
 import { ConvRowHolder, useRowWindow, WINDOW_MIN_ROWS } from "./use-row-window";
-import { ActivityBell, ActivityMenu } from "./activity-header";
+import { ActivityBell, ActivityMenu, HEADER_ACTION_BUTTON } from "./activity-header";
+import { ArchiveStaleDialog } from "./archive-stale-dialog";
 import { activitySections, unreadIds, type ActivityState } from "./activity";
-import { markSessionReadLocally } from "@/lib/runtime-bridge/session/chat-handlers";
+import { markSessionReadLocally, requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
 import { formatRelativeTime } from "@/lib/format-utils/format";
+import { SYNCED_SOURCES } from "@/lib/models/harnesses";
+import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
 
 interface SidebarProject extends EditableProject {
   id: string;
@@ -74,6 +81,7 @@ interface SidebarProject extends EditableProject {
   /** The machine the project's folder is on. */
   machine_id?: string;
   session_count: number;
+  unarchived_session_count?: number;
   session_ids?: string[];
   custom_name?: boolean;
   status?: string;
@@ -98,8 +106,38 @@ function readCollapsedProjects(): Set<string> {
  *  mount starts empty, as the server render does. */
 let lastProjects: SidebarProject[] = [];
 let lastCollapsedProjects = new Set<string>();
-const sameProjects = (a: SidebarProject[], b: SidebarProject[]) =>
-  a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
+function sameIdList(a?: readonly string[], b?: readonly string[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+function sameProjects(a: SidebarProject[], b: SidebarProject[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id
+      || x.name !== y.name
+      || x.path !== y.path
+      || x.is_default !== y.is_default
+      || x.machine_id !== y.machine_id
+      || x.session_count !== y.session_count
+      || x.unarchived_session_count !== y.unarchived_session_count
+      || x.hidden !== y.hidden
+      || x.icon !== y.icon
+      || x.logo_url !== y.logo_url
+      || x.logo_version !== y.logo_version
+      || x.status !== y.status
+      || !sameIdList(x.session_ids, y.session_ids)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 const sameSet = (a: Set<string>, b: Set<string>) =>
   a.size === b.size && [...a].every((item) => b.has(item));
 
@@ -113,6 +151,8 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const upsertConversation = useSessionStore((s) => s.upsertConversation);
   const clearConversations = useSessionStore((s) => s.clearConversations);
   const currentId = useCurrentSessionId();
+  const lastId = useSessionStore((s) => s.lastSessionId);
+  const anchorId = currentId || lastId;
   const runningTasks = useSessionStore((s) => s.runningTasks, runningIdSetEqual);
   // A turn on a branch other than the selected one (a Goal that follows its
   // own branch, a message sent to another branch) is work in this
@@ -171,13 +211,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   }, []);
 
   // The registry supplies both project grouping and stable-ID filtering. It
-  // re-reads when the session SET changes (create / delete — also what a
-  // WS reconnect's list_sessions replay produces); that read is the shared
-  // one, so it costs a request only when no answer is kept. A new binding
-  // is broadcast as `project-changed`, which drops the kept answer and
-  // refetches here. On a fresh page the WebSocket may not be open yet: a
-  // read that got no answer is asked again when the socket opens.
-  const convIdsKey = Object.keys(conversations).sort().join(",");
+  // re-reads when the session SET changes (create / delete — tracked via
+  // membershipVersion without O(N log N) key sorting on every render).
+  const membershipVersion = useSessionStore((s) => s.membershipVersion);
   const projectsAnswered = useRef(false);
   const socketOpen = useSessionStore(s => s.wsStatus === "open");
   useEffect(() => {
@@ -189,7 +225,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       cancelled = true;
       window.removeEventListener("project-changed", onChanged);
     };
-  }, [projectMode, convIdsKey, refreshProjects]);
+  }, [projectMode, membershipVersion, refreshProjects]);
   useEffect(() => {
     if (!socketOpen || projectsAnswered.current) return;
     let cancelled = false;
@@ -260,8 +296,117 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     window.dispatchEvent(new Event("project-changed"));
   }
 
-  // Collapsed group names (only relevant when grouping is on).
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  // On-demand mini filter bar (hidden by default; expanded via search button).
+  const [quickFilterOpen, setQuickFilterOpen] = useState(false);
+  const [archiveStaleOpen, setArchiveStaleOpen] = useState(false);
+  useEffect(() => {
+    const onOpen = () => setArchiveStaleOpen(true);
+    window.addEventListener("openprogram:archive-stale-dialog", onOpen);
+    return () => window.removeEventListener("openprogram:archive-stale-dialog", onOpen);
+  }, []);
+  const [quickQuery, setQuickQuery] = useState("");
+  const quickInputRef = useRef<HTMLInputElement>(null);
+  const searchIconRef = useRef<AnimatedNavIconHandle>(null);
+  const [quickServerHits, setQuickServerHits] = useState<Array<{
+    session_id: string;
+    session_title?: string;
+    message_id?: string | null;
+    preview?: string;
+    archived?: boolean;
+    project?: string;
+    updated_at?: number;
+  }>>([]);
+  const quickSearchActive = quickQuery.trim().length > 0;
+  // Ephemeral per-project row expansion (in-memory only so reload returns tidy).
+  const PROJECT_PREVIEW = 8;
+  const PROJECT_STEP = 15;
+  const [projectLimits, setProjectLimits] = useState<Record<string, number>>({});
+  const FLAT_STEP = 50;
+  const [flatLimit, setFlatLimit] = useState(FLAT_STEP);
+
+  const ARCHIVE_HINT_DISMISS_KEY = "openprogram_archive_hint_dismissed_at";
+  const ARCHIVE_HINT_COOLDOWN_MS = 30 * 86400 * 1000;
+  const ARCHIVE_HINT_THRESHOLD = 250;
+  const [archiveHintDismissed, setArchiveHintDismissed] = useState<boolean>(() => {
+    try {
+      if (typeof localStorage === "undefined") return false;
+      const raw = localStorage.getItem(ARCHIVE_HINT_DISMISS_KEY);
+      if (!raw) return false;
+      const ts = Number(raw);
+      return Number.isFinite(ts) && Date.now() - ts < ARCHIVE_HINT_COOLDOWN_MS;
+    } catch {
+      return false;
+    }
+  });
+  function dismissArchiveHint() {
+    setArchiveHintDismissed(true);
+    writeLocal(ARCHIVE_HINT_DISMISS_KEY, String(Date.now()));
+  }
+
+  const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
+  const totalActive = useSessionStore((s) => s.totalActive);
+  const hasMoreSessions = useSessionStore((s) => s.hasMoreSessions);
+  const loadingMoreSessions = useSessionStore((s) => s.loadingMoreSessions);
+  const requestedArchiveRef = useRef(false);
+  useEffect(() => {
+    if (projectMode || (view.status !== "archived" && view.status !== "all")) return;
+    if (archivedLoaded || loadingMoreSessions || requestedArchiveRef.current) return;
+    requestedArchiveRef.current = true;
+    requestMoreSessions({ includeArchived: true });
+  }, [projectMode, view.status, archivedLoaded, loadingMoreSessions]);
+  useEffect(() => {
+    if (!socketOpen) requestedArchiveRef.current = false;
+  }, [socketOpen]);
+
+  // Debounced server search when quick filter has >= 2 chars (covers unloaded older & archived).
+  useEffect(() => {
+    const q = quickQuery.trim();
+    if (!quickFilterOpen || q.length < 2) {
+      setQuickServerHits((prev) => (prev.length ? [] : prev));
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void wsRequest<{
+        results?: Array<{
+          session_id?: string;
+          session_title?: string;
+          message_id?: string | null;
+          preview?: string;
+          archived?: boolean;
+          project?: string;
+          updated_at?: number;
+        }>;
+      }>("search_messages", {
+        query: q,
+        include_titles: true,
+        include_archived: true,
+        group_by_session: true,
+        limit: 15,
+      }, "search_results", { requestId: true, signal: controller.signal }).then((res) => {
+        if (controller.signal.aborted) return;
+        const rows = (res?.results ?? [])
+          .filter((r): r is typeof r & { session_id: string } => typeof r.session_id === "string" && !!r.session_id)
+          .map((r) => ({
+            session_id: r.session_id,
+            session_title: r.session_title,
+            message_id: r.message_id,
+            preview: r.preview,
+            archived: r.archived,
+            project: r.project,
+            updated_at: r.updated_at,
+          }));
+        setQuickServerHits(rows);
+      }).catch(() => {
+        if (!controller.signal.aborted) setQuickServerHits([]);
+      });
+    }, 200);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [quickFilterOpen, quickQuery]);
+
   // Transient "Link copied" toast.
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -354,6 +499,20 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       run: () => deleteSessionAndRefocus(id),
     });
   }
+  function batchDelete(ids: string[]) {
+    if (!ids.length) return;
+    setConfirm({
+      title: t("sidebar.delete_chat"),
+      message: locale === "zh"
+        ? `确定要删除选中的 ${ids.length} 个会话吗？`
+        : `Are you sure you want to delete ${ids.length} selected chats?`,
+      run: () => {
+        setSelection(EMPTY_SELECTION);
+        wsFire("batch_delete_sessions", { session_ids: ids });
+        for (const id of ids) forgetSessionAndRefocus(id);
+      },
+    });
+  }
 
   // Activity's "Mark all as read": the dots go at once, the server clears
   // the flags and tells every other window.
@@ -406,6 +565,14 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     // All sessions are shown — no filtering of empty/placeholder rows.
     if (projectMode || view.status === "active") arr = arr.filter((c) => !c.archived);
     else if (view.status === "archived") arr = arr.filter((c) => !!c.archived);
+    // Source filter (OpenProgram / External agents / Channels).
+    if (view.source === "openprogram") {
+      arr = arr.filter((c) => !c.channel && !c.harness && !(c.source && SYNCED_SOURCES.includes(c.source)));
+    } else if (view.source === "external") {
+      arr = arr.filter((c) => !!c.harness || !!(c.source && SYNCED_SOURCES.includes(c.source)));
+    } else if (view.source === "channel") {
+      arr = arr.filter((c) => !!c.channel);
+    }
     // Last-activity window — updated_at（后端随消息追加维护），老行
     // 无 updated_at 时退回 created_at。"all" = no window.
     if (view.lastActivity !== "all") {
@@ -416,6 +583,13 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     // Match registry membership by ID so renaming a project preserves the filter.
     if (view.project && view.project !== "all") {
       arr = filterProjectItems(projects, arr, view.project);
+    }
+    const q = quickQuery.trim().toLowerCase();
+    if (q) {
+      arr = arr.filter((c) => {
+        const hay = `${labelFor(c, "")} ${c.preview || ""} ${c.project || ""} ${c.channel || ""}`.toLowerCase();
+        return hay.includes(q);
+      });
     }
     const cmp = (a: LegacyConv, b: LegacyConv) => {
       if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
@@ -434,16 +608,15 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     return [...arr].sort(cmp);
     // placedAt reads only projectMode.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [convArr, projectMode, view.status, view.lastActivity, view.project, view.sort, view.sortDirection, projects, nowMinute]);
+  }, [convArr, projectMode, view.status, view.source, view.lastActivity, view.project, view.sort, view.sortDirection, projects, nowMinute, quickQuery]);
 
-  function toggleGroupCollapse(name: string) {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      return next;
-    });
-  }
+  const isOldBucketKey = (key: string) => key.startsWith("b-") || key.startsWith("c-");
+  const [closedDefaultOldBuckets, setClosedDefaultOldBuckets] = useState<string[]>([]);
+  const [closedActiveBuckets, setClosedActiveBuckets] = useState<{ sessionId: string | null; keys: string[] }>({
+    sessionId: null,
+    keys: [],
+  });
+  const closedActiveBucketKeys = closedActiveBuckets.sessionId === anchorId ? closedActiveBuckets.keys : [];
 
   // No empty-state early return here: an empty list is rendered as a
   // plain (non-collapsible) section header reading "No conversations
@@ -458,8 +631,10 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   // "archived" narrows.) Empty and archived-only projects are always hidden.
   const filtering =
     (!projectMode && view.status === "archived") ||
+    view.source !== "all" ||
     view.lastActivity !== "all" ||
-    (view.project !== "" && view.project !== "all");
+    (view.project !== "" && view.project !== "all") ||
+    quickSearchActive;
 
   // Recomputed per render like `visible` — the list is small and the
   // inputs (visible, projects) change together anyway. Sessions with no
@@ -604,8 +779,17 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           count: bulkIds.length,
           projects: projects.length > 1 ? visibleProjects : undefined,
           onMoveToProject: (projectId) => { setSelection(EMPTY_SELECTION); void moveChats(bulkIds, projectId); },
-          onMoveToGroup: (group) => { for (const id of bulkIds) setFlags(id, { group }); setSelection(EMPTY_SELECTION); },
-          onArchive: () => { for (const id of bulkIds) setFlags(id, { archived: true }); setSelection(EMPTY_SELECTION); },
+          onMoveToGroup: (group) => {
+            setSelection(EMPTY_SELECTION);
+            for (const id of bulkIds) patchConv(id, { group });
+            wsFire("batch_update_sessions", { session_ids: bulkIds, group });
+          },
+          onArchive: () => {
+            setSelection(EMPTY_SELECTION);
+            for (const id of bulkIds) patchConv(id, { archived: true });
+            wsFire("batch_update_sessions", { session_ids: bulkIds, archived: true });
+          },
+          onDelete: () => batchDelete(bulkIds),
           onClear: () => setSelection(EMPTY_SELECTION),
         } : undefined}
         running={isRunning(c.id)}
@@ -665,6 +849,101 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [projectMode, visible, view.groupBy, view.sort, view.sortDirection, nowMinute, locale, isRunning, t]);
 
+  const firstDateSection = !projectMode && !activityMode && view.groupBy === "none"
+    ? sections.find((s) => s.key !== "pinned")
+    : undefined;
+  const defaultOpenOldBucketKey = firstDateSection && isOldBucketKey(firstDateSection.key)
+    ? firstDateSection.key
+    : null;
+
+  const activeOldBucketKey = !projectMode && !activityMode && anchorId
+    ? (sections.find((s) => isOldBucketKey(s.key) && s.items.some((item) => item.id === anchorId))?.key ?? null)
+    : null;
+
+  const isSectionCollapsed = (key: string): boolean => {
+    if (quickSearchActive) return false;
+    if (isOldBucketKey(key)) {
+      if (view.openedOldBuckets.includes(key)) return false;
+      if (key === defaultOpenOldBucketKey && !closedDefaultOldBuckets.includes(key)) return false;
+      if (key === activeOldBucketKey && !closedActiveBucketKeys.includes(key)) return false;
+      return true;
+    }
+    return view.collapsedGroups.includes(key);
+  };
+
+  function toggleGroupCollapse(name: string) {
+    if (isOldBucketKey(name)) {
+      if (!isSectionCollapsed(name)) {
+        if (view.openedOldBuckets.includes(name)) {
+          setRecentsView({
+            openedOldBuckets: view.openedOldBuckets.filter((k) => k !== name),
+          });
+        }
+        if (name === defaultOpenOldBucketKey) {
+          setClosedDefaultOldBuckets((prev) => (prev.includes(name) ? prev : [...prev, name]));
+        }
+        if (name === activeOldBucketKey) {
+          setClosedActiveBuckets((prev) => ({
+            sessionId: anchorId ?? null,
+            keys: prev.sessionId === anchorId
+              ? (prev.keys.includes(name) ? prev.keys : [...prev.keys, name])
+              : [name],
+          }));
+        }
+      } else {
+        setClosedDefaultOldBuckets((prev) => (prev.includes(name) ? prev.filter((k) => k !== name) : prev));
+        setClosedActiveBuckets((prev) =>
+          prev.sessionId === anchorId && prev.keys.includes(name)
+            ? { sessionId: prev.sessionId, keys: prev.keys.filter((k) => k !== name) }
+            : prev);
+        if (!view.openedOldBuckets.includes(name)) {
+          setRecentsView({
+            openedOldBuckets: [...view.openedOldBuckets, name],
+          });
+        }
+      }
+      return;
+    }
+    const collapsed = view.collapsedGroups.includes(name);
+    setRecentsView({
+      collapsedGroups: collapsed
+        ? view.collapsedGroups.filter((k) => k !== name)
+        : [...view.collapsedGroups, name],
+    });
+  }
+
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el || !hasMoreSessions || loadingMoreSessions || activityMode || quickSearchActive) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const obs = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        requestMoreSessions();
+      }
+    }, { rootMargin: "200px" });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [hasMoreSessions, loadingMoreSessions, activityMode, quickSearchActive]);
+
+  const collapseAllProjects = useCallback(() => {
+    const next = new Set(collapsedProjects);
+    for (const g of groupedProjects) next.add(g.key);
+    writeCollapsedProjects(next);
+    setCollapsedProjects(next);
+  }, [collapsedProjects, groupedProjects]);
+
+  const expandRecentProjects = useCallback(() => {
+    const cutoff = Date.now() / 1000 - 7 * 86400;
+    const next = new Set<string>();
+    for (const g of groupedProjects) {
+      const latest = Math.max(0, ...g.items.map((c) => c.updated_at || c.created_at || 0));
+      if (latest < cutoff) next.add(g.key);
+    }
+    writeCollapsedProjects(next);
+    setCollapsedProjects(next);
+  }, [groupedProjects]);
+
   // The filter button rides on the FIRST section header's right (Claude
   // layout — no separate "Recents" bar). When the list is flat (title
   // sort → one header-less section) or empty, a thin right-aligned row
@@ -679,12 +958,43 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   // Pinned, custom sections, and Projects are peer lists with independent folds.
   const PROJECTS_SECTION_KEY = "__projects__";
   const projectSectionKey = (section: string) => section ? `project-section:${section}` : PROJECTS_SECTION_KEY;
-  const visibleProjectGroups = groupedProjects.filter(group => !collapsedGroups.has(projectSectionKey(projectSection(group.key))));
-  // The bell rides beside the filter wherever the filter sits.
+  const visibleProjectGroups = groupedProjects.filter(group => !isSectionCollapsed(projectSectionKey(projectSection(group.key))));
+  // The search toggle, bell, and filter ride together on the first header.
+  const toggleQuickFilter = () => {
+    setQuickFilterOpen((open) => {
+      const next = !open;
+      if (next) requestAnimationFrame(() => quickInputRef.current?.focus());
+      else setQuickQuery("");
+      return next;
+    });
+  };
   const listActions = (
     <span className="flex items-center gap-[8px]">
+      <button
+        type="button"
+        aria-label={text("Filter chats", "过滤会话")}
+        data-tip={text("Filter chats", "过滤会话")}
+        aria-pressed={quickFilterOpen}
+        onClick={(e) => {
+          e.stopPropagation();
+          toggleQuickFilter();
+        }}
+        onMouseEnter={() => searchIconRef.current?.startAnimation?.()}
+        onMouseLeave={() => searchIconRef.current?.stopAnimation?.()}
+        className={
+          HEADER_ACTION_BUTTON +
+          (quickFilterOpen || quickSearchActive ? " bg-bg-hover text-text-secondary" : " text-text-muted")
+        }
+      >
+        <SearchIcon ref={searchIconRef} size={20} aria-hidden="true" />
+      </button>
       <ActivityBell />
-      <RecentsFilter projects={projects} />
+      <RecentsFilter
+        projects={projects}
+        onCollapseAllProjects={projectMode ? collapseAllProjects : undefined}
+        onExpandRecentProjects={projectMode ? expandRecentProjects : undefined}
+        onArchiveOldChats={() => window.dispatchEvent(new Event("openprogram:archive-stale-dialog"))}
+      />
     </span>
   );
   const projectLists = sectionOrder.map(section => ({ section, groups: groupedProjects.filter(group => projectSection(group.key) === section) }))
@@ -736,15 +1046,16 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         </div>
       ) : activityList.map((sec) => {
         const key = "activity:" + sec.key;
+        const folded = isSectionCollapsed(key);
         return (
           <div key={key} className="group/sec flex flex-col [&>*+*+*]:mt-px">
             <SectionHeader
               name={sec.label}
               collapsible
-              collapsed={collapsedGroups.has(key)}
+              collapsed={folded}
               onToggle={() => toggleGroupCollapse(key)}
             />
-            {!collapsedGroups.has(key) && sec.items.map((item) => activityRow(item.conv, item.state))}
+            {!folded && sec.items.map((item) => activityRow(item.conv, item.state))}
           </div>
         );
       })}
@@ -753,7 +1064,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     <>
       {projectLists.map(({ section, groups }) => {
         const key = projectSectionKey(section);
-        const folded = collapsedGroups.has(key);
+        const folded = isSectionCollapsed(key);
         const name = section === "__pinned__" ? text("Pinned", "置顶") : section || text("Projects", "项目");
         return (
           // Rows sit 1px apart; the header keeps its own 6px to the first
@@ -770,6 +1081,20 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
               : groups.map(g => {
                 const expanded = filtering ? true : !collapsedProjects.has(g.key);
                 const project = projects.find(project => project.id === g.key)!;
+                const cap = projectLimits[g.key] ?? PROJECT_PREVIEW;
+                const isPriority = (c: LegacyConv) =>
+                  c.id === currentId || !!c.pinned || isRunning(c.id) || c.status === "needs_input" || !!c.unread;
+                const shownItems = filtering
+                  ? g.items
+                  : g.items.filter((c, index) => index < cap || isPriority(c));
+                const loadedRemaining = Math.max(0, g.items.length - shownItems.length);
+                const serverActive = typeof project.unarchived_session_count === "number"
+                  ? project.unarchived_session_count
+                  : g.items.length;
+                const serverUnloaded = view.source === "all" && view.lastActivity === "all"
+                  ? Math.max(0, serverActive - g.items.length)
+                  : 0;
+                const totalRemaining = loadedRemaining + serverUnloaded;
                 return (
                   <motion.div layout="position" data-project-id={g.key}
                     key={g.key}
@@ -813,7 +1138,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
                     />}
                     </ProjectMenu>
                     <AnimatePresence initial={false}>
-                      {expanded && g.items.length > 0 ? (
+                      {expanded && shownItems.length > 0 ? (
                         // Level-2 block: dense rows joined by the 1px vertical
                         // guide (see .convMarker in the module CSS).
                         // Expands / collapses by height; clipped only while
@@ -828,7 +1153,44 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
                             ? { duration: 0 }
                             : { height: { duration: 0.24, ease: [0.2, 0.7, 0.2, 1] }, opacity: { duration: 0.16 } }}
                         >
-                          {g.items.map(renderRow)}
+                          {shownItems.map(renderRow)}
+                          {!filtering && (totalRemaining > 0 || cap > PROJECT_PREVIEW) ? (
+                            <div
+                              data-project-more={g.key}
+                              className="flex items-center justify-between pl-[36px] pr-[8px] py-[4px] text-fs-xs text-text-muted"
+                            >
+                              {totalRemaining > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setProjectLimits((prev) => ({
+                                      ...prev,
+                                      [g.key]: (prev[g.key] ?? PROJECT_PREVIEW) + PROJECT_STEP,
+                                    }));
+                                    if (loadedRemaining === 0 && serverUnloaded > 0) {
+                                      requestMoreSessions({ projectId: g.key, limit: 50 });
+                                    }
+                                  }}
+                                  className="text-left hover:text-text-primary transition-colors cursor-pointer"
+                                >
+                                  {text(`Show ${totalRemaining} more…`, `显示其余 ${totalRemaining} 个…`)}
+                                </button>
+                              ) : <span />}
+                              {cap > PROJECT_PREVIEW && g.items.length > PROJECT_PREVIEW ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setProjectLimits((prev) => {
+                                    const next = { ...prev };
+                                    delete next[g.key];
+                                    return next;
+                                  })}
+                                  className="hover:text-text-primary transition-colors cursor-pointer"
+                                >
+                                  {text("Show less", "收起")}
+                                </button>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </motion.div>
                       ) : null}
                     </AnimatePresence>
@@ -864,39 +1226,154 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           {listActions}
         </div>
       ) : null}
-      {sections.map((sec, i) =>
-        sec.label === "" ? (
+      {sections.map((sec, i) => {
+        const folded = isSectionCollapsed(sec.key);
+        const paginateFlat = (view.groupBy === "state" || view.groupBy === "flat") && !filtering;
+        const shownSecItems = paginateFlat ? sec.items.slice(0, flatLimit) : sec.items;
+        const flatRemaining = paginateFlat ? Math.max(0, sec.items.length - shownSecItems.length) : 0;
+        const showCount = isOldBucketKey(sec.key) || (folded && i > 0);
+        const headerName = showCount ? (
+          <>
+            {sec.label}
+            <span className="ml-1.5 text-fs-xs text-text-muted tabular-nums">{sec.items.length}</span>
+          </>
+        ) : sec.label;
+        return sec.label === "" ? (
           // Flat run (title sort, no grouping) — no header.
-          <div key={sec.key} className="flex flex-col gap-px">{sec.items.map(renderRow)}</div>
+          <div key={sec.key} className="flex flex-col gap-px">{shownSecItems.map(renderRow)}</div>
         ) : (
           // group/sec → hovering anywhere in the section reveals its
           // collapse chevron (hidden otherwise). Rows sit 1px apart; the
           // header keeps its own 6px to the first row.
-          <div key={sec.key} className="group/sec flex flex-col [&>*+*+*]:mt-px">
+          <div key={sec.key} data-section-key={sec.key} className="group/sec flex flex-col [&>*+*+*]:mt-px">
             <SectionHeader
-              name={sec.label}
+              name={headerName}
               collapsible={collapsible}
-              collapsed={collapsedGroups.has(sec.key)}
+              collapsed={folded}
               onToggle={() => toggleGroupCollapse(sec.key)}
               actions={i === 0 ? listActions : undefined}
             />
-            {(!collapsible || !collapsedGroups.has(sec.key)) &&
-              sec.items.map(renderRow)}
+            {(!collapsible || !folded) && shownSecItems.map(renderRow)}
+            {(!collapsible || !folded) && flatRemaining > 0 ? (
+              <button
+                type="button"
+                onClick={() => setFlatLimit((n) => n + FLAT_STEP)}
+                className="px-[16px] py-[4px] text-left text-fs-xs text-text-muted hover:text-text-primary transition-colors cursor-pointer"
+              >
+                {text(`Show ${flatRemaining} more…`, `显示其余 ${flatRemaining} 个…`)}
+              </button>
+            ) : null}
           </div>
-        ),
-      )}
+        );
+      })}
     </>
   );
 
+  const extraQuickHits = useMemo(() => {
+    if (!quickSearchActive || !quickServerHits.length) return [];
+    const shownIds = new Set(visible.map((c) => c.id));
+    return quickServerHits.filter((h) => !shownIds.has(h.session_id)).slice(0, 10);
+  }, [quickSearchActive, quickServerHits, visible]);
+
   return (
     <>
+      {quickFilterOpen ? (
+        <SearchInput
+          ref={quickInputRef}
+          value={quickQuery}
+          onChange={setQuickQuery}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setQuickQuery("");
+              setQuickFilterOpen(false);
+            }
+          }}
+          placeholder={text("Filter by title or project…", "按标题或项目过滤…")}
+          aria-label={text("Filter chats", "过滤会话")}
+          className="mt-[8px]"
+        />
+      ) : null}
+
+      {!activityMode && !quickSearchActive && totalActive >= ARCHIVE_HINT_THRESHOLD && !archiveHintDismissed ? (
+        <div
+          data-archive-nudge="true"
+          className="mb-[6px] flex items-center gap-[6px] rounded-[var(--ui-list-radius)] border border-border/70 bg-bg-tertiary/60 px-[8px] py-[4px] text-fs-xs text-text-secondary"
+        >
+          <span className="min-w-0 flex-1 truncate">
+            {text(`${totalActive} active chats`, `当前 ${totalActive} 个活跃会话`)}
+          </span>
+          <button
+            type="button"
+            onClick={() => setArchiveStaleOpen(true)}
+            className="shrink-0 font-medium text-accent-orange hover:underline cursor-pointer"
+          >
+            {text("Archive old…", "整理旧会话")}
+          </button>
+          <button
+            type="button"
+            aria-label={text("Dismiss", "关闭提示")}
+            onClick={dismissArchiveHint}
+            className="shrink-0 text-text-muted hover:text-text-bright cursor-pointer"
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
+
       {/* display: contents — the rows lay out in #convList as before; the
           window finds them under this element. */}
       <div ref={rowWindow.scopeRef} className="contents">{body}</div>
 
+      {extraQuickHits.length > 0 ? (
+        <div className="mt-[8px] flex flex-col gap-px border-t border-border/60 pt-[6px]">
+          <div className="px-[8px] py-[4px] text-fs-xs text-text-muted">
+            {text("History & archived matches", "历史与已归档匹配")}
+          </div>
+          {extraQuickHits.map((hit) => (
+            <button
+              key={`${hit.session_id}:${hit.message_id ?? "title"}`}
+              type="button"
+              onClick={() => openSessionAtMessage(hit.session_id, hit.message_id ?? undefined)}
+              className="ui-list-item flex flex-col items-start gap-[1px] text-left hover:bg-bg-hover"
+              style={{ height: "auto", paddingTop: "5px", paddingBottom: "5px" }}
+            >
+              <span className="flex w-full items-center gap-[6px] min-w-0">
+                <span className="truncate flex-1 text-fs-sm text-text-primary">
+                  {hit.session_title || hit.session_id}
+                </span>
+                {hit.archived ? (
+                  <span className="shrink-0 rounded px-1 text-[10px] text-text-muted border border-border">
+                    {text("Archived", "已归档")}
+                  </span>
+                ) : null}
+              </span>
+              {hit.preview ? (
+                <span className="w-full truncate text-fs-xs text-text-muted">{hit.preview}</span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {!activityMode && !quickSearchActive && hasMoreSessions ? (
+        <div ref={loadMoreRef} className="px-[8px] py-[4px]">
+          <button
+            type="button"
+            disabled={loadingMoreSessions}
+            onClick={() => requestMoreSessions()}
+            className="w-full py-[4px] text-center text-fs-xs text-text-muted hover:text-text-primary transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {loadingMoreSessions
+              ? text("Loading older chats…", "正在加载更早会话…")
+              : text("Load older chats…", "加载更早会话…")}
+          </button>
+        </div>
+      ) : null}
+
       <span className="sr-only" role="status" aria-live="polite">{orderNotice}</span>
       {/* Hide Clear all when every project list is folded. */}
-      {!activityMode && !isEmpty && !(projectMode && projectLists.every(({ section }) => collapsedGroups.has(projectSectionKey(section)))) ? (
+      {!activityMode && !isEmpty && !(projectMode && projectLists.every(({ section }) => isSectionCollapsed(projectSectionKey(section)))) ? (
         <div className={styles.clearAll} onClick={clearAll}>
           {t("sidebar.clear_all")}
         </div>
@@ -909,6 +1386,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         >
           {toast}
         </div>
+      ) : null}
+      {archiveStaleOpen ? (
+        <ArchiveStaleDialog open={archiveStaleOpen} onClose={() => setArchiveStaleOpen(false)} />
       ) : null}
       {confirm ? (
         <ConfirmDialog

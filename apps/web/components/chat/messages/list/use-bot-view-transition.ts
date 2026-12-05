@@ -31,7 +31,7 @@ function partsOnlyTheFullViewShows(root: HTMLElement): HTMLElement[] {
   root.querySelectorAll<HTMLElement>(".message.assistant").forEach((row) => {
     const words = row.querySelector<HTMLElement>(".chat-stream-body > .chat-text");
     if (!words || !words.textContent?.trim()) { parts.push(row); return; }
-    row.querySelectorAll<HTMLElement>(":scope > .chat-stream-body > :not(.chat-text), :scope > .message-actions-footer")
+    row.querySelectorAll<HTMLElement>(":scope > .chat-stream-body > :not(.chat-text, .steering-input), :scope > .message-actions-footer")
       .forEach((part) => parts.push(part));
   });
   return parts;

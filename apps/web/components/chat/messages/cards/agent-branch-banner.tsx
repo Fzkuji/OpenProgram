@@ -127,9 +127,10 @@ function computeBanner(sessionId: string | null): BannerInfo | null {
   return { name, backTarget: back.id, firstReply, spawnCaller: cur.caller };
 }
 
-export function AgentBranchBanner() {
+export function AgentBranchBanner({ sessionId: explicitSessionId }: { sessionId?: string | null } = {}) {
   const { text } = useTranslation();
-  const sessionId = useSessionStore((s) => s.currentSessionId);
+  const currentSessionId = useSessionStore((s) => s.currentSessionId);
+  const sessionId = explicitSessionId === undefined ? currentSessionId : explicitSessionId;
   const [info, setInfo] = useState<BannerInfo | null>(null);
   useEffect(() => {
     const refresh = () => setInfo(computeBanner(sessionId));

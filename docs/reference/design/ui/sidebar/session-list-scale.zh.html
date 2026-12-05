@@ -1,0 +1,40 @@
+<title>会话列表大规模扩展</title>
+<meta name="description" content="类 Telegram 分页会话加载、侧栏降噪、全量检索与安全批量生命周期。">
+<meta name="covers" content="openprogram/interfaces/server/websocket_actions/session/">
+<h1>会话列表大规模扩展</h1>
+
+<p>会话列表通过本地快照缓存、优先级游标分页、单行增量同步、服务端全文搜索以及安全的归档生命周期，支撑上千会话下的流畅使用。</p>
+
+<h2>首屏加载与同步</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">层级</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">启动快照</th><td>WebSocket 连接时请求前 150 条未归档会话。置顶、未读、运行中、等待输入及含外部应用活动的优先行始终落在第一页，其余由最新会话补足。</td></tr>
+<tr><th scope="row">游标分页</th><td>向下滚动或展开被折叠的项目时，通过 <code translate="no">before_ts</code>、<code translate="no">exclude_ids</code>、<code translate="no">project_id</code> 与 <code translate="no">include_archived</code> 按需拉取下一页。分页帧标记为关键帧，合并进现有状态而不覆盖已加载数据。</td></tr>
+<tr><th scope="row">客户端缓存</th><td>桌面端、Web 端和移动端均在本地按 profile 缓存最多 200 条未归档摘要，实现冷启动秒开后再由服务端状态追平。</td></tr>
+<tr><th scope="row">增量同步</th><td>发起 turn、修改标记、远程机器变更及实时同步仅广播 <code translate="no">session_updated</code>、<code translate="no">sessions_batch_updated</code>、<code translate="no">sessions_batch_deleted</code> 或有界首屏页，不再下发全量历史。</td></tr>
+</tbody>
+</table>
+
+<h2>侧栏展示</h2>
+<ul>
+<li>按项目分组下每个项目默认最多显示 8 条预览，始终保留当前选中、置顶、未读与运行中的会话，并结合 <code translate="no">unarchived_session_count</code> 按需展开。</li>
+<li>当活跃会话达到 250 条及以上时，侧栏顶部显示可关闭的清理轻提示，一键打开旧会话归档。</li>
+<li>按日期分组默认折叠超过 7 天的旧分桶（更早及按月分桶），当当前会话位于其中时自动展开。</li>
+<li>外部 Harness 与消息渠道会话统一归入侧栏来源筛选，不再占用顶层入口。</li>
+<li>多选会话后在桌面原生菜单和 Web 菜单均提供统一的移动到项目、归档和删除操作。</li>
+</ul>
+
+<h2>搜索与归档生命周期</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">入口</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">搜索索引</th><td>每个存储目录维护持久化 SQLite FTS5 索引（<code translate="no">search_index.sqlite</code>），结合中日韩字符分词与 O(1) 脏标记增量更新，并由后台任务（<code translate="no">run_search_index_backfill_loop</code>）低优先级补全冷会话。</td></tr>
+<tr><th scope="row">命令面板</th><td>空查询只列出最近 30 条活跃会话；输入关键字时在已加载会话内无限筛选，并防抖触发服务端 <code translate="no">search_messages</code>，覆盖标题、命中片段和已归档会话。</td></tr>
+<tr><th scope="row">历史页面</th><td>挂载时拉取已归档会话，将分页的 <code translate="no">search_messages</code> 高亮片段合入项目列表，并在宽屏下提供多选批量整理。</td></tr>
+<tr><th scope="row">归档旧会话</th><td>支持 <code translate="no">dry_run</code> 预览后一键归档 7 / 30 / 90 天未活动会话，同时保护置顶、未读、运行中及含活跃 Always-on Goal 的会话。</td></tr>
+<tr><th scope="row">自动归档</th><td>通过 <code translate="no">sessions.auto_archive_after_days</code> 配置（默认关闭）。从网页、HTTP 或外部渠道向已归档会话发消息时都会自动取消归档并回到侧栏。</td></tr>
+</tbody>
+</table>
+
+<p class="next"><a href="project-order.zh.html">侧栏项目与会话</a></p>

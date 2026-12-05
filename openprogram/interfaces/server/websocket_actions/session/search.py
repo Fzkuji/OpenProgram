@@ -34,44 +34,202 @@ async def handle_search_session(ws, cmd: dict) -> None:
 _SEARCH_QUERY_MAX = 500
 
 
+def _extract_snippet(content: str, query: str, max_len: int = 140) -> str:
+    """Return a whitespace-collapsed snippet centered around the match."""
+    collapsed = " ".join((content or "").split())
+    if not collapsed:
+        return ""
+    if len(collapsed) <= max_len:
+        return collapsed
+    low = collapsed.lower()
+    idx = low.find((query or "").strip().lower())
+    if idx < 0:
+        for tok in (query or "").strip().split():
+            pos = low.find(tok.lower())
+            if pos >= 0:
+                idx = pos
+                break
+    if idx < 0:
+        return collapsed[: max_len - 1] + "…"
+    half = max_len // 3
+    start = max(0, idx - half)
+    end = start + max_len
+    if end > len(collapsed):
+        end = len(collapsed)
+        start = max(0, end - max_len)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(collapsed) else ""
+    return f"{prefix}{collapsed[start:end]}{suffix}"
+
+
 async def handle_search_messages(ws, cmd: dict):
-    """FTS-backed search across past sessions."""
+    """FTS5-backed search across past sessions (titles and/or message text)."""
     from openprogram.interfaces.server import server as _s
+    from openprogram.runtime.context.session_database import default_db
+    from .listing import _project_member_ids, _project_name_map
+
     query = (cmd.get("query") or "").strip()
     agent_id_filter = cmd.get("agent_id") or None
-    limit = int(cmd.get("limit") or 50)
+    project_id_filter = (cmd.get("project_id") or "").strip() or None
+    include_archived = cmd.get("include_archived")
+    include_archived = True if include_archived is None else bool(include_archived)
+    include_titles = bool(cmd.get("include_titles"))
+    group_by_session = bool(cmd.get("group_by_session"))
+    raw_limit = cmd.get("limit")
+    limit = max(1, min(int(raw_limit), 200)) if isinstance(raw_limit, (int, float)) and not isinstance(raw_limit, bool) else 50
+    raw_offset = cmd.get("offset")
+    offset = max(0, int(raw_offset)) if isinstance(raw_offset, (int, float)) and not isinstance(raw_offset, bool) else 0
+    request_id = cmd.get("request_id")
+
+    search_seq = getattr(ws, "_search_seq", 0) + 1
+    ws._search_seq = search_seq
+
     if not query:
         await ws.send_text(json.dumps({
             "type": "search_results",
-            "data": {"query": query, "results": [], "total": 0},
+            "data": {
+                "query": query,
+                "results": [],
+                "total": 0,
+                "has_more": False,
+                "next_offset": None,
+                "action": "search_messages",
+                **({"request_id": request_id} if request_id is not None else {}),
+            },
         }, default=str))
         return
-    try:
-        from openprogram.runtime.context.session_database import default_db
-        hits = await _session_io(
-            default_db().search_messages,
-            query, agent_id=agent_id_filter, limit=limit,
+
+    db = default_db()
+    proj_map, default_proj = _project_name_map()
+    allowed_ids = _project_member_ids(project_id_filter) if project_id_filter else None
+
+    def _run_search() -> tuple[list[dict], bool]:
+        if getattr(ws, "_search_seq", search_seq) != search_seq:
+            return [], False
+        target_count = offset + limit + 1
+        search_limit = (
+            max(target_count * 4, 150)
+            if (group_by_session or project_id_filter or not include_archived)
+            else target_count
         )
-    except Exception as e:
-        _s._log(f"[search] failed: {e}")
-        hits = []
-    results = []
-    for h in hits:
-        content = h.get("content") or ""
-        preview = content.strip().replace("\n", " ")
-        if len(preview) > 120:
-            preview = preview[:117] + "…"
-        results.append({
-            "session_id": h.get("session_id"),
-            "session_title": h.get("session_title"),
-            "session_source": h.get("session_source"),
-            "message_id": h.get("id"),
-            "role": h.get("role"),
-            "preview": preview,
-            "content": content,
-            "timestamp": h.get("timestamp"),
-        })
+        try:
+            hits = db.search_messages(query, agent_id=agent_id_filter, limit=search_limit)
+        except Exception as e:
+            _s._log(f"[search] failed: {e}")
+            hits = []
+
+        meta_cache: dict[str, dict] = {}
+
+        def _sess_meta(sid: str) -> dict:
+            if sid not in meta_cache:
+                meta_cache[sid] = db.get_session(sid) or {}
+            return meta_cache[sid]
+
+        results: list[dict] = []
+        for h in hits:
+            sid = h.get("session_id") or ""
+            if not sid:
+                continue
+            if allowed_ids is not None and sid not in allowed_ids:
+                continue
+            sess = _sess_meta(sid)
+            archived = bool(sess.get("archived"))
+            if not include_archived and archived:
+                continue
+            content = h.get("content") or ""
+            preview = _extract_snippet(content, query)
+            results.append({
+                "session_id": sid,
+                "session_title": h.get("session_title") or sess.get("title") or sid,
+                "session_source": h.get("session_source") or sess.get("source") or "",
+                "message_id": h.get("id"),
+                "role": h.get("role"),
+                "preview": preview,
+                "content": content,
+                "timestamp": h.get("timestamp"),
+                "updated_at": sess.get("updated_at") or sess.get("created_at") or h.get("timestamp") or 0,
+                "archived": archived,
+                "project": proj_map.get(sid, default_proj),
+                "channel": sess.get("channel") or None,
+                "harness": sess.get("harness") or None,
+                "match_kind": "message",
+            })
+
+        if include_titles:
+            from openprogram.interfaces.server.remote_machines.links import remote_session_rows
+
+            q_low = query.lower()
+            local_rows = db.list_sessions(limit=10_000, agent_id=agent_id_filter, include_archived=include_archived)
+            local_ids = {str(r.get("id") or "") for r in local_rows if r.get("id")}
+            for row in [*local_rows, *remote_session_rows(local_ids)]:
+                sid = row.get("id") or ""
+                if not sid:
+                    continue
+                if allowed_ids is not None and sid not in allowed_ids:
+                    continue
+                if agent_id_filter is not None and row.get("agent_id") != agent_id_filter:
+                    continue
+                archived = bool(row.get("archived"))
+                if not include_archived and archived:
+                    continue
+                title = (row.get("title") or "").strip()
+                raw_preview = (row.get("preview") or "").strip()
+                proj = row.get("project") or proj_map.get(sid, default_proj)
+                channel = row.get("channel") or ""
+                hay = f"{title} {raw_preview} {proj} {channel}".lower()
+                if q_low not in hay:
+                    continue
+                ts = row.get("updated_at") or row.get("created_at") or 0
+                entry: dict = {
+                    "session_id": sid,
+                    "session_title": title or raw_preview or sid,
+                    "session_source": row.get("source") or "",
+                    "message_id": None,
+                    "role": None,
+                    "preview": _extract_snippet(raw_preview, query, max_len=120) if raw_preview else "",
+                    "content": "",
+                    "timestamp": ts,
+                    "updated_at": ts,
+                    "archived": archived,
+                    "project": proj,
+                    "channel": row.get("channel") or None,
+                    "harness": row.get("harness") or None,
+                    "match_kind": "title",
+                }
+                if row.get("machine_id"):
+                    entry["machine_id"] = row["machine_id"]
+                results.append(entry)
+
+        if group_by_session:
+            by_session: dict[str, dict] = {}
+            for item in results:
+                sid = item["session_id"]
+                prev = by_session.get(sid)
+                if prev is None:
+                    by_session[sid] = item
+                elif prev.get("match_kind") != "message" and item.get("match_kind") == "message":
+                    by_session[sid] = item
+            ordered = list(by_session.values())
+            ordered.sort(key=lambda r: float(r.get("updated_at") or r.get("timestamp") or 0), reverse=True)
+        else:
+            ordered = results
+
+        page = ordered[offset : offset + limit]
+        has_more = len(ordered) > offset + limit
+        return page, has_more
+
+    results, has_more = await _session_io(_run_search)
+    if getattr(ws, "_search_seq", search_seq) != search_seq and request_id is None:
+        return
     await ws.send_text(json.dumps({
         "type": "search_results",
-        "data": {"query": query, "results": results, "total": len(results)},
-    }, default=str))
+        "data": {
+            "query": query,
+            "results": results,
+            "total": len(results),
+            "has_more": has_more,
+            "next_offset": (offset + len(results)) if has_more else None,
+            "action": "search_messages",
+            **({"request_id": request_id} if request_id is not None else {}),
+        },
+    }, ensure_ascii=False, default=str))

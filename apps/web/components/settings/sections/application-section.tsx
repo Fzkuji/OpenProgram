@@ -6,6 +6,7 @@ import { useState } from "react";
 
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
+import { describeUpdateProgress } from "@/lib/desktop/update-progress";
 import { type DesktopUpdateState } from "@/lib/desktop/desktop-bridge";
 import { useTranslation } from "@/lib/i18n";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
@@ -60,22 +61,17 @@ export function ApplicationSection() {
   const statusDetail = updateActionError
     || (updateState?.status === "error" ? updateState.error : null)
     || undefined;
+  const isDownloading = updateState?.status === "downloading";
+  const progress = updateState?.progress;
+  const progressView = isDownloading ? describeUpdateProgress(progress, text) : null;
+  const hasDeterminateProgress = Boolean(isDownloading && progress && progress.total > 0);
   const statusText = (() => {
     if (updateActionError) return failedStatusText;
     switch (updateState?.status) {
       case "checking": return text("Checking…", "正在检查…");
       case "up-to-date": return text("Up to date", "已是最新版本");
       case "available": return text(`OpenProgram ${updateState.release?.latestVersion} is available`, `OpenProgram ${updateState.release?.latestVersion} 可用`);
-      case "downloading": {
-        const progress = updateState.progress;
-        const percentage = progress?.total ? Math.floor(progress.downloaded / progress.total * 100) : 0;
-        const downloaded = progress?.downloaded.toLocaleString() || "0";
-        const total = progress?.total.toLocaleString() || "0";
-        return text(
-          `Downloading… ${downloaded} / ${total} bytes (${percentage}%)`,
-          `正在下载… ${downloaded} / ${total} 字节（${percentage}%）`,
-        );
-      }
+      case "downloading": return progressView!.label;
       case "downloaded": return text("Installer opened", "安装程序已打开");
       case "ready": return text(
         `OpenProgram ${updateState.readyVersion} is ready. Restart to update.`,
@@ -91,10 +87,9 @@ export function ApplicationSection() {
     }
   })();
 
-  const busy = updateState?.status === "checking" || updateState?.status === "downloading"
+  const busy = updateState?.status === "checking" || isDownloading
     || updateState?.status === "installing";
   const readyVersion = updateState?.readyVersion;
-  const progress = updateState?.progress;
 
   return (
     <SettingsSection title={t("general.section.application")}>
@@ -143,18 +138,31 @@ export function ApplicationSection() {
             </SettingsRow>
           )}
           <SettingsRow label={text("Update status", "更新状态")} description={statusDetail}>
-            <span
-              className="text-fs-base text-text-muted"
-              role={updateState?.status === "downloading" ? "progressbar" : "status"}
-              aria-live={updateState?.status === "downloading" ? undefined : "polite"}
+            <div
+              className="flex flex-col items-end gap-1.5 text-fs-base text-text-muted"
+              role={isDownloading ? "progressbar" : "status"}
+              aria-live={isDownloading ? undefined : "polite"}
               aria-atomic="true"
-              aria-valuemin={progress ? 0 : undefined}
-              aria-valuemax={progress?.total}
-              aria-valuenow={progress?.downloaded}
-              aria-valuetext={progress ? statusText : undefined}
+              aria-valuemin={hasDeterminateProgress ? 0 : undefined}
+              aria-valuemax={hasDeterminateProgress ? progress?.total : undefined}
+              aria-valuenow={hasDeterminateProgress ? progress?.downloaded : undefined}
+              aria-valuetext={isDownloading ? statusText : undefined}
             >
-              {statusText}
-            </span>
+              <span>{statusText}</span>
+              {progressView && (
+                <div
+                  className="h-1.5 w-48 max-w-full overflow-hidden rounded-full bg-bg-hover"
+                  aria-hidden="true"
+                >
+                  <div
+                    className={progressView.indeterminate
+                      ? "h-full rounded-full bg-accent updateProgressIndeterminate"
+                      : "h-full rounded-full bg-accent transition-[width] duration-200 ease-out"}
+                    style={progressView.percent !== null ? { width: `${progressView.percent}%` } : undefined}
+                  />
+                </div>
+              )}
+            </div>
           </SettingsRow>
           {updateState?.release?.publishedAt && updateState.release.status === "available" && (
             <SettingsRow label={text("Published", "发布时间")}>
@@ -178,9 +186,11 @@ export function ApplicationSection() {
               </Button>
             ) : updateState?.release?.status === "available" && (
               <Button disabled={busy} onClick={() => { void runUpdateAction(() => bridge.updates.download()); }}>
-                {updateState.installsInPlace
-                  ? text("Download update", "下载更新")
-                  : text("Download and open installer", "下载并打开安装程序")}
+                {progressView
+                  ? progressView.shortLabel
+                  : updateState.installsInPlace
+                    ? text("Download update", "下载更新")
+                    : text("Download and open installer", "下载并打开安装程序")}
               </Button>
             )}
             {updateState?.release && (

@@ -5,7 +5,7 @@
 // the chat scrolls to it. The pill is the web tab's find pill, floated over
 // the top-right of the chat column.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
@@ -40,10 +40,14 @@ async function searchSession(sessionId: string, query: string): Promise<FindMatc
 
 /** The match nearest the reading position: the first one at or below it
  *  in the loaded window, else the latest one. */
-function startIndex(sessionId: string, matches: readonly FindMatch[]): number {
+function startIndex(
+  sessionId: string,
+  matches: readonly FindMatch[],
+  areaEl?: HTMLElement | null,
+): number {
   if (!matches.length) return -1;
   const order = useSessionStore.getState().messageOrder[sessionId] ?? [];
-  const area = document.getElementById("chatArea");
+  const area = areaEl ?? document.getElementById("chatArea");
   const anchor = area ? captureHistoryAnchor(area)?.id : undefined;
   const from = anchor ? Math.max(0, order.indexOf(anchor)) : 0;
   let index = 0;
@@ -59,10 +63,14 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-export function ConversationFind({ sessionId, onTarget }: {
+export function ConversationFind({ sessionId, onTarget, areaRef, containerRef, hostRef, active = true }: {
   sessionId: string | null;
   /** Keeps the current match's row rendered while the list recycles rows. */
   onTarget: (messageId: string | null) => void;
+  areaRef?: RefObject<HTMLElement | null>;
+  containerRef?: RefObject<HTMLElement | null>;
+  hostRef?: RefObject<HTMLElement | null>;
+  active?: boolean;
 }) {
   const { text } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -76,8 +84,17 @@ export function ConversationFind({ sessionId, onTarget }: {
   const shownQuery = useRef("");
   const total = totalOccurrences(matches);
 
+  const getArea = useCallback(
+    () => (areaRef ? areaRef.current : document.getElementById("chatArea")),
+    [areaRef],
+  );
+  const getContainer = useCallback(
+    () => (containerRef ? containerRef.current : document.getElementById("chatMessages")),
+    [containerRef],
+  );
+
   const repaint = useCallback(() => {
-    const container = document.getElementById("chatMessages");
+    const container = getContainer();
     const needle = shownQuery.current;
     if (!container || !open || !needle) {
       clearHighlights();
@@ -92,7 +109,7 @@ export function ConversationFind({ sessionId, onTarget }: {
       mine = inRow[Math.min(target.occurrence, inRow.length - 1)] ?? null;
     }
     paintHighlights(all, mine);
-  }, [open]);
+  }, [getContainer, open]);
 
   const reveal = useCallback(async (list: readonly FindMatch[], at: number) => {
     const found = sessionId ? locate(list, at) : null;
@@ -108,8 +125,8 @@ export function ConversationFind({ sessionId, onTarget }: {
     const loaded = useSessionStore.getState().messageOrder[sessionId]?.includes(match.message_id);
     if (!loaded) await loadSessionHistoryWindow(sessionId, "around", match.id);
     if (current.current?.messageId !== match.message_id) return;
-    const area = document.getElementById("chatArea");
-    const container = document.getElementById("chatMessages");
+    const area = getArea();
+    const container = getContainer();
     if (!area || !container) return;
     // A recycled row is a sized slot until it is live; bring it near first.
     const esc = CSS.escape(match.message_id);
@@ -134,7 +151,7 @@ export function ConversationFind({ sessionId, onTarget }: {
       area.dispatchEvent(new Event("scroll"));
     }
     repaint();
-  }, [sessionId, onTarget, repaint]);
+  }, [getArea, getContainer, sessionId, onTarget, repaint]);
 
   const close = useCallback(() => {
     searchSeq.current += 1;
@@ -150,8 +167,9 @@ export function ConversationFind({ sessionId, onTarget }: {
   // Cmd/Ctrl+F opens (or refocuses) the bar; Cmd/Ctrl+G steps while open
   // (the defaults of chat.find / chat.findNext / chat.findPrevious).
   useEffect(() => {
+    if (!active) return;
     const offFind = registerShortcut("chat.find", () => {
-      if (!sessionId || !chatOwnsFind(document.activeElement, document.getElementById("chatArea"))) return false;
+      if (!sessionId || !chatOwnsFind(document.activeElement, getArea(), hostRef?.current ?? null)) return false;
       setOpen(true);
       requestAnimationFrame(() => {
         inputRef.current?.focus();
@@ -165,7 +183,7 @@ export function ConversationFind({ sessionId, onTarget }: {
     const offNext = registerShortcut("chat.findNext", stepper(true));
     const offPrevious = registerShortcut("chat.findPrevious", stepper(false));
     return () => { offFind(); offNext(); offPrevious(); };
-  }, [sessionId, open, total]);
+  }, [active, getArea, hostRef, sessionId, open, total]);
 
   // A new conversation starts with the bar closed.
   useEffect(() => close, [sessionId, close]);
@@ -187,11 +205,11 @@ export function ConversationFind({ sessionId, onTarget }: {
         const list = found ?? [];
         shownQuery.current = needle;
         setMatches(list);
-        setIndex(startIndex(sessionId, list));
+        setIndex(startIndex(sessionId, list, getArea()));
       });
     }, QUERY_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [open, sessionId, query]);
+  }, [getArea, open, sessionId, query]);
 
   useEffect(() => {
     if (open) void reveal(matches, index);
@@ -200,7 +218,7 @@ export function ConversationFind({ sessionId, onTarget }: {
   // Rows mount, recycle and stream: keep the highlights on what is shown.
   useEffect(() => {
     if (!open) return;
-    const container = document.getElementById("chatMessages");
+    const container = getContainer();
     if (!container) return;
     let frame = 0;
     const observer = new MutationObserver(() => {
@@ -212,9 +230,11 @@ export function ConversationFind({ sessionId, onTarget }: {
       observer.disconnect();
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [open, repaint]);
+  }, [getContainer, open, repaint]);
 
-  const host = typeof document !== "undefined" ? document.getElementById("chatView") : null;
+  const host = hostRef
+    ? hostRef.current
+    : (typeof document !== "undefined" ? document.getElementById("chatView") : null);
   if (!open || !host) return null;
   const label = text("Find in conversation", "在对话中查找");
   return createPortal(

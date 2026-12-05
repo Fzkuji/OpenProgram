@@ -51,6 +51,7 @@ import { PANEL_SNAP_WIDTHS } from "./running/agent-chart/agent-chart-model";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { resourceSessionId } from "@/lib/chat/resources/session-resources";
 import { useCurrentProject } from "@/lib/files/files-shared";
+import { projectFolderHere, useMachines } from "@/lib/machines/store";
 import { activateOnKey } from "@/lib/utils";
 import { useResizableRail } from "../layout/use-resizable-rail";
 import { profiled } from "@/lib/perf/profiled";
@@ -166,6 +167,9 @@ export const RightSidebar = memo(function RightSidebar() {
   const lastTreeProjectId = useRef<string | null>(null);
   if (onChatRoute) lastTreeProjectId.current = routedProjectId;
   const treeProjectId = onChatRoute ? routedProjectId : lastTreeProjectId.current;
+  const folderHere = useMachines((s) =>
+    !currentProject || currentProject.id !== treeProjectId || projectFolderHere(currentProject, s.items),
+  );
 
   function onToggleRail() {
     setRightDockOpen(!open);
@@ -318,7 +322,13 @@ export const RightSidebar = memo(function RightSidebar() {
       <div className="right-view-host rail-open-only rail-open-width">
         {/* Files view — the default: a plain project file tree. */}
         <div className="right-view" data-view={VIEW_FILES}>
-          {treeProjectId ? (
+          {treeProjectId && !folderHere ? (
+            <div
+              style={{ padding: 16, fontSize: "var(--right-panel-meta-size, var(--fs-sm))", color: "var(--text-secondary)" }}
+            >
+              {text("This project's files live on its remote machine.", "该项目的文件夹位于远程机器上。")}
+            </div>
+          ) : treeProjectId ? (
             profiled("FileTree", <FileTree projectId={treeProjectId} />)
           ) : (
             <div

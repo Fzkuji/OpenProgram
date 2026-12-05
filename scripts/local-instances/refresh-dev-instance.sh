@@ -148,6 +148,8 @@ if test "$(uname -s)" = Darwin; then
   "$py" -I "$repo_root/scripts/release/build-macos-runtime-app.py" "$runtime" \
     --python "$py" --icon "$repo_root/apps/desktop/build/icon.icns" \
     --name "$helper_name" --identifier ai.openprogram.runtime.dev >/dev/null
+  "$py" "$repo_root/scripts/release/local-macos-signing.py" prepare --identifier ai.openprogram.runtime.dev --app "$runtime/$helper_name.app" >/dev/null
+  "$py" "$repo_root/scripts/release/local-macos-signing.py" sign --identifier ai.openprogram.runtime.dev --app "$runtime/$helper_name.app" >/dev/null
   worker_python="$helper_name.app/Contents/MacOS/$helper_name"
 fi
 "$py" -I - "$runtime/runtime-manifest.json" "$manifest_python" "$worker_python" <<'PYTHON'
@@ -157,6 +159,13 @@ with open(sys.argv[1], "w", encoding="utf-8") as stream:
 PYTHON
 mkdir -p "$runtime/bin"
 ln -sf "../$manifest_python" "$runtime/bin/python"
+
+# Install the development App ("OpenProgram Dev") before installing the launchd
+# worker so launchd wraps the worker in /Applications/OpenProgram Dev.app
+# (single TCC identity ai.openprogram.desktop.dev).
+if test "$(uname -s)" = Darwin; then
+  "$repo_root/scripts/local-instances/install-dev-app.sh"
+fi
 
 dev() {
   OPENPROGRAM_PROFILE=dev "$py" -I -B -m openprogram "$@"
@@ -182,10 +191,4 @@ until curl -fsS --connect-timeout 1 --max-time 2 "http://127.0.0.1:$port/healthz
 done
 
 printf '%s\n' "$revision" > "$runtime/source-revision"
-
-# The development App ("OpenProgram Dev") is this commit's Desktop shell over
-# the runtime above.
-if test "$(uname -s)" = Darwin; then
-  "$repo_root/scripts/local-instances/install-dev-app.sh"
-fi
 printf 'refreshed the development instance (http://127.0.0.1:%s) from %s\n' "$port" "$revision"

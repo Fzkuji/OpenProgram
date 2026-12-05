@@ -60,8 +60,8 @@ VIA_UPDATE_SOURCE = "update-source"
 DOWNLOAD_ATTEMPTS = 4
 _SMALL_FILE_BYTES = 2 * 1024 * 1024
 _REDIRECTS = {301, 302, 303, 307, 308}
-_VERSION_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
-_RELEASE_PAGE = re.compile(r"/releases/tag/(v\d+\.\d+\.\d+)/?$")
+_VERSION_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
+_RELEASE_PAGE = re.compile(r"/releases/tag/(v\d+\.\d+\.\d+(?:\.\d+)?)/?$")
 _REPOSITORY = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,99})/([A-Za-z0-9][A-Za-z0-9._-]{0,99})")
 _HOST = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 _RELEASE_HOSTS = {
@@ -304,7 +304,7 @@ def release_installer(
 ) -> Optional[bytes]:
     """Read the versioned installer from the immutable tag."""
     if (
-        re.fullmatch(r"\d+\.\d+\.\d+", version) is None
+        re.fullmatch(r"\d+\.\d+\.\d+(?:\.\d+)?", version) is None
         or script_name not in {"install-release.sh", "install-release.ps1"}
     ):
         return None
@@ -449,7 +449,7 @@ def release_manifest(
     web_root: Optional[str] = None,
 ) -> Optional[dict]:
     """Read the small generated manifest for an immutable Release."""
-    if re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
+    if re.fullmatch(r"\d+\.\d+\.\d+(?:\.\d+)?", version) is None:
         return None
     url = f"{web_root or WEB_ROOT}/{owner}/{repo}/releases/download/v{version}/release-manifest.json"
     try:

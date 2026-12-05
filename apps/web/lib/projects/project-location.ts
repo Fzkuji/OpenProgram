@@ -12,6 +12,8 @@ import { wsRequest } from "@/lib/net/ws/ws-request";
 export interface ProjectLocation {
   id: string;
   path?: string;
+  is_default?: boolean;
+  machine_id?: string | null;
   location_state?: string;
   location_revision?: number;
   migration_error?: string;

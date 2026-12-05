@@ -41,9 +41,16 @@ from __future__ import annotations
 
 import hashlib
 import os
+import tempfile
 import threading
+from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
+
+from openprogram.host._platform import locking
+from openprogram.host._platform.filesystem import replace_file
 
 
 @dataclass(frozen=True)
@@ -53,10 +60,11 @@ class _Fingerprint:
     sha1: str
 
 
-# session_id -> { abs_path -> _Fingerprint }. In-memory; rebuilt per
+# session_id -> { abs_path -> _Fingerprint }. In-memory LRU; rebuilt per
 # process. A stale entry only ever causes a *conservative* refusal
 # (agent re-reads), never a silent clobber, so we don't persist it.
-_seen: dict[str, dict[str, _Fingerprint]] = {}
+_MAX_SEEN_SESSIONS = 256
+_seen: "OrderedDict[str, dict[str, _Fingerprint]]" = OrderedDict()
 _lock = threading.Lock()
 
 
@@ -120,6 +128,22 @@ def _ledger(session_id: str):
         return None
 
 
+def _ledger_file(session_id: str) -> Optional[Path]:
+    try:
+        from openprogram.state.store.current import current_store
+        db = current_store()
+        sdir = db._session_dir(session_id)  # noqa: SLF001 - beside todos.json
+        if not sdir.exists():
+            return None
+        return sdir / LEDGER_FILE
+    except Exception:
+        return None
+
+
+def _ledger_file_lock(path: Path):
+    return locking.advisory_lock(path.with_suffix(".lock"), reentrant=True)
+
+
 def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float]]:
     """The node ids on the line ending at ``anchor`` and the time of the
     latest compaction on it (reads before it no longer count)."""
@@ -145,21 +169,55 @@ def record_baseline(session_id: str, env: str, path: str, digest: str, size: int
     """Record what the turn in flight saw of ``path``; the record, or
     ``None`` outside a turn (then only this process remembers it)."""
     anchor = current_anchor()
-    ledger = _ledger(session_id) if anchor else None
-    if ledger is None:
+    ledger_path = _ledger_file(session_id) if anchor else None
+    if ledger_path is None:
         return None
     import json
     import time
     entry = {"node": anchor, "env": env, "path": path_key(path, env), "hash": digest,
              "size": size, "ts": time.time()}
+    encoded = json.dumps(entry) + "\n"
     with _lock:
-        lines = _ledger_lines(ledger)
-        lines.append(json.dumps(entry))
-        ledger.write_text("\n".join(lines[-LEDGER_LIMIT:]) + "\n", encoding="utf-8")
+        with _ledger_file_lock(ledger_path):
+            ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            if not ledger_path.exists():
+                legacy = _ledger(session_id)
+                legacy_lines = _ledger_lines(legacy) if legacy is not None else []
+                if legacy_lines:
+                    _write_ledger_lines(ledger_path, legacy_lines[-LEDGER_LIMIT:])
+            with open(ledger_path, "a", encoding="utf-8") as handle:
+                handle.write(encoded)
+            try:
+                if ledger_path.stat().st_size > LEDGER_LIMIT * 256:
+                    lines = _read_raw_lines(ledger_path)
+                    if len(lines) > LEDGER_LIMIT * 2:
+                        _write_ledger_lines(ledger_path, lines[-LEDGER_LIMIT:])
+            except OSError:
+                pass
     return entry
 
 
 LEDGER_LIMIT = 2000
+
+
+def _read_raw_lines(path: Path) -> list[str]:
+    try:
+        return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except OSError:
+        return []
+
+
+def _write_ledger_lines(path: Path, lines: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if lines:
+                handle.write("\n".join(lines) + "\n")
+        replace_file(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def _ledger_lines(ledger) -> list[str]:
@@ -174,8 +232,8 @@ def branch_baseline(session_id: str, env: str, path: str) -> tuple[bool, Optiona
     is in flight on a recorded line) and, if so, the newest record of
     ``path`` on that line since its latest compaction."""
     anchor = current_anchor()
-    ledger = _ledger(session_id) if anchor else None
-    if ledger is None:
+    ledger_path = _ledger_file(session_id) if anchor else None
+    if ledger_path is None:
         return False, None
     line = _line_of(session_id, anchor)
     if line is None:
@@ -185,7 +243,11 @@ def branch_baseline(session_id: str, env: str, path: str) -> tuple[bool, Optiona
     import json
     found = None
     with _lock:
-        lines = _ledger_lines(ledger)
+        if ledger_path.exists():
+            lines = _read_raw_lines(ledger_path)
+        else:
+            legacy = _ledger(session_id)
+            lines = _ledger_lines(legacy) if legacy is not None else []
     for raw in lines:
         try:
             entry = json.loads(raw)
@@ -216,7 +278,14 @@ def mark_seen(abs_path: str, *, session_id: Optional[str] = None) -> Optional[di
         return None
     key = path_key(abs_path)
     with _lock:
-        _seen.setdefault(sid, {})[key] = fp
+        bucket = _seen.get(sid)
+        if bucket is None:
+            bucket = {}
+            _seen[sid] = bucket
+        bucket[key] = fp
+        _seen.move_to_end(sid)
+        while len(_seen) > _MAX_SEEN_SESSIONS:
+            _seen.popitem(last=False)
     return record_baseline(sid, LOCAL_ENV, abs_path, fp.sha1, fp.size)
 
 

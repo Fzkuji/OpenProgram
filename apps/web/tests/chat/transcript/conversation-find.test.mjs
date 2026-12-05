@@ -48,14 +48,20 @@ test("text ranges are case-insensitive and skip hidden text", () => {
 test("the chat owns Cmd+F except inside terminals, editors and split panes", () => {
   const { document } = parseHTML(`<div id="chatView"><div id="chatArea"></div><div class="cm-editor"><i id="composer"></i></div></div>
     <div class="xterm"><i id="term"></i></div><div class="cm-editor"><i id="file"></i></div>
-    <div class="peer-session-pane"><i id="peer"></i></div>`);
+    <div class="peer-session-pane" id="peerHost"><div class="peer-session-area" id="peerArea"><i id="peer"></i></div><div class="peer-session-composer-host"><div class="cm-editor"><i id="peerComposer"></i></div></div></div>`);
   const area = document.getElementById("chatArea");
+  const peerHost = document.getElementById("peerHost");
+  const peerArea = document.getElementById("peerArea");
   assert.equal(find.chatOwnsFind(null, area), true);
   assert.equal(find.chatOwnsFind(document.getElementById("composer"), area), true);
   assert.equal(find.chatOwnsFind(document.getElementById("term"), area), false);
   assert.equal(find.chatOwnsFind(document.getElementById("file"), area), false);
   assert.equal(find.chatOwnsFind(document.getElementById("peer"), area), false);
   assert.equal(find.chatOwnsFind(null, null), false);
+  // A scoped PeerSessionPane owns Cmd+F inside its own host & composer.
+  assert.equal(find.chatOwnsFind(document.getElementById("peer"), peerArea, peerHost), true);
+  assert.equal(find.chatOwnsFind(document.getElementById("peerComposer"), peerArea, peerHost), true);
+  assert.equal(find.chatOwnsFind(document.getElementById("composer"), peerArea, peerHost), false);
 });
 
 test("highlights register under the find names and clear together", () => {

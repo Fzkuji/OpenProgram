@@ -101,13 +101,10 @@ function MenuContent({ onKeyDown, children }: {
 
 export function ConvMenu({
   conv,
-  groups,
   onRename,
   onAutoRename,
   onTogglePin,
   onToggleArchive,
-  onMoveToGroup,
-  onNewGroup,
   projects,
   onMoveToProject,
   onCopyLink,
@@ -116,7 +113,6 @@ export function ConvMenu({
   onClose,
 }: ConvMenuProps) {
   const { t } = useTranslation();
-  const otherGroups = groups.filter((g) => g && g !== conv.group);
 
   function run(fn: () => void) {
     fn();
@@ -145,27 +141,16 @@ export function ConvMenu({
         onSelect={onTogglePin}
       />
 
-      <DropdownMenuSeparator className={MENU_SEPARATOR} />
-
-      <Submenu glyph="layers" label={t("sidebar.move_to_group")}>
-        {conv.group ? (
-          <MenuItem glyph="close-circle" label={t("sidebar.remove_from_group")} onSelect={() => onMoveToGroup("")} />
-        ) : null}
-        {otherGroups.map((g) => (
-          <MenuItem key={g} glyph="layers" label={g} onSelect={() => onMoveToGroup(g)} />
-        ))}
-        {/* The separator only divides New group… from rows above it. */}
-        {conv.group || otherGroups.length > 0 ? <DropdownMenuSeparator className={MENU_SEPARATOR} /> : null}
-        <MenuItem glyph="add-circle" label={t("sidebar.new_group")} onSelect={onNewGroup} />
-      </Submenu>
-
       {/* Dragging the row onto a project header does the same thing. */}
       {projects && onMoveToProject && projects.length > 0 && (
-        <Submenu glyph="folder-with-files" label={t("sidebar.move_to_project")}>
-          {projects.map((project) => (
-            <MenuItem key={project.id} glyph="folder" folder label={project.name} onSelect={() => onMoveToProject(project.id)} />
-          ))}
-        </Submenu>
+        <>
+          <DropdownMenuSeparator className={MENU_SEPARATOR} />
+          <Submenu glyph="folder-with-files" label={t("sidebar.move_to_project")}>
+            {projects.map((project) => (
+              <MenuItem key={project.id} glyph="folder" folder label={project.name} onSelect={() => onMoveToProject(project.id)} />
+            ))}
+          </Submenu>
+        </>
       )}
 
       <DropdownMenuSeparator className={MENU_SEPARATOR} />
@@ -193,19 +178,19 @@ export function ConvMenu({
  *  of them at once. */
 export function BulkConvMenu({
   count,
-  groups,
   projects,
   onMoveToProject,
-  onMoveToGroup,
   onArchive,
+  onDelete,
   onClear,
 }: {
   count: number;
-  groups: string[];
+  groups?: string[];
   projects?: ConvMenuProject[];
   onMoveToProject?: (projectId: string) => void;
-  onMoveToGroup: (group: string) => void;
+  onMoveToGroup?: (group: string) => void;
   onArchive: () => void;
+  onDelete?: () => void;
   onClear: () => void;
   onClose: () => void;
 }) {
@@ -220,14 +205,9 @@ export function BulkConvMenu({
           ))}
         </Submenu>
       )}
-      <Submenu glyph="layers" label={t("sidebar.move_to_group")}>
-        <MenuItem glyph="close-circle" label={t("sidebar.remove_from_group")} onSelect={() => onMoveToGroup("")} />
-        {groups.filter(Boolean).map((g) => (
-          <MenuItem key={g} glyph="layers" label={g} onSelect={() => onMoveToGroup(g)} />
-        ))}
-      </Submenu>
       <DropdownMenuSeparator className={MENU_SEPARATOR} />
       <MenuItem glyph="archive" label={t("sidebar.archive")} onSelect={onArchive} />
+      {onDelete ? <MenuItem glyph="trash-bin-trash" label={t("sidebar.delete")} danger onSelect={onDelete} /> : null}
       <DropdownMenuSeparator className={MENU_SEPARATOR} />
       <MenuItem glyph="close-circle" label={text("Clear selection", "取消选择")} onSelect={onClear} />
     </MenuContent>

@@ -63,6 +63,7 @@ export function useRemoteFolderPicker(): {
   const [typed, setTyped] = useState("");
   const [listing, setListing] = useState<FolderReply | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const shown = useRef(0);
 
   const finish = useCallback((path: string | null) => {
@@ -70,6 +71,7 @@ export function useRemoteFolderPicker(): {
     pending.current = null;
     setMachine(null);
     setListing(null);
+    setLoading(false);
     setProblem(null);
     request?.resolve(path);
   }, []);
@@ -81,15 +83,24 @@ export function useRemoteFolderPicker(): {
 
   const show = useCallback(async (target: MachineInfo, path: string): Promise<FolderReply | null> => {
     const ticket = ++shown.current;
-    const reply = await listFolder(target.id, path);
-    if (ticket !== shown.current) return null;
-    if (reply?.ok) {
-      setListing(reply);
-      setTyped(reply.path ?? path);
-      setProblem(null);
+    setLoading(true);
+    try {
+      const reply = await listFolder(target.id, path);
+      if (ticket !== shown.current) return null;
+      if (reply === null) {
+        setProblem(text("The remote machine did not answer in time.", "远程机器响应超时，请稍后重试。"));
+        return null;
+      }
+      if (reply.ok) {
+        setListing(reply);
+        setTyped(reply.path ?? path);
+        setProblem(null);
+      }
+      return reply;
+    } finally {
+      if (ticket === shown.current) setLoading(false);
     }
-    return reply;
-  }, []);
+  }, [text]);
 
   const pickRemoteFolder = useCallback((target: MachineInfo, start = "") => {
     pending.current?.resolve(null);
@@ -153,6 +164,11 @@ export function useRemoteFolderPicker(): {
             aria-label={text("Folder on the device", "设备上的文件夹")}
           />
           <div className="-mx-1 flex h-[280px] flex-col overflow-y-auto px-1" data-remote-folders="">
+            {loading && !listing ? (
+              <div className="px-2 py-3 text-fs-sm text-text-muted">
+                {text("Loading folders…", "正在加载文件夹…")}
+              </div>
+            ) : null}
             {listing?.ok && listing.parent ? (
               <div className={itemCls(false)} onClick={() => void go(listing.parent ?? "/")}>
                 <SolarIcon name="folder" size={16} className="opacity-70" aria-hidden="true" />

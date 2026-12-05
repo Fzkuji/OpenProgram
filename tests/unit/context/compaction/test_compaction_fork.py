@@ -88,6 +88,8 @@ def test_otherwise_the_summary_reads_the_text(case):
 
 
 def test_an_overflow_recovery_never_forks(tmp_path, monkeypatch):
+    from openprogram.runtime.context.compaction.persistence import Persister
+    from openprogram.runtime.context.compaction.summarize import Summarizer
     from openprogram.runtime.context.engine import DefaultContextEngine
     from openprogram.state.store.session.session_store import SessionStore
 
@@ -102,7 +104,7 @@ def test_an_overflow_recovery_never_forks(tmp_path, monkeypatch):
         prev = f"a{i}"
     store.set_head("c", prev)
     fork.remember_request("c", "u5", MODEL, _request())
-    engine = DefaultContextEngine()
+    engine = DefaultContextEngine(summarizer=Summarizer(), persister=Persister())
     monkeypatch.setattr(engine, "_occupancy_tokens", lambda *_a, **_k: 50_000)
     seen: list = []
     original = engine.summarizer.summarise

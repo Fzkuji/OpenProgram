@@ -1,0 +1,15 @@
+Swift 6.2 (Xcode 26) takes `a?.b.first(where:)?.c ?? d` for an optional where
+Swift 6.3 (Xcode 27, which Telegram builds with) takes it for `d`'s type; the
+constant's type is written out. Nothing else differs from Telegram's file.
+
+--- a/Sources/ChatMediaEditorScreenCover.swift
++++ b/Sources/ChatMediaEditorScreenCover.swift
+@@ -151,7 +151,7 @@
+     }
+
+     private func clampedCoverPosition(_ position: Double) -> Double {
+-        let duration = self.playerState?.tracks.first(where: { $0.id == 0 })?.duration ?? self.subject.duration
++        let duration: Double = self.playerState?.tracks.first(where: { $0.id == 0 })?.duration ?? self.subject.duration
+         return chatMediaEditorCoverClampedPosition(position, trimRange: self.mediaEditor.values.videoTrimRange, duration: duration)
+     }
+

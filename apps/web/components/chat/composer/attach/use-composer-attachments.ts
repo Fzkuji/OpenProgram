@@ -129,6 +129,12 @@ export function useComposerAttachments(
   const [imageError, setImageError] = useState<string | null>(null);
   const [pendingDocs, setPendingDocs] = useState<PendingDoc[]>([]);
   const [dragActive, setDragActive] = useState(false);
+  const setPendingImagesNext = useCallback((next: PendingImage[]) => {
+    setPendingImages((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
+  }, []);
+  const setPendingDocsNext = useCallback((next: PendingDoc[]) => {
+    setPendingDocs((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
+  }, []);
   // Latest unowned lists for submit callbacks that run outside a render.
   const pendingImagesRef = useRef(pendingImages);
   const pendingDocsRef = useRef(pendingDocs);
@@ -248,11 +254,11 @@ export function useComposerAttachments(
     attachmentMergeChangesRef.current.delete(chatKey);
     attachmentWriteChainsRef.current.delete(chatKey);
     if (activeChatKeyRef.current === chatKey) {
-      setPendingImages([]);
-      setPendingDocs([]);
+      setPendingImagesNext([]);
+      setPendingDocsNext([]);
       setImageError(null);
     }
-  }), []);
+  }), [setPendingDocsNext, setPendingImagesNext]);
 
   // Keep every chat's in-flight placeholders in an owner-keyed cache. A
   // FileReader callback may finish after another chat becomes visible; it
@@ -261,14 +267,14 @@ export function useComposerAttachments(
     const sid = activeChatKey;
     if (!sid) {
       setImageError(null);
-      setPendingImages([]);
-      setPendingDocs([]);
+      setPendingImagesNext([]);
+      setPendingDocsNext([]);
       return;
     }
     setImageError(null);
     const cached = attachmentsByChatRef.current.get(sid);
-    setPendingImages(cached?.images ?? []);
-    setPendingDocs(cached?.docs ?? []);
+    setPendingImagesNext(cached?.images ?? []);
+    setPendingDocsNext(cached?.docs ?? []);
     if (cached && loadedAttachmentKeysRef.current.has(sid)) return;
     if (loadingAttachmentKeysRef.current.has(sid)) return;
     loadingAttachmentKeysRef.current.add(sid);
@@ -310,14 +316,14 @@ export function useComposerAttachments(
           persistAttachments(sid, merged);
         }
         if (mountedRef.current && activeChatKeyRef.current === sid) {
-          setPendingImages(merged.images);
-          setPendingDocs(merged.docs);
+          setPendingImagesNext(merged.images);
+          setPendingDocsNext(merged.docs);
         }
       })
       .finally(() => {
         loadingAttachmentKeysRef.current.delete(sid);
       });
-  }, [activeChatKey, persistAttachments]);
+  }, [activeChatKey, persistAttachments, setPendingDocsNext, setPendingImagesNext]);
 
   const addImagesForOwner = useCallback((ownerKey: string | null, imgs: PendingImage[]) => {
     if (imgs.length === 0) return;

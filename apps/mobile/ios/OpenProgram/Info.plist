@@ -2,6 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).cleanup</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).upload.*</string>
+	</array>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<key>CFBundleAllowMixedLocalizations</key>
+	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
@@ -18,28 +28,86 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<key>NSCameraUsageDescription</key>
-	<string>Scan the pairing code your computer shows.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Dictate messages by voice.</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Reach OpenProgram on your computer over the same Wi-Fi.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
-	<key>UILaunchScreen</key>
-	<dict/>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan the pairing code your computer shows, and take photos and videos to send.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>OpenProgram does not read your contacts.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>You can use Face ID to unlock the app.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Reach OpenProgram on your computer over the same Wi-Fi.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>OpenProgram does not track your location in the background.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Send a location in a chat.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Dictate messages by voice, and record voice messages and videos with sound.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>OpenProgram does not access your motion or fitness data.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save photos and videos from a chat to your library.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Send photos and videos from your library.</string>
+	<key>NSSiriUsageDescription</key>
+	<string>OpenProgram does not use Siri.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Transcribe voice messages when you ask.</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>AremacFS-Regular.otf</string>
+		<string>AremacFS-Semibold.otf</string>
+	</array>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default Configuration</string>
+					<key>UISceneDelegateClassName</key>
+					<string>SceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>fetch</string>
+		<string>processing</string>
+	</array>
+	<key>UIFileSharingEnabled</key>
+	<false/>
+	<key>UILaunchStoryboardName</key>
+	<string>LaunchScreen</string>
+	<key>UIRequiresPersistentWiFi</key>
+	<true/>
+	<key>UIStatusBarStyle</key>
+	<string>UIStatusBarStyleDefault</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>
@@ -48,5 +116,11 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<true/>
+	<key>UIViewEdgeAntialiasing</key>
+	<false/>
+	<key>UIViewGroupOpacity</key>
+	<false/>
 </dict>
 </plist>

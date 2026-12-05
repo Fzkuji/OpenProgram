@@ -80,6 +80,15 @@ class ChannelAccount:
 # ---------------------------------------------------------------------------
 
 
+_PATH_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _validate_path_id(value: str, label: str) -> str:
+    if not isinstance(value, str) or not _PATH_ID.fullmatch(value):
+        raise ValueError(f"invalid channel {label}")
+    return value
+
+
 def _channels_root() -> Path:
     from openprogram.state.paths import get_state_dir
 
@@ -88,14 +97,22 @@ def _channels_root() -> Path:
     return root
 
 
+def _account_path(channel: str, account_id: str) -> Path:
+    from openprogram.state.paths import get_state_dir
+
+    ch = _validate_path_id(channel, "name")
+    acct = _validate_path_id(account_id, "account id")
+    return get_state_dir() / "channels" / ch / "accounts" / acct
+
+
 def channel_dir(channel: str) -> Path:
-    d = _channels_root() / channel
+    d = _channels_root() / _validate_path_id(channel, "name")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def account_dir(channel: str, account_id: str) -> Path:
-    d = channel_dir(channel) / "accounts" / account_id
+    d = channel_dir(channel) / "accounts" / _validate_path_id(account_id, "account id")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -105,16 +122,7 @@ def account_meta_path(channel: str, account_id: str) -> Path:
 
 
 def account_credentials_path(channel: str, account_id: str) -> Path:
-    from openprogram.state.paths import get_state_dir
-
-    return (
-        get_state_dir()
-        / "channels"
-        / channel
-        / "accounts"
-        / account_id
-        / "credentials.json"
-    )
+    return _account_path(channel, account_id) / "credentials.json"
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +244,7 @@ def delete(channel: str, account_id: str) -> None:
     about media-level erasure or copies already inside backups.
     """
     with _lock:
-        folder = account_dir(channel, account_id)
+        folder = _account_path(channel, account_id)
         if os.path.lexists(folder):
             shutil.rmtree(folder, ignore_errors=True)
         if os.path.lexists(folder):

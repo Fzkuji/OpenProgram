@@ -180,6 +180,13 @@ async function flow() {
   assert.deepEqual([...pinned.png], [5]);
   listeners.get("screenshot:pin-wheel")({ sender: pin.webContents }, { deltaY: 1, opacity: true });
   assert.equal(pin.opacity, 0.95);
+
+  // Starting a pin drag cleans up its interval if the pin blurs before releasing.
+  listeners.get("screenshot:pin-drag")({ sender: pin.webContents }, "start");
+  pin.emit("blur");
+  const posAfterBlur = [...pin.getPosition()];
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(pin.getPosition(), posAfterBlur);
 }
 
 flow().then(() => console.log("screenshot: ok"), (error) => { console.error(error); process.exit(1); });

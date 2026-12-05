@@ -38,7 +38,7 @@ def is_read(message: dict) -> bool:
     return bool(READ_ACTIONS.match(action))
 
 
-SETTINGS_TABS = ["general", "appearance", "providers", "usage", "memory", "machines", "versions",
+SETTINGS_TABS = ["general", "permissions", "appearance", "providers", "usage", "memory", "machines", "versions",
                  "browser", "channels", "harnesses", "import", "search", "voice"]
 ROUTES = ["/agents", "/applications", "/chats", "/functions", "/history", "/mcp", "/memory",
           "/pending", "/plugins", "/programs", "/projects", "/scheduler", "/skills", "/tasks"]

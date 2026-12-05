@@ -597,6 +597,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/ui/workspace/pane-recording.html",
             "reference/design/ui/workspace/review-pane.html",
             "reference/design/ui/sidebar/project-order.html",
+            "reference/design/ui/sidebar/session-list-scale.html",
             "reference/design/ui/workspace/project-location.html",
             "reference/design/ui/visual-system/file-type-icons.html",
             "reference/design/ui/workspace/project-workspace.html",

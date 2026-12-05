@@ -195,3 +195,21 @@ def test_guide_endpoint_refuses_unknown_ids_and_starts_nothing_off_macos(monkeyp
         assert client.post('/api/system/access/guide',
                            json={'capabilities': ['screen_recording']}).json() == {
                                'ok': True, 'started': []}
+
+
+def test_process_status_endpoint_returns_token_restart_state(monkeypatch):
+    from openprogram.host import system_access
+
+    app = FastAPI()
+    system_routes.register(app)
+    monkeypatch.setattr(system_access, 'needs_permission_restart', lambda: True)
+    monkeypatch.setattr(system_access, '_in_process_screen_recording_granted', lambda: False)
+    with _local(app) as client:
+        response = client.get('/api/system/access/process-status')
+    assert response.status_code == 200
+    assert response.headers['cache-control'] == 'no-store'
+    assert response.json() == {
+        'needs_permission_restart': True,
+        'screen_recording_in_process': False,
+    }
+

@@ -36,7 +36,7 @@
     "check:browser-import": "node tests/web-views/check-browser-profile-import.js",
     "check:installed-transfer-client": "node tests/web-views/check-installed-tab-transfer-client.js",
     "check:worker-auth": "node tests/worker/check-worker-start-url.js && node tests/self-update/check-self-update-reopen.js && node tests/self-update/check-self-update-ui-guard.js && node tests/self-update/check-self-update-ui.js",
-    "check:worker-recovery": "node tests/worker/check-worker-recovery.js && node tests/worker/check-web-port.js && node tests/self-update/check-install-lock.js",
+    "check:worker-recovery": "node tests/worker/check-worker-recovery.js && node tests/worker/check-web-port.js && node tests/self-update/check-install-lock.js && node tests/worker/check-permission-restart.js",
     "check:packaged-runtime": "node tests/self-update/check-packaged-runtime.js && node tests/check-instance.js && node tests/check-thin-shell.js && node tests/check-recovery-stop.js",
     "check:updates": "node tests/self-update/check-update-service.js",
     "check:attention": "node tests/windows/check-attention-service.js && node tests/windows/check-session-windows.js",
@@ -166,7 +166,10 @@
       ],
       "recommends": [
         "libappindicator3-1",
-        "bubblewrap"
+        "bubblewrap",
+        "xdotool",
+        "python3-gi",
+        "gir1.2-atspi-2.0"
       ],
       "desktop": {
         "entry": {

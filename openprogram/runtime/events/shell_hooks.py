@@ -36,12 +36,61 @@ import logging
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from openprogram.runtime.events.registry import EVENTS
 
 _log = logging.getLogger(__name__)
 
 DEFAULT_SHELL_TIMEOUT_S = 60
+_MAX_HOOK_TIMEOUT_S = 300.0
+_MIN_HOOK_TIMEOUT_S = 0.1
+_NOTIFY_MAX_WORKERS = 8
+_NOTIFY_MAX_PENDING = 128
+_notify_pool: ThreadPoolExecutor | None = None
+_notify_pool_lock = threading.Lock()
+_notify_semaphore = threading.BoundedSemaphore(_NOTIFY_MAX_PENDING)
+
+
+def clamp_hook_timeout(raw, default: float = DEFAULT_SHELL_TIMEOUT_S) -> float:
+    """Normalize a configured hook timeout into ``[0.1s, 300s]``."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if value <= 0:
+        return default
+    return max(_MIN_HOOK_TIMEOUT_S, min(value, _MAX_HOOK_TIMEOUT_S))
+
+
+def submit_hook_notify(fn, label: str) -> bool:
+    """Run a background hook notifier on a shared bounded thread pool."""
+    if not _notify_semaphore.acquire(blocking=False):
+        _log.warning("hook notify backlog full (%d pending); dropping %s",
+                     _NOTIFY_MAX_PENDING, label)
+        return False
+    global _notify_pool
+    with _notify_pool_lock:
+        if _notify_pool is None:
+            _notify_pool = ThreadPoolExecutor(
+                max_workers=_NOTIFY_MAX_WORKERS,
+                thread_name_prefix="event-hook-notify",
+            )
+        pool = _notify_pool
+
+    def _run() -> None:
+        try:
+            fn()
+        finally:
+            _notify_semaphore.release()
+
+    try:
+        pool.submit(_run)
+        return True
+    except Exception:
+        _notify_semaphore.release()
+        _log.warning("hook notify submission failed (%s)", label, exc_info=True)
+        return False
 
 
 def _event_json(ev) -> str:
@@ -147,19 +196,21 @@ def make_shell_notifier(command: str,
                         shell: str = "bash", args: list[str] | None = None):
     """A notify subscriber backed by a shell command — never blocks the
     emitter."""
+    bounded_timeout = clamp_hook_timeout(timeout_s)
+
     def notify(ev):
         payload = _event_json(ev)
 
         def _run() -> None:
             try:
-                proc = _run_hook(command, payload, timeout_s, shell=shell, args=args, ev=ev)
+                proc = _run_hook(command, payload, bounded_timeout, shell=shell, args=args, ev=ev)
                 if proc.returncode != 0:
                     _log.info("shell notifier exited %s: %s",
                               proc.returncode, command)
             except Exception as exc:  # noqa: BLE001
                 _log.warning("shell notifier failed: %s: %s", command, exc)
 
-        threading.Thread(target=_run, daemon=True).start()
+        submit_hook_notify(_run, command)
 
     return notify
 
@@ -204,10 +255,7 @@ def install_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
                 _log.warning("hooks config: %s entry without a command "
                              "skipped", event_type)
                 continue
-            try:
-                timeout = float(entry.get("timeout") or DEFAULT_SHELL_TIMEOUT_S)
-            except (TypeError, ValueError):
-                timeout = DEFAULT_SHELL_TIMEOUT_S
+            timeout = clamp_hook_timeout(entry.get("timeout"), DEFAULT_SHELL_TIMEOUT_S)
             shell = entry.get("shell") or "bash"
             if shell not in SHELLS:
                 _log.warning("hooks config: %s entry names shell %r; it runs in bash",

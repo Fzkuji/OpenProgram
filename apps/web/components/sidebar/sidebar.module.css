@@ -63,9 +63,10 @@
 .projectKids .convMarker::before { top: calc((100% - var(--ui-list-h)) / 2 - 1px); bottom: calc(50% + var(--gap-r)); }
 .projectKids .convMarker::after { top: calc(50% + var(--gap-r)); bottom: calc((100% - var(--ui-list-h)) / 2); }
 /* The first piece starts 4px above the block, a short breath under the
-   folder icon; the last row ends at its mark. */
+   folder icon; the last row ends at its mark (including before Show-more footer). */
 .projectKids > :first-child .convMarker::before { top: calc((100% - var(--ui-list-h)) / 2 - 4px); }
-.projectKids > :last-child .convMarker::after { display: none; }
+.projectKids > :last-child .convMarker::after,
+.projectKids > :has(+ [data-project-more]) .convMarker::after { display: none; }
 /* Rows clip their content (overflow-hidden, for the marquee and the
    running sweep), which cut the pieces at the padding edge. Clip 2px
    further out — the 1px border plus the 1px gap — so they meet. */

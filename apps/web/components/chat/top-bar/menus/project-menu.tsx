@@ -506,8 +506,12 @@ export function ProjectBadge() {
   const [projectIcon, setProjectIcon] = useState<{ icon?: string; logoUrl?: string }>({});
   const setPendingProject = useSessionStore((s) => s.setPendingProject);
   const { openOn, pickFolder, dialogs, dialogOpen } = useOpenFolderOn();
-  const machines = useMachines((s) => s.items);
   const [projectMachine, setProjectMachine] = useState<string>(LOCAL_ID);
+  const folderHere = useMachines((s) => {
+    if (projectMachine === LOCAL_ID) return true;
+    const info = findMachine(s.items, projectMachine);
+    return !!info && !machineKeepsFiles(info);
+  });
 
   // Returns true once it has resolved a project (so the caller can stop
   // retrying). On a fresh page load the WebSocket may not be OPEN yet, so
@@ -543,7 +547,11 @@ export function ProjectBadge() {
       setGitPath(!cur.is_default && !cur.path_missing && cur.path ? cur.path : null);
       setProjectPath(cur.path || null);
       setOnDefaultProject(cur.is_default);
-      setProjectIcon({ icon: cur.icon, logoUrl: cur.logo_url });
+      setProjectIcon((prev) =>
+        prev.icon === cur.icon && prev.logoUrl === cur.logo_url
+          ? prev
+          : { icon: cur.icon, logoUrl: cur.logo_url },
+      );
       return true;
     }
     return false;
@@ -573,10 +581,6 @@ export function ProjectBadge() {
   useEffect(() => {
     void ensureMachines();
   }, []);
-
-  const projectMachineInfo = findMachine(machines, projectMachine);
-  const folderHere =
-    projectMachine === LOCAL_ID || (!!projectMachineInfo && !machineKeepsFiles(projectMachineInfo));
 
   function onOpenChange(next: boolean) {
     // The headless-host fallback and the remote folder browser are portaled

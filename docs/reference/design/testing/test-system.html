@@ -12,7 +12,7 @@
 <tr><th scope="row"><code translate="no">component</code></th><td><code translate="no">tmp_path</code>, temporary SQLite, TestClient, fake providers, controlled threads</td><td>External networks, real credentials</td></tr>
 <tr><th scope="row"><code translate="no">integration</code></th><td>Loopback HTTP and WS, real subprocesses, several production modules</td><td>External services</td></tr>
 <tr><th scope="row"><code translate="no">e2e</code></th><td>Public CLI, real worker, built Web, browser</td><td>The developer's real HOME, existing build outputs</td></tr>
-<tr><th scope="row"><code translate="no">live</code></th><td>Real providers, channels, remote services</td><td>Ordinary PR checks; runs manually</td></tr>
+<tr><th scope="row"><code translate="no">live</code></th><td>Real providers, real compaction, real prompt-cache hits, channels, remote services</td><td>Remote CI, release packaging, or ordinary PR checks; runs manually locally via <code translate="no">scripts.testing.live_tests</code></td></tr>
 </tbody>
 </table>
 <pre translate="no"><code>tests/
@@ -21,10 +21,11 @@
   component/&lt;product-domain&gt;/
   integration/&lt;product-domain&gt;/
   e2e/{agent,config,context,web}/
-  live/{app,providers}/
+  live/{agent,always_on,app,context,memory,providers,server}/
   support/
   conftest.py</code></pre>
 <p class="note">At most level and product-domain depth; no tracked test directly at a level root. Markers describe capabilities only: <code translate="no">slow</code>, <code translate="no">browser</code>, <code translate="no">sandbox</code>, <code translate="no">live</code>, <code translate="no">macos</code>. Strict markers, strict config, strict xfail; <code translate="no">-m 'not live and not browser'</code> by default; one test over 120 s fails.</p>
+<p class="note">Live tests are strictly confined to <code translate="no">tests/live/</code>, excluded from <code translate="no">affected_tests.py</code> and every GitHub Actions workflow, and stage host credentials read-only into <code translate="no">tmp_path</code>. Available <code translate="no">scripts.testing.live_tests --suite</code> targets: <code translate="no">core</code>, <code translate="no">context</code>, <code translate="no">compaction</code>, <code translate="no">cache</code>, <code translate="no">agent</code>, <code translate="no">workspace</code>, <code translate="no">memory</code>, <code translate="no">server</code>, <code translate="no">providers</code>, <code translate="no">always_on</code>, <code translate="no">app</code>, <code translate="no">all</code>.</p>
 
 <h2>Isolation</h2>
 <table class="stack fixed">

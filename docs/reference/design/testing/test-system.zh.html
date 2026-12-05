@@ -12,7 +12,7 @@
 <tr><th scope="row"><code translate="no">component</code></th><td><code translate="no">tmp_path</code>、临时 SQLite、TestClient、fake provider、受控线程</td><td>外部网络、真实凭据</td></tr>
 <tr><th scope="row"><code translate="no">integration</code></th><td>回环 HTTP 和 WS、真实子进程、多个生产模块</td><td>外部服务</td></tr>
 <tr><th scope="row"><code translate="no">e2e</code></th><td>公开 CLI、真实 worker、构建好的 Web、浏览器</td><td>开发者真实 HOME、已有构建产物</td></tr>
-<tr><th scope="row"><code translate="no">live</code></th><td>真实 provider、渠道、远程服务</td><td>普通 PR 检查；手动运行</td></tr>
+<tr><th scope="row"><code translate="no">live</code></th><td>真实 provider、真实上下文压缩、真实 prompt cache 命中、渠道、远程服务</td><td>远端 CI、发布打包或普通 PR 检查；本地通过 <code translate="no">scripts.testing.live_tests</code> 手动运行</td></tr>
 </tbody>
 </table>
 <pre translate="no"><code>tests/
@@ -21,10 +21,11 @@
   component/&lt;product-domain&gt;/
   integration/&lt;product-domain&gt;/
   e2e/{agent,config,context,web}/
-  live/{app,providers}/
+  live/{agent,always_on,app,context,memory,providers,server}/
   support/
   conftest.py</code></pre>
 <p class="note">深度最多到层级和产品领域；层级根下没有受跟踪的测试。Marker 只描述能力：<code translate="no">slow</code>、<code translate="no">browser</code>、<code translate="no">sandbox</code>、<code translate="no">live</code>、<code translate="no">macos</code>。严格 marker、严格配置、严格 xfail；默认 <code translate="no">-m 'not live and not browser'</code>；单个测试超过 120 秒失败。</p>
+<p class="note">Live 测试严格限制在 <code translate="no">tests/live/</code> 内，从 <code translate="no">affected_tests.py</code> 与所有 GitHub Actions workflow 中排除，并在运行期以只读方式将宿主凭据临时挂载到 <code translate="no">tmp_path</code>。可用 <code translate="no">scripts.testing.live_tests --suite</code> 套件包括：<code translate="no">core</code>、<code translate="no">context</code>、<code translate="no">compaction</code>、<code translate="no">cache</code>、<code translate="no">agent</code>、<code translate="no">workspace</code>、<code translate="no">memory</code>、<code translate="no">server</code>、<code translate="no">providers</code>、<code translate="no">always_on</code>、<code translate="no">app</code>、<code translate="no">all</code>。</p>
 
 <h2>隔离</h2>
 <table class="stack fixed">

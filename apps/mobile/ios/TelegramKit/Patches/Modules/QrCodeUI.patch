@@ -1,0 +1,35 @@
+Devices > Link Desktop Device scans the code a computer shows. Telegram's is
+`tg://login?token=…`; OpenProgram's is the computer's pairing link
+(`http(s)://host/#pair=…`), so the scanner takes that link too and hands it on
+whole as the token (Backend/TelegramComputers.swift pairs with it). Nothing
+else differs from Telegram's file.
+
+--- a/Sources/QrCodeScanScreen.swift	
++++ b/Sources/QrCodeScanScreen.swift	
+@@ -23,7 +23,17 @@
+ import BundleIconComponent
+ import GlassBarButtonComponent
+ 
++private func isComputerPairingLink(_ code: String) -> Bool {
++    guard let url = URL(string: code), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", let fragment = url.fragment else {
++        return false
++    }
++    return fragment.hasPrefix("pair=") || fragment.contains("&pair=")
++}
++
+ private func parseAuthTransferUrl(_ url: URL) -> Data? {
++    if isComputerPairingLink(url.absoluteString) {
++        return url.absoluteString.data(using: .utf8)
++    }
+     var tokenString: String?
+     if let query = url.query, let components = URLComponents(string: "/?" + query), let queryItems = components.queryItems {
+         for queryItem in queryItems {
+@@ -610,7 +620,7 @@
+             let filteredCodes: [CameraCode]
+             switch strongSelf.subject {
+                 case .authTransfer:
+-                    filteredCodes = codes.filter { $0.message.hasPrefix("tg://") }
++                    filteredCodes = codes.filter { $0.message.hasPrefix("tg://") || isComputerPairingLink($0.message) }
+                 case .peer:
+                     filteredCodes = codes.filter { $0.message.hasPrefix("https://t.me/") || $0.message.hasPrefix("t.me/") }
+                 case .cryptoAddress:

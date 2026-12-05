@@ -1,0 +1,17 @@
+Settings opens on the paired computer, not on a Telegram account: there is no
+profile to edit and no link of one's own to show as a code, so its bar keeps
+Search and leaves out the QR code and Edit. Nothing else differs from
+Telegram's file.
+
+--- a/Sources/PeerInfoNavigationButtons.swift	
++++ b/Sources/PeerInfoNavigationButtons.swift	
+@@ -94,9 +94,7 @@
+         return (normal, expanded)
+     }
+     if flags.isSettings {
+-        normal.left.append(.qrCode)
+         normal.right.append(.search)
+-        normal.right.append(.edit)
+     } else if flags.isMyProfile || flags.canEdit {
+         normal.right.append(.edit)
+     }

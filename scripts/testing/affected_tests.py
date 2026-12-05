@@ -65,6 +65,7 @@ PYTHON_ROOTS = ("openprogram", "tests", "scripts")
 WEB_ROOT = "apps/web"
 WEB_TESTS = "apps/web/tests"
 CONTRACTS = "tests/contracts"
+LIVE_TESTS = "tests/live"
 
 # A module imported by more files than this is a hub: reaching it does not
 # select everything behind it. Measured on this repository: the import
@@ -164,6 +165,11 @@ def is_python_test(path: str) -> bool:
         and pure.suffix == ".py"
         and pure.name.startswith("test_")
     )
+
+
+def is_live_test(path: str) -> bool:
+    pure = PurePosixPath(path)
+    return len(pure.parts) >= 2 and pure.parts[:2] == ("tests", "live")
 
 
 @dataclass
@@ -386,7 +392,8 @@ class Selection:
     perf_coverage: bool = False
 
     def add_python(self, path: str, reason: str) -> None:
-        self.python_tests.setdefault(path, reason)
+        if not is_live_test(path):
+            self.python_tests.setdefault(path, reason)
 
     def add_web(self, path: str, reason: str) -> None:
         self.web_tests.setdefault(path, reason)
@@ -467,11 +474,17 @@ def select(
         selection.docs_check = list(changed)
         graph = build_python_graph(root, files)
         importers = graph.importers
-        test_files = sorted(path for path in graph.imports if is_python_test(path))
+        test_files = sorted(
+            path for path in graph.imports if is_python_test(path) and not is_live_test(path)
+        )
+        live_changed = False
 
         starts: dict[str, str] = {}
         for path in python_changes:
             pure = PurePosixPath(path)
+            if is_live_test(path):
+                live_changed = True
+                continue
             if is_python_test(path):
                 if path in existing:
                     selection.add_python(path, CHANGED_TEST)
@@ -544,6 +557,11 @@ def select(
             for test in test_files:
                 if test.startswith(f"{CONTRACTS}/"):
                     selection.add_python(test, "contracts always run")
+        if live_changed:
+            selection.notes.append(
+                f"{LIVE_TESTS}/ requires local provider credentials and is excluded from offline "
+                "affected_tests; run `.venv/bin/python -m scripts.testing.live_tests` locally"
+            )
 
     if web_changes:
         _select_web(root, files, existing, web_changes, selection)

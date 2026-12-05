@@ -1,0 +1,235 @@
+"""Tests for remote machine sync safety, HTTP execution proxying, and mixed batch/search."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from openprogram.host import machines
+from openprogram.host.machines import peer
+from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
+from openprogram.interfaces.server.remote_machines import forward, links
+from openprogram.interfaces.server.remote_machines.http_proxy import (
+    RemoteMachineHttpProxyMiddleware,
+    resolve_remote_http_target,
+)
+
+
+@pytest.fixture
+def clean_remote_state(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    os.chmod(cfg, 0o600)
+    monkeypatch.setattr("openprogram.state.paths.get_config_path", lambda: cfg)
+    monkeypatch.setattr("openprogram.state.config.get_config_path", lambda: cfg)
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr(machines, "_remove_instances_later", lambda _machine_id: None)
+    monkeypatch.setattr(links, "_lists_changed", lambda: None)
+    yield
+    for machine_id in list(links._sessions) + list(links._projects):
+        links._sessions.pop(machine_id, None)
+        links._projects.pop(machine_id, None)
+    links._owner.clear()
+    links._execution_owner.clear()
+    links._command_owner.clear()
+    links._route.clear()
+
+
+class _FakeSocket:
+    def __init__(self, frames: list[dict]):
+        self._frames = [json.dumps(f) for f in frames]
+        self.sent: list[dict] = []
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._frames:
+            raise StopAsyncIteration
+        return self._frames.pop(0)
+
+    async def send(self, text: str):
+        self.sent.append(json.loads(text))
+
+
+class _FakeWs:
+    def __init__(self):
+        self.sent: list[dict] = []
+
+    async def send_text(self, text: str):
+        self.sent.append(json.loads(text))
+
+
+def test_partial_broadcast_sessions_list_triggers_reask_without_truncating(clean_remote_state, monkeypatch):
+    monkeypatch.setattr(
+        links,
+        "_machine",
+        lambda _mid: type("M", (), {"id": "studio", "enabled": True})(),
+    )
+    monkeypatch.setattr(links, "_note", lambda *_a, **_k: None)
+
+    sock = _FakeSocket([
+        {"type": "worker_capabilities", "server": {"capabilities": ["remote_machine"]}},
+        {"type": "sessions_list", "data": [
+            {"id": "r1", "title": "Full 1", "archived": False},
+            {"id": "r2", "title": "Full 2", "archived": True},
+            {"id": "r-echo", "title": "Echoed", "machine_id": "other"},
+        ]},
+        # Partial page-1 broadcast must NOT replace full snapshot
+        {"type": "sessions_list", "data": [{"id": "r1", "title": "Partial"}], "broadcast": True, "has_more": True, "include_archived": False},
+    ])
+
+    asyncio.run(links._session("studio", sock))
+    rows = links.remote_session_rows(set())
+    assert [r["id"] for r in rows] == ["r1", "r2"]
+    assert links.owner_of("r2") == "studio"
+    assert links.owner_of("r-echo") is None
+
+
+def test_execution_and_command_resolution_and_forget(clean_remote_state):
+    links._store("studio", "sessions", [{"id": "s-remote", "title": "Remote"}])
+    links.claim_execution("exec-9", "studio")
+    links.claim_command("cmd-9", "studio")
+
+    assert resolve_remote_http_target("/api/execution/steer", [("conversation_session_id", "s-remote")])[:2] == (
+        "studio", "/api/execution/steer"
+    )
+    assert resolve_remote_http_target("/api/execution/exec-9", [])[:2] == ("studio", "/api/execution/exec-9")
+    assert resolve_remote_http_target("/api/execution/steer", [], body_json={"execution_id": "exec-9"})[:2] == (
+        "studio", "/api/execution/steer"
+    )
+    assert resolve_remote_http_target("/api/execution/command/cmd-9/withdraw", [])[:2] == (
+        "studio", "/api/execution/command/cmd-9/withdraw"
+    )
+    assert resolve_remote_http_target("/api/execution/steer", [], session_header="s-remote")[:2] == (
+        "studio", "/api/execution/steer"
+    )
+
+    links._forget("studio")
+    assert links.execution_owner("exec-9") is None
+    assert links.command_owner("cmd-9") is None
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_http_proxy_forwards_execution_steer_by_body_or_query(clean_remote_state, monkeypatch):
+    machines.save_machine({
+        "name": "Studio",
+        "connection": {
+            "kind": "openprogram",
+            "url": "https://studio.example.ts.net",
+            "routes": [],
+            "token": "opd1.0123456789abcdef.secret",
+            "device_id": "0123456789abcdef",
+        },
+    })
+    links._store("studio", "sessions", [{"id": "s-remote", "title": "Remote"}])
+    links.claim_execution("exec-remote", "studio")
+
+    auth_state = OwnerAuthState.from_raw_token(
+        bytes(range(32)),
+        owner_principal_id="owner/install/0123456789abcdef",
+        bind_host="127.0.0.1",
+        port=18100,
+        allowed_origins=(),
+    )
+    app = FastAPI()
+
+    @app.post("/api/execution/steer")
+    async def local_steer(_request: Request):
+        return JSONResponse({"local": True})
+
+    app.add_middleware(RemoteMachineHttpProxyMiddleware)
+    app.add_middleware(OwnerAuthMiddleware, auth_state=auth_state)
+
+    proxied: list[dict] = []
+
+    class _FakeAsyncClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def request(self, method, url, headers=None, content=b""):
+            proxied.append({"method": method, "url": url, "body": json.loads(content.decode("utf-8") or "{}")})
+            return httpx.Response(200, json={"command": {"command_id": "cmd-created", "status": "accepted"}})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+    monkeypatch.setattr(peer, "_trust_env", lambda _route: False)
+
+    headers = {"Authorization": f"Bearer {auth_state.token}"}
+    async with real_client(transport=httpx.ASGITransport(app=app), base_url="http://localhost:18100") as client:
+        resp = await client.post(
+            "/api/execution/steer",
+            json={"execution_id": "exec-remote", "command_id": "cmd-created", "payload": {"message": "steer"}},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        assert proxied[-1]["url"] == "https://studio.example.ts.net/api/execution/steer"
+        assert links.command_owner("cmd-created") == "studio"
+
+        resp2 = await client.post("/api/execution/command/cmd-created/withdraw", headers=headers)
+        assert resp2.status_code == 200
+        assert proxied[-1]["url"] == "https://studio.example.ts.net/api/execution/command/cmd-created/withdraw"
+
+
+@pytest.mark.anyio
+async def test_search_messages_includes_remote_titles_and_mixed_batch_partitions(clean_remote_state, tmp_path, monkeypatch):
+    from openprogram.runtime.context.session_database import SessionDB
+    from openprogram.interfaces.server.websocket_actions.session import batch, search
+
+    db = SessionDB(tmp_path / "sessions.sqlite")
+    db.create_session("s-local", "main", title="Local Alpha")
+    db.update_session("s-local", updated_at=100.0)
+    db.close()
+    db = SessionDB(tmp_path / "sessions.sqlite")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.interfaces.server.server._sessions_lock", __import__("threading").Lock())
+    monkeypatch.setattr("openprogram.interfaces.server.server._sessions", {})
+    monkeypatch.setattr("openprogram.interfaces.server.server._broadcast", lambda *_a, **_k: None)
+    monkeypatch.setattr(batch, "_projects_changed", lambda *_a, **_k: None)
+    monkeypatch.setattr(batch, "_close_browser_tabs", lambda *_a, **_k: None)
+    monkeypatch.setattr("openprogram.runtime.conversation.always_on.runtime.archive_changed", lambda *_a, **_k: None)
+    monkeypatch.setattr("openprogram.runtime.harnesses.archive_sync.schedule_sync", lambda *_a, **_k: None)
+
+    links._store("studio", "sessions", [{"id": "s-remote", "title": "Studio Alpha Beta", "updated_at": 200.0, "archived": False}])
+
+    ws = _FakeWs()
+    await search.handle_search_messages(ws, {"query": "Alpha", "include_titles": True, "request_id": "req-1"})
+    hits = ws.sent[-1]["data"]["results"]
+    assert {h["session_id"]: h.get("machine_id") for h in hits} == {"s-local": None, "s-remote": "studio"}
+
+    forwarded_cmds: list[dict] = []
+
+    async def _fake_forward(_ws, cmd: dict) -> bool:
+        forwarded_cmds.append(cmd)
+        return True
+
+    monkeypatch.setattr(forward, "forward", _fake_forward)
+
+    ws2 = _FakeWs()
+    await batch.handle_batch_update_sessions(ws2, {
+        "action": "batch_update_sessions",
+        "session_ids": ["s-local", "s-remote"],
+        "archived": True,
+        "request_id": "req-2",
+    })
+    assert db.get_session("s-local")["archived"] == 1
+    assert len(forwarded_cmds) == 1
+    assert forwarded_cmds[0]["session_ids"] == ["s-remote"]
+    assert "request_id" not in forwarded_cmds[0]
+    assert set(ws2.sent[-1]["data"]["session_ids"]) == {"s-local", "s-remote"}

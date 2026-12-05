@@ -1308,14 +1308,41 @@ class DesktopUpdateService {
     return this.downloadPromise;
   }
 
+  makeVersionProgressReporter() {
+    let lastAt = 0;
+    let lastPhase = null;
+    return (event) => {
+      if (!event || typeof event !== "object") return;
+      const phase = typeof event.phase === "string" ? event.phase : "downloading";
+      const total = Number.isFinite(event.total) && event.total > 0 ? Math.trunc(event.total) : 0;
+      const rawDownloaded = Number.isFinite(event.downloaded) && event.downloaded > 0 ? Math.trunc(event.downloaded) : 0;
+      const downloaded = total > 0 ? Math.min(rawDownloaded, total) : rawDownloaded;
+      const now = this.now();
+      const phaseChanged = phase !== lastPhase;
+      const finished = total > 0 && downloaded >= total;
+      if (!phaseChanged && !finished && now - lastAt < 200) return;
+      lastAt = now;
+      lastPhase = phase;
+      this.publish({ progress: { downloaded, total, phase } });
+    };
+  }
+
   /**
    * A version-store install updates through its own fetcher. The App's file is
    * offered only when that says the installed shell cannot host the release.
    */
   async runVersionUpdate(release) {
-    this.publish({ status: "downloading", progress: null, updateKind: "version", error: null, errorKind: null });
+    this.publish({
+      status: "downloading",
+      progress: { downloaded: 0, total: 0, phase: "checking" },
+      updateKind: "version",
+      error: null,
+      errorKind: null,
+    });
     try {
-      const outcome = await this.applyVersionUpdate(this.persisted.updateChannel);
+      const outcome = await this.applyVersionUpdate(this.persisted.updateChannel, {
+        onProgress: this.makeVersionProgressReporter(),
+      });
       this.noteShellSwap(outcome);
       if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome);
       if (!outcome.ok) throw new Error(outcome.detail || "The update could not be applied.");
@@ -1324,7 +1351,7 @@ class DesktopUpdateService {
       this.settleVersionOutcome(release, outcome);
     } catch (error) {
       if (await this.runFullUpdate(release)) return this.getState();
-      this.publish({ status: "error", updateKind: null, ...updateErrorFields(error, "update") });
+      this.publish({ status: "error", progress: null, updateKind: null, ...updateErrorFields(error, "update") });
     }
     return this.getState();
   }
@@ -1334,9 +1361,17 @@ class DesktopUpdateService {
    * "ready" then offers Restart to update.
    */
   async runVersionPrepare(release) {
-    this.publish({ status: "downloading", progress: null, updateKind: "version", error: null, errorKind: null });
+    this.publish({
+      status: "downloading",
+      progress: { downloaded: 0, total: 0, phase: "checking" },
+      updateKind: "version",
+      error: null,
+      errorKind: null,
+    });
     try {
-      const outcome = await this.prepareVersionUpdate(this.persisted.updateChannel);
+      const outcome = await this.prepareVersionUpdate(this.persisted.updateChannel, {
+        onProgress: this.makeVersionProgressReporter(),
+      });
       this.noteShellSwap(outcome);
       if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome);
       if (!outcome.ok) throw new Error(outcome.detail || "The update could not be prepared.");
@@ -1384,14 +1419,21 @@ class DesktopUpdateService {
     const offer = await this.fullUpdateAvailable();
     this.fullUpdateOffer = offer;
     if (!offer?.installsInPlace) return null;
-    this.publish({ status: "downloading", progress: null, updateKind: "app", error: null, errorKind: null, errorActivity: null });
+    this.publish({
+      status: "downloading",
+      progress: { downloaded: 0, total: 0, phase: "checking" },
+      updateKind: "app",
+      error: null,
+      errorKind: null,
+      errorActivity: null,
+    });
     try {
       let lastProgressAt = 0;
       const ready = await this.fullUpdate.prepare((downloaded, total) => {
         const now = Date.now();
         if (downloaded === total || now - lastProgressAt >= 250) {
           lastProgressAt = now;
-          this.publish({ progress: { downloaded, total } });
+          this.publish({ progress: { downloaded, total, phase: "downloading" } });
         }
       });
       this.prepared = { version: ready.version, key: releaseKey(release), kind: "app" };

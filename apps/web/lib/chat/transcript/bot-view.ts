@@ -6,10 +6,14 @@
  * Only what was said is kept: the user's messages and the Agent's text, short
  * paragraphs as their own bubbles, with the time shown again after a pause.
  */
-import type { ChatMsg, Citation } from "@/lib/session-store";
+import type { AssistantBlock, ChatMsg, Citation } from "@/lib/session-store";
 import { closeOpenFence } from "@/lib/chat/markdown/open-fence";
 import { JOINED_SOURCE, formulaOpen } from "@/lib/chat/markdown/streaming-blocks";
 import { isLive } from "./row-status.ts";
+
+export type BotReplyPart =
+  | { kind: "text"; text: string }
+  | { kind: "steering"; block: AssistantBlock };
 
 /** A pause this long brings the time back. */
 export const BREAK_SECONDS = 30 * 60;
@@ -40,6 +44,38 @@ export function botReplyText(msg: ChatMsg): string {
   for (let index = 0; index < written.length - 1; index += 1) written[index] = closeOpenFence(written[index]);
   if (written.length) return written.join("\n\n").trim();
   return (botWritten(msg).content || "").trim();
+}
+
+function joinBotWritten(chunks: string[]): string {
+  const next = [...chunks];
+  for (let index = 0; index < next.length - 1; index += 1) next[index] = closeOpenFence(next[index]);
+  return next.join("\n\n").trim();
+}
+
+/** Ordered parts of an assistant reply for bot view: text segments split at
+ *  mid-turn steering boundaries so injected user steers stay chronological. */
+export function botReplyParts(msg: ChatMsg): BotReplyPart[] {
+  const blocks = msg.blocks ?? [];
+  const parts: BotReplyPart[] = [];
+  let textRun: string[] = [];
+  const flush = () => {
+    if (!textRun.length) return;
+    const joined = joinBotWritten(textRun);
+    textRun = [];
+    if (joined) parts.push({ kind: "text", text: joined });
+  };
+  for (const block of blocks) {
+    if (block.type === "text" && block.text) {
+      textRun.push(block.text);
+    } else if (block.type === "steering") {
+      flush();
+      parts.push({ kind: "steering", block });
+    }
+  }
+  flush();
+  if (parts.length) return parts;
+  const fallback = (botWritten(msg).content || "").trim();
+  return fallback ? [{ kind: "text", text: fallback }] : [];
 }
 
 /** The citations of a reply's text, for the one row of sources under it. */
@@ -94,6 +130,7 @@ export function botShows(msg: ChatMsg): boolean {
   if (msg.rowKind === "user" || msg.rowKind === "received_message") return isSaid(msg);
   if (!isReply(msg)) return false;
   if (botFailure(msg) !== null) return true;
+  if ((msg.blocks ?? []).some((block) => block.type === "steering")) return true;
   const text = botReplyText(msg);
   return text !== "" && !(RUN_MARK.test(text) && !isLive(msg.status));
 }
@@ -112,6 +149,23 @@ function sameDay(first: number, second: number): boolean {
   return new Date(first * 1000).toDateString() === new Date(second * 1000).toDateString();
 }
 
+/** Compact signature covering every field read by `timeBreaks`, excluding
+ *  streaming body deltas once written so token deltas never recompute breaks. */
+export function timeBreakSignature(
+  ids: readonly string[],
+  rows: Readonly<Record<string, ChatMsg | undefined>>,
+): string {
+  return ids.map((id) => {
+    const m = rows[id];
+    if (!m) return id;
+    const written = Boolean(
+      m.content
+      || m.blocks?.some((b) => (b.type === "text" && b.text) || b.type === "steering"),
+    );
+    return `${id}:${m.status ?? ""}:${m.continuedBy ?? ""}:${m.steeringReplyId ?? ""}:${m.timestamp ?? ""}:${written ? 1 : 0}`;
+  }).join("|");
+}
+
 /** The rows that open with the time: the first, any after a pause, the
  *  first of a new day, and a report, which arrives on its own. A reply cut off by a restart has no row of its own;
  *  when it wrote anything, the reply carrying it on stands in for it. */
@@ -121,6 +175,7 @@ export function timeBreaks(messages: ChatMsg[]): Map<string, number> {
   const carried = new Set<string>();
   let previous: number | null = null;
   for (const msg of messages) {
+    if (msg.steeringReplyId) continue;
     if (msg.continuedBy && ids.has(msg.continuedBy)) {
       if (holdsTime(msg) || carried.has(msg.id)) carried.add(msg.continuedBy);
       continue;

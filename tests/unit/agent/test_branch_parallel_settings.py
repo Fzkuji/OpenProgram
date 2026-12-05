@@ -291,11 +291,11 @@ def test_a_retry_of_a_turn_that_only_failed_takes_its_place():
 
 def test_a_read_baseline_comes_from_the_branchs_own_history(monkeypatch, tmp_path):
     from openprogram.state.store.snapshot import read_tracking as rt
-    doc = _Doc()
     anchor = {"node": "a1"}
     lines = {"a1": ({"u1", "a1"}, 0.0), "b1": ({"u1", "b1"}, 0.0)}
     monkeypatch.setattr(rt, "current_anchor", lambda: anchor["node"])
-    monkeypatch.setattr(rt, "_ledger", lambda _sid: doc)
+    monkeypatch.setattr(rt, "_ledger", lambda _sid: None)
+    monkeypatch.setattr(rt, "_ledger_file", lambda _sid: tmp_path / "read_baselines.jsonl")
     monkeypatch.setattr(rt, "_line_of", lambda _sid, node: lines.get(node))
     target = tmp_path / "f.txt"
     target.write_text("one")

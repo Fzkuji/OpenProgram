@@ -129,7 +129,7 @@ export async function takeBackQueuedSteer(sessionId: string, messageId: string):
   const queue = useSendQueue.getState();
   const release = () => queue.setSteering(sessionId, messageId, { steerCommand: undefined, steerError: undefined });
   try {
-    const result = await withdrawExecutionCommand(command.command_id, AbortSignal.timeout(15000));
+    const result = await withdrawExecutionCommand(command.command_id, AbortSignal.timeout(15000), sessionId);
     if (!holdsCommand(sessionId, messageId, command.command_id)) return false;
     if (result.withdrawn) { release(); return true; }
     if (result.command.status === "applied") { queue.remove(sessionId, messageId); return false; }
@@ -203,7 +203,7 @@ export async function steerQueuedMessage(sessionId: string, messageId: string): 
         queue.setSteering(sessionId, messageId, { steerCommand: command });
       }
       let result: CommandResult;
-      try { result = await postExecutionCommand(command, AbortSignal.timeout(15000)); }
+      try { result = await postExecutionCommand(command, AbortSignal.timeout(15000), sessionId); }
       catch (error) {
         if (error instanceof ExecutionApiError && error.command?.command_id === command.command_id
           && error.command.status === "rejected") result = error.command;

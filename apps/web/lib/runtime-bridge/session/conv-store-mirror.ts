@@ -11,7 +11,7 @@
  * singleton, so there is no React mount-order dependency.
  */
 
-import { useSessionStore, type ConvSummary } from "@/lib/session-store";
+import { useSessionStore, type ConvSummary, type SessionsListMetaPatch } from "@/lib/session-store";
 
 /** Pull only the ConvSummary fields off a (possibly heavy) legacy conv. */
 function toSummary(c: Record<string, unknown>): ConvSummary {
@@ -47,9 +47,15 @@ function toSummary(c: Record<string, unknown>): ConvSummary {
   };
 }
 
-/** Replace the whole conversation summary map. */
-export function mirrorSetConvs(list: Record<string, unknown>[]): void {
-  useSessionStore.getState().setConversations(list.map(toSummary));
+/** Replace the whole conversation summary map (and optional pagination metadata). */
+export function mirrorSetConvs(list: Record<string, unknown>[], meta?: SessionsListMetaPatch): void {
+  useSessionStore.getState().setConversations(list.map(toSummary), meta);
+}
+
+/** Merge a page of conversation summaries without dropping existing entries. */
+export function mirrorMergeConvs(list: Record<string, unknown>[], meta?: SessionsListMetaPatch): void {
+  if (!list.length && !meta) return;
+  useSessionStore.getState().mergeConversations(list.map(toSummary), meta);
 }
 
 /** Insert or update one conversation summary. */

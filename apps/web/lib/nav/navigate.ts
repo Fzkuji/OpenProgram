@@ -10,7 +10,8 @@
  * yet, so an early call still lands on the right route.
  */
 
-type NavigateFn = (path: string) => void;
+/** `replace`: the page takes the current one's place in history (a tab). */
+type NavigateFn = (path: string, replace?: boolean) => void;
 
 let navigateImpl: NavigateFn | null = null;
 
@@ -24,10 +25,13 @@ export function hasNavigate(): boolean {
   return navigateImpl !== null;
 }
 
-export function navigate(path: string): void {
+export function navigate(path: string, replace = false): void {
   if (navigateImpl) {
-    navigateImpl(path);
+    navigateImpl(path, replace);
     return;
   }
-  if (typeof window !== "undefined") window.location.href = path;
+  if (typeof window !== "undefined") {
+    if (replace) window.location.replace(path);
+    else window.location.href = path;
+  }
 }

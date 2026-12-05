@@ -411,3 +411,36 @@ def test_default_permission_mode_and_control_plane_lock(tmp_path, monkeypatch):
     ):
         with pytest.raises(Refused):
             asyncio.run(commands.invoke(req, bad_call[0], bad_call[1]))
+
+
+def test_presets_match_real_tools_tilde_and_shell_prefixes(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    std = get_preset("standard")
+    std_rules = PermissionRules(**{k: list(v) for k, v in std.rules.items()})
+    assert _verdict(std_rules, "read", {"path": "~/.ssh/id_rsa"}) == "deny"
+    assert _verdict(std_rules, "read", {"path": os.path.expanduser("~/.ssh/id_rsa")}) == "deny"
+    assert _verdict(std_rules, "read", {"path": "~/.openprogram-dev/web/token"}) == "deny"
+    assert _verdict(std_rules, "bash", {"command": "dd if=/dev/zero of=/dev/sda"}) == "deny"
+    assert _verdict(std_rules, "bash", {"command": "rm -rf /etc"}) == "deny"
+    assert _verdict(std_rules, "bash", {"command": "mkfs.ext4 /dev/sda"}) == "deny"
+
+    strict = get_preset("strict")
+    strict_rules = PermissionRules(**{k: list(v) for k, v in strict.rules.items()})
+    assert _verdict(strict_rules, "read", {"path": "app/.env"}) == "deny"
+    assert _verdict(strict_rules, "write", {"path": "app/.env.local"}) == "deny"
+    assert _verdict(strict_rules, "edit", {"path": "app/.env"}) == "deny"
+
+    ro = get_preset("readonly")
+    ro_rules = PermissionRules(**{k: list(v) for k, v in ro.rules.items()})
+    assert _verdict(ro_rules, "write", {"path": "foo.py"}) == "deny"
+    assert _verdict(ro_rules, "edit", {"path": "foo.py"}) == "deny"
+
+    # Legacy saved rules continue protecting current tool names and attached prefixes.
+    legacy = PermissionRules(
+        deny=["read_file(~/.ssh/**)", "write_file(**/.env)", "bash(dd if=:*)"],
+    )
+    assert _verdict(legacy, "read", {"path": os.path.expanduser("~/.ssh/id_rsa")}) == "deny"
+    assert _verdict(legacy, "write", {"path": "proj/.env"}) == "deny"
+    assert _verdict(legacy, "bash", {"command": "dd if=/dev/zero"}) == "deny"

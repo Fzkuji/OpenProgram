@@ -123,4 +123,4 @@ function TipBody({ title, detail }: { title: React.ReactNode; detail?: React.Rea
   )
 }
 
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, HoverTip, TipBody }
+export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, HoverTip, TipBody, HOVER_TIP_DELAY_MS }

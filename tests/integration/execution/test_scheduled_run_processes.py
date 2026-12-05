@@ -34,6 +34,7 @@ loop._load_agent_profile = lambda agent_id: {"id": agent_id, "system_prompt": ""
 
 _RUN_MODEL = r"""
 import asyncio, os, threading, time
+from dataclasses import replace
 from pathlib import Path
 from openprogram.programs.applications.browser import tabs
 from openprogram.runtime.conversation import turn_runtime as loop
@@ -59,6 +60,8 @@ def _waiting_model():
 def _turn(*, req, history, on_event, cancel_event, **_):
     from openprogram.runtime.execution.run_control import get_current_execution_id
     (FOLDER / "execution").write_text(get_current_execution_id() or "")
+    # Isolated fake HOME has no auto-classifier model, so bash tool waits need bypass mode.
+    req = replace(req, permission_mode="bypass")
     stream = {"wait in a tool": _scripted.stream_simple, "wait for the model": _waiting_model()}.get(req.user_text)
     return _run(req=req, history=history, on_event=on_event, cancel_event=cancel_event,
                 stream_fn=stream or make_delta_stream(["the screen is clear"]))

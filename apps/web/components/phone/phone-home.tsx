@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useAppActivity } from "@/lib/chat/run/app-activity";
-import { Mic, Pin, Settings, SlidersHorizontal } from "lucide-react";
+import { Mic, Pin, SlidersHorizontal, SquarePen } from "lucide-react";
 import {
   Actions,
   ActionsButton,
@@ -60,6 +60,9 @@ import { pinnedProjectIds, useRecentsView } from "@/lib/prefs/recents-view";
 import { cachedProjects, cacheProjects } from "@/lib/mobile/session-list-cache";
 import { chatTime } from "@/lib/mobile/chat-time";
 import { preloadSession, sessionHeld } from "@/lib/tabs/navigation/preload-session";
+import { requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
+import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
+import { wsRequest } from "@/lib/net/ws/ws-request";
 
 type Row = { conv: LegacyConv; state: ActivityState | null };
 /** `registered`: `id` is a registry project's id, not a name from the
@@ -75,6 +78,30 @@ const time = (conv: LegacyConv) => conv.updated_at || conv.created_at || 0;
  *  return looked like a reload. The app also keeps it across starts. */
 let knownProjects: ProjectGroupSource[] | null = null;
 
+function sameProjectList(a: ProjectGroupSource[] | null, b: ProjectGroupSource[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id
+      || x.name !== y.name
+      || x.path !== y.path
+      || x.is_default !== y.is_default
+      || x.hidden !== y.hidden
+      || x.icon !== y.icon
+      || x.logo_url !== y.logo_url
+      || x.logo_version !== y.logo_version
+      || x.machine_id !== y.machine_id
+    ) return false;
+    const xs = x.session_ids ?? [];
+    const ys = y.session_ids ?? [];
+    if (xs.length !== ys.length) return false;
+    for (let j = 0; j < xs.length; j++) if (xs[j] !== ys[j]) return false;
+  }
+  return true;
+}
+
 /** The project registry, read again when chats come or go, a binding
  *  changes (`project-changed`) or the connection opens. */
 function useProjects(): ProjectGroupSource[] {
@@ -82,20 +109,19 @@ function useProjects(): ProjectGroupSource[] {
     knownProjects ??= cachedProjects<ProjectGroupSource>();
     return knownProjects ?? [];
   });
-  const ids = useSessionStore((s) => Object.keys(s.conversations).sort().join(","));
+  const membershipVersion = useSessionStore((s) => s.membershipVersion);
   const open = useSessionStore((s) => s.wsStatus === "open");
   const read = useCallback(() => {
     void listSessionProjects<{ projects: ProjectGroupSource[]; session_id?: string | null }>("")
       .then((data) => {
         const next = data?.projects;
         if (!next) return;
-        const same = (list: ProjectGroupSource[] | null) => !!list && JSON.stringify(list) === JSON.stringify(next);
-        if (!same(knownProjects)) { knownProjects = next; cacheProjects(next); }
+        if (!sameProjectList(knownProjects, next)) { knownProjects = next; cacheProjects(next); }
         // The same registry again changes nothing on screen.
-        setProjects((shown) => same(shown) ? shown : next);
+        setProjects((shown) => sameProjectList(shown, next) ? shown : next);
       });
   }, []);
-  useEffect(() => { if (open) read(); }, [open, ids, read]);
+  useEffect(() => { if (open) read(); }, [open, membershipVersion, read]);
   useEffect(() => {
     window.addEventListener("project-changed", read);
     return () => window.removeEventListener("project-changed", read);
@@ -268,6 +294,10 @@ function ChatRow({ row, onMenu }: { row: Row; onMenu: (id: string, run?: RowActi
       }}
     >
       {conv.pinned ? <span slot="before-title"><Pin size={12} aria-hidden="true" /> </span> : null}
+      {/* Telegram's avatar: the title's initial on a colour of its own. */}
+      <span slot="media" className="phone-project-icon" style={{ background: projectTone(displayTitle(conv)) }} aria-hidden="true">
+        {[...displayTitle(conv).trim()][0]?.toUpperCase() ?? "?"}
+      </span>
       {conv.harness ? <span slot="after-start" className="phone-chat-mark" data-not-f7><AgentMark harness={conv.harness} size={13} fit="contain" /></span> : null}
       {state === "working" ? <span slot="after"><Preloader size={14} /></span> : null}
       <SwipeoutActions left>
@@ -331,24 +361,43 @@ function ChatRowMenu({ id, run }: { id: string; run?: RowAction }) {
   );
 }
 
+/** Rows a page pushes in with: a screen and a little more. */
+const FIRST_SCREEN = 14;
+/** The push's length (Framework7's iOS page transition) and a frame. */
+const PUSH_MS = 450;
+
+/** A long list comes in with the rows a screen shows, and the rest join
+ *  once the push has played, as Telegram's list lays out only what is in
+ *  sight: every row at once held the push for its whole length on a
+ *  project of sixty chats, so the page appeared without sliding. */
+function useFirstScreen<T>(rows: T[]): T[] {
+  const [all, setAll] = useState(rows.length <= FIRST_SCREEN);
+  useEffect(() => {
+    if (all) return;
+    const timer = window.setTimeout(() => setAll(true), PUSH_MS);
+    return () => window.clearTimeout(timer);
+  }, [all]);
+  return all ? rows : rows.slice(0, FIRST_SCREEN);
+}
+
+/** A project's chats in the order its list shows them: those running or
+ *  waiting for the person, then the rest. */
+function liveFirst(rows: Row[]): Row[] {
+  const live = rows.filter((row) => row.state === "needs_input" || row.state === "working");
+  return live.length ? [...live, ...rows.filter((row) => !live.includes(row))] : rows;
+}
+
 function ChatRows({ rows, sections }: { rows: Row[]; sections?: boolean }) {
   const { text } = useTranslation();
   const [menu, setMenu] = useState<{ id: string; n: number; run?: RowAction } | null>(null);
   const onMenu = useCallback((id: string, run?: RowAction) => setMenu((prev) => ({ id, run, n: (prev?.n ?? 0) + 1 })), []);
-  // A project's chats in two groups when some are live: those running or
-  // waiting for the person, then the rest.
-  const live = sections ? rows.filter((row) => row.state === "needs_input" || row.state === "working") : [];
-  const rest = live.length ? rows.filter((row) => !live.includes(row)) : rows;
-  const list = (items: Row[]) => (
-    <List strong inset dividersIos mediaList>
-      {items.map((row) => <ChatRow key={row.conv.id} row={row} onMenu={onMenu} />)}
-    </List>
-  );
+  const shown = useFirstScreen(sections ? liveFirst(rows) : rows);
+  // Telegram's chat list: one plain list, no section titles.
   return (
     <>
-      {live.length ? <><BlockTitle>{text("In progress", "进行中")}</BlockTitle>{list(live)}</> : null}
-      {live.length && rest.length ? <BlockTitle>{text("Earlier", "更早")}</BlockTitle> : null}
-      {rest.length ? list(rest) : null}
+      <List dividersIos mediaList className="phone-tg-list">
+        {shown.map((row) => <ChatRow key={row.conv.id} row={row} onMenu={onMenu} />)}
+      </List>
       {menu ? <ChatRowMenu key={menu.n} id={menu.id} run={menu.run} /> : null}
     </>
   );
@@ -357,7 +406,7 @@ function ChatRows({ rows, sections }: { rows: Row[]; sections?: boolean }) {
 /** A project's mark: its initial on a colour of its own, so projects are
  *  told apart at a glance rather than by a row of the same folder. */
 const PROJECT_TONES = ["#2f6fe4", "#3d9a5b", "#8a63d2", "#c96442", "#c98a1a", "#2a9d9f", "#d4483b", "#5a6b7b"];
-function projectTone(name: string): string {
+export function projectTone(name: string): string {
   let hash = 0;
   for (const ch of name) hash = (hash * 31 + ch.codePointAt(0)!) >>> 0;
   return PROJECT_TONES[hash % PROJECT_TONES.length];
@@ -375,6 +424,33 @@ function SearchField({ onChange }: { onChange: (value: string) => void }) {
       onSearchbarClear={() => onChange("")}
     />
   );
+}
+
+/** Telegram's list opens scrolled past its search field, which a pull
+ *  down brings out: once the list has rows, the page starts below the
+ *  field. Returns the ref for the page (Framework7 hands it as `el`). */
+function useSearchAside(ready: boolean) {
+  const page = useRef<{ el: HTMLElement | null } | null>(null);
+  const done = useRef(false);
+  useEffect(() => {
+    if (!ready || done.current) return;
+    const content = page.current?.el?.querySelector<HTMLElement>(".page-content");
+    const field = content?.querySelector<HTMLElement>(".searchbar");
+    if (!content || !field) return;
+    done.current = true;
+    // The field's bottom (with its margin) to the top of the content under the bar.
+    const below = field.getBoundingClientRect().bottom + parseFloat(getComputedStyle(field).marginBottom || "0");
+    const top = content.getBoundingClientRect().top + parseFloat(getComputedStyle(content).paddingTop || "0");
+    const hidden = below - top + content.scrollTop;
+    content.scrollTop = hidden;
+    // As Telegram's search content node, the field fades as it goes under the bar.
+    const fade = () => {
+      field.style.opacity = String(Math.max(0, Math.min(1, 1 - content.scrollTop / Math.max(1, hidden))));
+    };
+    fade();
+    content.addEventListener("scroll", fade, { passive: true });
+  }, [ready]);
+  return page;
 }
 
 /** The bottom bar: the new chat's settings, the new chat, and voice, as
@@ -456,6 +532,98 @@ export function PhoneHome({ projectId }: { projectId?: string | null }) {
   return projectId ? <PhoneProject projectId={projectId} /> : <PhoneProjects />;
 }
 
+type ServerSearchHit = {
+  session_id: string;
+  session_title?: string;
+  preview?: string;
+  archived?: boolean;
+  project?: string;
+  updated_at?: number;
+  harness?: string;
+  machine_id?: string;
+};
+
+function matchesLocalQuery(row: Row, q: string): boolean {
+  if (!q) return true;
+  if (displayTitle(row.conv).toLowerCase().includes(q)) return true;
+  return (row.conv.preview ?? "").toLowerCase().includes(q);
+}
+
+/** Debounced FTS5 `search_messages` query for phone search views so mobile
+ *  users find older conversations and message bodies beyond loaded rows. */
+function usePhoneServerSearch(query: string, projectId?: string): Row[] {
+  const [state, setState] = useState<{ query: string; projectId?: string; results: ServerSearchHit[] }>({
+    query: "",
+    projectId,
+    results: [],
+  });
+  const conversations = useSessionStore((s) => s.conversations);
+  const runningTasks = useSessionStore((s) => s.runningTasks);
+  const trimmed = query.trim();
+
+  useEffect(() => {
+    if (trimmed.length < 2) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void wsRequest<{ results?: ServerSearchHit[] }>("search_messages", {
+        query: trimmed,
+        include_titles: true,
+        include_archived: false,
+        group_by_session: true,
+        limit: 40,
+        ...(projectId ? { project_id: projectId } : {}),
+      }, "search_results", { requestId: true, signal: controller.signal })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setState({
+            query: trimmed,
+            projectId,
+            results: (res?.results ?? []).filter((r) => typeof r?.session_id === "string" && !!r.session_id),
+          });
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setState({ query: trimmed, projectId, results: [] });
+        });
+    }, 180);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [trimmed, projectId]);
+
+  return useMemo(() => {
+    if (trimmed.length < 2 || state.query !== trimmed || state.projectId !== projectId) return [];
+    return state.results.map((hit) => {
+      const existing = conversations[hit.session_id] as LegacyConv | undefined;
+      const conv: LegacyConv = existing
+        ? { ...existing, preview: hit.preview || existing.preview }
+        : {
+            id: hit.session_id,
+            title: hit.session_title || hit.session_id,
+            preview: hit.preview,
+            project: hit.project,
+            archived: Boolean(hit.archived),
+            updated_at: hit.updated_at || 0,
+            harness: hit.harness,
+            machine_id: hit.machine_id,
+          };
+      return { conv, state: activityState(conv, Boolean(runningTasks[hit.session_id])) };
+    });
+  }, [trimmed, projectId, state, conversations, runningTasks]);
+}
+
+function mergeSearchRows(local: Row[], remote: Row[]): Row[] {
+  if (!remote.length) return local;
+  const seen = new Set(local.map((r) => r.conv.id));
+  const merged = [...local];
+  for (const row of remote) {
+    if (seen.has(row.conv.id)) continue;
+    seen.add(row.conv.id);
+    merged.push(row);
+  }
+  return merged;
+}
+
 function PhoneProjects() {
   const { text, locale } = useTranslation();
   const all = useGroups();
@@ -470,10 +638,17 @@ function PhoneProjects() {
     ? !linked.some((machine) => machine.id === g.machine)
     : g.machine === shown), [all, shown, linked]);
   const q = query.trim().toLowerCase();
-  const found = useMemo(() => q
-    ? groups.flatMap((g) => g.rows).filter((row) => displayTitle(row.conv).toLowerCase().includes(q))
-      .sort((a, b) => time(b.conv) - time(a.conv))
-    : [], [groups, q]);
+  const serverHits = usePhoneServerSearch(query);
+  const found = useMemo(() => {
+    if (!q) return [];
+    const local = groups.flatMap((g) => g.rows).filter((row) => matchesLocalQuery(row, q))
+      .sort((a, b) => time(b.conv) - time(a.conv));
+    const scopedServer = serverHits.filter((row) => {
+      const mid = (row.conv as LegacyConv & { machine_id?: string }).machine_id;
+      return shown === LOCAL_ID ? (!mid || !linked.some((m) => m.id === mid)) : mid === shown;
+    });
+    return mergeSearchRows(local, scopedServer);
+  }, [groups, q, serverHits, shown, linked]);
 
   const projectRow = (group: (typeof groups)[number]) => {
     const name = group.name || text("Other", "其他");
@@ -481,31 +656,39 @@ function PhoneProjects() {
       <ListItem
         key={group.id}
         link="#"
+        noChevron
+        className={group.pinned ? "phone-tg-pinned" : undefined}
         onClick={() => pushUrl(`/chats?project=${encodeURIComponent(group.id)}`)}
         title={name}
-        after={group.waiting ? undefined : chatTime(group.latest, locale)}
+        after={chatTime(group.latest, locale)}
         badge={group.waiting || undefined}
-        badgeColor="red"
-        footer={`${text(`${group.rows.length} ${group.rows.length === 1 ? "chat" : "chats"}`, `${group.rows.length} 个对话`)}${group.rows[0] ? ` · ${displayTitle(group.rows[0].conv)}` : ""}`}
+        text={`${text(`${group.rows.length} ${group.rows.length === 1 ? "chat" : "chats"}`, `${group.rows.length} 个对话`)}${group.rows[0] ? ` · ${displayTitle(group.rows[0].conv)}` : ""}`}
       >
         <span slot="media" className="phone-project-icon" style={{ background: projectTone(name) }} aria-hidden="true">
           <ProjectIcon
             logoUrl={group.logoUrl}
             icon={group.icon}
-            size={40}
+            size={60}
             radius="lg"
+            className="rounded-full"
             fallback={[...name.trim()][0]?.toUpperCase() ?? "?"}
           />
         </span>
+        {group.pinned && !group.waiting ? <span slot="after" className="phone-tg-pin" aria-hidden="true"><Pin size={14} /></span> : null}
       </ListItem>
     );
   };
   const pinned = groups.filter((group) => group.pinned);
   const rest = groups.filter((group) => !group.pinned);
+  const searchAside = useSearchAside(groups.length > 0);
+  function newChat() {
+    openNewChat({ fresh: true });
+    pushUrl("/chat");
+  }
 
-  // Grouped as Settings and Reminders are: a pinned card, then the rest.
+  // Telegram's chat list: the pinned on top, then the rest, in one list.
   return (
-    <Page className="phone-home">
+    <Page className="phone-home" ref={searchAside as never}>
       {/* The title sits centred in the bar, between the computer and
           settings; a new chat starts inside a project. */}
       <Navbar title={text("Projects", "项目")}>
@@ -519,34 +702,51 @@ function PhoneProjects() {
                 : text("Connecting…", "正在连接…")}`
               : socket === "open" ? text("Connected", "已连接") : text("Connecting…", "正在连接…")}
           />
-          <Link slot="right" iconOnly aria-label={text("Settings", "设置")} onClick={() => navigate("/settings")}>
-            <Settings size={22} aria-hidden="true" />
+          {/* Telegram's compose; Settings is the tab bar's. */}
+          <Link slot="right" iconOnly className="phone-tg-compose" aria-label={text("New chat", "新对话")} onClick={newChat}>
+            <SquarePen size={22} aria-hidden="true" />
           </Link>
       </Navbar>
       <SearchField onChange={setQuery} />
       {q ? (
         found.length ? <ChatRows rows={found} /> : <Block>{text("No matching chats", "没有匹配的对话")}</Block>
-      ) : (
-        <>
-          {pinned.length ? (
-            <>
-              <BlockTitle>{text("Pinned", "置顶")}</BlockTitle>
-              <List strong inset dividersIos>{pinned.map(projectRow)}</List>
-            </>
-          ) : null}
-          {rest.length ? (
-            <>
-              {pinned.length ? <BlockTitle>{text("Projects", "项目")}</BlockTitle> : null}
-              <List strong inset dividersIos>{rest.map(projectRow)}</List>
-            </>
-          ) : null}
-        </>
-      )}
+      ) : groups.length ? (
+        <List dividersIos mediaList className="phone-tg-list">{[...pinned, ...rest].map(projectRow)}</List>
+      ) : null}
       {groups.length === 0 && socket === "open" && !q ? (
         <Block>{text("No chats yet", "还没有对话")}</Block>
       ) : null}
+      {!q ? (
+        <>
+          <BlockTitle>{text("Workspace", "工作区")}</BlockTitle>
+          <List strong inset dividersIos>
+            <ListItem link title={text("Tasks", "任务")} onClick={() => navigate("/tasks")} />
+            <ListItem link title={text("Agents", "智能体")} onClick={() => navigate("/agents")} />
+            <ListItem link title={text("Programs & Skills", "程序与技能")} onClick={() => navigate("/programs")} />
+            <ListItem link title={text("Applications", "应用")} onClick={() => navigate("/applications")} />
+            <ListItem link title={text("Memory", "记忆")} onClick={() => navigate("/memory")} />
+          </List>
+        </>
+      ) : null}
     </Page>
   );
+}
+
+/** How many of a project's first chats are read as its list opens. */
+const READ_AHEAD = 6;
+
+/** A project's first chats are read once its list has drawn, as Telegram
+ *  holds a chat's last messages before it is opened: the chat then opens
+ *  on its messages, not on the wallpaper while the computer answers. */
+function useReadAhead(rows: Row[] | undefined) {
+  const ids = (rows ?? []).slice(0, READ_AHEAD).map((row) => row.conv.id).join("\n");
+  useEffect(() => {
+    if (!ids) return;
+    const timer = window.setTimeout(() => {
+      for (const id of ids.split("\n")) if (!sessionHeld(id)) requestSessionLoad({ action: "load_session", session_id: id });
+    }, PUSH_MS * 2);
+    return () => window.clearTimeout(timer);
+  }, [ids]);
 }
 
 function PhoneProject({ projectId }: { projectId: string }) {
@@ -554,19 +754,48 @@ function PhoneProject({ projectId }: { projectId: string }) {
   const groups = useGroups();
   const group = groups.find((g) => g.id === projectId);
   const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(30);
   const q = query.trim().toLowerCase();
-  const rows = (group?.rows ?? []).filter((row) => !q || displayTitle(row.conv).toLowerCase().includes(q));
+  const serverHits = usePhoneServerSearch(query, group?.registered ? group.id : undefined);
+  const localRows = (group?.rows ?? []).filter((row) => matchesLocalQuery(row, q));
+  const rows = q ? mergeSearchRows(localRows, serverHits) : localRows;
+  const shown = q ? rows : rows.slice(0, limit);
   const name = group?.name || text("Other", "其他");
-  const project = useProjects().find((source) => group?.registered && source.id === group.id);
+  const project = useProjects().find((source) => group?.registered && source.id === group.id) as
+    (ProjectGroupSource & { unarchived_session_count?: number }) | undefined;
+  const searchAside = useSearchAside(rows.length > 0);
+  useReadAhead(group && liveFirst(group.rows));
+  const serverUnloaded = !q && typeof project?.unarchived_session_count === "number"
+    ? Math.max(0, project.unarchived_session_count - rows.length)
+    : 0;
+  const hasMore = (!q && rows.length > shown.length) || serverUnloaded > 0;
 
   return (
-    <Page className="phone-home phone-project">
+    <Page className="phone-home phone-project" ref={searchAside as never}>
       <Navbar title={name} {...backTo(text("Projects", "项目"))}>
         {project ? <PhoneProjectMenu slot="right" project={project} /> : null}
       </Navbar>
       <NewChatDock slot="fixed" projectId={group?.registered ? group.id : undefined} name={group?.name} />
       <SearchField onChange={setQuery} />
-      {rows.length ? <ChatRows rows={rows} sections={!q} /> : group ? (
+      {shown.length ? (
+        <>
+          <ChatRows rows={shown} sections={!q} />
+          {hasMore ? (
+            <Block className="text-center">
+              <Link
+                onClick={() => {
+                  setLimit((n) => n + 30);
+                  if (rows.length <= limit && serverUnloaded > 0 && group?.registered) {
+                    requestMoreSessions({ projectId: group.id, limit: 50 });
+                  }
+                }}
+              >
+                {text("Load more chats…", "加载更多对话…")}
+              </Link>
+            </Block>
+          ) : null}
+        </>
+      ) : group ? (
         <Block>{q ? text("No matching chats", "没有匹配的对话") : text("No chats yet", "还没有对话")}</Block>
       ) : null}
     </Page>

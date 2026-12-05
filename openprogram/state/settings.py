@@ -52,6 +52,7 @@ class SettingSpec:
     default: Any = None
     choices: Optional[Callable[[], list[str]]] = None   # enum options, lazy
     validate: Optional[Callable[[Any], Optional[str]]] = None  # -> error|None
+    choice_labels: Optional[dict[str, tuple[str, str]]] = None  # value -> (en, zh) label
     help: str = ""
     # The label and help in Chinese, for the web page in Chinese; the English shows where they are empty.
     label_zh: str = ""
@@ -393,6 +394,37 @@ SETTINGS: list[SettingSpec] = [
         default=True,
         help="When a text-to-image model is configured, automatically generate a unified flat-style logo in the background whenever a new project folder is added.",
         help_zh="已配置文生图大模型时，新增项目文件夹后自动在后台生成统一扁平化风格的项目 Logo。",
+    ),
+    SettingSpec(
+        key="sessions.auto_archive_after_days",
+        path=("sessions", "auto_archive_after_days"),
+        group="Sessions",
+        label="Auto-archive inactive chats (days)",
+        label_zh="自动归档不活跃会话（天数）",
+        widget="enum",
+        apply=APPLY_LIVE,
+        default="0",
+        choices=lambda: ["0", "14", "30", "90"],
+        choice_labels={
+            "0": ("Off", "关闭"),
+            "14": ("14 days", "14 天"),
+            "30": ("30 days", "30 天"),
+            "90": ("90 days", "90 天"),
+        },
+        help="Automatically archive inactive chats after this many days (0 turns it off). Pinned, unread, running, and active Always-on Goal sessions are never auto-archived.",
+        help_zh="超过设定天数无活动的会话将自动归档（0 表示关闭）。置顶、未读、运行中及含活跃 Always-on Goal 的会话不会被自动归档。",
+    ),
+    SettingSpec(
+        key="sessions.auto_archive_sync_external",
+        path=("sessions", "auto_archive_sync_external"),
+        group="Sessions",
+        label="Sync auto-archive to external CLIs",
+        label_zh="自动归档同步到外部 CLI",
+        widget="toggle",
+        apply=APPLY_LIVE,
+        default=False,
+        help="When enabled, background auto-archiving also schedules archive sync for imported external sessions (Claude Code, Codex, etc.). Off by default to avoid background notice noise.",
+        help_zh="开启后，后台自动归档也会同步归档导入的外部会话（Claude Code、Codex 等）。默认关闭以避免后台提示干扰。",
     ),
     SettingSpec(
         key="mcp_server.exposed_tools",
@@ -1251,6 +1283,11 @@ def get_settings(
                 row["choices"] = list(s.choices())
             except Exception:
                 row["choices"] = []
+        if s.choice_labels:
+            row["choice_labels"] = {
+                str(k): {"en": en, "zh": zh}
+                for k, (en, zh) in s.choice_labels.items()
+            }
         rows.append(row)
 
     # Providers are read-only status rows (✓ configured / ✗ not) with an

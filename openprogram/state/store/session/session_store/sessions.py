@@ -638,6 +638,7 @@ class SessionsOperations:
             except Exception as e:  # noqa: BLE001 — reverse index is best-effort
                 shared._log.warning("session %s NOT unbound from its project: %s",
                              session_id, e)
+            self._mark_search_deleted(session_id)
 
 
     def list_sessions(

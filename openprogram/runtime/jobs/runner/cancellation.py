@@ -146,13 +146,36 @@ class CancellationOperations:
 
     def _descendant_jobs(self, root_job_id: str) -> list[shared.Job]:
         """All jobs reachable from ``root_job_id`` via parent_job_id,
-        breadth-first, cycle-safe. Terminal ancestors are still
-        traversed — a completed child may have spawned a grandchild
-        that is still running."""
+        breadth-first, cycle-safe, without scanning unrelated conversations."""
+        pending_sessions: set[str] = set()
+        root_session = self._find_session_for_job(root_job_id)
+        if root_session:
+            pending_sessions.add(root_session)
+        canonical = self._execution_store.get_execution(root_job_id)
+        if canonical is not None and canonical.session_id:
+            pending_sessions.add(canonical.session_id)
+        with self._lock:
+            for info in self._jobs.values():
+                sid = info.get("session_id")
+                if sid:
+                    pending_sessions.add(sid)
+
+        scanned_sessions: set[str] = set()
         children: dict[str, list[shared.Job]] = {}
-        for t in self.list_jobs():
-            if t.parent_job_id:
-                children.setdefault(t.parent_job_id, []).append(t)
+        indexed_ids: set[str] = set()
+
+        def _scan_pending() -> None:
+            while pending_sessions - scanned_sessions:
+                for sid in sorted(pending_sessions - scanned_sessions):
+                    scanned_sessions.add(sid)
+                    for t in shared._store_list(sid):
+                        if t.id in indexed_ids:
+                            continue
+                        indexed_ids.add(t.id)
+                        if t.parent_job_id:
+                            children.setdefault(t.parent_job_id, []).append(t)
+
+        _scan_pending()
         out: list[shared.Job] = []
         seen = {root_job_id}
         queue = [root_job_id]
@@ -164,6 +187,15 @@ class CancellationOperations:
                 seen.add(child.id)
                 out.append(child)
                 queue.append(child.id)
+                for related_sid in (
+                    child.parent_session_id,
+                    child.caller_session_id,
+                    getattr(child, "target_session_id", None),
+                ):
+                    if related_sid and related_sid not in scanned_sessions:
+                        pending_sessions.add(related_sid)
+                if pending_sessions - scanned_sessions:
+                    _scan_pending()
         return out
 
 

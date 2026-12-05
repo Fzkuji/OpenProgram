@@ -99,18 +99,21 @@ def make_http_gate(url: str, timeout_s: float = DEFAULT_TIMEOUT_S, *,
 def make_http_notifier(url: str, timeout_s: float = DEFAULT_TIMEOUT_S, *,
                        headers: Any = None) -> Callable:
     """A notify subscriber that posts the event to ``url`` in the background."""
+    from openprogram.runtime.events.shell_hooks import clamp_hook_timeout, submit_hook_notify
+    bounded_timeout = clamp_hook_timeout(timeout_s, DEFAULT_TIMEOUT_S)
+
     def notify(ev):
         body = event_json(ev)
 
         def run() -> None:
             try:
-                status, _ = _post(url, body, _headers(headers), timeout_s)
+                status, _ = _post(url, body, _headers(headers), bounded_timeout)
                 if status >= 400:
                     _log.info("http notifier answered %s: %s", status, url)
             except Exception as exc:  # noqa: BLE001
                 _log.warning("http notifier failed: %s: %s", url, exc)
 
-        threading.Thread(target=run, daemon=True).start()
+        submit_hook_notify(run, url)
     return notify
 
 
@@ -168,11 +171,9 @@ def make_prompt_gate(prompt: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> Calla
 def subscriber(entry: dict, kind: str, label: str = "hooks") -> tuple[str, Callable] | None:
     """``("gate" | "notify", function)`` for an ``http`` or ``prompt`` entry,
     ``None`` when the entry cannot subscribe to an event of ``kind``."""
+    from openprogram.runtime.events.shell_hooks import clamp_hook_timeout
     hook_type = entry.get("type")
-    try:
-        timeout = float(entry.get("timeout") or DEFAULT_TIMEOUT_S)
-    except (TypeError, ValueError):
-        timeout = DEFAULT_TIMEOUT_S
+    timeout = clamp_hook_timeout(entry.get("timeout"), DEFAULT_TIMEOUT_S)
     if kind == "transform":
         _log.warning("%s: a %s hook cannot rewrite a value, entry skipped", label, hook_type)
         return None

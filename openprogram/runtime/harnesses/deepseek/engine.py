@@ -570,21 +570,28 @@ class DshTurn:
         card = self.open_cards.get(str(call.get("toolCallId") or "")) or {}
         allow = {"outcome": {"outcome": "selected", "optionId": _option(params, "allow_once", "allow-once")}}
         reject = {"outcome": {"outcome": "selected", "optionId": _option(params, "reject_once", "reject-once")}}
-        from openprogram.runtime.permissions.modes import global_default_permission
-        if str(getattr(self.req, "permission_mode", None) or global_default_permission()) == "bypass":
+        # The request names its tool call; the card may not exist yet.
+        tool = str(call.get("title") or card.get("tool") or "tool")
+        arguments = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else _loads(card.get("input"))
+        kind = str(call.get("kind") or "")
+        from openprogram.runtime.harnesses.permissions import evaluate_harness_permission
+        verdict, _reason = evaluate_harness_permission(
+            self.req, tool=tool, arguments=arguments, kind=kind,
+        )
+        if verdict == "allow":
             self.server.respond(message["id"], allow)
+            return
+        if verdict == "deny":
+            self.server.respond(message["id"], reject)
             return
         from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from
         owner = live_owner_from(self.execution_context, self.req.session_id, self.harness_id)
         if owner is None:
             self.server.respond(message["id"], reject)
             return
-        # The request names its tool call; the card may not exist yet.
-        tool = str(call.get("title") or card.get("tool") or "tool")
-        arguments = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else _loads(card.get("input"))
         decision = ask_live_approval(
             owner, tool=tool, arguments=arguments, prompt=f"允许执行 {tool}？", detail="",
-            allowed_scopes=("once",), risk_level="high" if call.get("kind") == "execute" else "medium",
+            allowed_scopes=("once",), risk_level="high" if kind == "execute" else "medium",
             publish=self.on_event, cancel_event=self.cancel_event,
             ended=lambda server=self.server: server is None or not server.alive,
         )

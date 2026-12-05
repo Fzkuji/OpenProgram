@@ -60,8 +60,8 @@ class _Folded:
         self.run_rows: list | None = []
         self.rows_used_at = time.monotonic()
         self.started = False
-        #: Bytes the checkpoint this began from covers; None once the first read is done.
-        self.covered: int | None = None
+        #: Bytes the latest checkpoint covers.
+        self.covered: int = 0
 
 
 _folded: "OrderedDict[str, _Folded]" = OrderedDict()
@@ -159,10 +159,11 @@ def _caught_up(directory: Path) -> _Folded:
                 break
             records.extend(found)
         _apply(state, records)
-        covered, state.covered = state.covered, None
-        if covered is not None and sum(state.offsets.values()) - covered >= CHECKPOINT_AFTER_BYTES:
+        total_bytes = sum(state.offsets.values())
+        if state.run_rows is not None and total_bytes - state.covered >= CHECKPOINT_AFTER_BYTES:
             write_records_checkpoint(directory, state.offsets, state.inodes, state.damaged,
                                      state.files, state.run_rows)
+            state.covered = total_bytes
         return state
 
 

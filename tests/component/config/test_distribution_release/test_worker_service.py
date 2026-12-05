@@ -178,7 +178,9 @@ def test_launchd_unload_failure_preserves_the_service_plist(
 
 
 
-def test_launchd_worker_preserves_packaged_python_flags(monkeypatch) -> None:
+def test_launchd_worker_preserves_packaged_python_flags(monkeypatch, tmp_path) -> None:
+    import plistlib as _plistlib
+    from openprogram.host.system_access import macos_identity
     from openprogram.operations.worker import lifecycle
     from openprogram.operations.worker.services import launchd
 
@@ -191,7 +193,10 @@ def test_launchd_worker_preserves_packaged_python_flags(monkeypatch) -> None:
     flags.isolated, flags.dont_write_bytecode = 1, 1
     monkeypatch.setattr(lifecycle.sys, "flags", flags)
 
-    assert launchd._build_plist()["ProgramArguments"] == [
+    # Headless fallback (no desktop .app bundle): preserves inner python flags verbatim.
+    monkeypatch.setattr(macos_identity, "desktop_app_bundle", lambda *a, **kw: None)
+    plist = launchd._build_plist()
+    assert plist["ProgramArguments"] == [
         sys.executable,
         "-I",
         "-B",
@@ -201,7 +206,23 @@ def test_launchd_worker_preserves_packaged_python_flags(monkeypatch) -> None:
         "worker",
         "run",
     ]
-    assert "ProcessType" not in launchd._build_plist()
+    assert "ProcessType" not in plist
+
+    # With a desktop .app bundle present: wraps via ELECTRON_RUN_AS_NODE + AssociatedBundleIdentifiers.
+    fake_app = tmp_path / "OpenProgram.app"
+    (fake_app / "Contents" / "MacOS").mkdir(parents=True)
+    exe = fake_app / "Contents" / "MacOS" / "OpenProgram"
+    exe.write_text("")
+    (fake_app / "Contents" / "Info.plist").write_bytes(
+        _plistlib.dumps({"CFBundleIdentifier": "ai.openprogram.desktop", "CFBundleName": "OpenProgram"})
+    )
+    monkeypatch.setattr(macos_identity, "desktop_app_bundle", lambda *a, **kw: fake_app)
+    wrapped = launchd._build_plist()
+    assert wrapped["ProgramArguments"][:2] == [str(exe), "-e"]
+    assert wrapped["ProgramArguments"][3:] == ["--", sys.executable, "-I", "-B", "-u", "-m", "openprogram", "worker", "run"]
+    assert wrapped["EnvironmentVariables"]["ELECTRON_RUN_AS_NODE"] == "1"
+    assert wrapped["EnvironmentVariables"]["OPENPROGRAM_RESPONSIBLE_APP"] == str(fake_app)
+    assert wrapped["AssociatedBundleIdentifiers"] == ["ai.openprogram.desktop"]
 
 
 
@@ -276,8 +297,10 @@ def _managed_runtime(monkeypatch, root: Path):
 
 
 def test_a_managed_login_job_names_no_version_and_restarts_only_a_crash(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.host.system_access import macos_identity
     from openprogram.operations.worker.services import launchd
 
+    monkeypatch.setattr(macos_identity, "desktop_app_bundle", lambda *a, **kw: None)
     root = tmp_path / "runtime"
     layout = _managed_runtime(monkeypatch, root)
     plist_path = tmp_path / "ai.openprogram.worker.plist"
@@ -299,6 +322,20 @@ def test_a_managed_login_job_names_no_version_and_restarts_only_a_crash(tmp_path
     # A refresh that does not know the App keeps the one the job had.
     assert job["EnvironmentVariables"]["OPENPROGRAM_APP_PATH"] == "/Applications/OpenProgram.app/Contents/MacOS"
     assert job["KeepAlive"] == {"SuccessfulExit": False}
+
+    # With the desktop app present, login item still picks the unversioned launcher inside the desktop wrapper.
+    fake_app = tmp_path / "OpenProgram.app"
+    (fake_app / "Contents" / "MacOS").mkdir(parents=True)
+    desktop_exe = fake_app / "Contents" / "MacOS" / "OpenProgram"
+    desktop_exe.write_text("")
+    (fake_app / "Contents" / "Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": "ai.openprogram.desktop", "CFBundleName": "OpenProgram"})
+    )
+    monkeypatch.setattr(macos_identity, "desktop_app_bundle", lambda *a, **kw: fake_app)
+    wrapped = launchd._build_plist(environ)
+    assert wrapped["ProgramArguments"][0] == str(desktop_exe)
+    assert str(layout.launcher()) in wrapped["ProgramArguments"]
+    assert wrapped["AssociatedBundleIdentifiers"] == ["ai.openprogram.desktop"]
 
 
 def test_the_worker_refreshes_a_stale_login_job_without_starting_another(tmp_path: Path, monkeypatch) -> None:

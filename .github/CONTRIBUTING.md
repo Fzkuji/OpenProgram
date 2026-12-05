@@ -41,9 +41,12 @@ public APIs, installation profiles, and current capabilities.
    | `apps/desktop/` | `npm run check` |
    | `apps/web/` | `npm run check` |
 
-External-service tests under `tests/live/` are not part of ordinary pull
-request checks. Run them explicitly only with the required credentials and
-network access.
+External-service and real-provider functional tests under `tests/live/` are strictly excluded from offline pull-request checks, `affected_tests.py`, and remote CI / release packaging workflows (which run without API keys). Run them locally with the required credentials via the isolated runner:
+
+```bash
+uv run --locked --extra dev python -m scripts.testing.live_tests --list-providers
+uv run --locked --extra dev python -m scripts.testing.live_tests --suite core -s
+```
 
 Keep each pull request limited to one coherent change. Explain the user-visible
 behavior, verification performed, and any compatibility or migration impact.

@@ -69,6 +69,23 @@ def target(cmd: dict) -> tuple[str, dict] | None:
     return machine_id, sent
 
 
+def _claim_execution_refs(frame: dict, machine_id: str) -> None:
+    data = frame.get("data")
+    sources = [frame]
+    if isinstance(data, dict):
+        sources.append(data)
+        nested = data.get("execution")
+        if isinstance(nested, dict):
+            sources.append(nested)
+    for src in sources:
+        eid = src.get("execution_id")
+        if isinstance(eid, str) and eid:
+            links.claim_execution(eid, machine_id)
+        cid = src.get("command_id")
+        if isinstance(cid, str) and cid:
+            links.claim_command(cid, machine_id)
+
+
 class Upstream:
     """One page's connection to one remote machine's Worker."""
 
@@ -137,11 +154,12 @@ class Upstream:
         if session_id:
             owner = links.owner_of(session_id)
             if owner is None:
-                if _is_local(session_id):
+                if await asyncio.to_thread(_is_local, session_id):
                     return
                 links.claim(session_id, self.machine_id)
             elif owner != self.machine_id:
                 return
+        _claim_execution_refs(frame, self.machine_id)
         try:
             await self.page.send_text(text)
         except Exception:

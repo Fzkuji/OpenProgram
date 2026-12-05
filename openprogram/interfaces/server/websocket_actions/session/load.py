@@ -227,11 +227,13 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
     _running_branches = _s._running_branches(conv["id"])
     _stats, refresh_context_after_load = _context_stats_for_load(conv)
     from openprogram.programs.tools.planning.goal.presentation import history_projection
+    from .listing import build_session_row
     tree_data = {}  # tree Context retired — execution trace lives in SessionDB DAG nodes
     data = {
         "request_id": cmd.get("request_id"),
         "action": "load_session",
         "id": conv["id"],
+        "summary": build_session_row(session_id),
         "title": _db_sess.get("title", ""),
         "agent_id": _db_sess.get("agent_id"),
         "active_branch_id": _db_sess.get("active_branch_id"),

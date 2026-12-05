@@ -65,9 +65,14 @@ export function SelectionQuote({ sessionId }: { sessionId: string | null }) {
       const selected = window.getSelection();
       if (!selected || selected.isCollapsed || !selected.rangeCount) return hide();
       const element = (node: Node | null) => node instanceof Element ? node : node?.parentElement;
-      const start = element(selected.anchorNode)?.closest(".message-content");
-      const end = element(selected.focusNode)?.closest(".message-content");
-      if (!start || start !== end || !root.contains(start) || start.closest(".is-editing")) return hide();
+      const start = element(selected.anchorNode)?.closest(".message-content, .bot-bubble");
+      const end = element(selected.focusNode)?.closest(".message-content, .bot-bubble");
+      const sameScope = start && end && (
+        start === end
+        || (start.classList.contains("bot-bubble") && end.classList.contains("bot-bubble")
+          && start.closest(".bot-row") === end.closest(".bot-row"))
+      );
+      if (!sameScope || !root.contains(start) || start.closest(".is-editing")) return hide();
       const content = selected.toString().trim();
       if (!content) return hide();
       const rect = selected.getRangeAt(0).getBoundingClientRect();

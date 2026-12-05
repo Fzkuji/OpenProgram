@@ -7,9 +7,11 @@ change.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 TOKEN_CHANNEL_PLATFORMS = frozenset({"telegram", "discord", "slack"})
+_CHANNEL_PATH_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,7 +151,28 @@ def validate_channel_account_payload(
         )
     if not acct_id or not tok:
         raise ValueError("channel, account_id, and token are required")
+    if not _CHANNEL_PATH_ID.fullmatch(acct_id):
+        raise ValueError("invalid channel account id")
     return ch, acct_id, tok
+
+
+def validate_channel_account_credentials(
+    channel: Any,
+    account_id: Any,
+    token: Any,
+    app_token: Any = None,
+) -> tuple[str, str, dict[str, str]]:
+    """Validate channel account tokens and build credentials for storage."""
+    ch, acct_id, bot_tok = validate_channel_account_payload(channel, account_id, token)
+    creds: dict[str, str] = {"bot_token": bot_tok}
+    if ch == "slack":
+        app_tok = app_token.strip() if isinstance(app_token, str) else ""
+        if not app_tok:
+            raise ValueError(
+                "Slack requires both bot_token (xoxb-...) and app_token (xapp-...)"
+            )
+        creds["app_token"] = app_tok
+    return ch, acct_id, creds
 
 
 def validate_channel_binding_payload(

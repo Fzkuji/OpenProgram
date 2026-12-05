@@ -14,6 +14,7 @@ it does, asks the person its approvals and keeps the record.
 - **`archive_sync.py`** — Propagate OpenProgram archive/unarchive changes back to supported external harnesses
 - **`handoff.py`** — Which harness thread a turn continues, and the turns that thread has not seen
 - **`models.py`** — The outside agents installed on this computer, their sign-in and models (``GET /api/harnesses``)
+- **`permissions.py`** — Shared OpenProgram permission-mode and rule evaluation for external harnesses
 - **`thinking_effort.py`** — Thinking / reasoning-effort picker config + runtime apply helpers
 
 ## Sub-packages

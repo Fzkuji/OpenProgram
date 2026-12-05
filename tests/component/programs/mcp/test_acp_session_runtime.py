@@ -170,7 +170,7 @@ def test_tools_run_in_the_cwd_the_client_gave(tmp_db, provider, client, tmp_path
          ("bash", {"command": "pwd"})],
         "done",
     ])
-    c = client()
+    c = client(permission_mode="bypass")
     sid = _new_session(c, project)
 
     assert _prompt(c, sid, "write the file")["stopReason"] == "end_turn"
@@ -182,7 +182,7 @@ def test_tools_run_in_the_cwd_the_client_gave(tmp_db, provider, client, tmp_path
 
 def test_a_model_error_answers_the_prompt_with_an_error(tmp_db, provider, client, tmp_path):
     provider(["error"])
-    c = client()
+    c = client(permission_mode="bypass")
     sid = _new_session(c, tmp_path)
 
     with pytest.raises(AssertionError, match="upstream 500: overloaded"):
@@ -191,7 +191,7 @@ def test_a_model_error_answers_the_prompt_with_an_error(tmp_db, provider, client
 
 def test_cancel_aborts_the_model_request_in_flight(tmp_db, provider, client, tmp_path):
     fake = provider(["hang", "should never be asked"])
-    c = client()
+    c = client(permission_mode="bypass")
     sid = _new_session(c, tmp_path)
     result: dict = {}
 
@@ -338,7 +338,7 @@ def test_a_thread_never_prompted_leaves_the_folder_alone(tmp_db, provider, clien
     project = tmp_path / "untouched"
     project.mkdir()
     provider(["done"])
-    c = client()
+    c = client(permission_mode="bypass")
     sid = _new_session(c, project)
 
     assert list(project.iterdir()) == []

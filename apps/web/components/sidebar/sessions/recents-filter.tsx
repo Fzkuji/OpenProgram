@@ -34,6 +34,7 @@ import {
   type AnimatedNavIconHandle,
   GalleryVerticalEndIcon,
 } from "@/components/animated-icons";
+import { HEADER_ACTION_BUTTON } from "./activity-header";
 import {
   useRecentsView,
   setRecentsView,
@@ -42,6 +43,7 @@ import {
   type RecentsGroupBy,
   type RecentsSort,
   type RecentsActivity,
+  type RecentsSource,
 } from "@/lib/prefs/recents-view";
 import { MenuCheck } from "@/components/ui/menu/menu-check";
 
@@ -64,25 +66,36 @@ const rowCls =
   " data-[state=open]:text-text-bright data-[highlighted]:bg-accent" +
   " data-[highlighted]:text-text-bright";
 
-export function RecentsFilter({projects = []}: {projects?: readonly {id:string;name:string}[]} = {}) {
+export function RecentsFilter({
+  projects = [],
+  onCollapseAllProjects,
+  onExpandRecentProjects,
+  onArchiveOldChats,
+}: {
+  projects?: readonly { id: string; name: string }[];
+  onCollapseAllProjects?: () => void;
+  onExpandRecentProjects?: () => void;
+  onArchiveOldChats?: () => void;
+} = {}) {
   const { t, text } = useTranslation();
   const view = useRecentsView();
   const [open, setOpen] = useState(false);
   const filterIconRef = useRef<AnimatedNavIconHandle>(null);
 
   const conversations = useSessionStore((s) => s.conversations);
+  const storeArchivedCount = useSessionStore((s) => s.archivedCount);
+  const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
   const projectOptions = useMemo<[string, string][]>(() => [
     ["all", t("sidebar.all_projects")],
     ...projects.map(p=>[p.id,p.name] as [string,string]).sort((a,b)=>a[1].localeCompare(b[1])),
   ], [projects, t]);
 
-  const archivedCount = useMemo(
-    () =>
-      Object.values(conversations || {}).filter(
-        (c) => (c as { archived?: boolean }).archived,
-      ).length,
-    [conversations],
-  );
+  const archivedCount = useMemo(() => {
+    const loaded = Object.values(conversations || {}).filter(
+      (c) => (c as { archived?: boolean }).archived,
+    ).length;
+    return archivedLoaded ? loaded : Math.max(storeArchivedCount, loaded);
+  }, [conversations, storeArchivedCount, archivedLoaded]);
 
   // A filter that hides conversations lights the trigger so it is visible
   // without opening the menu. Grouping and sort order only arrange the list,
@@ -90,7 +103,7 @@ export function RecentsFilter({projects = []}: {projects?: readonly {id:string;n
   const active =
     view.status !== DEFAULT_RECENTS_VIEW.status ||
     view.project !== DEFAULT_RECENTS_VIEW.project ||
-    view.environment !== DEFAULT_RECENTS_VIEW.environment ||
+    view.source !== DEFAULT_RECENTS_VIEW.source ||
     view.lastActivity !== DEFAULT_RECENTS_VIEW.lastActivity;
 
   return (
@@ -104,15 +117,14 @@ export function RecentsFilter({projects = []}: {projects?: readonly {id:string;n
           onMouseEnter={() => filterIconRef.current?.startAnimation?.()}
           onMouseLeave={() => filterIconRef.current?.stopAnimation?.()}
           className={
-            "flex size-(--ui-button-h-xs) items-center justify-center rounded-sm" +
-            " transition-colors hover:bg-bg-hover outline-none " +
+            HEADER_ACTION_BUTTON +
             // Stay lit while the menu is open — driven off the component's
             // own `open` state (reliable base utilities) rather than a
             // data-[state] Tailwind variant, which didn't generate here.
-            (open ? "bg-bg-hover " : "") +
+            (open ? " bg-bg-hover" : "") +
             (open || active
-              ? "text-text-secondary"
-              : "text-text-muted")
+              ? " text-text-secondary"
+              : " text-text-muted")
           }
         >
           <GalleryVerticalEndIcon ref={filterIconRef} size={20} />
@@ -143,11 +155,16 @@ export function RecentsFilter({projects = []}: {projects?: readonly {id:string;n
             options={projectOptions}
             onPick={(project) => setRecentsView({ project })}
           />
-          <Row<string>
-            label={t("sidebar.environment")}
-            value={view.environment}
-            options={[["all", t("sidebar.filter_all")]]}
-            onPick={(environment) => setRecentsView({ environment })}
+          <Row<RecentsSource>
+            label={text("Source", "来源")}
+            value={view.source}
+            options={[
+              ["all", t("sidebar.filter_all")],
+              ["openprogram", "OpenProgram"],
+              ["external", text("External agents", "外部 Agent")],
+              ["channel", text("Channels", "消息渠道")],
+            ]}
+            onPick={(source) => setRecentsView({ source })}
           />
           <Row<RecentsActivity>
             label={t("sidebar.last_activity")}
@@ -198,6 +215,29 @@ export function RecentsFilter({projects = []}: {projects?: readonly {id:string;n
             options={[["recency", text("Recent activity first", "最近活动优先")], ["oldest", text("Oldest activity first", "最早活动优先")], ["name", text("Name", "名称")], ["manual", text("Manual", "手动")]]}
             onPick={(projectSort) => setRecentsView({ projectSort })}
           /> : null}
+          {view.groupBy === "project" && (onCollapseAllProjects || onExpandRecentProjects) ? (
+            <>
+              <DM.Separator className={MENU_SEPARATOR} />
+              {onExpandRecentProjects ? (
+                <DM.Item onSelect={onExpandRecentProjects} className={rowCls}>
+                  <span className="flex-1 text-left">{text("Expand recent projects", "仅展开近期活跃项目")}</span>
+                </DM.Item>
+              ) : null}
+              {onCollapseAllProjects ? (
+                <DM.Item onSelect={onCollapseAllProjects} className={rowCls}>
+                  <span className="flex-1 text-left">{text("Collapse all projects", "折叠全部项目")}</span>
+                </DM.Item>
+              ) : null}
+            </>
+          ) : null}
+          {onArchiveOldChats ? (
+            <>
+              <DM.Separator className={MENU_SEPARATOR} />
+              <DM.Item onSelect={onArchiveOldChats} className={rowCls}>
+                <span className="flex-1 text-left">{text("Archive old chats…", "归档旧会话…")}</span>
+              </DM.Item>
+            </>
+          ) : null}
         </DM.Content>
       </DM.Portal>
     </DM.Root>

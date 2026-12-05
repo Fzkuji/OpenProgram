@@ -108,10 +108,25 @@ type sidecar struct {
 	lc      *local.Client
 	handler http.Handler
 
+	mu        sync.Mutex
 	browseURL string // the last login link the backend asked to open
 	enableURL string // the admin link that turns on HTTPS and Funnel
 	serving   *http.Server
+	listener  net.Listener
 	address   string
+}
+
+func (s *sidecar) stopServing() {
+	s.mu.Lock()
+	server, ln := s.serving, s.listener
+	s.serving, s.listener = nil, nil
+	s.mu.Unlock()
+	if server != nil {
+		_ = server.Close()
+	}
+	if ln != nil {
+		_ = ln.Close()
+	}
 }
 
 // step looks at the backend once and moves toward serving.
@@ -125,6 +140,7 @@ func (s *sidecar) step(ctx context.Context) {
 	}
 	switch st.BackendState {
 	case ipn.NeedsLogin.String():
+		s.stopServing()
 		link := st.AuthURL
 		if link == "" {
 			link = s.browseURL
@@ -135,11 +151,16 @@ func (s *sidecar) step(ctx context.Context) {
 		}
 		emit(map[string]string{"state": "needs_login", "login_url": link})
 	case ipn.NeedsMachineAuth.String():
+		s.stopServing()
 		emit(map[string]string{"state": "needs_login", "login_url": "https://login.tailscale.com/admin/machines",
 			"message": "An admin of this tailnet has to approve this computer."})
 	case ipn.Running.String():
-		if s.serving != nil {
-			emit(map[string]string{"state": "running", "url": s.address})
+		s.mu.Lock()
+		active := s.serving != nil
+		addr := s.address
+		s.mu.Unlock()
+		if active {
+			emit(map[string]string{"state": "running", "url": addr})
 			return
 		}
 		if err := ipn.CheckFunnelAccess(funnelPort, st.Self); err != nil || len(st.CertDomains) == 0 {
@@ -148,6 +169,7 @@ func (s *sidecar) step(ctx context.Context) {
 		}
 		s.serve(st.CertDomains[0])
 	default:
+		s.stopServing()
 		emit(map[string]string{"state": "starting"})
 	}
 }
@@ -180,15 +202,29 @@ func (s *sidecar) serve(domain string) {
 		fail(err.Error())
 		return
 	}
-	s.address = "https://" + strings.TrimSuffix(domain, ".")
-	s.serving = &http.Server{Handler: s.handler, ReadHeaderTimeout: 30 * time.Second,
+	address := "https://" + strings.TrimSuffix(domain, ".")
+	server := &http.Server{Handler: s.handler, ReadHeaderTimeout: 30 * time.Second,
 		ErrorLog: log.New(io.Discard, "", 0)}
-	go func(server *http.Server) {
-		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	s.mu.Lock()
+	s.address = address
+	s.serving = server
+	s.listener = listener
+	s.mu.Unlock()
+	go func(srv *http.Server, ln net.Listener) {
+		defer func() {
+			s.mu.Lock()
+			if s.serving == srv {
+				s.serving = nil
+				s.listener = nil
+			}
+			s.mu.Unlock()
+			_ = ln.Close()
+		}()
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			fail(err.Error())
 		}
-	}(s.serving)
-	emit(map[string]string{"state": "running", "url": s.address})
+	}(server, listener)
+	emit(map[string]string{"state": "running", "url": address})
 }
 
 func run(ctx context.Context, stateDir, hostname string, target *url.URL, verbose bool) error {

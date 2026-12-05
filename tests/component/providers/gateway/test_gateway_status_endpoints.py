@@ -45,7 +45,7 @@ def client(provider, ledger) -> Iterator[TestClient]:  # noqa: F811
     from openprogram.interfaces.server.routes import gateway
     app = FastAPI()
     gateway.register(app)
-    with TestClient(app, client=("127.0.0.1", 50000)) as test_client:
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as test_client:
         yield test_client
 
 

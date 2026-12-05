@@ -111,12 +111,14 @@ export const FileTree = memo(function FileTree({
   projectId,
   headerExtra,
   central = false,
+  onOpenFile,
 }: {
   projectId: string;
   central?: boolean;
   /** Slot rendered before the filter input (the right sidebar puts
    *  its collapse toggle here so header stays a single row). */
   headerExtra?: React.ReactNode;
+  onOpenFile?: (path: string) => void;
 }) {
   const { text } = useTranslation();
   const openFileTab = useCenterTabs((s) => s.openFileTab);
@@ -148,6 +150,10 @@ export const FileTree = memo(function FileTree({
     });
   };
   const openFile = (path: string) => {
+    if (onOpenFile) {
+      onOpenFile(path);
+      return;
+    }
     recordNavigation(path, "file");
     // Preserve the conversation route: changing it reactivates its session tab.
     const pathname = typeof window === "undefined" ? "" : window.location?.pathname ?? "";

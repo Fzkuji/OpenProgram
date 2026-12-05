@@ -97,7 +97,14 @@ def test_linux_is_not_granted_from_display(monkeypatch):
     monkeypatch.delenv('WAYLAND_DISPLAY', raising=False)
     assert system_access.report()['capabilities'][0]['status'] == 'unavailable'
     monkeypatch.setenv('DISPLAY', ':0')
-    assert system_access.report()['capabilities'][0]['status'] == 'unknown'
+    monkeypatch.setattr(system_access.shutil, 'which', lambda name: None)
+    monkeypatch.setattr(system_access.importlib.util, 'find_spec', lambda name: None)
+    row = system_access.report()['capabilities'][0]
+    assert row['status'] == 'unavailable'
+    assert 'xdotool' in row['detail']
+    monkeypatch.setattr(system_access.shutil, 'which', lambda name: f'/usr/bin/{name}')
+    monkeypatch.setattr(system_access.importlib.util, 'find_spec', lambda name: object())
+    assert system_access.report()['capabilities'][0]['status'] == 'granted'
     monkeypatch.setenv('WAYLAND_DISPLAY', 'wayland-0')
     assert system_access.report()['capabilities'][0]['status'] == 'unsupported'
 
@@ -319,3 +326,61 @@ def test_desktop_grants_found_once_are_not_probed_again_under_the_same_record(mo
     assert system_access.access_manifest_for_tool('computer_use', call, set()) is None
     assert system_access.access_manifest_for_tool('computer_use', call) is None
     assert len(probes) == 5
+
+
+def test_windows_privacy_status_and_setup_rows(monkeypatch):
+    monkeypatch.setattr(system_access.platform, 'system', lambda: 'Windows')
+    monkeypatch.setattr(system_access, '_windows_desktop_status', lambda: (
+        'granted', 'Interactive Windows desktop and UI Automation are available.', 'Desktop ready.',
+    ))
+    values = {
+        r'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone': 'Allow',
+        r'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged': None,
+        r'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam': 'Allow',
+        r'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged': 'Deny',
+    }
+    monkeypatch.setitem(sys.modules, 'winreg', SimpleNamespace(HKEY_CURRENT_USER=1))
+    monkeypatch.setattr(system_access, '_read_winreg_value', lambda _mod, subkey: values.get(subkey))
+
+    rep = system_access.report()
+    rows = {row['id']: row for row in rep['capabilities']}
+    assert rows['desktop_session']['status'] == 'granted'
+    assert rows['microphone']['status'] == 'granted'
+    assert rows['microphone']['request_mode'] == 'settings'
+    assert rows['microphone']['settings_url'] == 'ms-settings:privacy-microphone'
+    assert rows['camera']['status'] == 'not_granted'
+    assert rows['camera']['settings_url'] == 'ms-settings:privacy-webcam'
+
+    opened = []
+    monkeypatch.setattr(system_access, '_open_settings', lambda cap, **kw: opened.append((cap, kw)) or True)
+    cam_req = system_access.request_access('camera', open_settings=True)
+    assert cam_req['settings_opened'] is True
+    assert opened == [('camera', {'settings_url': 'ms-settings:privacy-webcam'})]
+
+    setup = system_access.setup_all_access()
+    assert setup['status'] == 'partial'
+    assert 'camera' in setup['remaining_capabilities']
+
+
+def test_linux_media_status_probes(monkeypatch):
+    monkeypatch.setattr(system_access.platform, 'system', lambda: 'Linux')
+    monkeypatch.setenv('DISPLAY', ':0')
+    monkeypatch.delenv('WAYLAND_DISPLAY', raising=False)
+    monkeypatch.setattr(system_access.shutil, 'which', lambda name: None)
+    monkeypatch.setattr(system_access.importlib.util, 'find_spec', lambda name: None)
+
+    orig_is_dir = system_access.Path.is_dir
+    orig_glob = system_access.Path.glob
+    monkeypatch.setattr(system_access.Path, 'is_dir', lambda self: False if str(self) == '/dev/snd' else orig_is_dir(self))
+    monkeypatch.setattr(system_access.Path, 'glob', lambda self, pat: [] if str(self) == '/dev' else list(orig_glob(self, pat)))
+
+    rows = {row['id']: row for row in system_access.report()['capabilities']}
+    assert rows['microphone']['status'] == 'unavailable'
+    assert rows['camera']['status'] == 'unavailable'
+
+    monkeypatch.setattr(system_access.shutil, 'which', lambda name: '/usr/bin/pactl' if name == 'pactl' else None)
+    monkeypatch.setattr(system_access.Path, 'glob', lambda self, pat: [system_access.Path('/dev/video0')] if str(self) == '/dev' else [])
+    rows = {row['id']: row for row in system_access.report()['capabilities']}
+    assert rows['microphone']['status'] == 'granted'
+    assert rows['camera']['status'] == 'granted'
+

@@ -148,12 +148,21 @@ export function revealForFind(messageId: string): boolean {
 
 /** Cmd/Ctrl+F belongs to the chat only while the chat is showing and focus
  *  is not in something with its own find (web page, terminal, editor). */
-export function chatOwnsFind(target: EventTarget | null, chatArea: Element | null): boolean {
+export function chatOwnsFind(
+  target: EventTarget | null,
+  chatArea: Element | null,
+  host: Element | null = null,
+): boolean {
   if (!chatArea) return false;
   const check = (chatArea as Element & { checkVisibility?: () => boolean }).checkVisibility;
   if (typeof check === "function" && !check.call(chatArea)) return false;
   const el = target && typeof (target as Element).closest === "function" ? target as Element : null;
   if (!el) return true;
+  if (host) {
+    if (!host.contains(el)) return false;
+    const editor = el.closest(".xterm, .cm-editor, .monaco-editor");
+    return !editor || (editor.matches(".cm-editor") && !!editor.closest(".inputArea, .peer-session-composer-host"));
+  }
   const owner = el.closest(".xterm, .cm-editor, .monaco-editor, .peer-session-pane");
   // The composer is a CodeMirror editor without a find of its own.
   return !owner || (owner.matches(".cm-editor") && !!owner.closest("#chatView"));

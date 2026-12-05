@@ -34,7 +34,7 @@ CPU_THROTTLE = 4
 VIEWPORT = {"width": 1512, "height": 900}
 CHROMIUM_ARGS = ["--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests,"
                  "PrivateNetworkAccessSendPreflights", "--js-flags=--expose-gc"]
-SETTINGS_TABS = ["general", "features", "appearance", "providers", "usage", "memory", "machines", "versions",
+SETTINGS_TABS = ["general", "permissions", "features", "appearance", "providers", "usage", "memory", "machines", "versions",
                  "browser", "channels", "harnesses", "import", "keyboard", "search", "voice"]
 # Shell routes opened by the route scenarios; Settings and the chat have their own.
 PAGE_ROUTES = ["agents", "applications", "chats", "functions", "history", "mcp", "memory", "pending",

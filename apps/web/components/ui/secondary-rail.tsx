@@ -23,6 +23,7 @@
  */
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import {
   createContext,
   forwardRef,
@@ -94,6 +95,11 @@ export function railChosenFrom(): string | null {
   return chosenFrom;
 }
 
+/** A row chosen on a phone's list page that leads to another address: the
+ *  rail turns to its content once the address is there, so the content
+ *  page never shows the page the list was on while the new one loads. */
+let chosenRow: { railKey: string; path: string } | null = null;
+
 /** Every rail back on its list: the phone app does this when its history
  *  goes back, since a list's content page came from its list. */
 export function reopenRails(): void {
@@ -121,6 +127,12 @@ export function useRailOpen(railKey: string | undefined): [boolean, () => void] 
     query.addEventListener("change", onChange);
     return () => query.removeEventListener("change", onChange);
   }, [railKey]);
+  const pathname = usePathname();
+  useLayoutEffect(() => {
+    if (!railKey || chosenRow?.railKey !== railKey || chosenRow.path !== pathname) return;
+    chosenRow = null;
+    publish(railKey, false, false);
+  }, [railKey, pathname]);
   // A phone's list page and content page are not a choice to keep.
   const toggle = () => { if (railKey) publish(railKey, !(openByKey.get(railKey) ?? true), !isPhoneViewport()); };
   return [railKey ? open : true, toggle];
@@ -332,6 +344,11 @@ export function RailItem({
   const choose = () => {
     if (!railKey || !isPhoneViewport()) return;
     chosenFrom = window.location.pathname + window.location.search;
+    const path = href ? new URL(href, window.location.href).pathname : null;
+    if (path && path !== window.location.pathname) {
+      chosenRow = { railKey, path };
+      return;
+    }
     publish(railKey, false, false);
   };
   const classes = cn(

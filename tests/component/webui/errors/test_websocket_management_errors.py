@@ -143,7 +143,7 @@ def _assert_operation_error_data(
         (
             "openprogram.interfaces.channels.bindings",
             "add",
-            {"action": "add_binding", "agent_id": "agent-1"},
+            {"action": "add_binding", "agent_id": "agent-1", "channel": "telegram"},
             "channel",
         ),
         (
@@ -200,7 +200,11 @@ def test_management_storage_failure_is_explicit_and_connection_continues(
     def fail(*args, **kwargs):
         raise RuntimeError(secret)
 
-    monkeypatch.setattr(importlib.import_module(module_name), attribute, fail)
+    mod = importlib.import_module(module_name)
+    if command.get("action") == "delete_agent":
+        from types import SimpleNamespace
+        monkeypatch.setattr(mod, "get", lambda _agent_id: SimpleNamespace(id="agent-1", default=False))
+    monkeypatch.setattr(mod, attribute, fail)
     request = {
         **command,
         "session_id": "session-1",

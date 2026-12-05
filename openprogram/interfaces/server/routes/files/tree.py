@@ -128,36 +128,38 @@ def register(app):
         from openprogram.state.memory.tool_names import MEMORY_TOOL_NAMES
         from openprogram.programs.tools.disabled import read_disabled_tools
         disabled = read_disabled_tools()
+        _TOOL_MODULE_GROUPS = (
+            ("openprogram.programs.tools.files.worktree", "worktree"),
+            ("openprogram.programs.tools.files", "file"),
+            ("openprogram.programs.tools.knowledge.memory", "memory"),
+            ("openprogram.programs.tools.knowledge", "agents"),
+            ("openprogram.programs.tools.web", "web"),
+            ("openprogram.programs.tools.planning", "planning"),
+            ("openprogram.programs.tools.agents", "agents"),
+            ("openprogram.programs.tools.jobs", "jobs"),
+            ("openprogram.programs.tools.code", "code"),
+            ("openprogram.programs.tools.runtime.mcp_meta", "mcp"),
+            ("openprogram.programs.tools.runtime", "runtime"),
+            ("openprogram.programs.tools.system", "runtime"),
+            ("openprogram.programs.tools.interaction", "interaction"),
+            ("openprogram.programs.tools.computer_use", "interaction"),
+        )
         _TOOL_GROUPS = {
-            "bash": "file", "read": "file", "write": "file", "edit": "file",
-            "glob": "file", "grep": "file", "list": "file",
-            "apply_patch": "file", "process": "file",
-            # Read from the bundle so a renamed memory tool lands in its
-            # group rather than falling out of the grouping entirely.
-            **{name: "memory" for name in MEMORY_TOOL_NAMES},
-            "web_search": "web", "web_fetch": "web",
-            "pdf": "web", "image_analyze": "web", "image_generate": "web",
-            "enter_plan_mode": "planning", "exit_plan_mode": "planning",
-            "task_start": "planning",
-            "task_step": "planning", "task_list": "planning",
-            "agent": "agents", "archive_agent": "agents",
-            "list_agents": "agents", "read_conversation": "agents",
-            "send_message": "agents", "mixture_of_agents": "agents",
-            "cron": "jobs", "scheduler": "jobs", "list_jobs": "jobs",
-            "job_output": "jobs",
-            "execute_code": "code", "lsp_definition": "code",
-            "lsp_diagnostics": "code", "lsp_references": "code",
-            "semble_find_related": "code", "semble_search": "code",
-            "list_mcp_prompts": "mcp", "get_mcp_prompt": "mcp",
-            "list_mcp_resources": "mcp", "read_mcp_resource": "mcp",
             "tool_search": "mcp",
-            "worktree_create": "worktree", "worktree_merge": "worktree",
-            "worktree_discard": "worktree", "worktree_list": "worktree",
-            "worktree_keep": "worktree",
-            "ask_user_question": "interaction", "canvas": "interaction",
-            "send_file": "interaction",
-            "program": "runtime", "skill": "runtime",
+            "mixture_of_agents": "agents",
         }
+
+        def _tool_group(tool) -> str:
+            if getattr(tool, "_mcp_server", None):
+                return "connected"
+            if tool.name in MEMORY_TOOL_NAMES:
+                return "memory"
+            mod = str(getattr(tool, "_source_module", "") or "")
+            for prefix, grp in _TOOL_MODULE_GROUPS:
+                if mod == prefix or mod.startswith(prefix + "."):
+                    return grp
+            return _TOOL_GROUPS.get(tool.name, "other")
+
         out = []
         for t in agent_tools(toolset="full", include_disabled=True):
             if getattr(t, "_is_agent_method", False):
@@ -168,7 +170,7 @@ def register(app):
                 "name": t.name,
                 "description": desc,
                 "disabled": t.name in disabled,
-                "group": "connected" if mcp_server else _TOOL_GROUPS.get(t.name, "other"),
+                "group": _tool_group(t),
                 "source": "mcp" if mcp_server else "builtin",
                 "server": mcp_server,
             })

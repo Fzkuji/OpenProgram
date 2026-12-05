@@ -131,7 +131,7 @@ def test_channel_delete_reports_failure_when_files_survive(
     folder = tmp_path / "channels" / "slack" / "accounts" / "acct"
     folder.mkdir(parents=True)
     (folder / "credentials.json").write_text('{"token": "xoxb-real"}')
-    monkeypatch.setattr(accounts, "account_dir", lambda c, a: folder)
+    monkeypatch.setattr(accounts, "_account_path", lambda c, a: folder)
 
     original_rmtree = shutil.rmtree
 
@@ -156,7 +156,7 @@ def test_channel_delete_succeeds_and_verifies_absence(
     folder = tmp_path / "channels" / "slack" / "accounts" / "acct"
     folder.mkdir(parents=True)
     (folder / "credentials.json").write_text('{"token": "xoxb-real"}')
-    monkeypatch.setattr(accounts, "account_dir", lambda c, a: folder)
+    monkeypatch.setattr(accounts, "_account_path", lambda c, a: folder)
 
     accounts.delete("slack", "acct")
 
@@ -169,7 +169,7 @@ def test_channel_delete_is_idempotent_when_already_absent(
     from openprogram.interfaces.channels import accounts
 
     folder = tmp_path / "channels" / "slack" / "accounts" / "gone"
-    monkeypatch.setattr(accounts, "account_dir", lambda c, a: folder)
+    monkeypatch.setattr(accounts, "_account_path", lambda c, a: folder)
 
     accounts.delete("slack", "gone")  # absence is the goal, not an error
 
@@ -234,7 +234,7 @@ def test_channel_delete_surfaces_the_underlying_error(
     folder = tmp_path / "accounts" / "acct"
     folder.mkdir(parents=True)
     (folder / "credentials.json").write_text('{"token": "xoxb-real"}')
-    monkeypatch.setattr(accounts, "account_dir", lambda c, a: folder)
+    monkeypatch.setattr(accounts, "_account_path", lambda c, a: folder)
 
     original_rmtree = shutil.rmtree
 

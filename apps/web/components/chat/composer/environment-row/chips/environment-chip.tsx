@@ -44,9 +44,11 @@ import { MenuCheck } from "@/components/ui/menu/menu-check";
 export function EnvironmentChip() {
   const { text } = useTranslation();
   const project = useChatProject();
-  const machines = useMachines((s) => s.items);
-  const loaded = useMachines((s) => s.loaded);
-  const statusBadge = useSessionStore((s) => s.statusBadge);
+  const envId = projectMachineId(project);
+  const env = useMachines((s) => findMachine(s.items, envId));
+  const missingEnv = useMachines((s) => !findMachine(s.items, envId) && s.loaded);
+  const statusWarn = useSessionStore((s) => s.statusBadge.tone === "warn");
+  const statusPaused = useSessionStore((s) => Boolean(s.statusBadge.paused));
   const machineName = useMachineName();
   const [open, setOpen] = useState(false);
 
@@ -60,8 +62,6 @@ export function EnvironmentChip() {
     return () => window.removeEventListener("topbar-close-menus", close);
   }, []);
 
-  const envId = projectMachineId(project);
-  const env = findMachine(machines, envId);
   const label = machineName(env, envId);
   const projectName = project?.name ?? "";
   const setBy = text(`Set by project ${projectName}`, `由项目 ${projectName} 决定`);
@@ -69,13 +69,13 @@ export function EnvironmentChip() {
   // The link to the worker reconnects by itself; the chip does not narrate
   // it. Only what the user can act on colours the icon.
   const iconColor =
-    !env && loaded
+    missingEnv
       ? "var(--accent-red)"
-      : statusBadge.paused || statusBadge.tone === "warn"
+      : statusPaused || statusWarn
         ? "var(--accent-yellow)"
         : undefined;
 
-  const connection = statusBadge.paused ? text("Paused.", "已暂停。") : "";
+  const connection = statusPaused ? text("Paused.", "已暂停。") : "";
   const where = env && env.id !== LOCAL_ID ? env.connection?.where ?? "" : "";
   const detail = [
     where,

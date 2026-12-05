@@ -14,6 +14,14 @@ import threading
 _log = logging.getLogger(__name__)
 
 
+def _require_local_ws(ws) -> bool:
+    """Allow local loopback sockets (or in-process unit fakes lacking .client)."""
+    if getattr(ws, "client", None) is None:
+        return True
+    from openprogram.interfaces.server.owner_auth import is_local_loopback_request
+    return is_local_loopback_request(ws)
+
+
 async def handle_list_channel_accounts(ws, cmd: dict):
     from openprogram.interfaces.channels import accounts as _acc
     rows = [
@@ -33,6 +41,12 @@ async def handle_list_channel_accounts(ws, cmd: dict):
 
 async def handle_start_channel_login(ws, cmd: dict):
     """QR-based login (wechat only) — spawns iLink flow on worker thread."""
+    if not _require_local_ws(ws):
+        await ws.send_text(json.dumps({
+            "type": "error",
+            "data": {"message": "channel management requires a local owner connection"},
+        }))
+        return
     ch = (cmd.get("channel") or "").strip().lower()
     acct_id = (cmd.get("account_id") or "default").strip()
     if ch != "wechat":
@@ -45,20 +59,22 @@ async def handle_start_channel_login(ws, cmd: dict):
         return
     target_loop = asyncio.get_running_loop()
     target_ws = ws
+    stop_event = threading.Event()
 
     def _push(env: dict) -> None:
+        safe_env = {k: v for k, v in env.items() if k != "credentials"}
         env_full = {"type": "qr_login",
                      "data": {"channel": ch,
                                "account_id": acct_id,
-                               **env}}
+                               **safe_env}}
         payload = json.dumps(env_full, default=str)
 
         async def _send():
             try:
                 await target_ws.send_text(payload)
             except Exception:
-                # The requesting socket closed; the login flow continues
-                # without it.
+                # Socket closed: stop background QR polling instead of leaking the thread.
+                stop_event.set()
                 _log.debug("qr_login frame not delivered for %s", ch, exc_info=True)
 
         target_loop.call_soon_threadsafe(
@@ -69,7 +85,7 @@ async def handle_start_channel_login(ws, cmd: dict):
             from openprogram.interfaces.channels.implementations.wechat import (
                 login_account_event_driven,
             )
-            login_account_event_driven(acct_id, _push)
+            login_account_event_driven(acct_id, _push, stop_event=stop_event)
         except Exception as e:
             _push({"phase": "error",
                     "message": f"{type(e).__name__}: {e}"})
@@ -79,14 +95,20 @@ async def handle_start_channel_login(ws, cmd: dict):
 
 async def handle_add_channel_account(ws, cmd: dict):
     """Token-based registration for discord / telegram / slack."""
+    if not _require_local_ws(ws):
+        await ws.send_text(json.dumps({
+            "type": "channel_account_added",
+            "data": {"ok": False, "error": "channel management requires a local owner connection"},
+        }))
+        return
     from openprogram.interfaces.channels import accounts as _acc
     from openprogram.interfaces.server.request_validation import (
-        validate_channel_account_payload,
+        validate_channel_account_credentials,
     )
 
     try:
-        ch, acct_id, token = validate_channel_account_payload(
-            cmd.get("channel"), cmd.get("account_id"), cmd.get("token"),
+        ch, acct_id, creds = validate_channel_account_credentials(
+            cmd.get("channel"), cmd.get("account_id"), cmd.get("token"), cmd.get("app_token"),
         )
     except ValueError as exc:
         await ws.send_text(json.dumps({
@@ -99,7 +121,6 @@ async def handle_add_channel_account(ws, cmd: dict):
     except ValueError:
         # already exists — fall through to credential update
         pass
-    creds = {"bot_token": token}
     _acc.save_credentials(ch, acct_id, creds)
     await ws.send_text(json.dumps({
         "type": "channel_account_added",
@@ -113,6 +134,12 @@ async def handle_remove_channel_account(ws, cmd: dict):
     复用 CLI ``openprogram channels accounts rm`` 的逻辑: 先删此 account
     的所有 bindings (避免悬垂路由规则), 再删 account 凭据本身.
     """
+    if not _require_local_ws(ws):
+        await ws.send_text(json.dumps({
+            "type": "channel_account_removed",
+            "data": {"ok": False, "error": "channel management requires a local owner connection"},
+        }))
+        return
     from openprogram.interfaces.channels import accounts as _acc
     from openprogram.interfaces.channels import bindings as _bindings_mod
     ch = (cmd.get("channel") or "").strip().lower()
@@ -123,8 +150,15 @@ async def handle_remove_channel_account(ws, cmd: dict):
             "data": {"ok": False, "error": "channel/account_id required"},
         }))
         return
-    _bindings_mod.remove_for_account(ch, acct_id)
-    _acc.delete(ch, acct_id)
+    try:
+        _bindings_mod.remove_for_account(ch, acct_id)
+        _acc.delete(ch, acct_id)
+    except ValueError as exc:
+        await ws.send_text(json.dumps({
+            "type": "channel_account_removed",
+            "data": {"ok": False, "error": str(exc)},
+        }))
+        return
     await ws.send_text(json.dumps({
         "type": "channel_account_removed",
         "data": {"ok": True, "channel": ch, "account_id": acct_id},
@@ -140,6 +174,12 @@ async def handle_list_channel_bindings(ws, cmd: dict):
 
 
 async def handle_add_binding(ws, cmd: dict):
+    if not _require_local_ws(ws):
+        await ws.send_text(json.dumps({
+            "type": "error",
+            "data": {"message": "channel management requires a local owner connection"},
+        }))
+        return
     from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.channels import bindings as _bindings_mod
     from openprogram.interfaces.server.request_validation import (
@@ -171,6 +211,12 @@ async def handle_add_binding(ws, cmd: dict):
 
 
 async def handle_remove_binding(ws, cmd: dict):
+    if not _require_local_ws(ws):
+        await ws.send_text(json.dumps({
+            "type": "error",
+            "data": {"message": "channel management requires a local owner connection"},
+        }))
+        return
     from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.channels import bindings as _bindings_mod
     removed = _bindings_mod.remove(cmd.get("binding_id") or "")

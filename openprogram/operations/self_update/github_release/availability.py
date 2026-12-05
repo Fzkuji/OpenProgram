@@ -44,7 +44,11 @@ def _parts(version: object) -> tuple[int, ...] | None:
         parts = tuple(int(part) for part in str(version).split("."))
     except ValueError:
         return None
-    return parts if len(parts) == 3 else None
+    if len(parts) == 3:
+        return (*parts, 0)
+    if len(parts) == 4:
+        return parts
+    return None
 
 
 def view(current_version: str) -> dict:

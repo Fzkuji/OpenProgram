@@ -82,7 +82,37 @@ test("a download in progress is a progressbar with its byte counts, not a live r
   assert.equal(line.getAttribute("aria-valuemax"), "200");
   assert.equal(line.getAttribute("aria-valuenow"), "50");
   assert.match(line.textContent, /\(25%\)/);
+  assert.ok(line.querySelector("[aria-hidden='true']"));
   assert.equal(button(view.container, "Check now").disabled, true, "no new check while downloading");
+  await view.unmount();
+});
+
+test("an initial or indeterminate phase never renders 0 / 0 bytes and shows phase label", async () => {
+  installBridge(updateState({
+    status: "downloading",
+    progress: { downloaded: 0, total: 0, phase: "checking" },
+    release: { status: "available", latestVersion: "1.8.0", installsInPlace: true },
+  }));
+  const view = await mount();
+  const line = status(view.container);
+  assert.equal(line.getAttribute("role"), "progressbar");
+  assert.equal(line.hasAttribute("aria-valuenow"), false);
+  assert.equal(line.textContent, "Checking update…");
+  assert.ok(!line.textContent.includes("0 / 0"));
+  assert.ok(line.querySelector(".updateProgressIndeterminate"));
+
+  installBridge(updateState({ status: "downloading", progress: null }));
+  const fallback = await mount();
+  assert.equal(status(fallback.container).textContent, "Preparing update…");
+  assert.ok(!status(fallback.container).textContent.includes("0 / 0"));
+  await fallback.unmount();
+  await view.unmount();
+});
+
+test("verifying phase renders Verifying update… instead of byte counters", async () => {
+  installBridge(updateState({ status: "downloading", progress: { downloaded: 0, total: 0, phase: "verifying" } }));
+  const view = await mount();
+  assert.equal(status(view.container).textContent, "Verifying update…");
   await view.unmount();
 });
 

@@ -195,28 +195,51 @@ export function ConvItem({
     if (v && v !== (conv.title || "")) onRename(v);
   }
 
-  function newGroup() {
-    const name = window.prompt(t("sidebar.new_group_prompt"));
-    if (name && name.trim()) onMoveToGroup(name.trim());
-  }
-
   function openMenu(event: React.MouseEvent<HTMLElement>) {
+    if (bulk) {
+      menu.show(event, [
+        ...(bulk.projects && bulk.onMoveToProject && bulk.projects.length > 0
+          ? [{
+              id: "bulk-project",
+              label: t("sidebar.move_to_project"),
+              children: bulk.projects.map((project) => ({
+                id: `bulk-project:${project.id}`,
+                label: project.name,
+                onSelect: () => bulk.onMoveToProject?.(project.id),
+              })),
+            }]
+          : []),
+        { id: "bulk-archive", label: t("sidebar.archive"), separatorBefore: !!(bulk.projects && bulk.projects.length > 0), onSelect: bulk.onArchive },
+        ...(bulk.onDelete
+          ? [{ id: "bulk-delete", label: t("sidebar.delete"), onSelect: bulk.onDelete }]
+          : []),
+        { id: "bulk-clear", label: text("Clear selection", "取消选择"), separatorBefore: true, onSelect: bulk.onClear },
+      ]);
+      return;
+    }
     menu.show(event, [
       { id: "rename", label: t("sidebar.rename"), onSelect: startRename },
       { id: "auto-rename", label: t("sidebar.auto_rename"), onSelect: onAutoRename },
       { id: "pin", label: t(conv.pinned ? "sidebar.unpin" : "sidebar.pin"), onSelect: onTogglePin },
-      { id: "group", label: t("sidebar.move_to_group"), children: [
-        ...(conv.group ? [{ id: "ungroup", label: t("sidebar.remove_from_group"), onSelect: () => onMoveToGroup("") }] : []),
-        ...groups.filter(group => group !== conv.group).map((group, index) => ({ id: `group:${index}`, label: group, onSelect: () => onMoveToGroup(group) })),
-        { id: "new-group", label: t("sidebar.new_group"), onSelect: newGroup },
-      ] },
-      { id: "copy", label: t("sidebar.copy_link"), onSelect: onCopyLink },
+      ...(projects && onMoveToProject && projects.length > 0
+        ? [{
+            id: "project",
+            label: t("sidebar.move_to_project"),
+            separatorBefore: true,
+            children: projects.map((project) => ({
+              id: `project:${project.id}`,
+              label: project.name,
+              onSelect: () => onMoveToProject(project.id),
+            })),
+          }]
+        : []),
+      { id: "copy", label: t("sidebar.copy_link"), separatorBefore: true, onSelect: onCopyLink },
       { id: "export", label: t("sidebar.export"), children: [
         { id: "export-md", label: t("sidebar.export_markdown"), onSelect: () => onExport("md") },
         { id: "export-html", label: t("sidebar.export_html"), onSelect: () => onExport("html") },
       ] },
-      { id: "archive", label: t(conv.archived ? "sidebar.unarchive" : "sidebar.archive"), onSelect: onToggleArchive },
-      { id: "delete", label: t("sidebar.delete"), separatorBefore: true, onSelect: onDelete },
+      { id: "archive", label: t(conv.archived ? "sidebar.unarchive" : "sidebar.archive"), separatorBefore: true, onSelect: onToggleArchive },
+      { id: "delete", label: t("sidebar.delete"), onSelect: onDelete },
     ]);
   }
 
@@ -407,7 +430,7 @@ export function ConvItem({
           onTogglePin={onTogglePin}
           onToggleArchive={onToggleArchive}
           onMoveToGroup={onMoveToGroup}
-          onNewGroup={newGroup}
+          onNewGroup={() => {}}
           projects={projects}
           onMoveToProject={onMoveToProject}
           onCopyLink={onCopyLink}

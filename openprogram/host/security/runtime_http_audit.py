@@ -257,6 +257,14 @@ BOUNDARY_MANIFEST = (
         call_counts=(("httpx.post", 1),),
     ),
     BoundaryExclusion(
+        path="interfaces/server/remote_machines/http_proxy.py",
+        boundary_owner="owner-control-plane",
+        reason="a REST call forwarded to another OpenProgram the owner paired, on the routes its own pairing link "
+        "names, with its device credential, no redirects; the request carries only the local API path",
+        kinds=frozenset({"httpx.AsyncClient"}),
+        call_counts=(("httpx.AsyncClient", 1),),
+    ),
+    BoundaryExclusion(
         path="interfaces/server/web_push.py",
         boundary_owner="owner-control-plane",
         reason="Web Push posts only to a subscription endpoint on a browser push service (Apple, Google, Mozilla, Microsoft), checked by valid_endpoint: https, port 443, one of those hosts",

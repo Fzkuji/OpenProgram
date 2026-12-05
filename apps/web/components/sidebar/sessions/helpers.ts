@@ -52,6 +52,8 @@ export interface LegacyConv {
   /** A finished result the user hasn't opened yet → blue dot. Cleared
    *  when the conversation is viewed. Backend-fed. */
   unread?: boolean;
+  /** Remote paired machine id when listed from another computer. */
+  machine_id?: string | null;
 }
 
 /** Recency bucket key for a conversation timestamp, on CALENDAR-day

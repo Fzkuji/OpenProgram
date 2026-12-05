@@ -29,6 +29,8 @@ export type RecentsSort = "recency" | "created" | "title";
 /** Time window on the conversation's last activity (created_at /
  *  updated_at). "all" = no window. */
 export type RecentsActivity = "all" | "1d" | "7d" | "30d";
+/** Origin filter replacing the legacy empty Environment placeholder. */
+export type RecentsSource = "all" | "openprogram" | "external" | "channel";
 
 export interface RecentsView {
   projectOrder: string[];
@@ -46,11 +48,16 @@ export interface RecentsView {
    *  name; the backend that introduces projects fills the option list
    *  + applies the filter — the UI is wired and ready. */
   project: string;
-  /** Environment filter. Same "wired, backend-later" shape as project. */
+  /** Legacy field kept for storage back-compat; UI uses `source`. */
   environment: string;
+  source: RecentsSource;
   lastActivity: RecentsActivity;
   groupBy: RecentsGroupBy;
   sort: RecentsSort;
+  /** Persisted collapsed keys for recent/state/project sections. */
+  collapsedGroups: string[];
+  /** Older (>7d) date bucket keys explicitly opened by the user. */
+  openedOldBuckets: string[];
   /** The list shows Activity (the bell): conversations from the last 7
    *  days that run, wait for the user, failed or have an unread result,
    *  in place of the project or date list. */
@@ -68,9 +75,12 @@ export const DEFAULT_RECENTS_VIEW: RecentsView = {
   status: "active",
   project: "all",
   environment: "all",
+  source: "all",
   lastActivity: "all",
   groupBy: "none",
   sort: "recency",
+  collapsedGroups: [],
+  openedOldBuckets: [],
   activity: false,
 };
 
@@ -96,9 +106,12 @@ function _read(): RecentsView {
       status: p.status || DEFAULT_RECENTS_VIEW.status,
       project: p.project || DEFAULT_RECENTS_VIEW.project,
       environment: p.environment || DEFAULT_RECENTS_VIEW.environment,
+      source: (["all", "openprogram", "external", "channel"].includes(p.source ?? "") ? p.source! : DEFAULT_RECENTS_VIEW.source),
       lastActivity: p.lastActivity || DEFAULT_RECENTS_VIEW.lastActivity,
       groupBy: p.groupBy || DEFAULT_RECENTS_VIEW.groupBy,
       sort: p.sort || DEFAULT_RECENTS_VIEW.sort,
+      collapsedGroups: Array.isArray(p.collapsedGroups) ? [...new Set(p.collapsedGroups.filter((k) => typeof k === "string"))] : [],
+      openedOldBuckets: Array.isArray(p.openedOldBuckets) ? [...new Set(p.openedOldBuckets.filter((k) => typeof k === "string"))] : [],
       activity: p.activity === true,
     };
   } catch {

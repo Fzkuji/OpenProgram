@@ -34,6 +34,7 @@ import {
   setDesktopSplitLayoutAvailable,
 } from "@/lib/desktop/desktop-bridge";
 import { ToastHost } from "./ui/toast-host";
+import { ConnectionBanner } from "./ui/connection-banner";
 import { VersionNotices } from "./settings/version-notices";
 import { RewindDialog } from "./chat/rewind/rewind-dialog";
 import { RewindPicker } from "./chat/rewind/rewind-picker";
@@ -117,6 +118,7 @@ const WebTabPane = dynamic(
  *  /s/<id> are not listed: their UI is mounted inside AppShell itself. */
 const WARM_ROUTES = [
   "/settings/general",
+  "/settings/permissions",
   "/agents",
   "/programs",
   "/applications",
@@ -171,6 +173,11 @@ import { CodeRainArrivals } from "./chat/welcome/code-rain-arrivals";
 
 // The phone app (Framework7, its stylesheet included) loads only on a phone.
 const PhoneApp = dynamic(() => import("./phone/phone-app").then((m) => m.PhoneApp), { ssr: false });
+// First-run desktop permission onboarding loads only inside the Electron app.
+const FirstRunPermissions = dynamic(
+  () => import("./settings/devices/first-run-permissions").then((m) => m.FirstRunPermissions),
+  { ssr: false },
+);
 
 const LONE_PANE = { left: "0px", top: "0px", width: "100%", height: "100%" };
 
@@ -427,7 +434,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // Publish client-side navigation for non-React callers, which would
     // otherwise need `window.location.href` (a full reload killing the shell).
-    setNavigate((path: string) => router.push(path));
+    setNavigate((path: string, replace?: boolean) => replace ? router.replace(path) : router.push(path));
 
     // Intercept clicks on anchor tags that point to internal paths so they go
     // through the Next.js router instead of a full page reload.
@@ -522,16 +529,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const webIds = panes.flatMap(p => p.kind !== "session" && tabs.find(t => t.id === p.tabId)?.kind === "web" ? [p.tabId] : []);
   const liveWebIds = new Set([...(activeId && webIds.includes(activeId) ? [activeId] : []), ...webIds.filter(id => id !== activeId)].slice(0, 8));
   const sessionPaneIndex = panes.findIndex((pane) => pane.kind === "session");
+  const activePeerIndex =
+    sessionPaneIndex < 0 && activeTabDagView && activeId
+      ? panes.findIndex((pane) => pane.kind === "peer" && pane.tabId === activeId)
+      : -1;
   const showChat = isChatRoute(pathname);
   const paintRows = hostPaintsRows(showChat, sessionPaneIndex, activeTabDagView);
   // Paint-gate treats ancestor `display:none` (split / non-chat route) as
   // hidden. DagView only flushes on `visible`, which stays true across
   // those. Flush here when the host is actually on screen.
   useEffect(() => {
-    if (showChat && sessionPaneIndex >= 0 && activeTabDagView) {
+    if (showChat && (sessionPaneIndex >= 0 || activePeerIndex >= 0) && activeTabDagView) {
       enterExclusiveCoverageMode();
     }
-  }, [showChat, sessionPaneIndex, activeTabDagView]);
+  }, [showChat, sessionPaneIndex, activePeerIndex, activeTabDagView]);
   useEffect(() => {
     setDesktopSplitLayoutAvailable(
       isDesktop && activeKind === "session" && splitAvailable,
@@ -617,6 +628,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <PhoneShell drawers={false} />
         <LegacyTopbarBridge />
         <ToastHost />
+        <ConnectionBanner />
         <BuiltinAgentLanguage />
         <VersionNotices />
         <RewindDialog />
@@ -688,12 +700,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 ? "center-single-pane"
                 : centerPaneClassName(sessionPaneIndex)) + " center-pane-chat"
             }
-            data-center-tab-id={panes[sessionPaneIndex]?.kind === "session" ? panes[sessionPaneIndex].activeTabId : undefined}
+            data-center-tab-id={
+              panes[sessionPaneIndex]?.kind === "session"
+                ? panes[sessionPaneIndex].activeTabId
+                : activePeerIndex >= 0 ? (activeId ?? undefined) : undefined
+            }
             data-center-view={activeTabDagView ? "dag" : "session"}
             style={
-              sessionPaneIndex < 0
-                ? { display: "none" }
-                : centerPaneStyle(sessionPaneIndex)
+              sessionPaneIndex >= 0
+                ? centerPaneStyle(sessionPaneIndex)
+                : activePeerIndex >= 0
+                  ? { ...centerPaneStyle(activePeerIndex), zIndex: 4 }
+                  : { display: "none" }
             }
           >
             <PageShell page="chat" />
@@ -758,7 +776,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* App-wide transient toasts — mounted at the shell so they show on
          every route (chat AND settings), not just where the TopBar is. */}
       <ToastHost />
+      <ConnectionBanner />
       <BuiltinAgentLanguage />
+      {isDesktop ? <FirstRunPermissions /> : null}
       <VersionNotices />
       <RewindDialog />
       <RewindPicker />

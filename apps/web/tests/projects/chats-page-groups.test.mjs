@@ -14,12 +14,15 @@ installLoader({
     "/lib/session-store/index.ts": [
       "export const useSessionStore = (selector) => selector(globalThis.chatsStore);",
       "useSessionStore.getState = () => globalThis.chatsStore;",
+      "export const selectRow = () => undefined;",
     ].join("\n"),
     "/lib/tabs/center-tabs-store.ts": [
       "export const useCenterTabs = { getState: () => ({ openSessionTab: (...args) => globalThis.chatsOpened.push(args) }) };",
     ].join("\n"),
     "/lib/nav/shallow-nav.ts": "export const pushPath = (path) => globalThis.chatsPushed.push(path);",
-    "/lib/runtime-bridge/session/session-load.ts": "export const sendRuntimeCommand = () => true;",
+    "/lib/chat/history/reveal-message.ts": "export const openSessionAtMessage = () => {};",
+    "/lib/runtime-bridge/session/chat-handlers.ts": "export const requestMoreSessions = () => {};",
+    "/lib/runtime-bridge/session/session-load.ts": "export const sendRuntimeCommand = () => true; export const exclusiveSessionRead = () => false; export const requestSessionLoad = async () => null;",
     "/components/ui/select.tsx": "export const SimpleSelect = () => null;",
   },
 });

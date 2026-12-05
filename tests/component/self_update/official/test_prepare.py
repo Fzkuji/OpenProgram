@@ -278,3 +278,72 @@ def test_upgrade_check_json_names_the_held_update(world, version_store, monkeypa
     report = json.loads(capsys.readouterr().out)
     assert report["prepared"] == {"version": NEW, "target": TARGET, "channel": "stable", "latest_version": TARGET,
                                   "announce": True}
+
+
+def test_upgrade_prepare_json_emits_progress_on_stderr_and_keeps_stdout_json(
+    version_store, monkeypatch, capsys,
+) -> None:
+    from openprogram.interfaces.cli.commands.updates import upgrade
+
+    outcome = replay.ReplayResult(outcome=official_update.PREPARED, message="0.2.0 is ready.", release=TARGET)
+
+    def fake_prepare(*, on_progress=None, **_kwargs):
+        assert on_progress is not None
+        on_progress("checking", 0, 0)
+        on_progress("downloading", 512, 1024)
+        on_progress("verifying", 0, 0)
+        return outcome, {"channel": "stable", "latest_version": TARGET, "announce": True}
+
+    monkeypatch.setattr(official_update, "prepare_update", fake_prepare)
+    assert upgrade._cmd_upgrade(_arguments(prepare=True)) == 0
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["ok"] is True and report["prepared"] is True
+    events = [json.loads(line.removeprefix("OPENPROGRAM_PROGRESS "))
+              for line in captured.err.splitlines() if line.startswith("OPENPROGRAM_PROGRESS ")]
+    assert events == [
+        {"phase": "checking", "downloaded": 0, "total": 0},
+        {"phase": "downloading", "downloaded": 512, "total": 1024},
+        {"phase": "verifying", "downloaded": 0, "total": 0},
+    ]
+
+
+def test_fetch_objects_reports_monotonic_progress_and_stops_watcher(tmp_path: Path) -> None:
+    import hashlib
+    import threading
+    import time
+    import zstandard
+
+    from openprogram.operations.self_update.official import assemble
+    from openprogram.operations.self_update.official.objects import Location
+
+    payload = b"hello-openprogram-progress"
+    digest = hashlib.sha256(payload).hexdigest()
+    compressed = zstandard.ZstdCompressor().compress(payload)
+    layout = Layout(tmp_path / "runtime")
+    layout.root.mkdir(parents=True)
+
+    class _FakeTransport:
+        def spans(self, pack: str, spans, directory: Path):
+            out = directory / f"{pack}.0"
+            # Write partial bytes then pause long enough for watcher poll (0.25s) to fire.
+            half = len(compressed) // 2
+            out.write_bytes(compressed[:half])
+            time.sleep(0.35)
+            out.write_bytes(compressed)
+            return [out]
+
+    seen: list[tuple[str, int, int]] = []
+    assemble._fetch_objects(
+        layout, _FakeTransport(),
+        {digest: Location(pack="pack-000000000001.pack", offset=0, length=len(compressed))},
+        sizes={digest: len(payload)},
+        on_progress=lambda phase, downloaded, total: seen.append((phase, downloaded, total)),
+    )
+    assert seen[0] == ("downloading", 0, len(compressed))
+    assert seen[-1] == ("downloading", len(compressed), len(compressed))
+    assert all(phase == "downloading" for phase, _, _ in seen)
+    counts = [downloaded for _, downloaded, _ in seen]
+    assert counts == sorted(counts) and len(seen) >= 3
+    assert assemble.object_store(layout).has(digest)
+    assert not any(t.name == "update-fetch-progress" and t.is_alive() for t in threading.enumerate())

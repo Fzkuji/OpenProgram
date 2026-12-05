@@ -1,0 +1,26 @@
+Agent peers live in the Contacts/Agents tab and open there on demand, while the root chat list (Projects tab) shows project forums only. Excluding bot users (`user.botInfo != nil`) from chat list inclusion keeps direct agent chats out of the Projects list even when messages arrive or are sent to them. Nothing else differs from Telegram's files.
+
+--- a/UpdatePeers.swift
++++ b/UpdatePeers.swift
+@@ -28,6 +28,10 @@
+     guard let peer = peer ?? transaction.getPeer(peerId) else {
+         return false
+     }
++
++    if let user = peer as? TelegramUser, user.botInfo != nil {
++        return true
++    }
+ 
+     if let group = peer as? TelegramGroup {
+         if group.flags.contains(.deactivated) {
+--- a/PendingMessages/EnqueueMessage.swift
++++ b/PendingMessages/EnqueueMessage.swift
+@@ -1567,7 +1567,7 @@
+             }
+             
+             if peerId.namespace == Namespaces.Peer.CloudUser {
+-                if case .notIncluded = transaction.getPeerChatListInclusion(peerId) {
++                if !shouldExcludePeerFromChatList(transaction: transaction, peerId: peerId), case .notIncluded = transaction.getPeerChatListInclusion(peerId) {
+                     transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
+                 }
+             }

@@ -220,7 +220,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">When</th><td>Replies 1, 6, 16, 40; also 2, 3 when the first user message is small talk. Never with <code translate="no">_user_titled</code>.</td></tr>
+<tr><th scope="row">When</th><td>Replies 1, 6, 16, 40; also 2, 3 when the first user message is small talk. Never with <code translate="no">_user_titled</code>, read from the stored row as the turn ends: a title typed while the turn ran is kept.</td></tr>
 <tr><th scope="row">Reply 1, at once</th><td><code translate="no">_title_from_text(first user message)</code>: markers stripped, first line, 50 characters + "…"; <code translate="no">_auto_titled=True</code>, <code translate="no">_title_gen_count=1</code></td></tr>
 <tr><th scope="row">Then, in the background</th><td>LLM title over the noted title, <code translate="no">_title_gen_count=N+1</code>, broadcast <code translate="no">session_updated</code>. Gives up if <code translate="no">_user_titled</code> appeared or the title changed.</td></tr>
 <tr><th scope="row">Excerpt</th><td><code translate="no">build_title_context(get_branch(id))</code>, within 1,000 characters (<code translate="no">2 × _MAX_INPUT_CHARS</code>). User text and each turn's final assistant text; no tool records, attachment markers or <code translate="no">&lt;think&gt;</code>.</td></tr>

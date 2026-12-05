@@ -1511,16 +1511,45 @@ def run_loop_blocking(
     see tests/unit/agent/dispatcher/test_dispatcher_integration.py. None means use
     the default (real provider via stream_simple).
     """
-    if continuation is None and stream_fn is None:
-        # A conversation on an outside agent (Codex) runs its turn there.
+    if stream_fn is None:
+        # A conversation on an outside agent (Codex, etc.) runs its turn there,
+        # unless a native continuation checkpoint explicitly pins an OpenProgram model.
         from openprogram.runtime.harness_link import turn_engine
         engine = turn_engine(req)
         if engine is not None:
-            return engine.run_turn(
-                req=req, history=history, on_event=on_event, cancel_event=cancel_event,
-                assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out,
-                execution_context=execution_context,
+            snapshot = (
+                getattr(continuation, "resolved_snapshot", None)
+                if continuation is not None else None
             )
+            durable_model = snapshot.get("model") if isinstance(snapshot, Mapping) else None
+            durable_provider = durable_model.get("provider") if isinstance(durable_model, Mapping) else None
+            durable_model_id = durable_model.get("id") if isinstance(durable_model, Mapping) else None
+            pinned_req = None
+            if (
+                continuation is not None
+                and isinstance(durable_provider, str)
+                and durable_provider
+                and isinstance(durable_model_id, str)
+                and durable_model_id
+            ):
+                from dataclasses import is_dataclass, replace
+                pinned_override = f"{durable_provider}/{durable_model_id}"
+                if is_dataclass(req):
+                    candidate_req = replace(req, model_override=pinned_override)
+                else:
+                    import copy as _copy
+                    candidate_req = _copy.copy(req)
+                    candidate_req.model_override = pinned_override
+                if turn_engine(candidate_req) is None:
+                    pinned_req = candidate_req
+            if pinned_req is not None:
+                req = pinned_req
+            else:
+                return engine.run_turn(
+                    req=req, history=history, on_event=on_event, cancel_event=cancel_event,
+                    assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out,
+                    execution_context=execution_context,
+                )
     from openprogram.runtime.agent.turns.api import _current_turn_agent
     owner = _current_turn_agent.get()
     if stream_fn is None and owner is not None:

@@ -774,5 +774,8 @@
   "Default permission mode": "默认权限模式",
   "Fallback permission mode when neither the conversation nor its project sets one. Product default is auto.": "当对话和项目都未单独设置权限模式时使用的全局默认模式。产品默认为 auto。",
   "Projects": "项目",
+  "Sessions": "会话",
+  "Automatically archive inactive chats after this many days (0 turns it off). Pinned, unread, running, and active Always-on Goal sessions are never auto-archived.": "超过设定天数无活动的会话将自动归档（0 表示关闭）。置顶、未读、运行中及含活跃 Always-on Goal 的会话不会被自动归档。",
+  "When enabled, background auto-archiving also schedules archive sync for imported external sessions (Claude Code, Codex, etc.). Off by default to avoid background notice noise.": "开启后，后台自动归档也会同步归档导入的外部会话（Claude Code、Codex 等）。默认关闭以避免后台提示干扰。",
   "When a text-to-image model is configured, automatically generate a unified flat-style logo in the background whenever a new project folder is added.": "已配置文生图大模型时，新增项目文件夹后自动在后台生成统一扁平化风格的项目 Logo。"
 }

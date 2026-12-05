@@ -396,39 +396,8 @@ export function onWorkspaceAlignmentResolved(payload: {
 }
 
 export function refreshBranchBadge(): void {
-  // React's BranchesPanel renders off the store; the legacy #branchBadge
-  // element is optional (usually absent) so the push must come first.
+  // React's BranchesPanel renders off the store.
   pushBranchInfo();
-  const badge = document.getElementById("branchBadge");
-  if (!badge) return;
-  const sid = runtimeState.currentSessionId;
-  if (!sid) {
-    badge.style.display = "none";
-    return;
-  }
-  const list = branchesByConv[sid] || [];
-  if (list.length === 0) {
-    badge.style.display = "none";
-    return;
-  }
-  const active = list.find((b) => b.active);
-  // 三态（学 git）：在命名分支上→分支名；在主干 tip 上→main（主线不是
-  // 游离态）；checkout 到链中间的历史节点才是 detached。
-  const meta = branchMetaByConv[sid] || {};
-  const onTrunk = !!meta.active && !!meta.trunk && meta.active === meta.trunk;
-  const label = active ? active.name : onTrunk ? "main" : "detached";
-  const nameEl = badge.querySelector(".branch-name") as HTMLElement | null;
-  if (nameEl) {
-    nameEl.textContent = label + " (" + list.length + ")";
-    nameEl.style.display = "inline-block";
-    nameEl.style.maxWidth = "180px";
-    nameEl.style.overflow = "hidden";
-    nameEl.style.textOverflow = "ellipsis";
-    nameEl.style.whiteSpace = "nowrap";
-    nameEl.style.verticalAlign = "bottom";
-  }
-  badge.title = label + " (" + list.length + " branches)";
-  badge.style.display = "";
 }
 
 /* ===== New session =============================================== */
@@ -463,8 +432,6 @@ export function newSession(draftId?: string): void {
   setWelcomeVisible(true);
   renderBranchesPanel();
   renderHistoryGraph([], null);
-  const ctxEl = document.getElementById("contextStats");
-  if (ctxEl) ctxEl.textContent = "";
   void loadAgentSettings();
   refreshStatusSource();
   Object.keys(branchesByConv).forEach((k) => delete branchesByConv[k]);
@@ -497,8 +464,14 @@ export function loadSessionData(data: LegacyConv): void {
   // Merge data into existing conv. data 里没有的字段 (例如 created_at)
   // 不该被覆盖为 undefined; 显式 filter 一下 data 里的 undefined 值.
   const cleanedData: Record<string, unknown> = {};
+  const summary = (data as { summary?: Record<string, unknown> | null }).summary;
+  if (summary && typeof summary === "object") {
+    for (const [k, v] of Object.entries(summary)) {
+      if (v !== undefined) cleanedData[k] = v;
+    }
+  }
   for (const [k, v] of Object.entries(data)) {
-    if (v !== undefined && k !== "goal" && k !== "todos" && k !== "todo_plans" && k !== "turns" && k !== "window") cleanedData[k] = v;
+    if (v !== undefined && k !== "summary" && k !== "goal" && k !== "todos" && k !== "todo_plans" && k !== "turns" && k !== "window") cleanedData[k] = v;
   }
   map[id] = Object.assign({}, map[id] || {}, cleanedData);
   // Keep the sidebar's store entry in sync with the freshly-loaded

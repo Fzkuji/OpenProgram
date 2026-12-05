@@ -160,6 +160,8 @@ export function GeneralSection() {
 
       <SchemaSettings group="Projects" title={text("Projects", "项目")} />
 
+      <SchemaSettings group="Sessions" title={text("Sessions", "会话")} />
+
       <DesktopAttentionSection />
 
       <WebPushSection />

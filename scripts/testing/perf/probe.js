@@ -75,6 +75,9 @@
     onCommitFiberUnmount() {},
     onPostCommitFiberRoot() {},
     onCommitFiberRoot(_id, root) {
+      // React 19's hydrateRoot invokes onCommitFiberRoot on scheduler ticks
+      // while chunks are still arriving before any child fiber exists.
+      if (!root?.current?.child) return;
       perf.commits += 1;
       try {
         walk(root);

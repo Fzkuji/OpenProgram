@@ -251,8 +251,13 @@ def restore_in_container(container: str, root: Path, entry: dict[str, Any]) -> s
     record = {**entry, "run_root": str(root)}
 
     def docker(*argv: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
+        from openprogram.host._platform.process_ownership import no_window_creation_flags
         try:
-            return subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=timeout)
+            return subprocess.run(
+                ["docker", *argv],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=timeout, creationflags=no_window_creation_flags(),
+            )
         except FileNotFoundError as exc:
             raise OSError("docker CLI not on PATH; it is needed to restore inside the container") from exc
 

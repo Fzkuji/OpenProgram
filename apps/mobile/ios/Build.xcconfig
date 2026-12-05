@@ -1,0 +1,13 @@
+// Settings for every target of a build, the TelegramKit package's included.
+// A project's own settings do not reach a package's targets, so a build passes
+// this file: xcodebuild -xcconfig Build.xcconfig (scripts/testflight.sh).
+
+// Telegram calls a few Objective-C methods directly (objc_direct), which makes
+// their symbols private to the linked image. Telegram links archives, which
+// keep such symbols; Xcode merges each package target into one object file
+// and keeps them only when told to.
+KEEP_PRIVATE_EXTERNS = $(KEEP_PRIVATE_EXTERNS_$(MACH_O_TYPE))
+KEEP_PRIVATE_EXTERNS_mh_object = YES
+
+// Telegram's release build optimizes Swift for size (build-system/Make/Make.py).
+SWIFT_OPTIMIZATION_LEVEL[config=Release] = -Osize

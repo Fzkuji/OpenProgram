@@ -99,9 +99,40 @@ def _runs_changed(session_id: str, job: Optional[Job] = None) -> None:
     changes.signal(RUNS_TOPIC, *sorted(sessions))
 
 
+MAX_TERMINAL_JOBS_PER_SESSION = 500
+
+
+def _is_terminal_row(row: Any) -> bool:
+    if not isinstance(row, dict):
+        return False
+    try:
+        return is_terminal(JobStatus(str(row.get("status") or "")))
+    except ValueError:
+        return False
+
+
+def _prune_terminal_jobs(jobs: dict[str, dict[str, Any]], *, limit: int = MAX_TERMINAL_JOBS_PER_SESSION) -> dict[str, dict[str, Any]]:
+    if len(jobs) <= limit:
+        return jobs
+    live: dict[str, dict[str, Any]] = {}
+    terminal: list[tuple[float, str, dict[str, Any]]] = []
+    for job_id, row in jobs.items():
+        if _is_terminal_row(row):
+            stamp = float(row.get("updated_at") or row.get("created_at") or 0.0)
+            terminal.append((stamp, job_id, row))
+        else:
+            live[job_id] = row
+    if len(terminal) <= limit:
+        return jobs
+    terminal.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    for _stamp, job_id, row in terminal[:limit]:
+        live[job_id] = row
+    return live
+
+
 def _write_raw(path, jobs: dict[str, dict[str, Any]]) -> None:
-    payload = {"version": 1, "jobs": jobs}
-    path.write_text(json.dumps(payload, ensure_ascii=False, default=str, indent=2), encoding="utf-8")
+    payload = {"version": 1, "jobs": _prune_terminal_jobs(jobs)}
+    path.write_text(json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":")), encoding="utf-8")
 
 
 def _ensure_session(session_id: str):
@@ -126,6 +157,8 @@ def save_job(
 ) -> None:
     """Idempotent write — overwrites the entry for ``job.id``."""
     from openprogram.state.store.session.files.session_lock import session_interprocess_lock
+    new_row = job.to_dict()
+    changed = False
     with session_interprocess_lock(session_id):
         path = _ensure_session(session_id)
         if path is None:
@@ -133,10 +166,13 @@ def save_job(
         with _session_lock(session_id):
             with _session_file_lock(path):
                 jobs = _load_raw(path)
-                jobs[job.id] = job.to_dict()
-                _write_raw(path, jobs)
-    _runs_changed(session_id, job)
-    if _mirror:
+                if jobs.get(job.id) != new_row:
+                    jobs[job.id] = new_row
+                    _write_raw(path, jobs)
+                    changed = True
+    if changed:
+        _runs_changed(session_id, job)
+    if _mirror and changed:
         mirror_linked_job_to_caller(job)
 
 

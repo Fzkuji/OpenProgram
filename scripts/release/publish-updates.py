@@ -324,7 +324,11 @@ def _run(options: argparse.Namespace) -> int:
     if decision.refused:
         print(f"refused: {decision.refused}", file=sys.stderr)
         return EXIT_REFUSED
-    if live.latest is not None and live.latest.commit == commit and (
+    has_new_layer = any(
+        isinstance(layer, publish.LayerRecord)
+        for layer in (*decision.runtime.values(), *decision.shell.values())
+    )
+    if not has_new_layer and live.latest is not None and live.latest.commit == commit and (
             not options.release or (live.announced is not None and live.announced.commit == commit)):
         print(f"updates: {commit[:12]} is already published")
         return 0

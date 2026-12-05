@@ -433,7 +433,7 @@ def test_ssh_argv_cds_and_multiplexes():
     # Windows OpenSSH has no ControlMaster; the backend multiplexes elsewhere.
     assert any(a.startswith("ControlPath=") for a in argv) == (os.name != "nt")
     assert argv[-2] == "me@devbox"
-    assert argv[-1] == "cd ~'/work dir' && ls"
+    assert argv[-1] == "cd ~/'work dir' && ls"
     assert b._ssh_argv("pwd", cwd="/tmp")[-1] == "cd /tmp && pwd"
 
 

@@ -9,6 +9,7 @@ Mirrors utils/oauth/google-gemini-cli.ts
 from __future__ import annotations
 
 import asyncio
+import secrets
 import time
 from urllib.parse import urlencode
 
@@ -33,6 +34,7 @@ async def login_gemini_cli(callbacks: OAuthLoginCallbacks) -> OAuthCredentials:
     verifier, challenge = generate_pkce()
     client_id = _client_id()
     client_secret = _client_secret()
+    state = secrets.token_urlsafe(32)
 
     auth_params = urlencode({
         "client_id": client_id,
@@ -43,11 +45,12 @@ async def login_gemini_cli(callbacks: OAuthLoginCallbacks) -> OAuthCredentials:
         "code_challenge_method": "S256",
         "access_type": "offline",
         "prompt": "consent",
+        "state": state,
     })
     auth_url = f"{_AUTHORIZE_URL}?{auth_params}"
     callbacks.on_auth(OAuthAuthInfo(url=auth_url, instructions="Visit the URL to authorize Gemini CLI access."))
 
-    code = await _wait_for_callback_code()
+    code = await _wait_for_callback_code(expected_state=state)
 
     async with safe_async_client("provider.oauth.fixed") as client:
         resp = await client.post(
@@ -95,14 +98,31 @@ async def refresh_google_cloud_token(credentials: OAuthCredentials) -> OAuthCred
     )
 
 
-async def _wait_for_callback_code() -> str:
+async def _wait_for_callback_code(expected_state: str = "") -> str:
     """Start a local HTTP server to capture the OAuth callback code."""
-    code_future: asyncio.Future[str] = asyncio.get_event_loop().create_future()
+    code_future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
     try:
         from aiohttp import web  # type: ignore[import]
 
         async def handle(request: web.Request) -> web.Response:
+            error = request.query.get("error", "")
+            if error:
+                if not code_future.done():
+                    code_future.set_exception(RuntimeError(f"Google OAuth error: {error}"))
+                return web.Response(
+                    status=400,
+                    text="<html><body>Authorization failed. Close this window.</body></html>",
+                    content_type="text/html",
+                )
+            if expected_state:
+                got_state = request.query.get("state", "")
+                if not got_state or not secrets.compare_digest(got_state, expected_state):
+                    return web.Response(
+                        status=400,
+                        text="<html><body>Invalid OAuth state.</body></html>",
+                        content_type="text/html",
+                    )
             code = request.query.get("code", "")
             if code and not code_future.done():
                 code_future.set_result(code)

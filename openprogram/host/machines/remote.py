@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import secrets
 import shlex
 import threading
 from dataclasses import dataclass
@@ -22,10 +24,18 @@ from openprogram.host.machines import Machine, MachineError, current_environment
 
 
 MAX_READ_BYTES = 32 * 1024 * 1024
+_CACHE_MAX_ENTRIES = 512
 _workdirs: dict[tuple[str, str], str] = {}
 _workdirs_lock = threading.Lock()
 _seen: dict[tuple[str, str, str], str] = {}
 _seen_lock = threading.Lock()
+
+
+def _bounded_set(cache: dict, key, value) -> None:
+    cache[key] = value
+    while len(cache) > _CACHE_MAX_ENTRIES:
+        oldest = next(iter(cache))
+        del cache[oldest]
 
 NEVER_READ = "never_read"
 STALE = "stale"
@@ -100,12 +110,16 @@ class RemoteFS:
         return out
 
     def write_bytes(self, path: str, data: bytes) -> None:
-        parent = path.rsplit("/", 1)[0] or "/"
         # Write to a sibling temp file and rename, so a dropped connection
         # never leaves a half-written target behind.
-        tmp = f"{path}.openprogram-tmp"
+        tmp = f"{path}.openprogram-tmp-{os.getpid()}-{secrets.token_hex(4)}"
+        if "/" in path:
+            parent = path.rsplit("/", 1)[0] or "/"
+            mkdir_cmd = f"mkdir -p -- {_q(parent)} && "
+        else:
+            mkdir_cmd = ""
         code, _, err = self._run(
-            f"mkdir -p -- {_q(parent)} && cat > {_q(tmp)} && mv -f -- {_q(tmp)} {_q(path)}",
+            f"{mkdir_cmd}cat > {_q(tmp)} && mv -f -- {_q(tmp)} {_q(path)}",
             data=data, timeout=120)
         if code != 0:
             self._run(f"rm -f -- {_q(tmp)}")
@@ -174,7 +188,7 @@ def remote_workdir(machine: Machine) -> Optional[str]:
             return None
         resolved = line
     with _workdirs_lock:
-        _workdirs[key] = resolved
+        _bounded_set(_workdirs, key, resolved)
     return resolved
 
 
@@ -241,7 +255,7 @@ def mark_seen(machine: Machine, path: str, data: bytes) -> None:
     remembers it."""
     digest = hashlib.sha256(data).hexdigest()
     with _seen_lock:
-        _seen[_seen_key(machine, path)] = digest
+        _bounded_set(_seen, _seen_key(machine, path), digest)
     from openprogram.state.execution_facts import current_session_id
     from openprogram.state.store.snapshot.read_tracking import record_baseline
     session_id = current_session_id()

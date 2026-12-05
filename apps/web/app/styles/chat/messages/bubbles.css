@@ -772,7 +772,13 @@
 /* Keeps the last reply where the normal view holds it above its action buttons. */
 .bot-end-room { height: 55.2px; }
 .bot-failed { color: var(--text-muted); }
-.bot-said .message-actions-footer { visibility: hidden; }
+.bot-status { color: var(--text-muted); font-size: var(--fs-sm); }
+.bot-row > .steering-input.bot-said { align-self: stretch; width: 100%; margin: 6px 0; }
+.bot-row > .message-actions-footer { margin-top: 2px; min-height: 0; }
+.bot-row > .message-actions-footer .message-actions { opacity: 0; transition: opacity var(--motion-fast) var(--ease-standard); }
+.bot-row:hover > .message-actions-footer .message-actions,
+.bot-row:focus-within > .message-actions-footer .message-actions { opacity: 1; }
+.bot-said .message-actions-footer { display: none; }
 .bot-said .message.user .message-content,
 [data-bot-look] .message.user .message-content { background: var(--bot-said-bg); color: var(--text-primary); }
 /* The normal rows take the chat look while the view switches (use-bot-view-transition.ts). */

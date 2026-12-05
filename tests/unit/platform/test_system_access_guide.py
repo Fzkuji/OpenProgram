@@ -224,3 +224,37 @@ def test_helper_refuses_a_capability_without_a_list():
     with pytest.raises(SystemExit) as exited:
         guide.main(['calendar'] if sys.platform == 'darwin' else ['x', 'y'])
     assert exited.value.code == guide.EXIT_ERROR
+
+
+def test_wait_and_after_check_order_accessibility_before_screen_recording(monkeypatch):
+    monkeypatch.setattr(guide.platform, 'system', lambda: 'Darwin')
+    started = guide.start_for_wait('wait-ordered', ['screen_recording', 'accessibility', 'calendar'])
+    assert started == ['accessibility', 'screen_recording']
+    manual = guide.start_after_check(['screen_recording', 'calendar', 'accessibility'])
+    assert manual == ['calendar', 'accessibility', 'screen_recording']
+
+
+def test_screen_recording_grant_triggers_worker_restart_when_in_process_token_stale(monkeypatch):
+    restarts = []
+    calls = _sequence(monkeypatch, {}, [guide.EXIT_GRANTED, guide.EXIT_GRANTED])
+    monkeypatch.setattr(system_access, 'screen_recording_restart_required', lambda status: status == 'granted')
+    monkeypatch.setattr(system_access, 'schedule_worker_restart_for_permission', lambda: restarts.append(True) or True)
+    guide._run(['accessibility', 'screen_recording'], threading.Event(), {})
+    assert calls == [
+        ('open', 'accessibility'), ('guide', 'accessibility'),
+        ('open', 'screen_recording'), ('guide', 'screen_recording'),
+    ]
+    assert restarts == [True]
+
+
+def test_granted_application_uses_containing_desktop_bundle(monkeypatch):
+    monkeypatch.setattr(system_access, '_native_identity', lambda: {
+        'bundle_path': '/Applications/OpenProgram Dev.app',
+        'bundle_id': 'ai.openprogram.desktop.dev',
+        'application': 'OpenProgram Dev',
+    })
+    assert guide.granted_application() == {
+        'bundle_path': '/Applications/OpenProgram Dev.app',
+        'application': 'OpenProgram Dev',
+    }
+

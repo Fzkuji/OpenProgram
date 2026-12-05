@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -20,6 +21,8 @@ import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Iterator
+
+from openprogram.host._platform.filesystem import replace_file
 
 from .._schema import TABLES
 from ..model import TERMINAL_EXECUTION_STATUSES
@@ -58,6 +61,7 @@ GLOBAL_TABLES = {
 MEMORY_TABLES = {
     "execution_events": ("sequence",),
 }
+MAX_MEMORY_EXECUTION_EVENTS = 20_000
 #: Events a new process must still see; they keep their sequence in the log.
 _RESTART_REQUESTED = "execution.restart.requested"
 _RESTART_SETTLED = "execution.restart.settled"
@@ -161,6 +165,28 @@ class RunLogFiles:
 
     def read_index(self) -> dict[str, str]:
         return {str(item["e"]): str(item["s"]) for item in _read_lines(self.index_path)}
+
+    def read_index_from(self, offset: int = 0) -> tuple[dict[str, str], int]:
+        try:
+            with open(self.index_path, "rb") as handle:
+                handle.seek(max(0, offset))
+                raw = handle.read()
+        except OSError:
+            return {}, 0
+        if not raw or b"\n" not in raw:
+            return {}, max(0, offset)
+        head, _tail = raw.rsplit(b"\n", 1)
+        consumed = len(head) + 1
+        entries: dict[str, str] = {}
+        for line in head.split(b"\n"):
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+                entries[str(item["e"])] = str(item["s"])
+            except (ValueError, KeyError, TypeError):
+                continue
+        return entries, max(0, offset) + consumed
 
     def add_to_index(self, execution_id: str, session_id: str) -> None:
         _append_line(self.index_path, {"e": execution_id, "s": session_id})
@@ -339,9 +365,8 @@ class RunTables:
         self._asked_at: dict[str, float] = {}
         #: Which call first read each loaded session in, for the Worker's memory sample.
         self._loaded_by: dict[str, str] = {}
-        # The size is taken first: a line added while reading is read next time.
-        self._index_read_at = self._index_size()
-        self._index = log.read_index()
+        # Read existing index and record exact consumed byte offset for tailing.
+        self._index, self._index_read_at = log.read_index_from(0)
         with self.lock:
             self._fold_batches(log.read_global())
             for session_id in log.active_sessions():
@@ -349,6 +374,61 @@ class RunTables:
                 # A marker whose session was deleted names nothing to resume.
                 if log.session_gone(session_id):
                     self.forget_session(session_id)
+            if not _process_only_reads and self._index_read_at > 512 * 1024:
+                self.compact_storage()
+
+    def compact_storage(self) -> dict[str, int]:
+        """Deduplicate ``run_index.jsonl`` and prune deleted sessions from index & budget_scopes."""
+        with self.lock:
+            if self._in_transaction or _process_only_reads:
+                return {"index_pruned": 0, "budget_scopes_pruned": 0}
+            active_in_memory = {row.get("session_id") for row in self.stored["executions"].values()}
+            gone_cache: dict[str, bool] = {}
+
+            def _is_gone(session_id: str | None) -> bool:
+                if not session_id:
+                    return False
+                if session_id in self._loaded or session_id in active_in_memory:
+                    return False
+                cached = gone_cache.get(session_id)
+                if cached is None:
+                    cached = bool(self.log.session_gone(session_id))
+                    gone_cache[session_id] = cached
+                return cached
+
+            kept_index = {
+                eid: sid for eid, sid in self._index.items()
+                if not _is_gone(sid)
+            }
+            index_pruned = len(self._index) - len(kept_index)
+            if self.log.index_path.exists():
+                raw_lines = sum(1 for _ in _read_lines(self.log.index_path))
+                if index_pruned > 0 or raw_lines > len(kept_index):
+                    self.log.index_path.parent.mkdir(parents=True, exist_ok=True)
+                    fd, tmp = tempfile.mkstemp(prefix=self.log.index_path.name + ".", dir=self.log.index_path.parent)
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                            for eid, sid in kept_index.items():
+                                handle.write(json.dumps({"e": eid, "s": sid}, ensure_ascii=False, separators=(",", ":")) + "\n")
+                        replace_file(tmp, self.log.index_path)
+                    finally:
+                        if os.path.exists(tmp):
+                            os.unlink(tmp)
+                    self._index = kept_index
+                    self._index_read_at = self._index_size()
+
+            budget_victims = [
+                (tuple(row[col] for col in TABLES["budget_scopes"].key), row.get("session_id"))
+                for row in self.stored["budget_scopes"].values()
+                if _is_gone(row.get("session_id"))
+            ]
+            if budget_victims:
+                gone_rows = []
+                for key, _sid in budget_victims:
+                    self._unlink("budget_scopes", key)
+                    gone_rows.append({"t": "budget_scopes", "gone": list(key)})
+                self.log.append_global(gone_rows)
+            return {"index_pruned": index_pruned, "budget_scopes_pruned": len(budget_victims)}
 
     def require_transaction(self) -> None:
         if not self._in_transaction:
@@ -534,11 +614,15 @@ class RunTables:
             self.take_up_other_process_turns(session_id)
 
     def _read_newer_index(self) -> dict[str, str]:
-        """The index again, when another process has added to it since it was read."""
+        """Tail-read lines added to the index by other processes since the last read."""
         size = self._index_size()
-        if size != self._index_read_at:
-            self._index = {**self._index, **self.log.read_index()}
-            self._index_read_at = size
+        if size < self._index_read_at:
+            self._index, self._index_read_at = self.log.read_index_from(0)
+        elif size > self._index_read_at:
+            delta, new_offset = self.log.read_index_from(self._index_read_at)
+            if delta:
+                self._index.update(delta)
+            self._index_read_at = new_offset
         return self._index
 
     def _index_size(self) -> int:
@@ -645,7 +729,26 @@ class RunTables:
                      and not self._owes_a_restart_answer(session_id)]
             for session_id in quiet:
                 self.forget_session(session_id)
+            self._trim_memory_events()
             return len(quiet)
+
+    def _trim_memory_events(self) -> int:
+        events = self.stored["execution_events"]
+        total = len(events)
+        if total <= MAX_MEMORY_EXECUTION_EVENTS:
+            return 0
+        target = (MAX_MEMORY_EXECUTION_EVENTS * 3) // 4
+        to_drop = total - target
+        victims = []
+        for key, row in events.items():
+            if row.get("kind") in LOGGED_EVENT_KINDS:
+                continue
+            victims.append(key)
+            if len(victims) >= to_drop:
+                break
+        for key in victims:
+            self._unlink("execution_events", key)
+        return len(victims)
 
     def _fold_batches(self, batches: Iterable[list[dict]]) -> None:
         for rows in batches:
@@ -688,6 +791,8 @@ class RunTables:
                 self._in_transaction = False
                 self._undo, self._changed = [], {}
             self._update_active(touched)
+            if len(self.stored["execution_events"]) > MAX_MEMORY_EXECUTION_EVENTS:
+                self._trim_memory_events()
         if tables:
             # Only this process writes the run tables, so this is every
             # change: the job dispatcher and reconciler wait on it.
@@ -734,9 +839,16 @@ class RunTables:
                 self.log.append_global(rows)
             else:
                 self.log.append(session_id, rows)
-        for execution_id, session_id in new_executions:
-            self._index[execution_id] = session_id
-            self.log.add_to_index(execution_id, session_id)
+        added_index: list[str] = []
+        try:
+            for execution_id, session_id in new_executions:
+                self.log.add_to_index(execution_id, session_id)
+                self._index[execution_id] = session_id
+                added_index.append(execution_id)
+        except BaseException:
+            for execution_id in added_index:
+                self._index.pop(execution_id, None)
+            raise
         return touched
 
     def _owes_a_restart_answer(self, session_id: str) -> bool:

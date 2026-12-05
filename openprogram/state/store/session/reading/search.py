@@ -1,13 +1,8 @@
-"""Cross-session message search backed by ``ripgrep``.
+"""Cross-session message search backed by incremental SQLite FTS5 + ripgrep fallback.
 
-Replaces SQLite FTS5. ``ripgrep`` is invoked as a subprocess against
-the ``~/.openprogram/projects/*/chats/*/main.jsonl`` logs. Matches are
-parsed, mapped back to ``{session_id, node_id}`` tuples, and rendered
-into the same message-dict shape the old ``DagSessionDB.search_messages``
-returned.
-
-If ripgrep is not on PATH, falls back to a pure-Python scan (slower
-but functional). Both paths return the newest ``limit`` results.
+Maintains a per-store persistent FTS5 index (``search_index.py``) with
+CJK-aware tokenization for fast <10ms searches, and falls back to
+ripgrep / Python scanning for any cold sessions not yet backfilled.
 """
 from __future__ import annotations
 
@@ -29,35 +24,35 @@ def _have_rg() -> bool:
     return shutil.which("rg") is not None
 
 
-def search_messages(
+def _visible_searchable_rows(store: "SessionStore", session_id: str) -> list[dict[str, Any]]:
+    """Return user-visible messages for ``session_id`` with pre-extracted text."""
+    rows = store.get_messages(session_id)
+    if not rows:
+        return []
+    hidden = _hidden_branch_nodes(store, session_id, rows)
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if row.get("display") == "runtime" or row.get("id") in hidden:
+            continue
+        txt = _text_of(row)
+        if not txt:
+            continue
+        item = dict(row)
+        item["_search_text"] = txt
+        out.append(item)
+    return out
+
+
+def _scan_session_dirs(
     store: "SessionStore",
+    targets: list[Path],
     query: str,
     *,
-    session_id: Optional[str] = None,
     agent_id: Optional[str] = None,
-    limit: int = 50,
 ) -> list[dict[str, Any]]:
-    """Return the ``limit`` newest messages whose text matches ``query``.
-
-    A message matches on its own content, not on its stored metadata. Prompts
-    the chat does not draw, scheduled runs, always-on check-ins and merged
-    branches are left out.
-
-    Scoped to one session if ``session_id`` given. ``agent_id`` further
-    filters by the owning agent (applied via per-session meta lookup).
-    """
-    root = store.root_path
-    if not root.exists() or not query.strip():
-        return []
-    # Where to search: one session's history or every project's chats.
-    if session_id:
-        targets = [store._session_dir(session_id)]
-    else:
-        targets = sorted(d for d in root.glob("*/chats") if d.is_dir())
     targets = [t for t in targets if t.is_dir()]
     if not targets:
         return []
-
     sessions = _rg_search(targets, query) if _have_rg() else _python_search(targets, query)
     try:
         matcher = re.compile(query, re.IGNORECASE)
@@ -69,13 +64,70 @@ def search_messages(
         sess = store.get_session(sid) or {}
         if agent_id is not None and sess.get("agent_id") != agent_id:
             continue
-        for node in _shown_matches(store, sid, matcher):
+        with store.passing_through(sid):
+            matched = _shown_matches(store, sid, matcher)
+        for node in matched:
             node["session_title"] = sess.get("title") or ""
             node["session_source"] = sess.get("source") or ""
             node["session_agent_id"] = sess.get("agent_id") or ""
             hits.append(node)
     hits.sort(key=lambda node: _time_of(node.get("timestamp")), reverse=True)
-    return hits[:limit]
+    return hits
+
+
+def search_messages(
+    store: "SessionStore",
+    query: str,
+    *,
+    session_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """Return the newest matching messages across sessions (or one session).
+
+    Prompts the chat does not draw, scheduled runs, always-on check-ins and
+    merged branches are left out.
+    """
+    q = (query or "").strip()
+    if not q or limit <= 0:
+        return []
+    start = max(0, int(offset or 0))
+    need = start + limit
+
+    if hasattr(store, "get_search_index"):
+        index = store.get_search_index()
+        remaining = index.sync_pending(
+            store,
+            target_session_id=session_id,
+            visible_extractor=_visible_searchable_rows,
+        )
+        hits = index.query_index(
+            store,
+            q,
+            session_id=session_id,
+            agent_id=agent_id,
+            limit=need,
+        )
+        if remaining:
+            cold_dirs = [store._session_dir(sid) for sid in remaining]
+            cold_hits = _scan_session_dirs(store, cold_dirs, q, agent_id=agent_id)
+            if cold_hits:
+                seen = {(h.get("session_id"), h.get("id")) for h in hits}
+                for h in cold_hits:
+                    key = (h.get("session_id"), h.get("id"))
+                    if key not in seen:
+                        seen.add(key)
+                        hits.append(h)
+                hits.sort(key=lambda node: _time_of(node.get("timestamp")), reverse=True)
+        return hits[start:need]
+
+    root = store.root_path
+    if not root.exists():
+        return []
+    targets = [store._session_dir(session_id)] if session_id else sorted(d for d in root.glob("*/chats") if d.is_dir())
+    hits = _scan_session_dirs(store, targets, q, agent_id=agent_id)
+    return hits[start:need]
 
 
 def _time_of(value: Any) -> float:

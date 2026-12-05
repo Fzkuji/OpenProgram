@@ -87,3 +87,15 @@ def document_file(page: str) -> str:
         return str(built)
     source = web_dir().parents[1] / "docs" / f"{page}.html"
     return str(source) if source.is_file() else ""
+
+
+def auto_unarchive_session(session_id: str) -> bool:
+    from openprogram.interfaces.server.websocket_actions.session.batch import auto_unarchive_session
+
+    return auto_unarchive_session(session_id)
+
+
+def broadcast_session_upsert(session_id: str) -> None:
+    from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
+
+    broadcast_session_upsert(session_id)

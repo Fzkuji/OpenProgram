@@ -1,0 +1,46 @@
+# The Telegram modules the app is built from; each brings what it depends on
+# (apps/mobile/scripts/vendor_telegram_modules.py).
+TelegramUI
+
+# Stand-ins: modules that bind a native library this app does not build.
+# Telegram's public headers stay; what they declare does nothing.
+!FFMpegBinding
+!MozjpegBinding
+!WebPBinding
+!WalletBackupCrypto
+!TgVoipWebrtc
+!OpusBinding
+!LibYuvBinding
+!TdBinding
+!OpenSSLEncryptionProvider: EncryptionProvider
+!PKCS
+!SubcodecObjC
+!TinyASR
+!TinyLID
+!WidgetRuntimeIOS
+!RecaptchaEnterprise
+# Telegram's second network engine (its Rust MTProto client). The app's
+# delegate makes its factory; here that factory makes the engine that
+# answers from OpenProgram (Shims/MTProtoRustEngine).
+!MTProtoRustEngine: TelegramCore MtProtoKit SwiftSignalKit
+
+# Resource folders Telegram's build packs into a bundle of the module's own.
++RichTextEditorUIKit: Sources/RichTextEditorUIKit/Resources
+
+# Linker flags Telegram's build gets another way. Its zip reader's iconv comes
+# with ffmpeg, a stand-in here.
+=ZipArchive: -liconv
+
+
+# Replacements/<Module>/<path> is this app's file in the place of Telegram's at
+# that path: DebugSettingsUI's SIM plan check, which calls CoreTelephony's
+# iOS 27 API (Telegram builds with Xcode 27; this app with the Xcode at hand).
+# Patches/Modules/<Module>.patch is applied to the module's copy: a line Swift 6.2
+# needs written differently from the Swift 6.3 Telegram builds with.
+
+# Replacements also holds the two files this app adds beside Telegram's, for
+# the code that answers Telegram's API in-process (ios/OpenProgram/Backend):
+# TelegramCore/ApiUtils/SerializedServerValues.swift (a RichMessage and
+# entities as a datacenter sends them) and
+# TelegramUI/Sources/CurrentAccountContext.swift (the running account's
+# context, which Telegram's Markdown converter takes).

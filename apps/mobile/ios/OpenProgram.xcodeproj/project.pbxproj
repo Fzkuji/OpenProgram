@@ -7,12 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		0A0000000000000000000001 /* web in Resources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000002 /* web */; };
 		0A0000000000000000000071 /* TelegramKit in Frameworks */ = {isa = PBXBuildFile; productRef = 0A0000000000000000000072 /* TelegramKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		0A0000000000000000000002 /* web */ = {isa = PBXFileReference; lastKnownFileType = folder; path = web; sourceTree = "<group>"; };
 		0A0000000000000000000003 /* OpenProgram.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenProgram.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -53,7 +51,6 @@
 			isa = PBXGroup;
 			children = (
 				0A0000000000000000000005 /* OpenProgram */,
-				0A0000000000000000000002 /* web */,
 				0A0000000000000000000008 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -76,6 +73,7 @@
 				0A0000000000000000000011 /* Sources */,
 				0A0000000000000000000006 /* Frameworks */,
 				0A0000000000000000000012 /* Resources */,
+				0A0000000000000000000090 /* Telegram's resource bundles */,
 			);
 			buildRules = (
 			);
@@ -144,11 +142,32 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				0A0000000000000000000001 /* web in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		0A0000000000000000000090 /* Telegram's resource bundles */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Telegram's resource bundles";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec \"$SRCROOT/../scripts/build-telegram-bundles.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		0A0000000000000000000011 /* Sources */ = {
@@ -201,6 +220,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = OpenProgram.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = P7U5M4PX5L;
 				CURRENT_PROJECT_VERSION = 1;
@@ -225,6 +245,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = OpenProgram.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = P7U5M4PX5L;
 				CURRENT_PROJECT_VERSION = 1;

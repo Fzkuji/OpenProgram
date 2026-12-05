@@ -685,6 +685,7 @@ class DurableWaitStore:
             required = request.get("required_capabilities", []) if isinstance(request, Mapping) else []
             if not isinstance(required, list) or not required or any(
                 rows.get(str(capability), {}).get("status") != "granted"
+                or bool(rows.get(str(capability), {}).get("restart_required"))
                 for capability in required
             ):
                 return None

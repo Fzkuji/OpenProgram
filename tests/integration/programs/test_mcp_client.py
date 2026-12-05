@@ -40,12 +40,13 @@ def _server_config() -> dict:
 @pytest.fixture
 def temp_state_dir(monkeypatch, tmp_path):
     """Point ``openprogram.state.paths.get_state_dir`` at a fresh tmp dir
-    with its own ``~/.agentic`` so the test never touches the real one.
+    with its own ``~/.openprogram`` so the test never touches the real one.
     """
     d = tmp_path / "mcp_test"
-    state_dir = d / ".agentic"
+    state_dir = d / ".openprogram"
     state_dir.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(d))
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state_dir)
     yield state_dir
 
 
@@ -100,11 +101,6 @@ def test_client_round_trip():
     asyncio.run(_run())
 
 
-@pytest.mark.skipif(
-    __import__("os").environ.get("OPENPROGRAM_LIVE_TESTS") != "1",
-    reason="spawns a live FastMCP subprocess; unreliable in bare CI. "
-    "Set OPENPROGRAM_LIVE_TESTS=1 to run.",
-)
 def test_registry_registers_namespaced_tools(temp_state_dir):
     cfg_path = temp_state_dir / "mcp_servers.json"
     cfg_path.write_text(json.dumps(_server_config()))
@@ -149,8 +145,10 @@ def test_registry_registers_namespaced_tools(temp_state_dir):
 def test_unconfigured_loader_is_noop(monkeypatch, tmp_path):
     """Missing ``mcp_servers.json`` → no-op, no error."""
     d = tmp_path / "mcp_empty"
-    (d / ".agentic").mkdir(parents=True)
+    state = d / ".openprogram"
+    state.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(d))
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
 
     from openprogram.extensions.mcp import (
         load_mcp_servers,
@@ -168,15 +166,10 @@ def test_unconfigured_loader_is_noop(monkeypatch, tmp_path):
     asyncio.run(_run())
 
 
-@pytest.mark.skipif(
-    __import__("os").environ.get("OPENPROGRAM_LIVE_TESTS") != "1",
-    reason="exercises real MCP subprocess spawning; unreliable in bare CI. "
-    "Set OPENPROGRAM_LIVE_TESTS=1 to run.",
-)
 def test_bad_command_records_error(monkeypatch, tmp_path):
     """Server that fails to spawn should record the error, not crash."""
     d = tmp_path / "mcp_bad"
-    state = d / ".agentic"
+    state = d / ".openprogram"
     state.mkdir(parents=True)
     (state / "mcp_servers.json").write_text(json.dumps({
         "servers": {
@@ -189,6 +182,7 @@ def test_bad_command_records_error(monkeypatch, tmp_path):
         }
     }))
     monkeypatch.setenv("HOME", str(d))
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
 
     from openprogram.extensions.mcp import (
         load_mcp_servers,

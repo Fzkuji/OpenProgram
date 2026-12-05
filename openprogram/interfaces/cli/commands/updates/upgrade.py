@@ -776,6 +776,15 @@ def _upgrade_version_store(
             return None
         return official_update.describe_held(record) if record is not None else None
 
+    def emit_progress(phase: str, downloaded: int = 0, total: int = 0) -> None:
+        sys.stderr.write(
+            "OPENPROGRAM_PROGRESS "
+            + json.dumps({"phase": phase, "downloaded": int(downloaded), "total": int(total)}, separators=(",", ":"))
+            + "\n"
+        )
+        sys.stderr.flush()
+
+    progress_cb = emit_progress if as_json else None
     about: dict = {}
     try:
         transport = fetch.from_directory(Path(directory).expanduser()) if directory else None
@@ -786,9 +795,13 @@ def _upgrade_version_store(
                 status["prepared"] = prepared
             return _print_store_status(status, as_json=as_json, dry_run=dry_run)
         elif prepare:
-            result, about = official_update.prepare_update(say=None if as_json else print, transport=transport)
+            result, about = official_update.prepare_update(
+                say=None if as_json else print, on_progress=progress_cb, transport=transport,
+            )
         else:
-            result, about = official_update.apply_update(say=None if as_json else print, transport=transport)
+            result, about = official_update.apply_update(
+                say=None if as_json else print, on_progress=progress_cb, transport=transport,
+            )
     except ReleaseError as exc:
         return say(False, "release-refused", str(exc), prepared=False, applied=False)
     if prepare:

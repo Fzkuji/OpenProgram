@@ -21,6 +21,7 @@ import {
   Plug,
   Puzzle,
   Settings,
+  ShieldCheck,
   type LucideProps,
 } from "lucide-react";
 import {
@@ -42,8 +43,23 @@ import { navigate } from "@/lib/nav/navigate";
 import { useSessionStore } from "@/lib/session-store";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { openNewChat, openSession } from "@/lib/tabs/navigation/open-session";
+import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
+import { wsRequest } from "@/lib/net/ws/ws-request";
 import { paletteOpensFrom, paletteSessions } from "@/lib/command-palette";
 import { registerShortcut } from "@/lib/keybindings/registry";
+
+interface ServerSearchHit {
+  session_id: string;
+  session_title?: string;
+  message_id?: string | null;
+  preview?: string;
+  archived?: boolean;
+  project?: string;
+  updated_at?: number;
+  timestamp?: number;
+  channel?: string | null;
+  match_kind?: "title" | "message";
+}
 
 type Icon = ComponentType<LucideProps>;
 
@@ -55,20 +71,74 @@ const filterByKeywords = (_value: string, search: string, keywords?: string[]) =
 export function CommandPalette() {
   const { t, text, locale } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [serverSearch, setServerSearch] = useState<{ query: string; results: ServerSearchHit[] }>({ query: "", results: [] });
   const conversations = useSessionStore((s) => s.conversations);
   const runningTasks = useSessionStore((s) => s.runningTasks);
   const appActive = useAppActivity((s) => s.bySession);
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (!next) {
+      setSearch("");
+      setServerSearch({ query: "", results: [] });
+    }
+  };
+
+  useEffect(() => {
+    const q = search.trim();
+    if (!open || q.length < 2) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void wsRequest<{ results?: ServerSearchHit[] }>(
+        "search_messages",
+        {
+          query: q,
+          include_titles: true,
+          include_archived: true,
+          group_by_session: true,
+          limit: 25,
+        },
+        "search_results",
+        { requestId: true, signal: controller.signal },
+      ).then((res) => {
+        if (controller.signal.aborted) return;
+        setServerSearch({ query: q, results: Array.isArray(res?.results) ? res.results : [] });
+      }).catch(() => {
+        if (!controller.signal.aborted) setServerSearch({ query: q, results: [] });
+      });
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, search]);
 
   useEffect(() => {
     // Capture, so a focused editor cannot swallow the shortcut first.
     const offKey = registerShortcut("app.commandPalette", (event) => {
       if (!paletteOpensFrom(event.target)) return false;
-      setOpen((value) => !value);
+      setOpen((value) => {
+        if (value) {
+          setSearch("");
+          setServerSearch({ query: "", results: [] });
+        }
+        return !value;
+      });
+      return true;
     }, { capture: true });
     // A focused native web tab never delivers the key here; the desktop shell
     // forwards it instead.
     const offWebTab = desktopBridge()?.webTab.onCommand?.((command) => {
-      if (command.command === "palette") setOpen((value) => !value);
+      if (command.command === "palette") {
+        setOpen((value) => {
+          if (value) {
+            setSearch("");
+            setServerSearch({ query: "", results: [] });
+          }
+          return !value;
+        });
+      }
     });
     return () => {
       offKey();
@@ -77,9 +147,15 @@ export function CommandPalette() {
   }, []);
 
   const sessions = useMemo(
-    () => (open ? paletteSessions(Object.values(conversations)) : []),
-    [open, conversations],
+    () => (open ? paletteSessions(Object.values(conversations), search) : []),
+    [open, conversations, search],
   );
+  const extraServerHits = useMemo(() => {
+    const q = search.trim();
+    if (!open || q.length < 2 || serverSearch.query !== q || !serverSearch.results.length) return [];
+    const localIds = new Set(sessions.map((s) => s.id));
+    return serverSearch.results.filter((h) => h.session_id && (!localIds.has(h.session_id) || h.match_kind === "message"));
+  }, [open, search, serverSearch, sessions]);
 
   const pages: Array<{ id: string; label: string; path: string; icon: Icon; keywords?: string[] }> = [
     { id: "agents", label: t("nav.agents"), path: "/agents", icon: Bot },
@@ -92,23 +168,28 @@ export function CommandPalette() {
     { id: "history", label: t("nav.history"), path: "/chats", icon: History },
     { id: "memory", label: t("nav.memory"), path: "/memory", icon: Brain },
     { id: "tasks", label: t("nav.tasks"), path: "/tasks", icon: CalendarDays },
+    { id: "permissions", label: `${t("settings.title")} · ${t("settings.tab.permissions")}`, path: "/settings/permissions", icon: ShieldCheck, keywords: ["permissions", "access", "accessibility", "screen recording", "权限", "屏幕录制", "辅助功能"] },
     { id: "settings", label: t("settings.title"), path: "/settings/general", icon: Settings },
   ];
 
   const run = (action: () => void) => {
-    setOpen(false);
+    handleOpenChange(false);
     action();
   };
 
   return (
     <CommandDialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={handleOpenChange}
       title={text("Command palette", "命令面板")}
       description={text("Search sessions and pages", "搜索会话和页面")}
     >
       <Command filter={filterByKeywords} loop>
-        <CommandInput placeholder={text("Search sessions and pages…", "搜索会话和页面…")} />
+        <CommandInput
+          value={search}
+          onValueChange={setSearch}
+          placeholder={text("Search sessions and pages…", "搜索会话和页面…")}
+        />
         <CommandList>
           <CommandEmpty>{text("No matches", "没有匹配项")}</CommandEmpty>
           <CommandGroup heading={text("Actions", "操作")}>
@@ -153,6 +234,40 @@ export function CommandPalette() {
                     ) : (
                       <CommandShortcut>{formatRelativeTime(activityTs(conv), locale)}</CommandShortcut>
                     )}
+                  </CommandItem>
+                );
+              })}
+            </CommandGroup>
+          )}
+          {extraServerHits.length > 0 && (
+            <CommandGroup heading={text("Message & archive matches", "正文与已归档命中")}>
+              {extraServerHits.map((hit) => {
+                const title = hit.session_title || hit.session_id;
+                const ts = hit.updated_at || hit.timestamp || 0;
+                return (
+                  <CommandItem
+                    key={`hit:${hit.session_id}:${hit.message_id ?? "title"}`}
+                    value={`hit:${hit.session_id}:${hit.message_id ?? "title"}`}
+                    keywords={[title, hit.preview || "", hit.project || "", search]}
+                    onSelect={() => run(() => openSessionAtMessage(hit.session_id, hit.message_id ?? undefined))}
+                  >
+                    {hit.channel ? <ChannelLogo channel={hit.channel} size={16} /> : <MessageSquare />}
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className="truncate">{title}</span>
+                        {hit.archived ? (
+                          <span className="shrink-0 rounded border border-border px-1 text-[10px] text-text-muted">
+                            {text("Archived", "已归档")}
+                          </span>
+                        ) : null}
+                      </span>
+                      {hit.preview ? (
+                        <span className="truncate text-fs-xs text-text-muted">{hit.preview}</span>
+                      ) : null}
+                    </span>
+                    <CommandShortcut>
+                      {hit.project ? `${hit.project} · ` : ""}{formatRelativeTime(ts, locale)}
+                    </CommandShortcut>
                   </CommandItem>
                 );
               })}

@@ -234,6 +234,21 @@ def register(app):
         except Exception:
             return JSONResponse({"error": "The system permission request could not be opened. Open System Settings on the execution computer."}, status_code=503)
 
+    @app.get("/api/system/access/process-status")
+    def system_access_process_status_api():
+        """Authenticated worker-process token status for permission restarts."""
+        from openprogram.host.system_access import (
+            _in_process_screen_recording_granted,
+            needs_permission_restart,
+        )
+        return JSONResponse(
+            content={
+                "needs_permission_restart": needs_permission_restart(),
+                "screen_recording_in_process": _in_process_screen_recording_granted(),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/healthz")
     async def healthz():
         """Liveness and product version, available before authentication.

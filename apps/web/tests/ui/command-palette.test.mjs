@@ -16,7 +16,7 @@ registerHooks({
   },
 });
 
-const { paletteOpensFrom, paletteSessions, PALETTE_SESSION_LIMIT } = await import("../../lib/command-palette.ts");
+const { paletteOpensFrom, paletteSessions, PALETTE_SESSION_LIMIT, PALETTE_IDLE_LIMIT } = await import("../../lib/command-palette.ts");
 const { actionFires, defaultBindings } = await import("../../lib/keybindings/core.ts");
 const { strokeMatches } = await import("../../lib/keybindings/keyboard-event.ts");
 
@@ -54,8 +54,12 @@ test("sessions are unarchived and newest first, capped", () => {
     { id: "created-only", title: "c", created_at: 30 },
   ]);
   assert.deepEqual(listed.map((c) => c.id), ["new", "created-only", "old"]);
-  const many = Array.from({ length: PALETTE_SESSION_LIMIT + 20 }, (_, i) => ({ id: `s${i}`, title: "", updated_at: i }));
+  const many = Array.from({ length: PALETTE_SESSION_LIMIT + 20 }, (_, i) => ({ id: `s${i}`, title: i === 0 ? "needle-old" : `row-${i}`, updated_at: i }));
   const capped = paletteSessions(many);
   assert.equal(capped.length, PALETTE_SESSION_LIMIT);
   assert.equal(capped[0].id, `s${PALETTE_SESSION_LIMIT + 19}`);
+  const idle = paletteSessions(many, "");
+  assert.equal(idle.length, PALETTE_IDLE_LIMIT);
+  const queryMatches = paletteSessions(many, "needle-old");
+  assert.deepEqual(queryMatches.map((c) => c.id), ["s0"], "non-empty query searches beyond the 300 cap");
 });

@@ -21,9 +21,11 @@ import { SelectionQuote } from "../messages/editing/quote-to-chat";
  * right rail and DAG follow. Interacting with a pane sets it silently
  * (`setActive`), which changes no layout and interrupts no input.
  */
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { HoverTip } from "@/components/ui/tooltip";
+import { SolarIcon } from "@/components/solar-icons";
 
 import { selectRow, selectViewRows, useMessageIds, useSessionStore } from "@/lib/session-store";
 import { HISTORY_PROTOCOL, holdsHistoryWindow, useSessionHistory } from "@/lib/chat/history/session-history";
@@ -36,7 +38,7 @@ import {
   heightsFor,
   type WindowNode,
 } from "@/lib/chat/history/message-window";
-import { TranscriptReadStatus } from "../messages/list/transcript-read-status";
+import { TranscriptReadStatus, useTranscriptReadSettled } from "../messages/list/transcript-read-status";
 import { Composer } from "../composer";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
 import { useTranslation } from "@/lib/i18n";
@@ -45,9 +47,18 @@ import { useChatAreaStick } from "../messages/list/use-chat-area-stick";
 import { useMessageViewport } from "../messages/list/use-message-viewport";
 import { useHistoryWindow } from "../messages/list/use-history-window";
 import { DecisionOutputs } from "../messages/runtime/decision-output";
+import { SystemAccessWaits } from "../messages/runtime/system-access-waits";
+import { AgentBranchBanner } from "../messages/cards/agent-branch-banner";
+import { BranchedFromBanner } from "../messages/cards/branched-from-banner";
+import { WorktreeBranchMarker } from "../messages/cards/worktree-branch-marker";
+import { BotStatus, BotTyping } from "../messages/bubbles/bot-message";
+import { OperationStatusIndicator, PendingReplyIndicator, TranscriptSkeleton } from "../messages/list/rows/list-states";
+import { operationStatusText } from "@/lib/chat/run/run-operation";
 import { TranscriptRows, usePlacedDecisions } from "../messages/list/transcript-rows";
+import { ConversationFind } from "../messages/navigation/conversation-find";
+import { MessageRail } from "../messages/navigation/message-rail";
 import { BotViewContext } from "../messages/list/transcript-view-scope";
-import { timeBreaks } from "@/lib/chat/transcript/bot-view";
+import { timeBreakSignature, timeBreaks } from "@/lib/chat/transcript/bot-view";
 import { useBotView } from "@/lib/chat/transcript/use-bot-view";
 
 export const PeerSessionPane = memo(function PeerSessionPane({
@@ -63,10 +74,19 @@ export const PeerSessionPane = memo(function PeerSessionPane({
 }) {
   const { text } = useTranslation();
   const setActive = useCenterTabs((s) => s.setActive);
+  const setTabDagView = useCenterTabs((s) => s.setTabDagView);
   const activeId = useCenterTabs((s) => s.activeId);
+  const dagView = useCenterTabs((s) => Boolean(s.tabs.find((t) => t.id === tabId)?.dagView));
   const ids = useMessageIds(sessionId);
   const readStatus = useSessionStore(s => sessionId ? s.transcriptReadStatus[sessionId] : undefined);
+  const readSettled = useTranscriptReadSettled(sessionId);
+  const loadingId = useSessionStore((s) => s.transcriptLoadingId);
   const historyLoaded = useSessionHistory(s => Boolean(sessionId && s.pages[sessionId]));
+  const isRunning = useSessionStore((s) => Boolean(sessionId && s.runningTasks[sessionId] != null));
+  const runStartedAt = useSessionStore((s) => (sessionId ? s.runningTasks[sessionId]?.started_at : undefined));
+  const operationText = useSessionStore((s) =>
+    operationStatusText(sessionId ? s.runningTasks[sessionId] : null, text),
+  );
   const areaRef = useRef<HTMLDivElement | null>(null);
   const scrollKey = sessionId ? `peer:${sessionId}` : null;
   useHistoryWindow(sessionId, true, areaRef, scrollKey);
@@ -138,6 +158,14 @@ export const PeerSessionPane = memo(function PeerSessionPane({
 
   const columnRef = useRef<HTMLDivElement | null>(null);
   const lastId = ids.at(-1) ?? null;
+  const lastRole = useSessionStore((s) =>
+    !selectRow(sessionId, lastId)(s)?.steeringReplyId ? (selectRow(sessionId, lastId)(s)?.role ?? null) : null,
+  );
+  const showPending = isRunning && lastRole === "user";
+  const showSkeleton = Boolean(
+    sessionId && ids.length === 0 && !historyLoaded && !readSettled
+    && (readStatus === "loading" || readStatus === "error" || readStatus === "disconnected" || (!readStatus && loadingId === sessionId)),
+  );
   const { showJump, jumpToLatest } = useChatAreaStick(scrollKey, lastId, true, {
     sessionId,
     areaRef,
@@ -147,13 +175,21 @@ export const PeerSessionPane = memo(function PeerSessionPane({
   // The pane draws its conversation as the main chat would, bot view included.
   const botView = useBotView(sessionId);
   const heldRows = selectViewRows(sessionId)(useSessionStore.getState());
-  const timeLabels = useMemo(() => timeBreaks(ids.flatMap((id) => {
-    const message = selectRow(sessionId, id)(useSessionStore.getState());
-    return message ? [message] : [];
-  })), [ids, sessionId]);
+  const timeSig = useSessionStore((s) =>
+    botView && sessionId ? timeBreakSignature(ids, selectViewRows(sessionId)(s)) : "",
+  );
+  const timeLabels = useMemo(() => {
+    void timeSig;
+    return timeBreaks(ids.flatMap((id) => {
+      const message = selectRow(sessionId, id)(useSessionStore.getState());
+      return message ? [message] : [];
+    }));
+  }, [ids, sessionId, timeSig]);
   const botContext = useMemo(() => botView ? { breaks: timeLabels } : null, [botView, timeLabels]);
   const placedDecisions = usePlacedDecisions(sessionId, ids);
-  const alwaysLive = collectAlwaysLive(ids, (id) => heldRows[id]);
+  const [railTarget, setRailTarget] = useState<string | null>(null);
+  const [findTarget, setFindTarget] = useState<string | null>(null);
+  const alwaysLive = collectAlwaysLive(ids, (id) => heldRows[id], [railTarget, findTarget]);
   const { view, notifyMeasured } = useMessageViewport(chatKey, ids.length, true, areaRef);
   const windowNodes: WindowNode[] = ids.map((id) => ({ kind: "row", id }));
   const liveSet = chatKey
@@ -212,6 +248,37 @@ export const PeerSessionPane = memo(function PeerSessionPane({
           {showTitle ? title : null}
         </span>
       </div> : null}
+      <div className="chat-view-controls">
+        <HoverTip
+          label={dagView
+            ? text("Current view: context graph. Click to switch to the conversation view.", "当前为上下文图视图，点击切换到会话视图")
+            : text("Current view: conversation. Click to switch to the context graph view.", "当前为会话视图，点击切换到上下文图视图")}
+          side="bottom"
+        >
+          <button
+            type="button"
+            className="chat-view-control-btn"
+            aria-label={dagView
+              ? text("Current view: context graph. Click to switch to the conversation view.", "当前为上下文图视图，点击切换到会话视图")
+              : text("Current view: conversation. Click to switch to the context graph view.", "当前为会话视图，点击切换到上下文图视图")}
+            aria-pressed={dagView}
+            onClick={() => {
+              setActive(tabId);
+              setTabDagView(tabId, !dagView);
+            }}
+          >
+            <SolarIcon name={dagView ? "git-graph" : "chat-round-line"} size={16} />
+          </button>
+        </HoverTip>
+      </div>
+      <ConversationFind
+        sessionId={sessionId}
+        onTarget={setFindTarget}
+        areaRef={areaRef}
+        containerRef={columnRef}
+        hostRef={paneRef}
+        active={activeId === tabId}
+      />
       {/* `minWidth: 0` on both the scroller and the column: without it a
           flex child refuses to shrink below its content's intrinsic
           width, and the bubbles collapse instead of wrapping. */}
@@ -227,7 +294,22 @@ export const PeerSessionPane = memo(function PeerSessionPane({
           style={{ minWidth: 0, minHeight: "100%" }}
         >
           <SelectionQuote key={sessionId} sessionId={sessionId} />
-          {ids.length === 0 ? (
+          <BranchedFromBanner sessionId={sessionId} />
+          <AgentBranchBanner sessionId={sessionId} />
+          <WorktreeBranchMarker sessionId={sessionId} />
+          {ids.length > 0 ? (
+            <MessageRail
+              key={sessionId ?? tabId}
+              sessionId={sessionId}
+              areaRef={areaRef}
+              containerRef={columnRef}
+              composerHostRef={composerHostRef}
+              onSeek={setRailTarget}
+            />
+          ) : null}
+          {showSkeleton ? (
+            <TranscriptSkeleton />
+          ) : ids.length === 0 ? (
             <div
               style={{
                 margin: "auto",
@@ -254,7 +336,13 @@ export const PeerSessionPane = memo(function PeerSessionPane({
               />
             </BotViewContext.Provider>
           )}
+          {operationText ? (
+            botView ? <BotStatus label={operationText} /> : <OperationStatusIndicator label={operationText} timestamp={runStartedAt} />
+          ) : showPending ? (
+            botView ? <BotTyping /> : <PendingReplyIndicator timestamp={runStartedAt} />
+          ) : null}
           <DecisionOutputs key={sessionId} sessionId={sessionId} placed={placedDecisions} />
+          <SystemAccessWaits key={`sys-${sessionId}`} sessionId={sessionId} />
         </div>
       </div>
       {showJump ? (

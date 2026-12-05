@@ -23,11 +23,13 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import threading
 from typing import Callable
 
+from openprogram.host._platform.process_ownership import no_window_creation_flags
 from openprogram.host.backend.base import Backend, RunResult, decode_maybe, running_on, spawned_on
 
 
@@ -39,6 +41,26 @@ CONVERSATION_LABEL = "openprogram.conversation"
 HOME_LABEL = "openprogram.home"
 _ready: dict[str, str] = {}
 _ready_lock = threading.Lock()
+_container_locks: dict[str, threading.Lock] = {}
+_WIN_DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
+
+
+def _lock_for(container: str) -> threading.Lock:
+    with _ready_lock:
+        lock = _container_locks.get(container)
+        if lock is None:
+            lock = _container_locks[container] = threading.Lock()
+        return lock
+
+
+def _container_path(host_path: str) -> str:
+    """Map a Windows drive path like ``C:\\foo`` to a Linux container path ``/mnt/c/foo``."""
+    match = _WIN_DRIVE.match(host_path)
+    if not match:
+        return host_path
+    drive = match.group(1).lower()
+    rest = match.group(2).replace("\\", "/")
+    return f"/mnt/{drive}/{rest}" if rest else f"/mnt/{drive}"
 
 
 def _mount_hash(image: str, mounts: tuple[str, ...]) -> str:
@@ -125,54 +147,63 @@ class DockerBackend(Backend):
         assert self.container
         trash = self.trash_dir
         want = self.mount_key
-        with _ready_lock:
-            if _ready.get(self.container) == want:
-                return None
-        try:
-            probe = subprocess.run(
-                ["docker", "inspect", "-f",
-                 '{{.State.Running}} {{index .Config.Labels "openprogram.mounts"}}',
-                 self.container],
-                capture_output=True, text=True, timeout=30,
-            )
-        except FileNotFoundError:
-            return _NOT_FOUND
-        except subprocess.TimeoutExpired:
-            return "docker did not answer within 30s"
-        running, _, label = probe.stdout.strip().partition(" ")
-        if probe.returncode == 0 and label != want:
-            subprocess.run(["docker", "rm", "-f", self.container],
-                           capture_output=True, timeout=60)
-            probe = subprocess.CompletedProcess(probe.args, 1, "", "")
-        if probe.returncode == 0 and running != "true":
-            started = subprocess.run(["docker", "start", self.container],
-                                     capture_output=True, text=True, timeout=60)
-            if started.returncode != 0:
-                return f"docker start failed: {started.stderr.strip()}"
-        elif probe.returncode != 0:
-            argv = ["docker", "run", "-d", "--init", "--name", self.container,
-                    "--label", f"openprogram.mounts={want}", "--label", f"{HOME_LABEL}={home_label()}"]
-            for key, value in self.labels.items():
-                argv += ["--label", f"{key}={value}"]
-            for path in self.mounts:
-                argv += ["-v", f"{path}:{path}"]
-            if trash:
-                # Made here first, so Docker does not create it as root.
-                os.makedirs(trash, exist_ok=True)
-                argv += ["-v", f"{trash}:{trash}"]
-            if self.mounts:
-                argv += ["-w", self.mounts[0]]
-            argv += [self.image, "tail", "-f", "/dev/null"]
+        with _lock_for(self.container):
+            with _ready_lock:
+                if _ready.get(self.container) == want:
+                    return None
+            flags = no_window_creation_flags()
             try:
-                created = subprocess.run(argv, capture_output=True, text=True,
-                                         timeout=600)
+                probe = subprocess.run(
+                    ["docker", "inspect", "-f",
+                     '{{.State.Running}} {{index .Config.Labels "openprogram.mounts"}}',
+                     self.container],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=30, creationflags=flags,
+                )
+            except FileNotFoundError:
+                return _NOT_FOUND
             except subprocess.TimeoutExpired:
-                return "docker run timed out (image pull may still be running)"
-            if created.returncode != 0:
-                return f"docker run failed: {created.stderr.strip()}"
-        with _ready_lock:
-            _ready[self.container] = want
-        return None
+                return "docker did not answer within 30s"
+            running, _, label = probe.stdout.strip().partition(" ")
+            if probe.returncode == 0 and label != want:
+                subprocess.run(["docker", "rm", "-f", self.container],
+                               capture_output=True, timeout=60, creationflags=flags)
+                probe = subprocess.CompletedProcess(probe.args, 1, "", "")
+            if probe.returncode == 0 and running != "true":
+                started = subprocess.run(
+                    ["docker", "start", self.container],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=60, creationflags=flags,
+                )
+                if started.returncode != 0:
+                    return f"docker start failed: {started.stderr.strip()}"
+            elif probe.returncode != 0:
+                argv = ["docker", "run", "-d", "--init", "--name", self.container,
+                        "--label", f"openprogram.mounts={want}", "--label", f"{HOME_LABEL}={home_label()}"]
+                for key, value in self.labels.items():
+                    argv += ["--label", f"{key}={value}"]
+                for path in self.mounts:
+                    argv += ["-v", f"{path}:{_container_path(path)}"]
+                if trash:
+                    # Made here first, so Docker does not create it as root.
+                    os.makedirs(trash, exist_ok=True)
+                    argv += ["-v", f"{trash}:{_container_path(trash)}"]
+                if self.mounts:
+                    argv += ["-w", _container_path(self.mounts[0])]
+                argv += [self.image, "tail", "-f", "/dev/null"]
+                try:
+                    created = subprocess.run(
+                        argv, capture_output=True, text=True,
+                        encoding="utf-8", errors="replace",
+                        timeout=600, creationflags=flags,
+                    )
+                except subprocess.TimeoutExpired:
+                    return "docker run timed out (image pull may still be running)"
+                if created.returncode != 0:
+                    return f"docker run failed: {created.stderr.strip()}"
+            with _ready_lock:
+                _ready[self.container] = want
+            return None
 
     def _argv(self, command: str, cwd: str | None = None) -> list[str]:
         if self.container:
@@ -198,7 +229,11 @@ class DockerBackend(Backend):
             return self._run(command, timeout, cwd)
 
     def _exec(self, command: str, timeout: float, cwd: str | None):
-        return subprocess.run(self._argv(command, cwd), capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(
+            self._argv(command, _container_path(cwd) if cwd else cwd),
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, creationflags=no_window_creation_flags(),
+        )
 
     def _run(self, command: str, timeout: float, cwd: str | None) -> RunResult:
         if self.container:
@@ -246,12 +281,15 @@ class DockerBackend(Backend):
         # A one-shot container is torn down with its client (--rm); a
         # session container keeps running and only this exec ends.
         return spawned_on(self.machine_id, subprocess.Popen(
-            **self.spawn_spec(command, cwd=cwd),
+            **self.spawn_spec(command, cwd=_container_path(cwd) if cwd else cwd),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
+            creationflags=no_window_creation_flags(),
         ))
 
 
@@ -272,17 +310,23 @@ def remove_containers(*, machine: str | None = None,
     if not filters:
         return
     filters += ["--filter", f"label={HOME_LABEL}={home_label()}"]
+    flags = no_window_creation_flags()
     try:
-        listed = subprocess.run(["docker", "ps", "-aq", *filters],
-                                capture_output=True, text=True, timeout=60)
+        listed = subprocess.run(
+            ["docker", "ps", "-aq", *filters],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60, creationflags=flags,
+        )
     except Exception:
         return
     ids = listed.stdout.split() if listed.returncode == 0 else []
     if not ids:
         return
     try:
-        subprocess.run(["docker", "rm", "-f", *ids], capture_output=True,
-                       timeout=120)
+        subprocess.run(
+            ["docker", "rm", "-f", *ids],
+            capture_output=True, timeout=120, creationflags=flags,
+        )
     except Exception:
         _log.debug("removing containers %s failed", ids, exc_info=True)
     with _ready_lock:

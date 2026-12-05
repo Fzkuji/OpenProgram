@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/menu/menu-styles";
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
+import { describeUpdateProgress } from "@/lib/desktop/update-progress";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 
@@ -43,6 +44,10 @@ export function UpdateBadge() {
   if (readyVersion && !install) return null;
   const installing = state?.status === "installing";
   const downloading = state?.status === "downloading";
+  const progressView = downloading ? describeUpdateProgress(state?.progress, text) : null;
+  const badgeText = progressView?.percent !== null && progressView !== null
+    ? `${progressView.percent}%`
+    : "New";
   return (
     <DM.Root open={open} onOpenChange={setOpen} modal={false}>
       <DM.Trigger asChild>
@@ -52,15 +57,20 @@ export function UpdateBadge() {
         <Badge
           asChild
           variant="accent"
-          className="ml-1.5 h-4 px-1.5 py-0 text-fs-2xs leading-none font-semibold uppercase tracking-[0.05em] cursor-pointer pointer-events-auto"
+          className={
+            "ml-1.5 h-4 px-1.5 py-0 text-fs-2xs leading-none font-semibold uppercase tracking-[0.05em] cursor-pointer pointer-events-auto"
+            + (progressView?.indeterminate ? " animate-pulse" : "")
+          }
         >
           <button
             type="button"
             aria-label={readyVersion
               ? text(`OpenProgram ${version} is ready`, `OpenProgram ${version} 已就绪`)
-              : text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}
+              : progressView
+                ? progressView.label
+                : text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}
           >
-            New
+            {badgeText}
           </button>
         </Badge>
       </DM.Trigger>
@@ -88,9 +98,39 @@ export function UpdateBadge() {
                 <MenuRow glyph="restart" label={text("Restart to update", "重启以更新")} />
               </DM.Item>
             </>
+          ) : progressView ? (
+            <>
+              <div className={GROUP_LABEL}>{text(`Updating to ${version}`, `正在更新至 ${version}`)}</div>
+              <div
+                className="px-2.5 py-2 space-y-1.5"
+                role="progressbar"
+                aria-valuemin={progressView.indeterminate ? undefined : 0}
+                aria-valuemax={progressView.indeterminate ? undefined : state?.progress?.total}
+                aria-valuenow={progressView.indeterminate ? undefined : state?.progress?.downloaded}
+                aria-valuetext={progressView.label}
+              >
+                <div className="flex items-center justify-between gap-3 text-fs-xs">
+                  <span className="text-text-primary">{progressView.shortLabel}</span>
+                  {progressView.detail && (
+                    <span className="text-text-muted tabular-nums">{progressView.detail}</span>
+                  )}
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-hover" aria-hidden="true">
+                  <div
+                    className={progressView.indeterminate
+                      ? "h-full rounded-full bg-accent updateProgressIndeterminate"
+                      : "h-full rounded-full bg-accent transition-[width] duration-200 ease-out"}
+                    style={progressView.percent !== null ? { width: `${progressView.percent}%` } : undefined}
+                  />
+                </div>
+              </div>
+            </>
           ) : (
             <>
               <div className={GROUP_LABEL}>{text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}</div>
+              {state?.status === "error" && state.error && (
+                <p className={MENU_NOTE + " " + MENU_NOTE_ERROR}>{state.error}</p>
+              )}
               <DM.Item
                 className={itemCls(false) + " " + MENU_ITEM_STATES}
                 disabled={downloading}

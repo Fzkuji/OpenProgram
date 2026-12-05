@@ -434,6 +434,18 @@ async def _recover_execution_control() -> None:
     start_event_effects(default_store())
 
 
+def _start_release_check_sync() -> bool:
+    """Start the daily Worker release poll unless managed by Electron or trial mode."""
+    if os.environ.get("OPENPROGRAM_DESKTOP_MANAGED_UPDATES") == "1":
+        return False
+    from openprogram.operations.worker.runner import trial_mode
+    if trial_mode():
+        return False
+    from openprogram.operations.self_update.github_release import availability
+    availability.start()
+    return True
+
+
 def create_app(*, owner_auth=None, port: int = 18100):
     """Create the FastAPI application with mandatory owner authentication."""
     from contextlib import asynccontextmanager
@@ -457,6 +469,12 @@ def create_app(*, owner_auth=None, port: int = 18100):
         """
         try:
             from openprogram.runtime.events import get_event_bus, WS_FRAME_EVENT
+            from openprogram.runtime.events.event_log import start_async_writer
+
+            start_async_writer()
+            bus = get_event_bus()
+            if _loop is not None:
+                bus.bind_loop(_loop)
 
             def _forward(event):
                 try:
@@ -468,7 +486,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     # source.
                     logger.debug("ws.frame forward failed", exc_info=True)
 
-            get_event_bus().subscribe(_forward, types={WS_FRAME_EVENT})
+            bus.subscribe(_forward, types={WS_FRAME_EVENT})
             # Web Push to the owner's phones: a conversation that needs them,
             # has a reply ready or stopped with an error.
             from openprogram.interfaces.server import web_push
@@ -479,7 +497,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 except Exception:
                     logger.debug("web push hook failed", exc_info=True)
 
-            get_event_bus().subscribe(_push, types={WS_FRAME_EVENT})
+            bus.subscribe(_push, types={WS_FRAME_EVENT})
         except Exception as e:  # noqa: BLE001
             _log(f"[startup] event-bus WS forwarder failed: {e}")
         try:
@@ -623,12 +641,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     async def _start_release_check():
         """Remember once a day whether a newer release exists."""
-        from openprogram.operations.worker.runner import trial_mode
-        if trial_mode():
-            return
         try:
-            from openprogram.operations.self_update.github_release import availability
-            availability.start()
+            _start_release_check_sync()
         except Exception as e:  # noqa: BLE001
             _log(f"[release-check] startup failed: {type(e).__name__}: {e}")
 
@@ -770,10 +784,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
             }, default=str))
         )
         from openprogram.state.store.session.external_import.live import run as follow_app_conversations
+        from openprogram.state.store.session.reading.search_index import run_search_index_backfill_loop
         from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_list
+        from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
         from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
         app_sync_task = asyncio.create_task(follow_app_conversations(
             checkpoint_stop, broadcast_sessions_list, publish_app_activity))
+        auto_archive_task = asyncio.create_task(run_auto_archive_loop(checkpoint_stop))
+        search_index_task = asyncio.create_task(run_search_index_backfill_loop(checkpoint_stop))
         from openprogram.interfaces.server import lan_listener
         if _app.state.owner_auth is not None and lan_listener.configured():
             from openprogram.host._platform.asyncio import run_in_background
@@ -799,6 +817,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
             await frontend_task
             await remote_machines_task
             await app_sync_task
+            await auto_archive_task
+            await search_index_task
             for hook in reversed(_SHUTDOWN):
                 await hook()
 
@@ -830,6 +850,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
         # every file (about a second), and a request that needs the pack
         # waits on load()'s lock until it is verified.
         threading.Thread(target=_office.load, daemon=True, name="office-pack-verify").start()
+    # Registered before OwnerAuthMiddleware so Starlette invokes OwnerAuthMiddleware
+    # first and only authenticated requests reach remote HTTP forwarding.
+    from openprogram.interfaces.server.remote_machines.http_proxy import RemoteMachineHttpProxyMiddleware
+    app.add_middleware(RemoteMachineHttpProxyMiddleware)
     app.add_middleware(
         OwnerAuthMiddleware,
         auth_state=owner_auth,

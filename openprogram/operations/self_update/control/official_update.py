@@ -47,9 +47,10 @@ class _Attempts:
     """One record per candidate; a trial that passes keeps its record for activation."""
 
     def __init__(self, store: SelfUpdateStore, layout: Layout, host, controller_version: str,
-                 hold: dict | None = None) -> None:
+                 hold: dict | None = None, on_progress=None) -> None:
         self.store, self.layout, self.host, self.controller_version = store, layout, host, controller_version
         self.hold_marks = hold
+        self.on_progress = on_progress
         self.update_id: str | None = None
         self.held = False
         self._control = None
@@ -101,6 +102,8 @@ class _Attempts:
         try:
             self.store.transition(request.update_id, UpdatePhase.TRIAL, expected_phase=UpdatePhase.PREPARING,
                                   detail={"turn_released": True, **(self.hold_marks or {})})
+            if self.on_progress is not None:
+                self.on_progress("verifying", 0, 0)
             self._controller().advance(until=UpdatePhase.READY)
             verdict = self._verdict(UpdatePhase.READY)
         except BaseException:
@@ -146,13 +149,14 @@ def _tell_owner(result: replay.ReplayResult) -> None:
 
 def apply_plan(
     update, *, store: SelfUpdateStore | None = None, host=None, layout: Layout | None = None,
-    controller_version: str | None = None, hold: dict | None = None,
+    controller_version: str | None = None, hold: dict | None = None, on_progress=None,
 ) -> replay.ReplayResult:
     """Apply a downloaded update (``official.assemble.Plan``); with ``hold``, prepare and hold it."""
     def run(layout: Layout, lifecycle: replay.Lifecycle, update_id: str, parent: str | None) -> replay.ReplayResult:
         return replay.replay_update(layout, update, lifecycle, update_id=update_id, parent=parent)
 
-    return _controlled(run, store=store, host=host, layout=layout, controller_version=controller_version, hold=hold)
+    return _controlled(run, store=store, host=host, layout=layout, controller_version=controller_version,
+                       hold=hold, on_progress=on_progress)
 
 
 def _runtime(layout: Layout | None, controller_version: str | None) -> tuple[Layout, str]:
@@ -166,14 +170,15 @@ def _runtime(layout: Layout | None, controller_version: str | None) -> tuple[Lay
 
 def _controlled(
     run, *, store: SelfUpdateStore | None, host, layout: Layout | None, controller_version: str | None,
-    hold: dict | None = None,
+    hold: dict | None = None, on_progress=None,
 ) -> replay.ReplayResult:
     layout, controller_version = _runtime(layout, controller_version)
     target = store or SelfUpdateStore()
     busy = _busy(target)
     if busy is not None:
         return replay.ReplayResult(outcome=replay.ABORTED, message=f"Update {busy} is running; try again when it finishes.")
-    attempts = _Attempts(target, layout, host or LiveHost(target, layout), controller_version, hold)
+    attempts = _Attempts(target, layout, host or LiveHost(target, layout), controller_version, hold,
+                         on_progress=on_progress)
     lifecycle = replay.Lifecycle(trial=attempts.trial, activate=attempts.hold if hold else attempts.activate)
     parent = pointers.read_or_recover(layout).version
     result = run(layout, lifecycle, mint_update_id(), parent)
@@ -328,7 +333,8 @@ def _about(record: UpdateRecord | None, found=None) -> dict:
 
 
 def prepare_update(
-    *, store: SelfUpdateStore | None = None, say=None, trusted_keys: Iterable[str] | None = None, transport=None,
+    *, store: SelfUpdateStore | None = None, say=None, on_progress=None,
+    trusted_keys: Iterable[str] | None = None, transport=None,
 ) -> tuple[replay.ReplayResult, dict]:
     """``upgrade --prepare``: download, build and try the update, then hold it for a restart.
 
@@ -340,6 +346,8 @@ def prepare_update(
 
     target = store or SelfUpdateStore()
     held = held_update(target)
+    if on_progress is not None:
+        on_progress("checking", 0, 0)
     try:
         found = fetch.discover(trusted_keys=trusted_keys, transport=transport)
     except ReleaseError:
@@ -352,12 +360,13 @@ def prepare_update(
         target.cancel_held(f"replaced by {found.target or 'a newer state'}")
     if found.done is not None:
         return found.done, _about(None, found)
-    return fetch.update(found=found, hold=True, say=say, trusted_keys=trusted_keys), _about(None, found)
+    return fetch.update(found=found, hold=True, say=say, on_progress=on_progress,
+                        trusted_keys=trusted_keys), _about(None, found)
 
 
 def apply_update(
-    *, store: SelfUpdateStore | None = None, say=None, trusted_keys: Iterable[str] | None = None,
-    host=None, layout: Layout | None = None, transport=None,
+    *, store: SelfUpdateStore | None = None, say=None, on_progress=None,
+    trusted_keys: Iterable[str] | None = None, host=None, layout: Layout | None = None, transport=None,
 ) -> tuple[replay.ReplayResult, dict]:
     """``upgrade``: switch to the held update when it is still what would be installed, else install as usual."""
     from ..official import fetch
@@ -379,8 +388,11 @@ def apply_update(
         elif found.done is not None:
             target.cancel_held("nothing to install any more")
     if found is None:
+        if on_progress is not None:
+            on_progress("checking", 0, 0)
         found = fetch.discover(trusted_keys=trusted_keys, transport=transport)
-    return fetch.update(found=found, say=say, trusted_keys=trusted_keys), _about(None, found)
+    return fetch.update(found=found, say=say, on_progress=on_progress,
+                        trusted_keys=trusted_keys), _about(None, found)
 
 
 __all__ = ["PREPARED", "apply_update", "prepare_update", "activate_held", "apply_plan", "describe_held", "held_update",

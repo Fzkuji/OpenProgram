@@ -99,28 +99,107 @@ except ImportError:  # Windows
                 _time.sleep(_RETRY_INTERVAL)
 
 
-__all__ = ["KeyedLocks", "LOCK_EX", "LOCK_NB", "LOCK_UN", "flock"]
+__all__ = ["KeyedLocks", "LOCK_EX", "LOCK_NB", "LOCK_UN", "advisory_lock", "flock"]
+
+
+def _advisory_local():
+    import threading
+
+    state = getattr(_advisory_local, "state", None)
+    if state is None:
+        state = threading.local()
+        _advisory_local.state = state
+    return state
+
+
+def advisory_lock(lock_path, *, reentrant: bool = True):
+    """Cross-process exclusive advisory file lock with optional per-thread reentrancy."""
+    import contextlib
+    import os
+    from pathlib import Path
+
+    @contextlib.contextmanager
+    def _ctx():
+        path = Path(lock_path)
+        local = _advisory_local()
+        held = getattr(local, "held", None)
+        if held is None:
+            held = {}
+            local.held = held
+        key = os.path.normcase(os.path.abspath(os.fspath(path)))
+        if reentrant:
+            depth = held.get(key, 0)
+            if depth > 0:
+                held[key] = depth + 1
+                try:
+                    yield
+                finally:
+                    held[key] = depth
+                return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+b") as handle:
+            flock(handle.fileno(), LOCK_EX)
+            held[key] = held.get(key, 0) + 1
+            try:
+                yield
+            finally:
+                remaining = held.get(key, 1) - 1
+                if remaining <= 0:
+                    held.pop(key, None)
+                else:
+                    held[key] = remaining
+                flock(handle.fileno(), LOCK_UN)
+
+    return _ctx()
+
+
+class _WeakLock:
+    """Thin weak-referenceable proxy around ``threading.Lock`` / ``RLock``."""
+
+    __slots__ = ("_lock", "__weakref__")
+
+    def __init__(self, reentrant: bool = False) -> None:
+        import threading
+
+        self._lock = threading.RLock() if reentrant else threading.Lock()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def locked(self) -> bool:
+        fn = getattr(self._lock, "locked", None)
+        return bool(fn()) if callable(fn) else False
+
+    def __enter__(self) -> "_WeakLock":
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *args) -> None:
+        self._lock.release()
 
 
 class KeyedLocks:
-    """One in-process ``threading.Lock`` per key, made on first use.
+    """One in-process ``threading.Lock`` (or ``RLock``) per key, made on first use.
 
-    ``locks(key)`` returns the same lock for the same key every time, so
-    writers of one record serialise while writers of others run.
+    ``locks(key)`` returns the same lock while any caller still holds a reference
+    to it, then reclaims idle entries automatically via a WeakValueDictionary.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, reentrant: bool = False) -> None:
         import threading
+        import weakref
 
-        self._locks: dict[str, "threading.Lock"] = {}
+        self._reentrant = reentrant
+        self._locks: "weakref.WeakValueDictionary[str, _WeakLock]" = weakref.WeakValueDictionary()
         self._master = threading.Lock()
 
-    def __call__(self, key: str):
-        import threading
-
+    def __call__(self, key: str) -> _WeakLock:
         with self._master:
             lock = self._locks.get(key)
             if lock is None:
-                lock = threading.Lock()
+                lock = _WeakLock(reentrant=self._reentrant)
                 self._locks[key] = lock
             return lock

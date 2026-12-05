@@ -1,0 +1,34 @@
+--- a/Sources/ChatListController.swift
++++ b/Sources/ChatListController.swift
+@@ -1286,7 +1286,7 @@
+                         scrollToEndIfExists = true
+                     }
+                     
+-                    var openAsInlineForum = true
++                    var openAsInlineForum = false
+                     
+                     if case let .channel(channel) = peer, channel.flags.contains(.isMonoforum) {
+                         openAsInlineForum = false
+@@ -8038,11 +8038,7 @@
+             avatarNode = ChatListSideListAvatarButtonNode()
+             self.sideListAvatarNode = avatarNode
+         }
+-        // A forum's avatar is a rounded square, as everywhere forums show.
+         var clipStyle: AvatarNodeClipStyle = .round
+-        if case let .channel(channel) = peer, channel.isForum {
+-            clipStyle = .roundedRect
+-        }
+         avatarNode.avatarNode.setPeer(context: self.context, theme: theme, peer: peer, overrideImage: isSavedMessages ? .savedMessagesIcon : nil, emptyColor: theme.list.mediaPlaceholderColor, clipStyle: clipStyle)
+         self.rightButton = NavigationBarComponent.Button(id: "sideListAvatar",
+             content: .node(avatarNode),
+--- a/Sources/Node/ChatListItem.swift
++++ b/Sources/Node/ChatListItem.swift
+@@ -2309,8 +2309,6 @@
+             let avatarClipStyle: AvatarNodeClipStyle
+             if peerIsMonoforum {
+                 avatarClipStyle = .bubble
+-            } else if isForumAvatar {
+-                avatarClipStyle = .roundedRect
+             } else {
+                 avatarClipStyle = .round
+             }

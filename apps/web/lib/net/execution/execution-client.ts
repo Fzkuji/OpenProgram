@@ -143,7 +143,11 @@ export type WaitCommand = Omit<ExecutionCommand, "action"> & {
   action: "execution.wait.answer" | "execution.wait.decline";
 };
 
-export async function postExecutionCommand(command: ExecutionCommand | WaitCommand, signal?: AbortSignal): Promise<CommandResult> {
+export async function postExecutionCommand(
+  command: ExecutionCommand | WaitCommand,
+  signal?: AbortSignal,
+  conversationSessionId?: string | null,
+): Promise<CommandResult> {
   const operation = command.action.slice("execution.".length);
   const pathOperation = operation.startsWith("wait.")
     ? `wait/${operation.slice("wait.".length)}`
@@ -151,7 +155,10 @@ export async function postExecutionCommand(command: ExecutionCommand | WaitComma
   const body = await request<Record<string, unknown>>(`/api/execution/${pathOperation}`, {
     signal,
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(conversationSessionId ? { "X-OpenProgram-Session-Id": conversationSessionId } : {}),
+    },
     body: JSON.stringify(command),
   });
   const commandResult = body.command && typeof body.command === "object"
@@ -168,10 +175,15 @@ export async function postExecutionCommand(command: ExecutionCommand | WaitComma
 export async function withdrawExecutionCommand(
   commandId: string,
   signal?: AbortSignal,
+  conversationSessionId?: string | null,
 ): Promise<{ withdrawn: boolean; command: CommandResult }> {
   const body = await request<{ withdrawn?: unknown; command?: CommandResult }>(
     `/api/execution/command/${encodeURIComponent(commandId)}/withdraw`,
-    { signal, method: "POST" },
+    {
+      signal,
+      method: "POST",
+      ...(conversationSessionId ? { headers: { "X-OpenProgram-Session-Id": conversationSessionId } } : {}),
+    },
   );
   if (!body.command || body.command.command_id !== commandId) {
     throw new ExecutionApiError(200, "invalid_command", "The command receipt is invalid.");

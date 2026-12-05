@@ -23,6 +23,7 @@ export interface SettingRow {
   help_zh?: string;
   value?: unknown;
   choices?: string[];
+  choice_labels?: Record<string, { en: string; zh: string }>;
   set?: boolean;
 }
 
@@ -30,11 +31,17 @@ export interface Capability {
   id: string;
   label?: string;
   label_zh?: string;
+  settings_label?: string;
+  settings_label_zh?: string;
+  settings_guide?: boolean;
   status: string;
   detail?: string;
   instruction?: string;
   can_request?: boolean;
   request_mode?: string;
+  settings_url?: string | null;
+  settings_available?: boolean;
+  restart_required?: boolean;
   setup_group?: string;
   category?: string;
 }
@@ -44,6 +51,13 @@ export interface AccessReport {
   platform: string;
   host: string;
   executable: string;
+  identity?: {
+    application?: string;
+    bundle_id?: string;
+    bundle_path?: string;
+    executable?: string;
+  };
+  process_restart_required?: boolean;
   capabilities: Capability[];
 }
 

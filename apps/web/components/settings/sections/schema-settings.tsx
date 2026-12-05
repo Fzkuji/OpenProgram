@@ -135,7 +135,13 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
         label={text(row.label, row.label_zh || row.label)}
         value={String(row.value)}
         onValueChange={(value) => onSave(row.key, value)}
-        options={(row.choices || []).map((c) => ({ value: c, label: c }))}
+        options={(row.choices || []).map((c) => {
+          const localized = row.choice_labels?.[c];
+          return {
+            value: c,
+            label: localized ? text(localized.en, localized.zh) : c,
+          };
+        })}
       />
     );
   }

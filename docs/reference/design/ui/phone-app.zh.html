@@ -1,8 +1,10 @@
 <title>手机界面</title>
 <meta name="description" content="在触屏手机上，网页界面是一套独立的手机界面：项目列表、项目里的对话、带返回和详情的对话页、输入框里的一个设置菜单、详情页，用的是桌面端的数据和渲染；为什么不再改桌面结构，参考了哪些同类产品。">
-<meta name="covers" content="apps/web/components/phone/ apps/web/lib/layout/phone-route.ts apps/web/components/chat/composer/controls/phone-composer-bar.tsx apps/web/app/styles/base/phone-app.css apps/web/scripts/postcss-framework7-scope.cjs apps/mobile/ios/OpenProgram/WebShell.swift apps/web/lib/mobile/bridge.ts">
+<meta name="covers" content="apps/web/components/phone/ apps/web/lib/layout/phone-route.ts apps/web/components/chat/composer/controls/phone-composer-bar.tsx apps/web/app/styles/base/phone-app.css apps/web/scripts/postcss-framework7-scope.cjs">
 <h1>手机界面</h1>
-<p>在触屏手机上（商店里的 App 或手机浏览器），界面是一套手机 App 的页面，而不是桌面窗口。<code translate="no">useTouchPhone()</code> 成立时，<a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/app-shell.tsx"><code translate="no">AppShell</code></a> 渲染 <a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/phone/phone-app.tsx"><code translate="no">PhoneApp</code></a>，代替侧边栏、标签栏和右侧面板。窄的桌面窗口仍用桌面外壳的<a href="phone-layout.zh.html">手机布局</a>。</p>
+<p>在触屏手机的浏览器里，界面是一套手机 App 的页面，而不是桌面窗口。</p>
+<p>商店里的 App 不是这个页面：它是接上 OpenProgram 数据的 Telegram iOS App（<a href="../distribution/mobile-app.zh.html">手机 App</a>）。</p>
+<p><code translate="no">useTouchPhone()</code> 成立时，<a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/app-shell.tsx"><code translate="no">AppShell</code></a> 渲染 <a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/phone/phone-app.tsx"><code translate="no">PhoneApp</code></a>，代替侧边栏、标签栏和右侧面板。窄的桌面窗口仍用桌面外壳的<a href="phone-layout.zh.html">手机布局</a>。</p>
 
 <ol class="flow fig-narrow">
   <li><strong>项目</strong><small><code translate="no">/chats</code></small></li>
@@ -28,8 +30,8 @@
 <tr><th scope="row">对话时间</th><td>今天显示时刻，本周显示星期，上周起显示日，上个月起加月份，去年起加年份（<code translate="no">chat-time.ts</code>）。</td></tr>
 <tr><th scope="row">导航栏边缘</th><td>照 Telegram（<code translate="no">EdgeEffectView</code>）：页面底色以 85% 从屏幕顶部盖到按钮顶部，再按 Telegram 的 80pt 边缘曲线淡出，到按钮底部基本淡完。内容滚动时标题不收起。</td></tr>
 <tr><th scope="row">对话页顶栏</th><td>照 Telegram 的对话顶栏：返回、放在玻璃胶囊里的对话名、详情，三个连成一排玻璃。</td></tr>
-<tr><th scope="row">项目菜单</th><td>… 按钮在 App 里打开 iOS 原生菜单，浏览器里是 Framework7 的操作表：先写项目所在电脑和文件夹，然后是置顶、重命名、归档聊天，走的是桌面端项目菜单同样的请求。</td></tr>
-<tr><th scope="row">行操作</th><td>Framework7 的滑动操作：右滑露出置顶（已置顶时是取消置顶），左滑露出归档。长按打开置顶、重命名、复制链接、归档和删除：商店 App 里是 iOS 自己的菜单，浏览器里是 Framework7 的操作表。重命名和删除用 Framework7 的对话框确认。</td></tr>
+<tr><th scope="row">项目菜单</th><td>… 按钮打开 Framework7 的操作表：先写项目所在电脑和文件夹，然后是置顶、重命名、归档聊天，走的是桌面端项目菜单同样的请求。</td></tr>
+<tr><th scope="row">行操作</th><td>Framework7 的滑动操作：右滑露出置顶（已置顶时是取消置顶），左滑露出归档。长按打开置顶、重命名、复制链接、归档和删除，用 Framework7 的操作表。重命名和删除用 Framework7 的对话框确认。</td></tr>
 <tr><th scope="row">对话</th><td>照“信息”App：Framework7 的导航栏，‹ 返回、标题和下面的状态、ⓘ 打开详情。对话内容在导航栏下面滚动。</td></tr>
 <tr><th scope="row">输入框</th><td>输入框是一个框，离屏幕两边 10pt、圆角 30pt：上面是文字，下面一排按钮：Framework7 的 <code translate="no">+</code> 链接，一个色调按钮里放模型和思考力度、权限的盾牌和 ▾，以及麦克风，有文字后变成实心的发送按钮。框是玻璃的。完全权限时盾牌变红。</td></tr>
 <tr><th scope="row">输入框按钮</th><td>对话的模型确定前按钮留空，确定后淡入。只有新对话在输入框上方显示它所在的电脑、频道和项目那一行。</td></tr>
@@ -37,6 +39,7 @@
 <tr><th scope="row">设置菜单</th><td>点这个按钮，在一个 Framework7 弹出页里列出这一轮的全部设置，标题旁边是完成：Harness、模型、权限和智能体是智能选择行，点开在弹出页里推入选项页；思考力度是分段控件（超过五档时改成一行选项）；然后是高速模式、网页搜索、沙箱和无人值守的开关（外部智能体没有网页搜索和沙箱）。</td></tr>
 <tr><th scope="row">详情</th><td>推到对话上面，照“设置”的布局：最上面是这个对话的卡片（智能体标志、标题、“项目 · harness”）；置顶、重命名、复制链接、复制对话是四个色调按钮；然后是列表：改动（带 +增加 −删除 行数）、文件、活动和资源，各自打开一页（桌面的右侧面板）；用分段控件选对话的显示方式；自动重命名；归档和删除。删除后回到项目。</td></tr>
 <tr><th scope="row">其他页面</th><td>设置、历史和其他路由都在 Framework7 的导航栏下打开，‹ 项目；页面自己不画导航栏。有列表的页面（设置、智能体）先显示列表；点一行打开内容，导航栏变成 ‹ 设置，返回回到列表（<code translate="no">lib/layout/phone-route.ts</code>）。</td></tr>
+<tr><th scope="row">列表保持与滚动</th><td>列表与内容共用同一个 Next 页面，因此推入详情时列表会保留一份静止副本垫在下方，返回滑动时离开页也维持原貌，与 Telegram 推入控制器时父级保持一致。滚动条使用 iOS 原生指示器，桌面端浮层滚动条在手机上停用。</td></tr>
 </tbody>
 </table>
 
@@ -51,22 +54,24 @@
 <tr><th scope="row">字体和深色模式</th><td>Framework7 的深色类跟着主题模式走。字体是 SF，中文用苹方。</td></tr>
 <tr><th scope="row">页面</th><td>App 在哪一页由地址决定，Next 的路由、对话自己的导航和手机里的链接都会改地址。Framework7 的 View 跟着地址走（<code translate="no">phone-router.ts</code>）：推入就推入页面，后退就回到那一页，替换就原地改这一页的地址（新对话拿到 id），或者换成另一种页面。</td></tr>
 <tr><th scope="row">返回</th><td>Framework7 的返回和左边缘滑动返回先在 View 里返回，历史记录再跟着退一条。</td></tr>
-<tr><th scope="row">不出现半成品页面</th><td>还没读过的对话等消息到了再打开（最多 700ms），不会先以空的新对话滑进来。</td></tr>
+<tr><th scope="row">页面画好再滑入</th><td>Telegram 等页面就绪才推入。Framework7 在页面刚挂载、还在绘制时就开始滑动，结果页面只在最后直接出现。被推入的页面先在原位以近乎透明的方式画好，内容到齐（对话的消息）且连续两帧准时后才开始滑动，最多等 900ms（<code translate="no">phone-router.ts</code>）；这时只改变位移和透明度，滑动由合成器完成。标签栏也在这一刻滑走。</td></tr>
+<tr><th scope="row">提前读取对话</th><td>项目列表画好后，按列表显示的顺序读取前六个对话，点开时直接显示消息。</td></tr>
+<tr><th scope="row">壁纸</th><td>对话的图案是位图（<code translate="no">public/phone/telegram-pattern.png</code>），和 Telegram 只画一次图案一样：矢量图每打开一个对话都要重画，耗时比推入动画还长。</td></tr>
 <tr><th scope="row">数据</th><td>不重复取数据：列表读会话 store，按电脑记住的上次对话和项目列表立刻出现，只重画变了的部分。</td></tr>
 <tr><th scope="row">复用的视图</th><td>对话页用分屏视图里自成一体的 <code translate="no">PeerSessionPane</code>；详情页挂右侧面板原有的面板。聊天页的外壳在看不见的地方保持挂载，因为连接和地址里对话的加载由它负责。</td></tr>
 <tr><th scope="row">和桌面共用</th><td>模型、智能体和会话操作菜单拆成了 hook 和内容（<code translate="no">useChatModel</code>、<code translate="no">useChatAgent</code>、<code translate="no">useSessionActions</code>），手机的面板、详情页和桌面的芯片、菜单跑同一份代码。</td></tr>
 <tr><th scope="row">中日韩文字</th><td>iOS 的 WebKit 遇到系统字体没有的字，会画成带问号的方框，而不是去试下一个字体，所以每个字体栈都把 PingFang SC、Hiragino Sans、Apple SD Gothic Neo 放在 <code translate="no">-apple-system</code> 前面（<code translate="no">lib/prefs/appearance/font-stacks.ts</code>）。</td></tr>
-<tr><th scope="row">菜单</th><td>选择都用 Framework7 的控件：设置弹出页里的智能选择页、电脑按钮长成的菜单、浏览器里长按出来的操作表。商店 App 里对话和消息的长按菜单由 iOS 自己画（<code translate="no">lib/mobile/native-menu.ts</code>、<code translate="no">NativeMenus.swift</code>）：手指一按下页面就把菜单项发过去，长按随时可以弹出；选中的项作为事件传回来。</td></tr>
+<tr><th scope="row">菜单</th><td>选择都用 Framework7 的控件：设置弹出页里的智能选择页、电脑按钮长成的菜单、长按出来的操作表。</td></tr>
 <tr><th scope="row">长按</th><td>消息的菜单列出它桌面操作栏里的按钮（操作栏留在页面里隐藏），点选就是点那个按钮，所以每个操作跑同一份代码（<code translate="no">phone-message-menu.tsx</code>）。输入框以外不能选中文字。</td></tr>
-<tr><th scope="row">触感</th><td>商店 App 的桥接提供轻、中、选择、成功四种震动（<code translate="no">lib/mobile/bridge.ts</code> 里的 <code translate="no">haptic()</code>）：长按、开关和分段选择时用。</td></tr>
 <tr><th scope="row">权限卡片</th><td>选项竖排成全宽 44pt 按钮，推荐的在最下面，靠近拇指。</td></tr>
-<tr><th scope="row">不缩放</th><td>在两个控件上快速各点一下会让页面放大：页面用了 <code translate="no">touch-action: manipulation</code>，商店 App 还锁住了视口缩放。</td></tr>
+<tr><th scope="row">不缩放</th><td>在两个控件上快速各点一下会让页面放大：页面用了 <code translate="no">touch-action: manipulation</code>。</td></tr>
 </tbody>
 </table>
 
 <h2 id="why">为什么单独写手机界面，而不是继续改桌面</h2>
 <p>第一版手机界面保留桌面结构（标签栏、两个抽屉、芯片行）再改样式，怎么修都像是把电脑塞进手机。</p>
-<p>画了三种做法：继续改样式（A）、在网页里单独写手机页面（B）、原生重写（C）。选了 B：页面按手机习惯来，数据层、消息渲染和输入框仍是一份代码；C 要多维护一套界面，<a href="../distribution/mobile-app.zh.html">手机 App</a> 已经排除了。</p>
+<p>画了三种做法：继续改样式（A）、在网页里单独写手机页面（B）、原生重写（C）。选了 B：页面按手机习惯来，数据层、消息渲染和输入框仍是一份代码；C 要多维护一套界面。</p>
+<p>商店 App 后来走了第四条路：Telegram 自己的代码（<a href="../distribution/mobile-app.zh.html#telegram">手机 App</a>），不需要再写一套界面；B 仍是手机浏览器看到的。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">同类</th><th scope="col">手机上怎么做</th><th scope="col">采用</th></tr></thead>
 <tbody>
@@ -79,3 +84,4 @@
 
 <h2 id="status">实现状态</h2>
 <p>设计稿里还没做的：详情页的上下文图一行，对话里的上下文用量环。</p>
+<p>还没删掉的：页面对外层原生外壳的调用（<code translate="no">lib/mobile/bridge.ts</code>、<code translate="no">lib/mobile/native-menu.ts</code>：触感、由 iOS 画的长按菜单、已配对的电脑）。商店 App 改用 Telegram 的代码后，已经没有外壳应答它们。</p>

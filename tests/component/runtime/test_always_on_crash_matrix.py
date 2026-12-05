@@ -407,10 +407,6 @@ def test_killed_between_the_send_and_its_result_the_report_is_kept(world):
 
 
 def test_a_send_cut_off_by_a_kill_gets_a_result_from_the_next_worker(world):
-    from openprogram.runtime.conversation.always_on import runtime
-
-    if not hasattr(runtime, "recover_reports"):
-        pytest.skip("the report recovery of batch 39 is on its own branch")
     _killed_after_the_send(world)
 
     def recover() -> None:

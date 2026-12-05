@@ -108,6 +108,12 @@ def stubs(monkeypatch: pytest.MonkeyPatch):
                         lambda agent_id: {"id": agent_id,
                                             "system_prompt": "",
                                             "tools": []})
+    monkeypatch.setattr(title_module, "_resolve_model",
+                        lambda profile, override=None: _stub_model())
+    monkeypatch.setattr(title_module, "_load_agent_profile",
+                        lambda agent_id: {"id": agent_id,
+                                            "system_prompt": "",
+                                            "tools": []})
 
 
 # ---------------------------------------------------------------------------
@@ -441,16 +447,11 @@ def test_compaction_signal_silent_under_threshold(tmp_db: SessionDB) -> None:
 # trigger_compaction
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skipif(
-    not __import__("tests.conftest", fromlist=["_has_default_provider"])._has_default_provider(),
-    reason="compaction triggers a real summarization model call; needs a "
-    "configured provider/model (skipped in bare CI).",
-)
-def test_trigger_compaction_inserts_summary_and_moves_head(
+def test_trigger_compaction_inserts_summary_and_keeps_head(
     tmp_db: SessionDB, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """User clicks /compact → dispatcher writes a synthesized summary
-    row, re-parents the kept tail, and sets head to the new leaf."""
+    """User clicks /compact → dispatcher splices a synthesized summary
+    node into the DAG without moving head away from the latest message."""
     # Pre-seed a real conversation
     tmp_db.create_session("c1", "main")
     last = None
@@ -483,23 +484,21 @@ def test_trigger_compaction_inserts_summary_and_moves_head(
     assert res["summary"]
     assert res["summary_id"]
 
-    # SessionDB grew by at least 1 (summary) + however many recent
-    # messages were re-parented.
+    # SessionDB grew by the spliced summary node while keeping history append-only.
     post_count = len(tmp_db.get_messages("c1"))
     assert post_count > pre_count
 
-    # New head is the tail of the re-parented chain (or the summary
-    # itself if no kept tail). It must NOT be one of the original
-    # m0..m19 ids.
+    # Mid-chain splice keeps HEAD at the latest message m19.
     sess = tmp_db.get_session("c1")
-    assert sess["head_id"] not in {f"m{i}" for i in range(20)}
+    assert sess["head_id"] == "m19"
 
-    # Active branch starts with the summary row.
-    branch = tmp_db.get_branch("c1")
-    assert branch
-    first = branch[0]
-    assert first["source"] == "compaction"
-    assert "summary" in first["content"].lower()
+    # Rendered history begins with the spliced compaction summary node.
+    from openprogram.runtime.context.compaction.persistence import rendered_history
+    rendered = rendered_history(tmp_db, "c1", sess["head_id"])
+    assert rendered
+    assert rendered[0]["id"] == res["summary_id"]
+    assert "compressed summary of earlier discussion" in rendered[0]["content"]
+    assert len(rendered) < 20
 
     # Old messages still findable via get_messages (append-only)
     all_msgs = tmp_db.get_messages("c1")

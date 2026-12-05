@@ -1570,6 +1570,38 @@ async function checkChannel(directory) {
   asked.length = 0;
   await make(standIn(channel), { versionStore: false }).check({ force: true });
   assert.equal(asked.some((requestUrl) => requestUrl.includes("/download/updates/")), false, "only a version store reads the channel");
+
+  // Version-store downloads report phase and byte progress through emit().
+  const progressEvents = [];
+  const progressDir = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-progress-"));
+  try {
+    const progressSvc = make(standIn(channel), {
+      statePath: path.join(progressDir, "update-state.json"),
+      readRunningBuild: () => ({ sequence: 40, shell_compat: 1, shellCompat: { min: 1, max: 1 } }),
+      prepareVersionUpdate: async (_ch, opts) => {
+        opts?.onProgress?.({ phase: "downloading", downloaded: 256, total: 1024 });
+        opts?.onProgress?.({ phase: "downloading", downloaded: 1024, total: 1024 });
+        opts?.onProgress?.({ phase: "verifying", downloaded: 0, total: 0 });
+        return { ok: true, outcome: "prepared", prepared: true, applied: false };
+      },
+      emit: (state) => {
+        if (state.status === "downloading" && state.progress) {
+          progressEvents.push(state.progress);
+        }
+      },
+    });
+    await progressSvc.check({ force: true });
+    const done = await progressSvc.download();
+    assert.equal(done.status, "ready");
+    assert.deepEqual(progressEvents, [
+      { downloaded: 0, total: 0, phase: "checking" },
+      { downloaded: 256, total: 1024, phase: "downloading" },
+      { downloaded: 1024, total: 1024, phase: "downloading" },
+      { downloaded: 0, total: 0, phase: "verifying" },
+    ]);
+  } finally {
+    fs.rmSync(progressDir, { recursive: true, force: true });
+  }
 }
 
 async function checkResume(directory) {

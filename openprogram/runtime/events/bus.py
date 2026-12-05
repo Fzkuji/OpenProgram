@@ -174,16 +174,21 @@ class EventBus:
     ``emit_gate``."""
 
     def __init__(self) -> None:
-        # [(handler, frozenset(types) | None)]
-        self._subscribers: list[tuple[Callable, frozenset[str] | None]] = []
+        # [(handler, frozenset(types) | None, asyncio.AbstractEventLoop | None)]
+        self._subscribers: list[tuple[Callable, frozenset[str] | None, asyncio.AbstractEventLoop | None]] = []
         self._gates: dict[str, list[Callable]] = {}             # type -> gates
         self._gate_names: dict[int, str] = {}                   # id(gate) -> optional name
         self._transforms: dict[str, list[Callable]] = {}        # type -> rewriters
         self._lock = threading.Lock()
         self._gate_active = threading.local()   # re-entrancy guard
+        self._loop: asyncio.AbstractEventLoop | None = None
         # Only the process-wide singleton logs to disk; isolated buses
         # (create_event_bus) stay silent unless a test flips this.
         self.log_events = False
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
+        """Bind a fallback event loop for dispatching async subscribers from worker threads."""
+        self._loop = loop
 
     # typed API（事件层）
 
@@ -202,10 +207,10 @@ class EventBus:
             _log_event(target)
         with self._lock:
             subs = list(self._subscribers)
-        for handler, types in subs:
+        for handler, types, sub_loop in subs:
             if types is not None and target.type not in types:
                 continue
-            self._call(handler, target, label=target.type)
+            self._call(handler, target, label=target.type, sub_loop=sub_loop)
 
     def subscribe(
         self,
@@ -215,9 +220,15 @@ class EventBus:
     ) -> Callable[[], None]:
         """Subscribe to typed events. ``types=None`` receives everything;
         otherwise only those event types. Returns an unsubscribe function."""
-        entry = (handler, frozenset(types) if types is not None else None)
+        try:
+            sub_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            sub_loop = None
+        entry = (handler, frozenset(types) if types is not None else None, sub_loop)
         with self._lock:
             self._subscribers.append(entry)
+            if sub_loop is not None and self._loop is None:
+                self._loop = sub_loop
 
         def unsubscribe() -> None:
             with self._lock:
@@ -354,14 +365,22 @@ class EventBus:
 
     # shared dispatch
 
-    def _call(self, handler: Callable, arg: Any, label: str) -> None:
+    def _call(
+        self,
+        handler: Callable,
+        arg: Any,
+        label: str,
+        *,
+        sub_loop: asyncio.AbstractEventLoop | None = None,
+    ) -> None:
         if asyncio.iscoroutinefunction(handler):
             try:
                 run_in_background(self._safe_call(label, handler, arg), what=f"event handler {label}")
             except RuntimeError:
-                # No running loop on this thread (worker daemon threads).
-                # Async subscribers need a loop; skip rather than crash the
-                # emitting source.
+                target_loop = sub_loop if (sub_loop is not None and sub_loop.is_running()) else self._loop
+                if target_loop is not None and target_loop.is_running():
+                    asyncio.run_coroutine_threadsafe(self._safe_call(label, handler, arg), target_loop)
+                    return
                 _log.warning("Event handler skipped (no event loop) (%s)", label)
         else:
             try:

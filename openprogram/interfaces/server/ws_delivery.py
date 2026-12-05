@@ -174,6 +174,12 @@ def _frame_metadata(payload: str) -> tuple[str, tuple[str, ...]]:
     if frame_type in _SNAPSHOT_TYPES:
         if frame_type == "permission_rules":
             return "snapshot", (frame_type, str(data.get("project_id") or ""))
+        if frame_type == "sessions_list" and (envelope.get("append") or envelope.get("project_id")):
+            return "critical", (
+                frame_type,
+                str(envelope.get("project_id") or ""),
+                str(envelope.get("next_cursor") or ""),
+            )
         return "snapshot", (frame_type, session_id)
     if (
         "error" in frame_type

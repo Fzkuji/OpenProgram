@@ -175,6 +175,7 @@ class NodeDeletionOperations:
                     trash / "journal.json",
                     shared.json.dumps(journal, ensure_ascii=False, default=str))
                 self._commit_rebuild(session_log, idx, meta)
+        self._mark_search_dirty(session_id)
         return journal
 
     def restore_deleted_nodes(self, session_id: str, op_id: str) -> dict:

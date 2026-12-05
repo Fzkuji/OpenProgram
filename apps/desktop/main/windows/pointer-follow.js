@@ -14,7 +14,7 @@ function waitForReleaseScript(held) {
   return `ObjC.import("AppKit"); while ($.NSEvent.pressedMouseButtons & ${held}) delay(0.02);`;
 }
 
-function createPointerFollow({ ipcMain, screen, spawn, platform = process.platform }) {
+function createPointerFollow({ ipcMain, screen, spawn, ownsPage = () => true, platform = process.platform }) {
   const active = new Map();
 
   function start(wc, held) {
@@ -52,9 +52,11 @@ function createPointerFollow({ ipcMain, screen, spawn, platform = process.platfo
   }
 
   ipcMain.on("pointer-follow:start", (event, held) => {
+    if (!ownsPage(event)) return;
     if (platform === "darwin" && FOLLOWED_BUTTONS.has(held)) start(event.sender, held);
   });
   ipcMain.on("pointer-follow:stop", (event) => {
+    if (!ownsPage(event)) return;
     active.get(event.sender.id)?.();
   });
 }

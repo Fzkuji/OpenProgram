@@ -1,2 +1,12 @@
-"NSCameraUsageDescription" = "用来扫描电脑上显示的配对码。";
+"NSCameraUsageDescription" = "用来扫描电脑上显示的配对码，并拍摄照片或视频发送。";
+"NSContactsUsageDescription" = "OpenProgram 不会读取你的通讯录。";
+"NSFaceIDUsageDescription" = "你可以使用面容 ID 解锁应用。";
 "NSLocalNetworkUsageDescription" = "通过同一 Wi-Fi 连接电脑上的 OpenProgram。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "OpenProgram 不会在后台追踪你的位置。";
+"NSLocationWhenInUseUsageDescription" = "用于在对话中发送当前位置。";
+"NSMicrophoneUsageDescription" = "用于语音听写消息，以及录制语音和带声音的视频。";
+"NSMotionUsageDescription" = "OpenProgram 不会访问你的运动与健身数据。";
+"NSPhotoLibraryAddUsageDescription" = "将对话中的照片和视频保存到你的相册。";
+"NSPhotoLibraryUsageDescription" = "从你的相册中选择并发送照片和视频。";
+"NSSiriUsageDescription" = "OpenProgram 不会使用 Siri。";
+"NSSpeechRecognitionUsageDescription" = "在你请求时将语音消息转录为文字。";

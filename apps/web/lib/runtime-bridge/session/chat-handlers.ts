@@ -21,6 +21,7 @@ import {
   refreshBranchTokens,
 } from "./conversations";
 import {
+  mirrorMergeConvs,
   mirrorSetConvs,
   mirrorUpsertConv,
 } from "./conv-store-mirror";
@@ -581,114 +582,228 @@ export function windowVisibilityChanged(): void {
   if (open) sock.send(JSON.stringify({ action: "mark_session_read", session_id: sessionId }));
 }
 
+export interface SessionsListMeta {
+  append?: boolean;
+  has_more?: boolean;
+  next_cursor?: number | null;
+  archived_count?: number;
+  total_active?: number;
+  include_archived?: boolean;
+  project_id?: string | null;
+  from_cache?: boolean;
+}
+
+function mergeSessionRow(convs: Record<string, ReturnType<typeof runtimeState.conversations[string] extends infer T ? () => T : never>>, c: SessionRow): void {
+  const existing = convs[c.id];
+  if (!existing) {
+    convs[c.id] = {
+      id: c.id,
+      title: c.title,
+      messages: [],
+      created_at: c.created_at,
+      updated_at: c.updated_at,
+      channel: c.channel || null,
+      harness: c.harness || null,
+      model: c.model || null,
+      account_id: c.account_id || null,
+      peer: c.peer || null,
+      peer_display: c.peer_display || null,
+      source: c.source || null,
+      agent_id: c.agent_id || null,
+      preview: c.preview || null,
+      pinned: !!c.pinned,
+      archived: !!c.archived,
+      group: c.group || "",
+      status: c.status || undefined,
+      unread: !!c.unread && !unreadOnScreen(c.id),
+      sort_at: c.sort_at || 0,
+      sort_since: c.sort_since || 0,
+      project: c.project || "",
+    };
+    return;
+  }
+  if (c.created_at && (!existing.created_at || existing.created_at === 0)) {
+    existing.created_at = c.created_at;
+  }
+  if ("channel" in c) existing.channel = c.channel || null;
+  if ("account_id" in c) existing.account_id = c.account_id || null;
+  // The agent it runs in changes with its Harness chip: always current.
+  existing.harness = c.harness || null;
+  existing.model = c.model || null;
+  if ("peer" in c) existing.peer = c.peer || null;
+  if ("peer_display" in c) existing.peer_display = c.peer_display || null;
+  if ("source" in c) existing.source = c.source || null;
+  if ("preview" in c) existing.preview = c.preview || null;
+  // Conversation-management flags are authoritative from the
+  // server on every list — always overwrite (unlike title/preview
+  // which we only backfill) so a pin/archive/group change made in
+  // another tab propagates here on the next list.
+  if ("pinned" in c) existing.pinned = !!c.pinned;
+  if ("archived" in c) existing.archived = !!c.archived;
+  if ("group" in c) existing.group = c.group || "";
+  if ("status" in c) existing.status = c.status || undefined;
+  if ("unread" in c) existing.unread = !!c.unread && !unreadOnScreen(c.id);
+  if ("sort_at" in c) existing.sort_at = c.sort_at || 0;
+  if ("sort_since" in c) existing.sort_since = c.sort_since || 0;
+  if ("project" in c) existing.project = c.project || "";
+  if (c.agent_id) existing.agent_id = c.agent_id;
+  if (c.created_at != null && existing.created_at == null) {
+    existing.created_at = c.created_at;
+  }
+  if (c.updated_at != null) existing.updated_at = c.updated_at;
+  if (c.title && !existing.title) existing.title = c.title;
+}
+
+/** Request the next page of sessions (Telegram-style cursor pagination) or load archived rows on demand. */
+export function requestMoreSessions(opts?: {
+  includeArchived?: boolean;
+  projectId?: string;
+  limit?: number;
+}): boolean {
+  const sock = getSocket();
+  if (!sock || sock.readyState !== WebSocket.OPEN) return false;
+  const store = useSessionStore.getState();
+  if (opts?.includeArchived) {
+    store.setSessionsListMeta({ loadingMoreSessions: true });
+    sock.send(JSON.stringify({
+      action: "list_sessions",
+      history_version: 3,
+      include_archived: true,
+    }));
+    return true;
+  }
+  if (opts?.projectId) {
+    const projectPage = store.loadedProjects[opts.projectId];
+    const beforeTs = projectPage ? projectPage.nextCursor : store.nextSessionsCursor;
+    const excludeIds = beforeTs == null
+      ? []
+      : Object.values(store.conversations)
+          .filter((c) => (c.updated_at || c.created_at || 0) <= beforeTs)
+          .map((c) => c.id);
+    store.setSessionsListMeta({ loadingMoreSessions: true });
+    sock.send(JSON.stringify({
+      action: "list_sessions",
+      history_version: 3,
+      include_archived: store.archivedLoaded,
+      project_id: opts.projectId,
+      limit: opts.limit ?? 50,
+      ...(beforeTs != null ? { before_ts: beforeTs, exclude_ids: excludeIds } : {}),
+    }));
+    return true;
+  }
+  if (!store.hasMoreSessions || store.nextSessionsCursor == null || store.loadingMoreSessions) {
+    return false;
+  }
+  const beforeTs = store.nextSessionsCursor;
+  const excludeIds = Object.values(store.conversations)
+    .filter((c) => !c.archived && (c.updated_at || c.created_at || 0) <= beforeTs)
+    .map((c) => c.id);
+  store.setSessionsListMeta({ loadingMoreSessions: true });
+  sock.send(JSON.stringify({
+    action: "list_sessions",
+    history_version: 3,
+    include_archived: store.archivedLoaded,
+    limit: opts?.limit ?? 100,
+    before_ts: beforeTs,
+    exclude_ids: excludeIds,
+  }));
+  return true;
+}
+
 /** 上一条 sessions_list 消息里的会话 id 集合（首条到达前为 null）。 */
 let prevServerListedIds: Set<string> | null = null;
 
-export function handleSessionsList(data: SessionRow[]): void {
-  cacheSessionList(data || []);
+export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta): void {
+  const rows = Array.isArray(data) ? data : [];
   const convs = runtimeState.conversations;
-  const serverIds = new Set((data || []).map((c) => c.id));
-  Object.keys(convs).forEach((id) => {
-    if (!serverIds.has(id)) delete convs[id];
-  });
-  if (data && data.length > 0) {
-    for (const c of data) {
-      if (!convs[c.id]) {
-        convs[c.id] = {
-          id: c.id,
-          title: c.title,
-          messages: [],
-          created_at: c.created_at,
-          updated_at: c.updated_at,
-          channel: c.channel || null,
-          harness: c.harness || null,
-          model: c.model || null,
-          account_id: c.account_id || null,
-          peer: c.peer || null,
-          peer_display: c.peer_display || null,
-          source: c.source || null,
-          agent_id: c.agent_id || null,
-          preview: c.preview || null,
-          pinned: !!c.pinned,
-          archived: !!c.archived,
-          group: c.group || "",
-          status: c.status || undefined,
-          unread: !!c.unread && !unreadOnScreen(c.id),
-          sort_at: c.sort_at || 0,
-          sort_since: c.sort_since || 0,
-          project: c.project || "",
-        };
-      } else {
-        if (c.created_at && (!convs[c.id].created_at || convs[c.id].created_at === 0)) {
-          convs[c.id].created_at = c.created_at;
-        }
-        if ("channel" in c) convs[c.id].channel = c.channel || null;
-        if ("account_id" in c) convs[c.id].account_id = c.account_id || null;
-        // The agent it runs in changes with its Harness chip: always current.
-        convs[c.id].harness = c.harness || null;
-        convs[c.id].model = c.model || null;
-        if ("peer" in c) convs[c.id].peer = c.peer || null;
-        if ("peer_display" in c) convs[c.id].peer_display = c.peer_display || null;
-        if ("preview" in c) convs[c.id].preview = c.preview || null;
-        // Conversation-management flags are authoritative from the
-        // server on every list — always overwrite (unlike title/preview
-        // which we only backfill) so a pin/archive/group change made in
-        // another tab propagates here on the next list.
-        if ("pinned" in c) convs[c.id].pinned = !!c.pinned;
-        if ("archived" in c) convs[c.id].archived = !!c.archived;
-        if ("group" in c) convs[c.id].group = c.group || "";
-        if ("status" in c) convs[c.id].status = c.status || undefined;
-        if ("unread" in c) convs[c.id].unread = !!c.unread && !unreadOnScreen(c.id);
-        if ("sort_at" in c) convs[c.id].sort_at = c.sort_at || 0;
-        if ("sort_since" in c) convs[c.id].sort_since = c.sort_since || 0;
-        if ("project" in c) convs[c.id].project = c.project || "";
-        // A conversation first seen through its ACK or load has no Agent
-        // yet; the list is where it arrives.
-        if (c.agent_id) convs[c.id].agent_id = c.agent_id;
-        // session_loaded 早到时 conv 没 created_at, 这里 sessions_list
-        // 后到要补上, 不然 sidebar 排序拿不到时间戳, 新会话沉底.
-        if (c.created_at != null && convs[c.id].created_at == null) {
-          convs[c.id].created_at = c.created_at;
-        }
-        // updated_at 是活跃度，服务端每次都是最新值——总是覆盖。
-        if (c.updated_at != null) convs[c.id].updated_at = c.updated_at;
-        if (c.title && !convs[c.id].title) convs[c.id].title = c.title;
-      }
+  const store = useSessionStore.getState();
+
+  if (meta?.append) {
+    for (const c of rows) {
+      if (c && c.id) mergeSessionRow(convs as never, c);
     }
+    const listMeta = {
+      loadingMoreSessions: false,
+      ...(typeof meta.archived_count === "number" ? { archivedCount: meta.archived_count } : {}),
+      ...(typeof meta.total_active === "number" ? { totalActive: meta.total_active } : {}),
+      ...(meta.project_id
+        ? {
+            projectPage: {
+              projectId: meta.project_id,
+              hasMore: !!meta.has_more,
+              nextCursor: meta.next_cursor ?? null,
+            },
+          }
+        : {
+            hasMoreSessions: !!meta.has_more,
+            nextSessionsCursor: meta.next_cursor ?? null,
+          }),
+    };
+    mirrorMergeConvs(
+      rows.map((c) => convs[c.id]).filter(Boolean) as Record<string, unknown>[],
+      listMeta,
+    );
+    cacheSessionList(Object.values(convs));
+    return;
   }
-  // Replace the React store's summary map from the freshly-synced legacy
-  // map (handles adds / deletes / field updates in one pass). The sidebar
-  // reads store.conversations, so this is what makes the list authoritative.
-  mirrorSetConvs(Object.values(convs));
-  const sid = runtimeState.currentSessionId;
-  // 当前会话不在列表 → 只有"上一次服务器列表里有、这次没了"才是真删除。
-  // 冷加载 /s/<id> 深链时 list_sessions 先于 load_session 到达，而列表只
-  // 反映内存注册表——磁盘上存在但尚未补水的会话天然缺席，此时弹回 /chat
-  // 会把合法深链吞掉（load_session 随后就会把它补进注册表）。
-  if (sid && !convs[sid] && prevServerListedIds?.has(sid)) {
-    newSession();
+
+  const serverIds = new Set(rows.map((c) => c.id));
+  const partialFirstPage = meta?.include_archived === false;
+  const hasMore = !!meta?.has_more;
+  const cursor = meta?.next_cursor ?? null;
+
+  Object.keys(convs).forEach((id) => {
+    if (serverIds.has(id)) return;
+    if (partialFirstPage) {
+      // Keep hydrated archived rows and older active pages when receiving page 1.
+      if (convs[id].archived) return;
+      if (id === runtimeState.currentSessionId) return;
+      const ts = (convs[id].updated_at || convs[id].created_at || 0) as number;
+      if (hasMore && cursor != null && ts <= cursor) return;
+    }
+    delete convs[id];
+  });
+
+  for (const c of rows) {
+    if (c && c.id) mergeSessionRow(convs as never, c);
   }
-  prevServerListedIds = serverIds;
+
+  if (!meta?.from_cache) {
+    const archivedLoaded = meta?.include_archived !== undefined ? !!meta.include_archived : true;
+    const archivedCount = typeof meta?.archived_count === "number"
+      ? meta.archived_count
+      : rows.filter((c) => !!c.archived).length;
+    const totalActive = typeof meta?.total_active === "number"
+      ? meta.total_active
+      : Object.values(convs).filter((c) => !c.archived).length;
+    mirrorSetConvs(Object.values(convs), {
+      archivedCount,
+      totalActive,
+      archivedLoaded,
+      hasMoreSessions: hasMore,
+      nextSessionsCursor: cursor,
+      loadingMoreSessions: false,
+    });
+    cacheSessionList(Object.values(convs));
+
+    const sid = runtimeState.currentSessionId;
+    if (sid && !convs[sid] && !hasMore && prevServerListedIds?.has(sid)) {
+      newSession();
+    }
+    prevServerListedIds = serverIds;
+  } else {
+    mirrorSetConvs(Object.values(convs));
+  }
 }
 
-/** Patch a single conversation's title / pinned / archived / group
- *  in place from a ``session_updated`` echo, then re-render. Lets a
- *  rename / pin / archive / move-to-group done in this tab (or another
- *  client) reflect immediately without a full re-list. */
+/** Patch (or insert when full summary is provided) a single conversation
+ *  from a ``session_updated`` frame so activity bumps and edits reflect
+ *  immediately without a full re-list. */
 export function handleSessionUpdated(
-  data: {
+  data: (Partial<SessionRow> & {
     id?: string;
-    title?: string;
-    pinned?: boolean;
-    archived?: boolean;
-    group?: string | null;
-    status?: "needs_input" | "done" | "failed" | "idle" | null;
-    unread?: boolean;
-    sort_at?: number;
-    sort_since?: number;
-    agent_id?: string;
     external_archive_sync?: { desired?: boolean; status?: string; reason?: string } | null;
-  } | null,
+  }) | null,
 ): void {
   if (!data || !data.id) return;
   const syncState = data.external_archive_sync;
@@ -712,18 +827,128 @@ export function handleSessionUpdated(
       { tone: "warn", sessionId: data.id, key: `archive-sync:${data.id}` },
     );
   }
-  const conv = runtimeState.conversations[data.id];
-  if (!conv) return;
-  if (typeof data.title === "string") conv.title = data.title;
-  if ("pinned" in data) conv.pinned = !!data.pinned;
-  if ("archived" in data) conv.archived = !!data.archived;
-  if ("group" in data) conv.group = data.group || "";
-  if ("status" in data) conv.status = data.status || undefined;
-  if ("unread" in data) conv.unread = !!data.unread && !unreadOnScreen(data.id);
-  if ("sort_at" in data) conv.sort_at = data.sort_at || 0;
-  if ("sort_since" in data) conv.sort_since = data.sort_since || 0;
-  if (typeof data.agent_id === "string") conv.agent_id = data.agent_id;
-  mirrorUpsertConv(conv);
+  const existing = runtimeState.conversations[data.id];
+  if (!existing) {
+    // Allow full summary upserts (new session created, remote session bumped,
+    // or deep-link hydration) to insert into the list without a full broadcast.
+    if (typeof data.title !== "string" && data.created_at == null && data.updated_at == null) {
+      return;
+    }
+    const created: Record<string, unknown> = {
+      id: data.id,
+      title: data.title || data.id,
+      messages: [],
+      created_at: data.created_at ?? data.updated_at ?? 0,
+      updated_at: data.updated_at ?? data.created_at ?? 0,
+      channel: data.channel || null,
+      harness: data.harness || null,
+      model: data.model || null,
+      account_id: data.account_id || null,
+      peer: data.peer || null,
+      peer_display: data.peer_display || null,
+      source: data.source || null,
+      agent_id: data.agent_id || null,
+      preview: data.preview || null,
+      pinned: !!data.pinned,
+      archived: !!data.archived,
+      group: data.group || "",
+      status: data.status || undefined,
+      unread: !!data.unread && !unreadOnScreen(data.id),
+      sort_at: data.sort_at || 0,
+      sort_since: data.sort_since || 0,
+      project: data.project || "",
+    };
+    runtimeState.conversations[data.id] = created as never;
+    mirrorUpsertConv(created);
+    cacheSessionList(Object.values(runtimeState.conversations));
+    return;
+  }
+
+  const wasArchived = !!existing.archived;
+  if (typeof data.title === "string") existing.title = data.title;
+  if ("pinned" in data) existing.pinned = !!data.pinned;
+  if ("archived" in data) existing.archived = !!data.archived;
+  if ("group" in data) existing.group = data.group || "";
+  if ("status" in data) existing.status = data.status || undefined;
+  if ("unread" in data) existing.unread = !!data.unread && !unreadOnScreen(data.id);
+  if ("sort_at" in data) existing.sort_at = data.sort_at || 0;
+  if ("sort_since" in data) existing.sort_since = data.sort_since || 0;
+  if (typeof data.agent_id === "string") existing.agent_id = data.agent_id;
+  if (data.created_at != null && (!existing.created_at || existing.created_at === 0)) {
+    existing.created_at = data.created_at;
+  }
+  if (data.updated_at != null) existing.updated_at = data.updated_at;
+  if ("project" in data) existing.project = data.project || "";
+  if ("harness" in data) existing.harness = data.harness || null;
+  if ("model" in data) existing.model = data.model || null;
+  if ("channel" in data) existing.channel = data.channel || null;
+  if ("account_id" in data) existing.account_id = data.account_id || null;
+  if ("peer" in data) existing.peer = data.peer || null;
+  if ("peer_display" in data) existing.peer_display = data.peer_display || null;
+  if ("source" in data) existing.source = data.source || null;
+  if ("preview" in data) existing.preview = data.preview || null;
+
+  if ("archived" in data && !!data.archived !== wasArchived) {
+    const store = useSessionStore.getState();
+    const delta = data.archived ? 1 : -1;
+    store.setSessionsListMeta({ archivedCount: Math.max(0, store.archivedCount + delta) });
+  }
+  mirrorUpsertConv(existing as Record<string, unknown>);
+  cacheSessionList(Object.values(runtimeState.conversations));
+}
+
+export function handleSessionsBatchUpdated(
+  data: { ids?: string[]; patch?: Partial<SessionRow> } | null,
+): void {
+  if (!data || !Array.isArray(data.ids) || !data.ids.length || !data.patch) return;
+  const ids = data.ids.map(String).filter(Boolean);
+  const patch = data.patch;
+  const store = useSessionStore.getState();
+  let archivedDelta = 0;
+
+  for (const id of ids) {
+    const conv = runtimeState.conversations[id];
+    if (!conv) continue;
+    const wasArchived = !!conv.archived;
+    if ("archived" in patch) {
+      conv.archived = !!patch.archived;
+      if (conv.archived !== wasArchived) archivedDelta += conv.archived ? 1 : -1;
+    }
+    if ("pinned" in patch) conv.pinned = !!patch.pinned;
+    if ("unread" in patch) conv.unread = !!patch.unread;
+    if ("group" in patch) conv.group = patch.group || "";
+  }
+  const storePatch: Record<string, unknown> = {};
+  if ("archived" in patch) storePatch.archived = !!patch.archived;
+  if ("pinned" in patch) storePatch.pinned = !!patch.pinned;
+  if ("unread" in patch) storePatch.unread = !!patch.unread;
+  if ("group" in patch) storePatch.group = patch.group || "";
+  store.batchPatchConversations(ids, storePatch);
+  if (archivedDelta !== 0) {
+    store.setSessionsListMeta({ archivedCount: Math.max(0, store.archivedCount + archivedDelta) });
+  }
+  cacheSessionList(Object.values(runtimeState.conversations));
+}
+
+export function handleSessionsBatchDeleted(
+  data: { session_ids?: string[] } | null,
+): void {
+  if (!data || !Array.isArray(data.session_ids) || !data.session_ids.length) return;
+  const ids = data.session_ids.map(String).filter(Boolean);
+  const store = useSessionStore.getState();
+  let archivedDelta = 0;
+  for (const id of ids) {
+    if (runtimeState.conversations[id]?.archived) archivedDelta -= 1;
+    delete runtimeState.conversations[id];
+  }
+  store.batchRemoveConversations(ids);
+  if (archivedDelta !== 0) {
+    store.setSessionsListMeta({ archivedCount: Math.max(0, store.archivedCount + archivedDelta) });
+  }
+  void import("@/lib/tabs/navigation/open-session").then(({ forgetSessionAndRefocus }) => {
+    for (const id of ids) forgetSessionAndRefocus(id);
+  });
+  cacheSessionList(Object.values(runtimeState.conversations));
 }
 
 /** Whether a durable turn runs on the branch this page shows for its

@@ -13,9 +13,10 @@ import { useTranslation } from "@/lib/i18n";
 import { useSessionWorktrees } from "@/lib/worktrees/session-worktrees";
 import { branchWorktree, markerText } from "@/lib/worktrees/worktree-model";
 
-export function WorktreeBranchMarker() {
+export function WorktreeBranchMarker({ sessionId: explicitSessionId }: { sessionId?: string | null } = {}) {
   const { text } = useTranslation();
-  const sessionId = useSessionStore((s) => s.currentSessionId);
+  const currentSessionId = useSessionStore((s) => s.currentSessionId);
+  const sessionId = explicitSessionId === undefined ? currentSessionId : explicitSessionId;
   const branchId = useSessionStore((s) => (sessionId ? s.composerSettingsBySession[sessionId]?.active_branch_id ?? null : null));
   const { rows } = useSessionWorktrees(sessionId);
   const row = sessionId ? branchWorktree(rows, branchId) : null;

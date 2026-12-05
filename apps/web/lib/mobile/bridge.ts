@@ -35,7 +35,7 @@ export function mobileBridge(): MobileBridge | null {
 /** Ask the app to do something native: open the computers list, pair or
  *  switch to another computer, sign this computer out, tap the haptics. */
 export function callMobile(
-  action: "signedOut" | "computers" | "addComputer" | "selectComputer" | "haptic" | "menu" | "menuPress",
+  action: "signedOut" | "computers" | "addComputer" | "selectComputer" | "haptic" | "menu" | "menuPress" | "tabContent" | "route",
   detail: Record<string, unknown> = {},
 ): void {
   (window as unknown as Native).webkit?.messageHandlers?.openprogram?.postMessage({ action, ...detail });

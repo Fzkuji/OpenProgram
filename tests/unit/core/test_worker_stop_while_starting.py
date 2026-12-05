@@ -6,7 +6,7 @@ from openprogram.host.worker import lock as worker_lock
 
 
 class _HeldLock:
-    def try_acquire(self) -> bool:
+    def try_acquire(self, *, claim: bool = True) -> bool:
         return False
 
     def release(self) -> None:
@@ -14,7 +14,7 @@ class _HeldLock:
 
 
 class _FreeLock(_HeldLock):
-    def try_acquire(self) -> bool:
+    def try_acquire(self, *, claim: bool = True) -> bool:
         return True
 
 

@@ -151,7 +151,15 @@ function UserMarkdown({ html, goal, onClick }: { html: string; goal: boolean; on
   );
 }
 
-export function UserBubble({ msg, sessionIdOverride }: { msg: ChatMsg; sessionIdOverride?: string }) {
+export function UserBubble({
+  msg,
+  sessionIdOverride,
+  pendingPreviews,
+}: {
+  msg: ChatMsg;
+  sessionIdOverride?: string;
+  pendingPreviews?: ReadonlyMap<string, string>;
+}) {
   const sessionId = useRowSessionId(sessionIdOverride);
   const { text } = useTranslation();
   const [editing, setEditing] = useState(false);
@@ -244,7 +252,7 @@ export function UserBubble({ msg, sessionIdOverride }: { msg: ChatMsg; sessionId
               </div>
             ) : null}
             {recordings.map((recording) => <RecordingCard key={recording.id} info={recording} />)}
-            <AttachmentChips sessionId={sessionId} items={attachments} />
+            <AttachmentChips sessionId={sessionId} items={attachments} pendingPreviews={pendingPreviews} />
             {cleanText ? (
               <UserMarkdown
                 goal={msg.startsGoal === true}

@@ -151,7 +151,7 @@ class TurnBench:
         self.monkeypatch.setattr(D, "_run_loop_blocking", run)
         result = D.process_user_turn(turn_request.TurnRequest(
             session_id=session_id, user_text=text, agent_id="main",
-            **{"source": "tui", "authority_tier": "owner", **request}))
+            **{"source": "tui", "authority_tier": "owner", "permission_mode": "bypass", **request}))
         assert not result.failed, result.error
         return result
 

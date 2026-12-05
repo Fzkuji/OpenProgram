@@ -22,7 +22,8 @@
 
 import "framework7/css/bundle";
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { usePathname } from "next/navigation";
 import Framework7 from "framework7/lite-bundle";
 import Framework7React, { App, Navbar, Page, View, f7ready } from "framework7-react";
 
@@ -31,6 +32,8 @@ import { useTranslation } from "@/lib/i18n";
 import { prefetchAgents } from "@/lib/agents/agents-query";
 import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
 import { api } from "@/lib/net/api";
+import { navigate } from "@/lib/nav/navigate";
+import { callMobile } from "@/lib/mobile/bridge";
 import { getQueryClient } from "@/lib/query-client";
 import { reopenRails, railChosenFrom } from "@/components/ui/secondary-rail";
 import { PhoneRouteContext, type PhoneRouteBack } from "@/lib/layout/phone-route";
@@ -39,7 +42,7 @@ import { PhoneConversation } from "./phone-conversation";
 import { PhoneDetails } from "./phone-details";
 import { PhoneHome } from "./phone-home";
 import { type DetailsPage } from "./phone-nav";
-import { attachRouter, backTo, goBack, here, startPhoneRouter, usePageUrl } from "./phone-router";
+import { attachRouter, backTo, goBack, here, pageKind, startPhoneRouter, stopPhoneRouter, usePageUrl } from "./phone-router";
 
 // Framework7's React plugin, installed once (`use` here is Framework7's
 // plugin call, not a React hook).
@@ -69,32 +72,114 @@ function SessionRoute({ f7route }: RouteProps) {
   return <PhoneConversation sessionId={sessionId} />;
 }
 
+/** The first pages of the tab bar's Settings and Agents tabs. */
+const TAB_ROOT = /^\/(settings|agents)(\/|$)/;
+
 /** Settings, Agents and the other pages: Framework7's bar over the page,
  *  whose own header leaves out its bar (lib/layout/phone-route.ts). On a
  *  list's content page, Back names the list and goes back to it. */
 function NextRoute() {
   const { text } = useTranslation();
-  const children = useContext(RouteChildren);
+  // Next's page for the address, kept while the address is one of the
+  // View's own pages (Projects, a chat): leaving Settings for Projects,
+  // Next draws its /chats page here for a frame before the View turns.
+  const latest = useContext(RouteChildren);
+  const pathname = usePathname();
+  const ownPage = pageKind(pathname ?? "/") === "route";
+  const [kept, setKept] = useState(latest);
+  if (ownPage && kept !== latest) setKept(latest);
+  const children = ownPage ? latest : kept;
   const [back, setBack] = useState<PhoneRouteBack | null>(null);
+  // Settings and Agents keep one address for their list and the content
+  // page a row opens; the tab bar (native, TelegramShell.swift) shows on
+  // the list only, as Telegram's does on a tab's first page.
+  useEffect(() => {
+    callMobile("tabContent", { open: !!back });
+    return () => callMobile("tabContent", { open: false });
+  }, [back]);
   const toList = () => {
     if (!back) return;
     const from = railChosenFrom();
     if (from && from !== here()) goBack();
     else back.open();
   };
+  const { body, holding, onClick, onPageAfterIn, onPageBeforeOut } = useHeldPage();
+  // The bar stays as it was too while the list is held.
+  const [heldBack, setHeldBack] = useState(back);
+  if (!holding && heldBack !== back) setHeldBack(back);
+  const shownBack = holding ? heldBack : back;
   return (
-    <Page pageContent={false} className="phone-route-page">
-      {back ? (
+    <Page
+      pageContent={false}
+      className="phone-route-page"
+      onPageAfterIn={onPageAfterIn}
+      onPageBeforeOut={onPageBeforeOut}
+    >
+      {shownBack ? (
         // Back to the list is the page's own: the View stays on this page.
-        <Navbar backLink={back.label} backLinkUrl="#" onBackClick={toList} />
+        <Navbar backLink={shownBack.label} backLinkUrl="#" onBackClick={toList} />
+      ) : TAB_ROOT.test(window.location.pathname) ? (
+        // A tab's first page (Settings, Agents): the tab bar is the way
+        // out, as in Telegram, so no Back.
+        <Navbar />
       ) : (
         <Navbar {...backTo(text("Projects", "项目"))} />
       )}
       <PhoneRouteContext.Provider value={setBack}>
-        <div className="phone-route-body" data-not-f7>{children}</div>
+        <div className="phone-route-body" data-not-f7 ref={body} onClickCapture={onClick}>{children}</div>
       </PhoneRouteContext.Provider>
     </Page>
   );
+}
+
+/** A list page (Settings, Agents) stays as it was under the page a row
+ *  pushes, as a pushed controller's parent does in Telegram. Its content
+ *  is Next's page for the address, which turns to the row's page at once,
+ *  so the list is held as a still copy from the tap until the page is
+ *  back on top. */
+function useHeldPage() {
+  const body = useRef<HTMLDivElement>(null);
+  const held = useRef<HTMLElement | null>(null);
+  const [holding, setHolding] = useState(false);
+  const release = () => {
+    held.current?.remove();
+    held.current = null;
+    setHolding(false);
+  };
+  const hold = (): HTMLElement | null => {
+    const live = body.current;
+    if (!live || held.current) return null;
+    const copy = live.cloneNode(true) as HTMLElement;
+    copy.removeAttribute("data-not-f7");
+    copy.classList.add("phone-route-held");
+    copy.setAttribute("aria-hidden", "true");
+    copy.style.background = getComputedStyle(live).backgroundColor;
+    copy.style.pointerEvents = "none";
+    live.after(copy);
+    // Scrolled boxes keep their place in the copy.
+    const from = live.querySelectorAll<HTMLElement>("*");
+    const into = copy.querySelectorAll<HTMLElement>("*");
+    from.forEach((node, i) => { if (node.scrollTop && into[i]) into[i].scrollTop = node.scrollTop; });
+    if (live.scrollTop) copy.scrollTop = live.scrollTop;
+    held.current = copy;
+    setHolding(true);
+    return copy;
+  };
+  const onClick = (event: ReactMouseEvent) => {
+    const link = (event.target as HTMLElement).closest?.("a[href]") as HTMLAnchorElement | null;
+    if (!link) return;
+    const to = new URL(link.href, window.location.href);
+    if (to.origin !== window.location.origin || to.pathname === window.location.pathname) return;
+    const copy = hold();
+    // A tap that pushes no page lets the list go again.
+    if (copy) window.setTimeout(() => { if (held.current === copy && !copy.closest(".page-previous")) release(); }, 1000);
+  };
+  // Going back, the page leaves as it was: its address is already the
+  // page under it, which Next draws here at once.
+  const onPageBeforeOut = (page: { direction?: string }) => {
+    if (page?.direction === "backward") hold();
+  };
+  return { body, holding, onClick, onPageAfterIn: release, onPageBeforeOut };
 }
 
 const ROUTES = [
@@ -148,9 +233,24 @@ export function PhoneApp({ children }: { children: ReactNode }) {
   // Going back in history (Back, or the edge swipe) returns a page to its
   // list. Listened for here, not by the page: going back remounts the page
   // during the event, and a listener removed then is not called.
+  // The native tab bar's turns (apps/mobile/ios/OpenProgram/WebShell.swift):
+  // Next's router draws the page for the address, Framework7's View follows.
+  // A tab takes the page's place at once, with no slide and no Back to the
+  // tab before, as Telegram's tabs do (phone-router.ts: a replace of
+  // another kind of page reloads the View's page without animating).
+  useEffect(() => {
+    const w = window as Window & { openprogramNavigate?: (url: string, replace: boolean) => void };
+    w.openprogramNavigate = (target, replace) => navigate(target, replace);
+    return () => { delete w.openprogramNavigate; };
+  }, []);
+
   useEffect(() => {
     window.addEventListener("popstate", reopenRails);
-    return () => window.removeEventListener("popstate", reopenRails);
+    return () => {
+      window.removeEventListener("popstate", reopenRails);
+      opened = false;
+      stopPhoneRouter();
+    };
   }, []);
 
   return (

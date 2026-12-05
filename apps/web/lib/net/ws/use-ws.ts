@@ -1,6 +1,6 @@
 "use client";
 import { callMobile, mobileBridge } from "@/lib/mobile/bridge";
-import { cachedSessionList } from "@/lib/mobile/session-list-cache";
+import { cachedSessionList, restoreCachedSessionList } from "@/lib/mobile/session-list-cache";
 import { dispatchChanged } from "@/lib/net/ws/changes";
 import { missedSinceLoad, socketClosed, socketOpened } from "@/lib/net/ws/missed-since-load";
 import { sameSettingsBranch } from "@/lib/session-store/branch-settings";
@@ -44,6 +44,8 @@ import {
   handleExecutionCommandUpdated,
   handleSessionsList,
   handleSessionUpdated,
+  handleSessionsBatchUpdated,
+  handleSessionsBatchDeleted,
   initChatPage,
   wsHandleChatAck,
   wsHandleChatResponse,
@@ -858,10 +860,28 @@ export function useWS(): void {
           });
           return true;
         }
-        case "sessions_list":
-          handleSessionsList((d ?? []) as never);
+        case "sessions_list": {
+          const envelope = msg as {
+            append?: boolean;
+            has_more?: boolean;
+            next_cursor?: number | null;
+            archived_count?: number;
+            total_active?: number;
+            include_archived?: boolean;
+            project_id?: string | null;
+          };
+          handleSessionsList((d ?? []) as never, {
+            append: envelope.append,
+            has_more: envelope.has_more,
+            next_cursor: envelope.next_cursor,
+            archived_count: envelope.archived_count,
+            total_active: envelope.total_active,
+            include_archived: envelope.include_archived,
+            project_id: envelope.project_id,
+          });
           if (Array.isArray(d)) useAppActivity.getState().seed(d);
           return true;
+        }
         case "app_activity":
           handleAppActivity(d);
           return true;
@@ -964,6 +984,12 @@ export function useWS(): void {
           return true;
         case "session_updated":
           handleSessionUpdated((d ?? null) as never);
+          return true;
+        case "sessions_batch_updated":
+          handleSessionsBatchUpdated((d ?? null) as never);
+          return true;
+        case "sessions_batch_deleted":
+          handleSessionsBatchDeleted((d ?? null) as never);
           return true;
         case "session_deleted": {
           // Broadcast by websocket_actions/session/lifecycle.py::handle_delete_session so
@@ -1121,7 +1147,12 @@ export function useWS(): void {
         socket?.send(JSON.stringify({
           action: "set_window_hidden", hidden: document.visibilityState === "hidden",
         }));
-        socket?.send(JSON.stringify({ action: "list_sessions", history_version: HISTORY_PROTOCOL }));
+        socket?.send(JSON.stringify({
+          action: "list_sessions",
+          history_version: HISTORY_PROTOCOL,
+          include_archived: false,
+          limit: 150,
+        }));
         // Turns already going announced themselves before this socket
         // opened: ask which conversations run (the `running_sessions` case).
         socket?.send(JSON.stringify({ action: "get_running_sessions" }));
@@ -1212,9 +1243,17 @@ export function useWS(): void {
       }
       if (stopped) return;
       initChatPage();
-      // The phone app shows the list it kept until the computer's arrives.
+      // Desktop, Web, and Mobile show the cached active list until the server responds.
       const kept = cachedSessionList<never>();
-      if (kept && Object.keys(runtimeState.conversations).length === 0) handleSessionsList(kept);
+      if (kept && Object.keys(runtimeState.conversations).length === 0) {
+        handleSessionsList(kept, { from_cache: true });
+      } else if (!kept) {
+        void restoreCachedSessionList<never>().then((rows) => {
+          if (!stopped && rows && Object.keys(runtimeState.conversations).length === 0) {
+            handleSessionsList(rows, { from_cache: true });
+          }
+        });
+      }
       connect();
     }
     start();
@@ -1263,6 +1302,7 @@ export function useWS(): void {
     document.addEventListener?.("visibilitychange", wake);
     window.addEventListener?.("online", wake);
     window.addEventListener?.("openprogram-mobile-address", wake);
+    window.addEventListener?.("op:ws-reconnect-now", wake);
 
     return () => {
       stopped = true;
@@ -1272,6 +1312,7 @@ export function useWS(): void {
       document.removeEventListener?.("visibilitychange", wake);
       window.removeEventListener?.("online", wake);
       window.removeEventListener?.("openprogram-mobile-address", wake);
+      window.removeEventListener?.("op:ws-reconnect-now", wake);
       recovery?.dispose();
       clearTimeout(historyDeadline);
       if (socket) {

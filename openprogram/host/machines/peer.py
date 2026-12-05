@@ -103,6 +103,21 @@ def _is_self(route: str, own_port: int | None) -> bool:
     return here.is_this_computer(parts.hostname) and (own_port is None or port == own_port)
 
 
+def _trust_env(route: str) -> bool:
+    """Bypass HTTP proxies for local/LAN routes; allow them for public/Tailnet domains."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(route).hostname or "").strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(".local"):
+        return False
+    try:
+        addr = ipaddress.ip_address(host)
+        return not (addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_unspecified)
+    except ValueError:
+        return True
+
+
 def redeem(link: str, *, own_port: int | None = None) -> dict:
     """Redeem a pairing link: ``{"url", "routes", "token", "device_id"}`` from the first address that answers."""
     import httpx
@@ -115,7 +130,7 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
     for route in parsed.routes:
         try:
             response = httpx.post(f"{route}/api/auth/pair", json={"code": parsed.code, "label": device_label()},
-                                  timeout=TIMEOUT_SECONDS, trust_env=False)
+                                  timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
         except httpx.HTTPError as exc:
             last = f"{route} did not answer ({exc.__class__.__name__})"
             continue
@@ -157,7 +172,7 @@ def reachable(machine) -> tuple[str, str]:
     for route in routes:
         try:
             response = httpx.get(f"{route}/api/auth/session", headers={"Authorization": f"Bearer {token}"},
-                                 timeout=TIMEOUT_SECONDS, trust_env=False)
+                                 timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
         except httpx.HTTPError as exc:
             reasons.append(f"{route}: {exc.__class__.__name__}")
             continue

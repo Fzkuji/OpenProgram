@@ -33,9 +33,9 @@ _log = logging.getLogger(__name__)
 RETRY_SECONDS = 5.0
 #: Seconds a burst of change notices waits before the lists are asked for again.
 REFRESH_DELAY_SECONDS = 0.4
-#: Frames from the other computer that mean its lists changed.
+#: Frames from the other computer that mean its lists changed and need a re-ask.
 CHANGE_FRAMES = frozenset({
-    "sessions_list", "projects_changed", "session_updated", "session_alias_changed",
+    "sessions_list", "projects_changed", "session_alias_changed",
     "running_task", "running_task_clear", "chat_ack", "app_activity",
 })
 NEEDS_UPDATE = "The other computer's OpenProgram needs an update before it can be used from here."
@@ -46,6 +46,9 @@ _sessions: dict[str, list[dict]] = {}
 _projects: dict[str, list[dict]] = {}
 # conversation id -> machine id, for conversations listed or created there
 _owner: dict[str, str] = {}
+# execution id / command id -> machine id, for remote execution & steer routing
+_execution_owner: dict[str, str] = {}
+_command_owner: dict[str, str] = {}
 # machine id -> the address that answered last
 _route: dict[str, str] = {}
 _tasks: dict[str, asyncio.Task] = {}
@@ -77,6 +80,36 @@ def claim(session_id: str, machine_id: str) -> None:
     if session_id:
         with _lock:
             _owner.setdefault(session_id, machine_id)
+
+
+def claim_execution(execution_id: Any, machine_id: str) -> None:
+    """Record which remote machine owns ``execution_id`` for HTTP execution proxying."""
+    if isinstance(execution_id, str) and execution_id and machine_id:
+        with _lock:
+            _execution_owner.setdefault(execution_id, machine_id)
+
+
+def execution_owner(execution_id: Any) -> str | None:
+    """The remote machine owning ``execution_id``, or None."""
+    if not isinstance(execution_id, str) or not execution_id:
+        return None
+    with _lock:
+        return _execution_owner.get(execution_id)
+
+
+def claim_command(command_id: Any, machine_id: str) -> None:
+    """Record which remote machine owns ``command_id`` for HTTP steer withdraw proxying."""
+    if isinstance(command_id, str) and command_id and machine_id:
+        with _lock:
+            _command_owner.setdefault(command_id, machine_id)
+
+
+def command_owner(command_id: Any) -> str | None:
+    """The remote machine owning ``command_id``, or None."""
+    if not isinstance(command_id, str) or not command_id:
+        return None
+    with _lock:
+        return _command_owner.get(command_id)
 
 
 def route_of(machine_id: str) -> str:
@@ -155,6 +188,10 @@ def _forget(machine_id: str) -> None:
         _route.pop(machine_id, None)
         for sid in [sid for sid, owner in _owner.items() if owner == machine_id]:
             _owner.pop(sid, None)
+        for eid in [eid for eid, owner in _execution_owner.items() if owner == machine_id]:
+            _execution_owner.pop(eid, None)
+        for cid in [cid for cid, owner in _command_owner.items() if owner == machine_id]:
+            _command_owner.pop(cid, None)
     if had:
         _lists_changed()
 
@@ -162,13 +199,103 @@ def _forget(machine_id: str) -> None:
 def _store(machine_id: str, kind: str, items: list[dict]) -> None:
     with _lock:
         if kind == "sessions":
-            _sessions[machine_id] = items
-            for row in items:
-                if isinstance(row, dict) and row.get("id"):
-                    _owner[str(row["id"])] = machine_id
+            clean = [row for row in items if isinstance(row, dict) and row.get("id") and not row.get("machine_id")]
+            prev_ids = {
+                str(r["id"]) for r in (_sessions.get(machine_id) or ())
+                if isinstance(r, dict) and r.get("id")
+            }
+            current_ids = {str(row["id"]) for row in clean}
+            _sessions[machine_id] = clean
+            for sid in prev_ids - current_ids:
+                if _owner.get(sid) == machine_id:
+                    _owner.pop(sid, None)
+            for row in clean:
+                _owner[str(row["id"])] = machine_id
         else:
             _projects[machine_id] = items
     _lists_changed()
+
+
+def _apply_remote_session_updated(machine_id: str, data: dict) -> None:
+    sid = str(data.get("id") or "")
+    if not sid:
+        return
+    patched = {**data, "machine_id": machine_id}
+    with _lock:
+        _owner[sid] = machine_id
+        rows = _sessions.setdefault(machine_id, [])
+        for idx, row in enumerate(rows):
+            if isinstance(row, dict) and row.get("id") == sid:
+                rows[idx] = {**row, **patched}
+                break
+        else:
+            rows.append(patched)
+    try:
+        from openprogram.interfaces.server import server as _s
+        _s._broadcast(json.dumps({"type": "session_updated", "data": patched}, default=str))
+    except Exception:
+        _log.debug("remote session_updated broadcast failed", exc_info=True)
+
+
+def _apply_remote_session_deleted(machine_id: str, session_id: str) -> None:
+    if not session_id:
+        return
+    with _lock:
+        rows = _sessions.get(machine_id)
+        if rows is not None:
+            _sessions[machine_id] = [r for r in rows if not (isinstance(r, dict) and r.get("id") == session_id)]
+        if _owner.get(session_id) == machine_id:
+            _owner.pop(session_id, None)
+    try:
+        from openprogram.interfaces.server import server as _s
+        _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}, default=str))
+    except Exception:
+        _log.debug("remote session_deleted broadcast failed", exc_info=True)
+
+
+def _apply_remote_batch_updated(machine_id: str, data: dict) -> None:
+    ids = [str(i) for i in (data.get("ids") or []) if i]
+    patch = data.get("patch")
+    if (not ids or not isinstance(patch, dict)) and isinstance(data.get("items"), list):
+        items = [item for item in data["items"] if isinstance(item, dict) and item.get("id")]
+        ids = [str(item["id"]) for item in items]
+        if items:
+            first = {k: v for k, v in items[0].items() if k != "id"}
+            if all({k: v for k, v in item.items() if k != "id"} == first for item in items[1:]):
+                patch = first
+    if not ids or not isinstance(patch, dict) or not patch:
+        return
+    id_set = set(ids)
+    with _lock:
+        rows = _sessions.get(machine_id)
+        if rows is not None:
+            for idx, row in enumerate(rows):
+                if isinstance(row, dict) and row.get("id") in id_set:
+                    rows[idx] = {**row, **patch}
+    try:
+        from openprogram.interfaces.server import server as _s
+        _s._broadcast(json.dumps({"type": "sessions_batch_updated", "data": {"ids": ids, "patch": patch}}, default=str))
+    except Exception:
+        _log.debug("remote sessions_batch_updated broadcast failed", exc_info=True)
+
+
+def _apply_remote_batch_deleted(machine_id: str, data: dict) -> None:
+    ids = [str(i) for i in (data.get("session_ids") or []) if i]
+    if not ids:
+        return
+    id_set = set(ids)
+    with _lock:
+        rows = _sessions.get(machine_id)
+        if rows is not None:
+            _sessions[machine_id] = [r for r in rows if not (isinstance(r, dict) and r.get("id") in id_set)]
+        for sid in ids:
+            if _owner.get(sid) == machine_id:
+                _owner.pop(sid, None)
+    try:
+        from openprogram.interfaces.server import server as _s
+        _s._broadcast(json.dumps({"type": "sessions_batch_deleted", "data": {"session_ids": ids}}, default=str))
+    except Exception:
+        _log.debug("remote sessions_batch_deleted broadcast failed", exc_info=True)
 
 
 # ---- the connection --------------------------------------------------------------
@@ -243,11 +370,22 @@ async def _session(machine_id: str, socket) -> None:
             elif not ready:
                 continue
             elif kind == "sessions_list" and isinstance(frame.get("data"), list):
-                _store(machine_id, "sessions", [row for row in frame["data"] if isinstance(row, dict)])
+                if frame.get("broadcast") or frame.get("has_more") or frame.get("include_archived") is False:
+                    ask_later()
+                else:
+                    _store(machine_id, "sessions", [row for row in frame["data"] if isinstance(row, dict)])
             elif kind == "projects_list":
                 projects = (frame.get("data") or {}).get("projects")
                 if isinstance(projects, list):
                     _store(machine_id, "projects", [p for p in projects if isinstance(p, dict)])
+            elif kind == "session_updated" and isinstance(frame.get("data"), dict):
+                _apply_remote_session_updated(machine_id, frame["data"])
+            elif kind == "session_deleted":
+                _apply_remote_session_deleted(machine_id, str(frame.get("session_id") or ""))
+            elif kind == "sessions_batch_updated" and isinstance(frame.get("data"), dict):
+                _apply_remote_batch_updated(machine_id, frame["data"])
+            elif kind == "sessions_batch_deleted" and isinstance(frame.get("data"), dict):
+                _apply_remote_batch_deleted(machine_id, frame["data"])
             elif kind in CHANGE_FRAMES:
                 ask_later()
     finally:
@@ -346,5 +484,21 @@ async def run_remote_machines(stop: asyncio.Event) -> None:
             _forget(machine_id)
 
 
-__all__ = ["claim", "open_socket", "owner_of", "project_key", "remote_project_for", "remote_projects",
-           "remote_session_rows", "route_of", "run_remote_machines", "split_project_key", "sync", "ws_url"]
+__all__ = [
+    "claim",
+    "claim_command",
+    "claim_execution",
+    "command_owner",
+    "execution_owner",
+    "open_socket",
+    "owner_of",
+    "project_key",
+    "remote_project_for",
+    "remote_projects",
+    "remote_session_rows",
+    "route_of",
+    "run_remote_machines",
+    "split_project_key",
+    "sync",
+    "ws_url",
+]

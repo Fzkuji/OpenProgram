@@ -344,3 +344,77 @@ def test_custom_gateway_unknown_model_keeps_fail_closed_limits(monkeypatch):
     model = _reload(monkeypatch, cfg)["custom-gateway/unknown-model"]
     assert model.context_window == 0
     assert model.max_tokens == 0
+
+
+def test_builtin_provider_hydrates_missing_limits_from_models_dev(monkeypatch):
+    from openprogram.models.providers.catalog.sources import models_dev
+
+    monkeypatch.setattr(
+        models_dev,
+        "lookup",
+        lambda provider_id, model_id: (
+            {"context_window": 1_000_000, "max_tokens": 262_144}
+            if (provider_id, model_id) == ("minimax-cn-coding-plan", "MiniMax-M4")
+            else None
+        ),
+    )
+    monkeypatch.setattr(
+        models_dev,
+        "conservative_limits",
+        lambda model_id: (
+            {"context_window": 512_000, "max_tokens": 65_536}
+            if model_id == "MiniMax-Fallback"
+            else None
+        ),
+    )
+    cfg = {
+        "minimax-cn-coding-plan": {
+            "models": [
+                {
+                    "id": "MiniMax-M4",
+                    "name": "MiniMax-M4",
+                    "api": "anthropic-messages",
+                    "context_window": 0,
+                    "max_tokens": 0,
+                },
+                {
+                    "id": "MiniMax-Fallback",
+                    "name": "MiniMax-Fallback",
+                    "api": "anthropic-messages",
+                    "context_window": 0,
+                    "max_tokens": 0,
+                },
+                {
+                    "id": "MiniMax-Explicit",
+                    "name": "MiniMax-Explicit",
+                    "api": "anthropic-messages",
+                    "context_window": 204_800,
+                    "max_tokens": 32_768,
+                },
+                {
+                    "id": "MiniMax-Unknown",
+                    "name": "MiniMax-Unknown",
+                    "api": "anthropic-messages",
+                    "context_window": 0,
+                    "max_tokens": 0,
+                },
+            ],
+        },
+    }
+
+    reg = _reload(monkeypatch, cfg)
+    m4 = reg["minimax-cn-coding-plan/MiniMax-M4"]
+    assert m4.context_window == 1_000_000
+    assert m4.max_tokens == 262_144
+
+    fb = reg["minimax-cn-coding-plan/MiniMax-Fallback"]
+    assert fb.context_window == 512_000
+    assert fb.max_tokens == 65_536
+
+    explicit = reg["minimax-cn-coding-plan/MiniMax-Explicit"]
+    assert explicit.context_window == 204_800
+    assert explicit.max_tokens == 32_768
+
+    unknown = reg["minimax-cn-coding-plan/MiniMax-Unknown"]
+    assert unknown.context_window == 0
+    assert unknown.max_tokens == 0

@@ -27,6 +27,7 @@ function warn(page: string) {
 
 // The page code the route loads lazily, fetched alongside its data.
 const abilitiesCode = () => import("@/components/capabilities/capabilities-page");
+const historyCode = () => import("@/components/history/history-page");
 
 const STARTS: Record<PrefetchPage, () => Promise<unknown>> = {
   agents: () => Promise.all([prefetchAgents(), prefetchAgentModels()]),
@@ -35,8 +36,8 @@ const STARTS: Record<PrefetchPage, () => Promise<unknown>> = {
   skills: () => Promise.all([prefetchSkills(), abilitiesCode()]),
   mcp: () => Promise.all([prefetchMcp(), abilitiesCode()]),
   applications: () => Promise.all([refreshApplications(), import("@/components/applications/applications-page")]),
-  history: () => Promise.all([prefetchHistory(), import("@/components/history/history-page")]),
-  memory: () => Promise.all([prefetchMemory(), import("@/components/history/history-page")]),
+  history: () => { void historyCode().catch(warn("history")); return prefetchHistory(); },
+  memory: () => Promise.all([prefetchMemory(), historyCode()]),
   tasks: () => Promise.all([prefetchScheduler(), import("@/components/tasks/tasks-page")]),
 };
 

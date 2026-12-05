@@ -95,7 +95,7 @@ def thumbnail(target: Path) -> tuple[bytes, str] | None:
                 return cached.read_bytes(), media_type
             except OSError:
                 break
-    picture = _quick_look(target) or _embedded(target)
+    picture = _quick_look(target) or _embedded(target) or _libreoffice_thumbnail(target)
     if picture is None:
         return None
     data, media_type = picture
@@ -161,3 +161,34 @@ def _embedded(target: Path) -> tuple[bytes, str] | None:
     except (OSError, zipfile.BadZipFile, RuntimeError, ValueError):
         return None
     return None
+
+
+def _libreoffice_thumbnail(target: Path) -> tuple[bytes, str] | None:
+    """Cross-platform fallback via LibreOffice headless conversion to PNG."""
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        return None
+    from openprogram.host._platform.process_ownership import no_window_creation_flags
+
+    with tempfile.TemporaryDirectory(prefix="openprogram-thumb-") as out:
+        try:
+            subprocess.run(
+                [soffice, "--headless", "--convert-to", "png", "--outdir", out, str(target)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=_TIMEOUT_S,
+                check=False,
+                creationflags=no_window_creation_flags(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            _log.debug("LibreOffice thumbnail failed for %s", target, exc_info=True)
+            return None
+        drawn = next(Path(out).glob("*.png"), None)
+        if drawn is None:
+            return None
+        try:
+            data = drawn.read_bytes()
+        except OSError:
+            return None
+    return (data, "image/png") if data.startswith(b"\x89PNG") else None

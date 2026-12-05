@@ -26,6 +26,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with TestClient(
         app,
         base_url="http://127.0.0.1:18100",
+        client=("127.0.0.1", 50000),
         headers={"Authorization": f"Bearer {app.state.owner_auth.token}"},
     ) as c:
         yield c
@@ -43,13 +44,13 @@ def _drain_bootstrap(ws) -> None:
 
 def _collect_qr_envelopes(ws, *, max_frames: int = 30) -> list[dict]:
     """Read frames until we see a terminal phase (done / expired / error)
-    or hit ``max_frames``. ``receive_text`` blocks forever — counting
-    on the worker thread to push at least one terminal frame; if it
-    doesn't, the test will hang and pytest's per-test timeout fires."""
+    or hit ``max_frames``."""
     out: list[dict] = []
-    while len(out) < max_frames:
+    for _ in range(max_frames):
         raw = ws.receive_text()
         env = json.loads(raw)
+        if env.get("type") == "error":
+            raise AssertionError(f"unexpected websocket error frame: {env}")
         if env.get("type") == "qr_login":
             out.append(env)
             phase = env.get("data", {}).get("phase")
@@ -58,17 +59,12 @@ def _collect_qr_envelopes(ws, *, max_frames: int = 30) -> list[dict]:
     return out
 
 
-@pytest.mark.skipif(
-    __import__("os").environ.get("OPENPROGRAM_LIVE_TESTS") != "1",
-    reason="needs the live Claude QR-login backend; returns 'error' phase "
-    "without it. Set OPENPROGRAM_LIVE_TESTS=1 to run.",
-)
 def test_qr_login_streams_phases_to_ws(
     client: TestClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The handler should forward every event the inner login flow
     pushes: qr_ready → scanned → confirmed → done."""
-    def _fake_login(account_id: str, on_event):
+    def _fake_login(account_id: str, on_event, stop_event=None):
         on_event({"phase": "qr_ready", "url": "https://example.com/q",
                   "ascii": "[QR ASCII ART]"})
         on_event({"phase": "scanned"})
@@ -123,17 +119,12 @@ def test_qr_login_unsupported_channel_emits_error(
     assert "telegram" in envs[0]["data"]["message"]
 
 
-@pytest.mark.skipif(
-    __import__("os").environ.get("OPENPROGRAM_LIVE_TESTS") != "1",
-    reason="needs the live Claude QR-login backend. "
-    "Set OPENPROGRAM_LIVE_TESTS=1 to run.",
-)
 def test_qr_login_expired_propagates(
     client: TestClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """If the QR expires before the user scans, we should see
     qr_ready followed by expired, not an open thread leaking."""
-    def _fake_login(account_id: str, on_event):
+    def _fake_login(account_id: str, on_event, stop_event=None):
         on_event({"phase": "qr_ready", "url": "u", "ascii": "Q"})
         on_event({"phase": "expired"})
 

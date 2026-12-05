@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from functools import lru_cache
 import json
+import logging
 import os
 from copy import deepcopy
 from pathlib import Path
@@ -11,10 +12,18 @@ import re
 import subprocess
 import sys
 
+_log = logging.getLogger(__name__)
+
 _APP = Path('/Applications/OpenProgram.app')
 _RUNTIME_APP = _APP / 'Contents/Resources/runtime/OpenProgram.app'
 _BUNDLE_ID = 'ai.openprogram.desktop'
 _RUNTIME_BUNDLE_ID = 'ai.openprogram.runtime'
+_VALID_OPENPROGRAM_BUNDLES = frozenset({
+    'ai.openprogram.desktop',
+    'ai.openprogram.desktop.dev',
+    'ai.openprogram.runtime',
+    'ai.openprogram.runtime.dev',
+})
 def _registry_targets() -> dict[str, tuple[Path, str]]:
     """Resolve identity targets from the system-access capability registry."""
     try:
@@ -28,7 +37,7 @@ def _registry_targets() -> dict[str, tuple[Path, str]]:
         # bootstrap; the normal worker always resolves the registry above.
         return {
             'screen_recording': (_APP, _BUNDLE_ID),
-            'accessibility': (_RUNTIME_APP, _RUNTIME_BUNDLE_ID),
+            'accessibility': (_APP, _BUNDLE_ID),
         }
 
 
@@ -36,9 +45,16 @@ _CAPABILITY_TARGETS = _registry_targets()
 
 
 def _managed_worker() -> bool:
+    if sys.argv[-2:] != ['worker', 'run']:
+        return False
+    try:
+        from openprogram.host._platform.runtime_layout import current_runtime
+        if current_runtime() is not None:
+            return True
+    except Exception:
+        _log.debug('runtime_layout unavailable while checking managed worker', exc_info=True)
     expected = _APP / 'Contents/Resources/runtime/OpenProgram.app/Contents/MacOS/OpenProgram'
-    return (Path(sys.executable).absolute() == expected and
-            sys.argv[-2:] == ['worker', 'run'])
+    return Path(sys.executable).absolute() == expected
 
 
 @lru_cache(maxsize=4)
@@ -80,10 +96,24 @@ def _identity_for(app: Path, bundle_id: str) -> dict | None:
 
 
 def _app_identity() -> dict | None:
+    try:
+        from openprogram.host.system_access.macos_identity import effective_macos_identity
+        macos = effective_macos_identity()
+        bundle_path = macos.get('bundle_path')
+        bundle_id = macos.get('bundle_id')
+        if bundle_path and bundle_id and bundle_path.endswith('.app'):
+            resolved = _identity_for(Path(bundle_path), bundle_id)
+            if resolved is not None:
+                return resolved
+    except Exception:
+        _log.debug('effective macOS identity lookup failed', exc_info=True)
     return _identity_for(_APP, _BUNDLE_ID)
 
 
 def _runtime_identity() -> dict | None:
+    app = _app_identity()
+    if app is not None:
+        return app
     return _identity_for(_RUNTIME_APP, _RUNTIME_BUNDLE_ID)
 
 
@@ -122,7 +152,8 @@ def _receipt():
 
 def _valid_grant(value: object, *, capability: str, legacy: bool = False) -> bool:
     expected = _CAPABILITY_TARGETS.get(capability, (None, None))[1]
-    return (isinstance(value, dict) and value.get('bundle_id') == expected and
+    allowed = {expected} | _VALID_OPENPROGRAM_BUNDLES if expected in _VALID_OPENPROGRAM_BUNDLES else {expected}
+    return (isinstance(value, dict) and value.get('bundle_id') in allowed and
             ((isinstance(value.get('requirement'), str) and bool(value['requirement'])) or
              (legacy and isinstance(value.get('hash'), str))) and
             (not value.get('hash') or
@@ -193,7 +224,8 @@ def _reset_capability(capability: str) -> None:
         service = capability_identity_targets()[capability]['tcc_service']
     except Exception as exc:
         raise ValueError(f'Unknown system capability: {capability}') from exc
-    bundle_id = target[1]
+    identity = _identity_for_capability(capability)
+    bundle_id = (identity or {}).get('bundle_id') or target[1]
     result = subprocess.run(['/usr/bin/tccutil', 'reset', service, bundle_id],
                             capture_output=True, timeout=5)
     if result.returncode:

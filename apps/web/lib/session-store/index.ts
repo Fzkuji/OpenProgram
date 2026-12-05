@@ -90,6 +90,15 @@ import { getPendingUserMessageId } from '@/lib/chat/send/pending-user-text';
  * local arrival time. Later patches spread over the stored row and therefore
  * cannot replace this value unless they explicitly carry a timestamp. */
 
+export type SessionsListMetaPatch = Partial<
+  Pick<
+    ConvState,
+    "archivedCount" | "totalActive" | "archivedLoaded" | "hasMoreSessions" | "nextSessionsCursor" | "loadingMoreSessions"
+  >
+> & {
+  projectPage?: { projectId: string; hasMore: boolean; nextCursor: number | null };
+};
+
 interface ConvState {
   /** WS status for UI. */
   wsStatus: "connecting" | "open" | "closed";
@@ -132,6 +141,22 @@ interface ConvState {
   setChannelHealth: (h: "ok" | "warn" | "err" | "unknown") => void;
   /** Summary for sidebar Recents list. */
   conversations: Record<string, ConvSummary>;
+  /** Incremented only when conversation IDs are added or removed (not on title/timestamp updates). */
+  membershipVersion: number;
+  /** Server-reported archived session count (accurate even when archived rows are not yet loaded). */
+  archivedCount: number;
+  /** Server-reported total active (unarchived) session count across all pages. */
+  totalActive: number;
+  /** Whether archived sessions have been fetched into `conversations`. */
+  archivedLoaded: boolean;
+  /** Whether older active sessions remain on the server (Telegram-style cursor pagination). */
+  hasMoreSessions: boolean;
+  /** Oldest `updated_at` cursor for fetching the next page of sessions. */
+  nextSessionsCursor: number | null;
+  /** Whether a paginated `list_sessions` fetch is currently in flight. */
+  loadingMoreSessions: boolean;
+  /** Per-project pagination cursors (when a project has more rows than initial page). */
+  loadedProjects: Record<string, { hasMore: boolean; nextCursor: number | null }>;
   /** The row storage: each view's rows by id. A view is a conversation, or
    *  one sub-agent's transcript under its own key, so the same id can sit in
    *  two views as two rows. Read it through `selectRow`. */
@@ -213,10 +238,22 @@ interface ConvState {
   ) => void;
 
   setWsStatus: (s: ConvState["wsStatus"]) => void;
-  setConversations: (list: ConvSummary[]) => void;
+  setConversations: (list: ConvSummary[], meta?: SessionsListMetaPatch) => void;
+  mergeConversations: (list: ConvSummary[], meta?: SessionsListMetaPatch) => void;
   upsertConversation: (c: ConvSummary) => void;
+  batchPatchConversations: (ids: string[], patch: Partial<ConvSummary>) => void;
   removeConversation: (id: string) => void;
+  batchRemoveConversations: (ids: string[]) => void;
   clearConversations: () => void;
+  setSessionsListMeta: (
+    meta: Partial<
+      Pick<
+        ConvState,
+        "archivedCount" | "totalActive" | "archivedLoaded" | "hasMoreSessions" | "nextSessionsCursor" | "loadingMoreSessions"
+      >
+    >,
+  ) => void;
+  setProjectPageState: (projectId: string, state: { hasMore: boolean; nextCursor: number | null }) => void;
   setCurrentConv: (id: string | null) => void;
   setCurrentDraft: (key: string) => void;
   dropChatDraft: (key: string) => void;
@@ -757,6 +794,14 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
   channelHealth: "unknown",
   setChannelHealth: (h) => set({ channelHealth: h }),
   conversations: {},
+  membershipVersion: 0,
+  archivedCount: 0,
+  totalActive: 0,
+  archivedLoaded: false,
+  hasMoreSessions: false,
+  nextSessionsCursor: null,
+  loadingMoreSessions: false,
+  loadedProjects: {},
   rowsByView: {},
   overlaysByView: {},
   heldFramesByView: {},
@@ -814,17 +859,94 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
 
   setWsStatus: (s) => set({ wsStatus: s }),
 
-  setConversations: (list) =>
-    set({
-      conversations: Object.fromEntries(list.map((c) => [c.id, c])),
+  setConversations: (list, meta) =>
+    set((s) => {
+      const next = Object.fromEntries(list.map((c) => [c.id, c]));
+      const prevKeys = Object.keys(s.conversations);
+      const nextKeys = Object.keys(next);
+      const sameMembership = prevKeys.length === nextKeys.length && nextKeys.every((k) => k in s.conversations);
+      const { projectPage, ...restMeta } = meta ?? {};
+      return {
+        conversations: next,
+        membershipVersion: sameMembership ? s.membershipVersion : s.membershipVersion + 1,
+        ...restMeta,
+        ...(projectPage
+          ? {
+              loadedProjects: {
+                ...s.loadedProjects,
+                [projectPage.projectId]: {
+                  hasMore: projectPage.hasMore,
+                  nextCursor: projectPage.nextCursor,
+                },
+              },
+            }
+          : {}),
+      };
+    }),
+
+  mergeConversations: (list, meta) =>
+    set((s) => {
+      if (!list.length && !meta) return {};
+      const next = { ...s.conversations };
+      let added = false;
+      for (const c of list) {
+        if (!(c.id in next)) added = true;
+        next[c.id] = c;
+      }
+      const { projectPage, ...restMeta } = meta ?? {};
+      return {
+        conversations: next,
+        membershipVersion: added ? s.membershipVersion + 1 : s.membershipVersion,
+        ...restMeta,
+        ...(projectPage
+          ? {
+              loadedProjects: {
+                ...s.loadedProjects,
+                [projectPage.projectId]: {
+                  hasMore: projectPage.hasMore,
+                  nextCursor: projectPage.nextCursor,
+                },
+              },
+            }
+          : {}),
+      };
     }),
 
   upsertConversation: (c) =>
-    set((s) => ({ conversations: { ...s.conversations, [c.id]: c } })),
+    set((s) => {
+      const added = !(c.id in s.conversations);
+      return {
+        conversations: { ...s.conversations, [c.id]: c },
+        membershipVersion: added ? s.membershipVersion + 1 : s.membershipVersion,
+      };
+    }),
+
+  batchPatchConversations: (ids, patch) =>
+    set((s) => {
+      if (!ids.length) return {};
+      const next = { ...s.conversations };
+      let changed = false;
+      for (const id of ids) {
+        const cur = next[id];
+        if (cur) {
+          next[id] = { ...cur, ...patch, id };
+          changed = true;
+        }
+      }
+      return changed ? { conversations: next } : {};
+    }),
+
+  setSessionsListMeta: (meta) => set(meta),
+
+  setProjectPageState: (projectId, state) =>
+    set((s) => ({
+      loadedProjects: { ...s.loadedProjects, [projectId]: state },
+    })),
 
   removeConversation: (id) =>
     set((s) => {
       forgetTakeLatestSession(id);
+      const hadConv = id in s.conversations;
       const rest = { ...s.conversations };
       delete rest[id];
       const order = { ...s.messageOrder };
@@ -861,6 +983,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
       }));
       return {
         conversations: rest,
+        membershipVersion: hadConv ? s.membershipVersion + 1 : s.membershipVersion,
         messageOrder: order,
         rowsByView,
         overlaysByView: withoutSessionViews(s.overlaysByView, id),
@@ -872,6 +995,68 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
         ),
         currentSessionId: s.currentSessionId === id ? null : s.currentSessionId,
         activeChatKey: s.activeChatKey === id ? null : s.activeChatKey,
+        composerDrafts: nextDrafts,
+        pendingProjectsByChat: nextPendingProjects,
+      };
+    }),
+
+  batchRemoveConversations: (ids) =>
+    set((s) => {
+      if (!ids.length) return {};
+      const rest = { ...s.conversations };
+      const order = { ...s.messageOrder };
+      let rowsByView = s.rowsByView;
+      let overlaysByView = s.overlaysByView;
+      let heldFramesByView = s.heldFramesByView;
+      let stepExpansion = s.stepExpansion;
+      const doomedExecutionIds: string[] = [];
+      const nextDrafts = { ...s.composerDrafts };
+      const nextPendingProjects = { ...s.pendingProjectsByChat };
+      let removedAny = false;
+      let clearCurrent = false;
+      let clearActive = false;
+
+      for (const id of ids) {
+        forgetTakeLatestSession(id);
+        if (id in rest) {
+          delete rest[id];
+          removedAny = true;
+        }
+        for (const key of Object.keys(order)) {
+          if (key === id || ownsSubAgentChatKey(id, key)) {
+            doomedExecutionIds.push(...(order[key] ?? []));
+            delete order[key];
+          }
+        }
+        for (const [eid, execution] of Object.entries(s.executionUpdateOrders)) {
+          if (execution.sessionId === id) doomedExecutionIds.push(eid);
+        }
+        rowsByView = withoutSessionViews(rowsByView, id);
+        overlaysByView = withoutSessionViews(overlaysByView, id);
+        heldFramesByView = withoutSessionViews(heldFramesByView, id);
+        stepExpansion = withoutSessionViews(stepExpansion, id);
+        delete nextDrafts[id];
+        dropSessionStore(id);
+        delete nextPendingProjects[id];
+        if (s.currentSessionId === id) clearCurrent = true;
+        if (s.activeChatKey === id) clearActive = true;
+      }
+      persistComposerDrafts(nextDrafts);
+      updateSessionDraftState((state) => ({
+        ...state,
+        pendingProjectsByChat: nextPendingProjects,
+      }));
+      return {
+        conversations: rest,
+        membershipVersion: removedAny ? s.membershipVersion + 1 : s.membershipVersion,
+        messageOrder: order,
+        rowsByView,
+        overlaysByView,
+        heldFramesByView,
+        stepExpansion,
+        executionUpdateOrders: removeExecutionUpdateOrders(s.executionUpdateOrders, doomedExecutionIds),
+        currentSessionId: clearCurrent ? null : s.currentSessionId,
+        activeChatKey: clearActive ? null : s.activeChatKey,
         composerDrafts: nextDrafts,
         pendingProjectsByChat: nextPendingProjects,
       };
@@ -898,6 +1083,12 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
       }));
       return {
         conversations: {},
+        membershipVersion: Object.keys(s.conversations).length ? s.membershipVersion + 1 : s.membershipVersion,
+        archivedCount: 0,
+        totalActive: 0,
+        hasMoreSessions: false,
+        nextSessionsCursor: null,
+        loadedProjects: {},
         rowsByView: {},
         overlaysByView: {},
         heldFramesByView: {},

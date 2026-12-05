@@ -42,6 +42,8 @@ test('bookmark menu close/reopen reuses the document and rejects detached sender
   try {
     open(); await Promise.resolve();
     const first=ctx.mainMenuView;
+    assert.ok(!first.loads[0].includes('items='), 'menu items must travel via IPC, not URL query');
+    assert.equal(ctx.mainMenuInitialState.items[0].id, 'bookmark:one');
     menus.closeMainMenu(ctx);
     assert.equal(attached.size,0);
     assert.equal(menus.contextForMenuSender({sender:first.webContents}),null);

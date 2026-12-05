@@ -14,7 +14,7 @@
 
 import { createContext, memo, useContext, useRef, useState } from "react";
 import type { SmartSelect } from "framework7/types";
-import { ChevronDown, Plus } from "lucide-react";
+import { ChevronDown, Paperclip } from "lucide-react";
 import {
   Block,
   BlockTitle,
@@ -84,7 +84,7 @@ export const PhoneComposerBar = memo(function PhoneComposerBar(props: Props) {
     // Framework7's parts again, inside the app's own composer.
     <div className="phone-composer-bar" data-f7 data-settling={props.settled && model.ready ? undefined : ""}>
       <Link iconOnly className="phone-composer-plus" aria-label={text("Add photos or files", "添加照片或文件")} onClick={props.onPickImages}>
-        <Plus size={24} aria-hidden="true" />
+        <Paperclip size={22} aria-hidden="true" />
       </Link>
       <Button
         tonal

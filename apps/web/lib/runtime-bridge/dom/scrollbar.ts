@@ -333,6 +333,10 @@ export function initOverlayScrollbars(): void {
     // A box that asks for none gets none: the message rail, whose ticks
     // are its position.
     if (el.dataset.scrollbar === "none") return;
+    // The phone app's lists scroll with iOS's own indicator
+    // (base/phone-app.css): a page set to its place mid-transition is
+    // no scroll to show.
+    if (el.closest(".phone-app")) return;
     // A box whose first scroll comes from a sidebar drag is no scroll either.
     install(el, ["y", "x"], !document.querySelector('.rail-resize-handle[data-resizing="true"]'));
   }, { capture: true, passive: true });

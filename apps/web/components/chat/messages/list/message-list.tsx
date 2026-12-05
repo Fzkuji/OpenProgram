@@ -43,9 +43,9 @@ import { WorktreeBranchMarker } from "../cards/worktree-branch-marker";
 import { BranchedFromBanner } from "../cards/branched-from-banner";
 import { SelectionQuote } from "../editing/quote-to-chat";
 import { TranscriptRows, usePlacedDecisions } from "./transcript-rows";
-import { BotTyping } from "../bubbles/bot-message";
+import { BotStatus, BotTyping } from "../bubbles/bot-message";
 import { BotViewContext } from "./transcript-view-scope";
-import { timeBreaks } from "@/lib/chat/transcript/bot-view";
+import { timeBreakSignature, timeBreaks } from "@/lib/chat/transcript/bot-view";
 import { useBotView } from "@/lib/chat/transcript/use-bot-view";
 import { useBotViewTransition } from "./use-bot-view-transition";
 import { OperationStatusIndicator, PendingReplyIndicator, TranscriptSkeleton } from "./rows/list-states";
@@ -225,10 +225,16 @@ export const MessageList = memo(function MessageList({
   // this guard the user sees two stacked "Agentic" rows: the real
   // placeholder bubble + the standalone, double-rendering.
   const showPending = isRunning && lastRole === "user";
-  const timeLabels = useMemo(() => timeBreaks(ids.flatMap((id) => {
-    const message = selectRow(viewKey, id)(useSessionStore.getState());
-    return message ? [message] : [];
-  })), [ids, viewKey]);
+  const timeSig = useSessionStore((s) =>
+    botView && viewKey ? timeBreakSignature(ids, selectViewRows(viewKey)(s)) : "",
+  );
+  const timeLabels = useMemo(() => {
+    void timeSig;
+    return timeBreaks(ids.flatMap((id) => {
+      const message = selectRow(viewKey, id)(useSessionStore.getState());
+      return message ? [message] : [];
+    }));
+  }, [ids, viewKey, timeSig]);
   labelledRows.current = timeLabels;
   const botContext = useMemo(() => botView ? { breaks: timeLabels } : null, [botView, timeLabels]);
   const placedDecisionAnchors = usePlacedDecisions(sessionId, ids);
@@ -264,8 +270,8 @@ export const MessageList = memo(function MessageList({
           onMeasured={notifyMeasured}
         />
       ) : null}
-      {paintRows && operationText && !botView ? (
-        <OperationStatusIndicator label={operationText} timestamp={runStartedAt} />
+      {paintRows && operationText ? (
+        botView ? <BotStatus label={operationText} /> : <OperationStatusIndicator label={operationText} timestamp={runStartedAt} />
       ) : paintRows && showPending ? (
         botView ? <BotTyping /> : <PendingReplyIndicator timestamp={runStartedAt} />
       ) : null}

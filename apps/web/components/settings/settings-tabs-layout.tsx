@@ -15,13 +15,15 @@ import {
   RadioTower,
   Server,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
-import { Fragment, useEffect, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import styles from "./settings-page.module.css";
 import { useTranslation } from "@/lib/i18n";
 import { ensureMachines } from "@/lib/machines/store";
+import { mobileBridge } from "@/lib/mobile/bridge";
 import { runInIdleSlices } from "@/lib/settings/idle-slices";
 import { settingsPrefetchReads } from "@/lib/settings/settings-urls";
 import { prefetchSystemPage } from "@/lib/settings/system-page-queries";
@@ -30,7 +32,7 @@ import { ChromeIcon } from "../animated-icons";
 import { ManagePageHeader } from "../ui/manage-page";
 import { RailGroupLabel, RailItem, RailSplit, RailToggle, SecondaryRail } from "../ui/secondary-rail";
 
-export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "features" | "voice" | "keyboard" | "memory" | "import" | "general" | "appearance" | "versions";
+export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "features" | "voice" | "keyboard" | "memory" | "import" | "general" | "permissions" | "appearance" | "versions";
 
 /** Keeps the pre-rail storage key, `settingsNavOpen`. */
 const SETTINGS_RAIL = "settings";
@@ -82,6 +84,7 @@ export function SettingsTabsLayout({
     if (pathname.startsWith("/settings/keyboard")) return "keyboard";
     if (pathname.startsWith("/settings/memory")) return "memory";
     if (pathname.startsWith("/settings/import")) return "import";
+    if (pathname.startsWith("/settings/permissions")) return "permissions";
     if (pathname.startsWith("/settings/general")) return "general";
     if (pathname.startsWith("/settings/appearance")) return "appearance";
     if (pathname.startsWith("/settings/versions")) return "versions";
@@ -97,6 +100,7 @@ export function SettingsTabsLayout({
       label: text("Personal", "个人"),
       tabs: [
         { id: "general" as const, href: "/settings/general", label: t("settings.tab.general"), Icon: SlidersHorizontal },
+        { id: "permissions" as const, href: "/settings/permissions", label: t("settings.tab.permissions"), Icon: ShieldCheck },
         { id: "features" as const, href: "/settings/features", label: t("settings.tab.features"), Icon: Package },
         { id: "appearance" as const, href: "/settings/appearance", label: t("settings.tab.appearance"), Icon: Palette },
         { id: "keyboard" as const, href: "/settings/keyboard", label: t("settings.tab.keyboard"), Icon: Keyboard },
@@ -146,6 +150,10 @@ export function SettingsTabsLayout({
             />
           )}
         />
+        {/* On the phone, Telegram's Settings header: the big avatar, the
+            name and a line under it, here the computer the phone runs on.
+            The desktop does not draw it (phone-app.css). */}
+        <PhoneSettingsProfile />
         <RailSplit railKey={SETTINGS_RAIL}>
           <SecondaryRail railKey={SETTINGS_RAIL} id="settings-nav-items" label={t("settings.title")}>
             {groups.map((group) => (
@@ -160,6 +168,27 @@ export function SettingsTabsLayout({
           <div className="p-[0] min-w-0 min-h-0 flex flex-col">{children}</div>
         </RailSplit>
       </div>
+    </div>
+  );
+}
+
+function PhoneSettingsProfile() {
+  const { text } = useTranslation();
+  // Read once mounted: the static page is drawn without the app's bridge.
+  const [computer, setComputer] = useState<{ name: string; via: string } | null>(null);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setComputer(mobileBridge()?.computer ?? null), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const name = computer?.name || "OpenProgram";
+  const line = computer
+    ? computer.via === "lan" ? text("Same Wi-Fi", "同一 Wi-Fi") : text("Anywhere", "远程")
+    : text("This computer", "本机");
+  return (
+    <div className="phone-settings-profile" aria-hidden="true">
+      <span className="phone-settings-avatar">{[...name.trim()][0]?.toUpperCase() ?? "?"}</span>
+      <span className="phone-settings-name">{name}</span>
+      <span className="phone-settings-line">{line}</span>
     </div>
   );
 }

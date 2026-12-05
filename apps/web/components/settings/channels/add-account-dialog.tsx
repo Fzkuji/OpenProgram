@@ -35,10 +35,12 @@ export function AddAccountDialog({ onClose, onAdded }: Props) {
   const [channel, setChannel] = useState<string>("telegram");
   const [accountId, setAccountId] = useState("default");
   const [token, setToken] = useState("");
+  const [appToken, setAppToken] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const isWeChat = channel === "wechat";
+  const isSlack = channel === "slack";
   const wechat = useWeChatLogin(onAdded);
 
   const submit = async () => {
@@ -51,8 +53,15 @@ export function AddAccountDialog({ onClose, onAdded }: Props) {
       wechat.start(accountId.trim());
       return;
     }
-    if (!accountId.trim() || !token.trim()) {
-      setError(text("Account name and bot token are both required.", "账号名称和 bot token 都是必填项。"));
+    if (!accountId.trim() || !token.trim() || (isSlack && !appToken.trim())) {
+      setError(
+        isSlack
+          ? text(
+              "Account name, bot token, and app-level token are all required for Slack.",
+              "Slack 需要填写账号名称、Bot Token 和 App-Level Token。",
+            )
+          : text("Account name and bot token are both required.", "账号名称和 bot token 都是必填项。"),
+      );
       return;
     }
     setSubmitting(true);
@@ -63,6 +72,7 @@ export function AddAccountDialog({ onClose, onAdded }: Props) {
           channel,
           account_id: accountId.trim(),
           token: token.trim(),
+          ...(isSlack ? { app_token: appToken.trim() } : {}),
         }),
       });
       await onAdded();
@@ -128,6 +138,25 @@ export function AddAccountDialog({ onClose, onAdded }: Props) {
               />
               <span className={styles.formHint}>
                 {text(TOKEN_HINT[channel] || "", TOKEN_HINT_ZH[channel] || "")}
+              </span>
+            </label>
+          )}
+
+          {isSlack && (
+            <label className="flex flex-col gap-[6px]">
+              <span className={styles.formLabel}>App-Level Token</span>
+              <Input
+                type="password"
+                value={appToken}
+                onChange={(e) => setAppToken(e.target.value)}
+                placeholder="xapp-..."
+                autoComplete="off"
+              />
+              <span className={styles.formHint}>
+                {text(
+                  "Basic Information → App-Level Tokens → token starting with xapp- (connections:write scope).",
+                  "Basic Information → App-Level Tokens → 以 xapp- 开头的令牌（包含 connections:write 权限）。",
+                )}
               </span>
             </label>
           )}

@@ -128,9 +128,11 @@ def test_packaged_app_opens_real_terminal_and_claude_code():
     if os.environ.get("OPENPROGRAM_TEST_LIVE") != "1":
         pytest.skip("set OPENPROGRAM_TEST_LIVE=1 to inspect the installed App")
 
+    cdp_url = os.environ.get("OPENPROGRAM_E2E_CDP_URL", "http://127.0.0.1:9223")
+    app_url = os.environ.get("OPENPROGRAM_LIVE_APP_URL", "http://127.0.0.1:18200").rstrip("/")
     playwright = pytest.importorskip("playwright.sync_api")
     with playwright.sync_playwright() as runtime:
-        browser = attach_to_app(runtime, "http://127.0.0.1:9223")
+        browser = attach_to_app(runtime, cdp_url)
         page = None
         live_pids: set[int] = set()
         try:
@@ -138,10 +140,10 @@ def test_packaged_app_opens_real_terminal_and_claude_code():
                 candidate
                 for context in browser.contexts
                 for candidate in context.pages
-                if candidate.url.startswith("http://localhost:18100")
-                or candidate.url.startswith("http://127.0.0.1:18100")
+                if candidate.url.startswith(app_url)
+                or candidate.url.startswith(app_url.replace("127.0.0.1", "localhost"))
             ]
-            assert pages, "the installed OpenProgram page is not available on CDP 9223"
+            assert pages, f"the OpenProgram App page ({app_url}) is not available on {cdp_url}"
             page = pages[0]
             page.bring_to_front()
             _close_builtin_tabs(page)

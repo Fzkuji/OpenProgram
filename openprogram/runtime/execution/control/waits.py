@@ -162,7 +162,10 @@ class WaitsOperations:
         # System access is resolved only by a worker on the execution host.
         # The report is read-only and a failed or unknown probe leaves the
         # durable wait open for a later reconciliation pass.
-        from openprogram.host.system_access import report as system_access_report
+        from openprogram.host.system_access import (
+            report as system_access_report,
+            schedule_worker_restart_for_permission,
+        )
         open_waits = waits.list_open()
         system_access_snapshot = None
         if any(wait.kind == "system_access" for wait in open_waits):
@@ -172,9 +175,24 @@ class WaitsOperations:
                 system_access_snapshot = system_access_report()
             except Exception:
                 _log.debug("fresh system access reconciliation failed", exc_info=True)
+        restart_needed_for_wait = False
+        snapshot_rows = {
+            str(row.get("id")): row
+            for row in (system_access_snapshot or {}).get("capabilities", ())
+            if isinstance(row, dict) and row.get("id")
+        }
         for wait in open_waits:
             if wait.kind != "system_access" or system_access_snapshot is None:
                 continue
+            required = wait.request.get("required_capabilities", [])
+            if isinstance(required, list) and required and all(
+                snapshot_rows.get(str(cap), {}).get("status") == "granted"
+                for cap in required
+            ) and any(
+                bool(snapshot_rows.get(str(cap), {}).get("restart_required"))
+                for cap in required
+            ):
+                restart_needed_for_wait = True
             try:
                 granted = waits.resolve_system_access(
                     wait.wait_id, report=system_access_snapshot, owner_id=self.owner_id,
@@ -193,6 +211,8 @@ class WaitsOperations:
                     }})
                 except Exception:
                     _log.debug("failed to publish system access resolution", exc_info=True)
+        if restart_needed_for_wait:
+            schedule_worker_restart_for_permission()
 
         from ..hooks import reconcile_permission_waits
         permission_sessions = set()

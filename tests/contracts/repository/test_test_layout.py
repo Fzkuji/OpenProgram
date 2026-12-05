@@ -180,6 +180,18 @@ def _unit_dependency_violations(path: Path) -> set[str]:
             name = qualified_name(node.func)
             if name.endswith(".TestClient") or name == "TestClient":
                 violations.add("TestClient")
+            if (
+                name in {"pytest.importorskip", "importlib.import_module"}
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                mod = node.args[0].value
+                mod_root = mod.split(".", 1)[0]
+                if mod_root in {"subprocess", "socket", "playwright"}:
+                    violations.add(mod_root)
+                elif mod in {"fastapi.testclient", "starlette.testclient"}:
+                    violations.add("TestClient")
             target = node.args[0] if node.args else None
             attribute = node.args[1] if len(node.args) > 1 else None
             if (
@@ -205,6 +217,31 @@ def test_unit_tests_do_not_depend_on_component_resources() -> None:
         for path in tracked_python_files(TESTS / "unit")
         if (violations := _unit_dependency_violations(path))
     }
+
+    assert offenders == {}
+
+
+def test_live_tests_stay_strictly_under_tests_live() -> None:
+    """Live credential / external-service markers must not leak into offline CI layers."""
+    allowed_prefixes = ("live/", "support/")
+    allowed_exact = {
+        "conftest.py",
+        "contracts/repository/test_test_layout.py",
+        "contracts/repository/test_ci_test_layers.py",
+    }
+    offenders: dict[str, list[str]] = {}
+    for path in tracked_python_files(TESTS):
+        rel = path.relative_to(TESTS).as_posix()
+        if rel in allowed_exact or rel.startswith(allowed_prefixes):
+            continue
+        text = path.read_text(encoding="utf-8")
+        hits = [
+            token
+            for token in ("pytest.mark.live", "mark.live", "OPENPROGRAM_TEST_LIVE", "OPENPROGRAM_LIVE_TESTS")
+            if token in text
+        ]
+        if hits:
+            offenders[rel] = hits
 
     assert offenders == {}
 
@@ -259,6 +296,14 @@ def test_unit_tests_do_not_depend_on_component_resources() -> None:
         (
             "import time\nclock = time\npause = clock.sleep",
             {"time.sleep"},
+        ),
+        (
+            'import pytest\npytest.importorskip("playwright.sync_api")',
+            {"playwright"},
+        ),
+        (
+            'import importlib\nimportlib.import_module("subprocess")',
+            {"subprocess"},
         ),
     ],
 )

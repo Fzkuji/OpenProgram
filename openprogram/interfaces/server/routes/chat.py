@@ -889,12 +889,14 @@ def run_agent_method_call(
     # Broadcast the current list once so every connected client's
     # sidebar shows the new conversation immediately.
     try:
-        from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_list
-        broadcast_sessions_list()
+        from openprogram.interfaces.server.websocket_actions.session import broadcast_session_upsert
+        from openprogram.interfaces.server.websocket_actions.session.batch import auto_unarchive_session
+        auto_unarchive_session(session_id)
+        broadcast_session_upsert(session_id)
     except Exception:
         # The session exists; sidebars pick it up on their next list fetch.
         _log.warning(
-            "sessions list broadcast failed after fn-form run in %s", session_id, exc_info=True)
+            "session upsert broadcast failed after fn-form run in %s", session_id, exc_info=True)
 
     # ``node_id`` names the run's code node: its ``tree_update`` frames
     # carry it as ``msg_id``, the last with the run's status and output, so

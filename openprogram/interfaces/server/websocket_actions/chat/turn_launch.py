@@ -69,6 +69,13 @@ def _emit_turn_state(_s, turn: "_AdmittedTurn", *, cleared: bool = False,
         _s._emit_branch_running_task_event(turn.session_id, where, **ids)
 
 
+def _auto_unarchive_on_turn(_s, session_id: str) -> None:
+    """Restore an archived session to the active list when a new turn launches."""
+    from openprogram.interfaces.server.websocket_actions.session.batch import auto_unarchive_session
+
+    auto_unarchive_session(session_id)
+
+
 def _publish_running_task(_s, turn: _AdmittedTurn) -> None:
     # Mark the session running + push the sidebar list right now, before
     # the exec thread starts — so every connected tab shows the new
@@ -105,22 +112,23 @@ def _publish_running_task(_s, turn: _AdmittedTurn) -> None:
         turn.release_surface_bindings(turn.surface_context)
         _s._release_run_reservation(session_id, msg_id)
         raise
-    # The sidebar list reads every session row; build it off the event loop.
-    # A one-row ``session_updated`` cannot replace it yet: peers drop rows
-    # they do not know and do not re-sort on activity from that frame.
-    from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_list
+    # Broadcast just the touched session row (full summary + updated_at) so
+    # peers insert unknown rows and re-sort by activity without shipping the
+    # whole 10,000-row table on every turn.
+    from openprogram.interfaces.server.websocket_actions.session import broadcast_session_upsert
 
-    def _broadcast_list() -> None:
+    def _broadcast_row() -> None:
         try:
-            broadcast_sessions_list()
+            _auto_unarchive_on_turn(_s, session_id)
+            broadcast_session_upsert(session_id)
         except Exception:
             # Runs off-loop; sidebars refetch the list on their next load.
-            _log.debug("sessions list broadcast failed", exc_info=True)
+            _log.debug("session upsert broadcast failed", exc_info=True)
 
     try:
-        asyncio.get_running_loop().run_in_executor(None, _broadcast_list)
+        asyncio.get_running_loop().run_in_executor(None, _broadcast_row)
     except RuntimeError:
-        _broadcast_list()
+        _broadcast_row()
 
 
 def _clear_running_task(_s, turn: _AdmittedTurn) -> None:

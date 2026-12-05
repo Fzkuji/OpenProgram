@@ -105,11 +105,15 @@ def test_existing_job_activation_reads_the_outer_input_without_minting_identity(
             ),
         ),
     )
+    import threading
+
     seen = {}
+    finished = threading.Event()
 
     def run_turn(*, request, cancel_event, execution_context):
         seen["request"] = request
         seen["context"] = execution_context
+        finished.set()
         return SimpleNamespace(failed=False, error=None)
 
     driver = AgentProductionDriver(store, turn_runner=run_turn)
@@ -122,8 +126,11 @@ def test_existing_job_activation_reads_the_outer_input_without_minting_identity(
     async def activate():
         active = await entry.activate_existing_job("j_existing", "admission-1", 1)
         assert active is not None and active.admission.execution_id == "j_existing"
-        handle = driver._handles[("j_existing", active.attempt_id, active.generation)]
-        await handle.done
+        handle = driver._handles.get(("j_existing", active.attempt_id, active.generation))
+        if handle is not None:
+            await handle.done
+        else:
+            await asyncio.to_thread(finished.wait, 5.0)
 
     asyncio.run(activate())
     assert seen["request"].session_id == "session-1"

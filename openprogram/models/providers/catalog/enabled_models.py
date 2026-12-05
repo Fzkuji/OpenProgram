@@ -46,6 +46,49 @@ def default_fast(model_id: str) -> bool:
     ))
 
 
+def _hydrate_missing_limits(
+    data: dict,
+    provider_id: str,
+    *,
+    is_custom: bool = False,
+) -> None:
+    """Fill missing/zero ``context_window`` (and ``max_tokens``) from models.dev.
+
+    A persisted row with an explicit positive ``context_window`` always wins.
+    Otherwise, built-in providers check their own models.dev entry first and
+    fall back to conservative cross-provider limits; custom gateways use only
+    conservative cross-provider limits so unknown ids stay fail-closed.
+    """
+    if int(data.get("context_window", 0) or 0) > 0:
+        return
+    model_id = str(data.get("id") or "")
+    if not model_id:
+        return
+    limits: dict | None = None
+    try:
+        from .sources import models_dev
+        if not is_custom:
+            row = models_dev.lookup(provider_id, model_id)
+            if isinstance(row, dict) and int(row.get("context_window", 0) or 0) > 0:
+                limits = {
+                    "context_window": int(row["context_window"]),
+                    **({"max_tokens": int(row["max_tokens"])} if int(row.get("max_tokens", 0) or 0) > 0 else {}),
+                }
+        if limits is None:
+            limits = models_dev.conservative_limits(model_id)
+    except Exception:
+        limits = None
+    if not limits:
+        return
+    ctx = int(limits.get("context_window", 0) or 0)
+    if ctx > 0:
+        data["context_window"] = ctx
+    if int(data.get("max_tokens", 0) or 0) <= 0:
+        out = int(limits.get("max_tokens", 0) or 0)
+        if out > 0:
+            data["max_tokens"] = out
+
+
 def _build_model_from_row(
     row: dict,
     provider_id: str,
@@ -60,16 +103,7 @@ def _build_model_from_row(
     ep = endpoints.get(row.get("endpoint", "default")) or endpoints.get("default") or {}
     data = dict(row)
     data["provider"] = provider_id
-    if hydrate_custom_limits and int(data.get("context_window", 0) or 0) <= 0:
-        try:
-            from .sources import models_dev
-            limits = models_dev.conservative_limits(str(data.get("id") or ""))
-        except Exception:
-            limits = None
-        if limits:
-            data["context_window"] = limits["context_window"]
-            if int(data.get("max_tokens", 0) or 0) <= 0 and limits.get("max_tokens"):
-                data["max_tokens"] = limits["max_tokens"]
+    _hydrate_missing_limits(data, provider_id, is_custom=hydrate_custom_limits)
     # Reader tolerance for configs that never pass through the webui spec
     # migration (pure-CLI users): map the legacy models.dev flat keys onto the
     # Model schema. ``input_modalities`` → ``input`` (filtered to the schema's
@@ -283,6 +317,17 @@ def register_model_from_config(provider: str, model_id: str) -> bool:
     # was unusable.
     base_url = _resolve_base_url(provider) or ""
 
+    limits_row = {
+        "id": model_id,
+        "context_window": int(raw.get("context_window", 0) or 0),
+        "max_tokens": int(raw.get("max_tokens", 0) or 0),
+    }
+    _hydrate_missing_limits(
+        limits_row,
+        provider,
+        is_custom=cfg_pcfg.get("source") == "custom",
+    )
+
     try:
         m = Model(
             id=model_id,
@@ -294,8 +339,8 @@ def register_model_from_config(provider: str, model_id: str) -> bool:
             structured_output=raw.get("structured_output"),
             input=inputs,
             cost=cost,
-            context_window=int(raw.get("context_window", 0) or 0),
-            max_tokens=int(raw.get("max_tokens", 0) or 0),
+            context_window=limits_row["context_window"],
+            max_tokens=limits_row["max_tokens"],
             tool_output_weight=int(raw["tool_output_weight"]) if raw.get("tool_output_weight") else None,
         )
     except Exception:

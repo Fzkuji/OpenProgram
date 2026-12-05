@@ -225,7 +225,7 @@
    is up. It stands 10px from the screen's edges with 30px corners, close
    to concentric with the screen's own (about 55pt round, less the 10px). */
 .phone-conversation [data-composer-input-area] {
-  padding: 8px 10px max(10px, calc(env(safe-area-inset-bottom) - 6px)) !important;
+  padding: 8px 26px max(10px, calc(env(safe-area-inset-bottom) - 6px)) !important;
 }
 html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   padding-bottom: 8px !important;
@@ -430,11 +430,6 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   flex: 1 1 auto;
 }
 
-/* Projects and a project carry their title in the bar, not as a large
-   title, so it reads a size up from Framework7's 17px. */
-.phone-app .phone-home .navbar {
-  --f7-navbar-title-font-size: 20px;
-}
 
 /* The bar's edge as Telegram's (EdgeEffectView, ChatControllerNode): the
    page's colour at 85% from the top of the screen to the top of the bar's
@@ -489,3 +484,419 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   background-color: var(--f7-glass-bg-color);
 }
 .ios .phone-app .phone-conversation .navbar .title:has(.subtitle) { line-height: 22px; padding-top: 4px; }
+
+/* --- Telegram's chat list ---------------------------------------------- */
+/* Projects and a project's chats as Telegram's ChatListItem lays a row out
+   (ChatListUI/Sources/Node/ChatListItem.swift) in its default themes
+   (DefaultDay/DarkPresentationTheme, chatList): a plain list on the page's
+   colour, a 60pt round avatar 16pt from the edge, the content from 86pt
+   (24 + the avatar, plus the content's 2pt), the separator from there,
+   title semibold 16, message 15 on up to two lines, date 14, the badge
+   20pt high in semibold 12 on the message's line, pinned rows on their own
+   fill with the pin where a badge would be. */
+.phone-app .phone-home {
+  --phone-tg-bg: #ffffff;
+  --phone-tg-pinned: #f7f7f7;
+  --phone-tg-highlight: #e5e5ea;
+  --phone-tg-separator: #c8c7cc;
+  --phone-tg-title: #000000;
+  --phone-tg-secondary: #8e8e93;
+  --phone-tg-badge: #0088ff;
+  --phone-tg-badge-text: #ffffff;
+  --phone-tg-pin: #b6b6bb;
+  --f7-page-bg-color: var(--phone-tg-bg);
+}
+.dark .phone-app .phone-home,
+.phone-app .dark.phone-home,
+.phone-app .dark .phone-home {
+  --phone-tg-bg: #000000;
+  --phone-tg-pinned: #1c1c1d;
+  --phone-tg-highlight: #121212;
+  --phone-tg-separator: rgb(84 84 88 / 0.55);
+  --phone-tg-title: #ffffff;
+  --phone-tg-secondary: #8d8e93;
+  --phone-tg-badge: #ffffff;
+  --phone-tg-badge-text: #000000;
+  --phone-tg-pin: #767677;
+}
+.phone-app .phone-tg-list { margin: 0; }
+.phone-app .phone-tg-list ul {
+  background: var(--phone-tg-bg);
+  --f7-list-item-pressed-bg-color: var(--phone-tg-highlight);
+}
+.phone-app .phone-tg-list ul::before,
+.phone-app .phone-tg-list ul::after { display: none; }
+.phone-app .phone-tg-list li.phone-tg-pinned { background: var(--phone-tg-pinned); }
+.phone-app .phone-tg-list .item-content { padding-left: 16px; min-height: 78px; }
+.phone-app .phone-tg-list .item-media { padding: 0; width: 60px; margin-right: 10px; align-self: center; }
+.phone-app .phone-tg-list .item-media .phone-project-icon {
+  width: 60px;
+  height: 60px;
+  border-radius: 30px;
+  /* AvatarNode's letters: 26/60 of the avatar. */
+  font-size: 26px;
+  font-weight: 600;
+}
+.phone-app .phone-tg-list .item-inner {
+  position: relative;
+  margin-left: 0;
+  padding: 8px 16px 9px 0;
+  min-height: 78px;
+  box-sizing: border-box;
+  align-self: stretch;
+  justify-content: flex-start;
+}
+.phone-app .phone-tg-list .item-inner::after { left: 0; background-color: var(--phone-tg-separator); }
+.phone-app .phone-tg-list li:last-child .item-inner::after { display: none; }
+.phone-app .phone-tg-list .item-title-row { padding-right: 0; align-items: baseline; }
+.phone-app .phone-tg-list .item-title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--phone-tg-title);
+}
+.phone-app .phone-tg-list .item-after {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--phone-tg-secondary);
+}
+.phone-app .phone-tg-list .item-text {
+  font-size: 15px;
+  line-height: 19px;
+  color: var(--phone-tg-secondary);
+  -webkit-line-clamp: 2;
+  max-height: 38px;
+  /* Room for the badge or pin on the message's line. */
+  padding-right: 30px;
+}
+/* The badge and the pin sit on the message's line, at the right. */
+.phone-app .phone-tg-list .item-after .badge,
+.phone-app .phone-tg-list .phone-tg-pin {
+  position: absolute;
+  right: 16px;
+  top: 37px;
+}
+.phone-app .phone-tg-list .item-after .badge {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  background: var(--phone-tg-badge);
+  color: var(--phone-tg-badge-text);
+}
+.phone-app .phone-tg-list .phone-tg-pin { color: var(--phone-tg-pin); display: inline-flex; transform: rotate(45deg); }
+/* The list's first page leaves room for the tab bar floating over it. */
+.phone-app .phone-home:not(.phone-project) > .page-content {
+  padding-bottom: calc(var(--f7-safe-area-bottom) + 100px);
+}
+
+/* The chat list's compose: Telegram's filled round button in its accent. */
+.phone-app .navbar .link.phone-tg-compose {
+  background: var(--phone-tg-accent, #007aff) !important;
+  color: #fff !important;
+  box-shadow: none !important;
+  border-radius: 50% !important;
+  overflow: hidden;
+}
+.phone-app .navbar { --phone-tg-accent: #007aff; }
+.dark .phone-app .navbar,
+.phone-app.dark .navbar { --phone-tg-accent: #3e88f7; }
+
+/* --- Telegram's chat ---------------------------------------------------- */
+/* A conversation as Telegram's chat (ChatControllerNode, ChatMessageBubble
+   ItemNode, ChatTextInputPanelNode) in its default themes: its pattern
+   wallpaper (the pattern Telegram Web K ships, drawn once to a bitmap as
+   Telegram does: the vector was drawn again for every chat opened, for
+   longer than the push lasts;
+   public/phone/telegram-pattern.png), the reply as an incoming bubble on
+   the left, the person's message as an outgoing bubble on the right with
+   the corner by the edge tucked, and the input panel as a round attach
+   button, the field's capsule and a round mic. */
+.phone-app .phone-conversation {
+  --phone-tg-wall: #d5dcc0;
+  --phone-tg-wall-gradient: linear-gradient(160deg, #dbddbb 0%, #6ba587 35%, #d5d88d 70%, #88b884 100%);
+  --phone-tg-wall-lines: rgb(0 0 0 / 0.12);
+  --phone-tg-in: #ffffff;
+  --phone-tg-in-text: #000000;
+  --phone-tg-out: #e1ffc7;
+  --phone-tg-out-text: #000000;
+  --phone-tg-field: rgb(255 255 255 / 0.92);
+  --phone-tg-accent: #007aff;
+}
+.dark .phone-app .phone-conversation,
+.phone-app.dark .phone-conversation {
+  --phone-tg-wall: #020103;
+  --phone-tg-wall-gradient: linear-gradient(160deg, #050308 0%, #020103 50%, #07050c 100%);
+  --phone-tg-wall-lines: #2f2829;
+  /* Night's bubbles (DefaultDarkPresentationTheme, chat.message): the
+     incoming fill at its 0.9, the outgoing one its screen-high gradient
+     0x61BCF9 to 0x0088ff where most messages sit, three quarters down. */
+  --phone-tg-in: rgb(29 29 29 / 0.9);
+  --phone-tg-in-text: #ffffff;
+  --phone-tg-out: #1895fe;
+  --phone-tg-out-text: #ffffff;
+  --phone-tg-field: rgb(38 38 40 / 0.95);
+  --phone-tg-accent: #3e88f7;
+}
+.ios .phone-app .page:has(> .phone-conversation-body) { --phone-edge-color: var(--phone-tg-wall); }
+.phone-app .phone-conversation .phone-conversation-body {
+  background: var(--phone-tg-wall-gradient);
+  isolation: isolate;
+}
+.phone-app .phone-conversation .phone-conversation-body::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--phone-tg-wall-lines);
+  -webkit-mask: url("/phone/telegram-pattern.png") 0 0 / 360px auto repeat;
+  mask: url("/phone/telegram-pattern.png") 0 0 / 360px auto repeat;
+}
+.phone-app .phone-conversation :is(.peer-session-pane, .chat-messages, [data-composer-input-area], [data-tuck-band]) {
+  background: transparent !important;
+}
+
+/* The header: the name's capsule and the chat's avatar as a 44pt circle. */
+.phone-app .navbar .link.phone-tg-chat-avatar {
+  padding: 0 !important;
+  background: none !important;
+  box-shadow: none !important;
+}
+.phone-app .phone-tg-chat-avatar > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 19px;
+  font-weight: 600;
+}
+.ios .phone-app .phone-conversation .navbar .subtitle {
+  font-size: 13px;
+  color: var(--f7-navbar-subtitle-text-color, rgb(255 255 255 / 0.5));
+}
+
+/* Bubbles: 17pt corners, the one by the sender's edge 6pt; Telegram's
+   message text at 17pt. */
+.phone-app .phone-conversation .message.user .message-content {
+  background: var(--phone-tg-out);
+  color: var(--phone-tg-out-text);
+  border-radius: 18px 18px 6px 18px;
+  padding: 7px 12px 8px;
+  max-width: 80%;
+}
+.phone-app .phone-conversation .message.user .message-content :is(a, code) { color: inherit; }
+.phone-app .phone-conversation .message.assistant:not(.sub-agent-reply) {
+  background: var(--phone-tg-in);
+  color: var(--phone-tg-in-text);
+  border-radius: 18px 18px 18px 6px;
+  padding: 7px 12px 8px;
+  margin-right: 40px;
+  max-width: calc(100% - 40px);
+  box-sizing: border-box;
+}
+.phone-app .phone-conversation .message.assistant:not(.sub-agent-reply) .chat-text { color: inherit; }
+
+/* The input panel: attach and mic as 40pt glass circles at the panel's
+   bottom corners, the field a capsule between them; the model and its
+   settings sit in the field's right end, where Telegram puts the
+   bot-commands button. */
+.phone-app .phone-conversation [data-phone-layout] {
+  --composer-action-size: 40px;
+  position: relative;
+  background: none !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-radius: 0 !important;
+  padding: 0 48px !important;
+  min-height: 40px;
+}
+.phone-app .phone-conversation [data-phone-layout] :has(> [data-composer-text]) {
+  min-height: 40px;
+  padding: 9px 44px 9px 14px !important;
+  box-sizing: border-box;
+  border-radius: 20px;
+  background: var(--phone-tg-field);
+  box-shadow: var(--phone-glass-edge);
+  -webkit-backdrop-filter: var(--phone-glass-filter);
+  backdrop-filter: var(--phone-glass-filter);
+}
+.phone-app .phone-conversation [data-phone-layout] [data-composer-text] { font-size: 17px; }
+.phone-app .phone-conversation .phone-composer-bar { display: contents; }
+.phone-app .phone-conversation .phone-composer-plus,
+.phone-app .phone-conversation [data-phone-layout] :is([data-composer-mic], [data-composer-send]) {
+  position: absolute !important;
+  top: auto !important;
+  bottom: 0 !important;
+  width: 40px !important;
+  height: 40px !important;
+  border-radius: 50% !important;
+}
+.phone-app .phone-conversation .phone-composer-plus {
+  left: 0;
+  background: var(--phone-tg-field);
+  box-shadow: var(--phone-glass-edge);
+  -webkit-backdrop-filter: var(--phone-glass-filter);
+  backdrop-filter: var(--phone-glass-filter);
+  color: var(--phone-tg-in-text);
+}
+.phone-app .phone-conversation [data-phone-layout] :is([data-composer-mic], [data-composer-send]) {
+  left: auto !important;
+  right: 0 !important;
+}
+.phone-app .phone-conversation [data-phone-layout] [data-composer-mic]:not([data-state="recording"]):not([data-state="starting"]) {
+  background: var(--phone-tg-field) !important;
+  box-shadow: var(--phone-glass-edge) !important;
+  color: var(--phone-tg-in-text) !important;
+}
+.phone-app .phone-conversation [data-phone-layout] [data-composer-send][class*="sendBtn"]:not([data-empty]) {
+  background: var(--phone-tg-accent) !important;
+}
+.phone-app .phone-conversation .phone-composer-settings {
+  position: absolute !important;
+  right: 52px;
+  bottom: 6px;
+  width: 28px;
+  height: 28px;
+  min-width: 0;
+  padding: 0 !important;
+  margin: 0;
+  justify-content: center;
+  background: none !important;
+}
+.phone-app .phone-conversation .phone-composer-settings > :not(.phone-composer-mark) { display: none; }
+.phone-app .phone-conversation .phone-composer-settings .phone-composer-mark img { width: 20px; height: 20px; }
+
+/* --- Telegram's Settings ------------------------------------------------ */
+/* Settings as Telegram's SettingsScreen: no title, the big avatar with the
+   name and a line under it, then inset cards whose rows lead with a 30pt
+   rounded square in a colour of its own, the white icon on it, the
+   separator from the row's text. */
+.phone-settings-profile { display: none; }
+.phone-route-body .phone-settings-profile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px var(--phone-gutter) 26px;
+}
+.phone-route-body:has([data-phone-route-content]) .phone-settings-profile,
+.phone-route-body [data-settings-view] [data-manage-topbar] { display: none; }
+.phone-settings-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100px;
+  height: 100px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #72d5fd, #2a9ef1);
+  color: #fff;
+  font-size: 44px;
+  font-weight: 600;
+}
+.phone-settings-name { margin-top: 12px; font-size: 28px; line-height: 34px; font-weight: 600; color: var(--text-bright); }
+.phone-settings-line { margin-top: 2px; font-size: 17px; color: var(--text-muted); }
+.phone-route-body [data-settings-view] [class*="secondary-rail_groupLabel"] { display: none; }
+.phone-route-body [data-settings-view] a.ui-list-item { min-height: 52px !important; }
+.phone-route-body [data-settings-view] a.ui-list-item + a.ui-list-item::before { left: 62px; }
+.phone-route-body [data-settings-view] a.ui-list-item [class*="secondary-rail_icon"] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  margin-right: 0;
+  color: #fff !important;
+  background: var(--phone-settings-tone, #8e8e93);
+}
+.phone-route-body [data-settings-view] a.ui-list-item [class*="secondary-rail_icon"] svg { width: 19px; height: 19px; }
+.phone-route-body a.ui-list-item[href="/settings/general"] { --phone-settings-tone: #8e8e93; }
+.phone-route-body a.ui-list-item[href="/settings/permissions"] { --phone-settings-tone: #34c759; }
+.phone-route-body a.ui-list-item[href="/settings/appearance"] { --phone-settings-tone: #32ade6; }
+.phone-route-body a.ui-list-item[href="/settings/keyboard"] { --phone-settings-tone: #5856d6; }
+.phone-route-body a.ui-list-item[href="/settings/providers"] { --phone-settings-tone: #007aff; }
+.phone-route-body a.ui-list-item[href="/settings/usage"] { --phone-settings-tone: #34c759; }
+.phone-route-body a.ui-list-item[href="/settings/harnesses"] { --phone-settings-tone: #af52de; }
+.phone-route-body a.ui-list-item[href="/settings/memory"] { --phone-settings-tone: #ff2d55; }
+.phone-route-body a.ui-list-item[href="/settings/search"] { --phone-settings-tone: #ff9500; }
+.phone-route-body a.ui-list-item[href="/settings/voice"] { --phone-settings-tone: #ff3b30; }
+.phone-route-body a.ui-list-item[href="/settings/machines"] { --phone-settings-tone: #ff9f0a; }
+.phone-route-body a.ui-list-item[href="/settings/browser"] { --phone-settings-tone: #0a84ff; }
+.phone-route-body a.ui-list-item[href="/settings/channels"] { --phone-settings-tone: #30b0c7; }
+.phone-route-body a.ui-list-item[href="/settings/import"] { --phone-settings-tone: #00c7be; }
+.phone-route-body a.ui-list-item[href="/settings/versions"] { --phone-settings-tone: #8e8e93; }
+/* Telegram's grouped ground and cards (DarkPresentationTheme list). */
+.dark .phone-app .phone-route-body,
+.phone-app.dark .phone-route-body { --phone-grouped: #000000; --phone-grouped-card: #1c1c1d; }
+.phone-route-body [data-settings-view] a.ui-list-item { color: var(--text-bright) !important; }
+/* The bar's edge in the list's own ground, not the content's. */
+.ios .phone-app .page:has(> .phone-route-body .phone-settings-profile):not(:has([data-phone-route-content])) { --phone-edge-color: var(--phone-grouped, #efeff4); }
+.ios .phone-app.dark .page:has(> .phone-route-body .phone-settings-profile):not(:has([data-phone-route-content])),
+.dark .phone-app .page:has(> .phone-route-body .phone-settings-profile):not(:has([data-phone-route-content])) { --phone-edge-color: #000000; }
+
+/* iOS's own scroll indicator, as in Telegram: it shows while a finger
+   scrolls a list, and never when a page is set to its place. The app's
+   overlay thumb (lib/runtime-bridge/dom/scrollbar.ts) leaves the phone. */
+.phone-app, .phone-app * { scrollbar-width: auto; }
+.phone-app *::-webkit-scrollbar { display: block; }
+/* A list fills at least the page under its search field, so the field
+   scrolls away however few rows there are, as in Telegram. */
+.phone-app .phone-home > .page-content > .phone-tg-list:last-child { min-height: 100%; }
+
+/* --- Telegram's bars' places -------------------------------------------- */
+/* Measured on Telegram's own screens: a bar's 44pt buttons start 5pt under
+   the status bar; the input panel's attach and mic stand 26pt from the
+   screen's sides and 28pt from its bottom, the field 8pt from each. */
+.ios .phone-app { --f7-navbar-height: 54px; }
+.ios .phone-app .navbar-inner { padding-top: calc(var(--f7-safe-area-top) + 5px); padding-bottom: 5px; }
+.phone-app .phone-conversation .chat-messages { padding-left: 10px !important; padding-right: 10px !important; }
+/* A project's New chat bar stands where the chat's input panel does, so
+   the two keep their place as the chat pushes in. */
+.phone-app .phone-project > .toolbar-bottom {
+  --phone-dock-bottom: max(10px, calc(var(--f7-safe-area-bottom) - 6px));
+  height: calc(48px + var(--phone-dock-bottom));
+}
+.phone-app .phone-project > .toolbar-bottom .toolbar-inner {
+  bottom: var(--phone-dock-bottom);
+  padding: 8px 26px 0;
+  gap: 8px;
+  align-items: stretch;
+}
+.phone-app .phone-project > .toolbar-bottom .toolbar-inner > :is(.left, .right),
+.phone-app .phone-project > .toolbar-bottom .toolbar-inner > :is(.left, .right) a {
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  margin: 0;
+}
+.phone-app .phone-project > .toolbar-bottom .phone-new-chat-pane,
+.phone-app .phone-project > .toolbar-bottom .phone-new-chat-pane a { height: 40px; line-height: 40px; margin: 0; }
+/* Settings' avatar starts 17pt under the status bar, beside the bar's
+   buttons, as Telegram's does; the name 9pt under it, the cards 45pt on. */
+.phone-route-body .phone-settings-profile { padding-top: 0; padding-bottom: 33px; }
+.phone-route-body:has(.phone-settings-profile):not(:has([data-phone-route-content])) { padding-top: calc(var(--f7-safe-area-top) + 17px); }
+.phone-settings-name { margin-top: 9px; }
+.phone-settings-line { font-size: 16px; line-height: 20px; }
+/* Telegram's input panel floats on the wallpaper with nothing behind it:
+   the desktop's mask under the composer (composer.module.css) is not drawn. */
+.phone-app .phone-conversation [data-composer-input-area]::before,
+.phone-app .phone-conversation [data-composer-input-area]::after { display: none !important; }
+
+/* The project page's dock has no band behind it, as the chat's input panel. */
+.ios .phone-app .phone-project > .toolbar-bottom::before,
+.ios .phone-app .phone-project > .toolbar-bottom::after { display: none; }
+
+/* A page being pushed is painted before it slides in (phone-router.ts):
+   in place and all but clear, where the browser paints it; only its
+   transform and opacity change when the slide starts, so nothing is painted then. */
+.ios .phone-app .page.page-next.phone-page-drawing { transform: translate3d(0, 0, 0); opacity: 0.01; pointer-events: none; }

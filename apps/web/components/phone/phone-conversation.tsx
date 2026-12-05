@@ -9,7 +9,6 @@
  */
 
 import { useEffect, useRef } from "react";
-import { Info } from "lucide-react";
 
 import { PeerSessionPane } from "@/components/chat/pane/peer-session-pane";
 import { activityState } from "@/components/sidebar/sessions/activity";
@@ -20,6 +19,7 @@ import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 
 import { Link, Navbar, Page } from "framework7-react";
 
+import { projectTone } from "./phone-home";
 import { PhoneMessageMenu } from "./phone-message-menu";
 import { openDetails } from "./phone-nav";
 import { backTo } from "./phone-router";
@@ -48,6 +48,7 @@ export function PhoneConversation({ sessionId }: { sessionId: string | null }) {
   const saved = !!conv && !tab?.draft;
   const root = useRef<HTMLDivElement>(null);
   useStepPage(sid);
+  const title = (conv && displayTitle(conv)) || text("New chat", "新对话");
   const status = state === "needs_input" ? text("Waiting for you", "等你确认")
     : state === "working" ? text("Running", "运行中")
     : state === "failed" ? text("Failed", "失败")
@@ -60,12 +61,15 @@ export function PhoneConversation({ sessionId }: { sessionId: string | null }) {
         // navigation bar names the page Back returns to; a long name
         // would crowd the title, so it is "Back" then, as on iOS.
         {...backTo(conv?.project && [...conv.project].length <= 10 ? conv.project : text("Back", "返回"))}
-        title={(conv && displayTitle(conv)) || text("New chat", "新对话")}
-        subtitle={status ?? undefined}
+        title={title}
+        // Telegram's chat header: the name over a line about the chat (its
+        // state, else its project), and the chat's avatar on the right,
+        // which opens its details as Telegram's opens the profile.
+        subtitle={status ?? conv?.project ?? undefined}
       >
         {saved && sid ? (
-          <Link slot="right" iconOnly aria-label={text("Details", "详情")} onClick={() => openDetails(sid)}>
-            <Info size={22} aria-hidden="true" />
+          <Link slot="right" iconOnly className="phone-tg-chat-avatar" aria-label={text("Details", "详情")} onClick={() => openDetails(sid)}>
+            <span style={{ background: projectTone(title) }} aria-hidden="true">{[...title.trim()][0]?.toUpperCase() ?? "?"}</span>
           </Link>
         ) : null}
       </Navbar>

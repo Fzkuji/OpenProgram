@@ -376,9 +376,9 @@ def _turn_engine(req):
 
 
 def _runs_in_harness(request) -> bool:
-    from openprogram.runtime.harnesses import is_harness_provider, turn_provider
+    from openprogram.runtime.harnesses import runs_in_harness
 
-    return is_harness_provider(turn_provider(request))
+    return runs_in_harness(request)
 
 
 # ── models.gateway.claude_code_port ──────────────────────────────────────

@@ -5,11 +5,14 @@ absence must not make a headless installation unhealthy.
 """
 from __future__ import annotations
 
+import ctypes
 import importlib
+import importlib.util
 import json
 import logging
 import os
 import platform
+import shutil
 import socket
 from pathlib import Path
 import subprocess
@@ -18,9 +21,12 @@ import threading
 import time
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Callable
+from typing import Callable, Iterable
 
 _REQUEST_LOCK = threading.Lock()
+_RESTART_LOCK = threading.Lock()
+_PROCESS_PERMISSION_RESTART_NEEDED = False
+_WORKER_RESTART_SCHEDULED = False
 _log = logging.getLogger(__name__)
 _NATIVE_PROBE_SCHEMA = 1
 SYSTEM_ACCESS_SCHEMA = 2
@@ -32,6 +38,15 @@ _NATIVE_PROBE_SCRIPT = (
     'from openprogram.host.system_access import _native_probe_entry; '
     '_native_probe_entry()'
 )
+# Dialogs first, non-restart lists next, Screen Recording last (may ask to Quit & Reopen).
+_SETUP_PRIORITY = {
+    'calendar': 10,
+    'reminders': 11,
+    'microphone': 12,
+    'camera': 13,
+    'accessibility': 20,
+    'screen_recording': 90,
+}
 @dataclass(frozen=True)
 class CapabilitySpec:
     """The single protocol definition for a host capability.
@@ -75,7 +90,7 @@ class CapabilitySpec:
 # here even when the current platform backend is declaration-only.
 _CAPABILITY_SPECS = (
     CapabilitySpec(
-        'screen_recording', 'Screen recording', '屏幕录制', 'desktop', 'runtime',
+        'screen_recording', 'Screen recording', '屏幕录制', 'desktop', 'containing_app',
         'native', operations=('computer_use:desktop',), module='Quartz',
         check_method='CGPreflightScreenCaptureAccess',
         request_method='CGRequestScreenCaptureAccess',
@@ -84,21 +99,21 @@ _CAPABILITY_SPECS = (
         # Applications record the computer's sound through the same grant
         # (``audio.record``): the worker's ScreenCaptureKit audio stream
         # needs no other declaration.
-        identity_role='runtime',
-        identity_application='/Applications/OpenProgram.app/Contents/Resources/runtime/OpenProgram.app',
-        identity_bundle_id='ai.openprogram.runtime', tcc_service='ScreenCapture',
+        identity_role='containing_app',
+        identity_application='/Applications/OpenProgram.app',
+        identity_bundle_id='ai.openprogram.desktop', tcc_service='ScreenCapture',
     ),
     CapabilitySpec(
-        'accessibility', 'Desktop control', '桌面控制', 'desktop', 'runtime', 'native',
+        'accessibility', 'Desktop control', '桌面控制', 'desktop', 'containing_app', 'native',
         operations=('computer_use:desktop',), module='ApplicationServices',
         check_method='AXIsProcessTrusted',
         request_method='AXIsProcessTrustedWithOptions',
         request_style='accessibility_prompt',
         settings_pane='Privacy_Accessibility', settings_label='Accessibility', settings_label_zh='辅助功能',
         settings_list=True,
-        identity_role='runtime',
-        identity_application='/Applications/OpenProgram.app/Contents/Resources/runtime/OpenProgram.app',
-        identity_bundle_id='ai.openprogram.runtime', tcc_service='Accessibility',
+        identity_role='containing_app',
+        identity_application='/Applications/OpenProgram.app',
+        identity_bundle_id='ai.openprogram.desktop', tcc_service='Accessibility',
     ),
     CapabilitySpec(
         'apple_events', 'Automation', '自动化', 'integrations', 'target_app', 'targeted',
@@ -107,12 +122,12 @@ _CAPABILITY_SPECS = (
         entitlement='com.apple.security.automation.apple-events',
         package_declarations=('NSAppleEventsUsageDescription', 'com.apple.security.automation.apple-events'),
         usage_descriptions=(('NSAppleEventsUsageDescription', 'OpenProgram controls applications on your Mac to carry out tasks you request.'),),
-        identity_role='runtime',
-        identity_application='/Applications/OpenProgram.app/Contents/Resources/runtime/OpenProgram.app',
-        identity_bundle_id='ai.openprogram.runtime',
+        identity_role='containing_app',
+        identity_application='/Applications/OpenProgram.app',
+        identity_bundle_id='ai.openprogram.desktop',
     ),
     CapabilitySpec(
-        'calendar', 'Calendar', '日历', 'integrations', 'runtime', 'native',
+        'calendar', 'Calendar', '日历', 'integrations', 'containing_app', 'native',
         operations=('calendar:*',), module='EventKit',
         check_method='authorizationStatusForEntityType_',
         request_method='requestFullAccessToEventsWithCompletion_',
@@ -127,12 +142,12 @@ _CAPABILITY_SPECS = (
             ('NSCalendarsUsageDescription', 'OpenProgram accesses your calendars to carry out tasks you request.'),
             ('NSCalendarsFullAccessUsageDescription', 'OpenProgram reads and updates calendar events when you request it.'),
         ),
-        identity_role='runtime',
-        identity_application='/Applications/OpenProgram.app/Contents/Resources/runtime/OpenProgram.app',
-        identity_bundle_id='ai.openprogram.runtime',
+        identity_role='containing_app',
+        identity_application='/Applications/OpenProgram.app',
+        identity_bundle_id='ai.openprogram.desktop',
     ),
     CapabilitySpec(
-        'reminders', 'Reminders', '提醒事项', 'integrations', 'runtime', 'native',
+        'reminders', 'Reminders', '提醒事项', 'integrations', 'containing_app', 'native',
         operations=('reminders:*',), module='EventKit',
         check_method='authorizationStatusForEntityType_',
         request_method='requestFullAccessToRemindersWithCompletion_',
@@ -144,9 +159,9 @@ _CAPABILITY_SPECS = (
             ('NSRemindersUsageDescription', 'OpenProgram accesses reminders to carry out tasks you request.'),
             ('NSRemindersFullAccessUsageDescription', 'OpenProgram reads and updates reminders when you request it.'),
         ),
-        identity_role='runtime',
-        identity_application='/Applications/OpenProgram.app/Contents/Resources/runtime/OpenProgram.app',
-        identity_bundle_id='ai.openprogram.runtime',
+        identity_role='containing_app',
+        identity_application='/Applications/OpenProgram.app',
+        identity_bundle_id='ai.openprogram.desktop',
     ),
     CapabilitySpec(
         'file_read', 'File read', '文件读取', 'storage', 'user_selected_path', 'operation',
@@ -159,7 +174,8 @@ _CAPABILITY_SPECS = (
         settings_label='Files and Folders', settings_label_zh='文件与文件夹',
     ),
     CapabilitySpec(
-        'microphone', 'Microphone', '麦克风', 'media', 'runtime', 'native',
+        'microphone', 'Microphone', '麦克风', 'media', 'containing_app', 'native',
+        platforms=('Darwin', 'Linux', 'Windows'),
         operations=('microphone:*',), module='AVFoundation',
         check_method='authorizationStatusForMediaType_',
         request_method='requestAccessForMediaType_completionHandler_',
@@ -167,12 +183,13 @@ _CAPABILITY_SPECS = (
         settings_label='Microphone', settings_label_zh='麦克风', tcc_service='Microphone',
         package_declarations=('NSMicrophoneUsageDescription',),
         usage_descriptions=(('NSMicrophoneUsageDescription', 'OpenProgram accesses the microphone when you request audio tasks.'),),
-        identity_role='runtime',
-        identity_application='/Applications/OpenProgram.app/Contents/Resources/runtime/OpenProgram.app',
-        identity_bundle_id='ai.openprogram.runtime',
+        identity_role='containing_app',
+        identity_application='/Applications/OpenProgram.app',
+        identity_bundle_id='ai.openprogram.desktop',
     ),
     CapabilitySpec(
-        'camera', 'Camera', '摄像头', 'media', 'runtime', 'native',
+        'camera', 'Camera', '摄像头', 'media', 'containing_app', 'native',
+        platforms=('Darwin', 'Linux', 'Windows'),
         operations=('camera:*',), module='AVFoundation',
         check_method='authorizationStatusForMediaType_',
         request_method='requestAccessForMediaType_completionHandler_',
@@ -180,9 +197,9 @@ _CAPABILITY_SPECS = (
         settings_label='Camera', settings_label_zh='摄像头', tcc_service='Camera',
         package_declarations=('NSCameraUsageDescription', 'com.apple.security.device.camera'),
         usage_descriptions=(('NSCameraUsageDescription', 'OpenProgram accesses the camera when you request camera tasks.'),),
-        identity_role='runtime',
-        identity_application='/Applications/OpenProgram.app/Contents/Resources/runtime/OpenProgram.app',
-        identity_bundle_id='ai.openprogram.runtime',
+        identity_role='containing_app',
+        identity_application='/Applications/OpenProgram.app',
+        identity_bundle_id='ai.openprogram.desktop',
     ),
 )
 
@@ -311,7 +328,13 @@ def capability_identity_targets() -> dict[str, dict[str, str]]:
     }
 
 
-def _capability_row(spec: CapabilitySpec, *, status: str, detail: str) -> dict:
+def _capability_row(
+    spec: CapabilitySpec,
+    *,
+    status: str,
+    detail: str,
+    macos_identity: dict[str, str] | None = None,
+) -> dict:
     """Build the stable row shape plus registry metadata."""
     settings = (f'Privacy & Security > {spec.settings_label}'
                 if spec.settings_pane else 'Use the operation-specific access flow.')
@@ -319,8 +342,14 @@ def _capability_row(spec: CapabilitySpec, *, status: str, detail: str) -> dict:
         'x-apple.systempreferences:com.apple.preference.security?' + spec.settings_pane
         if spec.settings_pane else None
     )
+    identity_bundle_id = spec.identity_bundle_id
+    identity_application = spec.identity_application
+    if macos_identity and spec.identity_bundle_id:
+        identity_bundle_id = macos_identity.get('bundle_id') or identity_bundle_id
+        identity_application = macos_identity.get('bundle_path') or identity_application
+    app_name = (macos_identity.get('application') if macos_identity else None) or 'OpenProgram'
     instruction = (
-        f'Open System Settings > {settings} on this Mac and turn on OpenProgram. '
+        f'Open System Settings > {settings} on this Mac and turn on {app_name}. '
         'This page updates when you come back.'
         if spec.settings_pane else
         'Access is checked when the operation runs. Select the path or target application explicitly.'
@@ -336,13 +365,13 @@ def _capability_row(spec: CapabilitySpec, *, status: str, detail: str) -> dict:
         'subject': spec.subject,
         'identity_role': spec.identity_role or spec.subject,
         'identity_scope': spec.subject,
-        'identity_bundle_id': spec.identity_bundle_id,
-        'identity_application': spec.identity_application,
+        'identity_bundle_id': identity_bundle_id,
+        'identity_application': identity_application,
         'identity': {
             'role': spec.identity_role or spec.subject,
             'scope': spec.subject,
-            'bundle_id': spec.identity_bundle_id,
-            'application': spec.identity_application,
+            'bundle_id': identity_bundle_id,
+            'application': identity_application,
         },
         'request_mode': spec.request_mode,
         'settings_available': bool(spec.settings_pane),
@@ -370,35 +399,66 @@ def _capability_row(spec: CapabilitySpec, *, status: str, detail: str) -> dict:
     return row
 
 
-def _mac_row(capability: str, *, status: str, detail: str) -> dict:
+def _mac_row(
+    capability: str,
+    *,
+    status: str,
+    detail: str,
+    macos_identity: dict[str, str] | None = None,
+) -> dict:
     """Legacy helper retained for callers that only know the two old ids."""
-    return _capability_row(capability_spec(capability), status=status, detail=detail)
+    return _capability_row(
+        capability_spec(capability),
+        status=status,
+        detail=detail,
+        macos_identity=macos_identity,
+    )
 
 
-def _declaration_row(spec: CapabilitySpec, system: str) -> dict:
+def _declaration_row(
+    spec: CapabilitySpec,
+    system: str,
+    *,
+    macos_identity: dict[str, str] | None = None,
+) -> dict:
     if system not in spec.platforms:
         return _capability_row(
             spec, status='unsupported',
             detail=f'The {spec.label.lower()} backend is not supported on {system}.',
+            macos_identity=macos_identity,
         )
     if spec.request_mode == 'targeted':
         return _capability_row(
             spec, status='unknown',
             detail='Authorization is target-specific; provide the target application to check it.',
+            macos_identity=macos_identity,
         )
     if spec.request_mode == 'operation':
         return _capability_row(
             spec, status='unknown',
             detail='Authorization is scoped to the selected path and is checked by the real operation.',
+            macos_identity=macos_identity,
         )
     return _capability_row(
         spec, status='unknown',
         detail='This capability is declared but no nonprompting backend is available in this runtime.',
+        macos_identity=macos_identity,
     )
 
 
 def _native_identity() -> dict[str, str]:
     identity = {'executable': str(Path(sys.executable).resolve())}
+    if platform.system() == 'Darwin':
+        try:
+            from openprogram.host.system_access.macos_identity import effective_macos_identity
+            macos = effective_macos_identity()
+            for key in ('application', 'bundle_id', 'bundle_path'):
+                if macos.get(key):
+                    identity[key] = macos[key]
+            if identity.get('bundle_path'):
+                return identity
+        except Exception:
+            _log.debug('effective macOS identity unavailable', exc_info=True)
     try:
         bundle = importlib.import_module('Foundation').NSBundle.mainBundle()
         identity['application'] = str(bundle.objectForInfoDictionaryKey_('CFBundleName') or '')
@@ -407,6 +467,88 @@ def _native_identity() -> dict[str, str]:
     except Exception:
         _log.debug('native application identity unavailable', exc_info=True)
     return identity
+
+
+def ordered_setup_capabilities(capabilities: Iterable[str]) -> list[str]:
+    """Order capabilities so dialogs run first, non-restart lists next, and Screen Recording last."""
+    unique: list[str] = []
+    for item in capabilities:
+        value = str(item)
+        if value not in unique:
+            unique.append(value)
+    return sorted(unique, key=lambda cap: (_SETUP_PRIORITY.get(cap, 50), unique.index(cap)))
+
+
+def _in_process_screen_recording_granted() -> bool | None:
+    if platform.system() != 'Darwin':
+        return None
+    try:
+        quartz = importlib.import_module('Quartz')
+        preflight = getattr(quartz, 'CGPreflightScreenCaptureAccess', None)
+        if preflight is None:
+            return None
+        return bool(preflight())
+    except Exception:
+        return None
+
+
+def screen_recording_restart_required(fresh_status: str) -> bool:
+    """True when Screen Recording was newly granted in TCC but this process has a stale cache."""
+    global _PROCESS_PERMISSION_RESTART_NEEDED
+    if platform.system() != 'Darwin' or fresh_status != 'granted':
+        with _RESTART_LOCK:
+            _PROCESS_PERMISSION_RESTART_NEEDED = False
+        return False
+    in_process = _in_process_screen_recording_granted()
+    needed = in_process is False
+    with _RESTART_LOCK:
+        _PROCESS_PERMISSION_RESTART_NEEDED = needed
+    return needed
+
+
+def needs_permission_restart() -> bool:
+    """Cached boolean for /healthz: True once a stale Screen Recording grant was seen."""
+    with _RESTART_LOCK:
+        return _PROCESS_PERMISSION_RESTART_NEEDED
+
+
+def _is_live_worker_process() -> bool:
+    try:
+        from openprogram.host.worker.process import current_worker_pid
+        return current_worker_pid() == os.getpid()
+    except Exception:
+        return False
+
+
+def schedule_worker_restart_for_permission() -> bool:
+    """Restart the live worker once in a detached helper so fresh TCC tokens take effect."""
+    global _WORKER_RESTART_SCHEDULED
+    if platform.system() != 'Darwin' or not _is_live_worker_process():
+        return False
+    with _RESTART_LOCK:
+        if _WORKER_RESTART_SCHEDULED:
+            return False
+        _WORKER_RESTART_SCHEDULED = True
+    helper = (
+        'import time; '
+        'from openprogram.operations.worker.lifecycle import restart_worker; '
+        'time.sleep(0.25); '
+        'restart_worker()'
+    )
+    try:
+        subprocess.Popen(
+            [sys.executable, '-I', '-B', '-c', helper],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return True
+    except OSError:
+        _log.warning('could not schedule worker restart for permission', exc_info=True)
+        with _RESTART_LOCK:
+            _WORKER_RESTART_SCHEDULED = False
+        return False
 
 
 def _native_executor() -> str:
@@ -583,27 +725,189 @@ def _native_probe(request_capability: str | None = None, *, timeout: float = _NA
     return {'identity': identity, 'capabilities': parsed}
 
 
+def _windows_desktop_status() -> tuple[str, str, str]:
+    default_instruction = (
+        'Run in the intended signed-in desktop session. Locked screens, UAC secure desktop '
+        'and higher-privilege applications may be inaccessible. Do not run the whole application as administrator.'
+    )
+    if not hasattr(ctypes, 'windll'):
+        return 'unknown', 'Desktop access is verified when the target is opened.', default_instruction
+    try:
+        user32 = ctypes.windll.user32
+        desktop = user32.OpenInputDesktop(0, False, 0x0001)
+        if not desktop:
+            return (
+                'unavailable',
+                'No interactive input desktop is attached to this session (locked screen, UAC secure desktop, or non-interactive service).',
+                'Run OpenProgram in your signed-in interactive Windows desktop session.',
+            )
+        user32.CloseDesktop(desktop)
+    except Exception:
+        return 'unknown', 'Desktop access is verified when the target is opened.', default_instruction
+    if importlib.util.find_spec('comtypes') is None:
+        return (
+            'unavailable',
+            'Windows UI Automation dependency (comtypes) is missing.',
+            'Install or repair the OpenProgram Windows runtime.',
+        )
+    return 'granted', 'Interactive Windows desktop and UI Automation are available.', default_instruction
+
+
+_WINDOWS_CONSENT_KEYS = {
+    'microphone': ('microphone', 'ms-settings:privacy-microphone'),
+    'camera': ('webcam', 'ms-settings:privacy-webcam'),
+}
+
+
+def _read_winreg_value(winreg, subkey_path: str) -> str | None:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey_path) as handle:
+            value, _ = winreg.QueryValueEx(handle, 'Value')
+            return str(value)
+    except OSError:
+        return None
+
+
+def _windows_privacy_status(capability: str) -> tuple[str, str, str | None]:
+    subkey, settings_url = _WINDOWS_CONSENT_KEYS.get(capability, ('', None))
+    if not subkey:
+        return 'unknown', 'Authorization is checked when the operation runs.', None
+    try:
+        winreg = importlib.import_module('winreg')
+    except ImportError:
+        return 'unknown', 'Windows privacy registry is unavailable on this host.', settings_url
+    base = rf'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{subkey}'
+    main_val = _read_winreg_value(winreg, base)
+    non_packaged = _read_winreg_value(winreg, rf'{base}\NonPackaged')
+    if main_val == 'Deny' or non_packaged == 'Deny':
+        return (
+            'not_granted',
+            f'Windows privacy access for {capability} is turned off in Windows Settings.',
+            settings_url,
+        )
+    if main_val == 'Allow' and (non_packaged in (None, 'Allow')):
+        return 'granted', f'Windows privacy access for {capability} is allowed.', settings_url
+    return 'unknown', f'Windows privacy status for {capability} could not be determined.', settings_url
+
+
+def _linux_desktop_status() -> tuple[str, str, str]:
+    wayland = bool(os.environ.get('WAYLAND_DISPLAY'))
+    display = bool(os.environ.get('DISPLAY'))
+    if wayland:
+        return (
+            'unsupported',
+            'The current desktop input backend does not provide Wayland portal authorization.',
+            'Use a supported X11 desktop session or a browser/VM backend. Do not disable desktop security.',
+        )
+    if not display:
+        return (
+            'unavailable',
+            'No graphical desktop is configured for this process.',
+            'Run the desktop worker in the intended signed-in graphical session; browser and ordinary CLI tasks do not require desktop access.',
+        )
+    missing = []
+    if shutil.which('xdotool') is None:
+        missing.append('xdotool')
+    if importlib.util.find_spec('gi') is None:
+        missing.append('python3-gi / gir1.2-atspi-2.0')
+    if missing:
+        return (
+            'unavailable',
+            f'Missing X11 automation dependencies: {", ".join(missing)}.',
+            'Install the missing packages on Debian/Ubuntu: sudo apt install xdotool python3-gi gir1.2-atspi-2.0',
+        )
+    return (
+        'granted',
+        'X11 display, xdotool, and AT-SPI bindings are available.',
+        'X11 desktop control is ready for this session.',
+    )
+
+
+def _linux_media_status(capability: str) -> tuple[str, str]:
+    if capability == 'microphone':
+        if shutil.which('pactl') or shutil.which('pw-cli') or Path('/dev/snd').is_dir():
+            return 'granted', 'Linux audio input backend is available.'
+        return 'unavailable', 'No Linux audio server or /dev/snd device was detected.'
+    if capability == 'camera':
+        try:
+            if any(Path('/dev').glob('video*')):
+                return 'granted', 'Linux video capture device is available.'
+        except OSError:
+            pass
+        return 'unavailable', 'No /dev/video* camera device was detected.'
+    return 'unknown', 'Media device status is checked when the operation runs.'
+
+
+def _non_darwin_capability_row(spec: CapabilitySpec, system: str) -> dict:
+    if system == 'Windows' and spec.id in _WINDOWS_CONSENT_KEYS:
+        status, detail, settings_url = _windows_privacy_status(spec.id)
+        row = _capability_row(spec, status=status, detail=detail)
+        row['request_mode'] = 'settings'
+        row['settings_available'] = bool(settings_url)
+        row['settings_url'] = settings_url
+        row['settings_guide'] = False
+        row['can_request'] = False
+        row['identity_role'] = 'host_session'
+        row['identity_scope'] = 'host_session'
+        row['identity_bundle_id'] = None
+        row['identity_application'] = None
+        row['identity'] = {'role': 'host_session', 'scope': 'host_session', 'bundle_id': None, 'application': None}
+        row['instruction'] = (
+            f'Open Windows Settings > Privacy & security > {spec.label} and turn on access for desktop apps.'
+            if status != 'granted' else f'Windows {spec.label.lower()} access is enabled.'
+        )
+        return row
+    if system == 'Linux' and spec.id in {'microphone', 'camera'}:
+        status, detail = _linux_media_status(spec.id)
+        row = _capability_row(spec, status=status, detail=detail)
+        row['request_mode'] = 'none'
+        row['settings_available'] = False
+        row['settings_url'] = None
+        row['settings_guide'] = False
+        row['can_request'] = False
+        row['identity_role'] = 'host_session'
+        row['identity_scope'] = 'host_session'
+        row['identity_bundle_id'] = None
+        row['identity_application'] = None
+        row['identity'] = {'role': 'host_session', 'scope': 'host_session', 'bundle_id': None, 'application': None}
+        row['instruction'] = detail
+        return row
+    return _declaration_row(spec, system)
+
+
 def _mac_status(capability: str) -> dict:
     spec = capability_spec(capability)
+    macos_identity = _native_identity()
     if spec.request_mode != 'native':
-        return _declaration_row(spec, 'Darwin')
+        return _declaration_row(spec, 'Darwin', macos_identity=macos_identity)
     probe = _native_probe()
     if probe is None:
         return _mac_row(
             capability, status='unknown',
             detail='The fresh native permission check failed; authorization is unknown.',
+            macos_identity=macos_identity,
         )
+    if isinstance(probe.get('identity'), dict):
+        macos_identity = dict(probe['identity'])
     current = probe['capabilities'].get(capability)
     if current is None:
-        return _mac_row(capability, status='unknown', detail='Native authorization is unknown.')
+        return _mac_row(
+            capability, status='unknown', detail='Native authorization is unknown.',
+            macos_identity=macos_identity,
+        )
+    row = _mac_row(capability, macos_identity=macos_identity, **current)
+    if capability == 'screen_recording' and screen_recording_restart_required(row['status']):
+        row['restart_required'] = True
+        row['detail'] = 'Screen Recording is enabled in macOS, and OpenProgram is restarting its background capture session to apply it.'
     from openprogram.host.system_access.identity import observe
-    return observe(_mac_row(capability, **current))
+    return observe(row)
 
 
 def report() -> dict:
     """Return fresh advisory status for this process, not the connecting client."""
     system = platform.system()
     execution_identity = _native_identity()
+    process_restart_required = False
     if system == 'Darwin':
         probe = _native_probe()
         if probe is not None and isinstance(probe.get('identity'), dict):
@@ -613,21 +917,25 @@ def report() -> dict:
             current = probe['capabilities'].get(spec.id) if (
                 probe is not None and spec.id in _MAC) else None
             if current is not None:
-                row = _capability_row(spec, **current)
+                row = _capability_row(spec, macos_identity=execution_identity, **current)
             elif spec.id in _MAC:
                 row = _capability_row(
                     spec, status='unknown',
                     detail='The fresh native permission check failed; authorization is unknown.',
+                    macos_identity=execution_identity,
                 )
             else:
-                row = _declaration_row(spec, system)
+                row = _declaration_row(spec, system, macos_identity=execution_identity)
+            if spec.id == 'screen_recording' and screen_recording_restart_required(row['status']):
+                row['restart_required'] = True
+                row['detail'] = 'Screen Recording is enabled in macOS, and OpenProgram is restarting its background capture session to apply it.'
+                process_restart_required = True
             if spec.id in _MAC:
                 from openprogram.host.system_access.identity import observe
                 row = observe(row)
             rows.append(row)
     elif system == 'Linux':
-        wayland = bool(os.environ.get('WAYLAND_DISPLAY'))
-        display = bool(os.environ.get('DISPLAY'))
+        status, detail, instruction = _linux_desktop_status()
         desktop_row = {
             'id': 'desktop_session', 'kind': 'host_session', 'label': 'Desktop access',
             'label_zh': '桌面访问', 'optional': True, 'category': 'desktop',
@@ -636,17 +944,12 @@ def report() -> dict:
             'operations': ['desktop_session:*'], 'required_operations': ['desktop_session:*'],
             'identity_scope': 'host_session', 'identity_role': None,
             'identity_bundle_id': None, 'identity_application': None,
-            'status': 'unsupported' if wayland else ('unknown' if display else 'unavailable'),
-            'detail': ('The current desktop input backend does not provide Wayland portal authorization.' if wayland
-                       else 'An X11 display is configured; access must be verified by the desktop backend.' if display
-                       else 'No graphical desktop is configured for this process.'),
-            'instruction': ('Use a supported X11 desktop session or a browser/VM backend. Do not disable desktop security.' if wayland
-                            else 'Run the desktop worker in the intended signed-in graphical session; browser and ordinary CLI tasks do not require desktop access.'),
-            'can_request': False,
+            'status': status, 'detail': detail, 'instruction': instruction, 'can_request': False,
         }
-        rows = [desktop_row] + [_declaration_row(spec, system) for spec in capability_registry()]
+        rows = [desktop_row] + [_non_darwin_capability_row(spec, system) for spec in capability_registry()]
     elif system == 'Windows':
         # Session names and administrator membership do not prove desktop access.
+        status, detail, instruction = _windows_desktop_status()
         desktop_row = {
             'id': 'desktop_session', 'kind': 'host_session', 'label': 'Desktop access',
             'label_zh': '桌面访问', 'optional': True, 'category': 'desktop',
@@ -655,11 +958,9 @@ def report() -> dict:
             'operations': ['desktop_session:*'], 'required_operations': ['desktop_session:*'],
             'identity_scope': 'host_session', 'identity_role': None,
             'identity_bundle_id': None, 'identity_application': None,
-            'status': 'unknown', 'detail': 'Desktop access is verified when the target is opened.',
-            'instruction': 'Run in the intended signed-in desktop session. Locked screens, UAC secure desktop and higher-privilege applications may be inaccessible. Do not run the whole application as administrator.',
-            'can_request': False,
+            'status': status, 'detail': detail, 'instruction': instruction, 'can_request': False,
         }
-        rows = [desktop_row] + [_declaration_row(spec, system) for spec in capability_registry()]
+        rows = [desktop_row] + [_non_darwin_capability_row(spec, system) for spec in capability_registry()]
     else:
         desktop_row = {'id': 'desktop_session', 'kind': 'host_session', 'label': 'Desktop access',
                  'label_zh': '桌面访问', 'optional': True, 'category': 'desktop',
@@ -673,11 +974,14 @@ def report() -> dict:
         rows = [desktop_row] + [_declaration_row(spec, system) for spec in capability_registry()]
     application = ''
     if system == 'Darwin':
-        try:
-            bundle = importlib.import_module('Foundation').NSBundle.mainBundle()
-            application = str(bundle.objectForInfoDictionaryKey_('CFBundleName') or '')
-        except Exception:
-            _log.debug("bundle name lookup unavailable", exc_info=True)
+        if execution_identity.get('application'):
+            application = str(execution_identity['application'])
+        else:
+            try:
+                bundle = importlib.import_module('Foundation').NSBundle.mainBundle()
+                application = str(bundle.objectForInfoDictionaryKey_('CFBundleName') or '')
+            except Exception:
+                _log.debug("bundle name lookup unavailable", exc_info=True)
     return {
         'schema': SYSTEM_ACCESS_SCHEMA,
         'version': SYSTEM_ACCESS_VERSION,
@@ -687,6 +991,7 @@ def report() -> dict:
         'executable': sys.executable,
         'pid': os.getpid(),
         'identity': execution_identity,
+        'process_restart_required': process_restart_required,
         'checked_at': time.time(),
         'capabilities': rows,
     }
@@ -827,10 +1132,20 @@ def _desktop_access_manifest(tool_name, args, capabilities, required):
     }
 
 
-def _open_settings(capability: str) -> bool:
+def _open_settings(capability: str, *, settings_url: str | None = None) -> bool:
     """Open only the fixed native page after an explicit user setup action."""
     spec = capability_spec(capability)
-    if not spec.settings_pane:
+    system = platform.system()
+    if system == 'Windows':
+        url = settings_url or _WINDOWS_CONSENT_KEYS.get(spec.id, ('', None))[1]
+        if url and url.startswith('ms-settings:') and hasattr(os, 'startfile'):
+            try:
+                os.startfile(url)  # type: ignore[attr-defined]
+                return True
+            except OSError:
+                return False
+        return False
+    if system != 'Darwin' or not spec.settings_pane:
         return False
     try:
         appkit = importlib.import_module('AppKit')
@@ -844,10 +1159,19 @@ def _open_settings(capability: str) -> bool:
 def request_access(capability: str, *, open_settings: bool = False) -> dict:
     """Explicit local-user setup only; never call from a probe or a model tool."""
     spec = capability_spec(capability)
-    if platform.system() != 'Darwin':
+    system = platform.system()
+    if system == 'Windows' and open_settings:
+        row = _non_darwin_capability_row(spec, system)
+        url = row.get('settings_url')
+        if url:
+            row['settings_opened'] = _open_settings(capability, settings_url=url)
+        else:
+            row['settings_opened'] = False
+        return row
+    if system != 'Darwin':
         raise ValueError('No native permission request for this capability on this platform.')
     if spec.request_mode != 'native':
-        result = _declaration_row(spec, 'Darwin')
+        result = _declaration_row(spec, 'Darwin', macos_identity=_native_identity())
         if open_settings and spec.settings_pane:
             result['settings_opened'] = _open_settings(capability)
         return result
@@ -888,12 +1212,29 @@ def setup_all_access() -> dict:
     The caller must be the local owner and must have initiated the action from
     the visible settings UI.  macOS still owns the final decision for each
     privacy category; this function only requests the registered capabilities
-    through the one signed runtime identity and returns one consolidated report.
+    through the one desktop App identity and returns one consolidated report.
     A capability granted by a switch in a System Settings list has no dialog:
-    its pane opens with the drag guide, one after another, in the background.
+    its pane opens with the drag guide, Accessibility before Screen Recording,
+    so any Quit & Reopen prompt happens at the very end.
     """
-    if platform.system() != 'Darwin':
+    system = platform.system()
+    if system != 'Darwin':
         snapshot = report()
+        if system == 'Windows':
+            opened = []
+            for row in snapshot['capabilities']:
+                if row.get('status') == 'not_granted' and row.get('settings_url'):
+                    if _open_settings(str(row['id']), settings_url=str(row['settings_url'])):
+                        opened.append(row['id'])
+                    break
+            remaining = [row['id'] for row in snapshot['capabilities']
+                         if row.get('status') in {'not_granted', 'unavailable'}]
+            return {
+                'status': 'granted' if not remaining else 'partial',
+                'requested_capabilities': opened,
+                'remaining_capabilities': remaining,
+                'capabilities': snapshot['capabilities'],
+            }
         return {
             'status': 'unsupported', 'requested_capabilities': [],
             'remaining_capabilities': [row['id'] for row in snapshot['capabilities']
@@ -920,8 +1261,10 @@ def setup_all_access() -> dict:
     from openprogram.host.system_access import guide
     missing = {row['id'] for row in snapshot['capabilities']
                if row.get('status') in {'not_granted', 'unknown'}}
-    guide_started = guide.start_after_check(
-        [capability for capability in guided if capability in missing])
+    ordered_guided = ordered_setup_capabilities(
+        capability for capability in guided if capability in missing
+    )
+    guide_started = guide.start_after_check(ordered_guided)
     return {
         'status': 'granted' if not remaining and not errors else 'partial',
         'requested_capabilities': requested,

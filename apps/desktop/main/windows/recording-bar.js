@@ -15,7 +15,7 @@ const GUTTER = 24;
 const WIN_WIDTH = BAR_WIDTH + GUTTER * 2;
 const WIN_HEIGHT = BAR_HEIGHT + GUTTER * 2;
 
-function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin }) {
+function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin, ownsPage = () => true }) {
   let bar = null;
   let owner = null;      // the webContents that opened the bar
   let ownerWindow = null;
@@ -100,7 +100,10 @@ function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin }) 
     return true;
   }
 
-  ipcMain.handle("recording:open-bar", (event, options) => open(event, options));
+  ipcMain.handle("recording:open-bar", (event, options) => {
+    if (!ownsPage(event)) return false;
+    return open(event, options);
+  });
   ipcMain.on("recording:finish", (event, result) => {
     if (!bar || bar.isDestroyed() || event.sender !== bar.webContents) return;
     const summary = result && typeof result === "object" ? result : {};
