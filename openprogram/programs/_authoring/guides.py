@@ -43,9 +43,11 @@ class Guide:
     summary: str = ""
     when: Optional[Callable[[dict], bool]] = None
     required_for: Optional[Callable[[dict], bool]] = None
-    # Deferred tools this guide teaches. Delivering it names them and how to
-    # load them (``activation_note``); it loads nothing itself.
+    # Deferred tools this guide teaches. By default (``autoload=False``),
+    # delivering it names them and how to load them (``activation_note``);
+    # with ``autoload=True``, delivering it records their schemas as loaded.
     activates: tuple[str, ...] = ()
+    autoload: bool = False
 
     def body(self) -> str:
         text = self.text() if callable(self.text) else self.text
@@ -100,29 +102,34 @@ def marker(name: str) -> str:
     return f'<guide name="{name}">'
 
 
-def render(guide: Guide, args: dict | None = None) -> str:
+def render(
+    guide: Guide,
+    args: dict | None = None,
+    *,
+    activated: Iterable[str] | None = None,
+) -> str:
     """The guide as the model reads it, wrapped in the marker that makes it known."""
     parts = [guide.body()]
     if guide.mode in ("open", "included"):
         index = lookup_index(_owner(guide), args or {})
         if index:
             parts.append(index)
-    parts.append(activation_note(guide.activates))
+    note_names = guide.activates if (not guide.autoload or activated is None) else activated
+    parts.append(activation_note(note_names, autoload=guide.autoload))
     return f"{marker(guide.name)}\n" + "\n\n".join(p for p in parts if p) + "\n</guide>"
 
 
-def activation_note(names: Iterable[str]) -> str:
+def activation_note(names: Iterable[str], *, autoload: bool = False) -> str:
     """The line that names the deferred tools a guide (or an opened
-    application) teaches and how to load them, or "".
-
-    Loading stays with the model's own ``tool_search`` call, as every peer
-    does it (Codex leaves an app the user mentions deferred): the tools
-    array changes only after a search, in one form per provider.
+    application) teaches and either notes they are loaded (``autoload=True``)
+    or how to load them (``autoload=False``), or "".
     """
     listed = [name for name in dict.fromkeys(names or ()) if isinstance(name, str) and name]
     if not listed:
         return ""
     tools = ", ".join(f"`{name}`" for name in listed)
+    if autoload:
+        return f"Tools for this are now loaded: {tools}."
     return f"Tools for this: {tools}. Load them with `tool_search select:{','.join(listed)}`."
 
 
@@ -143,6 +150,11 @@ def _owner(guide: Guide) -> str:
 class _View:
     text: str = ""
     delivered: set[str] = field(default_factory=set)
+    # Tools delivered autoload=True guides activate, waiting to be recorded
+    # as loaded on the next non-error result that passes ``attach``.
+    activated: list[str] = field(default_factory=list)
+    # Tools already recorded in this view since the last ``observe_request``.
+    recorded: set[str] = field(default_factory=set)
 
 
 _view: contextvars.ContextVar[Optional[_View]] = contextvars.ContextVar("tool_guides_view", default=None)
@@ -164,6 +176,7 @@ def observe_request(messages: Iterable[Any]) -> None:
         return
     view.text = "\n".join(_texts(messages))
     view.delivered.clear()
+    view.recorded.clear()
 
 
 def _texts(messages: Iterable[Any]) -> Iterable[str]:
@@ -210,6 +223,50 @@ def _mark_delivered(guides: Iterable[Guide]) -> None:
         return
     for guide in guides:
         view.delivered.add(guide.name)
+        if guide.autoload:
+            view.activated.extend(
+                name for name in guide.activates
+                if isinstance(name, str) and name and name not in view.activated
+            )
+
+
+_activation_loader: Optional[Callable[..., tuple[Any, list[str]]]] = None
+_activation_preview: Optional[Callable[..., list[str]]] = None
+
+
+def register_activation_loader(
+    loader: Callable[..., tuple[Any, list[str]]],
+    *,
+    preview: Optional[Callable[..., list[str]]] = None,
+) -> None:
+    """Register the host helpers that preview and record autoloaded deferred tools."""
+    global _activation_loader, _activation_preview
+    _activation_loader = loader
+    _activation_preview = preview
+
+
+def _record_activations(result: Any) -> tuple[Any, list[str]]:
+    """Record ``view.activated`` tools onto non-error ``result.details["loads"]``.
+
+    Error results are skipped without clearing ``view.activated``:
+    ``loaded_tools`` ignores error results anyway, so pending activations stay
+    queued for the next non-error result.
+    """
+    view = _view.get()
+    if view is None or not view.activated or getattr(result, "is_error", False):
+        return result, []
+    if _activation_loader is None:
+        return result, []
+    names, view.activated = list(view.activated), []
+    details, added = _activation_loader(
+        getattr(result, "details", None),
+        names,
+        already_loaded=view.recorded,
+    )
+    if not added:
+        return result, []
+    view.recorded.update(added)
+    return result.model_copy(update={"details": details}), added
 
 
 # -- decisions used by permission and the agent loop ---------------------------
@@ -250,21 +307,48 @@ def deliver(guides: list[Guide], args: dict | None = None) -> str:
     """Rendered text for ``guides``, now counted as known."""
     if not guides:
         return ""
+    view = _view.get()
+    already_seen: set[str] = set(view.recorded) if view is not None else set()
+    if view is not None:
+        already_seen.update(view.activated)
+    rendered: list[str] = []
+    for guide in guides:
+        activated: Iterable[str] | None = None
+        if guide.autoload and _activation_preview is not None:
+            activated = _activation_preview(guide.activates, already_loaded=already_seen)
+            already_seen.update(activated)
+        rendered.append(render(guide, args, activated=activated))
     _mark_delivered(guides)
-    return "\n\n".join(render(guide, args) for guide in guides)
+    return "\n\n".join(rendered)
 
 
 def attach(tool: str, args: Any, result: Any) -> Any:
     """Record the guides this call is due as the attachment sent after its
-    result (``shared.tool_attachments``), not inside the tool's own text.
-    A guide that teaches deferred tools names them (``activation_note``);
-    nothing is loaded until the model searches for them."""
+    result (``shared.tool_attachments``), not inside the tool's own text, and
+    record any deferred tools activated by ``autoload=True`` guides delivered
+    with it (``help`` delivers its guide while running, so its result carries
+    them too). ``autoload=False`` guides leave loading to ``tool_search``."""
     if not tracking():
         return result
+    due_now: list[Guide] = []
+    call_args: dict = {}
     if tool in _registry:
         call_args = args if isinstance(args, dict) else {}
         due_now = due(tool, call_args, failed=bool(getattr(result, "is_error", False)))
-        text = deliver(due_now, call_args)
+        if due_now:
+            _mark_delivered(due_now)
+    result, added = _record_activations(result)
+    if due_now:
+        remaining_added = list(added)
+        parts: list[str] = []
+        for guide in due_now:
+            if guide.autoload:
+                note_names = [n for n in dict.fromkeys(guide.activates) if n in remaining_added]
+                remaining_added = [n for n in remaining_added if n not in note_names]
+                parts.append(render(guide, call_args, activated=note_names))
+            else:
+                parts.append(render(guide, call_args))
+        text = "\n\n".join(p for p in parts if p)
         if text:
             from openprogram.models.providers.shared.tool_attachments import with_attachment
             result = result.model_copy(update={"details": with_attachment(

@@ -118,9 +118,8 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
         client.config.always_load
         or meta.get("anthropic/alwaysLoad") is True
     )
-    # Optional per-tool search hint — a short capability phrase the
-    # ToolSearch keyword matcher can rank against. We store it on the
-    # AgentTool for future use (current ToolSearch is name-based only).
+    # Optional per-tool search hint — a short capability phrase that
+    # tool_search's BM25 keyword matcher ranks against.
     search_hint = meta.get("anthropic/searchHint")
     if isinstance(search_hint, str):
         search_hint = " ".join(search_hint.split()).strip() or None

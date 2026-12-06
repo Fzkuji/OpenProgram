@@ -139,6 +139,7 @@ def _sequence(monkeypatch, statuses, codes):
     calls = []
     monkeypatch.setattr(guide, '_status', lambda cap: statuses.get(cap, 'not_granted'))
     monkeypatch.setattr(system_access, 'request_access', lambda cap: calls.append(('request', cap)))
+    monkeypatch.setattr(system_access, '_register_in_settings_list', lambda cap: None)
     monkeypatch.setattr(system_access, '_open_settings', lambda cap: calls.append(('open', cap)) or True)
 
     def launch(cap):
@@ -267,4 +268,16 @@ def test_screen_recording_already_granted_with_stale_token_restarts_worker(monke
     guide._run(['screen_recording'], threading.Event(), {})
     assert calls == []
     assert restarts == [True]
+
+
+def test_guide_registers_list_capability_before_opening_settings(monkeypatch):
+    calls = _sequence(monkeypatch, {}, [guide.EXIT_GRANTED])
+    monkeypatch.setattr(guide.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(system_access, '_register_in_settings_list', lambda cap: calls.append(('register', cap)))
+    guide._run(['screen_recording'], threading.Event(), {})
+    assert calls == [
+        ('register', 'screen_recording'),
+        ('open', 'screen_recording'),
+        ('guide', 'screen_recording'),
+    ]
 

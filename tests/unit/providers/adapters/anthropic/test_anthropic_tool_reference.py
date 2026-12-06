@@ -215,3 +215,63 @@ def test_a_tool_a_summary_carries_is_an_ordinary_entry(monkeypatch):
                                            tools=[_READ, _SEARCH, cron]))
     entries = [t for t in params["tools"] if t["name"] == "cron"]
     assert len(entries) == 1 and "defer_loading" not in entries[0]
+
+
+def test_guide_autoload_and_tool_search_coexist_with_valid_request_shape(monkeypatch):
+    guide_tool = Tool(name="worktree_create", description="Create a worktree.",
+                      parameters={"type": "object", "properties": {"branch": {"type": "string"}}})
+    guided_entry = Tool(name="self_update", description="Self update.",
+                        parameters={"type": "object", "properties": {"action": {"type": "string"}}})
+    guide_def = {
+        "name": guide_tool.name,
+        "description": guide_tool.description,
+        "parameters": guide_tool.parameters,
+    }
+    messages = [
+        UserMessage(content="update and schedule", timestamp=1),
+        AssistantMessage(
+            content=[
+                ToolCall(id="toolu_g", name="self_update", arguments={"action": "status"}),
+                ToolCall(id="toolu_s", name="tool_search", arguments={"select": "select:cron"}),
+            ],
+            api="anthropic-messages", provider="anthropic", model="claude-fable-5-2",
+            stop_reason="toolUse", timestamp=2,
+        ),
+        ToolResultMessage(
+            tool_call_id="toolu_g", tool_name="self_update",
+            content=[TextContent(text="status ok")],
+            details={
+                "loads": [{"name": "worktree_create", "definition": guide_def}],
+                "attachment": {"text": '<guide name="self_update">\n...\n</guide>', "guides": ["self_update"]},
+            },
+            timestamp=3,
+        ),
+        ToolResultMessage(
+            tool_call_id="toolu_s", tool_name="tool_search",
+            content=[TextContent(text="Loaded 1 deferred tool.")],
+            details={"loads": [{"name": "cron", "definition": _CRON_RECORDED}]},
+            timestamp=4,
+        ),
+    ]
+    # Simulate split_tools_for_dispatch output order: resident tools first, then
+    # loaded tools in first-load order (guide_tool before cron).
+    params, client = _send(
+        monkeypatch,
+        Context(messages=messages, tools=[_READ, _SEARCH, guided_entry, guide_tool, Tool(**_CRON_RECORDED)]),
+    )
+    assert client["tool_search"] is True
+    assert [t["name"] for t in params["tools"]] == [
+        "read", "tool_search", "self_update", "worktree_create", "cron",
+    ]
+    by_name = {t["name"]: t for t in params["tools"]}
+    # Guide-autoloaded tool is an ordinary entry (no defer_loading, not duplicated),
+    # placed before defer_loading entries, and receives the last-ordinary-tool cache breakpoint.
+    assert "defer_loading" not in by_name["worktree_create"]
+    assert "cache_control" in by_name["worktree_create"]
+    assert by_name["cron"]["defer_loading"] is True
+    assert "cache_control" not in by_name["cron"]
+
+    result_blocks = params["messages"][-1]["content"]
+    by_id = {b["tool_use_id"]: b for b in result_blocks if b.get("type") == "tool_result"}
+    assert by_id["toolu_g"]["content"] == [{"type": "text", "text": "status ok"}]
+    assert by_id["toolu_s"]["content"] == [{"type": "tool_reference", "tool_name": "cron"}]

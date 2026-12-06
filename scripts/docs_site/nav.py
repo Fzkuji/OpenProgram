@@ -274,7 +274,8 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "capabilities/agentic-programming/README.html",
             "capabilities/agentic-programming/philosophy.html",
             "capabilities/agentic-programming/self-programming-ai-agents.html",
-            "capabilities/agentic-programming/embedding-in-your-own-stack.html"]),
+            "capabilities/agentic-programming/embedding-in-your-own-stack.html",
+            "capabilities/agentic-programming/software-as-tools.html"]),
         ("Writing functions", "编写函数", [
             "capabilities/agentic-programming/writing-functions/pure-python.html",
             "capabilities/agentic-programming/writing-functions/agent.html",
@@ -850,6 +851,7 @@ PAGE_ORDER: dict[str, int] = {
     "capabilities/meetings.html": 12,
     "capabilities/agentic-programming/philosophy.html": 1,
     "capabilities/agentic-programming/embedding-in-your-own-stack.html": 2,
+    "capabilities/agentic-programming/software-as-tools.html": 2.5,
     "capabilities/agentic-programming/writing-functions": 3,
     "capabilities/agentic-programming/choosing-the-next-step": 4,
     "capabilities/workflows/reports.html": 0,

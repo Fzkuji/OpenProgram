@@ -1,7 +1,7 @@
 <title>Deferred tools</title>
 <meta name="description" content="How a deferred tool is listed, searched, loaded and called on every provider without breaking the cached prefix.">
 <h1>Deferred tools</h1>
-<p>A deferred tool is registered, but its schema reaches the model only after <code translate="no">tool_search</code> loads it. Search is the only way to load. The loaded set is read from the request's own messages, and inside an epoch the tools array only grows at its end.</p>
+<p>A deferred tool is registered, but its schema reaches the model only after <code translate="no">tool_search</code> loads it, or when a <code translate="no">Guide</code> with <code translate="no">autoload=True</code> delivers it. The loaded set is read from the request's own messages, and inside an epoch the tools array only grows at its end.</p>
 
 <table class="stack">
 <thead><tr><th scope="col">Topic</th><th scope="col">Design</th><th scope="col">Follows</th></tr></thead>
@@ -9,7 +9,7 @@
 <tr><th scope="row"><a href="#anthropic">Loading on Anthropic</a></th><td><code translate="no">tool_reference</code> result plus a <code translate="no">defer_loading</code> array entry</td><td>Claude Code</td></tr>
 <tr><th scope="row"><a href="#catalog">Catalog</a></th><td>Beside the user message, full once, then Added / Removed</td><td>Claude Code, Codex</td></tr>
 <tr><th scope="row"><a href="#codex">A search that loads nothing</a></th><td>Says why in words the model receives; a tool already in the array is "already callable"</td><td>Claude Code, Codex</td></tr>
-<tr><th scope="row"><a href="#activation">Guides and applications</a></th><td>Name their tools; the model loads them</td><td>Codex</td></tr>
+<tr><th scope="row"><a href="#activation">Guides and applications</a></th><td>Default <code translate="no">autoload=False</code> names tools for <code translate="no">tool_search</code>; <code translate="no">autoload=True</code> loads them on delivery</td><td>Codex</td></tr>
 <tr><th scope="row"><a href="#unavailable">Source gone</a></th><td>Entry stays; the call returns "unavailable"</td><td>Codex</td></tr>
 <tr><th scope="row"><a href="#not-loaded">Called before loading</a></th><td>Runs if valid; a failed check says how to load</td><td>Claude Code</td></tr>
 <tr><th scope="row"><a href="#epoch">Mode and deny changes</a></th><td>Array fixed per epoch; dispatch refuses</td><td>Codex</td></tr>
@@ -26,7 +26,7 @@
 <thead><tr><th scope="col">Part</th><th scope="col">With the form</th><th scope="col">Without it</th></tr></thead>
 <tbody>
 <tr><th scope="row">Search result</th><td><code translate="no">tool_reference</code> blocks only, plus a sibling text block: the search's <a href="#codex">note</a>, or <code translate="no">Tool loaded.</code> when no text is there; the result text stays on the node for the UI</td><td>The result text</td></tr>
-<tr><th scope="row">Array</th><td>Loaded tools appended with <code translate="no">defer_loading: true</code>, in first-load order, from the definition the load record kept</td><td>Loaded tools appended as ordinary entries after every other tool, in first-load order (<code translate="no">split_tools_for_dispatch</code>); the request records an expected break <code translate="no">tool_loaded</code></td></tr>
+<tr><th scope="row">Array</th><td><code translate="no">tool_search</code> loads appended with <code translate="no">defer_loading: true</code> in first-load order from the load record; guide-autoloaded tools (<code translate="no">autoload=True</code>) append as ordinary entries via <code translate="no">split_tools_for_dispatch</code> before <code translate="no">defer_loading</code> items and record <code translate="no">expect_break(..., "tool_loaded")</code></td><td>Loaded tools appended as ordinary entries after every other tool, in first-load order (<code translate="no">split_tools_for_dispatch</code>); the request records an expected break <code translate="no">tool_loaded</code></td></tr>
 <tr><th scope="row">Beta header</th><td><code translate="no">advanced-tool-use-2025-11-20</code>; on Vertex <code translate="no">tool-search-tool-2025-10-19</code></td><td>None</td></tr>
 <tr><th scope="row">Cache</th><td>Fingerprint skips deferred entries; breakpoint on the last ordinary tool</td><td>Unchanged</td></tr>
 <tr><th scope="row">No match, error, summary-carried tool</th><td>Plain text result; a carried tool is an ordinary entry</td><td>Same</td></tr>
@@ -43,7 +43,7 @@
 <tr><th scope="row">Hermes</th><td>Bridge tools; deferred tools never enter the array</td></tr>
 </tbody>
 </table>
-<p>A <code translate="no">defer_loading</code> entry is validated only once a result names it, and appending one is allowed; adding an ordinary tool or rewriting one is rejected. Claude Code runs this in production, and with search the only loading path, references cover every case.</p>
+<p>A <code translate="no">defer_loading</code> entry is validated only once a result names it, and appending one is allowed; adding an ordinary tool or rewriting one is rejected. Claude Code runs this in production, so <code translate="no">tool_search</code> results use references while optional <code translate="no">autoload=True</code> guide loads use the ordinary array-append path and announce a cache break.</p>
 </details>
 
 <h2 id="catalog">Catalog</h2>
@@ -119,7 +119,15 @@
 </details>
 
 <h2 id="activation">Guides and applications</h2>
-<p>A guide that teaches deferred tools, and an application when it opens, end with <code translate="no">activation_note</code>: <code translate="no">Tools for this: `a`, `b`. Load them with `tool_search select:a,b`.</code> Neither loads anything; an open application's tools stay deferred.</p>
+<p>A <code translate="no">Guide</code> with <code translate="no">activates</code> supports two modes via <code translate="no">autoload</code> (default <code translate="no">False</code>):</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Mode</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">autoload=False</code> (default)</th><td>Ends with <code translate="no">Tools for this: `a`, `b`. Load them with `tool_search select:a,b`.</code> and loads nothing; the model calls <code translate="no">tool_search</code> if it needs them. Opened applications use this mode too.</td></tr>
+<tr><th scope="row"><code translate="no">autoload=True</code></th><td>Ends with <code translate="no">Tools for this are now loaded: `a`, `b`.</code> and records in-scope, deferred, not-yet-loaded tools into <code translate="no">details["loads"]</code> on the next non-error result (skipping resident, already-loaded, and out-of-scope or denied tools; error results are skipped without dropping queued activations).</td></tr>
+</tbody>
+</table>
+<p>On Anthropic native (<code translate="no">anthropic-reference</code>), <code translate="no">_reference_records</code> reads only <code translate="no">tool_search</code> results, so guide-autoloaded tools arrive via <code translate="no">split_tools_for_dispatch</code> as ordinary entries before any <code translate="no">defer_loading: true</code> entries and <code translate="no">_note_tool_loaded</code> announces <code translate="no">expect_break(..., "tool_loaded")</code>.</p>
 <details><summary>Why this design</summary>
 <table class="stack fixed">
 <thead><tr><th scope="col">Compared</th><th scope="col">Does</th></tr></thead>
@@ -129,7 +137,7 @@
 <tr><th scope="row">Hermes</th><td>Only searchable tools can be called</td></tr>
 </tbody>
 </table>
-<p>One loading path changes the array one way on every provider, and opening an application no longer rereads the prefix. The cost is one cheap, recorded <code translate="no">select:</code> call.</p>
+<p><code translate="no">autoload</code> defaults to <code translate="no">False</code> so opening a guide or application does not alter the tools array, break the cached prefix, or bypass native <code translate="no">tool_reference</code> / <code translate="no">tool_search_output</code> loading unless a tool author explicitly opts in to eliminate the extra <code translate="no">select:</code> turn. Automatically loading tools when an application window opens remains a future option (currently <code translate="no">deferred_catalog</code> lists them with <code translate="no">activation_note</code> without loading).</p>
 </details>
 
 <h2 id="unavailable">Source gone</h2>

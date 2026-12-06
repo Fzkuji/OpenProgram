@@ -35,6 +35,10 @@
     "en": "Self-programming agents",
     "zh": "自编程智能体"
   },
+  "capabilities/agentic-programming/software-as-tools.html": {
+    "en": "Software as tools",
+    "zh": "软件即工具"
+  },
   "capabilities/agentic-programming/writing-functions/agent.html": {
     "en": "Agentic functions",
     "zh": "智能体函数"

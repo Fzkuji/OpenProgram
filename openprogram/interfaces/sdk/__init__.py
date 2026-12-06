@@ -58,10 +58,19 @@ from openprogram.interfaces.sdk.events import (
 from openprogram.interfaces.sdk.sync import OpenProgram, ProgramRun, Session, Turn
 
 __all__ = [
-    "AgentInfo", "ApprovalRequest", "AsyncOpenProgram", "AsyncProgramRun", "AsyncSession", "AsyncTurn",
+    "AgentInfo", "App", "ApprovalRequest", "AsyncOpenProgram", "AsyncProgramRun", "AsyncSession", "AsyncTurn",
     "AuthenticationError", "CommandRejected", "ConnectionLost", "Event", "Message", "ModelInfo",
     "OpenProgram", "OpenProgramError", "OtherEvent", "ProgramFailed", "ProgramNotFound", "ProgramResult",
     "ProgramRun", "Question", "RequestError", "Session", "SessionInfo", "StatusChanged", "TextDelta",
     "ThinkingDelta", "ToolCall", "ToolResult", "Turn", "TurnFailed", "TurnRefused", "TurnResult",
     "TurnStarted", "Usage", "UsageUpdate", "WorkerNotFound",
 ]
+
+
+def __getattr__(name: str):
+    if name == "App":
+        from openprogram.interfaces.sdk.app import App
+
+        globals()["App"] = App
+        return App
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

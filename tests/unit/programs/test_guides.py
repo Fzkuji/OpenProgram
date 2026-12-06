@@ -176,6 +176,161 @@ def test_help_names_the_tools_its_guide_teaches():
     assert not (result.details or {}).get("loads")
 
 
+def test_autoload_guide_records_in_scope_deferred_tools_and_notes_loaded():
+    from openprogram.programs import loaded_tools, split_tools_for_dispatch
+    from openprogram.programs._host import runtime as host_runtime
+    from openprogram.programs._host import tool_search
+    from openprogram.models.providers.shared.tool_attachments import record
+    from openprogram.models.providers.types import ToolResultMessage
+
+    probe_deferred_a = _activated_tool("guide_autoload_a")
+    probe_deferred_b = _activated_tool("guide_autoload_b")
+    probe_denied = _activated_tool("guide_autoload_denied")
+
+    @host_runtime.function(name="guide_autoload_resident", description="Resident.", defer=False)
+    def _resident() -> str:
+        return "ok"
+
+    guides.register(TOOL, [
+        guides.Guide(
+            TOOL,
+            "Uses A and B.",
+            mode="open",
+            activates=("guide_autoload_a", "guide_autoload_a", "guide_autoload_b",
+                       "guide_autoload_denied", "guide_autoload_resident", "missing_tool"),
+            autoload=True,
+        ),
+    ])
+    loaded_tok = tool_search._request_loaded.set(frozenset())
+    allowed_tok = host_runtime._allowed_tool_names.set(
+        {TOOL, "guide_autoload_a", "guide_autoload_b", "guide_autoload_resident"}
+    )
+    turn_res_tok = host_runtime._turn_resident_names.set((None, frozenset()))
+    loop_tok = guides.begin_loop()
+    try:
+        first = guides.attach(TOOL, {}, _result())
+    finally:
+        guides.end_loop(loop_tok)
+        host_runtime._turn_resident_names.reset(turn_res_tok)
+        host_runtime._allowed_tool_names.reset(allowed_tok)
+        tool_search._request_loaded.reset(loaded_tok)
+
+    loaded_names = [entry["name"] for entry in (first.details or {}).get("loads", [])]
+    assert loaded_names == ["guide_autoload_a", "guide_autoload_b"]
+    note = record(first.details)["text"]
+    assert "Tools for this are now loaded: `guide_autoload_a`, `guide_autoload_b`." in note
+    assert "`tool_search select:" not in note
+    for skipped in ("guide_autoload_denied", "guide_autoload_resident", "missing_tool"):
+        assert skipped not in note
+
+    message = ToolResultMessage(tool_call_id="c1", tool_name=TOOL, content=first.content,
+                                details=first.details, timestamp=0)
+    assert loaded_tools([message]) == ["guide_autoload_a", "guide_autoload_b"]
+    provider_tools, _ = split_tools_for_dispatch(
+        [_resident, probe_deferred_b, probe_deferred_a, probe_denied],
+        loaded_tools([message]),
+    )
+    assert [t.name for t in provider_tools] == [
+        "guide_autoload_resident", "guide_autoload_a", "guide_autoload_b",
+    ]
+
+
+def test_autoload_skips_error_results_without_losing_queued_activations():
+    from openprogram.programs._host import runtime as host_runtime
+    from openprogram.programs._host import tool_search
+    from openprogram.models.providers.shared.tool_attachments import record
+
+    _activated_tool("guide_err_probe")
+    guides.register(TOOL, [
+        guides.Guide(TOOL, "Uses it.", mode="open", activates=("guide_err_probe",), autoload=True),
+    ])
+    loaded_tok = tool_search._request_loaded.set(frozenset())
+    allowed_tok = host_runtime._allowed_tool_names.set(None)
+    loop_tok = guides.begin_loop()
+    try:
+        errored = guides.attach(TOOL, {}, _result("boom", error=True))
+        assert not (errored.details or {}).get("loads")
+        assert "Tools for this are now loaded:" not in record(errored.details)["text"]
+        succeeded = guides.attach(TOOL, {}, _result("ok"))
+    finally:
+        guides.end_loop(loop_tok)
+        host_runtime._allowed_tool_names.reset(allowed_tok)
+        tool_search._request_loaded.reset(loaded_tok)
+
+    assert [e["name"] for e in (succeeded.details or {}).get("loads", [])] == ["guide_err_probe"]
+
+
+def test_autoload_skips_already_loaded_and_deduplicates_across_guides():
+    from openprogram.programs._host import runtime as host_runtime
+    from openprogram.programs._host import tool_search
+    from openprogram.models.providers.shared.tool_attachments import record
+
+    _activated_tool("guide_seen_in_request")
+    _activated_tool("guide_shared_probe")
+    _activated_tool("guide_fresh_probe")
+    guides.register(TOOL, [
+        guides.Guide(TOOL, "Open.", mode="open",
+                     activates=("guide_seen_in_request", "guide_shared_probe"), autoload=True),
+        guides.Guide(f"{TOOL}.fast", "Fast.", mode="included", when=lambda args: args.get("fast"),
+                     activates=("guide_shared_probe", "guide_fresh_probe"), autoload=True),
+    ])
+    loaded_tok = tool_search._request_loaded.set(frozenset({"guide_seen_in_request"}))
+    allowed_tok = host_runtime._allowed_tool_names.set(None)
+    loop_tok = guides.begin_loop()
+    try:
+        first = guides.attach(TOOL, {}, _result())
+        second = guides.attach(TOOL, {"fast": True}, _result())
+    finally:
+        guides.end_loop(loop_tok)
+        host_runtime._allowed_tool_names.reset(allowed_tok)
+        tool_search._request_loaded.reset(loaded_tok)
+
+    assert [e["name"] for e in (first.details or {}).get("loads", [])] == ["guide_shared_probe"]
+    assert "Tools for this are now loaded: `guide_shared_probe`." in record(first.details)["text"]
+    assert "guide_seen_in_request" not in record(first.details)["text"]
+    assert [e["name"] for e in (second.details or {}).get("loads", [])] == ["guide_fresh_probe"]
+    assert "Tools for this are now loaded: `guide_fresh_probe`." in record(second.details)["text"]
+    assert "guide_shared_probe" not in record(second.details)["text"]
+
+
+def test_help_records_loads_for_autoload_guide():
+    from openprogram.programs._host import runtime as host_runtime
+    from openprogram.programs._host import tool_search
+
+    _activated_tool("help_autoload_probe")
+    _activated_tool("help_autoload_denied")
+    guides.register(TOOL, [
+        guides.Guide(
+            TOOL,
+            "Uses it.",
+            mode="open",
+            activates=("help_autoload_probe", "help_autoload_denied", "missing_help_tool"),
+            autoload=True,
+        ),
+    ])
+    loaded_tok = tool_search._request_loaded.set(frozenset())
+    allowed_tok = host_runtime._allowed_tool_names.set({TOOL, "help", "help_autoload_probe"})
+    loop_tok = guides.begin_loop()
+    try:
+        text = guides.help_text(TOOL)
+        result = guides.attach("help", {"name": TOOL}, _result())
+    finally:
+        guides.end_loop(loop_tok)
+        host_runtime._allowed_tool_names.reset(allowed_tok)
+        tool_search._request_loaded.reset(loaded_tok)
+
+    assert "Tools for this are now loaded: `help_autoload_probe`." in text
+    assert "help_autoload_denied" not in text
+    assert "missing_help_tool" not in text
+    assert [e["name"] for e in (result.details or {}).get("loads", [])] == ["help_autoload_probe"]
+
+
+def test_self_update_guide_defaults_autoload_off():
+    import openprogram.programs.tools.system.self_update  # noqa: F401
+    open_guide = next(g for g in guides.guides_for("self_update") if g.name == "self_update")
+    assert open_guide.autoload is False
+
+
 def test_outside_an_agent_loop_guides_stay_out_of_the_way():
     assert _text(guides.attach(TOOL, {}, _result())) == "ok"
     assert guides.missing_required(TOOL, {"deep": True}) == []

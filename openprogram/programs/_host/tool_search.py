@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import contextvars
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import TextContent
 from openprogram.programs._host.runtime import (
@@ -37,9 +37,11 @@ from openprogram.programs._host.runtime import (
 #
 # What is loaded is not kept anywhere: each request reads it from its own
 # messages (``loaded_tools``), the load records of its tool results and the
-# names a compaction summary among them carries. ``tool_search`` is the one
-# writer of a record (``record_loads``): a guide or an opened application
-# names its tools and the model loads them with ``select:`` like any other.
+# names a compaction summary among them carries. ``record_loads`` is the one
+# writer of ``details["loads"]``: ``tool_search`` writes it on every search,
+# and a ``Guide`` with ``autoload=True`` writes it when delivered on a
+# non-error result (while ``autoload=False`` guides and opened applications
+# leave loading to the model's ``tool_search select:`` call).
 # Design: docs/reference/design/function/deferred-tools.html
 
 #: The loaded set of the request this loop sent last, as that request read
@@ -243,6 +245,69 @@ def record_loads(details: Optional[dict[str, Any]], tools: list[AgentTool]) -> d
     if records:
         details[LOADS] = records
     return details
+
+
+def _select_guide_load_tools(
+    names: Iterable[str],
+    *,
+    details: Optional[dict[str, Any]] = None,
+    already_loaded: Iterable[str] = (),
+) -> list[AgentTool]:
+    from openprogram.models.providers.shared.tool_loads import load_records
+
+    loaded = set(_request_loaded.get()) | set(already_loaded)
+    if isinstance(details, dict):
+        loaded.update(entry["name"] for entry in load_records(details))
+    tools: list[AgentTool] = []
+    seen: set[str] = set()
+    for name in names:
+        t = _in_scope(name)
+        if t is None or tool_tier(t) is not Tier.DEFERRED or callable_now(t):
+            continue
+        if t.name in loaded or t.name in seen:
+            continue
+        seen.add(t.name)
+        tools.append(t)
+    return tools
+
+
+def preview_guide_loads(
+    names: Iterable[str],
+    *,
+    already_loaded: Iterable[str] = (),
+) -> list[str]:
+    """Return the subset of ``names`` eligible to be autoloaded in this turn."""
+    return [t.name for t in _select_guide_load_tools(names, already_loaded=already_loaded)]
+
+
+def record_guide_loads(
+    details: Optional[dict[str, Any]],
+    names: Iterable[str],
+    *,
+    already_loaded: Iterable[str] = (),
+) -> tuple[Optional[dict[str, Any]], list[str]]:
+    """Record in-scope, deferred, not-yet-loaded tools named by an ``autoload=True``
+    guide into ``details["loads"]``.
+
+    Skips resident tools, tools already callable in this turn, already-loaded
+    tools (from ``_request_loaded``, ``already_loaded``, or ``details``), and
+    out-of-scope or denied tools, without duplicates. Returns ``(details, added)``.
+    """
+    from openprogram.models.providers.shared.tool_loads import LOADS
+
+    tools = _select_guide_load_tools(names, details=details, already_loaded=already_loaded)
+    if not tools:
+        return details, []
+    updated = record_loads(details, tools)
+    recorded_names = {
+        entry.get("name")
+        for entry in (updated.get(LOADS) or ())
+        if isinstance(entry, dict)
+    }
+    added = [t.name for t in tools if t.name in recorded_names]
+    if not added:
+        return details, []
+    return updated, added
 
 
 def _tool_search_impl(select: str, *, max_results: int = _TOOL_SEARCH_MAX_RESULTS) -> str:

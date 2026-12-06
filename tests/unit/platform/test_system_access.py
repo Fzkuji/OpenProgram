@@ -414,3 +414,22 @@ def test_request_access_restarts_worker_when_screen_recording_is_granted_but_sta
     assert result['status'] == 'granted'
     assert restarts == [True]
 
+
+def test_cleanup_retired_runtime_tcc_and_list_registration(monkeypatch):
+    monkeypatch.setattr(system_access.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(system_access, '_CLEANED_RETIRED_BUNDLES', set())
+    tcc_calls = []
+    probe_calls = []
+    monkeypatch.setattr(system_access.subprocess, 'run', lambda cmd, **kw: tcc_calls.append(cmd))
+    monkeypatch.setattr(system_access, '_native_identity', lambda: {'bundle_id': 'ai.openprogram.desktop'})
+    monkeypatch.setattr(system_access, '_native_probe', lambda **kw: probe_calls.append(kw))
+
+    system_access._register_in_settings_list('screen_recording')
+    system_access._register_in_settings_list('screen_recording')
+
+    assert tcc_calls == [['/usr/bin/tccutil', 'reset', 'All', 'ai.openprogram.runtime']]
+    assert probe_calls == [
+        {'request_capability': 'screen_recording', 'timeout': 10.0},
+        {'request_capability': 'screen_recording', 'timeout': 10.0},
+    ]
+

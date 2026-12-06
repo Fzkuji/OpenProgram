@@ -26,6 +26,7 @@ Design: docs/reference/design/integrations/client-sdk.html.
 
 ## Files in this directory
 
+- **`app.py`** — unified CLI and stdio MCP application wrapper for Python functions (`App`)
 - **`client.py`** — the asynchronous client: conversations, turns, approvals, Program runs
 - **`connection.py`** — one authenticated connection to a Worker: its WebSocket and its HTTP routes
 - **`errors.py`** — what a client call raises

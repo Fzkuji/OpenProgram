@@ -248,6 +248,8 @@ def _run(capabilities: list[str], cancel: threading.Event, state: dict) -> None:
             except (RuntimeError, ValueError):
                 _log.debug('native request for %s did not run', capability, exc_info=True)
             continue
+        if platform.system() == 'Darwin':
+            system_access._register_in_settings_list(capability)
         system_access._open_settings(capability)
         process = _launch(capability)
         if process is None:

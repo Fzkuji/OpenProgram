@@ -1,7 +1,7 @@
 <title>延迟工具</title>
 <meta name="description" content="延迟工具在每个 provider 上怎样列出、搜索、加载和调用，同时不破坏已缓存的前缀。">
 <h1>延迟工具</h1>
-<p>延迟工具已经注册，但它的 schema 要等 <code translate="no">tool_search</code> 加载后才送到模型。加载只有搜索这一条路。加载集合从请求自己的消息里读出；一个纪元之内，工具数组只在末尾增长。</p>
+<p>延迟工具已经注册，但它的 schema 要等 <code translate="no">tool_search</code> 加载后，或由带 <code translate="no">autoload=True</code> 的 <code translate="no">Guide</code> 送达后，才送到模型。加载集合从请求自己的消息里读出；一个纪元之内，工具数组只在末尾增长。</p>
 
 <table class="stack">
 <thead><tr><th scope="col">主题</th><th scope="col">设计</th><th scope="col">跟随</th></tr></thead>
@@ -9,7 +9,7 @@
 <tr><th scope="row"><a href="#anthropic">Anthropic 上的加载</a></th><td><code translate="no">tool_reference</code> 结果加 <code translate="no">defer_loading</code> 数组项</td><td>Claude Code</td></tr>
 <tr><th scope="row"><a href="#catalog">目录</a></th><td>放在用户消息旁边，先全量一次，之后只发增减</td><td>Claude Code、Codex</td></tr>
 <tr><th scope="row"><a href="#codex">什么都没加载的搜索</a></th><td>用模型收得到的文字说明原因；已经在数组里的工具回答“已经可以调用”</td><td>Claude Code、Codex</td></tr>
-<tr><th scope="row"><a href="#activation">guide 和应用</a></th><td>点出工具名，由模型加载</td><td>Codex</td></tr>
+<tr><th scope="row"><a href="#activation">guide 和应用</a></th><td>默认 <code translate="no">autoload=False</code> 点出工具名供 <code translate="no">tool_search</code> 加载；<code translate="no">autoload=True</code> 在送达时加载</td><td>Codex</td></tr>
 <tr><th scope="row"><a href="#unavailable">来源消失</a></th><td>数组项保留，调用返回"不可用"</td><td>Codex</td></tr>
 <tr><th scope="row"><a href="#not-loaded">加载前就调用</a></th><td>参数合法就执行，校验失败时说明怎么加载</td><td>Claude Code</td></tr>
 <tr><th scope="row"><a href="#epoch">模式和 deny 规则变化</a></th><td>每个纪元数组固定，派发时拒绝</td><td>Codex</td></tr>
@@ -26,7 +26,7 @@
 <thead><tr><th scope="col">部分</th><th scope="col">有这个形式</th><th scope="col">没有</th></tr></thead>
 <tbody>
 <tr><th scope="row">搜索结果</th><td>只发 <code translate="no">tool_reference</code> 块，旁边加一个兄弟文字块：搜索的<a href="#codex">说明</a>，没有任何文字时是 <code translate="no">Tool loaded.</code>；结果文字仍存在节点上供界面显示</td><td>结果文字</td></tr>
-<tr><th scope="row">数组</th><td>已加载工具带 <code translate="no">defer_loading: true</code>，按第一次加载的顺序追加，定义取加载记录保存的那份</td><td>已加载工具作为普通项按第一次加载的顺序追加到所有其他工具之后（<code translate="no">split_tools_for_dispatch</code>）；请求记一次预期断点 <code translate="no">tool_loaded</code></td></tr>
+<tr><th scope="row">数组</th><td><code translate="no">tool_search</code> 加载的工具带 <code translate="no">defer_loading: true</code> 按第一次加载顺序追加，定义取加载记录保存的那份；guide 自动加载（<code translate="no">autoload=True</code>）的工具经 <code translate="no">split_tools_for_dispatch</code> 作为普通项追加到 <code translate="no">defer_loading</code> 项之前，并记录 <code translate="no">expect_break(..., "tool_loaded")</code></td><td>已加载工具作为普通项按第一次加载的顺序追加到所有其他工具之后（<code translate="no">split_tools_for_dispatch</code>）；请求记一次预期断点 <code translate="no">tool_loaded</code></td></tr>
 <tr><th scope="row">beta 头</th><td><code translate="no">advanced-tool-use-2025-11-20</code>；Vertex 上 <code translate="no">tool-search-tool-2025-10-19</code></td><td>无</td></tr>
 <tr><th scope="row">缓存</th><td>指纹跳过延迟项；断点打在最后一个普通工具上</td><td>不变</td></tr>
 <tr><th scope="row">没有匹配、出错、摘要携带的工具</th><td>普通文字结果；携带的工具是普通项</td><td>相同</td></tr>
@@ -43,7 +43,7 @@
 <tr><th scope="row">Hermes</th><td>桥接工具；延迟工具永远不进数组</td></tr>
 </tbody>
 </table>
-<p><code translate="no">defer_loading</code> 项只在被某个结果点名后才参与校验，追加它是允许的；追加普通工具或改写已有工具会被拒绝。Claude Code 在生产上用的就是这种写法；加载只剩搜索一条路，引用就能覆盖所有情况。</p>
+<p><code translate="no">defer_loading</code> 项只在被某个结果点名后才参与校验，追加它是允许的；追加普通工具或改写已有工具会被拒绝。Claude Code 在生产上用的就是这种写法，所以 <code translate="no">tool_search</code> 结果走引用形式，而可选的 <code translate="no">autoload=True</code> guide 加载走普通数组追加路径并预告缓存断点。</p>
 </details>
 
 <h2 id="catalog">目录</h2>
@@ -119,7 +119,15 @@
 </details>
 
 <h2 id="activation">guide 和应用</h2>
-<p>教授延迟工具的 guide，以及刚打开的应用，都以 <code translate="no">activation_note</code> 结尾：<code translate="no">Tools for this: `a`, `b`. Load them with `tool_search select:a,b`.</code> 两者都不加载任何东西；已打开应用的工具仍然是延迟的。</p>
+<p>带 <code translate="no">activates</code> 的 <code translate="no">Guide</code> 通过 <code translate="no">autoload</code>（默认 <code translate="no">False</code>）支持两种模式：</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">模式</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">autoload=False</code>（默认）</th><td>末尾附 <code translate="no">Tools for this: `a`, `b`. Load them with `tool_search select:a,b`.</code>，本身不加载；需要时由模型调 <code translate="no">tool_search</code>。打开的应用也采用这种模式。</td></tr>
+<tr><th scope="row"><code translate="no">autoload=True</code></th><td>末尾附 <code translate="no">Tools for this are now loaded: `a`, `b`.</code>，并在下一个非错误结果上把范围内、未加载过的延迟工具记入 <code translate="no">details["loads"]</code>（跳过常驻、已加载和被拒绝/超范围的工具；错误结果跳过且不清空待加载队列）。</td></tr>
+</tbody>
+</table>
+<p>在 Anthropic 原生形式（<code translate="no">anthropic-reference</code>）下，<code translate="no">_reference_records</code> 只认 <code translate="no">tool_search</code> 结果，所以 guide 自动加载的工具经 <code translate="no">split_tools_for_dispatch</code> 作为普通项排在所有 <code translate="no">defer_loading: true</code> 项之前，且 <code translate="no">_note_tool_loaded</code> 会触发 <code translate="no">expect_break(..., "tool_loaded")</code>。</p>
 <details><summary>为什么这样设计</summary>
 <table class="stack fixed">
 <thead><tr><th scope="col">对比对象</th><th scope="col">做法</th></tr></thead>
@@ -129,7 +137,7 @@
 <tr><th scope="row">Hermes</th><td>只能调用搜得到的工具</td></tr>
 </tbody>
 </table>
-<p>只有一条加载路径，数组在每个 provider 上就只以一种方式变化，打开应用也不再重读前缀。代价是一次很便宜、会被记录的 <code translate="no">select:</code> 调用。</p>
+<p><code translate="no">autoload</code> 默认为 <code translate="no">False</code>，这样打开 guide 或应用不会改变工具数组、破坏已缓存前缀或绕开原生的 <code translate="no">tool_reference</code> / <code translate="no">tool_search_output</code> 路径；只有当作者明确希望省掉一轮 <code translate="no">select:</code> 调用时才按需开启。应用窗口打开时自动加载属于后续可选项（目前 <code translate="no">deferred_catalog</code> 仍只附 <code translate="no">activation_note</code>、不自动加载）。</p>
 </details>
 
 <h2 id="unavailable">来源消失</h2>

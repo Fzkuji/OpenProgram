@@ -1,0 +1,97 @@
+<title>Software as tools: one definition for CLI and MCP</title>
+<meta name="description" content="Expose Python functions with @app.command to generate an argparse CLI, JSON Schema, and a stdio MCP server that OpenProgram discovers via deferred loading.">
+<h1>Software as tools: one definition for CLI and MCP</h1>
+<p>With <code translate="no">openprogram.interfaces.sdk.App</code>, you write ordinary typed Python functions once and get both a command-line interface for people and a stdio MCP server for Agents. Both surfaces derive their argument parsing and <code translate="no">inputSchema</code> from the same schema generator, so flags, types, descriptions and validation never drift.</p>
+
+<h2>Define commands once with <code translate="no">@app.command</code></h2>
+<p>Create an <code translate="no">App</code> instance and decorate each Python function with <code translate="no">@app.command</code>. Parameter types and Google-style <code translate="no">Args:</code> docstrings become CLI flags and MCP tool schemas automatically. Inside a command, <code translate="no">Agent(...)</code> receives <strong>no tools by default</strong> (<code translate="no">tools=[]</code>); pass <code translate="no">tools=[...]</code> or <code translate="no">toolset="default"</code> / <code translate="no">toolset="full"</code> explicitly if the inner model call needs tools.</p>
+<pre translate="no" tabindex="0"><code>from pathlib import Path
+from typing import Any
+
+from openprogram import Agent, Context, JsonSchemaOutput, check_cancelled
+from openprogram.interfaces.sdk import App
+
+SUMMARY_SCHEMA = JsonSchemaOutput(
+    name="paper_summary",
+    schema={
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string"},
+            "key_points": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["summary", "key_points"],
+        "additionalProperties": False,
+    },
+)
+
+writer = Agent(instructions="Summarize documents concisely.", tools=[])
+app = App("paper_tools", description="Summarize documents and count keywords.")
+
+@app.command
+def summarize(path: str, max_words: int = 120) -&gt; dict[str, Any]:
+    """Summarize a local text or markdown document.
+
+    Args:
+        path: Path to a UTF-8 text document.
+        max_words: Maximum word count for the summary.
+    """
+    check_cancelled()
+    text = Path(path).read_text(encoding="utf-8")
+    return writer(
+        f"Summarize in at most {max_words} words.",
+        context=Context({"document": text}),
+        response_format=SUMMARY_SCHEMA,
+    )
+
+@app.command
+def keyword_stats(path: str, keywords: list[str], case_sensitive: bool = False) -&gt; dict[str, Any]:
+    """Count keyword occurrences in a local text file.
+
+    Args:
+        path: Path to a UTF-8 text document.
+        keywords: Keywords to count.
+        case_sensitive: Match exact case when enabled.
+    """
+    check_cancelled()
+    text = Path(path).read_text(encoding="utf-8")
+    haystack = text if case_sensitive else text.lower()
+    counts = {k: haystack.count(k if case_sensitive else k.lower()) for k in keywords}
+    return {"path": path, "counts": counts, "total_matches": sum(counts.values())}
+
+if __name__ == "__main__":
+    app.run()</code></pre>
+
+<h2>CLI usage, <code translate="no">--list</code>, <code translate="no">schema</code> and <code translate="no">--json</code></h2>
+<p>Every <code translate="no">App</code> provides subcommands for each registered function plus built-in inspection commands using Python's standard-library <code translate="no">argparse</code>:</p>
+<table class="stack">
+<thead><tr><th scope="col">Invocation</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">python -m my_tool.app --list</code></th><td>Print registered command names and summaries (add <code translate="no">--json</code> for machine-readable output)</td></tr>
+<tr><th scope="row"><code translate="no">python -m my_tool.app schema</code></th><td>Emit JSON Schema (<code translate="no">inputSchema</code> and <code translate="no">_meta</code>) for all commands, or <code translate="no">schema &lt;command&gt;</code> for one</td></tr>
+<tr><th scope="row"><code translate="no">python -m my_tool.app summarize --path paper.txt --max-words 80</code></th><td>Run the command with human-readable output; add <code translate="no">--json</code> for raw JSON</td></tr>
+<tr><th scope="row"><code translate="no">python -m my_tool.app serve-mcp</code></th><td>Start a stdio MCP server exposing all commands</td></tr>
+</tbody>
+</table>
+<p>CLI flags mirror Python parameter types directly from the shared JSON Schema:</p>
+<ul>
+<li><code translate="no">bool</code> generates <code translate="no">--flag</code> / <code translate="no">--no-flag</code> (<code translate="no">BooleanOptionalAction</code>).</li>
+<li><code translate="no">list[T]</code> accepts repeatable flags (<code translate="no">--keywords a --keywords b</code>), multiple values (<code translate="no">--keywords a b</code>), or a JSON array string (<code translate="no">--keywords '["a", "b"]'</code>).</li>
+<li><code translate="no">Literal[...]</code> validates allowed choices; <code translate="no">Optional[T]</code> accepts <code translate="no">null</code> or uses the default when omitted.</li>
+<li>Complex objects and unions accept JSON strings and fail with a non-zero exit code and usage message on invalid input.</li>
+</ul>
+
+<h2>Register with OpenProgram via <code translate="no">serve-mcp</code></h2>
+<p>Expose the app to OpenProgram Agents with one command using <code translate="no">openprogram mcp add</code>:</p>
+<pre translate="no" tabindex="0"><code>openprogram mcp add paper_tools -- python -m examples.sdk_app.app serve-mcp</code></pre>
+<p>OpenProgram spawns the stdio server from <code translate="no">mcp_servers.json</code> and registers each command as <code translate="no">&lt;server&gt;__&lt;command&gt;</code> (for example <code translate="no">paper_tools__summarize</code>) in the deferred tool catalog. The first sentence of each command's docstring is written to <code translate="no">_meta["anthropic/searchHint"]</code> so <code translate="no">tool_search</code> matches it by keyword. When a command returns a <code translate="no">dict</code>, the MCP server returns both formatted JSON text and <code translate="no">structuredContent</code>.</p>
+
+<h2>Cooperative cancellation and tests</h2>
+<p>Call <code translate="no">check_cancelled()</code> from <code translate="no">openprogram</code> inside loops or before expensive steps. In CLI mode, pressing <code translate="no">Ctrl-C</code> (<code translate="no">SIGINT</code>) triggers cancellation and exits cleanly with status <code translate="no">130</code>; over MCP, a client cancellation notification cancels the active command through the same hook. Use <code translate="no">script_roles</code> to test commands that invoke <code translate="no">Agent</code> without network calls.</p>
+<pre translate="no" tabindex="0"><code>from openprogram import script_roles
+from examples.sdk_app.app import app, writer
+
+with script_roles({writer: [{"summary": "Short summary", "key_points": ["One schema"]}]}):
+    code = app.main(["summarize", "--path", "README.md", "--json"])
+    assert code == 0</code></pre>
+<p class="note">See the complete runnable example in <a href="https://github.com/Fzkuji/OpenProgram/tree/main/examples/sdk_app"><code translate="no">examples/sdk_app</code></a>.</p>
+<p class="next"><a href="embedding-in-your-own-stack.html">Build software with the SDK</a> · <a href="../mcp.html">MCP servers</a> · <a href="../../interfaces/sdk.html">Worker Client SDK</a> · <a href="../../reference/api/agent.html">Agent and Context API</a></p>

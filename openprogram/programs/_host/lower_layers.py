@@ -139,6 +139,18 @@ def _guides_attach(tool_name: str, args, result):
     return guides.attach(tool_name, args, result)
 
 
+def _guide_record_loads(details, names, *, already_loaded=()):
+    from openprogram.programs._host.tool_search import record_guide_loads
+
+    return record_guide_loads(details, names, already_loaded=already_loaded)
+
+
+def _guide_preview_loads(names, *, already_loaded=()):
+    from openprogram.programs._host.tool_search import preview_guide_loads
+
+    return preview_guide_loads(names, already_loaded=already_loaded)
+
+
 def _progress_annotate(provider_tools: list, offered_tools) -> list:
     from openprogram.programs.tools.planning.todo import progress
 
@@ -313,11 +325,13 @@ class _ProgramHost:
 
 def register() -> None:
     from openprogram.host.machines import kinds as machine_kinds
+    from openprogram.programs._authoring import guides as _guides
     from openprogram.programs._authoring.reports import tool_port as report_tools
     from openprogram.operations.self_update import runtime_gate
     from openprogram.runtime import program_host
 
     program_host.register(_ProgramHost(), _ProgramHost.MEMBERS)
+    _guides.register_activation_loader(_guide_record_loads, preview=_guide_preview_loads)
     report_tools.register(
         apply_tool_policy=_report_apply_tool_policy,
         read_conversation=_report_read_conversation,

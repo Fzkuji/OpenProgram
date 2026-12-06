@@ -27,6 +27,11 @@ _REQUEST_LOCK = threading.Lock()
 _RESTART_LOCK = threading.Lock()
 _PROCESS_PERMISSION_RESTART_NEEDED = False
 _WORKER_RESTART_SCHEDULED = False
+_CLEANED_RETIRED_BUNDLES: set[str] = set()
+_RETIRED_RUNTIME_BUNDLES = {
+    'ai.openprogram.desktop': 'ai.openprogram.runtime',
+    'ai.openprogram.desktop.dev': 'ai.openprogram.runtime.dev',
+}
 _log = logging.getLogger(__name__)
 _NATIVE_PROBE_SCHEMA = 1
 SYSTEM_ACCESS_SCHEMA = 2
@@ -1137,6 +1142,42 @@ def _desktop_access_manifest(tool_name, args, capabilities, required):
     }
 
 
+def _cleanup_retired_runtime_tcc(bundle_id: str) -> None:
+    """Clear duplicate pre-1.9 runtime-helper TCC entries on macOS once per process."""
+    if platform.system() != 'Darwin':
+        return
+    retired = _RETIRED_RUNTIME_BUNDLES.get(bundle_id)
+    if not retired or bundle_id in _CLEANED_RETIRED_BUNDLES:
+        return
+    _CLEANED_RETIRED_BUNDLES.add(bundle_id)
+    try:
+        subprocess.run(
+            ['/usr/bin/tccutil', 'reset', 'All', retired],
+            capture_output=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        _log.debug('retired runtime TCC cleanup failed for %s', retired, exc_info=True)
+
+
+def _register_in_settings_list(capability: str) -> None:
+    """Register the desktop app in a macOS System Settings privacy list before opening it."""
+    if platform.system() != 'Darwin':
+        return
+    spec = capability_spec(capability)
+    if not spec.settings_list:
+        return
+    try:
+        bundle_id = str(_native_identity().get('bundle_id') or '')
+    except Exception:
+        bundle_id = ''
+    if bundle_id:
+        _cleanup_retired_runtime_tcc(bundle_id)
+    try:
+        _native_probe(request_capability=capability, timeout=10.0)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        _log.debug('native list registration failed for %s', capability, exc_info=True)
+
+
 def _open_settings(capability: str, *, settings_url: str | None = None) -> bool:
     """Open only the fixed native page after an explicit user setup action."""
     spec = capability_spec(capability)
@@ -1196,6 +1237,7 @@ def request_access(capability: str, *, open_settings: bool = False) -> dict:
                 result['guide_started'] = guide.start_after_check([capability])
                 result['settings_opened'] = bool(result['guide_started'])
                 if not result['guide_started']:
+                    _register_in_settings_list(capability)
                     result['settings_opened'] = _open_settings(capability)
                 return result
             result['settings_opened'] = _open_settings(capability)

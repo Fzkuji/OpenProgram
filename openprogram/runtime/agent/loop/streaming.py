@@ -116,21 +116,22 @@ async def _cancel_response_stream(response_stream: Any, iterator: Any, *, cleanu
 
 
 def _note_tool_loaded(config: Any, messages: Any) -> None:
-    """Announce the cache break a searched tool makes where it is loaded
-    into the tools array (no native form for the model): the request after
-    a search that loaded something re-reads what follows the array."""
+    """Announce the cache break a loaded tool makes when it enters the tools
+    array: every load without a native form, and any load from a non-``tool_search``
+    result (such as an ``autoload=True`` guide) even when a native form is active."""
     from openprogram.models.providers.settings.tool_search_spec import model_tool_search_form
     from openprogram.models.providers.shared.tool_loads import loaded_names
 
     from openprogram.runtime.agent.loop.message_context import RuntimeNote
 
-    if model_tool_search_form(getattr(config, "model", None)) is not None:
-        return
+    native = model_tool_search_form(getattr(config, "model", None)) is not None
     for message in reversed(list(messages or ())):
         if isinstance(message, RuntimeNote):
             continue
         if getattr(message, "role", None) != "toolResult":
             break
+        if native and getattr(message, "tool_name", None) == "tool_search":
+            continue
         if not getattr(message, "is_error", False) and loaded_names(getattr(message, "details", None)):
             try:
                 from openprogram.models.usage.prefix_fingerprint import expect_break

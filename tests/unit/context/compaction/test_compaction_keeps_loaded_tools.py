@@ -241,3 +241,38 @@ def test_another_provider_reads_the_summary_first_and_offers_the_tool_in_its_arr
     set_tier(deferred, Tier.DEFERRED)
     provider, _catalog = split_tools_for_dispatch([deferred], loaded_tools(messages))
     assert [t.name for t in provider] == ["scheduler"]
+
+
+def test_compaction_retains_guide_autoloaded_tools():
+    from openprogram.models.providers.types import AgentTool
+    from openprogram.programs import split_tools_for_dispatch
+    from openprogram.programs._host.runtime import Tier, set_tier
+
+    g = Graph()
+    u = g.add(Call(role=ROLE_USER, output="Update.", predecessor=None))
+    llm = g.add(Call(role=ROLE_LLM, output="Checked.", predecessor=u.id))
+    g.add(Call(
+        role=ROLE_CODE,
+        name="self_update",
+        caller=llm.id,
+        input={"action": "status"},
+        output="ok",
+        metadata={"expose": "full", "tool_call_id": "call_g", "details": _loads("scheduler")},
+    ))
+    u2 = g.add(Call(role=ROLE_USER, output="Next", predecessor=llm.id))
+    g.add(Call(role=ROLE_LLM, output="Done", predecessor=u2.id))
+    covered = [u.id, llm.id]
+
+    carried = carried_tool_names(g.nodes.values(), covered)
+    assert carried == ["scheduler"]
+    summary = _compact(g, covered, carried)
+    assert carried_tools(g, summary)[0]["name"] == "scheduler"
+    messages = _messages(g, GEMINI)
+    assert loaded_tools(messages) == ["scheduler"]
+
+    async def _run(*_args):
+        return None
+    deferred = AgentTool(**SCHEDULER.model_dump(), label="scheduler", execute=_run)
+    set_tier(deferred, Tier.DEFERRED)
+    provider, _catalog = split_tools_for_dispatch([deferred], loaded_tools(messages))
+    assert [t.name for t in provider] == ["scheduler"]
