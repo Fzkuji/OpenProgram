@@ -123,6 +123,7 @@ async def sampling_callback(context, params) -> Any:  # noqa: ANN001
         def _do_call() -> str:
             return str(rt.exec(
                 content=[{"type": "text", "text": text}],
+                toolset="none",
                 max_iterations=1,
             ))
 

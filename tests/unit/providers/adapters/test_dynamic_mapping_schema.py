@@ -4,7 +4,7 @@ from collections.abc import Mapping
 
 import pytest
 
-from openprogram.programs._host.tool_schema import (
+from openprogram.runtime.agent.tool_schema import (
     _close_objects,
     _python_type_to_json_schema,
     _widen_optionals_to_null,

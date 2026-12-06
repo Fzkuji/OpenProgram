@@ -32,6 +32,7 @@ def agent(
     on_retry=None,
     web_search: bool | None = None,
     stream_fn=None,
+    on_stream=None,
 ) -> Any:
     """Run a tool loop: model calls tools, sees results, continues until done.
 
@@ -63,7 +64,8 @@ def agent(
             **({"stop_after_tool_round": True} if stop_after_tool_round else {}),
             tool_choice=tool_choice, parallel_tool_calls=parallel_tool_calls,
             execution_kind=execution_kind, return_raw=return_raw, toolset=toolset, tools_allow=tools_allow,
-            tools_source=tools_source, on_retry=on_retry, web_search=web_search, stream_fn=stream_fn)
+            tools_source=tools_source, on_retry=on_retry, web_search=web_search,
+            stream_fn=stream_fn, on_stream=on_stream)
         if link is not None:
             link.output = result
         return result

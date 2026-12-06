@@ -384,8 +384,30 @@ class _StreamForwarder:
         if cb:
             cb(result_ev)
 
+    def _resolve_callback(self):
+        from .shared import _current_on_stream
+
+        runtime_cb = self.runtime.on_stream
+        call_cb = _current_on_stream.get(None)
+        if runtime_cb is None:
+            return call_cb
+        if call_cb is None or call_cb is runtime_cb:
+            return runtime_cb
+
+        def _dispatch(event: dict) -> None:
+            try:
+                runtime_cb(event)
+            except Exception:
+                _log.warning("runtime on_stream callback failed", exc_info=True)
+            try:
+                call_cb(event)
+            except Exception:
+                _log.warning("call on_stream callback failed", exc_info=True)
+
+        return _dispatch
+
     def forward(self, ev: Any) -> None:
-        cb = self.runtime.on_stream
+        cb = self._resolve_callback()
         t = getattr(ev, "type", None)
         try:
             if t == "turn_end":

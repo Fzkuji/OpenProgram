@@ -1052,7 +1052,10 @@ def required_access_state(tool_name: str, args: dict | None, found: set[str] | N
     }
     capabilities = [dict(row) for row in snapshot.get('capabilities', ())
                     if isinstance(row, dict) and row.get('id') in required_ids]
-    if not capabilities or all(row.get('status') == 'granted' for row in capabilities):
+    if not capabilities or all(
+        row.get('status') == 'granted' and not row.get('restart_required')
+        for row in capabilities
+    ):
         if found is not None:
             found.add(operation)
         return {'state': 'ready', 'capabilities': capabilities, 'required_capabilities': []}
@@ -1070,8 +1073,10 @@ def required_access_state(tool_name: str, args: dict | None, found: set[str] | N
         'state': 'waiting',
         'reason_code': 'system_access_required',
         'capabilities': capabilities,
-        'required_capabilities': [str(row['id']) for row in capabilities
-                                  if row.get('status') != 'granted'],
+        'required_capabilities': [
+            str(row['id']) for row in capabilities
+            if row.get('status') != 'granted' or row.get('restart_required')
+        ],
     }
 
 
@@ -1180,6 +1185,8 @@ def request_access(capability: str, *, open_settings: bool = False) -> dict:
     try:
         before = _mac_status(capability)
         if before['status'] == 'granted':
+            if capability == 'screen_recording' and before.get('restart_required'):
+                schedule_worker_restart_for_permission()
             return before
         if open_settings:
             result = _mac_status(capability)

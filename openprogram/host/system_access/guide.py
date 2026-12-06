@@ -238,6 +238,9 @@ def _run(capabilities: list[str], cancel: threading.Event, state: dict) -> None:
         if cancel.is_set():
             return
         if _status(capability) == 'granted':
+            if (capability == 'screen_recording'
+                    and system_access.screen_recording_restart_required('granted')):
+                system_access.schedule_worker_restart_for_permission()
             continue
         if not uses_guide(capability):
             try:

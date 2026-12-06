@@ -89,9 +89,9 @@ from openprogram.runtime.agent.tool_execution import (
     timeout_tool_result,
 )
 import logging
-from openprogram.programs._host.tool_schema import (
+from openprogram.programs._host.tool_schema import _null_defaults
+from openprogram.runtime.agent.tool_schema import (
     _build_parameters_schema,
-    _null_defaults,
     _parse_docstring,
     _widen_optionals_to_null,
 )

@@ -37,6 +37,7 @@ from .shared import (
     _current_exec_state,
     _current_loop_opts,
     _current_model_call_budget,
+    _current_on_stream,
     _current_response_format,
     _current_stream_fn,
     _current_tool_policy,
@@ -79,7 +80,7 @@ def _metered_async_exec(fn):
 
 class ExecutionOperations:
     def _bind_exec_options(
-        self, *, content, use_model, tools, stream_fn, effort, execution_kind,
+        self, *, content, use_model, tools, stream_fn, on_stream, effort, execution_kind,
         toolset, tools_source, tools_allow, tools_deny, tool_choice,
         parallel_tool_calls, max_iterations, web_search, stop_after_tool_round,
     ):
@@ -127,6 +128,9 @@ class ExecutionOperations:
         stream_fn_token = (
             _current_stream_fn.set(stream_fn) if stream_fn is not None else None
         )
+        on_stream_token = (
+            _current_on_stream.set(on_stream) if on_stream is not None else None
+        )
         effort_token = _current_effort.set(effort) if effort is not None else None
         call_model_token = _current_call_model.set(use_model)
         direct_content_token = (
@@ -139,6 +143,7 @@ class ExecutionOperations:
         return (
             (_current_tools, tools_token),
             (_current_stream_fn, stream_fn_token),
+            (_current_on_stream, on_stream_token),
             (_current_effort, effort_token),
             (_current_call_model, call_model_token),
             (_current_direct_content, direct_content_token),
@@ -172,6 +177,7 @@ class ExecutionOperations:
         on_retry: Any = None,
         web_search: Optional[bool] = None,
         stream_fn: Any = None,
+        on_stream: Any = None,
         effort: Optional[str] = None,
         execution_kind: str = "agent",
     ):
@@ -197,6 +203,7 @@ class ExecutionOperations:
             on_retry=pick("on_retry", on_retry),
             web_search=False if pick("web_search", web_search) is None else pick("web_search", web_search),
             stream_fn=pick("stream_fn", stream_fn),
+            on_stream=pick("on_stream", on_stream),
             effort=pick("effort", effort),
             execution_kind=execution_kind,
         )
@@ -283,6 +290,7 @@ class ExecutionOperations:
                 use_model=use_model,
                 tools=opts.tools,
                 stream_fn=opts.stream_fn,
+                on_stream=opts.on_stream,
                 effort=opts.effort,
                 execution_kind=opts.execution_kind,
                 toolset=opts.toolset,
@@ -607,6 +615,7 @@ class ExecutionOperations:
         on_retry: Optional["Callable[[RetryInfo], None]"] = None,
         web_search: Optional[bool] = None,
         stream_fn: Any = None,
+        on_stream: Any = None,
         effort: Optional[str] = None,
         execution_kind: str = "agent",
     ) -> Any:
@@ -720,6 +729,7 @@ class ExecutionOperations:
             on_retry=on_retry,
             web_search=web_search,
             stream_fn=stream_fn,
+            on_stream=on_stream,
             effort=effort,
             execution_kind=execution_kind,
         )
@@ -824,6 +834,7 @@ class ExecutionOperations:
         stop_after_tool_round: bool = False,
         web_search: Optional[bool] = None,
         stream_fn: Any = None,
+        on_stream: Any = None,
         effort: Optional[str] = None,
         execution_kind: str = "agent",
         choices: Any = None,
@@ -857,6 +868,7 @@ class ExecutionOperations:
             on_retry=on_retry,
             web_search=web_search,
             stream_fn=stream_fn,
+            on_stream=on_stream,
             effort=effort,
             execution_kind=execution_kind,
         )

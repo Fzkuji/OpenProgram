@@ -258,3 +258,13 @@ def test_granted_application_uses_containing_desktop_bundle(monkeypatch):
         'application': 'OpenProgram Dev',
     }
 
+
+def test_screen_recording_already_granted_with_stale_token_restarts_worker(monkeypatch):
+    restarts = []
+    calls = _sequence(monkeypatch, {'screen_recording': 'granted'}, [])
+    monkeypatch.setattr(system_access, 'screen_recording_restart_required', lambda status: status == 'granted')
+    monkeypatch.setattr(system_access, 'schedule_worker_restart_for_permission', lambda: restarts.append(True) or True)
+    guide._run(['screen_recording'], threading.Event(), {})
+    assert calls == []
+    assert restarts == [True]
+

@@ -10,6 +10,13 @@ _log = logging.getLogger(__name__)
 _HISTORY_CHAR_BUDGET = 60_000
 
 
+def _turn_toolset(agent) -> str:
+    cfg = getattr(agent, "tools", None)
+    if isinstance(cfg, dict) and cfg.get("mode") == "none":
+        return "none"
+    return "full"
+
+
 def _run_turn_with_history(
     agent,
     session_id: str,
@@ -92,16 +99,18 @@ def _run_turn_with_history(
 
     try:
         rt = _runtimes.get_runtime_for(agent)
+        toolset = _turn_toolset(agent)
         if console is not None:
-            reply_text = _exec_streaming(rt, exec_content, console)
+            reply_text = _exec_streaming(rt, exec_content, console, toolset=toolset)
         else:
             if response_format is None:
-                reply = rt.exec(content=exec_content)
+                reply = rt.exec(content=exec_content, toolset=toolset)
                 reply_text = str(reply or "").strip() or ""
             else:
                 reply = rt.exec(
                     content=exec_content,
                     response_format=response_format,
+                    toolset=toolset,
                 )
                 import json as _json
                 reply_text = _json.dumps(
@@ -155,7 +164,9 @@ def _run_turn_with_history(
     return reply if response_format is not None else reply_text
 
 
-def _exec_streaming(rt, exec_content: list[dict], console) -> str:
+def _exec_streaming(
+    rt, exec_content: list[dict], console, *, toolset: str = "full"
+) -> str:
     """Call ``rt.exec`` with an ``on_stream`` callback that writes text
     deltas to the terminal as they arrive.
 
@@ -220,7 +231,7 @@ def _exec_streaming(rt, exec_content: list[dict], console) -> str:
         # Blank line before the streamed reply, for breathing room
         # after the user's "❯ ..." prompt.
         _flush("\n")
-        reply = rt.exec(content=exec_content)
+        reply = rt.exec(content=exec_content, toolset=toolset)
         # If the last live event was thinking, close the dim attr.
         if state["mode"] == "thinking":
             _flush("\x1b[0m")

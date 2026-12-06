@@ -62,7 +62,7 @@ def canonical(monkeypatch):
     monkeypatch.setattr(policy, "prompt_for_agent", lambda _agent: "")
     monkeypatch.setattr(extension_link, "skills", lambda: None)
     monkeypatch.setattr(program_directory, "programs_root", lambda: PROGRAMS)
-    monkeypatch.setattr(interface_link, "document_file", lambda _name: GUIDE)
+    monkeypatch.setattr(interface_link, "document_file", lambda name: f"/opt/openprogram/docs/{name}.html")
     monkeypatch.setattr(delegation, "delegatable", lambda: [])
 
 

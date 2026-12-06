@@ -681,6 +681,16 @@ def _authoring_guide() -> str:
         return ""
 
 
+def _sdk_guide() -> str:
+    """The standalone SDK guide on this computer, as a file the agent can read."""
+    from openprogram.runtime import interface_link
+
+    try:
+        return interface_link.document_file("capabilities/agentic-programming/embedding-in-your-own-stack")
+    except Exception:
+        return ""
+
+
 def _build_programs(agent: Any) -> str:
     """How the chat agent writes a Program when the user asks for a workflow.
 
@@ -692,6 +702,7 @@ def _build_programs(agent: Any) -> str:
     from openprogram.state.program_directory import programs_root
     root = programs_root()
     guide = _authoring_guide()
+    sdk_guide = _sdk_guide()
     history = ("earlier conversations (`list_agents`, `read_conversation`), "
                if {"list_agents", "read_conversation"} <= names else "earlier conversations, ")
     lines = [
@@ -701,6 +712,11 @@ def _build_programs(agent: Any) -> str:
     ]
     if guide:
         lines.append(f"Read the authoring guide at {guide} before writing or changing a Program.")
+    if sdk_guide:
+        lines.append(
+            "When the user asks for standalone LLM-embedded software (such as a Python web app or CLI), "
+            f"use `from openprogram import Agent, Context` and read {sdk_guide} first."
+        )
     lines += [
         "When the user asks for a workflow or a Program, or sends a recorded demonstration to turn into one:",
         "1. Fill its contract (purpose, inputs, output, effects, failure behavior, tests) from this conversation.",

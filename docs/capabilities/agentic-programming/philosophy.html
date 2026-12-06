@@ -11,26 +11,19 @@
 </tbody>
 </table>
 <p>Handing control to a probabilistic black box, for work deterministic code could do, makes trajectories vary and histories balloon. Completion is not guaranteed, and a failure could come from the prompt, the tool or a hallucination.</p>
-<p>So decompose the task into a function call graph and decide per node: plain Python, or an <code translate="no">Agent</code> method that calls <code translate="no">llm(...)</code> for understanding, generation or judgment. The LLM becomes something you call, constrain and compose.</p>
+<p>So decompose the task into a function call graph and decide per node: plain Python, or an <code translate="no">Agent</code> role call with explicit <code translate="no">Context</code> for understanding, generation or judgment. The LLM becomes something you call, constrain and compose.</p>
 <h2>Three primitives</h2>
-<h3><code translate="no">Agent</code> method</h3>
-<pre translate="no" tabindex="0"><code>from openprogram import Agent
-from openprogram.runtime.agent import llm
+<h3><code translate="no">Agent</code></h3>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context
 
-class ExampleAgent(Agent):
-    method_options = {'summarize': {'tool': True}}
+summarizer = Agent(instructions="Summarize concisely, preserving facts.", tools=[])
 
-    def summarize(self, text: str) -&gt; str:
-        """Summarize a text in one sentence, preserving the core point."""
-        return llm([{"type": "text", "text": (
-            f"Summarize in one sentence, preserving the core point:\n\n{text}"
-        )}])
-
-_example_agent = ExampleAgent()
-summarize = _example_agent.summarize</code></pre>
-<p class="note">The docstring travels with the call as descriptive context; <code translate="no">llm(...)</code> makes one model call on the ambient Runtime. To callers, <code translate="no">summarize(article)</code> is any Python function.</p>
+def summarize(text: str) -&gt; str:
+    """Summarize a text in one sentence, preserving the core point."""
+    return summarizer("Summarize in one sentence.", context=Context({"text": text}))</code></pre>
+<p class="note"><code translate="no">Agent</code> holds role configuration (<code translate="no">instructions</code>, <code translate="no">tools</code>, <code translate="no">model</code>, <code translate="no">effort</code>); calling <code translate="no">role(prompt, context=ctx)</code> or <code translate="no">role.choose(...)</code> runs through the ambient <code translate="no">Runtime</code>. To callers, <code translate="no">summarize(article)</code> is any Python function.</p>
 <h3><code translate="no">Runtime</code></h3>
-<p>Packages the conversation history, calls the provider (Anthropic, OpenAI, Claude Code and others), writes the result into the context. Orchestration uses <code translate="no">llm()</code>; <code translate="no">Runtime.exec()</code> is the lower-level embedding API under it.</p>
+<p>Packages the conversation history, calls the provider (Anthropic, OpenAI, Claude Code and others), writes the result into the context. Roles call through <code translate="no">Agent</code>; <code translate="no">Runtime.exec()</code> is the lower-level embedding API under it.</p>
 <h3><code translate="no">Context</code></h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Behaviour</th></tr></thead>
@@ -38,7 +31,7 @@ summarize = _example_agent.summarize</code></pre>
 <tr><th scope="row">DAG</th><td>Each Agent execution owns one. Chat records user messages, model requests and directly dispatched tools; ordinary helpers create no durable nodes.</td></tr>
 <tr><th scope="row">Another Agent</th><td>An independent DAG; the parent stores the result and a <code translate="no">child_session_id</code> reference</td></tr>
 <tr><th scope="row">Ownership</th><td>Permission, cancellation and file checkpoints stay with the originating execution</td></tr>
-<tr><th scope="row"><code translate="no">llm()</code> history</th><td>Rendered from the DAG, so context is a property you declare on the function</td></tr>
+<tr><th scope="row">History</th><td>Explicit via <code translate="no">Context(..., history=...)</code> (<code translate="no">None</code>, <code translate="no">"thread"</code>, <code translate="no">"chat"</code> or selector), or rendered from the DAG in persistent turns</td></tr>
 <tr><th scope="row"><code translate="no">expose</code></th><td>What a completed call reveals to its parent. <code translate="no">"io"</code> (name, input, output; default for tools), <code translate="no">"full"</code> default for ordinary methods.</td></tr>
 <tr><th scope="row"><code translate="no">render_range</code></th><td>How much history the function's own calls pull in. <code translate="no">{"callers": 0}</code> gives an isolated scratch context.</td></tr>
 </tbody>
@@ -49,7 +42,7 @@ summarize = _example_agent.summarize</code></pre>
 <thead class="sr"><tr><th scope="col">Idea</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
 <tr><th scope="row">The LLM writes code</th><td>The agent writes functions with ordinary file edits; no dedicated <code translate="no">create()</code> or <code translate="no">fix()</code> is needed. After <code translate="no">openprogram programs check</code>, the worker loads them from <code translate="no">~/.openprogram/programs/</code> without a restart. Code is data, the LLM the compiler, functions the product.</td></tr>
-<tr><th scope="row">Dual mode</th><td>A library you import and hand-write, and a product you ask in the CLI or WebUI. What you get is readable Python, so it can be understood incrementally.</td></tr>
+<tr><th scope="row">One SDK, tools or software</th><td>Expose functions as Agent tools in a Workflow, or embed the same <code translate="no">Agent</code> and <code translate="no">Context</code> primitives inside standalone Web/CLI software — adding a CLI lets Agents invoke that software too.</td></tr>
 </tbody>
 </table>
 <h2>Against traditional frameworks</h2>
@@ -58,7 +51,7 @@ summarize = _example_agent.summarize</code></pre>
 <tbody>
 <tr><th scope="row">Fetch 10 pages, summarize each</th><td>Agent decides order and parallelism</td><td><code translate="no">for url in urls: summarize(fetch(url))</code></td></tr>
 <tr><th scope="row">Context across 3 conversations</th><td>Memory store, queried each time</td><td>A local Python variable</td></tr>
-<tr><th scope="row">LLM decides which tool</th><td>Function calling and agent loop</td><td><code translate="no">agent(prompt, tools=[...])</code> or <code translate="no">decision.make(prompt, options)</code></td></tr>
+<tr><th scope="row">LLM decides which tool</th><td>Function calling and agent loop</td><td><code translate="no">agent(prompt, tools=[...])</code> or <code translate="no">role.choose(prompt, options)</code></td></tr>
 <tr><th scope="row">Retry on error</th><td>Agent decides</td><td><code translate="no">try/except</code> and code gates: validation catches an invalid pick, the model re-decides</td></tr>
 </tbody>
 </table>
@@ -76,4 +69,4 @@ summarize = _example_agent.summarize</code></pre>
 </tbody>
 </table>
 </details>
-<p class="next"><a href="https://arxiv.org/abs/2606.15874">Paper</a>, KDD 2026 AgenticSE workshop · <a href="../../start/GETTING_STARTED.html">Getting started</a> · <a href="../../reference/API.html">API reference</a> · <a href="../../reference/design/README.html">Design</a></p>
+<p class="next"><a href="https://arxiv.org/abs/2606.15874">Paper</a>, KDD 2026 AgenticSE workshop · <a href="../../start/GETTING_STARTED.html">Getting started</a> · <a href="embedding-in-your-own-stack.html">Build software with the SDK</a> · <a href="../../reference/API.html">API reference</a> · <a href="../../reference/design/README.html">Design</a></p>

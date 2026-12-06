@@ -69,18 +69,84 @@ def test_public_surface_imports_without_heavy_modules():
 
 
 def test_top_level_names_are_exported():
-    """The four embedding entry points resolve off the package root."""
+    """The public in-process SDK entry points resolve off the package root."""
     import openprogram
 
-    from openprogram import Runtime, decision, Session
-    from openprogram import Agent
+    from openprogram import (
+        Agent,
+        CancelledError,
+        Context,
+        JsonSchemaOutput,
+        LLMError,
+        Runtime,
+        Session,
+        StructuredOutputError,
+        check_cancelled,
+        create_runtime,
+        decision,
+        script_roles,
+        step,
+    )
 
     assert Agent is openprogram.Agent
     assert Runtime is openprogram.Runtime
+    assert create_runtime is openprogram.create_runtime
     assert Session is openprogram.Session
     assert decision is openprogram.decision
-    for name in ("Agent", "Runtime", "decision", "Session"):
+    assert Context is openprogram.Context
+    assert JsonSchemaOutput is openprogram.JsonSchemaOutput
+    assert StructuredOutputError is openprogram.StructuredOutputError
+    assert LLMError is openprogram.LLMError
+    assert CancelledError is openprogram.CancelledError
+    assert check_cancelled is openprogram.check_cancelled
+    assert step is openprogram.step
+    assert script_roles is openprogram.script_roles
+    for name in (
+        "Agent",
+        "Runtime",
+        "create_runtime",
+        "decision",
+        "Session",
+        "Context",
+        "JsonSchemaOutput",
+        "StructuredOutputError",
+        "LLMError",
+        "CancelledError",
+        "check_cancelled",
+        "step",
+        "script_roles",
+    ):
         assert name in openprogram.__all__
+
+
+def test_new_sdk_exports_and_worker_client_stay_lightweight():
+    """Importing top-level SDK helpers and Worker client pulls in no server/TUI/programs."""
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "from openprogram import (\n"
+        "    Agent, Context, Runtime, create_runtime, JsonSchemaOutput,\n"
+        "    StructuredOutputError, LLMError, CancelledError, check_cancelled,\n"
+        "    step, script_roles,\n"
+        ")\n"
+        "from openprogram.interfaces.sdk import OpenProgram, AsyncOpenProgram\n"
+        "blocked = ('fastapi', 'uvicorn', 'textual', 'openprogram.interfaces.server', 'openprogram.programs')\n"
+        "loaded = [m for m in blocked if m in sys.modules]\n"
+        "assert not loaded, loaded\n"
+        "assert callable(create_runtime) and callable(script_roles) and callable(step)\n"
+        "assert OpenProgram is not None and AsyncOpenProgram is not None\n"
+        "print('ok')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, (
+        f"lightweight import failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    )
+    assert "ok" in proc.stdout
 
 
 # The host's own LLM client — mirrors tests/conftest.echo_call, which is the

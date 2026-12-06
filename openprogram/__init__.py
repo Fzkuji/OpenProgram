@@ -12,7 +12,26 @@ of the layers below them here too (``host.lower_layers``,
 ``models.lower_layers``).
 """
 
-__all__ = ["Runtime", "decision", "Session", "Agent", "ChatAgent", "TurnRequest", "TurnResult", "Context", "agent", "agent_async"]
+__all__ = [
+    "Runtime",
+    "create_runtime",
+    "decision",
+    "Session",
+    "Agent",
+    "ChatAgent",
+    "TurnRequest",
+    "TurnResult",
+    "Context",
+    "agent",
+    "agent_async",
+    "JsonSchemaOutput",
+    "StructuredOutputError",
+    "LLMError",
+    "CancelledError",
+    "check_cancelled",
+    "step",
+    "script_roles",
+]
 
 _LAZY = {
     "ChatAgent": ("openprogram.runtime.conversation.chat", "ChatAgent"),
@@ -23,8 +42,16 @@ _LAZY = {
     "agent": ("openprogram.runtime.agent.invoke", "agent"),
     "agent_async": ("openprogram.runtime.agent.invoke", "agent_async"),
     "Runtime": ("openprogram.runtime.agent.runtime", "Runtime"),
+    "create_runtime": ("openprogram.runtime.agent.runtime.factory", "create_runtime"),
     "Session": ("openprogram.state.follow_up_session", "Session"),
     "decision": ("openprogram.runtime.agent.decision", None),
+    "JsonSchemaOutput": ("openprogram.models.providers.structured_output", "JsonSchemaOutput"),
+    "StructuredOutputError": ("openprogram.models.providers.structured_output", "StructuredOutputError"),
+    "LLMError": ("openprogram.models.providers.failures.errors", "LLMError"),
+    "CancelledError": ("openprogram.host.cancellation", "CancelledError"),
+    "check_cancelled": ("openprogram.host.cancellation", "check_cancelled"),
+    "step": ("openprogram.runtime.agent.durable_steps", "step"),
+    "script_roles": ("openprogram.runtime.agent.testing", "script_roles"),
 }
 
 

@@ -9,7 +9,7 @@ Applies to EVERY tool, not just agent.
 from __future__ import annotations
 
 
-from openprogram.programs._host.tool_schema import (
+from openprogram.runtime.agent.tool_schema import (
     _build_parameters_schema,
     _allow_null,
     _widen_optionals_to_null,

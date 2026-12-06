@@ -33,7 +33,7 @@ from openprogram.programs._host.runtime import (
     function,
     tool_requires_approval,
 )
-from openprogram.programs._host.tool_schema import _build_parameters_schema, _parse_docstring
+from openprogram.runtime.agent.tool_schema import _build_parameters_schema, _parse_docstring
 from openprogram.extensions.mcp.adapter import convert_call_result
 from openprogram.models.providers.types import ImageContent, TextContent
 

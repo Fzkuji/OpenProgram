@@ -35,7 +35,10 @@ def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionDB:
 @pytest.fixture(autouse=True)
 def _stub_runtime_and_llm(monkeypatch: pytest.MonkeyPatch):
     # rt.exec returns a fixed reply; no real provider call.
-    fake_rt = SimpleNamespace(exec=lambda *, content: "ack", on_stream=None)
+    fake_rt = SimpleNamespace(
+        exec=lambda *, content, toolset="full", **kwargs: "ack",
+        on_stream=None,
+    )
     monkeypatch.setattr(
         "openprogram.runtime.agent_registry.runtime_registry.get_runtime_for",
         lambda agent: fake_rt,
@@ -86,3 +89,75 @@ def test_cli_does_not_relock_existing_session(tmp_db: SessionDB) -> None:
 
     sess = tmp_db.get_session("s1")
     assert sess["title"] == "Custom Title"
+
+
+def test_cli_repl_turn_provides_tools_for_non_streaming_and_streaming(
+    tmp_db: SessionDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import time
+
+    from rich.console import Console
+
+    from openprogram import Runtime
+    from openprogram.models.providers.types import (
+        AssistantMessage,
+        EventDone,
+        EventStart,
+        EventTextEnd,
+        EventTextStart,
+        Model,
+        TextContent,
+    )
+    from openprogram.runtime.agent.runtime.shared import _current_stream_fn
+
+    seen_tools: list[list[str]] = []
+
+    async def stream_fn(model, context, options=None):
+        seen_tools.append([t.name for t in (context.tools or ())])
+        final = AssistantMessage(
+            content=[TextContent(text="ok")],
+            api="completion",
+            provider="callable",
+            model="fake",
+            stop_reason="stop",
+            timestamp=int(time.time() * 1000),
+        )
+        yield EventStart(partial=final)
+        yield EventTextStart(content_index=0, partial=final)
+        yield EventTextEnd(content_index=0, content="ok", partial=final)
+        yield EventDone(reason="stop", message=final)
+
+    rt = Runtime(model="default")
+    rt.api_model = Model(
+        id="fake",
+        name="fake",
+        api="completion",
+        provider="callable",
+        base_url="",
+    )
+    monkeypatch.setattr(
+        "openprogram.runtime.agent_registry.runtime_registry.get_runtime_for",
+        lambda agent: rt,
+    )
+
+    token = _current_stream_fn.set(stream_fn)
+    try:
+        # 1. Non-streaming REPL / --print path (no console)
+        _run_turn_with_history(_agent(), "s-repl-plain", "list files")
+        assert len(seen_tools) == 1
+        assert "read" in seen_tools[0]
+
+        # 2. Streaming REPL path (Rich Console)
+        console = Console(file=io.StringIO(), force_terminal=False)
+        _run_turn_with_history(_agent(), "s-repl-stream", "list files", console=console)
+        assert len(seen_tools) == 2
+        assert "read" in seen_tools[1]
+
+        # 3. Agent with tools={"mode": "none"} still opts out cleanly
+        no_tools_agent = SimpleNamespace(id="chat-only", tools={"mode": "none"})
+        _run_turn_with_history(no_tools_agent, "s-repl-none", "hello")
+        assert seen_tools[2] == []
+    finally:
+        _current_stream_fn.reset(token)
+        rt.close()

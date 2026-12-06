@@ -304,6 +304,7 @@ def test_desktop_grants_found_once_are_not_probed_again_under_the_same_record(mo
         }
 
     monkeypatch.setattr(system_access, '_native_probe', probe)
+    monkeypatch.setattr(system_access, '_in_process_screen_recording_granted', lambda: True)
     call = {'type': 'window', 'action': 'click', 'args': {'app': 'Notes', 'element': 1}}
     found = set()
 
@@ -326,6 +327,23 @@ def test_desktop_grants_found_once_are_not_probed_again_under_the_same_record(mo
     assert system_access.access_manifest_for_tool('computer_use', call, set()) is None
     assert system_access.access_manifest_for_tool('computer_use', call) is None
     assert len(probes) == 5
+
+
+def test_required_access_state_waits_when_screen_recording_restart_required(monkeypatch):
+    monkeypatch.setattr(system_access.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(system_access, '_in_process_screen_recording_granted', lambda: False)
+    monkeypatch.setattr(system_access, '_native_probe', lambda: {
+        'identity': {'executable': sys.executable},
+        'capabilities': {
+            'screen_recording': {'status': 'granted', 'detail': 'fresh'},
+            'accessibility': {'status': 'granted', 'detail': 'fresh'},
+        },
+    })
+    call = {'type': 'window', 'action': 'click', 'args': {'app': 'Notes', 'element': 1}}
+    state = system_access.required_access_state('computer_use', call, set())
+    assert state['state'] == 'waiting'
+    assert state['reason_code'] == 'system_access_required'
+    assert state['required_capabilities'] == ['screen_recording']
 
 
 def test_windows_privacy_status_and_setup_rows(monkeypatch):
@@ -383,4 +401,16 @@ def test_linux_media_status_probes(monkeypatch):
     rows = {row['id']: row for row in system_access.report()['capabilities']}
     assert rows['microphone']['status'] == 'granted'
     assert rows['camera']['status'] == 'granted'
+
+
+def test_request_access_restarts_worker_when_screen_recording_is_granted_but_stale(monkeypatch):
+    restarts = []
+    monkeypatch.setattr(system_access.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(system_access, '_mac_status', lambda cap: {
+        'id': cap, 'status': 'granted', 'restart_required': True, 'can_request': False,
+    })
+    monkeypatch.setattr(system_access, 'schedule_worker_restart_for_permission', lambda: restarts.append(True) or True)
+    result = system_access.request_access('screen_recording', open_settings=True)
+    assert result['status'] == 'granted'
+    assert restarts == [True]
 

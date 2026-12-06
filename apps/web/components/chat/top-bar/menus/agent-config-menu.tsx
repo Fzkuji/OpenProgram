@@ -58,10 +58,12 @@ export function AgentConfigBadge({ id }: { id: string }) {
 /** The conversation's Agent: its name, the list to pick from, and the
  *  pick itself; `onDone` closes whichever menu holds the rows. */
 export function useChatAgent(onDone: () => void) {
+  const { text } = useTranslation();
   const [error, setError] = useState("");
   const { sessionId, chatKey } = useBoundChat();
   const invocation = useSessionStore((state) => chatKey
     ? state.composerSettingsBySession[chatKey]?.agentInvocation : undefined);
+  const running = useSessionStore((state) => (sessionId && !invocation ? Boolean(state.runningTasks?.[sessionId]) : false));
   // The draft's pick, else the conversation's own Agent (its list row's, or
   // the one its first turn bound until the list names it).
   const ownAgent = useSessionStore((state) => conversationAgentId(state, sessionId, chatKey));
@@ -77,6 +79,14 @@ export function useChatAgent(onDone: () => void) {
   async function pick(agent: Agent) {
     if (agent.id === currentId && !invocation?.trial) {
       onDone();
+      return;
+    }
+    setError("");
+    if (running) {
+      setError(text(
+        "Stop or wait for the current turn to finish before switching Agent.",
+        "当前轮次正在运行，请先停止或等待结束后再切换 Agent。",
+      ));
       return;
     }
     try {
@@ -95,36 +105,57 @@ export function useChatAgent(onDone: () => void) {
       }
       onDone();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(/turn is running/i.test(msg)
+        ? text(
+          "Stop or wait for the current turn to finish before switching Agent.",
+          "当前轮次正在运行，请先停止或等待结束后再切换 Agent。",
+        )
+        : msg);
     }
   }
 
   const chatAgents = (agents ?? []).filter((agent) => !agent.always_on?.enabled);
   const liveAgents = (agents ?? []).filter((agent) => agent.always_on?.enabled);
-  return { label, current, currentId, invocation, alwaysOn, agents, chatAgents, liveAgents, pick, error, setError, refetch };
+  return { label, current, currentId, invocation, alwaysOn, running, agents, chatAgents, liveAgents, pick, error, setError, refetch };
 }
 
 /** The Agent menu's rows, in the chip's dropdown or the phone's sheet. */
 export function ChatAgentMenuRows({ chat }: { chat: ReturnType<typeof useChatAgent> }) {
   const { text } = useTranslation();
-  const { chatAgents, liveAgents, currentId, pick, error } = chat;
-  const row = (agent: Agent) => (
-    <DropdownMenuItem
-      key={agent.id}
-      onSelect={(e) => {
-        e.preventDefault();
-        void pick(agent);
-      }}
-      className={cn(itemCls(false), MENU_ITEM_STATES)}
-    >
-      <AgentAvatar agent={agent} size={16} fit="mark" className="shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{agent.name || agent.id}</span>
-      {agent.id === currentId ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
-    </DropdownMenuItem>
+  const { chatAgents, liveAgents, currentId, running, pick, error } = chat;
+  const runningHint = text(
+    "Stop or wait for the current turn to finish to switch Agent.",
+    "本轮运行中；停止或结束后即可切换 Agent。",
   );
+  const row = (agent: Agent) => {
+    const disabled = running && agent.id !== currentId;
+    return (
+      <DropdownMenuItem
+        key={agent.id}
+        disabled={disabled}
+        title={disabled ? runningHint : undefined}
+        onSelect={(e) => {
+          e.preventDefault();
+          void pick(agent);
+        }}
+        className={cn(itemCls(false), MENU_ITEM_STATES)}
+      >
+        <AgentAvatar agent={agent} size={16} fit="mark" className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{agent.name || agent.id}</span>
+        {agent.id === currentId ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
+      </DropdownMenuItem>
+    );
+  };
 
   return (
     <>
+      {error ? (
+        <div className={cn(MENU_NOTE, MENU_NOTE_ERROR, "shrink-0 pt-1")}>{error}</div>
+      ) : running ? (
+        <div className={cn(MENU_NOTE, "shrink-0 pt-1")}>{runningHint}</div>
+      ) : null}
+      <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1">
         {/* Grouped by the always-on switch, as the Agents page is. */}
         <div className={GROUP_LABEL}>{liveAgents.length ? text("Chat", "对话") : text("Agent", "Agent")}</div>
         {chatAgents.map(row)}
@@ -135,15 +166,15 @@ export function ChatAgentMenuRows({ chat }: { chat: ReturnType<typeof useChatAge
             {liveAgents.map(row)}
           </>
         ) : null}
-        {error ? <div className={cn(MENU_NOTE, MENU_NOTE_ERROR)}>{error}</div> : null}
-        <DropdownMenuSeparator className={MENU_SEPARATOR} />
-        <DropdownMenuItem
-          onSelect={() => navigate("/agents")}
-          className={cn(itemCls(false), MENU_ITEM_STATES)}
-        >
-          <span className="min-w-0 flex-1 truncate">{text("Manage Agents", "管理 Agents")}</span>
-          <span className={CHECK_SLOT_PAD} />
-        </DropdownMenuItem>
+      </div>
+      <DropdownMenuSeparator className={MENU_SEPARATOR} />
+      <DropdownMenuItem
+        onSelect={() => navigate("/agents")}
+        className={cn(itemCls(false), MENU_ITEM_STATES)}
+      >
+        <span className="min-w-0 flex-1 truncate">{text("Manage Agents", "管理 Agents")}</span>
+        <span className={CHECK_SLOT_PAD} />
+      </DropdownMenuItem>
     </>
   );
 }
@@ -152,7 +183,7 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
   const { text } = useTranslation();
   const chat = useChatAgent(() => setOpen(false));
-  const { label, current, currentId, invocation, alwaysOn, setError, refetch } = chat;
+  const { label, current, currentId, invocation, alwaysOn, running, setError, refetch } = chat;
 
   // One top-bar dropdown open at a time (same event as the model chip).
   useEffect(() => {
@@ -161,7 +192,12 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
     return () => window.removeEventListener("topbar-close-menus", close);
   }, []);
 
+  useEffect(() => {
+    if (running) setOpen(false);
+  }, [running]);
+
   function onOpenChange(next: boolean) {
+    if (next && running) return;
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
       closeAllPopovers();
@@ -175,11 +211,13 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
   const tip = (
     <TipBody
       title={text(`Agent: ${label}`, `Agent：${label}`)}
-      detail={invocation?.trial
-        ? text("Draft trial; memory is read-only or off.", "草稿试运行；记忆只读或关闭。")
-        : alwaysOn
-          ? text("Always-on: this conversation wakes on its own. Click to change Agent.", "常驻：这个会话会自己唤醒。点击更换 Agent。")
-          : text("The configuration this conversation runs with. Click to change Agent.", "这个会话使用的配置。点击更换 Agent。")}
+      detail={running
+        ? text("Turn in progress; stop or wait for it to finish before switching Agent.", "本轮运行中，停止或结束后即可切换 Agent。")
+        : invocation?.trial
+          ? text("Draft trial; memory is read-only or off.", "草稿试运行；记忆只读或关闭。")
+          : alwaysOn
+            ? text("Always-on: this conversation wakes on its own. Click to change Agent.", "常驻：这个会话会自己唤醒。点击更换 Agent。")
+            : text("The configuration this conversation runs with. Click to change Agent.", "这个会话使用的配置。点击更换 Agent。")}
     />
   );
 
@@ -190,7 +228,13 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
           <button
             type="button"
             id={id}
-            className={cn(buttonVariants({ variant: "elevated", size: "sm" })) + " runtime-badge agent-badge"}
+            disabled={running}
+            aria-disabled={running || undefined}
+            className={cn(
+              buttonVariants({ variant: "elevated", size: "sm" }),
+              "runtime-badge agent-badge",
+              running && "opacity-50 disabled:pointer-events-auto disabled:cursor-not-allowed",
+            )}
           >
             {/* The slot keeps its width until the list names the Agent. */}
             {currentId ? <AgentAvatar agent={current ?? { id: currentId }} size={16} fit="mark" className="shrink-0" /> : <span className="size-[16px] shrink-0" aria-hidden="true" />}

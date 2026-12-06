@@ -257,21 +257,34 @@ class ProvidersOperations:
             getattr(self, "session_id", None)
         )
         _deny = _deny or None
-        # Tools are ON BY DEFAULT. A bare `runtime.exec(content=...)` with no
-        # `tools=` / `toolset=` gets the FULL toolset, so any function can
-        # search, fetch, run code, and write files without each one having to
-        # opt in (the recurring "function needed a tool but wasn't given one"
-        # bug). Tool-call results live only in the run history — they don't
-        # leak into later prompt context — so handing tools out broadly is
-        # safe. A pure-reasoning / pure-choice call that genuinely wants NO
-        # tools opts out explicitly with `toolset="none"`.
+        # Tools default to ON during an active Worker conversation turn or
+        # Program call (``DEFAULT_TOOLSET = "full"``), so chat turns and
+        # Programs keep full tool access unless they opt out with
+        # ``toolset="none"`` or ``tools=[]``.
+        # Standalone embedded library calls (outside any active Worker turn
+        # or Program entry/site, even if the conversation engine module has
+        # been imported in this process) default to no tools unless
+        # ``toolset=`` or ``tools=`` is explicitly provided.
         DEFAULT_TOOLSET = "full"
         if raw_tools is None:
             preset = policy.get("toolset") if policy else None
             # CallableModel exposes only the supplied callable contract. It
             # cannot execute Runtime's process-wide default tool registry.
-            if preset == "none" or self._call_fn is not None:
-                # Explicit opt-out — reasoning-only call, no tools.
+            standalone_default = False
+            if preset is None and self._call_fn is None:
+                from openprogram.runtime.agent.turns.request import current_turn_request
+                from openprogram.runtime.context.scope import _current_entry, current_site
+                from openprogram.state.store import _current_turn_id
+
+                active_request = current_turn_request.get()
+                in_worker_turn = bool(_current_turn_id.get()) or (
+                    active_request is not None
+                    and not getattr(active_request, "_standalone_scope", False)
+                )
+                in_program = _current_entry.get() is not None or current_site() is not None
+                standalone_default = not (in_worker_turn or in_program)
+            if preset == "none" or self._call_fn is not None or standalone_default:
+                # Explicit opt-out or standalone embedded default — no tools.
                 agent_tools = None
             else:
                 from openprogram.runtime import program_host

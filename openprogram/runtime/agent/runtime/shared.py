@@ -101,6 +101,7 @@ class _ExecCallOptions:
     on_retry: Any = None
     web_search: bool = False
     stream_fn: Any = None
+    on_stream: Any = None
     effort: Optional[str] = None
     execution_kind: str = "agent"
 
@@ -398,6 +399,14 @@ _current_stream_fn: contextvars.ContextVar[Optional[Any]] = contextvars.ContextV
     default=None,
 )
 
+# Per-exec streaming event callback override (``exec(on_stream=...)`` /
+# ``agent(..., on_stream=...)``). Lets callers stream a single call without
+# mutating the shared ``Runtime.on_stream`` attribute.
+_current_on_stream: contextvars.ContextVar[Optional[Any]] = contextvars.ContextVar(
+    "_current_on_stream",
+    default=None,
+)
+
 # Per-call overrides used by the shared AgentSession/provider path. They stay
 # in ContextVars so llm() never mutates the ambient Runtime's session defaults.
 _current_effort: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
@@ -639,12 +648,14 @@ def _assistant_text(message) -> str:
     return "".join(out)
 
 
-async def _invoke_adapted_executor(_exec, args: dict, signal):
+async def _invoke_adapted_executor(
+    _exec, args: dict, signal, *, allow_dict_fallback: bool = True
+):
     """Call an OpenProgram tool executor with the pi-agent (args, signal) pair.
 
-    Retries the single-dict form only when the signature (or a bind-layer
-    TypeError) says ``**args`` is the wrong calling convention — not when
-    the function body itself raises TypeError.
+    Retries the single-dict form for legacy spec+executor tools when ``**args``
+    is the wrong calling convention. Plain Python callable tools disable that
+    fallback so signature/argument mismatches raise ``TypeError`` directly.
     """
     kwargs = dict(args or {})
     extra = {}
@@ -663,10 +674,28 @@ async def _invoke_adapted_executor(_exec, args: dict, signal):
 
     use_kwargs = True
     if sig is not None:
-        try:
-            sig.bind(**kwargs)
-        except TypeError:
-            use_kwargs = False
+        if allow_dict_fallback:
+            try:
+                sig.bind(**kwargs)
+            except TypeError:
+                use_kwargs = False
+        else:
+            try:
+                sig.bind(**kwargs)
+            except TypeError as exc:
+                from openprogram.runtime.agent.tool_schema import _CALLABLE_EXCLUDED_PARAMS
+
+                fn_name = getattr(_exec, "__name__", repr(_exec))
+                public_sig = sig.replace(
+                    parameters=[
+                        p
+                        for k, p in sig.parameters.items()
+                        if k not in _CALLABLE_EXCLUDED_PARAMS
+                    ]
+                )
+                raise TypeError(
+                    f"Arguments do not match {fn_name}{public_sig}: {exc}"
+                ) from exc
 
     async def _call(use_kw: bool):
         if inspect.iscoroutinefunction(_exec):
@@ -679,7 +708,7 @@ async def _invoke_adapted_executor(_exec, args: dict, signal):
             return await asyncio.to_thread(lambda: _exec(args, **extra))
         return await asyncio.to_thread(lambda: _exec(args))
 
-    if sig is not None:
+    if sig is not None or not allow_dict_fallback:
         return await _call(use_kwargs)
     try:
         return await _call(True)
@@ -704,6 +733,7 @@ def _adapt_tools(raw_tools: list) -> list:
       - a native ``AgentTool``
       - ``{"spec": {...}, "execute": callable}``
       - object with ``.spec`` and ``.execute``
+      - a plain Python callable (function or bound method)
       - a plain spec dict (``{"name": ..., "parameters": ...}``) — **requires**
         an accompanying executor, else we refuse
 
@@ -729,6 +759,7 @@ def _adapt_tools(raw_tools: list) -> list:
         if isinstance(entry, AgentTool):
             adapted.append(entry)
             continue
+        allow_dict_fallback = True
         if isinstance(entry, dict) and "spec" in entry and "execute" in entry:
             spec, executor = entry["spec"], entry["execute"]
         elif hasattr(entry, "spec") and hasattr(entry, "execute"):
@@ -738,15 +769,28 @@ def _adapt_tools(raw_tools: list) -> list:
                 f"Tool {entry.get('name')!r} has no executor. "
                 "Pass {'spec':..., 'execute':...} or an object with .spec/.execute."
             )
+        elif callable(entry):
+            from openprogram.runtime.agent.tool_schema import callable_to_tool_spec
+
+            spec, executor = callable_to_tool_spec(entry), entry
+            allow_dict_fallback = False
         else:
             raise TypeError(f"Cannot adapt tool entry: {entry!r}")
 
         captured_executor = executor
+        captured_allow_dict_fallback = allow_dict_fallback
 
         async def _run(
-            tool_call_id: str, args: dict, signal, update_cb, _exec=captured_executor
+            tool_call_id: str,
+            args: dict,
+            signal,
+            update_cb,
+            _exec=captured_executor,
+            _allow_dict_fallback=captured_allow_dict_fallback,
         ) -> "AgentToolResult":
-            result = await _invoke_adapted_executor(_exec, args, signal)
+            result = await _invoke_adapted_executor(
+                _exec, args, signal, allow_dict_fallback=_allow_dict_fallback
+            )
 
             if isinstance(result, str):
                 text = result

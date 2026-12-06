@@ -70,7 +70,10 @@ def model_reply(prompt: str) -> str:
     from openprogram.runtime.agent.runtime.factory import create_runtime
     runtime = create_runtime()
     try:
-        return str(runtime.exec(content=[{"type": "text", "text": prompt}]) or "")
+        return str(
+            runtime.exec(content=[{"type": "text", "text": prompt}], toolset="none")
+            or ""
+        )
     finally:
         close = getattr(runtime, "close", None)
         if close:

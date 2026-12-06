@@ -1,0 +1,315 @@
+"""JSON Schema generation from Python function signatures and docstrings."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+import inspect
+import re
+from types import UnionType
+from typing import Any, Callable, Literal, Optional, Union, get_args, get_origin, get_type_hints
+
+_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_DOC_ARG_RE = re.compile(r"^\s*(\w+)\s*:\s*(.+)$")
+_PRIMITIVE_TYPES = {
+    str: "string",
+    int: "integer",
+    float: "number",
+    bool: "boolean",
+}
+_PROGRAM_EXCLUDED_PARAMS = frozenset({"on_update", "cancel", "signal", "ctx", "context"})
+_CALLABLE_EXCLUDED_PARAMS = frozenset({"signal", "cancel"})
+
+
+def _parse_docstring(doc: str) -> tuple[str, dict[str, str]]:
+    """Return ``(description, {arg_name: arg_doc})`` from a docstring.
+
+    ``description`` is the first paragraph. Argument docs come from a
+    Google-style ``Args:`` / ``Arguments:`` / ``Parameters:`` section.
+    Other sections (``Returns:``, ``Raises:``, etc.) are ignored.
+    """
+    if not doc:
+        return "", {}
+    lines = inspect.cleandoc(doc).split("\n")
+    desc_lines: list[str] = []
+    args: dict[str, str] = {}
+    in_args = False
+    desc_done = False  # flips after first blank line — preserves rest
+    current_arg: Optional[str] = None
+    for line in lines:
+        stripped = line.strip()
+        if stripped.lower() in ("args:", "arguments:", "parameters:"):
+            in_args = True
+            current_arg = None
+            desc_done = True
+            continue
+        if in_args and stripped.lower() in (
+            "returns:",
+            "return:",
+            "raises:",
+            "yields:",
+            "examples:",
+        ):
+            in_args = False
+            current_arg = None
+            continue
+        if in_args:
+            match = _DOC_ARG_RE.match(line)
+            if match:
+                current_arg = match.group(1)
+                args[current_arg] = match.group(2).strip()
+            elif current_arg and stripped:
+                args[current_arg] += " " + stripped
+            continue
+        if desc_done:
+            continue
+        if stripped:
+            desc_lines.append(stripped)
+        elif desc_lines:
+            # First blank line ends the short-description paragraph
+            # while we keep scanning for an Args: section later.
+            desc_done = True
+    return " ".join(desc_lines).strip(), args
+
+
+def _has_object_type(schema: dict[str, Any]) -> bool:
+    t = schema.get("type")
+    return t == "object" or (isinstance(t, list) and "object" in t)
+
+
+def _holds_object(schema: dict[str, Any]) -> bool:
+    """An object with declared fields, or an array of such objects.
+
+    Free-form mappings are accepted as a type list and keep that form.
+    """
+    def declared(node: dict[str, Any]) -> bool:
+        return _has_object_type(node) and (
+            "properties" in node or node.get("additionalProperties") is False
+        )
+
+    if declared(schema):
+        return True
+    t = schema.get("type")
+    items = schema.get("items")
+    return (
+        (t == "array" or (isinstance(t, list) and "array" in t))
+        and isinstance(items, dict)
+        and declared(items)
+    )
+
+
+def _allow_null(schema: dict[str, Any]) -> dict[str, Any]:
+    """Widen a JSON schema so it also accepts ``null`` (idempotent)."""
+    if not schema:
+        return schema
+    out = dict(schema)
+    t = out.get("type")
+    if t is None:
+        if "oneOf" in out:
+            variants = list(out["oneOf"])
+            if not any(isinstance(v, dict) and v.get("type") == "null" for v in variants):
+                variants.append({"type": "null"})
+            out["oneOf"] = variants
+        elif "anyOf" in out:
+            variants = list(out["anyOf"])
+            if not any(isinstance(v, dict) and v.get("type") == "null" for v in variants):
+                variants.append({"type": "null"})
+            out["anyOf"] = variants
+        elif "enum" in out:
+            if None not in out["enum"]:
+                out["enum"] = [*out["enum"], None]
+        return out
+    if t == "null" or (isinstance(t, list) and "null" in t):
+        return out
+    if _holds_object(out):
+        # Codex rejects a type list with "null" on declared objects / arrays of objects;
+        # the same choice spelled as anyOf is accepted.
+        description = out.pop("description", None)
+        widened: dict[str, Any] = {"anyOf": [out, {"type": "null"}]}
+        if description is not None:
+            widened["description"] = description
+        return widened
+    out["type"] = [*t, "null"] if isinstance(t, list) else [t, "null"]
+    return out
+
+
+def _python_type_to_json_schema(tp: Any, *, preserve_null: bool = False) -> dict[str, Any]:
+    """Best-effort conversion from a Python type annotation to JSON Schema.
+
+    Handles primitives, ``Optional`` / ``Union`` / ``X | None``, ``list[X]``,
+    ``tuple[X, ...]``, ``dict`` / ``Mapping``, and ``Literal[...]``.
+    Mapping values always preserve declared null unions recursively.
+    Exotic annotations fall back to ``{}`` (free-form value).
+    """
+    if tp is None or tp is type(None):
+        return {"type": "null"}
+    if tp in _PRIMITIVE_TYPES:
+        return {"type": _PRIMITIVE_TYPES[tp]}
+
+    origin = get_origin(tp)
+    args = get_args(tp)
+
+    if origin in (Union, UnionType):
+        non_none = [a for a in args if a is not type(None)]
+        if not non_none:
+            return {"type": "null"}
+        if len(non_none) == 1:
+            value = _python_type_to_json_schema(non_none[0], preserve_null=preserve_null)
+        else:
+            value = {
+                "oneOf": [
+                    _python_type_to_json_schema(a, preserve_null=preserve_null)
+                    for a in non_none
+                ]
+            }
+        return _allow_null(value) if preserve_null and type(None) in args else value
+
+    if origin in (list, tuple):
+        if args:
+            return {
+                "type": "array",
+                "items": _python_type_to_json_schema(args[0], preserve_null=preserve_null),
+            }
+        return {"type": "array"}
+
+    if tp in (dict, Mapping) or origin in (dict, Mapping):
+        values = _python_type_to_json_schema(args[1], preserve_null=True) if len(args) > 1 else True
+        return {"type": "object", "additionalProperties": values}
+
+    if origin is Literal:
+        return {"enum": list(args)}
+
+    return {}
+
+
+def _close_objects(schema: Any) -> Any:
+    """Close declared object fields while retaining dynamic mapping schemas."""
+    if not isinstance(schema, dict):
+        return schema
+    out = dict(schema)
+    if isinstance(out.get("properties"), dict):
+        out["properties"] = {k: _close_objects(v) for k, v in out["properties"].items()}
+    if isinstance(out.get("items"), dict):
+        out["items"] = _close_objects(out["items"])
+    if isinstance(out.get("additionalProperties"), dict):
+        out["additionalProperties"] = _close_objects(out["additionalProperties"])
+    for key in ("oneOf", "anyOf", "allOf"):
+        if isinstance(out.get(key), list):
+            out[key] = [_close_objects(v) for v in out[key]]
+    if _has_object_type(out) and "additionalProperties" not in out:
+        out["additionalProperties"] = "properties" not in out
+    return out
+
+
+def _widen_optionals_to_null(params: Any) -> Any:
+    """Widen every optional property in an object schema so it accepts ``null``.
+
+    Also closes nested declared-field objects while preserving anonymous and
+    typed mappings. Idempotent; leaves non-object / malformed schemas untouched.
+    """
+    if not isinstance(params, dict):
+        return params
+    props = params.get("properties")
+    if not isinstance(props, dict):
+        return params
+    required = set(params.get("required") or [])
+    out = dict(params)
+    out["properties"] = {
+        name: _close_objects(
+            sch if name in required or not isinstance(sch, dict) else _allow_null(sch)
+        )
+        for name, sch in props.items()
+    }
+    return out
+
+
+def _build_parameters_schema(
+    fn: Callable[..., Any],
+    *,
+    excluded_params: frozenset[str] = _PROGRAM_EXCLUDED_PARAMS,
+    preserve_null: bool = False,
+    widen_none_default: bool = False,
+    reject_varargs: bool = False,
+    additional_properties: bool | None = None,
+) -> dict[str, Any]:
+    """Inspect ``fn``'s signature and docstring to build a ``parameters`` schema."""
+    fn_name = getattr(fn, "__name__", repr(fn))
+    sig = inspect.signature(fn)
+    _, arg_docs = _parse_docstring(getattr(fn, "__doc__", None) or "")
+    try:
+        resolved_hints = get_type_hints(fn)
+    except Exception:
+        resolved_hints = {}
+
+    properties: dict[str, dict[str, Any]] = {}
+    required: list[str] = []
+
+    for name, param in sig.parameters.items():
+        if name in excluded_params:
+            continue
+        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+            if reject_varargs:
+                raise ValueError(
+                    f"Plain callable tool {fn_name!r} uses unsupported *{name} parameter; "
+                    "declare explicit parameters"
+                )
+            continue
+
+        ann = resolved_hints.get(name)
+        if ann is None and param.annotation is not inspect.Parameter.empty:
+            ann = param.annotation
+        schema = (
+            _python_type_to_json_schema(ann, preserve_null=preserve_null)
+            if ann is not None
+            else {}
+        )
+        if widen_none_default and param.default is None and schema:
+            schema = _allow_null(schema)
+        if name in arg_docs:
+            schema["description"] = arg_docs[name]
+        properties[name] = schema
+        if param.default is inspect.Parameter.empty:
+            required.append(name)
+
+    parameters: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+    }
+    if additional_properties is not None:
+        parameters["additionalProperties"] = additional_properties
+    if required:
+        parameters["required"] = required
+    return parameters
+
+
+def callable_to_tool_spec(fn: Callable[..., Any]) -> dict[str, Any]:
+    """Build an OpenProgram tool spec dict from a plain Python callable."""
+    name = getattr(fn, "__name__", "")
+    if not name or name == "<lambda>" or not _TOOL_NAME_RE.fullmatch(name):
+        raise ValueError(
+            "Plain callable tool must have a valid function name matching "
+            f"[A-Za-z0-9_-]{{1,64}}, got {name!r}"
+        )
+    description, _ = _parse_docstring(getattr(fn, "__doc__", None) or "")
+    parameters = _build_parameters_schema(
+        fn,
+        excluded_params=_CALLABLE_EXCLUDED_PARAMS,
+        preserve_null=True,
+        widen_none_default=True,
+        reject_varargs=True,
+        additional_properties=False,
+    )
+    return {"name": name, "description": description, "parameters": parameters}
+
+
+__all__ = [
+    "_CALLABLE_EXCLUDED_PARAMS",
+    "_PROGRAM_EXCLUDED_PARAMS",
+    "_allow_null",
+    "_build_parameters_schema",
+    "_close_objects",
+    "_has_object_type",
+    "_holds_object",
+    "_parse_docstring",
+    "_python_type_to_json_schema",
+    "_widen_optionals_to_null",
+    "callable_to_tool_spec",
+]

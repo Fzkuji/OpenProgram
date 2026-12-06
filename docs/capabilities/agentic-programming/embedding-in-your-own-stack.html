@@ -1,62 +1,110 @@
-<title>Embedding in your own stack</title>
-<meta name="description" content="Use Agent and Runtime as a Python library inside an existing application.">
-<h1>Embedding in your own stack</h1>
-<p>A library call starts neither the Web UI nor the terminal UI, and does not replace the installed product.</p>
-<h2>Host Runtime</h2>
-<pre translate="no" tabindex="0"><code>from openprogram import Agent, Runtime
+<title>Build software with the OpenProgram SDK</title>
+<meta name="description" content="Embed Agent, Context, Runtime, tools and the Worker client in standalone Python software and CLIs.">
+<h1>Build software with the OpenProgram SDK</h1>
+<p>Use <code translate="no">openprogram</code> as a Python library inside any web backend, CLI, desktop service or script. A library call starts neither the Web UI nor the terminal UI, and leaves the installed product untouched.</p>
 
+<h2>Unified public imports</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Import</th><th scope="col">Role</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">from openprogram import Agent, Context, Runtime, create_runtime</code></th><td>In-process model calls, explicit context blocks and provider resolution</td></tr>
+<tr><th scope="row"><code translate="no">from openprogram import JsonSchemaOutput, StructuredOutputError, LLMError</code></th><td>Validated JSON Schema output and structured transport/validation errors</td></tr>
+<tr><th scope="row"><code translate="no">from openprogram import CancelledError, check_cancelled, step, script_roles</code></th><td>Cooperative cancellation, step helper (checkpoints inside a Worker/Program run; in standalone scripts it runs the function directly without writing to disk) and deterministic role-script tests</td></tr>
+<tr><th scope="row"><code translate="no">from openprogram.interfaces.sdk import OpenProgram, AsyncOpenProgram</code></th><td>Out-of-process client driving a running OpenProgram Worker</td></tr>
+</tbody>
+</table>
 
-def model_call(content, model="host-model", response_format=None):
-    # Replace this offline response with the host's model client.
-    return "Host model response"
+<h2>Reuse your configured models, or bring your own</h2>
+<p>Calling <code translate="no">Agent</code> directly or via <code translate="no">create_runtime()</code> reuses the providers, API keys and sign-ins already configured under <code translate="no">~/.openprogram</code> without running a Worker. Standalone embedded calls receive <strong>no tools by default</strong> (<code translate="no">tools=[]</code> / no default toolset) unless you pass <code translate="no">tools=[...]</code> or opt into <code translate="no">toolset="default"</code> or <code translate="no">toolset="full"</code>.</p>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, JsonSchemaOutput, create_runtime
 
-runtime = Runtime(call=model_call, model="host-model")
+runtime = create_runtime()  # reuses ~/.openprogram providers and keys
+analyst = Agent(instructions="Extract structured action items.", runtime=runtime)
 
-class ReviewAgent(Agent):
-    tools = []
+schema = JsonSchemaOutput(
+    name="summary",
+    schema={
+        "type": "object",
+        "properties": {"items": {"type": "array", "items": {"type": "string"}}},
+        "required": ["items"],
+        "additionalProperties": False,
+    },
+)
 
-    def classify(self, review: str) -&gt; str:
-        """Classify review sentiment."""
-        return self(f"Classify review sentiment:\n{review}")
-
-    def summarize(self, review: str) -&gt; str:
-        """Summarize a review."""
-        sentiment = self.classify(review)
-        return self(f"Summarize this {sentiment} review:\n{review}")
-
-reviewer = ReviewAgent(runtime=runtime)
 try:
-    summary = reviewer.summarize("The service was fast.")
+    result = analyst(
+        "List the action items.",
+        context=Context({"notes": "Ship the CLI by Friday and add smoke tests."}),
+        response_format=schema,
+    )
 finally:
     runtime.close()</code></pre>
-<p class="note">The callback gets content blocks, a model name and an optional response format; this one returns a fixed response and needs no network. Constructing a Runtime makes no model request. The host closes the Runtime it supplies. Agent methods inherit it; Context and function scopes are automatic.</p>
-<h2>Explicit session</h2>
-<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context
-from openprogram.state.store import SessionStore, SessionNodeWriter
+<p class="note">To plug in your own model client or offline stub, pass a <code translate="no">call=</code> callback to <code translate="no">Runtime(call=my_model_call, model="host-model")</code>. Your host owns and closes the <code translate="no">Runtime</code> it creates.</p>
 
+<h2>Plain Python functions as tools, streaming, and tests</h2>
+<p>Pass plain synchronous or <code translate="no">async</code> Python functions directly in <code translate="no">tools=[...]</code>. Parameter types and docstrings become JSON Schema, while OpenProgram's policy chain (<code translate="no">tools_deny</code>, <code translate="no">tools_allow</code>) still applies. Pass <code translate="no">on_stream=</code> per call or on the <code translate="no">Agent</code> to run alongside <code translate="no">runtime.on_stream</code> for live text and tool events without mutating the shared <code translate="no">Runtime</code>.</p>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, script_roles
+
+def lookup_ticket(ticket_id: str) -&gt; dict[str, str]:
+    """Read ticket status by ID.
+
+    Args:
+        ticket_id: Ticket identifier.
+    """
+    return {"id": ticket_id, "status": "open"}
+
+helper = Agent(instructions="Answer using ticket data.", tools=[lookup_ticket])
+reply = helper(
+    "Check ticket T-42",
+    on_stream=lambda event: print(event.get("text", ""), end="") if event.get("type") == "text" else None,
+)
+
+# Deterministic unit test without network calls:
+writer = Agent(instructions="Summarize concisely.", tools=[])
+with script_roles({writer: ["One-line summary"]}) as calls:
+    assert writer("Summarize", context=Context({"draft": "Full text"})) == "One-line summary"
+assert "Full text" in calls[writer][0].text</code></pre>
+
+<h2>Persist traces and embed a full Worker Agent</h2>
+<p>By default, standalone calls without a store use an ephemeral scratch store. To keep persistent DAG traces in your app's own directory, bind an explicit <code translate="no">SessionStore</code> and <code translate="no">SessionNodeWriter</code>. When your software needs a full autonomous Agent with OpenProgram's built-in file, shell, browser and memory tools, drive the Worker through <code translate="no">openprogram.interfaces.sdk</code> instead of mixing Worker state into in-process calls.</p>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context
+from openprogram.interfaces.sdk import OpenProgram
+from openprogram.state.store import SessionNodeWriter, SessionStore, session_scope
+
+# 1. Explicit in-process trace persistence
 store = SessionStore(root_path="/var/lib/myapp/sessions")
 store.create_session("research", agent_id="main")
-writer = SessionNodeWriter(store, "research")
-researcher = Agent(context=Context(store=writer), tools=[])
+researcher = Agent(instructions="Analyze project notes.", tools=[])
 try:
-    first = researcher("List the project requirements.")
-    second = researcher("Review the requirements from the previous call.")
+    with session_scope(store, "research"):
+        first = researcher("List the project requirements.")
+        second = researcher("Review the requirements.", context=Context({"previous": first}))
 finally:
-    store.close()</code></pre>
-<p class="note">Default Agent calls are independent; <code translate="no">Context(store=writer)</code> continues this session. <code translate="no">head_id</code> can select an existing branch tip. The host owns its store and Runtime.</p>
-<h2>Inspect calls</h2>
-<pre translate="no" tabindex="0"><code>from openprogram.state.store import SessionNodeWriter
+    store.close()
 
-for node in SessionNodeWriter(store, "review-42").load():
-    print(node.name, node.caller, node.output)</code></pre>
-<p class="note">To expose a method as a model tool, set <code translate="no">tool=True</code> in <code translate="no">method_options</code>, which supplies <code translate="no">.spec</code> and <code translate="no">.execute</code>. Recording alone grants no tool access.</p>
+# 2. Out-of-process full autonomous Agent via Worker client
+with OpenProgram() as client:
+    turn = client.session().run("Inspect README.md and summarize the CLI.")
+    print(turn.text)</code></pre>
+
+<h2>Expose a CLI and pick the right packaging form</h2>
+<p>When building standalone software with the SDK (for example a FastAPI backend plus a Web UI), add a clean CLI entrypoint alongside your UI so both people and Agents can invoke the exact same operations. Use OpenProgram's host containers only when you specifically need what they provide:</p>
+<table class="stack">
+<thead><tr><th scope="col">Form</th><th scope="col">Best used for</th><th scope="col">Trade-off</th></tr></thead>
+<tbody>
+<tr><th scope="row">Standalone SDK software (+ CLI)</th><td>Full-featured web/desktop/CLI applications using standard frameworks and <code translate="no">openprogram</code> as an embedded AI engine</td><td>You own the server, UI build and process lifecycle; easy for any Agent to invoke via CLI</td></tr>
+<tr><th scope="row">Host-embedded Application (<code translate="no">application.json</code>)</th><td>Tools needing OpenProgram's sandboxed iframe tab, credential isolation, or host capabilities (<code translate="no">audio.record</code>, <code translate="no">speech</code>, project bindings)</td><td>Runs behind the host bridge and per-manifest capability/runner rules</td></tr>
+<tr><th scope="row">Headless Workflow package</th><td>Reusable Python functions exposed directly as Agent tools under <code translate="no">~/.openprogram/programs/</code></td><td>No custom UI; validated and committed via <code translate="no">openprogram programs check</code></td></tr>
+</tbody>
+</table>
+
 <h2>Host hooks</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Hook</th><th scope="col">In</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">set_cancellation_check</code>, <code translate="no">CancelledError</code>, <code translate="no">check_cancelled</code></th><td><code translate="no">openprogram.host.cancellation</code></td></tr>
+<tr><th scope="row"><code translate="no">set_cancellation_check</code>, <code translate="no">CancelledError</code>, <code translate="no">check_cancelled</code></th><td><code translate="no">openprogram.host.cancellation</code> (with <code translate="no">CancelledError</code> and <code translate="no">check_cancelled</code> also on <code translate="no">openprogram</code>)</td></tr>
 <tr><th scope="row"><code translate="no">set_session_id_provider</code> (question routing)</th><td><code translate="no">openprogram.runtime.agent.scopes.state</code></td></tr>
 </tbody>
 </table>
-<p class="note">Import checks: <a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/component/runtime/test_standalone_embed.py"><code translate="no">test_standalone_embed.py</code></a>.</p>
-<p class="next"><a href="../../reference/api/runtime.html">Runtime</a> · <a href="../../reference/api/agent.html">Agent and Context API</a> · <a href="writing-functions/agent.html">Agent calls and methods</a></p>
+<p class="note">Import and isolation checks: <a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/component/runtime/test_standalone_embed.py"><code translate="no">test_standalone_embed.py</code></a>.</p>
+<p class="next"><a href="../../interfaces/sdk.html">Worker Client SDK</a> · <a href="../../reference/api/runtime.html">Runtime</a> · <a href="../../reference/api/agent.html">Agent and Context API</a> · <a href="writing-functions/agent.html">Agent calls and methods</a></p>

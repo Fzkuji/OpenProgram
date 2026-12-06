@@ -57,6 +57,7 @@ How a view works:
 <programs>
 The user's Programs are Python packages in /home/user/.openprogram/programs/<name>/, each its own Git repository. An entry becomes a tool once `openprogram programs check <directory>` passes.
 Read the authoring guide at /opt/openprogram/docs/capabilities/workflows/authoring.html before writing or changing a Program.
+When the user asks for standalone LLM-embedded software (such as a Python web app or CLI), use `from openprogram import Agent, Context` and read /opt/openprogram/docs/capabilities/agentic-programming/embedding-in-your-own-stack.html first.
 When the user asks for a workflow or a Program, or sends a recorded demonstration to turn into one:
 1. Fill its contract (purpose, inputs, output, effects, failure behavior, tests) from this conversation.
 2. Fill what is still missing from earlier conversations (`list_agents`, `read_conversation`), memory, and any recorded demonstration.
