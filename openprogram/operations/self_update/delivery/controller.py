@@ -14,11 +14,11 @@ import sys
 from ..store import SelfUpdateStore
 from ..types import _validate_update_id
 from openprogram.host._platform import runtime_layout as paths
+from openprogram.host.security import http_proxy
 
 MODULE = "openprogram.operations.self_update.control.supervisor"
 _PASSED = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP",
-           "LANG", "LC_ALL", "OPENPROGRAM_PROFILE", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-           "http_proxy", "https_proxy", "no_proxy")
+           "LANG", "LC_ALL", "OPENPROGRAM_PROFILE", *http_proxy.PROXY_ENV_KEYS)
 _DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 # Saved beside the update records with the same private permissions. The
 # controller's own environment stays the short list above, because a service

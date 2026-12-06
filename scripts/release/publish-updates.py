@@ -47,6 +47,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from openprogram.host._platform.runtime_layout import Layout  # noqa: E402
+from openprogram.host.security import http_proxy  # noqa: E402
 from openprogram.operations.self_update.official import channel as channels  # noqa: E402
 from openprogram.operations.self_update.official import publish, signing  # noqa: E402
 from openprogram.operations.self_update.official import shell as shells  # noqa: E402
@@ -163,17 +164,22 @@ class GitHub:
 
     def __init__(self) -> None:
         self.calls = 0
-        self.environment = dict(os.environ)
-        if not self.environment.get("GH_TOKEN"):
-            token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com", "--user", PUBLISH_ACCOUNT],
-                                   capture_output=True, text=True)
+        self._token = os.environ.get("GH_TOKEN", "")
+        if not self._token:
+            token = subprocess.run(
+                ["gh", "auth", "token", "--hostname", "github.com", "--user", PUBLISH_ACCOUNT],
+                capture_output=True, text=True, env=http_proxy.subprocess_proxy_env(),
+            )
             if token.returncode != 0 or not token.stdout.strip():
                 raise Failed(f"gh has no token for {PUBLISH_ACCOUNT}; run gh auth login and sign in as {PUBLISH_ACCOUNT}")
-            self.environment["GH_TOKEN"] = token.stdout.strip()
+            self._token = token.stdout.strip()
+
+    def _env(self) -> dict[str, str]:
+        return {**http_proxy.subprocess_proxy_env(), "GH_TOKEN": self._token}
 
     def api(self, *arguments: str, missing_ok: bool = False) -> dict | None:
         self.calls += 1
-        result = subprocess.run(["gh", "api", *arguments], capture_output=True, text=True, env=self.environment, timeout=3600)
+        result = subprocess.run(["gh", "api", *arguments], capture_output=True, text=True, env=self._env(), timeout=3600)
         if result.returncode != 0:
             if missing_ok and "404" in (result.stderr or result.stdout):
                 return None

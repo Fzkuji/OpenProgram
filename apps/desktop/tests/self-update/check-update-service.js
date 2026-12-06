@@ -1192,8 +1192,9 @@ async function checkFullUpdateFallback(directory) {
       prepare: async (onProgress) => {
         fullCalls.push("prepare");
         if (failPrepare) throw new Error("the download does not match the release's checksum");
-        onProgress(5, 10);
-        onProgress(10, 10);
+        onProgress(5, 10, "downloading");
+        onProgress(10, 10, "downloading");
+        onProgress(10, 10, "staging_app");
         staged = offer;
         return { version: offer.version };
       },
@@ -1213,9 +1214,17 @@ async function checkFullUpdateFallback(directory) {
   });
 
   // The version's own updater fails: the complete newer App comes instead, ready to restart into.
-  const rescued = serviceIn(directory, options({ fullUpdate: fullUpdate() }));
+  const fullPhases = [];
+  const rescued = serviceIn(directory, options({
+    fullUpdate: fullUpdate(),
+    emit: (snapshot) => {
+      if (snapshot.progress?.phase) fullPhases.push(snapshot.progress.phase);
+    },
+  }));
   await rescued.check({ force: true });
   const ready = await rescued.download();
+  assert.ok(fullPhases.includes("downloading"), "reports downloading phase");
+  assert.ok(fullPhases.includes("staging_app"), "reports staging_app phase before ready");
   assert.equal(ready.status, "ready", `the full update stands in (${ready.error})`);
   assert.equal(ready.readyVersion, "1.2.0");
   assert.equal(ready.error, null);

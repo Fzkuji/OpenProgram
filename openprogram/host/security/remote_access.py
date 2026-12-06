@@ -30,9 +30,10 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any, Callable
+
+from openprogram.host.security import http_proxy
 
 #: Home and office networks. A VPN or proxy tunnel (198.18.0.0/15) and Tailscale (100.64.0.0/10) are not
 #: the local network.
@@ -177,10 +178,7 @@ def set_anywhere_configured(on: bool) -> None:
     update_config(mutate)
 
 
-_PROXY_ENV_KEYS = (
-    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
-    "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
-)
+_PROXY_ENV_KEYS = http_proxy.PROXY_ENV_KEYS
 _PROXY_CHECK_SECONDS = 5.0
 
 
@@ -189,26 +187,8 @@ def _proxy_signature(env: dict[str, str]) -> tuple[tuple[str, str], ...]:
 
 
 def child_env() -> dict[str, str]:
-    """The Worker's environment, plus this computer's proxy when the environment names none.
-
-    Go reads a proxy only from ``HTTPS_PROXY`` and friends, and an App-launched Worker has none of
-    them, while a computer behind a proxy (a fake-IP tunnel included) can reach Tailscale only
-    through it. ``urllib.request.getproxies()`` reads the system setting on macOS and Windows.
-    Loopback is never proxied, so the sidecar still reaches the Worker directly.
-    """
-    env = dict(os.environ)
-    if any(env.get(key) for key in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")):
-        return env
-    try:
-        proxies = urllib.request.getproxies()
-    except Exception:  # noqa: BLE001 - a proxy we cannot read is the same as none
-        return env
-    for scheme in ("https", "http"):
-        if proxies.get(scheme):
-            env[f"{scheme.upper()}_PROXY"] = proxies[scheme]
-    if proxies.get("no") and not (env.get("NO_PROXY") or env.get("no_proxy")):
-        env["NO_PROXY"] = proxies["no"]
-    return env
+    """The Worker's environment, plus this computer's live proxy via the shared proxy resolver."""
+    return http_proxy.subprocess_proxy_env()
 
 
 def parse_line(line: str) -> dict[str, Any] | None:

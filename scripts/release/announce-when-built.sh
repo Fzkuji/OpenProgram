@@ -12,6 +12,9 @@
 #
 # Usage: scripts/release/announce-when-built.sh vX.Y.0 <run id>
 set -uo pipefail
+# Do not freeze a transient shell proxy across a multi-day background wait;
+# each poll resolves live OS proxy settings via http_proxy.subprocess_proxy_env().
+unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy
 
 tag="${1:?usage: announce-when-built.sh vX.Y.0 <run id>}"
 run="${2:?usage: announce-when-built.sh vX.Y.0 <run id>}"
@@ -26,9 +29,24 @@ notify() {
   osascript -e "display notification \"$1\" with title \"OpenProgram $tag\"" >/dev/null 2>&1 || true
 }
 
+_gh_run_state() {
+  (cd "$root" && "$python" -B -c "
+import subprocess, sys
+from openprogram.host.security import http_proxy
+run, repo = sys.argv[1], sys.argv[2]
+done = subprocess.run(
+    ['gh', 'run', 'view', run, '-R', repo, '--json', 'status,updatedAt', '--jq', '.status + \" \" + .updatedAt'],
+    capture_output=True, text=True, env=http_proxy.subprocess_proxy_env(),
+)
+if done.returncode != 0:
+    raise SystemExit(done.returncode)
+sys.stdout.write(done.stdout.strip())
+" "$run" "$repository")
+}
+
 refused_at=""
 while test "$(date +%s)" -lt "$deadline"; do
-  state="$(gh run view "$run" -R "$repository" --json status,updatedAt --jq '.status + " " + .updatedAt' 2>/dev/null)" || state=""
+  state="$(_gh_run_state 2>/dev/null)" || state=""
   if test "${state%% *}" = completed && test "$state" != "$refused_at"; then
     status=0
     (cd "$root" && "$python" -B scripts/release/publish-updates.py announce "$tag") || status=$?

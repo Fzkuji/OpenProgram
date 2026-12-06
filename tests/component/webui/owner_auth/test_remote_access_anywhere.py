@@ -201,18 +201,23 @@ def test_a_sidecar_that_exits_reports_an_error_and_stops_answering(sidecar):
 
 
 def test_the_sidecar_goes_online_through_the_system_proxy(monkeypatch, sidecar):
-    """An App-launched Worker has no proxy variables; behind a proxy Tailscale is reachable only through it."""
+    """An App-launched Worker has no proxy variables (or only NO_PROXY); behind a proxy Tailscale routes via it."""
+    from openprogram.host.security import http_proxy
+
     manager, spawned = sidecar
     for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
-                "NO_PROXY", "no_proxy"):
+                "NO_PROXY", "no_proxy", "OPENPROGRAM_PROXY_URL"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(ways.urllib.request, "getproxies",
+    monkeypatch.setattr(http_proxy, "_system_proxies",
                         lambda: {"https": "http://127.0.0.1:7890", "http": "http://127.0.0.1:7890"})
     ways.set_anywhere_configured(True)
     manager.start(18100, _auth().allow_origins)
     env = spawned[0].options["env"]
     assert env["HTTPS_PROXY"] == "http://127.0.0.1:7890" and env["HTTP_PROXY"] == "http://127.0.0.1:7890"
     manager.stop()
+    # Even when NO_PROXY protects localhost, child_env still reads the OS system proxy.
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost,::1")
+    assert ways.child_env()["HTTPS_PROXY"] == "http://127.0.0.1:7890"
     # A proxy the environment already names is kept as it is.
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
     assert ways.child_env()["HTTPS_PROXY"] == "http://proxy.example:3128"
@@ -220,12 +225,14 @@ def test_the_sidecar_goes_online_through_the_system_proxy(monkeypatch, sidecar):
 
 
 def test_sidecar_restarts_when_system_proxy_changes(monkeypatch, sidecar):
+    from openprogram.host.security import http_proxy
+
     manager, spawned = sidecar
     for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
-                "NO_PROXY", "no_proxy"):
+                "NO_PROXY", "no_proxy", "OPENPROGRAM_PROXY_URL"):
         monkeypatch.delenv(key, raising=False)
     proxies = {"https": "http://127.0.0.1:7890", "http": "http://127.0.0.1:7890"}
-    monkeypatch.setattr(ways.urllib.request, "getproxies", lambda: dict(proxies))
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: dict(proxies))
     monkeypatch.setattr(ways, "_PROXY_CHECK_SECONDS", 0.02)
     auth = _auth()
     ways.set_anywhere_configured(True)
@@ -247,12 +254,14 @@ def test_sidecar_restarts_when_system_proxy_changes(monkeypatch, sidecar):
 
 
 def test_stopped_sidecar_does_not_restart_on_proxy_change(monkeypatch, sidecar):
+    from openprogram.host.security import http_proxy
+
     manager, spawned = sidecar
     for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
-                "NO_PROXY", "no_proxy"):
+                "NO_PROXY", "no_proxy", "OPENPROGRAM_PROXY_URL"):
         monkeypatch.delenv(key, raising=False)
     proxies = {"https": "http://127.0.0.1:7890", "http": "http://127.0.0.1:7890"}
-    monkeypatch.setattr(ways.urllib.request, "getproxies", lambda: dict(proxies))
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: dict(proxies))
     monkeypatch.setattr(ways, "_PROXY_CHECK_SECONDS", 0.02)
     ways.set_anywhere_configured(True)
     manager.start(18100, _auth().allow_origins)

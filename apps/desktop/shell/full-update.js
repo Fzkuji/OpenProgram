@@ -27,7 +27,8 @@
 
 const childProcess = require("node:child_process");
 const crypto = require("node:crypto");
-const fs = require("node:fs");
+// Bypass Electron's ASAR fs patch so reading/staging app.asar operates on real files.
+const fs = process.versions.electron ? require("original-fs") : require("node:fs");
 const path = require("node:path");
 const layers = require("./layer");
 const store = require("./store");
@@ -428,14 +429,18 @@ function createFullUpdate({
       // Only the rest is fetched.
       const total = layers.bytesToFetch(objects, wanted);
       let downloaded = 0;
-      onProgress(0, total);
+      onProgress(0, total, total > 0 ? "downloading" : "staging_app");
       const transport = layers.createTransport(fetchImpl, {
-        baseUrl, onBytes: (count) => { downloaded += count; onProgress(Math.min(downloaded, total), total); },
+        baseUrl, onBytes: (count) => {
+          downloaded += count;
+          onProgress(Math.min(downloaded, total), total, "downloading");
+        },
       });
       await layers.fetchObjects(transport, objects, wanted, sizes);
       for (const entry of files) {
         if (entry.chunks.length && !(await objects.join(entry))) throw new Error(`${entry.path} is incomplete`);
       }
+      onProgress(total, total, "staging_app");
 
       const base = stagingRoot(where.target);
       const work = path.join(base, `.work-${pid}`);

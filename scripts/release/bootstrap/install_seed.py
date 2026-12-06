@@ -414,10 +414,13 @@ def import_into_repository(seed: Path, root: Path, manifest: dict) -> None:
              f"refs/heads/release:refs/openprogram/seed/{manifest['version']}", timeout=600)
     _git(git, repository, "update-ref", f"refs/openprogram/version/{manifest['version']}", commit)
     official = f"refs/openprogram/official/{commit}"
-    if _git_text(git, repository, "rev-parse", "--verify", "--quiet", official) is not None:
-        return
     release = _git_text(git, repository, "rev-parse", "--verify", "--quiet", "refs/heads/release^{commit}")
     local = _git_text(git, repository, "rev-parse", "--verify", "--quiet", "refs/heads/local^{commit}")
+    existing = _git_text(git, repository, "rev-parse", "--verify", "--quiet", f"{official}^{{commit}}")
+    if existing is not None:
+        if local is None or local == release or local == commit:
+            _git(git, repository, "update-ref", "refs/heads/local", existing)
+        return
     tree = _git_text(git, repository, "rev-parse", f"{commit}^{{tree}}")
     when = _git_text(git, repository, "log", "-1", "--format=%cI", commit)
     if tree is None or when is None:
@@ -434,7 +437,7 @@ def import_into_repository(seed: Path, root: Path, manifest: dict) -> None:
         raise SeedError("the seed's code could not be added to the official line")
     _git(git, repository, "update-ref", official, created)
     _git(git, repository, "update-ref", "refs/heads/release", created)
-    if local is None or local == release:
+    if local is None or local == release or local == commit:
         _git(git, repository, "update-ref", "refs/heads/local", created)
 
 

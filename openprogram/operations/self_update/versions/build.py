@@ -29,6 +29,7 @@ import tomllib
 from openprogram.operations.self_update.delivery.activation import COMPONENTS, component_of
 
 from openprogram.host._platform import runtime_layout as paths
+from openprogram.host.security import http_proxy
 from . import store
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.host._platform import filesystem
@@ -55,8 +56,7 @@ REFERENCE_SOURCES = (
 # build cannot read the owner's API keys.
 _PASSED_THROUGH = (
     "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT",
-    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    *http_proxy.PROXY_ENV_KEYS,
     "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "UV_NATIVE_TLS",
     "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "OPENSSL_DIR", "OPENSSL_STATIC", "MACOSX_DEPLOYMENT_TARGET",
 )
@@ -99,7 +99,9 @@ class BuildResult:
 def _base_environment(layout: Layout) -> dict[str, str]:
     home = layout.toolchain / "build-home"
     home.mkdir(parents=True, exist_ok=True)
-    environment = {name: os.environ[name] for name in _PASSED_THROUGH if name in os.environ}
+    environment = http_proxy.subprocess_proxy_env(
+        {name: os.environ[name] for name in _PASSED_THROUGH if name in os.environ}
+    )
     # The build's own profile, all of it: Windows tools keep caches under
     # LOCALAPPDATA and APPDATA, and without them PowerShell writes its module
     # cache to Microsoft\Windows\PowerShell under the working directory, the

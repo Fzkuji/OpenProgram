@@ -31,6 +31,7 @@ import sys
 import time
 from typing import Callable
 
+from openprogram.host.security import http_proxy
 from openprogram.operations.self_update.store import SelfUpdateStore
 from openprogram.operations.self_update.types import (
     ConcurrentUpdateError,
@@ -55,8 +56,7 @@ _FILES_LIMIT = 100
 # a profile in particular, is left behind.
 _CONTROLLER_ENVIRONMENT = (
     "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "SSH_AUTH_SOCK",
-    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
-    "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+    *http_proxy.PROXY_ENV_KEYS,
     "OPENPROGRAM_UV_BIN",
 )
 _EXTRA_PATH = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")

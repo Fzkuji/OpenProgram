@@ -20,7 +20,8 @@
 // when a version's updater is broken.
 
 const crypto = require("node:crypto");
-const fs = require("node:fs");
+// Bypass Electron's ASAR fs patch so app.asar objects are hashed/stored as raw bytes.
+const fs = process.versions.electron ? require("original-fs") : require("node:fs");
 const path = require("node:path");
 const zlib = require("node:zlib");
 

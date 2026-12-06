@@ -257,3 +257,77 @@ def test_wildcard_bypass_beats_system_and_override(proxy_env):
     proxy_env.setenv("OPENPROGRAM_PROXY_URL", "http://127.0.0.1:7898")
     proxy_env.setattr(urllib.request, "getproxies_macosx_sysconf", lambda: {"https": "http://127.0.0.1:7897"}, raising=False)
     assert get_proxy_mounts() is None
+
+
+def test_subprocess_proxy_env_follows_system_proxy_even_with_no_proxy(proxy_env):
+    from openprogram.host.security import http_proxy
+
+    proxy_env.setenv("NO_PROXY", "127.0.0.1,localhost,::1")
+    proxy_env.setattr(http_proxy, "_system_proxies", lambda: {"https": "http://127.0.0.1:7897", "http": "http://127.0.0.1:7897"})
+    env = http_proxy.subprocess_proxy_env()
+    assert env["HTTPS_PROXY"] == "http://127.0.0.1:7897"
+    assert env["HTTP_PROXY"] == "http://127.0.0.1:7897"
+    assert env["NO_PROXY"] == "127.0.0.1,localhost,::1"
+
+
+def test_subprocess_proxy_env_override_and_bypasses(proxy_env):
+    from openprogram.host.security import http_proxy
+
+    proxy_env.setenv("NO_PROXY", "example.com")
+    proxy_env.setenv("OPENPROGRAM_PROXY_URL", "socks5://10.0.0.1:1080")
+    proxy_env.setattr(http_proxy, "_system_proxies", lambda: {"https": "http://127.0.0.1:7897"})
+    env = http_proxy.subprocess_proxy_env()
+    assert env["HTTPS_PROXY"] == "socks5://10.0.0.1:1080"
+    assert env["HTTP_PROXY"] == "socks5://10.0.0.1:1080"
+    assert env["ALL_PROXY"] == "socks5://10.0.0.1:1080"
+    assert env["NO_PROXY"] == "example.com,localhost,127.0.0.1,::1"
+
+
+def test_subprocess_proxy_env_wildcard_clears_proxy_vars(proxy_env):
+    from openprogram.host.security import http_proxy
+
+    proxy_env.setenv("NO_PROXY", "*")
+    proxy_env.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")
+    proxy_env.setattr(http_proxy, "_system_proxies", lambda: {"https": "http://127.0.0.1:7897"})
+    env = http_proxy.subprocess_proxy_env()
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        assert key not in env
+
+
+def test_subprocess_proxy_env_explicit_suppresses_system_and_socks_fallback(proxy_env):
+    from openprogram.host.security import http_proxy
+
+    proxy_env.setenv("HTTPS_PROXY", "http://127.0.0.1:7898")
+    proxy_env.setattr(http_proxy, "_system_proxies", lambda: {"https": "http://127.0.0.1:7897", "http": "http://127.0.0.1:7897"})
+    env = http_proxy.subprocess_proxy_env()
+    assert env["HTTPS_PROXY"] == "http://127.0.0.1:7898"
+    assert "HTTP_PROXY" not in env
+
+    proxy_env.delenv("HTTPS_PROXY")
+    proxy_env.setattr(http_proxy, "_system_proxies", lambda: {"socks": "socks5://127.0.0.1:7891"})
+    socks_env = http_proxy.subprocess_proxy_env()
+    assert socks_env["ALL_PROXY"] == "socks5://127.0.0.1:7891"
+    assert "HTTPS_PROXY" not in socks_env
+
+
+def test_get_proxy_mounts_falls_back_to_socks_only_system_proxy(proxy_env):
+    from openprogram.host.security import http_proxy
+
+    proxy_env.setenv("NO_PROXY", "127.0.0.1,localhost")
+    proxy_env.setattr(http_proxy, "_system_proxies", lambda: {"socks": "socks5://127.0.0.1:7891"})
+    mounts = get_proxy_mounts()
+    assert mounts["all://"] == "socks5://127.0.0.1:7891"
+    assert mounts["all://localhost"] is None
+
+
+def test_self_update_build_env_follows_system_proxy(proxy_env, tmp_path):
+    from openprogram.host._platform.runtime_layout import Layout
+    from openprogram.host.security import http_proxy
+    from openprogram.operations.self_update.versions import build
+
+    proxy_env.setenv("NO_PROXY", "127.0.0.1,localhost")
+    proxy_env.setattr(http_proxy, "_system_proxies", lambda: {"https": "http://127.0.0.1:7897"})
+    layout = Layout(tmp_path / "runtime")
+    env = build._base_environment(layout)
+    assert env["HTTPS_PROXY"] == "http://127.0.0.1:7897"
+    assert env["NO_PROXY"] == "127.0.0.1,localhost"

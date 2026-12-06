@@ -36,12 +36,12 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
 from typing import Optional
 from urllib.parse import urljoin, urlparse
-import urllib.request
 
-from openprogram.host.security import safe_http
+from openprogram.host.security import http_proxy, safe_http
 from openprogram.operations import project_site
 from openprogram.host.security.url_policy import URLPolicyError
 
@@ -59,6 +59,10 @@ VIA_REDIRECT = "github-redirect"
 VIA_UPDATE_SOURCE = "update-source"
 DOWNLOAD_ATTEMPTS = 4
 _SMALL_FILE_BYTES = 2 * 1024 * 1024
+_CURL_CONNECT_TIMEOUT = "15"
+_CURL_MAX_TIME = "30"
+_CURL_ATTEMPTS = 3
+_RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
 _REDIRECTS = {301, 302, 303, 307, 308}
 _VERSION_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
 _RELEASE_PAGE = re.compile(r"/releases/tag/(v\d+\.\d+\.\d+(?:\.\d+)?)/?$")
@@ -82,24 +86,8 @@ def _release_url(owner: str, repo: str) -> str:
 
 
 def _curl_environment() -> dict[str, str]:
-    """Curl's environment, with the system proxy when no variable names one.
-
-    Curl reads proxy variables only, while macOS and Windows keep the proxy in
-    system settings, so a user behind one would otherwise reach the API here
-    and fail on the download.
-    """
-    environment = dict(os.environ)
-    if any(environment.get(name) for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")):
-        return environment
-    try:
-        proxies = urllib.request.getproxies()
-    except Exception:
-        return environment
-    if proxies.get("https"):
-        environment["HTTPS_PROXY"] = proxies["https"]
-    if proxies.get("http"):
-        environment["http_proxy"] = proxies["http"]
-    return environment
+    """Curl's environment, resolving OS system proxy via the shared proxy resolver."""
+    return http_proxy.subprocess_proxy_env()
 
 
 def _curl_api_read(url: str) -> tuple[Optional[dict], Optional[int]]:
@@ -112,8 +100,8 @@ def _curl_api_read(url: str) -> tuple[Optional[dict], Optional[int]]:
                 "--tlsv1.2",
                 "--silent",
                 "--show-error",
-                "--connect-timeout", "5",
-                "--max-time", "10",
+                "--connect-timeout", _CURL_CONNECT_TIMEOUT,
+                "--max-time", "20",
                 "--header", "User-Agent: openprogram-updater",
                 "--header", "Accept: application/vnd.github+json",
                 "--write-out", "\n%{http_code}",
@@ -121,7 +109,7 @@ def _curl_api_read(url: str) -> tuple[Optional[dict], Optional[int]]:
             ],
             capture_output=True,
             check=False,
-            timeout=12,
+            timeout=25,
             env=_curl_environment(),
         )
         if completed.returncode != 0 or len(completed.stdout) > _SMALL_FILE_BYTES:
@@ -349,8 +337,8 @@ def _curl_once(url: str, *, probe: bool = False) -> Optional[tuple[int, Optional
                 "--tlsv1.2",
                 "--silent",
                 "--show-error",
-                "--connect-timeout", "5",
-                "--max-time", "15",
+                "--connect-timeout", _CURL_CONNECT_TIMEOUT,
+                "--max-time", _CURL_MAX_TIME,
                 "--max-filesize", str(_SMALL_FILE_BYTES),
                 *(("--range", "0-0") if probe else ()),
                 "--dump-header", "-",
@@ -359,7 +347,7 @@ def _curl_once(url: str, *, probe: bool = False) -> Optional[tuple[int, Optional
             ],
             capture_output=True,
             check=False,
-            timeout=17,
+            timeout=35,
             env=_curl_environment(),
         )
         if completed.returncode != 0 and not probe:
@@ -386,6 +374,24 @@ def _curl_once(url: str, *, probe: bool = False) -> Optional[tuple[int, Optional
             Path(body_path).unlink(missing_ok=True)
 
 
+def _curl_with_retry(
+    url: str,
+    *,
+    probe: bool = False,
+    attempts: int = _CURL_ATTEMPTS,
+) -> Optional[tuple[int, Optional[str], bytes]]:
+    """Retry transient curl connection timeouts/drops and 5xx/429 responses."""
+    last: Optional[tuple[int, Optional[str], bytes]] = None
+    for attempt in range(max(1, attempts)):
+        answer = _curl_once(url, probe=probe)
+        if answer is not None and answer[0] not in _RETRYABLE_STATUSES:
+            return answer
+        last = answer
+        if attempt + 1 < attempts:
+            time.sleep(attempt + 1)
+    return last
+
+
 def _curl_release_bytes(initial_url: str) -> Optional[bytes]:
     """Download a small Release file while validating every redirect hop."""
     try:
@@ -393,7 +399,7 @@ def _curl_release_bytes(initial_url: str) -> Optional[bytes]:
     except ValueError:
         return None
     for _ in range(6):
-        answer = _curl_once(current)
+        answer = _curl_with_retry(current)
         if answer is None:
             return None
         status, location, content = answer
@@ -421,7 +427,7 @@ def release_file(initial_url: str) -> Optional[bytes]:
     except ValueError as exc:
         raise DownloadFailed(f"{initial_url} is not a release address", permanent=True) from exc
     for _ in range(6):
-        answer = _curl_once(current)
+        answer = _curl_with_retry(current)
         if answer is None:
             raise DownloadFailed(f"{initial_url} could not be read")
         status, location, content = answer
@@ -480,7 +486,7 @@ def _final_download_url(url: str, name: str) -> str:
     except ValueError as exc:
         raise DownloadFailed(f"{name} is at an address this update does not trust", permanent=True) from exc
     for _ in range(6):
-        answer = _curl_once(current, probe=True)
+        answer = _curl_with_retry(current, probe=True)
         if answer is None:
             raise DownloadFailed(f"{name} could not be reached")
         status, location, _content = answer

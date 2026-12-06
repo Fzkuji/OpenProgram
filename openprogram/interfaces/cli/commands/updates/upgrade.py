@@ -238,21 +238,22 @@ def run_managed_release_upgrade(
                 installer_path = temporary.name
             if installer_name.endswith(".sh"):
                 os.chmod(installer_path, 0o700)
+            from openprogram.host.security import http_proxy
+
             allowed_environment = {
                 "PATH", "HOME", "TMPDIR", "TMP", "TEMP",
                 "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SystemRoot",
                 "SYSTEMROOT", "WINDIR", "ComSpec", "COMSPEC", "PATHEXT",
                 "LANG", "LC_ALL", "LC_CTYPE",
-                "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
-                "https_proxy", "http_proxy", "all_proxy", "no_proxy",
+                *http_proxy.PROXY_ENV_KEYS,
                 "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
                 "XDG_STATE_HOME", "OPENPROGRAM_STATE_DIR", "OPENPROGRAM_BIN_DIR",
             }
-            env = {
+            env = http_proxy.subprocess_proxy_env({
                 key: value
                 for key, value in os.environ.items()
                 if key in allowed_environment
-            }
+            })
             env["OPENPROGRAM_VERSION"] = target
             env["OPENPROGRAM_REPOSITORY"] = repository
             command = environment.release_installer_command(installer_path)

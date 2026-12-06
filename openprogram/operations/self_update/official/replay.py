@@ -38,7 +38,7 @@ from openprogram.host._platform.runtime_layout import Layout
 
 from . import assemble
 from .assemble import Plan
-from .repository import LOCAL_REF, ReleaseError, git, git_output
+from .repository import LOCAL_REF, OFFICIAL_REFS, ReleaseError, contains, git, git_output
 
 MAX_DROP_RETRIES = 5
 ACTIVATED = "activated"
@@ -111,19 +111,38 @@ class _Picked:
     tip: str  # The worktree's commit once this one is on it.
 
 
+def _seed_bridge_base(layout: Layout, release_commit: str) -> str | None:
+    """When ``local`` was left on a disconnected seed commit, return its ancestor mapped onto the official line."""
+    for candidate in git_output(layout.repo, "rev-list", "--first-parent", LOCAL_REF).splitlines():
+        mapped = git(layout.repo, "rev-parse", "--verify", "--quiet", f"{OFFICIAL_REFS}{candidate}^{{commit}}")
+        if mapped.returncode == 0 and contains(layout, mapped.stdout.strip(), release_commit):
+            return candidate
+    return None
+
+
 def own_commits(layout: Layout, release_commit: str) -> list[OwnCommit]:
     """Commits on ``local`` the release lacks, oldest first."""
-    if git(layout.repo, "merge-base", release_commit, LOCAL_REF).returncode != 0:
-        raise ReleaseError("this installation has no history in common with the official line")
+    base = release_commit
+    if not contains(layout, release_commit, LOCAL_REF) and git(layout.repo, "merge-base", release_commit, LOCAL_REF).returncode != 0:
+        bridge = _seed_bridge_base(layout, release_commit)
+        if bridge is None:
+            raise ReleaseError("this installation has no history in common with the official line")
+        base = bridge
     output = git_output(
         layout.repo, "log", "--reverse", "--topo-order", "--no-merges", "--format=%H%x00%s",
-        f"{release_commit}..{LOCAL_REF}",
+        f"{base}..{LOCAL_REF}",
     )
     return [OwnCommit(*line.split("\0", 1)) for line in output.splitlines() if line]
 
 
 def _is_up_to_date(layout: Layout, release_commit: str) -> bool:
-    return git(layout.repo, "merge-base", "--is-ancestor", release_commit, LOCAL_REF).returncode == 0
+    if contains(layout, release_commit, LOCAL_REF):
+        return True
+    tip = git(layout.repo, "rev-parse", "--verify", "--quiet", f"{LOCAL_REF}^{{commit}}")
+    if tip.returncode != 0:
+        return False
+    mapped = git(layout.repo, "rev-parse", "--verify", "--quiet", f"{OFFICIAL_REFS}{tip.stdout.strip()}^{{commit}}")
+    return mapped.returncode == 0 and contains(layout, release_commit, mapped.stdout.strip())
 
 
 def _save(layout: Layout, release: Release, commit: OwnCommit, reason: str) -> SavedCommit:

@@ -1429,11 +1429,16 @@ class DesktopUpdateService {
     });
     try {
       let lastProgressAt = 0;
-      const ready = await this.fullUpdate.prepare((downloaded, total) => {
-        const now = Date.now();
-        if (downloaded === total || now - lastProgressAt >= 250) {
+      let lastPhase = "checking";
+      const ready = await this.fullUpdate.prepare((downloaded, total, phase) => {
+        const nextPhase = typeof phase === "string" ? phase : (total > 0 ? "downloading" : "staging_app");
+        const now = this.now();
+        const phaseChanged = nextPhase !== lastPhase;
+        const finished = total > 0 && downloaded >= total;
+        if (phaseChanged || finished || now - lastProgressAt >= 250) {
           lastProgressAt = now;
-          this.publish({ progress: { downloaded, total, phase: "downloading" } });
+          lastPhase = nextPhase;
+          this.publish({ progress: { downloaded, total, phase: nextPhase } });
         }
       });
       this.prepared = { version: ready.version, key: releaseKey(release), kind: "app" };

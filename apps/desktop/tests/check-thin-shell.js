@@ -1273,10 +1273,13 @@ async function checkFullUpdate() {
 
   // Download: only the piece that changed, not the App.
   const seen = [];
-  assert.deepEqual(await update.api.prepare((downloaded, total) => seen.push([downloaded, total])), { version: "1.8.0", kind: "appimage" });
+  assert.deepEqual(await update.api.prepare((downloaded, total, phase) => seen.push([downloaded, total, phase])), { version: "1.8.0", kind: "appimage" });
   const piece = github.fetched() - github.layer.length;
   assert.ok(piece > 0 && piece < 300 * 1024, `one 256 KiB piece is fetched, not ${next.length} bytes (fetched ${github.fetched()})`);
   assert.equal(seen.at(-1)[0], seen.at(-1)[1], "the progress reaches its total");
+  assert.equal(seen.at(-1)[2], "staging_app", "full-update transitions to staging_app once assembly starts");
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "shell", "full-update.js"), "utf8"), /require\("original-fs"\)/);
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "shell", "layer.js"), "utf8"), /require\("original-fs"\)/);
   assert.deepEqual(update.api.ready(), { version: "1.8.0", installsInPlace: true });
   const placed = path.join(fullUpdateModule.stagingRoot(appImage), "OpenProgram.AppImage");
   assert.deepEqual(fs.readFileSync(placed), next, "assembled beside the App, byte for byte");

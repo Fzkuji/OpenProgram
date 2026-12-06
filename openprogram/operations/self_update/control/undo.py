@@ -350,7 +350,10 @@ def reconcile_manual_move(
     present = pointers.read(layout)
     if present.writer not in MANUAL_WRITERS or present.probation or present.version != running:
         return None
+    from ..official import repository as official_repository
+
     commit = str(versions.read_manifest(layout, running)["commit"])
+    commit = official_repository.local_official(layout, commit) or commit
     tip = _commit(layout.repo, LOCAL)
     undone = None
     if tip != commit:
