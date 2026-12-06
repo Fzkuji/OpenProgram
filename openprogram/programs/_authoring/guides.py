@@ -114,8 +114,15 @@ def render(
         index = lookup_index(_owner(guide), args or {})
         if index:
             parts.append(index)
-    note_names = guide.activates if (not guide.autoload or activated is None) else activated
-    parts.append(activation_note(note_names, autoload=guide.autoload))
+    if guide.autoload and activated is not None:
+        listed = [n for n in dict.fromkeys(guide.activates) if isinstance(n, str) and n]
+        loaded_set = {n for n in activated if isinstance(n, str) and n}
+        loaded = [n for n in listed if n in loaded_set]
+        unloaded = [n for n in listed if n not in loaded_set]
+        parts.append(activation_note(loaded, autoload=True))
+        parts.append(activation_note(unloaded, autoload=False))
+    else:
+        parts.append(activation_note(guide.activates, autoload=guide.autoload))
     return f"{marker(guide.name)}\n" + "\n\n".join(p for p in parts if p) + "\n</guide>"
 
 

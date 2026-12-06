@@ -124,7 +124,7 @@
 <thead><tr><th scope="col">模式</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">autoload=False</code>（默认）</th><td>末尾附 <code translate="no">Tools for this: `a`, `b`. Load them with `tool_search select:a,b`.</code>，本身不加载；需要时由模型调 <code translate="no">tool_search</code>。打开的应用也采用这种模式。</td></tr>
-<tr><th scope="row"><code translate="no">autoload=True</code></th><td>末尾附 <code translate="no">Tools for this are now loaded: `a`, `b`.</code>，并在下一个非错误结果上把范围内、未加载过的延迟工具记入 <code translate="no">details["loads"]</code>（跳过常驻、已加载和被拒绝/超范围的工具；错误结果跳过且不清空待加载队列）。</td></tr>
+<tr><th scope="row"><code translate="no">autoload=True</code></th><td>对下一个非错误结果中实际记入 <code translate="no">details["loads"]</code> 的工具末尾附 <code translate="no">Tools for this are now loaded: `a`, `b`.</code>（跳过常驻、已加载和被拒绝/超范围的工具；错误结果跳过且不清空待加载队列）；未加载成功的工具回退为 <code translate="no">Tools for this: ... Load them with `tool_search select:...`.</code></td></tr>
 </tbody>
 </table>
 <p>在 Anthropic 原生形式（<code translate="no">anthropic-reference</code>）下，<code translate="no">_reference_records</code> 只认 <code translate="no">tool_search</code> 结果，所以 guide 自动加载的工具经 <code translate="no">split_tools_for_dispatch</code> 作为普通项排在所有 <code translate="no">defer_loading: true</code> 项之前，且 <code translate="no">_note_tool_loaded</code> 会触发 <code translate="no">expect_break(..., "tool_loaded")</code>。</p>

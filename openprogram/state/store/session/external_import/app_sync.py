@@ -333,22 +333,22 @@ def _link_existing(store, session_id: str, item: Item, row: dict, entry: dict) -
         _write_records(store, session_id, item.id, None, tip, provider=provider)
 
 
-def _last_written(store, session_id: str, item: Item, session: ExternalSession,
-                  last: int) -> Optional[tuple[int, int]]:
-    """(Its node number, its index now) of the newest turn written here that the app still has, when every turn
-    written after it was one the app no longer counts as a turn (Claude Code's interruption
-    notes, which an earlier reading took for turns); None otherwise, as for a rewind."""
+def _common_written(store, session_id: str, item: Item, session: ExternalSession,
+                    last: int) -> tuple[Optional[int], int, bool]:
+    """Deepest stored user node whose turn is still in ``session.turns``, and whether any later
+    stored turns were rewound (as opposed to skipped Claude interruption notes)."""
     prefix = node_prefix(item.agent, item.id)
     index_of = {turn.fingerprint(): k for k, turn in enumerate(session.turns)}
+    rewound = False
     for node in range(last, -1, -1):
         found = store.get_messages_by_id(session_id, [user_id(prefix, node)])
         written = found[0] if found else {}
         index = index_of.get(written.get("import_fingerprint"))
         if index is not None:
-            return node, index
+            return node, index, rewound
         if not str(written.get("content") or "").startswith(claude_code.INTERRUPTED):
-            return None  # a turn the app took back: what is here stays as it is
-    return None
+            rewound = True
+    return None, -1, True
 
 
 from .engine_turns import Busy as _Busy  # noqa: E402 - an engine turn started after the reading
@@ -365,20 +365,33 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
     ``open_turn``: the last turn is still being answered in the app, and is written running."""
     done = int(entry.get("turns") or 0)
     offset = int(entry.get("offset") or 0)
+    branch_after: Optional[str] = None
     if done and (done > len(session.turns)
                  or session.turns[done - 1].fingerprint() != entry.get("last_fingerprint")):
-        # The last turn written, found earlier: an earlier reading counted turns this one
-        # does not (Claude Code's interruption notes). New turns are numbered past it.
+        # Either earlier turns were skipped interruption notes or the external app rewound.
         last = done - 1 + offset
-        written = _last_written(store, session_id, item, session, last)
-        if written is None:
-            return -1  # rewound in the app: what is here stays as it is
-        node, found = written
-        # New turns are numbered after every node written, the notes' too. The last turn
-        # written may still have been running then, unless it was a note skipped here.
-        offset = last - found
-        done = found + 1
-        rerun = node == last
+        common_node, found, rewound = _common_written(store, session_id, item, session, last)
+        prefix = node_prefix(item.agent, item.id)
+        if rewound:
+            if found + 1 >= len(session.turns):
+                return -1  # pure truncation with no new turns yet: what is here stays as it is
+            offset = (last - found) if found >= 0 else (last + 1)
+            while store.message_exists(session_id, user_id(prefix, found + 1 + offset)):
+                offset += 1
+            done = found + 1
+            rerun = False
+            if common_node is not None and store.message_exists(session_id, reply_id(prefix, common_node)):
+                branch_after = reply_id(prefix, common_node)
+            elif common_node is None:
+                branch_after = "ROOT"
+        else:
+            if common_node is None:
+                return -1
+            # New turns are numbered after every node written, the notes' too. The last turn
+            # written may still have been running then, unless it was a note skipped here.
+            offset = last - found
+            done = found + 1
+            rerun = common_node == last
     else:
         rerun = True
     entry["offset"] = offset
@@ -435,7 +448,8 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
     with (unchanged((provider, item.id), since) if provider else nullcontext(True)) as still:
         if not still:
             raise _Busy()
-        last = write_turns(store, session_id, session, indices=indices, predecessor=after, offset=offset,
+        predecessor = branch_after if branch_after is not None else after
+        last = write_turns(store, session_id, session, indices=indices, predecessor=predecessor, offset=offset,
                            open_turn=len(session.turns) - 1 if open_turn else None)
         if not last:
             return 0
@@ -601,9 +615,10 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                         results.append({"agent": item.agent, "source_id": item.id, "status": "deferred"})
                         continue
                     if added < 0:
-                        # Rewound in the app: the ledger stays at what was written, so turns
-                        # added later are never put after ones the app took back.
-                        ledger.put(item.agent, item.id, {**entry, "last_message_at": item.updated_at})
+                        # Pure truncation in the app: the ledger stays at what was written, so
+                        # turns added later branch past the common ancestor and clear stale open.
+                        cleaned = {k: v for k, v in entry.items() if k != "open"}
+                        ledger.put(item.agent, item.id, {**cleaned, "last_message_at": item.updated_at})
                         continue
                     status = "appended" if added else "unchanged"
                 else:

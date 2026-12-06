@@ -166,7 +166,10 @@ _PLACE_RETRY_SECONDS = 60.0
 
 
 def _project_of(cwd: Optional[str]) -> tuple[Optional[str], bool]:
-    """A new synced conversation's project, and whether that is settled (not a failed read)."""
+    """A new synced conversation's project, and whether that is settled (not a failed read
+    or an external app that has not written a workspace folder yet)."""
+    if not cwd:
+        return None, False
     try:
         return _folder_project(cwd), True
     except Exception:  # noqa: BLE001 - the default project for now; placed on a later sync
@@ -176,10 +179,10 @@ def _project_of(cwd: Optional[str]) -> tuple[Optional[str], bool]:
 
 def _place_once(store, session_id: str, row: dict, cwd: Optional[str]) -> None:
     """Move a conversation synced before its folder got a project into that project, once.
-    One the person put in a project stays; one with a turn running, or whose move failed,
-    is tried again on a later sync."""
+    One the person put in a project stays; one without a workspace folder yet, with a turn
+    running, or whose move failed, is tried again on a later sync."""
     imported = row.get("imported_from")
-    if not isinstance(imported, dict) or imported.get("placed"):
+    if not cwd or not isinstance(imported, dict) or imported.get("placed"):
         return
     try:
         if float(imported.get("place_after") or 0) > time.time():
@@ -199,7 +202,10 @@ def _place_once(store, session_id: str, row: dict, cwd: Optional[str]) -> None:
                 record_move(store, session_id, old_project_id=current.id if current else "",
                             new_project_id=project_id, old_name=current.name if current else "",
                             new_name=target.name)
-        store.update_session(session_id, imported_from={**imported, "placed": True})
+        updated_imported = {**imported, "placed": True}
+        if not updated_imported.get("cwd"):
+            updated_imported["cwd"] = cwd
+        store.update_session(session_id, imported_from=updated_imported)
     except Exception:  # noqa: BLE001 - tried again later, and given up after a few tries
         tries = int(imported.get("place_tries") or 0) + 1
         _log.warning("synced conversation %s not placed in its folder's project (try %d)", session_id, tries,

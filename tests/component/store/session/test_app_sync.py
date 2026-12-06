@@ -381,3 +381,138 @@ def test_an_antigravity_conversation_the_engine_started_gets_the_apps_later_turn
     assert result["session_id"] == "mine" and result["turns_added"] == 1
     assert _texts(store, "mine") == ["one", "first", "two", "second"]
     assert [s["id"] for s in store.list_sessions(limit=10)] == ["mine"]
+
+
+def _ag_sync(home, store, tmp_path, *, live=None):
+    found = app_sync.items(claude_app=tmp_path / "none", claude_homes=[tmp_path / "none"], dsh_home=tmp_path / "none",
+                           antigravity_homes=[home], cursor_homes=[], hermes_homes=[])
+    return app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found, live=live)
+
+
+def test_rewind_and_continue_branches_from_common_ancestor_and_syncs_new_turns(store, tmp_path) -> None:
+    """Rewinding a turn in Antigravity and continuing branches past the shared ancestor cleanly."""
+    from openprogram.state.store.session.external_import.ledger import Ledger
+    from openprogram.state.store.session.external_import.writer import node_prefix, user_id
+
+    home = tmp_path / "antigravity"
+    steps = _ag_turn("q0", "a0") + _ag_turn("q1", "a1") + _ag_turn("q2 old", "a2 old")
+    _antigravity(home, "c1", steps)
+    [created] = _ag_sync(home, store, tmp_path, live={"c1": True})
+    sid = created["session_id"]
+    prefix = node_prefix("antigravity", "c1")
+    old_turn2_id = user_id(prefix, 2)
+    assert store.message_exists(sid, old_turn2_id)
+
+    # Rewind turn 2 and continue with two brand-new turns at later step indices/timestamps.
+    rewound = _ag_turn("q0", "a0") + _ag_turn("q1", "a1") + [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-30T05:07:00Z",
+         "content": "<USER_REQUEST>\nq2 new\n</USER_REQUEST>"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-11-30T05:07:01Z",
+         "content": "a2 new"},
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-30T05:07:10Z",
+         "content": "<USER_REQUEST>\nq3 new\n</USER_REQUEST>"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-11-30T05:07:11Z",
+         "content": "a3 new"},
+    ]
+    _antigravity(home, "c1", rewound)
+    [appended] = _ag_sync(home, store, tmp_path)
+    assert (appended["status"], appended["turns_added"]) == ("appended", 2)
+    assert _texts(store, sid) == ["q0", "a0", "q1", "a1", "q2 new", "a2 new", "q3 new", "a3 new"]
+    assert store.message_exists(sid, old_turn2_id)
+    assert Ledger(tmp_path / "ledger").load().get("antigravity", "c1").get("open") is None
+
+    # A subsequent turn after the rewind appends normally onto the new branch.
+    continued = rewound + [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-30T05:08:00Z",
+         "content": "<USER_REQUEST>\nq4\n</USER_REQUEST>"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-11-30T05:08:01Z",
+         "content": "a4"},
+    ]
+    _antigravity(home, "c1", continued)
+    [follow] = _ag_sync(home, store, tmp_path)
+    assert (follow["status"], follow["turns_added"]) == ("appended", 1)
+    assert _texts(store, sid) == ["q0", "a0", "q1", "a1", "q2 new", "a2 new", "q3 new", "a3 new", "q4", "a4"]
+
+
+def test_repeated_rewind_never_collides_on_node_ids(store, tmp_path) -> None:
+    home = tmp_path / "antigravity"
+    _antigravity(home, "c1", _ag_turn("q0", "a0") + _ag_turn("q1", "a1") + _ag_turn("q2a", "a2a"))
+    [created] = _ag_sync(home, store, tmp_path)
+    sid = created["session_id"]
+
+    _antigravity(home, "c1", _ag_turn("q0", "a0") + _ag_turn("q1", "a1") + [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-30T05:07:00Z",
+         "content": "<USER_REQUEST>\nq2b\n</USER_REQUEST>"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-11-30T05:07:01Z", "content": "a2b"},
+    ])
+    [first_rewind] = _ag_sync(home, store, tmp_path)
+    assert (first_rewind["status"], first_rewind["turns_added"]) == ("appended", 1)
+
+    _antigravity(home, "c1", _ag_turn("q0", "a0") + _ag_turn("q1", "a1") + [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-30T05:08:00Z",
+         "content": "<USER_REQUEST>\nq2c\n</USER_REQUEST>"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-11-30T05:08:01Z", "content": "a2c"},
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-30T05:08:10Z",
+         "content": "<USER_REQUEST>\nq3c\n</USER_REQUEST>"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-11-30T05:08:11Z", "content": "a3c"},
+    ])
+    [second_rewind] = _ag_sync(home, store, tmp_path)
+    assert (second_rewind["status"], second_rewind["turns_added"]) == ("appended", 2)
+    assert _texts(store, sid) == ["q0", "a0", "q1", "a1", "q2c", "a2c", "q3c", "a3c"]
+
+
+def test_rewind_from_turn_zero_branches_from_root(store, tmp_path) -> None:
+    home = tmp_path / "antigravity"
+    _antigravity(home, "c1", _ag_turn("first0", "ans0") + _ag_turn("first1", "ans1"))
+    [created] = _ag_sync(home, store, tmp_path)
+    sid = created["session_id"]
+
+    _antigravity(home, "c1", [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-11-30T05:09:00Z",
+         "content": "<USER_REQUEST>\nreplacement0\n</USER_REQUEST>"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-11-30T05:09:01Z",
+         "content": "replacement ans0"},
+    ])
+    [appended] = _ag_sync(home, store, tmp_path)
+    assert (appended["status"], appended["turns_added"]) == ("appended", 1)
+    assert _texts(store, sid) == ["replacement0", "replacement ans0"]
+
+
+def test_pure_truncation_keeps_branch_and_clears_stale_open(apps, store, tmp_path) -> None:
+    from openprogram.state.store.session.external_import.ledger import Ledger
+
+    apps.claude("cli-1", 3)
+    [created] = app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main",
+                              found=apps.items(), live={"cli-1": True})
+    assert Ledger(tmp_path / "ledger").load().get("claude-code", "cli-1").get("open") is True
+    before = _texts(store, created["session_id"])
+
+    apps.claude("cli-1", 2, activity=3000)
+    app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=apps.items())
+    assert _texts(store, created["session_id"]) == before
+    assert Ledger(tmp_path / "ledger").load().get("claude-code", "cli-1").get("open") is None
+
+
+def test_missing_cwd_defers_project_placement_until_available(monkeypatch, store, tmp_path) -> None:
+    from openprogram.state.store.session.external_import import codex_sync
+
+    seen_cwds = []
+    monkeypatch.setattr(codex_sync, "_folder_project", lambda cwd: seen_cwds.append(cwd) or None)
+    home = tmp_path / "antigravity"
+    _antigravity(home, "c1", _ag_turn("q0", "a0"))
+    found = app_sync.items(claude_app=tmp_path / "none", claude_homes=[tmp_path / "none"], dsh_home=tmp_path / "none",
+                           antigravity_homes=[home], cursor_homes=[], hermes_homes=[])
+    assert len(found) == 1
+    found[0].cwd = None
+    [created] = app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
+    sid = created["session_id"]
+    assert seen_cwds == []
+    assert store.get_session(sid)["imported_from"].get("placed") is False
+
+    # Later, cwd is populated by the app: _place_once runs and records placed=True.
+    found[0].cwd = str(tmp_path / "repo")
+    app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
+    assert seen_cwds == [str(tmp_path / "repo")]
+    row = store.get_session(sid)
+    assert row["imported_from"].get("placed") is True
+    assert row["imported_from"].get("cwd") == str(tmp_path / "repo")

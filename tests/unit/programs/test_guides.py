@@ -219,9 +219,10 @@ def test_autoload_guide_records_in_scope_deferred_tools_and_notes_loaded():
     assert loaded_names == ["guide_autoload_a", "guide_autoload_b"]
     note = record(first.details)["text"]
     assert "Tools for this are now loaded: `guide_autoload_a`, `guide_autoload_b`." in note
-    assert "`tool_search select:" not in note
-    for skipped in ("guide_autoload_denied", "guide_autoload_resident", "missing_tool"):
-        assert skipped not in note
+    assert (
+        "Tools for this: `guide_autoload_denied`, `guide_autoload_resident`, `missing_tool`. "
+        "Load them with `tool_search select:guide_autoload_denied,guide_autoload_resident,missing_tool`."
+    ) in note
 
     message = ToolResultMessage(tool_call_id="c1", tool_name=TOOL, content=first.content,
                                 details=first.details, timestamp=0)
@@ -250,7 +251,9 @@ def test_autoload_skips_error_results_without_losing_queued_activations():
     try:
         errored = guides.attach(TOOL, {}, _result("boom", error=True))
         assert not (errored.details or {}).get("loads")
-        assert "Tools for this are now loaded:" not in record(errored.details)["text"]
+        err_text = record(errored.details)["text"]
+        assert "Tools for this are now loaded:" not in err_text
+        assert "Tools for this: `guide_err_probe`. Load them with `tool_search select:guide_err_probe`." in err_text
         succeeded = guides.attach(TOOL, {}, _result("ok"))
     finally:
         guides.end_loop(loop_tok)
@@ -286,11 +289,13 @@ def test_autoload_skips_already_loaded_and_deduplicates_across_guides():
         tool_search._request_loaded.reset(loaded_tok)
 
     assert [e["name"] for e in (first.details or {}).get("loads", [])] == ["guide_shared_probe"]
-    assert "Tools for this are now loaded: `guide_shared_probe`." in record(first.details)["text"]
-    assert "guide_seen_in_request" not in record(first.details)["text"]
+    first_text = record(first.details)["text"]
+    assert "Tools for this are now loaded: `guide_shared_probe`." in first_text
+    assert "Load them with `tool_search select:guide_seen_in_request`." in first_text
     assert [e["name"] for e in (second.details or {}).get("loads", [])] == ["guide_fresh_probe"]
-    assert "Tools for this are now loaded: `guide_fresh_probe`." in record(second.details)["text"]
-    assert "guide_shared_probe" not in record(second.details)["text"]
+    second_text = record(second.details)["text"]
+    assert "Tools for this are now loaded: `guide_fresh_probe`." in second_text
+    assert "Load them with `tool_search select:guide_shared_probe`." in second_text
 
 
 def test_help_records_loads_for_autoload_guide():
@@ -320,9 +325,37 @@ def test_help_records_loads_for_autoload_guide():
         tool_search._request_loaded.reset(loaded_tok)
 
     assert "Tools for this are now loaded: `help_autoload_probe`." in text
-    assert "help_autoload_denied" not in text
-    assert "missing_help_tool" not in text
+    assert (
+        "Tools for this: `help_autoload_denied`, `missing_help_tool`. "
+        "Load them with `tool_search select:help_autoload_denied,missing_help_tool`."
+    ) in text
     assert [e["name"] for e in (result.details or {}).get("loads", [])] == ["help_autoload_probe"]
+
+
+def test_autoload_all_loaded_omits_tool_search_fallback():
+    from openprogram.programs._host import runtime as host_runtime
+    from openprogram.programs._host import tool_search
+    from openprogram.models.providers.shared.tool_attachments import record
+
+    _activated_tool("guide_only_a")
+    _activated_tool("guide_only_b")
+    guides.register(TOOL, [
+        guides.Guide(TOOL, "Uses A and B.", mode="open",
+                     activates=("guide_only_a", "guide_only_b"), autoload=True),
+    ])
+    loaded_tok = tool_search._request_loaded.set(frozenset())
+    allowed_tok = host_runtime._allowed_tool_names.set(None)
+    loop_tok = guides.begin_loop()
+    try:
+        res = guides.attach(TOOL, {}, _result())
+    finally:
+        guides.end_loop(loop_tok)
+        host_runtime._allowed_tool_names.reset(allowed_tok)
+        tool_search._request_loaded.reset(loaded_tok)
+
+    note = record(res.details)["text"]
+    assert "Tools for this are now loaded: `guide_only_a`, `guide_only_b`." in note
+    assert "tool_search select:" not in note
 
 
 def test_self_update_guide_defaults_autoload_off():
