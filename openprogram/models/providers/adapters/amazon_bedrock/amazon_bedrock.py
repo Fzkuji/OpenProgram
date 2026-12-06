@@ -73,9 +73,8 @@ def _resolve_cache_retention(cache_retention: "CacheRetention | None") -> "Cache
 
 def _normalize_tool_call_id(id_: str, _model=None, _msg=None) -> str:
     # transform_messages 用 3 参签名 (id, model, msg) 调; 这里只用 id.
-    import re
-    sanitized = re.sub(r"[^a-zA-Z0-9_-]", "_", id_)
-    return sanitized[:64]
+    from openprogram.models.providers.shared.transform_messages import sanitize_tool_call_id
+    return sanitize_tool_call_id(id_, max_len=64, strip_item_id=True)
 
 
 def _map_thinking_level_to_effort(level: "ThinkingLevel | None") -> str:

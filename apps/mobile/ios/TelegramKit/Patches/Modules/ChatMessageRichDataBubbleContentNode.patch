@@ -1,0 +1,33 @@
+--- a/Sources/ChatMessageRichDataBubbleContentNode.swift
++++ b/Sources/ChatMessageRichDataBubbleContentNode.swift
+@@ -730,8 +730,28 @@
+             // message's does.
+             let headerSpacingShowMoreExpanded = (showMoreExpandedState?.messageId == item.message.id) ? (showMoreExpandedState?.value ?? false) : false
+             var headerSpacing: CGFloat = 0.0
+-            if let resolvedContent = ChatMessageRichDataBubbleContentNode.resolvedRichDataContent(item: item, showMoreExpanded: headerSpacingShowMoreExpanded), instantPageV2ContentStartsFlushAtTop(resolvedContent.instantPage.blocks) {
+-                headerSpacing = 7.0
++            if let resolvedContent = ChatMessageRichDataBubbleContentNode.resolvedRichDataContent(item: item, showMoreExpanded: headerSpacingShowMoreExpanded) {
++                let blocks = resolvedContent.instantPage.blocks
++                if instantPageV2ContentStartsFlushAtTop(blocks) {
++                    headerSpacing = 7.0
++                } else if let firstBlock = blocks.first(where: {
++                    if case .anchor = $0 {
++                        return false
++                    }
++                    return true
++                }) {
++                    switch firstBlock {
++                    case .paragraph, .thinking, .heading, .table, .unsupported:
++                        break
++                    default:
++                        // Framed or compact leading blocks (.blockQuote, .pullQuote, .details, .list,
++                        // .buttonRow, .formula, .divider, embeds, etc.) only have 4pt top padding, which
++                        // collides with the bubble header's -5pt overlap (and the inline title avatar when
++                        // the side panel is open). Add 6pt so they sit 10pt below headerSize.height (~8pt
++                        // below the 26pt title avatar, ~5pt below the author label without an avatar).
++                        headerSpacing = 6.0
++                    }
++                }
+             }
+             let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: headerSpacing, hidesBackground: .never, forceFullCorners: false, forceAlignment: .none, wantsReactionsOutside: wantsReactionsOutside)
+ 

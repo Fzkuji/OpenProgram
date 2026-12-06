@@ -160,7 +160,7 @@ def _messages(model: Model, raw: list[Any], system: _SystemTurns | None = None, 
                     continue
                 kind = block.get("type")
                 if kind == "tool_result":
-                    call_id = str(block.get("tool_use_id") or "")
+                    call_id = cv.restore_tool_call_id(model, str(block.get("tool_use_id") or ""))
                     results.append(ToolResultMessage(
                         tool_call_id=call_id, tool_name=names.get(call_id, ""),
                         content=_result_content(block.get("content")),
@@ -199,7 +199,7 @@ def _messages(model: Model, raw: list[Any], system: _SystemTurns | None = None, 
                     if thinking is not None:
                         parts.append(thinking)
                 elif kind == "tool_use":
-                    call_id = str(block.get("id") or cv.new_id("toolu_"))
+                    call_id = cv.restore_tool_call_id(model, str(block.get("id") or cv.new_id("toolu_")))
                     names[call_id] = str(block.get("name") or "")
                     parts.append(ToolCall(id=call_id, name=names[call_id],
                                           arguments=cv.json_arguments(block.get("input"))))
@@ -384,7 +384,8 @@ def message_body(model: Model, message: AssistantMessage, message_id: str | None
                 continue
             content.append(_thinking_block(model, block))
         elif isinstance(block, ToolCall):
-            content.append({"type": "tool_use", "id": block.id, "name": block.name, "input": block.arguments or {}})
+            content.append({"type": "tool_use", "id": cv.client_tool_call_id(model, block.id, prefix="toolu_", max_len=64),
+                            "name": block.name, "input": block.arguments or {}})
         elif web_search.renders(block):
             content.append({"type": "server_tool_use", "id": web_search.server_id(block), "name": "web_search",
                             "input": web_search.query_of(block)})
@@ -458,8 +459,12 @@ async def stream_events(call) -> AsyncIterator[bytes]:
                         out += open_("redacted", event.content_index, rendered) + close()
             elif kind == "toolcall_end":
                 call_block = event.tool_call
-                out += open_("tool", event.content_index, {"type": "tool_use", "id": call_block.id or cv.new_id("toolu_"),
-                                                           "name": call_block.name, "input": {}})
+                out += open_("tool", event.content_index, {
+                    "type": "tool_use",
+                    "id": cv.client_tool_call_id(model, call_block.id, prefix="toolu_", max_len=64),
+                    "name": call_block.name,
+                    "input": {},
+                })
                 out.append(delta({"type": "input_json_delta", "partial_json": cv.arguments_json(call_block)}))
                 out += close()
             elif kind == "servertool_end" and web_search.renders(event.server_tool):

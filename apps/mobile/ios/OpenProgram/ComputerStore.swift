@@ -11,6 +11,74 @@ struct Computer: Codable, Identifiable, Equatable {
     var name: String
     /// Every address the pairing link named, as origins (`http://10.0.0.5:18100`, `https://x.ts.net`).
     var addresses: [String]
+
+    var profileLabel: String? {
+        guard id != Computer.demoID else { return nil }
+        if name.hasSuffix(")"), let open = name.range(of: " (", options: .backwards) {
+            let inner = String(name[open.upperBound ..< name.index(before: name.endIndex)]).trimmingCharacters(in: .whitespaces)
+            if !inner.isEmpty {
+                return inner.lowercased() == "dev" ? "Dev" : inner
+            }
+        }
+        let sanitizedHost = Self.sanitizeDNSLabel(name)
+        for origin in addresses {
+            guard let url = URL(string: origin) else { continue }
+            if let host = url.host?.lowercased() {
+                let firstLabel = String(host.split(separator: ".", maxSplits: 1).first ?? "")
+                if firstLabel == "openprogram-dev" || firstLabel.hasPrefix("openprogram-dev-") {
+                    return "Dev"
+                }
+                if firstLabel.hasPrefix("openprogram-"), !sanitizedHost.isEmpty {
+                    let rest = String(firstLabel.dropFirst("openprogram-".count))
+                    let suffix = "-" + sanitizedHost
+                    if rest.hasSuffix(suffix) {
+                        let prefix = String(rest.dropLast(suffix.count))
+                        if !prefix.isEmpty {
+                            return prefix.lowercased() == "dev" ? "Dev" : prefix
+                        }
+                    }
+                }
+            }
+            if url.port == 18200 {
+                return "Dev"
+            }
+        }
+        return nil
+    }
+
+    var displayName: String {
+        guard id != Computer.demoID else { return name }
+        if let profile = profileLabel,
+           !name.hasSuffix("(\(profile))"),
+           !name.lowercased().hasSuffix("(\(profile.lowercased()))") {
+            return "\(name) (\(profile))"
+        }
+        return name
+    }
+
+    var appLabel: String {
+        guard id != Computer.demoID else { return "OpenProgram Demo" }
+        if let profile = profileLabel {
+            return profile.lowercased() == "dev" ? "OpenProgram Dev" : "OpenProgram (\(profile))"
+        }
+        return "OpenProgram"
+    }
+
+    private static func sanitizeDNSLabel(_ raw: String) -> String {
+        var result = ""
+        var prevDash = false
+        for scalar in raw.lowercased().unicodeScalars {
+            let isAlnum = (scalar.value >= 97 && scalar.value <= 122) || (scalar.value >= 48 && scalar.value <= 57)
+            if isAlnum {
+                result.unicodeScalars.append(scalar)
+                prevDash = false
+            } else if !prevDash {
+                result.append("-")
+                prevDash = true
+            }
+        }
+        return result.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    }
 }
 
 enum PairingError: LocalizedError {

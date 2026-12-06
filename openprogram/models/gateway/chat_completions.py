@@ -155,14 +155,14 @@ def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool,
                 content.append(TextContent(text=text))
             for call in entry.get("tool_calls") or []:
                 function = call.get("function") or {}
-                call_id = str(call.get("id") or cv.new_id("call_"))
+                call_id = cv.restore_tool_call_id(model, str(call.get("id") or cv.new_id("call_")))
                 names[call_id] = str(function.get("name") or "")
                 content.append(ToolCall(id=call_id, name=names[call_id],
                                         arguments=cv.json_arguments(function.get("arguments"))))
             if any(not isinstance(part, ThinkingContent) for part in content):
                 messages.append(cv.assistant_message(model, content))
         elif role == "tool":
-            call_id = str(entry.get("tool_call_id") or "")
+            call_id = cv.restore_tool_call_id(model, str(entry.get("tool_call_id") or ""))
             messages.append(ToolResultMessage(tool_call_id=call_id, tool_name=names.get(call_id, ""),
                                               content=_parts(entry.get("content")) or [TextContent(text="")],
                                               timestamp=cv.now_ms()))
@@ -213,7 +213,8 @@ def _usage(message: AssistantMessage | None) -> dict[str, Any]:
 def completion_body(model: Model, message: AssistantMessage) -> dict[str, Any]:
     text = "".join(b.text for b in message.content if isinstance(b, TextContent))
     reasoning = "".join(b.thinking for b in message.content if isinstance(b, ThinkingContent) and not b.redacted)
-    calls = [{"id": b.id, "type": "function", "function": {"name": b.name, "arguments": cv.arguments_json(b)}}
+    calls = [{"id": cv.client_tool_call_id(model, b.id, prefix="call_", max_len=40),
+              "type": "function", "function": {"name": b.name, "arguments": cv.arguments_json(b)}}
              for b in message.content if isinstance(b, ToolCall)]
     choice_message: dict[str, Any] = {"role": "assistant", "content": text or None}
     if reasoning:
@@ -252,8 +253,12 @@ async def stream_events(call, include_usage: bool) -> AsyncIterator[bytes]:
                 yield chunk({"reasoning_content": event.delta})
             elif kind == "toolcall_end":
                 tool = event.tool_call
-                yield chunk({"tool_calls": [{"index": tool_index, "id": tool.id or cv.new_id("call_"), "type": "function",
-                                             "function": {"name": tool.name, "arguments": cv.arguments_json(tool)}}]})
+                yield chunk({"tool_calls": [{
+                    "index": tool_index,
+                    "id": cv.client_tool_call_id(model, tool.id, prefix="call_", max_len=40),
+                    "type": "function",
+                    "function": {"name": tool.name, "arguments": cv.arguments_json(tool)},
+                }]})
                 tool_index += 1
             elif kind == "done":
                 yield chunk({}, _FINISH.get(event.message.stop_reason, "stop"))

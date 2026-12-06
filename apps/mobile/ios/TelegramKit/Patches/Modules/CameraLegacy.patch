@@ -1,0 +1,17 @@
+Single-camera QR scanning (`metadata: true` with no secondary preview, dual
+camera, or round video) must use a regular `AVCaptureSession` rather than
+`AVCaptureMultiCamSession`, because MultiCam adds `videoInput` with
+`addInputWithNoConnections` and does not wire an `AVCaptureConnection` to
+`metadataOutput`.
+
+--- a/Sources/LegacyCamera.swift	
++++ b/Sources/LegacyCamera.swift	
+@@ -841,7 +841,7 @@ final class LegacyCamera: CameraProtocol {
+         
+         self.metrics = Camera.Metrics(model: DeviceModel.current)
+         
+-        let session = CameraSession(forRoundVideo: configuration.isRoundVideo, allowsMultiCam: configuration.captureMode == nil)
++        let session = CameraSession(forRoundVideo: configuration.isRoundVideo, allowsMultiCam: configuration.captureMode == nil && (secondaryPreviewView != nil || configuration.isDualEnabled || configuration.isRoundVideo || !configuration.metadata))
+         session.session.automaticallyConfiguresApplicationAudioSession = false
+         session.session.automaticallyConfiguresCaptureDeviceForWideColor = false
+         session.session.usesApplicationAudioSession = true

@@ -10,6 +10,8 @@ Normalizes messages for cross-provider compatibility:
 """
 from __future__ import annotations
 
+import hashlib
+import re
 from typing import Any, Callable
 
 from ..types import (
@@ -24,6 +26,23 @@ from ..types import (
 )
 
 NormalizeToolCallIdFn = Callable[[str, Model, AssistantMessage], str]
+
+_TOOL_CALL_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+def sanitize_tool_call_id(id_: str, *, max_len: int = 64, strip_item_id: bool = True) -> str:
+    """Return a protocol-safe ``[a-zA-Z0-9_-]`` tool call ID within ``max_len``.
+
+    When ``strip_item_id`` is True, composite Responses IDs (``call_x|fc_y``)
+    are reduced to their ``call_x`` prefix first; any remaining invalid or
+    overlong ID is hashed deterministically so assistant/result pairs match.
+    """
+    cid = id_.split("|", 1)[0] if (strip_item_id and "|" in id_) else id_
+    if cid and len(cid) <= max_len and _TOOL_CALL_ID_RE.match(cid):
+        return cid
+    seed = cid or id_ or "empty"
+    digest_len = min(32, max(1, max_len - 3))
+    return "tc_" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:digest_len]
 
 
 _INTERRUPTED = "[The saved assistant response was interrupted; it is not a completed response.]"
@@ -187,7 +206,7 @@ def transform_messages(
                             arguments=block.arguments,
                         )
 
-                    if not is_same_model and normalize_tool_call_id:
+                    if normalize_tool_call_id:
                         normalized_id = normalize_tool_call_id(block.id, model, msg)
                         if normalized_id != block.id:
                             tool_call_id_map[block.id] = normalized_id
@@ -196,6 +215,7 @@ def transform_messages(
                                 id=normalized_id,
                                 name=normalized_tc.name,
                                 arguments=normalized_tc.arguments,
+                                thought_signature=getattr(normalized_tc, "thought_signature", None),
                             )
 
                     new_content.append(normalized_tc)

@@ -29,7 +29,7 @@ extension TelegramServer {
             let store = ComputerStore.shared
             let used = store.lastUsed(computer.id).map { Int32($0.timeIntervalSince1970) } ?? now
             // Bits 3 and 4: it takes no secret chats and no calls.
-            return .authorization(.init(flags: bits(3, 4), hash: hash(computer), deviceModel: computer.name, platform: "", systemVersion: "", apiId: 0, appName: "OpenProgram", appVersion: "", dateCreated: used, dateActive: computer.id == store.currentID ? now : used, ip: "", country: "", region: ""))
+            return .authorization(.init(flags: bits(3, 4), hash: hash(computer), deviceModel: computer.displayName, platform: "", systemVersion: "", apiId: 0, appName: computer.appLabel, appVersion: "", dateCreated: used, dateActive: computer.id == store.currentID ? now : used, ip: "", country: "", region: ""))
         }
         @MainActor func phone(now: Int32) -> Api.Authorization {
             // The device and system as Telegram's own client names them.

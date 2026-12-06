@@ -498,3 +498,127 @@ def test_cursor_private_inference_lists_with_its_own_key(monkeypatch) -> None:
         plain = test_client.get("/gateway/openai/v1/models").json()
     assert own["data"][0]["api_types"] == ["anthropic_messages"]
     assert "api_types" not in plain["data"][0]
+
+
+def test_gateway_outbound_sanitizes_tool_call_ids_across_all_protocols(client, provider, monkeypatch) -> None:
+    import re
+    from openprogram.models.gateway import advisor, gemini, ollama, web_search
+    from openprogram.models.providers.catalog.api_registry import get_api_provider, register_api_provider
+    from openprogram.models.providers.types import ServerToolUse
+
+    composite_id = "call_fd28b6e0d91243ae991e3bcea40b7634|fc_04eb0ef9fa032014016b10634d022087d2b5be3bf55b188f7c"
+    colon_id = "functions.Bash:0"
+    overlong_50 = "call_" + "a" * 45
+
+    # 1. Anthropic /v1/messages (streaming & non-streaming) never leaks '|' or ':'
+    provider.replies.append([("tool", composite_id, "read", {"path": "a"})])
+    whole = client.post("/gateway/anthropic/v1/messages", json={
+        "model": REF, "max_tokens": 100, "messages": [{"role": "user", "content": "hi"}],
+    }).json()
+    anth_id = whole["content"][0]["id"]
+    assert anth_id == "call_fd28b6e0d91243ae991e3bcea40b7634"
+    assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", anth_id)
+
+    provider.replies.append([("tool", colon_id, "bash", {"cmd": "ls"})])
+    streamed = _sse(client.post("/gateway/anthropic/v1/messages", json={
+        "model": REF, "max_tokens": 100, "stream": True, "messages": [{"role": "user", "content": "hi"}],
+    }).text)
+    tool_block = next(p["content_block"] for name, p in streamed if name == "content_block_start" and p["content_block"]["type"] == "tool_use")
+    assert tool_block["id"].startswith("tc_") and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", tool_block["id"])
+
+    # 2. OpenAI Responses /v1/responses splits composite ID cleanly: clean call_id + preserved fc_ item id
+    provider.replies.append([("tool", composite_id, "shell", {"cmd": "pwd"})])
+    resp_events = _sse(client.post("/gateway/openai/v1/responses", json={
+        "model": REF, "stream": True, "input": "hi",
+    }).text)
+    done_item = next(p["item"] for name, p in resp_events if name == "response.output_item.done" and p["item"]["type"] == "function_call")
+    assert done_item["call_id"] == "call_fd28b6e0d91243ae991e3bcea40b7634"
+    assert done_item["id"] == "fc_04eb0ef9fa032014016b10634d022087d2b5be3bf55b188f7c"
+
+    provider.replies.append([("tool", composite_id, "shell", {"cmd": "pwd"})])
+    resp_whole = client.post("/gateway/openai/v1/responses", json={
+        "model": REF, "stream": False, "input": "hi",
+    }).json()
+    assert resp_whole["output"][0]["call_id"] == "call_fd28b6e0d91243ae991e3bcea40b7634"
+    assert resp_whole["output"][0]["id"] == "fc_04eb0ef9fa032014016b10634d022087d2b5be3bf55b188f7c"
+
+    # 3. OpenAI Chat Completions /v1/chat/completions enforces <= 40 chars and [a-zA-Z0-9_-]
+    provider.replies.append([("tool", composite_id, "lookup", {}), ("tool", overlong_50, "lookup", {})])
+    chat_whole = client.post("/gateway/openai/v1/chat/completions", json={
+        "model": REF, "messages": [{"role": "user", "content": "q"}],
+    }).json()
+    c_ids = [tc["id"] for tc in chat_whole["choices"][0]["message"]["tool_calls"]]
+    assert c_ids[0] == "call_fd28b6e0d91243ae991e3bcea40b7634"
+    assert c_ids[1].startswith("tc_")
+    assert all(re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", cid) for cid in c_ids)
+
+    provider.replies.append([("tool", overlong_50, "lookup", {})])
+    chat_sse = _sse(client.post("/gateway/openai/v1/chat/completions", json={
+        "model": REF, "stream": True, "messages": [{"role": "user", "content": "q"}],
+    }).text)
+    stream_cid = next(p["choices"][0]["delta"]["tool_calls"][0]["id"] for _, p in chat_sse
+                      if p["choices"] and p["choices"][0]["delta"].get("tool_calls"))
+    assert stream_cid == c_ids[1] and len(stream_cid) <= 40
+
+    # 4. Gemini & Ollama gateways strip '|fc_...'
+    gemini_model = Model(id="scripted-1", name="s", api=_API, provider=_PROVIDER, base_url="")
+    msg = AssistantMessage(content=[ToolCall(id=composite_id, name="read", arguments={"p": "1"})],
+                           api=_API, provider=_PROVIDER, model="scripted-1", timestamp=1)
+    gem_body = gemini.response_body(gemini_model, msg)
+    assert gem_body["candidates"][0]["content"]["parts"][0]["functionCall"]["id"] == "call_fd28b6e0d91243ae991e3bcea40b7634"
+    oll_body = ollama.reply_body("m", False, msg)
+    assert oll_body["message"]["tool_calls"][0]["id"] == "call_fd28b6e0d91243ae991e3bcea40b7634"
+
+    # 5. Advisor and web_search server_tool_use IDs strip '|fc_...' and stay <= 64 chars
+    adv_id = advisor.server_id(composite_id)
+    ws_id = web_search.server_id(ServerToolUse(id=composite_id, name="web_search", input={"query": "x"}))
+    assert adv_id.startswith("srvtoolu_") and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", adv_id)
+    assert ws_id.startswith("srvtoolu_") and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ws_id)
+
+    # 6. Same-model Codex/Responses round-trip restores composite ID, while Anthropic does not
+    codex_api = "openai-codex"
+    codex_provider_name = "codex-gateway-test"
+    codex_ref = f"{codex_provider_name}/gpt-6-test"
+    codex_model = Model(id="gpt-6-test", name="gpt-6-test", api=codex_api,
+                        provider=codex_provider_name, base_url="https://example.invalid")
+    codex_fake = FakeProvider()
+    prev_codex = get_api_provider(codex_api)
+    register_api_provider(codex_api, codex_fake)
+    from openprogram.models.gateway import conversion
+    orig_lookup = conversion.lookup_model
+    monkeypatch.setattr(conversion, "lookup_model", lambda ref: codex_model if ref == codex_ref else orig_lookup(ref))
+    try:
+        codex_fake.replies.append([("tool", composite_id, "bash", {"cmd": "echo 1"})])
+        r1 = client.post("/gateway/anthropic/v1/messages", json={
+            "model": codex_ref, "max_tokens": 100, "messages": [{"role": "user", "content": "hi"}],
+        }).json()
+        wire_id = r1["content"][0]["id"]
+        assert wire_id == "call_fd28b6e0d91243ae991e3bcea40b7634"
+
+        codex_fake.replies.append([("text", "done")])
+        client.post("/gateway/anthropic/v1/messages", json={
+            "model": codex_ref, "max_tokens": 100, "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": wire_id, "name": "bash", "input": {"cmd": "echo 1"}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": wire_id, "content": "1"}]},
+            ],
+        })
+        restored_ctx = codex_fake.calls[1][0]
+        assert restored_ctx.messages[1].content[0].id == composite_id
+        assert restored_ctx.messages[2].tool_call_id == composite_id
+
+        # Switching to a non-Responses model keeps the clean wire ID (never restores fc_)
+        provider.replies.append([("text", "ok")])
+        client.post("/gateway/anthropic/v1/messages", json={
+            "model": REF, "max_tokens": 100, "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": wire_id, "name": "bash", "input": {"cmd": "echo 1"}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": wire_id, "content": "1"}]},
+            ],
+        })
+        non_resp_ctx = provider.calls[-1][0]
+        assert non_resp_ctx.messages[1].content[0].id == wire_id
+        assert non_resp_ctx.messages[2].tool_call_id == wire_id
+    finally:
+        if prev_codex is not None:
+            register_api_provider(codex_api, prev_codex)

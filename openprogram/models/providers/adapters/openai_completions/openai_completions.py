@@ -79,7 +79,10 @@ from ...streams.stream_idle import (
 from ...failures.errors import classify_error
 from ...streams.json_parse import parse_partial_json
 from ...streams.stream_retry import PROVIDER_STREAM_MAX_ATTEMPTS, stream_backoff_seconds
-from ...shared.transform_messages import transform_messages as _transform_messages
+from ...shared.transform_messages import (
+    sanitize_tool_call_id as _sanitize_tool_call_id,
+    transform_messages as _transform_messages,
+)
 from ...shared.validate_modalities import validate_input_modalities
 
 
@@ -139,18 +142,12 @@ def _completions_tool_call_id(id_: str) -> str:
 
     History from the Responses path stores composite ids
     (``call_x|fc_y``); the ``fc_`` item-id half is Responses-only, so
-    keep just the call half. Many OpenAI-compatible relays re-post the
-    request to the Responses API upstream, which caps call_id at
-    64 chars — anything still too long or with illegal characters is
-    hashed deterministically, so the assistant/tool pair stays matched
-    (both sides route through this same function).
+    keep just the call half. Official Chat Completions caps tool_call_id
+    at 40 chars — anything longer or with illegal characters is hashed
+    deterministically, so the assistant/tool pair stays matched (both
+    sides route through this same function).
     """
-    import hashlib
-    import re
-    cid = id_.split("|")[0]
-    if len(cid) <= 64 and re.match(r"^[a-zA-Z0-9_-]+$", cid):
-        return cid
-    return "tc_" + hashlib.sha256(cid.encode()).hexdigest()[:60]
+    return _sanitize_tool_call_id(id_, max_len=40, strip_item_id=True)
 
 
 # Chat Completions endpoints stream a model's reasoning in one of these

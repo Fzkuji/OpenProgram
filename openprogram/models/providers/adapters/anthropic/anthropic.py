@@ -53,7 +53,10 @@ from ...types import (
 from ...streams.cancelable_stream import iter_until_cancelled
 from ...streams.json_parse import parse_streaming_json
 from ...request_hygiene.sanitize_unicode import sanitize_surrogates
-from ...shared.transform_messages import transform_messages as _transform_messages
+from ...shared.transform_messages import (
+    sanitize_tool_call_id as _sanitize_tool_call_id,
+    transform_messages as _transform_messages,
+)
 from ...shared.tool_attachments import AttachmentMessage
 from ...shared.validate_modalities import validate_input_modalities
 
@@ -185,11 +188,7 @@ _STOP_REASON_MAP = {
 
 def _normalize_tool_call_id(id_: str, model: Model, source: AssistantMessage) -> str:
     """Normalize tool call IDs for Anthropic (max 64 chars, alphanum + _ -)."""
-    import re as _re
-    if len(id_) <= 64 and _re.match(r"^[a-zA-Z0-9_-]+$", id_):
-        return id_
-    import hashlib
-    return "tc_" + hashlib.sha256(id_.encode()).hexdigest()[:60]
+    return _sanitize_tool_call_id(id_, max_len=64, strip_item_id=True)
 
 
 def _supports_adaptive_thinking(model_id: str) -> bool:

@@ -289,3 +289,23 @@ def test_device_routes_list_rename_revoke_and_mint_codes():
 ])
 def test_label_from_user_agent(ua, label):
     assert label_from_user_agent(ua) == label
+
+
+@pytest.mark.parametrize("profile,expected", [
+    (None, "my-mac"),
+    ("dev", "my-mac (Dev)"),
+    ("staging", "my-mac (staging)"),
+])
+def test_native_pairing_name_includes_active_profile(monkeypatch, profile, expected):
+    import socket
+
+    monkeypatch.setattr(socket, "gethostname", lambda: "my-mac.local")
+    if profile is None:
+        monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
+    else:
+        monkeypatch.setenv("OPENPROGRAM_PROFILE", profile)
+    state = _state()
+    code, _ = state.devices.create_pairing()
+    with TestClient(_app(state), base_url=LAN_ORIGIN) as client:
+        paired = client.post("/api/auth/pair", json={"code": code}).json()
+    assert paired["name"] == expected

@@ -238,28 +238,33 @@ def convert_responses_messages(
     from openprogram.models.providers.shared.transform_messages import transform_messages
 
     # transform_messages calls this with 3 args (id, model, msg) per its
-    # NormalizeToolCallIdFn signature, and ONLY for cross-model replay —
-    # same-model turns keep their native ids untouched. Every Responses
-    # endpoint (official or custom relay) caps call_id at 64 chars, so
-    # normalize unconditionally: a foreign id is meaningless to the
-    # target upstream anyway.
+    # NormalizeToolCallIdFn signature. Every Responses endpoint (official
+    # or custom relay) caps call_id and item id at 64 chars of
+    # [a-zA-Z0-9_-], while valid native composite IDs pass through untouched.
     def normalize_tool_call_id(id_: str, _model=None, _msg=None) -> str:
+        import hashlib
         import re
+        from openprogram.models.providers.shared.transform_messages import sanitize_tool_call_id
+
         if "|" not in id_:
-            # Single foreign id (Anthropic toolu_..., synthetic, ...):
-            # pass through when it fits, otherwise hash it
-            # deterministically so the call/result pair stays matched.
-            if len(id_) <= 64 and re.match(r"^[a-zA-Z0-9_-]+$", id_):
-                return id_
-            import hashlib
-            return "tc_" + hashlib.sha256(id_.encode()).hexdigest()[:60]
+            return sanitize_tool_call_id(id_, max_len=64, strip_item_id=False)
         call_id, item_id_raw = id_.split("|", 1)
-        sanitized_call = re.sub(r"[^a-zA-Z0-9_-]", "_", call_id)
-        sanitized_item = re.sub(r"[^a-zA-Z0-9_-]", "_", item_id_raw)
-        if not sanitized_item.startswith("fc"):
-            sanitized_item = f"fc_{sanitized_item}"
-        sanitized_call = sanitized_call[:64].rstrip("_")
-        sanitized_item = sanitized_item[:64].rstrip("_")
+        sanitized_call = sanitize_tool_call_id(call_id, max_len=64, strip_item_id=False)
+        if (
+            item_id_raw
+            and len(item_id_raw) <= 64
+            and re.fullmatch(r"[a-zA-Z0-9_-]+", item_id_raw)
+            and item_id_raw.startswith(("fc", "ctc_", "tsc_"))
+        ):
+            sanitized_item = item_id_raw
+        else:
+            cleaned = re.sub(r"[^a-zA-Z0-9_-]", "_", item_id_raw)
+            if not cleaned.startswith(("fc", "ctc_", "tsc_")):
+                cleaned = f"fc_{cleaned}"
+            cleaned = cleaned.rstrip("_")
+            if not cleaned or len(cleaned) > 64:
+                cleaned = "fc_" + hashlib.sha256(item_id_raw.encode("utf-8")).hexdigest()[:32]
+            sanitized_item = cleaned
         return f"{sanitized_call}|{sanitized_item}"
 
     messages: list[dict[str, Any]] = []

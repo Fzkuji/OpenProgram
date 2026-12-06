@@ -47,6 +47,7 @@ agent's tools ("No such tool available: advisor").
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -201,9 +202,14 @@ def void(context: Context) -> None:
 def server_id(call_id: str) -> str:
     """The id an advisor call is given to the client by: Anthropic's own are
     ``srvtoolu_…`` (magpie ``adviceOutID``); :func:`call_id` turns it back."""
-    if call_id.startswith("srvtoolu_"):
-        return call_id
-    return "srvtoolu_" + (re.sub(r"[^A-Za-z0-9_-]", "_", call_id) or cv.new_id(""))
+    base = cv.split_tool_call_id(call_id)[0] or call_id
+    if base.startswith("srvtoolu_") and len(base) <= 64 and re.fullmatch(r"[A-Za-z0-9_-]+", base):
+        return base
+    if base and re.fullmatch(r"[A-Za-z0-9_-]+", base) and len("srvtoolu_" + base) <= 64:
+        return "srvtoolu_" + base
+    if not call_id:
+        return cv.new_id("srvtoolu_")
+    return "srvtoolu_" + hashlib.sha256(call_id.encode("utf-8")).hexdigest()[:32]
 
 
 def call_id(server: str) -> str:

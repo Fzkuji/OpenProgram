@@ -167,7 +167,7 @@ extension TelegramWorld {
 
     /// The account: the person holding the phone.
     var selfUser: Api.User {
-        let name = self.computer?.name ?? "OpenProgram"
+        let name = self.computer?.displayName ?? "OpenProgram"
         return .user(.init(flags: bits(0, 1, 10, 11, 12), flags2: 0, id: TelegramIdentity.selfId, accessHash: 1, firstName: name, lastName: nil, username: nil, phone: nil, photo: nil, status: nil, botInfoVersion: nil, restrictionReason: nil, botInlinePlaceholder: nil, langCode: nil, emojiStatus: nil, usernames: nil, storiesMaxId: nil, color: nil, profileColor: nil, botActiveUsers: nil, botVerificationIcon: nil, sendPaidMessagesStars: nil, linkedCommunityId: nil))
     }
 
@@ -265,7 +265,7 @@ extension TelegramWorld {
         var shown: [(turn: Int, index: Int, row: Row, mark: String)] = []
         for turn in chat.turns.keys.sorted() {
             for (index, row) in (chat.turns[turn] ?? []).enumerated() {
-                shown.append((turn, index, row, row.role == "user" ? "" : TelegramRich.digest(row.blocks)))
+                shown.append((turn, index, row, row.role == "user" ? "" : TelegramRich.digest(row.blocks, running: row.running)))
             }
         }
         // The list's line stood for the last message written by the second

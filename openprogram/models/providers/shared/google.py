@@ -84,7 +84,8 @@ def convert_messages(model: "Model", context: "Context") -> list[dict[str, Any]]
     def normalize_tool_call_id(id_: str, _model=None, _msg=None) -> str:
         if not requires_tool_call_id(model.id):
             return id_
-        return re.sub(r"[^a-zA-Z0-9_-]", "_", id_)[:64]
+        from openprogram.models.providers.shared.transform_messages import sanitize_tool_call_id
+        return sanitize_tool_call_id(id_, max_len=64, strip_item_id=True)
 
     contents: list[dict[str, Any]] = []
     transformed = transform_messages(context.messages, model, normalize_tool_call_id)

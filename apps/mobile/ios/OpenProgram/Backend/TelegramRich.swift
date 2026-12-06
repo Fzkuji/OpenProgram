@@ -111,7 +111,12 @@ enum TelegramRich {
         guard trimmed.count > limit else {
             return trimmed
         }
-        return String(trimmed.prefix(limit)) + "…"
+        let punctuation = CharacterSet(charactersIn: "….,、:; \t\n\r")
+        var prefix = String(trimmed.prefix(max(1, limit - 1)))
+        while let last = prefix.unicodeScalars.last, punctuation.contains(last) {
+            prefix.removeLast()
+        }
+        return (prefix.isEmpty ? String(trimmed.prefix(limit)) : prefix) + "…"
     }
 
     private static func plain(_ value: Any?, limit: Int = 4000) -> String {
@@ -121,7 +126,7 @@ enum TelegramRich {
         } else if let value, !(value is NSNull), let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]), let string = String(data: data, encoding: .utf8) {
             text = string
         }
-        return text.count > limit ? String(text.prefix(limit)) + "…" : text
+        return self.truncate(text, limit: limit)
     }
 
     private static func inputDict(from value: Any?) -> [String: Any]? {
@@ -148,17 +153,24 @@ enum TelegramRich {
         return ""
     }
 
+    private static func cleanCommandLine(_ command: String) -> String {
+        let lines = command
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        for line in lines {
+            // Skip simple shell variable assignments like `WT="..."`
+            if let eq = line.firstIndex(of: "="), !line[..<eq].contains(" "), !line.contains("&&"), !line.contains(";") {
+                continue
+            }
+            return line
+        }
+        return lines.first ?? command
+    }
+
     private static func shortArg(for block: [String: Any]) -> String? {
         guard let dict = self.inputDict(from: block["input"]) else {
             return nil
-        }
-        for key in ["command", "CommandLine", "cmd"] {
-            if let value = dict[key] as? String {
-                let first = self.firstNonEmptyLine(value)
-                if !first.isEmpty {
-                    return self.truncate(first, limit: 28)
-                }
-            }
         }
         for key in ["file_path", "path", "Path", "TargetFile"] {
             if let value = dict[key] as? String {
@@ -166,8 +178,24 @@ enum TelegramRich {
                 if !trimmed.isEmpty {
                     let base = (trimmed as NSString).lastPathComponent
                     if !base.isEmpty {
-                        return self.truncate(base, limit: 28)
+                        return self.truncate(base, limit: 20)
                     }
+                }
+            }
+        }
+        for key in ["command", "CommandLine", "cmd"] {
+            if let value = dict[key] as? String {
+                let first = self.cleanCommandLine(value)
+                if !first.isEmpty {
+                    return self.truncate(first, limit: 18)
+                }
+            }
+        }
+        for key in ["role", "Role", "description"] {
+            if let value = dict[key] as? String {
+                let first = self.firstNonEmptyLine(value)
+                if !first.isEmpty {
+                    return self.truncate(first, limit: 20)
                 }
             }
         }
@@ -175,7 +203,7 @@ enum TelegramRich {
             if let value = dict[key] as? String {
                 let first = self.firstNonEmptyLine(value)
                 if !first.isEmpty {
-                    return self.truncate(first, limit: 24)
+                    return self.truncate(first, limit: 18)
                 }
             }
         }
@@ -184,90 +212,197 @@ enum TelegramRich {
                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     if let host = URL(string: trimmed)?.host, !host.isEmpty {
-                        return self.truncate(host, limit: 28)
+                        return self.truncate(host, limit: 20)
                     }
-                    return self.truncate(trimmed, limit: 28)
+                    return self.truncate(trimmed, limit: 20)
                 }
             }
         }
         return nil
     }
 
-    private static func quietStatusText(from quietBlocks: [[String: Any]]) -> String? {
-        for block in quietBlocks.reversed() {
-            let name = (block["tool"] as? String) ?? ""
-            guard let dict = self.inputDict(from: block["input"]) else {
+    private enum ToolKind {
+        case read
+        case edit
+        case shell
+        case search
+        case web
+        case subagent
+        case plan
+        case other
+    }
+
+    private static func classifyTool(_ name: String) -> (kind: ToolKind, verb: String) {
+        let lower = name.lowercased()
+        let zh = self.isChinese
+        if ["read", "read_file", "view_file", "view_file_outline", "view_code_item", "read_notebook"].contains(lower) {
+            return (.read, zh ? "读取" : "Reading")
+        }
+        if ["edit", "edit_file", "write", "write_file", "replace_file_content", "multi_replace_file_content", "notebookedit"].contains(lower) {
+            return (.edit, zh ? "修改" : "Editing")
+        }
+        if ["bash", "run_command", "shell", "terminal", "command_status"].contains(lower) {
+            return (.shell, zh ? "运行" : "Running")
+        }
+        if ["grep", "grep_search", "find", "find_by_name", "glob", "search", "list_dir"].contains(lower) {
+            return (.search, zh ? "检索" : "Searching")
+        }
+        if ["search_web", "web_search", "read_url_content", "fetch", "webfetch"].contains(lower) {
+            return (.web, zh ? "搜索网页" : "Web search")
+        }
+        if ["invoke_subagent", "subagent", "agent", "task"].contains(lower) {
+            return (.subagent, zh ? "委派子任务" : "Subagent")
+        }
+        if ["exit_plan_mode", "enter_plan_mode"].contains(lower) {
+            return (.plan, zh ? "整理方案" : "Planning")
+        }
+        let cleaned = name.replacingOccurrences(of: "_", with: " ")
+        return (.other, cleaned.isEmpty ? "tool" : cleaned)
+    }
+
+    private static func actionLine(for block: [String: Any]) -> String {
+        let rawName = (block["tool"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? "tool"
+        let (_, verb) = self.classifyTool(rawName)
+        if let arg = self.shortArg(for: block) {
+            return "\(verb) \(arg)"
+        }
+        return verb
+    }
+
+    private static func cleanThinkingSnippet(_ texts: [String]) -> String? {
+        for raw in texts.reversed() {
+            for line in raw.components(separatedBy: .newlines) {
+                var clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                while clean.hasPrefix("#") || clean.hasPrefix("-") || clean.hasPrefix("*") || clean.hasPrefix(">") {
+                    clean.removeFirst()
+                    clean = clean.trimmingCharacters(in: .whitespaces)
+                }
+                clean = clean.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+                if !clean.isEmpty {
+                    return self.truncate(clean, limit: 38)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func quietState(from group: [[String: Any]]) -> (focus: String?, steps: [(title: String, status: String)]) {
+        var latestFocus: String?
+        var latestSteps: [(title: String, status: String)] = []
+        for block in group {
+            guard (block["type"] as? String) == "tool",
+                  let name = block["tool"] as? String,
+                  self.quietTools.contains(name),
+                  let dict = self.inputDict(from: block["input"]) else {
                 continue
             }
             if name == "update_focus", let focus = dict["focus"] as? String {
                 let line = self.firstNonEmptyLine(focus)
                 if !line.isEmpty {
-                    return self.truncate(line, limit: 48)
+                    latestFocus = self.truncate(line, limit: 36)
                 }
-            }
-            if name == "update_steps", let steps = dict["steps"] as? [[String: Any]], !steps.isEmpty {
-                if let active = steps.first(where: { ($0["status"] as? String) == "in_progress" }),
-                   let title = active["title"] as? String, !title.isEmpty {
-                    return self.truncate(title, limit: 48)
+            } else if name == "update_steps", let steps = dict["steps"] as? [[String: Any]], !steps.isEmpty {
+                latestSteps = steps.compactMap { item in
+                    guard let title = item["title"] as? String, !title.isEmpty else {
+                        return nil
+                    }
+                    let status = (item["status"] as? String) ?? "pending"
+                    return (self.truncate(title, limit: 32), status)
                 }
-                let doneCount = steps.filter { ($0["status"] as? String) == "done" }.count
-                return self.isChinese ? "步骤进度：\(doneCount)/\(steps.count)" : "Steps: \(doneCount)/\(steps.count)"
             }
         }
-        return nil
+        return (latestFocus, latestSteps)
     }
 
-    private static func groupTitle(thinkingCount: Int, tools: [[String: Any]]) -> String {
+    private static func stepPrefix(_ status: String) -> String {
+        switch status {
+        case "done": return "✓ "
+        case "in_progress": return "▸ "
+        case "failed": return "✗ "
+        case "skipped": return "– "
+        default: return "○ "
+        }
+    }
+
+    private static func makeStepParagraph(title: String, status: String) -> Api.PageBlock {
+        let prefix = self.stepPrefix(status)
+        if status == "in_progress" {
+            return .pageBlockParagraph(.init(text: .textBold(.init(text: .textPlain(.init(text: prefix + title))))))
+        }
+        return .pageBlockParagraph(.init(text: .textPlain(.init(text: prefix + title))))
+    }
+
+    private static func appendUnique(_ item: String, to list: inout [String]) {
+        if !list.contains(item) {
+            list.append(item)
+        }
+    }
+
+    private static func completedSummaryLine(
+        zh: Bool,
+        focus: String?,
+        steps: [(title: String, status: String)],
+        editedFiles: [String],
+        readFiles: [String],
+        commandCount: Int,
+        searchCount: Int,
+        toolCount: Int,
+        thinkingSnippet: String?
+    ) -> (text: String, includesStepCount: Bool) {
+        if !editedFiles.isEmpty {
+            let line: String
+            if editedFiles.count == 1 {
+                line = zh ? "修改 \(editedFiles[0])" : "Edited \(editedFiles[0])"
+            } else {
+                line = zh ? "修改 \(editedFiles[0]) 等 \(editedFiles.count) 个文件" : "Edited \(editedFiles[0]) +\(editedFiles.count - 1)"
+            }
+            return (self.truncate(line, limit: 34), false)
+        }
+        if let focus {
+            return (self.truncate(focus, limit: 34), false)
+        }
+        if !steps.isEmpty {
+            let doneCount = steps.filter { $0.status == "done" }.count
+            let line = zh ? "已完成 \(doneCount)/\(steps.count) 步" : "Completed \(doneCount)/\(steps.count) \(steps.count == 1 ? "step" : "steps")"
+            return (self.truncate(line, limit: 34), true)
+        }
+        var parts: [String] = []
+        if !readFiles.isEmpty {
+            if readFiles.count == 1 {
+                parts.append(zh ? "查阅 \(readFiles[0])" : "Read \(readFiles[0])")
+            } else {
+                parts.append(zh ? "查阅 \(readFiles.count) 个文件" : "Read \(readFiles.count) files")
+            }
+        }
+        if commandCount > 0 && parts.isEmpty {
+            parts.append(zh ? "运行 \(commandCount) 次命令" : "Ran \(commandCount) cmd\(commandCount > 1 ? "s" : "")")
+        }
+        if searchCount > 0 && parts.isEmpty {
+            parts.append(zh ? "检索 \(searchCount) 次" : "\(searchCount) search\(searchCount > 1 ? "es" : "")")
+        }
+        if !parts.isEmpty {
+            return (self.truncate(parts.joined(separator: " · "), limit: 34), false)
+        }
+        if toolCount > 0 {
+            let line = zh ? "已执行 \(toolCount) 步" : (toolCount == 1 ? "Completed 1 step" : "Completed \(toolCount) steps")
+            return (self.truncate(line, limit: 34), true)
+        }
+        if let thinkingSnippet {
+            return (self.truncate(thinkingSnippet, limit: 34), false)
+        }
+        return (zh ? "已完成思考" : "Thought", false)
+    }
+
+    private static func statusCardBlock(for group: [[String: Any]], running: Bool) -> Api.PageBlock? {
         let zh = self.isChinese
-        let title: String
-        if tools.isEmpty {
-            title = zh ? "已思考" : "Thought"
-        } else if tools.count == 1 {
-            let tool = tools[0]
-            let name = (tool["tool"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? "tool"
-            let arg = self.shortArg(for: tool)
-            if thinkingCount > 0 {
-                let prefix = zh ? "思考" : "Thought"
-                if let arg {
-                    title = "\(prefix) · \(name) · \(arg)"
-                } else {
-                    title = "\(prefix) · \(name)"
-                }
-            } else {
-                if let arg {
-                    title = "\(name) · \(arg)"
-                } else {
-                    title = name
-                }
-            }
-        } else {
-            var order: [String] = []
-            var counts: [String: Int] = [:]
-            for tool in tools {
-                let name = (tool["tool"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? "tool"
-                if counts[name] == nil {
-                    order.append(name)
-                }
-                counts[name, default: 0] += 1
-            }
-            let sep = zh ? "、" : ", "
-            let shownNames = order.prefix(3).map { name -> String in
-                let c = counts[name] ?? 1
-                return c > 1 ? "\(name) ×\(c)" : name
-            }
-            let summaryNames = shownNames.joined(separator: sep) + (order.count > 3 ? (zh ? " 等" : ", …") : "")
-            if thinkingCount > 0 {
-                title = zh ? "已思考 · \(tools.count) 项操作（\(summaryNames)）" : "Thought · \(tools.count) steps (\(summaryNames))"
-            } else {
-                title = zh ? "\(tools.count) 项操作（\(summaryNames)）" : "\(tools.count) steps (\(summaryNames))"
-            }
-        }
-        return self.truncate(title, limit: 56)
-    }
-
-    private static func detailsBlock(for group: [[String: Any]]) -> Api.PageBlock? {
         var thinkingTexts: [String] = []
         var toolBlocks: [[String: Any]] = []
+        var editedFiles: [String] = []
+        var readFiles: [String] = []
+        var commandCount = 0
+        var searchCount = 0
+        var errorCount = 0
+
         for block in group {
             switch block["type"] as? String {
             case "thinking":
@@ -278,27 +413,110 @@ enum TelegramRich {
                 let name = (block["tool"] as? String) ?? ""
                 if !self.quietTools.contains(name) {
                     toolBlocks.append(block)
+                    let (kind, _) = self.classifyTool(name)
+                    if let arg = self.shortArg(for: block) {
+                        switch kind {
+                        case .edit: self.appendUnique(arg, to: &editedFiles)
+                        case .read: self.appendUnique(arg, to: &readFiles)
+                        default: break
+                        }
+                    }
+                    switch kind {
+                    case .shell: commandCount += 1
+                    case .search, .web: searchCount += 1
+                    default: break
+                    }
+                    if (block["is_error"] as? Bool) == true {
+                        errorCount += 1
+                    }
                 }
             default:
                 break
             }
         }
-        guard !thinkingTexts.isEmpty || !toolBlocks.isEmpty else {
+
+        let (latestFocus, latestSteps) = self.quietState(from: group)
+        guard !thinkingTexts.isEmpty || !toolBlocks.isEmpty || latestFocus != nil || !latestSteps.isEmpty else {
             return nil
         }
 
+        let thinkingSnippet = self.cleanThinkingSnippet(thinkingTexts)
+        var cardBlocks: [Api.PageBlock] = []
+
+        if running {
+            let activeTool = toolBlocks.last(where: { ($0["running"] as? Bool) == true }) ?? toolBlocks.last
+            let inProgressStep = latestSteps.first(where: { $0.status == "in_progress" })
+            let headline: String
+            if let latestFocus {
+                headline = latestFocus
+            } else if let inProgressStep {
+                headline = inProgressStep.title
+            } else if let activeTool {
+                headline = self.actionLine(for: activeTool)
+            } else if let thinkingSnippet {
+                headline = thinkingSnippet
+            } else {
+                headline = zh ? "思考中…" : "Thinking…"
+            }
+            cardBlocks.append(.pageBlockThinking(.init(text: .textBold(.init(text: .textPlain(.init(text: headline)))))))
+
+            var subline: String?
+            if !latestSteps.isEmpty {
+                let doneCount = latestSteps.filter { $0.status == "done" }.count
+                if let inProgressStep, inProgressStep.title != headline {
+                    subline = "\(inProgressStep.title) · \(doneCount)/\(latestSteps.count)"
+                } else if let activeTool {
+                    subline = "\(self.actionLine(for: activeTool)) · \(doneCount)/\(latestSteps.count)"
+                } else {
+                    subline = zh ? "进度 \(doneCount)/\(latestSteps.count)" : "Progress \(doneCount)/\(latestSteps.count)"
+                }
+            } else if latestFocus != nil, let activeTool {
+                let action = self.actionLine(for: activeTool)
+                if toolBlocks.count > 1 {
+                    subline = zh ? "\(action) · 第 \(toolBlocks.count) 步" : "\(action) · step \(toolBlocks.count)"
+                } else {
+                    subline = action
+                }
+            } else if toolBlocks.count > 1 {
+                subline = zh ? "第 \(toolBlocks.count) 步" : "Step \(toolBlocks.count)"
+            }
+
+            if let subline {
+                cardBlocks.append(.pageBlockParagraph(.init(text: .textPlain(.init(text: subline)))))
+            }
+
+            let caption: Api.RichText = errorCount > 0
+                ? .textPlain(.init(text: zh ? "\(errorCount) 步报错" : "\(errorCount) error\(errorCount > 1 ? "s" : "")"))
+                : .textEmpty
+            return .pageBlockBlockquoteBlocks(.init(flags: 0, blocks: cardBlocks, caption: caption))
+        }
+
+        // Completed card: single compact expandable row (no duplicate headline or blank gap)
+        let summaryResult = self.completedSummaryLine(
+            zh: zh,
+            focus: latestFocus,
+            steps: latestSteps,
+            editedFiles: editedFiles,
+            readFiles: readFiles,
+            commandCount: commandCount,
+            searchCount: searchCount,
+            toolCount: toolBlocks.count,
+            thinkingSnippet: thinkingSnippet
+        )
+
         var inside: [Api.PageBlock] = []
+        if !latestSteps.isEmpty {
+            for step in latestSteps {
+                inside.append(self.makeStepParagraph(title: step.title, status: step.status))
+            }
+        }
         for text in thinkingTexts {
             inside.append(.pageBlockParagraph(.init(text: .textItalic(.init(text: .textPlain(.init(text: text)))))))
         }
         for block in toolBlocks {
-            let name = (block["tool"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? "tool"
-            let header: String
-            if let arg = self.shortArg(for: block) {
-                header = "\(name) · \(arg)"
-            } else {
-                header = name
-            }
+            let line = self.actionLine(for: block)
+            let isErr = (block["is_error"] as? Bool) == true
+            let header = (isErr ? "✗ " : "• ") + line
             inside.append(.pageBlockParagraph(.init(text: .textBold(.init(text: .textPlain(.init(text: header)))))))
 
             if let dict = self.inputDict(from: block["input"]),
@@ -318,67 +536,88 @@ enum TelegramRich {
             }
         }
 
-        let title = self.groupTitle(thinkingCount: thinkingTexts.count, tools: toolBlocks)
-        return .pageBlockDetails(.init(flags: 0, blocks: inside, title: .textPlain(.init(text: title))))
+        if !inside.isEmpty {
+            var toggleTitle = summaryResult.text
+            if toolBlocks.count > 0 && !summaryResult.includesStepCount {
+                let countSuffix = zh ? " · \(toolBlocks.count) 步" : (toolBlocks.count == 1 ? " · 1 step" : " · \(toolBlocks.count) steps")
+                toggleTitle += countSuffix
+            }
+            cardBlocks.append(.pageBlockDetails(.init(flags: 0, blocks: inside, title: .textPlain(.init(text: toggleTitle)))))
+        } else {
+            cardBlocks.append(.pageBlockParagraph(.init(text: .textPlain(.init(text: summaryResult.text)))))
+        }
+
+        let caption: Api.RichText = errorCount > 0
+            ? .textPlain(.init(text: zh ? "\(errorCount) 步报错" : "\(errorCount) error\(errorCount > 1 ? "s" : "")"))
+            : .textEmpty
+        return .pageBlockBlockquoteBlocks(.init(flags: 0, blocks: cardBlocks, caption: caption))
     }
 
     /// What marks a reply's thinking and tool calls in the text Telegram is
     /// compared by, so a change of theirs is a change of the message.
-    static func digest(_ blocks: [[String: Any]]) -> String {
-        var result = ""
-        var hasVisibleNonText = false
+    static func digest(_ blocks: [[String: Any]], running: Bool = false) -> String {
+        var result = running ? "\u{1}r1" : "\u{1}r0"
+        var hasContent = false
         for block in blocks {
             switch block["type"] as? String {
             case "thinking":
                 let count = (block["text"] as? String)?.count ?? 0
                 if count > 0 {
-                    hasVisibleNonText = true
+                    hasContent = true
                     result += "\u{1}t\(count)"
                 }
             case "tool":
                 let name = (block["tool"] as? String) ?? ""
-                if !self.quietTools.contains(name) {
-                    hasVisibleNonText = true
-                    result += "\u{1}f\(name)\(self.plain(block["input"]).count):\(self.plain(block["result"]).count)"
+                let inputCount = self.plain(block["input"]).count
+                let resultCount = self.plain(block["result"]).count
+                let isRun = (block["running"] as? Bool) == true ? 1 : 0
+                let isErr = (block["is_error"] as? Bool) == true ? 1 : 0
+                hasContent = true
+                if self.quietTools.contains(name) {
+                    result += "\u{1}q\(name)\(inputCount)"
+                } else {
+                    result += "\u{1}f\(name)\(inputCount):\(resultCount):\(isRun):\(isErr)"
                 }
             default:
                 break
             }
         }
-        if !hasVisibleNonText {
-            let quiet = blocks.filter { ($0["type"] as? String) == "tool" && self.quietTools.contains(($0["tool"] as? String) ?? "") }
-            if let status = self.quietStatusText(from: quiet) {
-                result += "\u{1}q\(status)"
-            }
-        }
-        return result
+        return hasContent ? result : ""
     }
 
     /// A reply with its thinking and its tool calls, in the order they came:
-    /// consecutive thinking and tool blocks are collapsed into a single details
-    /// row with a concise summary instead of one line per command.
+    /// consecutive thinking and tool blocks render in a compact status card
+    /// showing what is happening right now and a clean summary once finished.
     static func format(_ markdown: String, blocks: [[String: Any]], running: Bool = false) -> Formatted {
         guard blocks.contains(where: { ["thinking", "tool"].contains(($0["type"] as? String) ?? "") }), let context = self.context else {
             return self.format(markdown)
         }
         var page: [Api.PageBlock] = []
         var hasText = false
+        let lastNonTextIndex = blocks.lastIndex(where: {
+            let t = ($0["type"] as? String) ?? ""
+            return t == "thinking" || t == "tool"
+        })
+        let lastTextIndex = blocks.lastIndex(where: {
+            ($0["type"] as? String) == "text" && !(($0["text"] as? String) ?? "").isEmpty
+        })
+        let activeAtEnd = running && (lastNonTextIndex ?? -1) > (lastTextIndex ?? -1)
+
         var pendingGroup: [[String: Any]] = []
-        var quietOnly: [[String: Any]] = []
+        var pendingHasLastNonText = false
 
         func flushGroup() {
             guard !pendingGroup.isEmpty else {
                 return
             }
-            if let details = self.detailsBlock(for: pendingGroup) {
-                page.append(details)
-            } else {
-                quietOnly.append(contentsOf: pendingGroup)
+            if let card = self.statusCardBlock(for: pendingGroup, running: activeAtEnd && pendingHasLastNonText) {
+                page.append(card)
             }
             pendingGroup.removeAll(keepingCapacity: true)
+            pendingHasLastNonText = false
         }
 
-        for block in blocks {
+        for (index, block) in blocks.enumerated() {
             switch block["type"] as? String {
             case "text":
                 if let text = block["text"] as? String, !text.isEmpty {
@@ -388,6 +627,9 @@ enum TelegramRich {
                 }
             case "thinking", "tool":
                 pendingGroup.append(block)
+                if index == lastNonTextIndex {
+                    pendingHasLastNonText = true
+                }
             default:
                 break
             }
@@ -396,11 +638,12 @@ enum TelegramRich {
 
         if !hasText && !markdown.isEmpty {
             page += self.blocks(markdown, context: context)
-        } else if page.isEmpty, !quietOnly.isEmpty, let status = self.quietStatusText(from: quietOnly) {
+        } else if page.isEmpty {
+            let label = self.isChinese ? (running ? "思考中…" : "✓ 已完成") : (running ? "Working…" : "✓ Completed")
             if running {
-                page.append(.pageBlockThinking(.init(text: .textPlain(.init(text: status)))))
+                page.append(.pageBlockThinking(.init(text: .textPlain(.init(text: label)))))
             } else {
-                page.append(.pageBlockParagraph(.init(text: .textItalic(.init(text: .textPlain(.init(text: status)))))))
+                page.append(.pageBlockParagraph(.init(text: .textItalic(.init(text: .textPlain(.init(text: label)))))))
             }
         }
         return Formatted(text: "", entities: [], rich: .richMessage(.init(flags: 0, blocks: page, photos: [], documents: [])))

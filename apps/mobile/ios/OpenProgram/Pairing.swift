@@ -166,19 +166,69 @@ struct ScannerView: UIViewControllerRepresentable {
         scanner.navigationItem.leftBarButtonItem = UIBarButtonItem(
             systemItem: .cancel, primaryAction: UIAction { _ in onCancel() }
         )
-        try? scanner.startScanning()
-        return UINavigationController(rootViewController: scanner)
+        let coordinator = context.coordinator
+        return ScannerNavigationController(scanner: scanner, shouldScan: { [weak coordinator] in
+            coordinator?.done == false
+        })
     }
 
-    func updateUIViewController(_ controller: UINavigationController, context: Context) {}
+    func updateUIViewController(_ controller: UINavigationController, context: Context) {
+        if let nav = controller as? ScannerNavigationController, nav.viewIfLoaded?.window != nil {
+            nav.startIfNeeded()
+        }
+    }
+
+    private final class ScannerNavigationController: UINavigationController {
+        private let scanner: DataScannerViewController
+        private let shouldScan: () -> Bool
+
+        init(scanner: DataScannerViewController, shouldScan: @escaping () -> Bool) {
+            self.scanner = scanner
+            self.shouldScan = shouldScan
+            super.init(rootViewController: scanner)
+        }
+
+        @available(*, unavailable)
+        required init?(coder aDecoder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            startIfNeeded()
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            if scanner.isScanning {
+                scanner.stopScanning()
+            }
+        }
+
+        func startIfNeeded() {
+            guard shouldScan(),
+                  !scanner.isScanning,
+                  DataScannerViewController.isSupported,
+                  DataScannerViewController.isAvailable else { return }
+            try? scanner.startScanning()
+        }
+    }
 
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         let onCode: (String) -> Void
-        private var done = false
+        private(set) var done = false
 
         init(onCode: @escaping (String) -> Void) { self.onCode = onCode }
 
         func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem]) {
+            handle(items, in: scanner)
+        }
+
+        func dataScanner(_ scanner: DataScannerViewController, didUpdate items: [RecognizedItem], allItems: [RecognizedItem]) {
+            handle(items, in: scanner)
+        }
+
+        private func handle(_ items: [RecognizedItem], in scanner: DataScannerViewController) {
             guard !done else { return }
             for case .barcode(let code) in items {
                 if let text = code.payloadStringValue {
@@ -211,7 +261,7 @@ struct ComputersView: View {
                                 Image("Logo").resizable().frame(width: 30, height: 30)
                                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(computer.name).foregroundStyle(.primary)
+                                    Text(computer.displayName).foregroundStyle(.primary)
                                     Text(status(of: computer)).font(.footnote).foregroundStyle(.secondary)
                                 }
                                 Spacer()

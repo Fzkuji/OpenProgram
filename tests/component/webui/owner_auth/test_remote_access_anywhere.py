@@ -219,6 +219,50 @@ def test_the_sidecar_goes_online_through_the_system_proxy(monkeypatch, sidecar):
     assert "HTTP_PROXY" not in ways.child_env()
 
 
+def test_sidecar_restarts_when_system_proxy_changes(monkeypatch, sidecar):
+    manager, spawned = sidecar
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+                "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    proxies = {"https": "http://127.0.0.1:7890", "http": "http://127.0.0.1:7890"}
+    monkeypatch.setattr(ways.urllib.request, "getproxies", lambda: dict(proxies))
+    monkeypatch.setattr(ways, "_PROXY_CHECK_SECONDS", 0.02)
+    auth = _auth()
+    ways.set_anywhere_configured(True)
+    manager.start(18100, auth.allow_origins)
+    spawned[0].say(state="running", url=PUBLIC)
+    _until(lambda: PUBLIC in auth.effective_origins)
+    assert spawned[0].options["env"]["HTTPS_PROXY"] == "http://127.0.0.1:7890"
+
+    proxies.clear()
+    _until(lambda: len(spawned) == 2)
+    assert spawned[0].returncode is not None
+    assert "HTTPS_PROXY" not in spawned[1].options["env"]
+    assert "HTTP_PROXY" not in spawned[1].options["env"]
+    spawned[1].say(state="running", url=PUBLIC)
+    _until(lambda: PUBLIC in auth.effective_origins)
+    assert manager.status()["address"] == PUBLIC
+    ways.set_anywhere_configured(False)
+    manager.stop()
+
+
+def test_stopped_sidecar_does_not_restart_on_proxy_change(monkeypatch, sidecar):
+    manager, spawned = sidecar
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+                "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    proxies = {"https": "http://127.0.0.1:7890", "http": "http://127.0.0.1:7890"}
+    monkeypatch.setattr(ways.urllib.request, "getproxies", lambda: dict(proxies))
+    monkeypatch.setattr(ways, "_PROXY_CHECK_SECONDS", 0.02)
+    ways.set_anywhere_configured(True)
+    manager.start(18100, _auth().allow_origins)
+    ways.set_anywhere_configured(False)
+    manager.stop()
+    proxies.clear()
+    time.sleep(0.08)
+    assert len(spawned) == 1
+
+
 def test_a_sidecar_that_never_gets_past_starting_says_it_cannot_reach_tailscale(monkeypatch, sidecar):
     manager, spawned = sidecar
     ways.set_anywhere_configured(True)

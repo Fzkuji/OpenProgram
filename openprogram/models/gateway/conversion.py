@@ -26,10 +26,13 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
+from openprogram.models.providers.shared.transform_messages import sanitize_tool_call_id
 from openprogram.models.providers.types import (
     AssistantMessage,
     ImageContent,
@@ -76,6 +79,55 @@ def now_ms() -> int:
 
 def new_id(prefix: str) -> str:
     return f"{prefix}{secrets.token_hex(12)}"
+
+
+_RESPONSES_APIS = frozenset({"openai-responses", "openai-codex", "azure-openai-responses"})
+_RESPONSES_ITEM_IDS: OrderedDict[tuple[str, str], str] = OrderedDict()
+_RESPONSES_ITEM_MAX = 4096
+_RESPONSES_ITEM_LOCK = threading.Lock()
+
+
+def split_tool_call_id(id_: str | None) -> tuple[str, str]:
+    """Split a composite ``call_id|item_id`` into ``(call_id, item_id)``."""
+    if isinstance(id_, str) and "|" in id_:
+        call_part, item_part = id_.split("|", 1)
+        return call_part, item_part
+    return id_ or "", ""
+
+
+def client_tool_call_id(model: Model | None, id_: str | None, *, prefix: str = "call_", max_len: int = 64) -> str:
+    """Return a protocol-safe wire ID for outbound gateway responses.
+
+    Composite Responses IDs (``call_x|fc_y``) are reduced to their ``call_x``
+    half and normalized to ``^[a-zA-Z0-9_-]+$`` within ``max_len``. When an
+    ``item_id`` is present for a model, it is remembered briefly so a matching
+    same-model Responses follow-up through the gateway can restore it.
+    """
+    if not id_:
+        return new_id(prefix)
+    call_part, item_part = split_tool_call_id(id_)
+    wire_id = sanitize_tool_call_id(call_part or id_, max_len=max_len, strip_item_id=True)
+    if model is not None and item_part:
+        key = (model_ref(model), wire_id)
+        with _RESPONSES_ITEM_LOCK:
+            _RESPONSES_ITEM_IDS[key] = item_part
+            _RESPONSES_ITEM_IDS.move_to_end(key)
+            while len(_RESPONSES_ITEM_IDS) > _RESPONSES_ITEM_MAX:
+                _RESPONSES_ITEM_IDS.popitem(last=False)
+    return wire_id
+
+
+def restore_tool_call_id(model: Model, wire_id: str) -> str:
+    """Restore ``call_id|item_id`` for same-model Responses follow-ups."""
+    if not wire_id or "|" in wire_id or model.api not in _RESPONSES_APIS:
+        return wire_id
+    key = (model_ref(model), wire_id)
+    with _RESPONSES_ITEM_LOCK:
+        item_part = _RESPONSES_ITEM_IDS.get(key)
+        if item_part:
+            _RESPONSES_ITEM_IDS.move_to_end(key)
+            return f"{wire_id}|{item_part}"
+    return wire_id
 
 
 # Model lookup

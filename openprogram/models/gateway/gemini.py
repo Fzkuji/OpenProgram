@@ -204,7 +204,7 @@ def parse_request(body: Any, model_name: str, stream: bool) -> tuple[Model, Cont
                 turn("user")
                 response = part["functionResponse"]
                 name = str(response.get("name") or "")
-                call_id = str(response.get("id") or "")
+                call_id = cv.restore_tool_call_id(model, str(response["id"])) if response.get("id") else ""
                 if not call_id:
                     queue = open_calls.get(name) or []
                     call_id = queue[0] if queue else latest.get(name, "")
@@ -219,7 +219,7 @@ def parse_request(body: Any, model_name: str, stream: bool) -> tuple[Model, Cont
             if isinstance(part.get("functionCall"), dict):
                 call = part["functionCall"]
                 name = str(call.get("name") or "")
-                call_id = str(call.get("id") or cv.new_id("call_"))
+                call_id = cv.restore_tool_call_id(model, str(call.get("id") or cv.new_id("call_")))
                 latest[name] = call_id
                 open_calls.setdefault(name, []).append(call_id)
                 origin, raw = cv.unwrap_signature(part.get("thoughtSignature"))
@@ -329,7 +329,11 @@ def _signature(model: Model, value: str | None) -> str | None:
 
 
 def _call_part(model: Model, call: ToolCall) -> dict[str, Any]:
-    part: dict[str, Any] = {"functionCall": {"id": call.id, "name": call.name, "args": call.arguments or {}}}
+    part: dict[str, Any] = {"functionCall": {
+        "id": cv.client_tool_call_id(model, call.id, prefix="call_", max_len=64),
+        "name": call.name,
+        "args": call.arguments or {},
+    }}
     signature = _signature(model, call.thought_signature)
     if signature:
         part["thoughtSignature"] = signature

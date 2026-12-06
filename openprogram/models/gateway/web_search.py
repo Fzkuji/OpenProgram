@@ -23,6 +23,7 @@ one vendor is handed to a client that may send it to another).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from typing import Any, AsyncIterator, Awaitable, Callable
 
@@ -75,9 +76,15 @@ def ours(body: Any, model: Model) -> bool:
 # Rendering, as Anthropic's own web search tells it
 
 def server_id(block: ServerToolUse) -> str:
-    if block.id.startswith("srvtoolu_"):
-        return block.id
-    return "srvtoolu_" + (re.sub(r"[^A-Za-z0-9_]", "", block.id) or cv.new_id(""))
+    base = cv.split_tool_call_id(block.id)[0] or block.id
+    if base.startswith("srvtoolu_") and len(base) <= 64 and re.fullmatch(r"[A-Za-z0-9_-]+", base):
+        return base
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", base) if base else ""
+    if cleaned and len("srvtoolu_" + cleaned) <= 64:
+        return "srvtoolu_" + cleaned
+    if not block.id:
+        return cv.new_id("srvtoolu_")
+    return "srvtoolu_" + hashlib.sha256(block.id.encode("utf-8")).hexdigest()[:32]
 
 
 def result_block(block: ServerToolUse) -> dict[str, Any]:

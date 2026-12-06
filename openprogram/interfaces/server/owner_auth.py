@@ -393,13 +393,19 @@ def _app_socket_sender(send):
 
 
 def _computer_name() -> str:
-    """This computer's short host name, as a paired app shows it."""
+    """This computer's short host name, with the active profile when non-default."""
     import socket
+    from openprogram.state.paths import get_active_profile
 
     try:
-        return socket.gethostname().split(".", 1)[0].strip() or "OpenProgram"
+        host = socket.gethostname().split(".", 1)[0].strip() or "OpenProgram"
     except OSError:
-        return "OpenProgram"
+        host = "OpenProgram"
+    profile = get_active_profile()
+    if profile:
+        label = "Dev" if profile.lower() == "dev" else profile
+        return f"{host} ({label})"
+    return host
 
 
 def _peer_is_loopback(scope) -> bool:

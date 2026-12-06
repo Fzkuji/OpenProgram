@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -261,17 +262,17 @@ def _input(model: Model, raw: Any, system: list[str], custom: set[str]) -> list[
         elif kind in COMPACTION_KINDS:
             pending.append(_compaction(model, item))
         elif kind == "tool_search_call":
-            call_id = str(item.get("call_id") or item.get("id") or cv.new_id("call_"))
+            call_id = cv.restore_tool_call_id(model, str(item.get("call_id") or item.get("id") or cv.new_id("call_")))
             names[call_id] = TOOL_SEARCH
             pending.append(ToolCall(id=call_id, name=TOOL_SEARCH, arguments=cv.json_arguments(item.get("arguments"))))
         elif kind == "tool_search_output":
             flush()
-            call_id = str(item.get("call_id") or "")
+            call_id = cv.restore_tool_call_id(model, str(item.get("call_id") or ""))
             out.append(ToolResultMessage(tool_call_id=call_id, tool_name=TOOL_SEARCH,
                                          content=[TextContent(text=search_found(item.get("tools") or []))],
                                          timestamp=cv.now_ms()))
         elif kind in {"function_call", "custom_tool_call"}:
-            call_id = str(item.get("call_id") or item.get("id") or cv.new_id("call_"))
+            call_id = cv.restore_tool_call_id(model, str(item.get("call_id") or item.get("id") or cv.new_id("call_")))
             name = str(item.get("name") or "")
             if item.get("namespace"):
                 name = flat_name(str(item["namespace"]), name)
@@ -283,7 +284,7 @@ def _input(model: Model, raw: Any, system: list[str], custom: set[str]) -> list[
             pending.append(ToolCall(id=call_id, name=name, arguments=arguments))
         elif kind in {"function_call_output", "custom_tool_call_output"}:
             flush()
-            call_id = str(item.get("call_id") or "")
+            call_id = cv.restore_tool_call_id(model, str(item.get("call_id") or ""))
             output = item.get("output")
             if isinstance(output, dict):  # {"content": ..., "success": ...} from some clients
                 output = output.get("content") or json.dumps(output, ensure_ascii=False)
@@ -577,9 +578,19 @@ def _reasoning_item(model: Model, item_id: str, block: ThinkingContent) -> dict[
     return item
 
 
-def _call_item(call: ToolCall, item_id: str, named: dict[str, NamedTool]) -> dict[str, Any]:
+def _call_item(call: ToolCall, item_id: str, named: dict[str, NamedTool],
+               *, model: Model | None = None) -> dict[str, Any]:
     """A call as Codex knows the tool it is to (magpie ``callTo``)."""
-    call_id = call.id or cv.new_id("call_")
+    _, raw_item_id = cv.split_tool_call_id(call.id)
+    call_id = cv.client_tool_call_id(model, call.id, prefix="call_", max_len=64)
+    expected = _item_prefix(call, named)
+    if (
+        raw_item_id
+        and len(raw_item_id) <= 64
+        and re.fullmatch(r"[a-zA-Z0-9_-]+", raw_item_id)
+        and raw_item_id.startswith(expected)
+    ):
+        item_id = raw_item_id
     how = named.get(call.name)
     if how is not None and how.search:
         return {"type": "tool_search_call", "id": item_id, "call_id": call_id, "execution": "client",
@@ -644,7 +655,8 @@ def response_body(request: ResponsesRequest, message: AssistantMessage) -> dict[
         elif isinstance(block, ThinkingContent):
             output.append(_reasoning_item(request.model, cv.new_id("rs_"), block))
         elif isinstance(block, ToolCall):
-            output.append(_call_item(block, cv.new_id(_item_prefix(block, request.named)), request.named))
+            output.append(_call_item(block, cv.new_id(_item_prefix(block, request.named)), request.named,
+                                     model=request.model))
         elif web_search.renders(block):
             output.append(_search_item(block))
     status = "incomplete" if message.stop_reason == "length" else "completed"
@@ -743,7 +755,8 @@ async def stream_events(call, request: ResponsesRequest) -> AsyncIterator[bytes]
             elif kind == "toolcall_end":
                 out += close()
                 at = len(output)
-                item = _call_item(event.tool_call, cv.new_id(_item_prefix(event.tool_call, request.named)), request.named)
+                item = _call_item(event.tool_call, cv.new_id(_item_prefix(event.tool_call, request.named)),
+                                  request.named, model=model)
                 if item["type"] == "function_call":
                     out.append(sse("response.output_item.added", {"output_index": at, "item": {**item, "arguments": "", "status": "in_progress"}}))
                     out.append(sse("response.function_call_arguments.delta", {"item_id": item["id"], "output_index": at, "delta": item["arguments"]}))

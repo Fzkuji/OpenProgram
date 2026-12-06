@@ -177,6 +177,17 @@ def set_anywhere_configured(on: bool) -> None:
     update_config(mutate)
 
 
+_PROXY_ENV_KEYS = (
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+    "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+)
+_PROXY_CHECK_SECONDS = 5.0
+
+
+def _proxy_signature(env: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    return tuple((key, env[key]) for key in _PROXY_ENV_KEYS if env.get(key))
+
+
 def child_env() -> dict[str, str]:
     """The Worker's environment, plus this computer's proxy when the environment names none.
 
@@ -225,6 +236,9 @@ class Anywhere:
         self._lock = threading.Lock()
         self._process: subprocess.Popen | None = None
         self._allow: Callable[..., None] | None = None
+        self._port: int | None = None
+        self._proxy: tuple[tuple[str, str], ...] | None = None
+        self._stop_watch: threading.Event | None = None
         self._state: dict[str, Any] = {"state": "off"}
         self._address = ""
         # When the current sidecar started, until it first reports anything past "starting".
@@ -257,54 +271,106 @@ class Anywhere:
         with self._lock:
             return self._address
 
+    @staticmethod
+    def _terminate(process: subprocess.Popen) -> None:
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+        except OSError:
+            pass
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=_STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=_STOP_SECONDS)
+
     def start(self, port: int, allow: Callable[..., None]) -> None:
-        """Run the sidecar for the Worker on ``port``; a running one is kept."""
+        """Run the sidecar for the Worker on ``port``; a running one is kept unless proxy settings changed."""
+        env = child_env()
+        proxy = _proxy_signature(env)
+        stale: subprocess.Popen | None = None
         with self._lock:
             if self._process is not None and self._process.poll() is None:
-                return
-            self._allow = allow
-            binary = binary_path()
-            if binary is None:
-                self._state = {"state": "error", "message": f"{BINARY} is not part of this installation."}
-                return
-            folder = state_dir()
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-            command = [str(binary), "--state-dir", str(folder), "--hostname", node_name(),
-                       "--target", f"http://127.0.0.1:{int(port)}"]
-            options: dict[str, Any] = {}
-            if os.name == "nt":
-                options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            try:
-                process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                           stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-                                           errors="replace", bufsize=1, env=child_env(), **options)
-            except OSError as exc:
-                self._state = {"state": "error", "message": str(exc)}
-                return
-            self._process = process
-            self._state = {"state": "starting"}
-            self._waiting_since = time.monotonic()
+                self._port = int(port)
+                self._allow = allow
+                if self._proxy == proxy:
+                    return
+                stale = self._process
+            if stale is None:
+                self._port = int(port)
+                self._allow = allow
+                binary = binary_path()
+                if binary is None:
+                    self._state = {"state": "error", "message": f"{BINARY} is not part of this installation."}
+                    return
+                folder = state_dir()
+                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                command = [str(binary), "--state-dir", str(folder), "--hostname", node_name(),
+                           "--target", f"http://127.0.0.1:{int(port)}"]
+                options: dict[str, Any] = {}
+                if os.name == "nt":
+                    options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                try:
+                    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                               stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                               errors="replace", bufsize=1, env=env, **options)
+                except OSError as exc:
+                    self._state = {"state": "error", "message": str(exc)}
+                    return
+                stop_watch = threading.Event()
+                self._process = process
+                self._proxy = proxy
+                self._stop_watch = stop_watch
+                self._state = {"state": "starting"}
+                self._waiting_since = time.monotonic()
+        if stale is not None:
+            self._restart_for_proxy(stale, require_configured=False)
+            return
         threading.Thread(target=self._read, args=(process,), daemon=True, name=BINARY).start()
+        threading.Thread(target=self._watch_proxy, args=(process, stop_watch), daemon=True,
+                         name=f"{BINARY}-proxy").start()
 
     def stop(self) -> None:
         """Stop the sidecar and stop answering at its address."""
         with self._lock:
             process, self._process = self._process, None
+            stop_watch, self._stop_watch = self._stop_watch, None
+            self._proxy = None
             self._state = {"state": "off"}
+        if stop_watch is not None:
+            stop_watch.set()
         if process is not None:
-            try:
-                if process.stdin is not None:
-                    process.stdin.close()
-            except OSError:
-                pass
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=_STOP_SECONDS)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=_STOP_SECONDS)
+            self._terminate(process)
         self._set_address("")
+
+    def _watch_proxy(self, process: subprocess.Popen, stop_event: threading.Event) -> None:
+        while not stop_event.wait(_PROXY_CHECK_SECONDS):
+            with self._lock:
+                if self._process is not process or process.poll() is not None:
+                    return
+                current_proxy = self._proxy
+            if _proxy_signature(child_env()) != current_proxy:
+                self._restart_for_proxy(process)
+                return
+
+    def _restart_for_proxy(self, process: subprocess.Popen, *, require_configured: bool = True) -> None:
+        with self._lock:
+            if self._process is not process or process.poll() is not None:
+                return
+            port, allow = self._port, self._allow
+            stop_watch, self._stop_watch = self._stop_watch, None
+            self._process = None
+            self._proxy = None
+            self._state = {"state": "starting"}
+            self._waiting_since = time.monotonic()
+        if stop_watch is not None:
+            stop_watch.set()
+        self._terminate(process)
+        self._set_address("")
+        if port is not None and allow is not None and (not require_configured or anywhere_configured()):
+            self.start(port, allow)
 
     def _read(self, process: subprocess.Popen) -> None:
         stream = process.stdout
@@ -312,13 +378,18 @@ class Anywhere:
             for line in stream:
                 self.apply(line, process)
         process.wait()
+        stop_watch: threading.Event | None = None
         with self._lock:
             current = self._process is process
             if current:
                 self._process = None
+                self._proxy = None
+                stop_watch, self._stop_watch = self._stop_watch, None
                 if self._state.get("state") != "error":
                     self._state = {"state": "error",
                                    "message": f"{BINARY} stopped (exit code {process.returncode})."}
+        if stop_watch is not None:
+            stop_watch.set()
         if current:
             self._set_address("")
 

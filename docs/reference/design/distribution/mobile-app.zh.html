@@ -72,7 +72,7 @@
 <tr><th scope="row">和一个智能体的对话</th><td>带话题的机器人对话：和这个智能体的每个对话在那里是一个话题，不管它在哪个项目里，所以一个对话既在它的项目里、也在它的智能体那里。写在话题之外的一条消息，在电脑的默认项目里开始一个对话。有对话的智能体是对话列表里的一行，和写过消息的机器人一样</td></tr>
 <tr><th scope="row">消息里的文件</th><td>消息的媒体。电脑把文件写成消息文字里的一个标记，标记说明文件存在哪里；App 读出标记，告诉 Telegram 这是一张照片、一条语音还是一个文件，Telegram 再分段从电脑读它的内容（<code translate="no">/api/file-raw</code>）。用户写的字跟着他的第一个文件，和照片的说明一样；回复的文件排在回复后面。几张照片或几个文件是一个相册</td></tr>
 <tr><th scope="row">从手机发出的文件</th><td>Telegram 把它分段上传到 App 里的服务端，再发一条指明它的消息；服务端把内容随消息交给电脑。电脑回答每个文件存在哪里，从此 Telegram 就按这个位置认这个文件</td></tr>
-<tr><th scope="row">一条回复</th><td>智能体的机器人发来的消息。它的 Markdown 走 Telegram 自己的转换器，读法和 Telegram 读一段从助手那里粘贴来的回复一样：换行还是换行，空行还是空行，和电脑上的聊天一致。标题、列表、表格和代码就是 Telegram 的富文本消息；思考是 Telegram 的思考块，每次工具调用是一个折叠块</td></tr>
+<tr><th scope="row">一条回复</th><td>智能体的机器人发来的消息。它的 Markdown 走 Telegram 转换器，换行与空行和电脑上的聊天一致。标题、列表、表格和代码是 Telegram 的富文本消息；思考与工具调用合并为紧凑的浅色状态卡片（运行中显示流光状态，完成后收成单行可展开条目），并由 <code translate="no">ChatMessageRichDataBubbleContentNode.patch</code> 为首块卡片保留作者头间距</td></tr>
 <tr><th scope="row">正在写的回复</th><td>Telegram 的机器人草稿：文字原地变长，带 Telegram 的停止按钮，按下就取消电脑上的运行。停下的草稿留在原处（Telegram 的 keep-on-stop），直到电脑为它存下的那条消息接替这一行</td></tr>
 <tr><th scope="row">智能体在工作</th><td>“……正在输入”</td></tr>
 <tr><th scope="row">有新内容的对话</th><td>未读话题；打开它就在电脑上把对话标为已读</td></tr>

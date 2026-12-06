@@ -90,6 +90,7 @@ final class TelegramWorld {
         var draft: Int64?
         var draftText = ""
         var draftPending = false
+        var liveBlocksPending = false
         /// The run answering in this chat, as the computer names it.
         var execution: (id: String, version: Any)?
         /// Open or recently resolved approvals and questions.
@@ -1435,6 +1436,7 @@ final class TelegramWorld {
     /// A turn is over: what the computer saved of it is the chat.
     private func settle(_ chat: Chat, slotCleared: Bool = false) {
         chat.live = nil
+        chat.liveBlocksPending = false
         chat.execution = nil
         if slotCleared {
             chat.runActive = false
@@ -1722,7 +1724,14 @@ final class TelegramWorld {
                 self?.touched?(chat)
             }
         case "stream_event":
-            guard let event = data["event"] as? [String: Any], (event["type"] as? String) == "text", let delta = event["text"] as? String, !delta.isEmpty else {
+            guard let event = data["event"] as? [String: Any], let eventType = event["type"] as? String else {
+                return
+            }
+            if ["thinking", "tool_use", "tool_result"].contains(eventType) {
+                self.appendLiveStreamEvent(event, to: chat)
+                return
+            }
+            guard eventType == "text", let delta = event["text"] as? String, !delta.isEmpty else {
                 return
             }
             if chat.draft == nil {
@@ -1779,6 +1788,99 @@ final class TelegramWorld {
             self.settle(chat, slotCleared: false)
         default:
             break
+        }
+    }
+
+    private func appendLiveStreamEvent(_ event: [String: Any], to chat: Chat) {
+        guard chat.total != nil, let live = chat.live, let eventType = event["type"] as? String else {
+            return
+        }
+        let now = TelegramWorld.now
+        var rows = chat.turns[live] ?? []
+        var row: Row
+        var replaceLast = false
+        if let last = rows.last, last.role == "assistant" {
+            row = last
+            row.running = true
+            replaceLast = true
+        } else {
+            row = Row(id: "live_\(live)", role: "assistant", kind: "assistant", content: "", date: now, blocks: [], running: true)
+        }
+
+        switch eventType {
+        case "thinking":
+            guard let delta = event["text"] as? String, !delta.isEmpty else {
+                return
+            }
+            if var lastBlock = row.blocks.last, (lastBlock["type"] as? String) == "thinking" {
+                let existing = (lastBlock["text"] as? String) ?? ""
+                if existing.count < 4000 {
+                    lastBlock["text"] = existing + delta
+                    row.blocks[row.blocks.count - 1] = lastBlock
+                }
+            } else {
+                row.blocks.append(["type": "thinking", "text": delta])
+            }
+        case "tool_use":
+            let name = (event["tool"] as? String) ?? "tool"
+            let callId = (event["tool_call_id"] as? String) ?? ""
+            if !callId.isEmpty,
+               let idx = row.blocks.lastIndex(where: { ($0["type"] as? String) == "tool" && ($0["tool_call_id"] as? String) == callId }) {
+                var existing = row.blocks[idx]
+                existing["tool"] = name
+                existing["input"] = event["input"] ?? existing["input"] ?? ""
+                existing["running"] = true
+                row.blocks[idx] = existing
+            } else {
+                row.blocks.append([
+                    "type": "tool",
+                    "tool": name,
+                    "input": event["input"] ?? "",
+                    "tool_call_id": callId,
+                    "running": true,
+                ])
+            }
+        case "tool_result":
+            let name = (event["tool"] as? String) ?? "tool"
+            let callId = (event["tool_call_id"] as? String) ?? ""
+            let isError = (event["is_error"] as? Bool) ?? false
+            let matchIndex: Int?
+            if !callId.isEmpty {
+                matchIndex = row.blocks.lastIndex(where: { ($0["type"] as? String) == "tool" && ($0["tool_call_id"] as? String) == callId })
+            } else {
+                matchIndex = row.blocks.lastIndex(where: { ($0["type"] as? String) == "tool" && ($0["tool"] as? String) == name && ($0["running"] as? Bool) == true })
+                    ?? row.blocks.lastIndex(where: { ($0["type"] as? String) == "tool" && ($0["tool"] as? String) == name })
+            }
+            if let idx = matchIndex {
+                var existing = row.blocks[idx]
+                existing["result"] = event["result"] ?? ""
+                existing["is_error"] = isError
+                existing["running"] = false
+                row.blocks[idx] = existing
+            }
+        default:
+            return
+        }
+
+        if replaceLast {
+            rows[rows.count - 1] = row
+        } else {
+            rows.append(row)
+        }
+        chat.turns[live] = rows
+        chat.updated = max(chat.updated, now)
+
+        if !chat.liveBlocksPending {
+            chat.liveBlocksPending = true
+            self.queue.asyncAfter(deadline: .now() + 0.35) { [weak self, weak chat] in
+                guard let self, let chat else {
+                    return
+                }
+                chat.liveBlocksPending = false
+                if chat.live == live {
+                    self.touched?(chat)
+                }
+            }
         }
     }
 
