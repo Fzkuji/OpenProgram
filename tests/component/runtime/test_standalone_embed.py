@@ -84,6 +84,7 @@ def test_top_level_names_are_exported():
         check_cancelled,
         create_runtime,
         decision,
+        run_scope,
         script_roles,
         step,
     )
@@ -91,6 +92,7 @@ def test_top_level_names_are_exported():
     assert Agent is openprogram.Agent
     assert Runtime is openprogram.Runtime
     assert create_runtime is openprogram.create_runtime
+    assert run_scope is openprogram.run_scope
     assert Session is openprogram.Session
     assert decision is openprogram.decision
     assert Context is openprogram.Context
@@ -105,6 +107,7 @@ def test_top_level_names_are_exported():
         "Agent",
         "Runtime",
         "create_runtime",
+        "run_scope",
         "decision",
         "Session",
         "Context",
@@ -126,15 +129,15 @@ def test_new_sdk_exports_and_worker_client_stay_lightweight():
     code = (
         "import sys\n"
         "from openprogram import (\n"
-        "    Agent, Context, Runtime, create_runtime, JsonSchemaOutput,\n"
+        "    Agent, Context, Runtime, create_runtime, run_scope, JsonSchemaOutput,\n"
         "    StructuredOutputError, LLMError, CancelledError, check_cancelled,\n"
         "    step, script_roles,\n"
         ")\n"
         "from openprogram.interfaces.sdk import OpenProgram, AsyncOpenProgram\n"
-        "blocked = ('fastapi', 'uvicorn', 'textual', 'openprogram.interfaces.server', 'openprogram.programs')\n"
+        "blocked = ('fastapi', 'uvicorn', 'textual', 'openprogram.interfaces.server', 'openprogram.programs', 'mcp')\n"
         "loaded = [m for m in blocked if m in sys.modules]\n"
         "assert not loaded, loaded\n"
-        "assert callable(create_runtime) and callable(script_roles) and callable(step)\n"
+        "assert callable(create_runtime) and callable(run_scope) and callable(script_roles) and callable(step)\n"
         "assert OpenProgram is not None and AsyncOpenProgram is not None\n"
         "print('ok')\n"
     )
@@ -145,6 +148,31 @@ def test_new_sdk_exports_and_worker_client_stay_lightweight():
     )
     assert proc.returncode == 0, (
         f"lightweight import failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    )
+    assert "ok" in proc.stdout
+
+
+def test_run_scope_import_pulls_in_no_heavy_dependencies():
+    """Importing ``openprogram.run_scope`` stays free of server, TUI, programs, and mcp."""
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "import openprogram\n"
+        "fn = openprogram.run_scope\n"
+        "blocked = ('fastapi', 'uvicorn', 'textual', 'openprogram.interfaces.server', 'openprogram.programs', 'mcp')\n"
+        "loaded = [m for m in blocked if m in sys.modules]\n"
+        "assert not loaded, loaded\n"
+        "assert callable(fn)\n"
+        "print('ok')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, (
+        f"run_scope import failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
     )
     assert "ok" in proc.stdout
 

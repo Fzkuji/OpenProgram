@@ -359,7 +359,7 @@ class LiveHost:
         from ..verification.system_probe import _probe_system
 
         probe = _probe_system(record, commit, 60, "/api/diagnostics", 1_048_576, require_loaded=True,
-                              target=self._target(reference.get("doctor") or {}))
+                              target=self._target(reference.get("doctor") or {}), patient=True)
         body = json.loads(probe["observation"]["body"])
         if body.get("runtime_version") not in (None, version):
             raise Failed(f"the running version is {body.get('runtime_version')}, not {version}")

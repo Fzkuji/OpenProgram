@@ -26,11 +26,24 @@ export function forgetProjectLists(): void {
   answers.clear();
 }
 
+let disconnected = false;
+
+function onBrowserConnection(event: Event): void {
+  forgetProjectLists();
+  const connected = (event as CustomEvent<{ connected?: boolean }>).detail?.connected;
+  if (connected === false) {
+    disconnected = true;
+  } else if (connected === true && disconnected) {
+    disconnected = false;
+    window.dispatchEvent(new Event("project-changed"));
+  }
+}
+
 if (typeof window !== "undefined") {
   // Registered when the module loads, so it runs before any reader's own
   // `project-changed` listener asks again.
   window.addEventListener("project-changed", forgetProjectLists);
-  window.addEventListener("op:browser-connection", forgetProjectLists);
+  window.addEventListener("op:browser-connection", onBrowserConnection);
 }
 
 export function listSessionProjects<T extends { session_id?: string | null }>(

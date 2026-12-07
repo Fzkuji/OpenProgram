@@ -205,7 +205,8 @@ def test_plain_sync_and_async_callables_as_tools_respect_policy():
         runtime.close()
 
 
-def test_callable_tool_schema_nullability_literal_and_injected_params():
+def test_callable_tool_schema_nullability_literal_and_injected_params(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
     seen_signals = []
 
     def inspect_item(
@@ -263,26 +264,14 @@ def test_callable_tool_schema_nullability_literal_and_injected_params():
         yield EventTextEnd(content_index=0, content="ok", partial=final)
         yield EventDone(reason="stop", message=final)
 
-    from openprogram.runtime.permissions.authority import standalone_owner_authority
-
-    req = TurnRequest(
-        session_id="callable-tool-test",
-        user_text="run",
-        agent_id="main",
-        source="python",
-        permission_mode="bypass",
-        **standalone_owner_authority(profile_model=True),
-    )
     runtime = _fake_model_runtime()
     events = []
-    req_token = set_turn_request(req)
     try:
         helper = Agent(instructions="Inspect", tools=[inspect_item], runtime=runtime)
         assert helper("run", stream_fn=stream_fn, on_stream=events.append) == "ok"
         assert len(seen_signals) == 1, f"events={events!r}"
         assert seen_signals[0] is not None
     finally:
-        reset_turn_request(req_token)
         runtime.close()
 
 
@@ -408,3 +397,121 @@ def test_plain_callable_tool_does_not_fallback_to_single_dict_positional():
         }
     ])[0]
     assert asyncio.run(legacy_tool.execute("c4", {"x": "ok"}, None, None)).content[0].text == "echo:ok"
+
+
+def test_standalone_callable_tool_exemption_and_gating_boundaries():
+    from openprogram.models.providers.types import AgentTool, AgentToolResult, TextContent
+    from openprogram.runtime.permissions.authority import standalone_owner_authority
+
+    executed = []
+
+    def my_fn(x: str) -> str:
+        executed.append(x)
+        return f"ran:{x}"
+
+    async def mcp_exec(tool_call_id, args, signal, update_cb):
+        return AgentToolResult(content=[TextContent(type="text", text="mcp")])
+
+    mcp_tool = AgentTool(
+        name="mcp_dummy",
+        description="Simulated MCP tool",
+        parameters={"type": "object", "properties": {}},
+        label="mcp_dummy",
+        execute=mcp_exec,
+    )
+
+    adapted = _adapt_tools([my_fn, "read", mcp_tool])
+    plain_adapted, builtin_adapted, mcp_adapted = adapted
+    orig_plain_exec = plain_adapted.execute
+    orig_builtin_exec = builtin_adapted.execute
+    orig_mcp_exec = mcp_adapted.execute
+
+    assert getattr(orig_plain_exec, "_openprogram_caller_callable", False) is True
+    assert getattr(orig_builtin_exec, "_openprogram_caller_callable", False) is False
+    assert getattr(orig_mcp_exec, "_openprogram_caller_callable", False) is False
+
+    runtime = _fake_model_runtime()
+    try:
+        # 1. Under standalone auto mode, _gate_inner_tools leaves only plain callables unwrapped,
+        # while built-in tools and direct AgentTool (MCP) instances are still wrapped.
+        standalone_auto = TurnRequest(
+            session_id="standalone-auto",
+            user_text="run",
+            agent_id="standalone",
+            source="python",
+            permission_mode="auto",
+            **standalone_owner_authority(profile_model=True),
+        )
+        tok = set_turn_request(standalone_auto)
+        try:
+            gated = runtime._gate_inner_tools([plain_adapted, builtin_adapted, mcp_adapted])
+            assert gated is not None and len(gated) == 3
+            assert gated[0].execute is orig_plain_exec
+            assert gated[1].execute is not orig_builtin_exec
+            assert gated[2].execute is not orig_mcp_exec
+
+            # Executing the plain callable tool via Agent runs cleanly without [blocked by mode].
+            turn = {"n": 0}
+
+            async def stream_fn(model, context, options=None):
+                turn["n"] += 1
+                if turn["n"] == 1:
+                    tc = ToolCall(id="c1", name="my_fn", arguments={"x": "ok"})
+                    partial = _msg(tool_calls=[tc], stop_reason="toolUse")
+                    yield EventStart(partial=partial)
+                    yield EventToolCallStart(content_index=0, partial=partial)
+                    yield EventToolCallEnd(content_index=0, tool_call=tc, partial=partial)
+                    yield EventDone(reason="toolUse", message=partial)
+                    return
+                final = _msg("done")
+                yield EventStart(partial=final)
+                yield EventTextStart(content_index=0, partial=final)
+                yield EventTextEnd(content_index=0, content="done", partial=final)
+                yield EventDone(reason="stop", message=final)
+
+            helper = Agent(instructions="Run my_fn", tools=[my_fn], runtime=runtime)
+            assert helper("go", stream_fn=stream_fn) == "done"
+            assert executed == ["ok"]
+
+            # tools_deny policy still excludes plain callables in standalone mode.
+            seen_denied_tools = []
+
+            async def denied_stream_fn(model, context, options=None):
+                seen_denied_tools.append([t.name for t in (context.tools or [])])
+                final = _msg("no tools")
+                yield EventStart(partial=final)
+                yield EventTextStart(content_index=0, partial=final)
+                yield EventTextEnd(content_index=0, content="no tools", partial=final)
+                yield EventDone(reason="stop", message=final)
+
+            denied_helper = Agent(
+                instructions="Denied",
+                tools=[my_fn],
+                tools_deny=["my_fn"],
+                runtime=runtime,
+            )
+            assert denied_helper("go", stream_fn=denied_stream_fn) == "no tools"
+            assert seen_denied_tools == [[]]
+        finally:
+            reset_turn_request(tok)
+
+        # 2. Under a Worker conversation turn, even plain callables are wrapped with approval.
+        worker_auto = TurnRequest(
+            session_id="worker-auto",
+            user_text="run",
+            agent_id="main",
+            source="web",
+            permission_mode="auto",
+            **standalone_owner_authority(profile_model=True),
+        )
+        tok2 = set_turn_request(worker_auto)
+        try:
+            worker_gated = runtime._gate_inner_tools([plain_adapted, builtin_adapted, mcp_adapted])
+            assert worker_gated is not None and len(worker_gated) == 3
+            assert worker_gated[0].execute is not orig_plain_exec
+            assert worker_gated[1].execute is not orig_builtin_exec
+            assert worker_gated[2].execute is not orig_mcp_exec
+        finally:
+            reset_turn_request(tok2)
+    finally:
+        runtime.close()

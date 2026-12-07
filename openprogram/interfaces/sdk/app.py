@@ -177,6 +177,11 @@ def _make_scalar_converter(schema: dict[str, Any]) -> tuple[Callable[[str], Any]
         return _convert_float, {}
 
     if schema_type == "string":
+        if nullable:
+            def _convert_str(raw: str) -> str | None:
+                return None if raw == "null" else raw
+
+            return _convert_str, {}
         return str, {}
 
     if schema_type == "null":
@@ -508,6 +513,13 @@ class App:
         schema_parser = subparsers.add_parser(
             "schema",
             help="Print JSON Schema for all commands (or a single command).",
+        )
+        schema_parser.add_argument(
+            "--json",
+            dest="_cmd_output_json",
+            action="store_true",
+            default=False,
+            help="Emit JSON output.",
         )
         schema_parser.add_argument(
             "command_name",

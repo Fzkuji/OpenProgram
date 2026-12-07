@@ -465,10 +465,19 @@ class _Tail:
                 since = parse_timestamp(step.get("created_at"))
             elif step.get("source") == "MODEL" and step.get("type") == "PLANNER_RESPONSE":
                 waiting = [str(c.get("name") or "tool") for c in step.get("tool_calls") or [] if isinstance(c, dict)]
-                if not waiting and step.get("status", "DONE") == "DONE":
+                if waiting or step.get("status", "DONE") != "DONE":
+                    open_turn = True
+                    if since is None:
+                        since = parse_timestamp(step.get("created_at"))
+                else:
                     open_turn = False
-            elif _is_tool_result(step) and waiting:
-                waiting.pop(0)
+            elif _is_tool_result(step):
+                if step.get("status", "DONE") == "RUNNING":
+                    open_turn = True
+                    if since is None:
+                        since = parse_timestamp(step.get("created_at"))
+                elif waiting:
+                    waiting.pop(0)
         if not open_turn:
             return None
         if waiting:

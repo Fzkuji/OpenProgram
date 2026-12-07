@@ -91,7 +91,7 @@ def _looks_like_tui_invocation(argv: list[str]) -> bool:
         "worker", "memory", "mcp", "trash", "backup",
         "recordings", "stop", "status", "restart", "upgrade", "help",
         "execution", "jobs", "scheduler-worker", "cron-worker", "self-update", "dev", "versions",
-        "performance", "terminal-setup", "features",
+        "performance", "terminal-setup", "features", "trace",
     }
     bypass_flags = {
         "--print", "-p", "--help", "-h", "--version", "--print-prompt",
@@ -1312,9 +1312,24 @@ def _dispatch_transcript_command(args) -> None:
     print_turn.write_transcript_records(args.output, records)
 
 
+def _dispatch_trace_command(args) -> None:
+    """Run the trace inspection commands."""
+    if args.command == "trace":
+        verb = getattr(args, "trace_verb", None)
+        if verb == "show":
+            from openprogram.interfaces.cli.commands.conversations.trace import _cmd_trace_show
+            sys.exit(_cmd_trace_show(
+                args.directory,
+                session_id=getattr(args, "session_id", None),
+                as_json=getattr(args, "json", False),
+            ))
+        _need_subcommand(args._cmd_parser)
+
+
 # Subcommand name -> the helper that runs its family.
 _COMMAND_DISPATCH = {
     "transcript": _dispatch_transcript_command,
+    "trace": _dispatch_trace_command,
     "rescue": _dispatch_maintenance_command,
     "dev": _dispatch_maintenance_command,
     "versions": _dispatch_maintenance_command,

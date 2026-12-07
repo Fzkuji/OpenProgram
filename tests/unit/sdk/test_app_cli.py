@@ -114,6 +114,14 @@ def test_cli_list_and_schema_subcommands() -> None:
     assert app.main(["schema", "missing"], stdout=io.StringIO(), stderr=missing_err) == 2
     assert "Unknown command" in missing_err.getvalue()
 
+    trailing_out = io.StringIO()
+    assert app.main(["schema", "--json"], stdout=trailing_out, stderr=err) == 0
+    assert json.loads(trailing_out.getvalue()) == app.schema()
+
+    trailing_single_out = io.StringIO()
+    assert app.main(["schema", "analyze", "--json"], stdout=trailing_single_out, stderr=err) == 0
+    assert json.loads(trailing_single_out.getvalue()) == app.schema("analyze")
+
 
 def test_cli_parses_all_supported_types_and_formats_output() -> None:
     app = _build_sample_app()
@@ -193,6 +201,18 @@ def test_cli_parses_all_supported_types_and_formats_output() -> None:
     assert parsed2["metadata"] is None
     assert parsed2["target"] == "custom-label"
     assert parsed2["tags"] == ["default"]
+
+    # Nullable str | None accepts 'null' -> None while non-nullable str keeps literal 'null'.
+    null_str_out = io.StringIO()
+    code_null = app.main(
+        ["--json", "analyze", "--path", "null", "--note", "null"],
+        stdout=null_str_out,
+        stderr=err,
+    )
+    assert code_null == 0, err.getvalue()
+    parsed_null = json.loads(null_str_out.getvalue())
+    assert parsed_null["path"] == "null"
+    assert parsed_null["note"] is None
 
     # Human-readable default output (no --json) and async command with required bool
     human_out = io.StringIO()

@@ -1,16 +1,34 @@
 """Own standalone execution resources without constructing a provider early."""
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import os
+from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 import uuid
 
 from ..runtime.ask_operations import QuestionsOperations
 
+_current_trace_path: ContextVar[Path | None] = ContextVar("_current_trace_path", default=None)
+
+
+@dataclass
+class RunScope:
+    """Active runtime and trace persistence handle for a ``run_scope`` block."""
+
+    runtime: Any
+    session_id: str
+    trace_path: Path | None
+    store: Any
+
 
 class _LazyRuntime(QuestionsOperations):
     """Resolve the existing provider Runtime only when it is used."""
-    def __init__(self):
+    def __init__(self, *, model: str | None = None):
         object.__setattr__(self, '_runtime', None)
         object.__setattr__(self, '_settings', {})
+        object.__setattr__(self, '_default_model', model)
 
     def _resolve(self, model=None):
         if self._runtime is None:
@@ -22,6 +40,8 @@ class _LazyRuntime(QuestionsOperations):
                 model = (options or {}).get('model')
             if not model:
                 model = self._settings.get('model')
+            if not model:
+                model = self._default_model
             from openprogram.models.providers.catalog.models import split_model_ref
             provider, model_id = split_model_ref(model)
             if provider and model_id:
@@ -78,7 +98,11 @@ class _LazyRuntime(QuestionsOperations):
                 return False
             if name in ('model', 'provider_id'):
                 from ..runtime.shared import _current_agent_options
-                model = _current_agent_options.get().get('model') or self._settings.get('model')
+                model = (
+                    _current_agent_options.get().get('model')
+                    or self._settings.get('model')
+                    or self._default_model
+                )
                 if model and (':' in model or '/' in model):
                     delimiter = ':' if ':' in model else '/'
                     provider, model_id = model.split(delimiter, 1)
@@ -126,11 +150,52 @@ def profile_model_in_use():
         request._process_owned = False
 
 
+def _resolve_trace_dir(trace_dir: str | os.PathLike[str] | bool | None) -> Path | None:
+    """Resolve whether traces persist to disk and return the directory path."""
+    if trace_dir is False:
+        return None
+    if trace_dir is True:
+        raise ValueError("trace_dir must be a directory path, None, or False")
+    if trace_dir is not None:
+        if isinstance(trace_dir, str) and not trace_dir.strip():
+            raise ValueError("trace_dir must not be an empty string")
+        return Path(trace_dir)
+    env_dir = (os.environ.get("OPENPROGRAM_TRACE_DIR") or "").strip()
+    return Path(env_dir) if env_dir else None
+
+
+def _open_trace_writer(
+    stack: ExitStack,
+    trace_path: Path | None,
+    *,
+    session_id: str | None = None,
+):
+    """Create or reopen a SessionStore + SessionNodeWriter bound into ``_store``."""
+    from openprogram.state.store import SessionNodeWriter, SessionStore, _store
+
+    directory = (
+        trace_path
+        if trace_path is not None
+        else stack.enter_context(TemporaryDirectory(prefix='openprogram-execution-'))
+    )
+    store = SessionStore(directory)
+    stack.callback(store.close)
+    sid = session_id or uuid.uuid4().hex
+    if store.get_session(sid) is None:
+        store.create_session(sid, 'standalone', source='python')
+    writer = SessionNodeWriter(store, sid)
+    token = _store.set(writer)
+    stack.callback(_store.reset, token)
+    trace_token = _current_trace_path.set(trace_path)
+    stack.callback(_current_trace_path.reset, trace_token)
+    return store, writer, sid
+
+
 @contextmanager
 def execution_scope(runtime=None):
     """Reuse ambient resources; release only resources owned by this entry."""
     from .state import _close_owned_runtime, _current_runtime
-    from openprogram.state.store import _store, SessionNodeWriter, SessionStore
+    from openprogram.state.store import _store
     from ..turns.request import TurnRequest, current_turn_request
     with ExitStack() as stack:
         current = runtime if runtime is not None else _current_runtime.get(None)
@@ -142,14 +207,7 @@ def execution_scope(runtime=None):
             stack.callback(_current_runtime.reset, token)
         writer = _store.get()
         if writer is None:
-            directory = stack.enter_context(TemporaryDirectory(prefix='openprogram-execution-'))
-            store = SessionStore(directory)
-            stack.callback(store.close)
-            session_id = uuid.uuid4().hex
-            store.create_session(session_id, 'standalone', source='python')
-            writer = SessionNodeWriter(store, session_id)
-            token = _store.set(writer)
-            stack.callback(_store.reset, token)
+            _, writer, _ = _open_trace_writer(stack, _resolve_trace_dir(None))
         if current_turn_request.get() is None:
             from openprogram.runtime.permissions.authority import standalone_owner_authority
             profile_model = _profile_model(current)
@@ -165,6 +223,67 @@ def execution_scope(runtime=None):
         yield current
 
 
+@contextmanager
+def run_scope(
+    trace_dir: str | os.PathLike[str] | bool | None = None,
+    *,
+    model: str | None = None,
+    session_id: str | None = None,
+    runtime: Any = None,
+):
+    """Reuse one Runtime and SessionStore across calls, optionally persisting traces."""
+    from .state import _close_owned_runtime, _current_runtime
+    from openprogram.state.store import _store
+
+    with ExitStack() as stack:
+        resolved_dir = _resolve_trace_dir(trace_dir)
+        ambient_runtime = _current_runtime.get(None)
+        if runtime is not None:
+            current = runtime
+        elif model is not None:
+            current = _LazyRuntime(model=model)
+            stack.callback(_close_owned_runtime, current)
+        elif ambient_runtime is not None:
+            current = ambient_runtime
+        else:
+            current = _LazyRuntime()
+            stack.callback(_close_owned_runtime, current)
+        if current is not ambient_runtime:
+            rt_token = _current_runtime.set(current)
+            stack.callback(_current_runtime.reset, rt_token)
+
+        ambient_writer = _store.get()
+        if (
+            ambient_writer is not None
+            and resolved_dir is None
+            and trace_dir is not False
+            and session_id is None
+        ):
+            store = getattr(ambient_writer, "store", None)
+            sid = getattr(ambient_writer, "session_id", "standalone")
+            effective_trace_path = _current_trace_path.get()
+        else:
+            store, _writer, sid = _open_trace_writer(
+                stack, resolved_dir, session_id=session_id,
+            )
+            effective_trace_path = resolved_dir
+
+        with execution_scope(runtime=current):
+            yield RunScope(
+                runtime=current,
+                session_id=sid,
+                trace_path=effective_trace_path,
+                store=store,
+            )
+
+
 runtime_scope = execution_scope
 
-__all__ = ["_LazyRuntime", "profile_model_in_use", "execution_scope", "runtime_scope"]
+__all__ = [
+    "_LazyRuntime",
+    "RunScope",
+    "profile_model_in_use",
+    "execution_scope",
+    "runtime_scope",
+    "run_scope",
+]

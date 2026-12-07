@@ -1,0 +1,136 @@
+{
+  "run_id": "20261207T002327Z_offline",
+  "mode": "offline",
+  "evaluation_scope": "offline_reference_harness_verification",
+  "created_at": "2026-12-07T00:23:27+00:00",
+  "model": "fake-offline",
+  "total_tasks": 5,
+  "required_tasks": 4,
+  "required_passed": 4,
+  "passed_tasks": 5,
+  "notes": "Offline harness verification using deterministic fake-model grading ($0 API cost). Does not represent live LLM authoring accuracy.",
+  "results": [
+    {
+      "task_id": "01_cli_summary",
+      "title": "CLI Structured JSON Summary",
+      "optional": false,
+      "passed": true,
+      "category": "passed",
+      "message": "CLI structured JSON summary passed all checks",
+      "attempts": 1,
+      "duration_s": 1.216,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cached_input_tokens": 0,
+      "total_tokens": 0,
+      "cost_usd": null,
+      "source_leaks": [],
+      "details": {
+        "output": {
+          "title": "SDK Authoring Overview",
+          "summary": "OpenProgram supports embedded Agents with Context and JsonSchemaOutput.",
+          "key_points": [
+            "Uses Agent",
+            "Validates JSON schema"
+          ],
+          "word_count": 12
+        }
+      }
+    },
+    {
+      "task_id": "02_callable_tools",
+      "title": "Plain Callable Tools Agent",
+      "optional": false,
+      "passed": true,
+      "category": "passed",
+      "message": "Plain callable tools executed via Agent tool loop",
+      "attempts": 1,
+      "duration_s": 0.341,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cached_input_tokens": 0,
+      "total_tokens": 0,
+      "cost_usd": null,
+      "source_leaks": [],
+      "details": {
+        "tools": [
+          "lookup_rate",
+          "compute_total"
+        ],
+        "reply": "Total is 101.2 EUR."
+      }
+    },
+    {
+      "task_id": "03_streaming_cli",
+      "title": "Streaming CLI with on_stream",
+      "optional": false,
+      "passed": true,
+      "category": "passed",
+      "message": "Streaming CLI emitted incremental deltas via on_stream=",
+      "attempts": 1,
+      "duration_s": 0.301,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cached_input_tokens": 0,
+      "total_tokens": 0,
+      "cost_usd": null,
+      "source_leaks": [],
+      "details": {
+        "chunks": [
+          "Hello ",
+          "streaming ",
+          "world!",
+          "\n"
+        ]
+      }
+    },
+    {
+      "task_id": "04_software_as_tools",
+      "title": "Software as Tools (App CLI + MCP)",
+      "optional": false,
+      "passed": true,
+      "category": "passed",
+      "message": "Unified App CLI and MCP server passed all checks",
+      "attempts": 1,
+      "duration_s": 0.48,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cached_input_tokens": 0,
+      "total_tokens": 0,
+      "cost_usd": null,
+      "source_leaks": [],
+      "details": {
+        "commands": [
+          "count_terms",
+          "summarize_note"
+        ],
+        "mcp": {
+          "tools": [
+            "count_terms",
+            "summarize_note"
+          ],
+          "mcp_summarize": "{\n  \"summary\": \"Notes app exposes unified CLI and MCP commands.\",\n  \"tags\": [\n    \"sdk\",\n    \"mcp\"\n  ]\n}"
+        }
+      }
+    },
+    {
+      "task_id": "05_web_backend",
+      "title": "Minimal Web Backend + HTML UI",
+      "optional": true,
+      "passed": true,
+      "category": "passed",
+      "message": "Minimal Web backend + HTML UI passed all checks",
+      "attempts": 1,
+      "duration_s": 0.419,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cached_input_tokens": 0,
+      "total_tokens": 0,
+      "cost_usd": null,
+      "source_leaks": [],
+      "details": {
+        "reply": "Summary: FastAPI backend backed by OpenProgram Agent."
+      }
+    }
+  ]
+}

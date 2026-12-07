@@ -908,3 +908,24 @@ def test_a_worker_started_directly_gets_the_environment_the_last_one_had(machine
     assert seen["environment"]["ANTHROPIC_API_KEY"] == "from-the-owner"
     saved = json.loads((machine.store.root / controller.WORKER_ENVIRONMENT).read_text())["environment"]
     assert "PYTHONHOME" not in saved
+
+
+def test_probe_candidate_passes_patient_flag(machine: Machine, monkeypatch) -> None:
+    from openprogram.operations.self_update.verification import system_probe
+
+    seen: dict = {}
+
+    def fake_probe(record, revision, timeout, observation_entry, observation_bytes, *,
+                   require_loaded=False, target=None, patient=False):
+        seen["patient"] = patient
+        seen["timeout"] = timeout
+        return {
+            "system_gate": {"checks": {"doctor": True}},
+            "observation": {"body": json.dumps({"subsystems": {}})},
+        }
+
+    monkeypatch.setattr(system_probe, "_probe_system", fake_probe)
+    host = switch.LiveHost(machine.store, machine.layout)
+    monkeypatch.setattr(host, "_target", lambda doctor_baseline=None: None)
+    host.probe_candidate(machine.store.load(UPDATE), "1.10.0", "1" * 40, {"doctor": {}})
+    assert seen["patient"] is True and seen["timeout"] == 60

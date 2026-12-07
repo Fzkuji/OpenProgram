@@ -45,6 +45,24 @@ test("a project change or a reconnect drops the kept answer; its age does not", 
   assert.equal(globalThis.listRequests.length, 3);
 });
 
+test("reconnecting after a disconnect emits project-changed while initial connect does not", async () => {
+  let events = 0;
+  const onChange = () => { events += 1; };
+  window.addEventListener("project-changed", onChange);
+  try {
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: true } }));
+    assert.equal(events, 0);
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: false } }));
+    assert.equal(events, 0);
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: true } }));
+    assert.equal(events, 1);
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: true } }));
+    assert.equal(events, 1);
+  } finally {
+    window.removeEventListener("project-changed", onChange);
+  }
+});
+
 test("no answer is not kept", async () => {
   globalThis.listReply = () => null;
   assert.equal(await listSessionProjects("s1"), null);

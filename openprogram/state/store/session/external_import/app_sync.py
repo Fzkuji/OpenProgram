@@ -74,6 +74,8 @@ class Item:
     activity: Optional[Callable[[], Optional[Activity]]] = None
     #: Whether it can go on in its agent's engine here (a Cursor editor chat cannot).
     engine: bool = True
+    #: Additional transcript files (such as Antigravity subagents) watched while hot.
+    extra_logs: tuple[Path, ...] = ()
 
 
 def _provider(item: Item) -> Optional[str]:
@@ -145,7 +147,8 @@ def _deepseek_items(home: Path) -> list[Item]:
 
 def _antigravity_items(homes: Optional[list[Path]]) -> list[Item]:
     return [Item(ANTIGRAVITY, c.id, c.title, c.cwd, c.updated_at, lambda c=c: antigravity.parse(c),
-                 log=c.path, activity=lambda c=c: antigravity.activity(c))
+                 log=c.path, activity=lambda c=c: antigravity.activity(c),
+                 extra_logs=tuple(sub.path for sub in c.subagents if not sub.row_only))
             for c in antigravity.conversations(homes)]
 
 
@@ -565,8 +568,9 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
             if entry.get("engine") and not alive:
                 continue  # its conversation here was deleted: never brought back as a new one
             engine = {"engine": True, "session_id": session_id} if entry.get("engine") else {}
+            placed = False
             if alive:
-                _place_once(store, session_id, row, item.cwd)
+                placed = _place_once(store, session_id, row, item.cwd)
                 _unwrap_once(store, session_id, unwraps)
                 _picture_once(store, session_id, entry, item.agent, item.id,
                               lambda item=item: remove_secrets(item.read()), pictures)
@@ -580,6 +584,9 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
             open_now = bool(live and item.id in live)
             if ((alive or entry.get("empty")) and item.updated_at <= seen_at
                     and bool(entry.get("open")) == open_now):
+                if placed:
+                    results.append({"agent": item.agent, "source_id": item.id, "session_id": session_id,
+                                    "status": "unchanged", "turns_added": 0, "placed": True})
                 continue
             if alive and _running(item):
                 continue  # its turn is still being written by an engine here: read it once that ends
@@ -655,7 +662,8 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                 results.append({"agent": item.agent, "source_id": item.id, "session_id": session_id,
                                 "status": status, "turns_added": added, "waiting": waiting,
                                 "title": remove_secret_values(session.title),
-                                **({"refreshed": True} if did_refresh and not added else {})})
+                                **({"refreshed": True} if did_refresh and not added else {}),
+                                **({"placed": True} if placed else {})})
             except Exception as exc:  # noqa: BLE001 - one unreadable conversation must not stop the rest
                 _log.warning("%s conversation %s not synced", item.agent, item.id, exc_info=True)
                 results.append({"agent": item.agent, "source_id": item.id, "status": "failed", "error": str(exc)})

@@ -78,8 +78,13 @@ class ProvidersOperations:
             return agent_tools
         from openprogram.runtime.agent.turns.request import get_turn_request, inner_turn_request
 
-        if get_turn_request() is None:
+        outer_req = get_turn_request()
+        if outer_req is None:
             return agent_tools
+        is_standalone = bool(getattr(outer_req, "_standalone_scope", False)) or (
+            getattr(outer_req, "agent_id", None) == "standalone"
+            and getattr(outer_req, "source", None) == "python"
+        )
         try:
             from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
 
@@ -89,8 +94,18 @@ class ProvidersOperations:
             # No approval surface down here — the inner request is
             # non-interactive by construction, so every gate that would
             # ask instead denies. The sink keeps sandbox.violation events
-            # from crashing the wrapper.
-            return [wrap_with_approval(t, req, lambda _env: None) for t in agent_tools]
+            # from crashing the wrapper. Caller-supplied plain Python
+            # callables in standalone mode bypass approval gating while
+            # built-in and MCP tools still enforce normal permissions.
+            return [
+                t
+                if (
+                    is_standalone
+                    and getattr(t.execute, "_openprogram_caller_callable", False)
+                )
+                else wrap_with_approval(t, req, lambda _env: None)
+                for t in agent_tools
+            ]
         except Exception:
             import logging
 

@@ -86,6 +86,7 @@ class Follower:
         self.activity: dict[str, dict] = {}
         self._listed: list = []
         self._codex_ids: set[str] = set()
+        self.projects_changed: bool = False
 
     def roots(self) -> list[Path]:
         """The folders whose changes wake the loop, those that exist."""
@@ -114,6 +115,7 @@ class Follower:
 
     def wake(self, everything: bool = False) -> tuple[bool, Optional[dict[str, dict]]]:
         """One pass: (a conversation here changed, the activity now when it moved on, else None)."""
+        self.projects_changed = False
         changed = self._claude_apps(everything)
         changed = self._codex(everything) or changed
         if everything:
@@ -167,6 +169,8 @@ class Follower:
             key = (item.agent, item.id)
             if item.log is not None and (item.id in busy or item.updated_at > cutoff):
                 self._remember_hot(item.log)
+                for extra in item.extra_logs:
+                    self._remember_hot(extra)
                 if not app_sync._running(item):
                     if item.transcript is not None:
                         activity = transcripts.activity(item.transcript, busy)
@@ -187,7 +191,9 @@ class Follower:
         if not due:
             return False
         results = app_sync.sync(store=self.store, ledger_root=self.ledger_root, found=due, live=live)
-        return any(r.get("status") in ("created", "appended") or r.get("refreshed") for r in results)
+        if any(r.get("status") == "created" or r.get("placed") for r in results):
+            self.projects_changed = True
+        return any(r.get("status") in ("created", "appended") or r.get("refreshed") or r.get("placed") for r in results)
 
     def _codex(self, everything: bool) -> bool:
         db = codex_threads.state_db(self.codex_home)
@@ -221,7 +227,9 @@ class Follower:
             return False
         results = codex_sync.sync(home=self.codex_home, store=self.store, ledger_root=self.ledger_root,
                                   live=live, only=None if everything else due)
-        return any(r.get("status") in ("created", "appended") or r.get("refreshed") for r in results)
+        if any(r.get("status") == "created" or r.get("placed") for r in results):
+            self.projects_changed = True
+        return any(r.get("status") in ("created", "appended") or r.get("refreshed") or r.get("placed") for r in results)
 
     def _activity(self) -> dict[str, dict]:
         """What each conversation here being answered in its app is doing, by its session id."""
@@ -263,13 +271,15 @@ async def _watch(roots: list[Path], wake: asyncio.Event, stop: asyncio.Event) ->
 
 async def run(stop: asyncio.Event, notify: Callable[[], None],
               on_activity: Callable[[dict[str, dict]], None] = lambda _: None,
-              follower: Optional[Follower] = None) -> None:
+              follower: Optional[Follower] = None,
+              on_projects_changed: Callable[[], None] = lambda: None) -> None:
     """Follow the apps' conversations until ``stop``.
 
     ``notify`` is called when a conversation here changed (at most once every
     ``NOTIFY_SECONDS``, and once more when it rests); ``on_activity`` with
     every conversation being answered in its app, by session id, whenever
-    that moves on."""
+    that moves on; ``on_projects_changed`` when external sync creates or
+    moves a conversation into a project."""
     if follower is None and os.environ.get("PYTEST_CURRENT_TEST"):
         return  # a test's Worker never reads the person's own apps
     follower = follower or Follower()
@@ -279,6 +289,7 @@ async def run(stop: asyncio.Event, notify: Callable[[], None],
     last_full = 0.0
     last_notice = 0.0
     owed = False
+    projects_owed = False
     try:
         while not stop.is_set():
             now = time.monotonic()
@@ -297,11 +308,17 @@ async def run(stop: asyncio.Event, notify: Callable[[], None],
                 if activity is not None:
                     on_activity(activity)
                 owed = owed or changed
+                projects_owed = projects_owed or follower.projects_changed
             except Exception:  # noqa: BLE001 - the next wake tries again
                 _log.warning("app conversations not synced", exc_info=True)
-            if owed and time.monotonic() - last_notice >= NOTIFY_SECONDS:
-                notify()
-                last_notice, owed = time.monotonic(), False
+            if (owed or projects_owed) and time.monotonic() - last_notice >= NOTIFY_SECONDS:
+                if projects_owed:
+                    on_projects_changed()
+                    projects_owed = False
+                if owed:
+                    notify()
+                    owed = False
+                last_notice = time.monotonic()
             # Until a notice, a hot file moving, or the full pass is due.
             deadline = time.monotonic() + RECONCILE_SECONDS
             while not stop.is_set() and not wake.is_set() and time.monotonic() < deadline:
@@ -311,7 +328,7 @@ async def run(stop: asyncio.Event, notify: Callable[[], None],
                     pass
                 if await asyncio.to_thread(follower.hot_changed):
                     break
-                if owed and time.monotonic() - last_notice >= NOTIFY_SECONDS:
+                if (owed or projects_owed) and time.monotonic() - last_notice >= NOTIFY_SECONDS:
                     break
             if time.monotonic() >= deadline:
                 last_full = 0.0

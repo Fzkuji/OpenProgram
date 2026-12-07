@@ -108,6 +108,7 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    execution       inspect or control running executions\n"
             "    jobs            inspect background job resource state\n"
             "    transcript      export or inspect conversation transcripts\n"
+            "    trace           inspect persisted session traces and token usage\n"
             "    programs        list, run, check, install and enable Programs\n"
             "    skills          manage the SKILL.md registry\n"
             "    plugins         manage installed plugins\n"
@@ -1447,6 +1448,31 @@ def _add_transcript_command(sub) -> None:
         help="Write the transcript here instead of stdout")
 
 
+def _add_trace_command(sub):
+    """Add the ``trace`` group."""
+    p_trace = sub.add_parser(
+        "trace",
+        help="Inspect persisted session traces, DAG call trees, and token usage",
+    )
+    trace_sub = p_trace.add_subparsers(dest="trace_verb", metavar="verb")
+    p_trace_show = trace_sub.add_parser(
+        "show",
+        help="Show sessions, DAG call tree, and token usage from a trace directory",
+    )
+    p_trace_show.add_argument(
+        "directory",
+        help="Trace directory created by run_scope(trace_dir=...) or OPENPROGRAM_TRACE_DIR",
+    )
+    p_trace_show.add_argument(
+        "--session",
+        dest="session_id",
+        default=None,
+        help="Inspect only one session id",
+    )
+    p_trace_show.add_argument("--json", action="store_true", help="Emit JSON")
+    return p_trace
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The full ``openprogram`` argument parser.
 
@@ -1482,6 +1508,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_providers = _add_scheduler_and_providers_commands(sub)
     _add_setup_command(sub)
     _add_transcript_command(sub)
+    p_trace = _add_trace_command(sub)
 
     # main() 的 dispatch 需要这些子 parser(缺 verb 时打印对应 help),
     # 但它们是本函数局部变量 — 经 set_defaults 盖进 args,嵌套子命令
@@ -1490,7 +1517,7 @@ def build_parser() -> argparse.ArgumentParser:
                p_execution, p_jobs,
                p_subagent, p_memory, p_worker, p_channels, p_chacct,
                p_chaccess, p_chb, p_mcp, p_agents,
-               p_config, p_recordings, p_upgrade, p_providers):
+               p_config, p_recordings, p_upgrade, p_providers, p_trace):
         _p.set_defaults(_cmd_parser=_p)
 
     return parser

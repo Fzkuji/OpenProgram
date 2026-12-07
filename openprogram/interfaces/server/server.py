@@ -789,7 +789,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
         from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
         from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
         app_sync_task = asyncio.create_task(follow_app_conversations(
-            checkpoint_stop, broadcast_sessions_list, publish_app_activity))
+            checkpoint_stop, broadcast_sessions_list, publish_app_activity,
+            on_projects_changed=lambda: _broadcast(json.dumps({"type": "projects_changed", "data": {}}))))
         auto_archive_task = asyncio.create_task(run_auto_archive_loop(checkpoint_stop))
         search_index_task = asyncio.create_task(run_search_index_backfill_loop(checkpoint_stop))
         from openprogram.interfaces.server import lan_listener

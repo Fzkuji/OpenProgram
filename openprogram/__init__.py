@@ -31,6 +31,7 @@ __all__ = [
     "check_cancelled",
     "step",
     "script_roles",
+    "run_scope",
 ]
 
 _LAZY = {
@@ -52,6 +53,7 @@ _LAZY = {
     "check_cancelled": ("openprogram.host.cancellation", "check_cancelled"),
     "step": ("openprogram.runtime.agent.durable_steps", "step"),
     "script_roles": ("openprogram.runtime.agent.testing", "script_roles"),
+    "run_scope": ("openprogram.runtime.agent.scopes.runtime", "run_scope"),
 }
 
 

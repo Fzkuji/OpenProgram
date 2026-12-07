@@ -478,3 +478,88 @@ def test_a_conversation_deleted_in_its_app_is_archived_here_and_comes_back_with_
     store.update_session(session_id, archived=False)
     follower.wake(everything=True)
     assert not store.get_session(session_id)["archived"]
+
+
+def test_antigravity_activity_tracks_system_wakeups_and_running_tool_steps(tmp_path) -> None:
+    from openprogram.state.store.session.external_import.antigravity import LiveTranscripts
+
+    app = _Antigravity(tmp_path)
+    live = LiveTranscripts()
+    app.write([
+        _step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\ngo\n</USER_REQUEST>"),
+        _step(1, "MODEL", "PLANNER_RESPONSE", 1, content="Launched background command."),
+        {"step_index": 2, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "created_at": "2026-11-28T21:00:02Z", "content": "Background task finished."},
+    ])
+    assert live.activity(app.transcript) is None
+
+    # Model resumes after SYSTEM_MESSAGE wakeup with a tool call -> re-opens active state.
+    app.write([
+        _step(3, "MODEL", "PLANNER_RESPONSE", 3, tool_calls=[{"name": "run_command", "args": {}}]),
+        {"step_index": 4, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+         "created_at": "2026-11-28T21:00:04Z", "content": "running..."},
+    ], "a")
+    doing = live.activity(app.transcript)
+    assert doing is not None and (doing.state, doing.tool) == ("tool", "run_command")
+
+    # Once the tool result reaches DONE, it drops waiting -> model is thinking until final reply.
+    app.write([
+        {"step_index": 4, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+         "created_at": "2026-11-28T21:00:05Z", "content": "done"},
+    ], "a")
+    thinking = live.activity(app.transcript)
+    assert thinking is not None and thinking.state == "thinking"
+
+    app.write([_step(5, "MODEL", "PLANNER_RESPONSE", 6, content="All finished.")], "a")
+    assert live.activity(app.transcript) is None
+
+
+def test_follower_marks_projects_changed_on_create_and_relocate_and_watches_subagents(
+    tmp_path, store, monkeypatch
+) -> None:
+    from openprogram.state.store.project import project_store as _projects
+    from openprogram.state.store.session.external_import import codex_sync, service
+
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    target = tmp_path / "target-project"
+    target.mkdir()
+    proj = _projects.resolve_project(target)
+    monkeypatch.setattr(codex_sync, "_folder_project", lambda cwd: proj.id if cwd == str(target) else None)
+
+    app = _Antigravity(tmp_path)
+    sub = app.sub([_step(0, "MODEL_PARENT", "USER_INPUT", 2, content="inspect")])
+    app.write([
+        _step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\ngo\n</USER_REQUEST>"),
+        _step(1, "MODEL", "PLANNER_RESPONSE", 1, content="ok"),
+    ])
+    follower = Follower(
+        claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+        codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
+        store=store, ledger_root=tmp_path / "ledger",
+    )
+    changed, _ = follower.wake(everything=True)
+    assert changed is True and follower.projects_changed is True
+    assert sub in follower._hot
+
+    # Plain append in place without relocation does not trigger projects_changed.
+    app.write([
+        _step(2, "USER_EXPLICIT", "USER_INPUT", 3, content="<USER_REQUEST>\nnext\n</USER_REQUEST>"),
+        _step(3, "MODEL", "PLANNER_RESPONSE", 4, content="done"),
+    ], "a")
+    changed, _ = follower.wake()
+    assert changed is True and follower.projects_changed is False
+
+    # Simulated legacy placed=True/cwd=None relocation via _place_once sets projects_changed=True.
+    [row] = store.list_sessions(limit=5)
+    sid = row["id"]
+    full = store.get_session(sid)
+    store.update_session(sid, imported_from={**full["imported_from"], "placed": True, "cwd": None})
+    import sqlite3
+    con = sqlite3.connect(app.home / "conversation_summaries.db")
+    con.execute("UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = 'conv-1'",
+                (json.dumps([target.as_uri()]),))
+    con.commit()
+    con.close()
+    changed, _ = follower.wake(everything=True)
+    assert changed is True and follower.projects_changed is True
+    assert store.get_session(sid)["project_id"] == proj.id

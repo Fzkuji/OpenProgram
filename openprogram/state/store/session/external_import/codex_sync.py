@@ -177,18 +177,19 @@ def _project_of(cwd: Optional[str]) -> tuple[Optional[str], bool]:
         return None, False
 
 
-def _place_once(store, session_id: str, row: dict, cwd: Optional[str]) -> None:
+def _place_once(store, session_id: str, row: dict, cwd: Optional[str]) -> bool:
     """Move a conversation synced before its folder got a project into that project, once.
     One the person put in a project stays; one without a workspace folder yet, with a turn
-    running, or whose move failed, is tried again on a later sync."""
+    running, or whose move failed, is tried again on a later sync. Returns True when moved."""
     imported = row.get("imported_from")
     if not cwd or not isinstance(imported, dict):
-        return
+        return False
     if imported.get("placed") and (imported.get("cwd") or int(imported.get("place_tries") or 0) >= _PLACE_TRIES):
-        return
+        return False
+    moved = False
     try:
         if float(imported.get("place_after") or 0) > time.time():
-            return  # it failed lately: tried again after a while, not on every poll
+            return False  # it failed lately: tried again after a while, not on every poll
         from openprogram.state.execution_facts import turn_running
         from openprogram.state.store.project import project_store as _projects
         from openprogram.state.store.project.relocate_node import record_move
@@ -198,9 +199,10 @@ def _place_once(store, session_id: str, row: dict, cwd: Optional[str]) -> None:
             target = _projects.get_project(project_id) if project_id else None
             if target is not None:
                 if turn_running(session_id):
-                    return  # tried again once the turn ends
+                    return False  # tried again once the turn ends
                 if not store.move_session(session_id, project_id).get("moved"):
                     raise RuntimeError(f"not moved to {project_id}")
+                moved = True
                 record_move(store, session_id, old_project_id=current.id if current else "",
                             new_project_id=project_id, old_name=current.name if current else "",
                             new_name=target.name)
@@ -208,6 +210,7 @@ def _place_once(store, session_id: str, row: dict, cwd: Optional[str]) -> None:
         if not updated_imported.get("cwd"):
             updated_imported["cwd"] = cwd
         store.update_session(session_id, imported_from=updated_imported)
+        return moved
     except Exception:  # noqa: BLE001 - tried again later, and given up after a few tries
         tries = int(imported.get("place_tries") or 0) + 1
         _log.warning("synced conversation %s not placed in its folder's project (try %d)", session_id, tries,
@@ -218,6 +221,7 @@ def _place_once(store, session_id: str, row: dict, cwd: Optional[str]) -> None:
                 **({"placed": True} if tries >= _PLACE_TRIES else {})})
         except Exception:  # noqa: BLE001
             _log.debug("placement retry not recorded for %s", session_id, exc_info=True)
+        return False
 
 
 #: How many conversations synced before a sync kept them as typed (``_unwrap_once``)
@@ -480,13 +484,17 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
             session_id = entry.get("session_id")
             row = store.get_session(session_id) if session_id else None
             alive = row is not None
+            placed = False
             if alive:
-                _place_once(store, session_id, row, thread.cwd)
+                placed = _place_once(store, session_id, row, thread.cwd)
                 _unwrap_once(store, session_id, unwraps)
                 _picture_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), pictures)
                 _name_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), names)
             if (entry.get("linked") and alive and thread.updated_at <= seen_at
                     and bool(entry.get("open")) == open_now):
+                if placed:
+                    results.append({"thread_id": thread.id, "session_id": session_id, "status": "unchanged",
+                                    "turns_added": 0, "placed": True})
                 continue
             if entry.get("empty") and thread.updated_at <= seen_at:
                 continue
@@ -542,7 +550,8 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                 })
                 results.append({"thread_id": thread.id, "session_id": session_id, "status": status,
                                 "turns_added": added, "title": remove_secret_values(session.title),
-                                **({"refreshed": True} if did_refresh and not added else {})})
+                                **({"refreshed": True} if did_refresh and not added else {}),
+                                **({"placed": True} if placed else {})})
             except Exception as exc:  # noqa: BLE001 - one unreadable thread must not stop the rest
                 _log.warning("Codex thread %s not synced", thread.id, exc_info=True)
                 results.append({"thread_id": thread.id, "status": "failed", "error": str(exc)})

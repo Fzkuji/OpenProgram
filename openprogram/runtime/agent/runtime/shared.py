@@ -760,6 +760,7 @@ def _adapt_tools(raw_tools: list) -> list:
             adapted.append(entry)
             continue
         allow_dict_fallback = True
+        from_caller_callable = False
         if isinstance(entry, dict) and "spec" in entry and "execute" in entry:
             spec, executor = entry["spec"], entry["execute"]
         elif hasattr(entry, "spec") and hasattr(entry, "execute"):
@@ -774,6 +775,7 @@ def _adapt_tools(raw_tools: list) -> list:
 
             spec, executor = callable_to_tool_spec(entry), entry
             allow_dict_fallback = False
+            from_caller_callable = True
         else:
             raise TypeError(f"Cannot adapt tool entry: {entry!r}")
 
@@ -800,6 +802,11 @@ def _adapt_tools(raw_tools: list) -> list:
                 except (TypeError, ValueError):
                     text = str(result)
             return AgentToolResult(content=[TextContent(type="text", text=text)])
+
+        if from_caller_callable:
+            # Tag only caller-supplied plain Python callables so standalone
+            # invocations can trust them without exempting built-in/MCP tools.
+            _run._openprogram_caller_callable = True  # type: ignore[attr-defined]
 
         adapted.append(
             AgentTool(
