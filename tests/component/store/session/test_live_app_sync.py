@@ -166,12 +166,12 @@ def test_a_turn_being_answered_in_the_app_is_written_running_then_done(tmp_path,
     assert (doing["state"], doing["tool"], doing["app"]) == ("tool", "bash", "Claude")
     reply = _reply(store, session_id)
     assert reply["status"] == "running"
-    # The turn ends: written done, and nothing is running any more.
+    # The turn ends: written done, nothing is running any more, and clients are notified.
     _write(app.transcript, [_record("r1", "a1", "user", [{"type": "tool_result", "tool_use_id": "t1", "content": "a.py"}], 4),
                             _record("a2", "r1", "assistant", [{"type": "text", "text": "There is a.py."}], 5)], "a")
     app.status("idle")
     changed, activity = follower.wake()
-    assert activity == {}
+    assert changed and activity == {}
     reply = _reply(store, session_id)
     assert reply["status"] != "running" and reply["content"] == "There is a.py."
     assert follower.wake() == (False, None)
@@ -311,7 +311,7 @@ def test_an_antigravity_turn_is_written_running_then_done(tmp_path, store, monke
     app.write([_step(2, "MODEL", "GENERIC", 2, content="a.py"),
                _step(3, "MODEL", "PLANNER_RESPONSE", 3, content="There is a.py.")])
     changed, activity = follower.wake()
-    assert activity == {}
+    assert changed and activity == {}
     reply = _reply(store, session_id)
     assert reply["status"] != "running" and reply["content"] == "There is a.py."
     # The next turn goes on in the same conversation.

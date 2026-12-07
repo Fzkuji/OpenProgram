@@ -695,3 +695,35 @@ def test_a_session_nobody_asked_for_leaves_memory_and_reads_back_the_same(store)
     assert store.release_idle(3600) == 0 and "s" in store._sessions
     assert store.release_idle(0) == 1 and "s" not in store._sessions
     assert store.get_session("s")["id"] == "s"
+
+
+def test_reconcile_skips_imported_external_app_running_nodes(store):
+    """Mirrored external-app turns running in another app stay running across Worker restarts."""
+    from openprogram.runtime.execution.projections import dag as _exec_dag
+    from openprogram.state.store import SessionNodeWriter
+    from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_LLM, ROLE_USER
+
+    store.create_session("ext-1", "main", source="antigravity")
+    writer = SessionNodeWriter(store, "ext-1")
+    writer.append(Call(id="ROOT", role=ROLE_USER, output="", metadata={"display": "root"}))
+    writer.append(Call(
+        id="u0", role=ROLE_USER, output="hi", caller="ROOT", predecessor="ROOT",
+        metadata={"source": "import", "imported_from": {"agent": "antigravity", "source_id": "c1"}},
+    ))
+    writer.append(Call(
+        id="r0", role=ROLE_LLM, output="", predecessor="u0",
+        metadata={"status": "running", "source": "import",
+                  "imported_from": {"agent": "antigravity", "source_id": "c1"}},
+    ))
+    writer.append(Call(
+        id="t0", role=ROLE_CODE, name="bash", input={"command": "ls"}, output="", caller="r0",
+        metadata={"status": "running", "tool_call_id": "0:0",
+                  "imported_from": {"agent": "antigravity", "source_id": "c1"}},
+    ))
+
+    fixed = _exec_dag.reconcile_interrupted_runs()
+    assert fixed == 0
+    for node_id in ("r0", "t0"):
+        [msg] = store.get_messages_by_id("ext-1", [node_id])
+        assert msg["status"] == "running"
+        assert msg["content"] == ""

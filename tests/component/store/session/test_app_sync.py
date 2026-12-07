@@ -516,3 +516,72 @@ def test_missing_cwd_defers_project_placement_until_available(monkeypatch, store
     row = store.get_session(sid)
     assert row["imported_from"].get("placed") is True
     assert row["imported_from"].get("cwd") == str(tmp_path / "repo")
+
+
+def test_place_once_relocates_legacy_placed_without_cwd_and_respects_retry_cap(monkeypatch, store, tmp_path) -> None:
+    from openprogram.state.store.project import project_store as _projects
+    from openprogram.state.store.session.external_import import codex_sync
+
+    target = tmp_path / "target-project"
+    target.mkdir()
+    proj = _projects.resolve_project(target)
+    monkeypatch.setattr(codex_sync, "_folder_project", lambda cwd: proj.id if cwd == str(target) else None)
+
+    home = tmp_path / "antigravity"
+    _antigravity(home, "c1", _ag_turn("q0", "a0"))
+    found = app_sync.items(claude_app=tmp_path / "none", claude_homes=[tmp_path / "none"], dsh_home=tmp_path / "none",
+                           antigravity_homes=[home], cursor_homes=[], hermes_homes=[])
+    found[0].cwd = None
+    [created] = app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
+    sid = created["session_id"]
+
+    # Simulate an older worker that stamped placed=True with cwd=None before c296f73e4.
+    row = store.get_session(sid)
+    store.update_session(sid, imported_from={**row["imported_from"], "placed": True, "cwd": None})
+    found[0].cwd = str(target)
+    app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
+    updated = store.get_session(sid)
+    assert updated["project_id"] == proj.id
+    assert updated["imported_from"].get("cwd") == str(target)
+
+    # A session that already exhausted _PLACE_TRIES stays put even without cwd.
+    store.create_session("capped", "main", imported_from={"placed": True, "cwd": None, "place_tries": codex_sync._PLACE_TRIES})
+    codex_sync._place_once(store, "capped", store.get_session("capped"), str(target))
+    assert (store.get_session("capped").get("project_id") or "default") == "default"
+
+
+def test_append_repairs_clobbered_interrupted_tip_and_flags_refreshed(store, tmp_path) -> None:
+    import os
+    from openprogram.state.store.session.external_import.antigravity import TRANSCRIPT
+
+    home = tmp_path / "antigravity"
+    _antigravity(home, "c1", [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT",
+         "content": "<USER_REQUEST>\nq0\n</USER_REQUEST>"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE",
+         "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}]},
+    ])
+    [created] = _ag_sync(home, store, tmp_path, live={"c1": True})
+    sid = created["session_id"]
+    head = store.get_session(sid)["head_id"]
+
+    # Simulate a previous worker restart clobbering the imported node to interrupted,
+    # then a newer file timestamp arriving while still open (same turns, digest, and open flag).
+    store.update_node(sid, head, output="[interrupted] worker restarted mid-turn",
+                      metadata={"status": "interrupted", "source": "import"})
+    path = home / "brain" / "c1" / TRANSCRIPT
+    now = time.time() + 10
+    os.utime(path, (now, now))
+
+    [repaired] = _ag_sync(home, store, tmp_path, live={"c1": True})
+    assert repaired["status"] == "unchanged" and repaired.get("refreshed") is True
+    [node] = store.get_messages_by_id(sid, [head])
+    assert node["status"] == "running" and node["content"] == ""
+
+    # Now finish the turn in Antigravity and confirm refreshed=True on completion too.
+    _antigravity(home, "c1", _ag_turn("q0", "a0"))
+    os.utime(path, (now + 10, now + 10))
+    [finished] = _ag_sync(home, store, tmp_path)
+    assert finished["status"] == "unchanged" and finished.get("refreshed") is True
+    [done_node] = store.get_messages_by_id(sid, [head])
+    assert done_node["status"] == "completed" and done_node["content"] == "a0"

@@ -796,11 +796,16 @@ def _written_since(store, session_id: str, moment: float) -> bool:
     return False
 
 
+def _is_imported_node(meta: dict) -> bool:
+    """Whether a node belongs to a mirrored external-app turn rather than a Worker run."""
+    return bool(meta.get("source") == "import" or meta.get("imported_from"))
+
+
 def _has_open_work(nodes) -> bool:
     """Whether a session's nodes still show a run or an attached job in progress."""
     for node in nodes:
         meta = node.metadata or {}
-        if meta.get("status") in {"running", "cancelling"}:
+        if not _is_imported_node(meta) and meta.get("status") in {"running", "cancelling"}:
             return True
         attach = meta.get("attach")
         if (meta.get("function") == "attach" and isinstance(attach, dict)
@@ -905,6 +910,8 @@ def reconcile_interrupted_runs() -> int:
                 if node.id in waiting_nodes:
                     continue
                 if status not in {"running", "cancelling"}:
+                    continue
+                if _is_imported_node(meta):
                     continue
                 if status == "cancelling":
                     try:

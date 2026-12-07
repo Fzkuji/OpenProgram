@@ -182,7 +182,9 @@ def _place_once(store, session_id: str, row: dict, cwd: Optional[str]) -> None:
     One the person put in a project stays; one without a workspace folder yet, with a turn
     running, or whose move failed, is tried again on a later sync."""
     imported = row.get("imported_from")
-    if not cwd or not isinstance(imported, dict) or imported.get("placed"):
+    if not cwd or not isinstance(imported, dict):
+        return
+    if imported.get("placed") and (imported.get("cwd") or int(imported.get("place_tries") or 0) >= _PLACE_TRIES):
         return
     try:
         if float(imported.get("place_after") or 0) > time.time():
@@ -385,7 +387,8 @@ def _create(store, thread: codex_threads.Thread, session: ExternalSession, agent
 
 
 def _append(store, session_id: str, thread: codex_threads.Thread, session: ExternalSession,
-            entry: dict, since: int = 0, open_turn: bool = False) -> int:
+            entry: dict, since: int = 0, open_turn: bool = False,
+            refreshed: Optional[list[bool]] = None) -> int:
     """Write the turns made outside OpenProgram since the last sync; how many.
     ``open_turn``: the last turn is still being answered in Codex, and is written running."""
     row = store.get_session(session_id) or {}
@@ -414,6 +417,8 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
                            open_turn=len(session.turns) - 1 if open_turn else None)
         if not last:
             return 0
+        if refreshed is not None:
+            refreshed.append(True)
         # The head and record move with the turns, so no engine turn starts between them.
         if shown:
             store.set_head(session_id, last)
@@ -498,6 +503,7 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                                                   "last_message_at": thread.updated_at})
                     continue
                 status, added = "appended", 0
+                did_refresh: list[bool] = []
                 if not alive and (thread.originator or codex_threads.originator(thread.path)) == codex_threads.OPENPROGRAM_ORIGINATOR:
                     # Started here: what it had when first seen is here already.
                     if started_here is None:
@@ -517,7 +523,7 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                         row = store.get_session(session_id) or {}
                         _link(store, session_id, thread, _tip([], entry.get("last_node_id")) or row.get("head_id") or "ROOT")
                     try:
-                        added = _append(store, session_id, thread, session, entry, since, open_now)
+                        added = _append(store, session_id, thread, session, entry, since, open_now, did_refresh)
                     except Busy:
                         # An engine turn started in it since it was read: read it again after.
                         results.append({"thread_id": thread.id, "status": "deferred"})
@@ -535,7 +541,8 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                     **({"open": True} if open_now else {}),
                 })
                 results.append({"thread_id": thread.id, "session_id": session_id, "status": status,
-                                "turns_added": added, "title": remove_secret_values(session.title)})
+                                "turns_added": added, "title": remove_secret_values(session.title),
+                                **({"refreshed": True} if did_refresh and not added else {})})
             except Exception as exc:  # noqa: BLE001 - one unreadable thread must not stop the rest
                 _log.warning("Codex thread %s not synced", thread.id, exc_info=True)
                 results.append({"thread_id": thread.id, "status": "failed", "error": str(exc)})

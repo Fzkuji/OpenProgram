@@ -359,7 +359,8 @@ class _Whole(Exception):
 
 
 def _append(store, session_id: str, item: Item, session: ExternalSession, entry: dict,
-            since: int = 0, open_turn: bool = False) -> int:
+            since: int = 0, open_turn: bool = False,
+            refreshed: Optional[list[bool]] = None) -> int:
     """Write the turns the app added since the last sync; how many. ``since`` is how many
     engine turns had started in the agent session when it was read (``engine_turns.started``).
     ``open_turn``: the last turn is still being answered in the app, and is written running."""
@@ -396,7 +397,8 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
         rerun = True
     entry["offset"] = offset
     row = store.get_session(session_id) or {}
-    _retitle(store, session_id, row, session)
+    if _retitle(store, session_id, row, session) and refreshed is not None:
+        refreshed.append(True)
     tip = entry.get("last_node_id")
     provider = _provider(item)
     records = thread_records(row, item.id, provider=provider) if provider else []
@@ -433,8 +435,11 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
     # The last turn written may still have been running in the app then.
     # When another branch is shown, the thread's tip is its own last turn: rewritten in place.
     if rerun and done and tip == reply_id(prefix, done - 1 + offset) and (row.get("head_id") in (tip, None) or not on_head):
+        tip_rows = store.get_messages_by_id(session_id, [tip]) if tip else []
+        tip_interrupted = bool(tip_rows and tip_rows[0].get("status") == "interrupted")
         if (session.turns[done - 1].digest() != entry.get("last_digest")
-                or bool(entry.get("open")) != (open_turn and done == len(session.turns))):
+                or bool(entry.get("open")) != (open_turn and done == len(session.turns))
+                or tip_interrupted):
             indices.insert(0, done - 1)
     if not indices:
         return 0
@@ -453,6 +458,8 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
                            open_turn=len(session.turns) - 1 if open_turn else None)
         if not last:
             return 0
+        if refreshed is not None:
+            refreshed.append(True)
         if on_head:
             store.set_head(session_id, last)
         if last != tip and provider:
@@ -463,16 +470,17 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
     return len([i for i in indices if i >= done])
 
 
-def _retitle(store, session_id: str, row: dict, session: ExternalSession) -> None:
+def _retitle(store, session_id: str, row: dict, session: ExternalSession) -> bool:
     """The app's newer title (it names a conversation after its first turn), unless renamed here."""
     imported = row.get("imported_from") if isinstance(row.get("imported_from"), dict) else {}
     synced = imported.get("title")
     if synced is None or not session.title or session.title == synced or row.get("title") != synced:
-        return
+        return False
     # Read again: the sync may have written other fields of it (``placed``) since ``row`` was read.
     now = (store.get_session(session_id) or {}).get("imported_from")
     imported = now if isinstance(now, dict) else imported
     store.update_session(session_id, title=session.title, imported_from={**imported, "title": session.title})
+    return True
 
 
 def _running(item: Item) -> bool:
@@ -599,16 +607,18 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                     if waiting:
                         results.append({"agent": item.agent, "source_id": item.id, "status": "deferred"})
                     continue
+                did_refresh: list[bool] = []
                 if alive:
                     try:
                         # ``_append`` moves the entry's numbering on: a second try starts from the first's.
                         attempt = dict(entry)
                         try:
-                            added = _append(store, session_id, item, session, attempt, since, open_now)
+                            added = _append(store, session_id, item, session, attempt, since, open_now, did_refresh)
                         except _Whole:
                             session = remove_secrets(item.read())
                             attempt = dict(entry)
-                            added = _append(store, session_id, item, session, attempt, since, open_now)
+                            did_refresh.clear()
+                            added = _append(store, session_id, item, session, attempt, since, open_now, did_refresh)
                         entry = attempt
                     except _Busy:
                         # An engine turn started there since it was read: read it again after.
@@ -644,7 +654,8 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                 })
                 results.append({"agent": item.agent, "source_id": item.id, "session_id": session_id,
                                 "status": status, "turns_added": added, "waiting": waiting,
-                                "title": remove_secret_values(session.title)})
+                                "title": remove_secret_values(session.title),
+                                **({"refreshed": True} if did_refresh and not added else {})})
             except Exception as exc:  # noqa: BLE001 - one unreadable conversation must not stop the rest
                 _log.warning("%s conversation %s not synced", item.agent, item.id, exc_info=True)
                 results.append({"agent": item.agent, "source_id": item.id, "status": "failed", "error": str(exc)})

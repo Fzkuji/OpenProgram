@@ -187,7 +187,7 @@ class Follower:
         if not due:
             return False
         results = app_sync.sync(store=self.store, ledger_root=self.ledger_root, found=due, live=live)
-        return any(r.get("status") in ("created", "appended") for r in results)
+        return any(r.get("status") in ("created", "appended") or r.get("refreshed") for r in results)
 
     def _codex(self, everything: bool) -> bool:
         db = codex_threads.state_db(self.codex_home)
@@ -221,7 +221,7 @@ class Follower:
             return False
         results = codex_sync.sync(home=self.codex_home, store=self.store, ledger_root=self.ledger_root,
                                   live=live, only=None if everything else due)
-        return any(r.get("status") in ("created", "appended") for r in results)
+        return any(r.get("status") in ("created", "appended") or r.get("refreshed") for r in results)
 
     def _activity(self) -> dict[str, dict]:
         """What each conversation here being answered in its app is doing, by its session id."""
