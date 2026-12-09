@@ -19,7 +19,7 @@ from openprogram.programs._host import registry
 
 ROOT = Path(programs_package.__file__).resolve().parent
 
-PACKAGE_ROOT = {"__init__.py", "README.md", "tools", "applications", "_authoring", "_host"}
+PACKAGE_ROOT = {"__init__.py", "host_api.py", "README.md", "tools", "applications", "_authoring", "_host"}
 # Interpreter caches and Finder metadata are not source.
 NOT_SOURCE = {"__pycache__", ".DS_Store"}
 
@@ -29,7 +29,7 @@ AUTHORING = {
 }
 HOST = {
     "__init__.py", "runtime.py", "context.py", "services.py",
-    "registry.py", "packages.py", "source_loader.py", "sources.py", "check.py",
+    "registry.py", "packages.py", "dependencies.py", "source_loader.py", "sources.py", "check.py",
     "watcher.py", "meta_storage.py", "identity.py", "lower_layers.py", "tool_rank.py",
     "tool_schema.py", "tool_search.py", "ui", "framework",
 }

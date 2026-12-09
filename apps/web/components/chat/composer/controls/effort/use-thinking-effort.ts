@@ -9,7 +9,7 @@
  * the previously-selected effort isn't valid for the new provider.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { harnessOf } from "@/lib/models/harnesses";
 import { runtimeState, THINKING_CONFIG_CHANGED } from "@/lib/runtime-bridge/state";
@@ -103,8 +103,11 @@ export function useThinkingEffort(): ThinkingEffortHook {
   // Its levels are not read yet: no control until they are, rather than levels it may not take.
   const waiting = outside && !!(own as { pending?: boolean } | undefined)?.pending;
   const [menuOpen, setMenuOpen] = useState(false);
-  const hasOwnRef = useRef(Boolean(own));
-  hasOwnRef.current = Boolean(own);
+  const hasOwn = Boolean(own);
+  const hasOwnRef = useRef(hasOwn);
+  useLayoutEffect(() => {
+    hasOwnRef.current = hasOwn;
+  }, [hasOwn]);
   // `_thinkingConfig` is replaced by providers.ts when the agent/model
   // changes, which then sends THINKING_CONFIG_CHANGED. This re-renders
   // ONLY when the config actually changed and no session-owned config is

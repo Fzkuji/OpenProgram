@@ -110,13 +110,19 @@ export function useResizableRail({
   const snaps = snapWidths ?? [defaultWidth];
   const snapsRef = useRef(snaps);
   snapsRef.current = snaps;
-  const [width, setWidth] = useState(defaultWidth);
+  const [width, setWidth] = useState(() => {
+    if (!storageKey || typeof window === "undefined") return defaultWidth;
+    const stored = readStoredWidth(storageKey);
+    return stored !== null ? Math.max(minWidth, Math.min(maxWidth, stored)) : defaultWidth;
+  });
   const widthRef = useRef(width);
   widthRef.current = width;
-  const [windowWidth, setWindowWidth] = useState<number | null>(null);
+  const [windowWidth, setWindowWidth] = useState<number | null>(() =>
+    maxWindowShare && typeof window !== "undefined" ? window.innerWidth : null,
+  );
   useLayoutEffect(() => {
     if (!maxWindowShare) return;
-    const read = () => setWindowWidth(window.innerWidth);
+    const read = () => setWindowWidth((prev) => (prev === window.innerWidth ? prev : window.innerWidth));
     read();
     window.addEventListener("resize", read);
     return () => window.removeEventListener("resize", read);
@@ -130,7 +136,10 @@ export function useResizableRail({
   useLayoutEffect(() => {
     if (!storageKey) return;
     const stored = readStoredWidth(storageKey);
-    if (stored !== null) setWidth(Math.max(minWidth, Math.min(maxWidth, stored)));
+    if (stored !== null) {
+      const clamped = Math.max(minWidth, Math.min(maxWidth, stored));
+      if (clamped !== widthRef.current) setWidth(clamped);
+    }
   }, [storageKey, minWidth, maxWidth]);
   const [resizing, setResizing] = useState(false);
   // Closed, and the close has arrived: false from the render that opens,

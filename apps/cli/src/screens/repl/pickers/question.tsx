@@ -25,9 +25,11 @@
  */
 import React, { useState } from 'react';
 import { Box, RawAnsi, useInput } from '../../../runtime/index';
+import { stringWidth } from '../../../runtime/ink/stringWidth.js';
+import { wrapAnsi } from '../../../runtime/ink/wrapAnsi.js';
 import { useColors } from '../../../theme/ThemeProvider.js';
-import { paint, paintBold } from '../../../theme/paint.js';
-import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
+import { fitCells, paint, paintBold, paintSelectionRow, tailCells } from '../../../theme/paint.js';
+import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidth.js';
 import type { BackendClient } from '../../../ws/client.js';
 import type { PendingDecision } from '../types.js';
 import { replyAction, rejectAction } from '../questionDecision.js';
@@ -41,18 +43,26 @@ interface QuestionPickerProps {
   onResolve: (id: string) => void;
 }
 
-/** Truncate an args object to a one-line danger summary, head+tail. */
-function summariseArgs(args: Record<string, unknown> | undefined): string {
-  if (!args || Object.keys(args).length === 0) return '';
-  let s: string;
-  try {
-    s = JSON.stringify(args);
-  } catch {
-    s = String(args);
+/** Format approval args into up to `cap` concise `key: value` lines. */
+function formatArgLines(
+  args: Record<string, unknown> | undefined,
+  maxWidth: number,
+  cap = 4,
+): string[] {
+  if (!args) return [];
+  const entries = Object.entries(args);
+  if (entries.length === 0) return [];
+  const shown = entries.slice(0, cap).map(([k, v]) => {
+    const raw =
+      typeof v === 'string'
+        ? v.replace(/\s+/g, ' ')
+        : JSON.stringify(v) ?? String(v);
+    return fitCells(`  ${k}: ${raw}`, maxWidth, false);
+  });
+  if (entries.length > cap) {
+    shown.push(`  … +${entries.length - cap} more arg${entries.length - cap === 1 ? '' : 's'}`);
   }
-  const MAX = 160;
-  if (s.length <= MAX) return s;
-  return s.slice(0, MAX - 20) + ' … ' + s.slice(-16);
+  return shown;
 }
 
 // Synthetic approval row: sends the server's approve option with
@@ -66,6 +76,7 @@ export function QuestionPicker({
 }: QuestionPickerProps): React.ReactElement {
   const colors = useColors();
   const panelWidth = usePanelWidth();
+  const termRows = useTerminalHeight();
   const [index, setIndex] = useState(0);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [custom, setCustom] = useState('');
@@ -159,11 +170,12 @@ export function QuestionPicker({
     }
   });
 
-  const innerWidth = Math.max(20, panelWidth - 4);
+  const innerWidth = Math.max(12, panelWidth - 4);
   const cP = paint(colors.primary);
   const cPB = paintBold(colors.primary);
   const cM = paint(colors.muted);
   const cWarn = paint(colors.warning);
+  const cRule = paint(colors.markdown.hr);
 
   const badge =
     q.kind === 'approval' ? '⚠ Approve tool'
@@ -172,49 +184,120 @@ export function QuestionPicker({
 
   const lines: string[] = [];
   // A sub-agent's request names it beside the heading.
-  const heading = q.askedBy ? `${badge} · ${q.askedBy}` : badge;
+  const heading = fitCells(q.askedBy ? `${badge} · ${q.askedBy}` : badge, innerWidth, false);
   lines.push(q.kind === 'approval' ? cWarn(heading) : cPB(heading));
-  lines.push(cPB(q.prompt));
-  if (q.detail) lines.push(cM(q.detail));
-  // approval danger summary: tool + args.
-  if (q.kind === 'approval' && (q.tool || q.args)) {
-    if (q.tool) lines.push(cWarn(`tool: ${q.tool}`));
-    const a = summariseArgs(q.args);
-    if (a) lines.push(cM(a));
+  lines.push(cRule('─'.repeat(innerWidth)));
+  for (const l of wrapAnsi(q.prompt, innerWidth, { hard: true, trim: false }).split('\n')) {
+    lines.push(cPB(l));
   }
-  if (options.length > 0) lines.push('');
+  if (q.detail) {
+    for (const l of wrapAnsi(q.detail, innerWidth, { hard: true, trim: false }).split('\n')) {
+      lines.push(cM(l));
+    }
+  }
+  // approval danger summary: tool + structured key/value args.
+  const fullArgLines =
+    q.kind === 'approval' && q.args ? formatArgLines(q.args, innerWidth, 4) : [];
+  const toolLineCount = q.kind === 'approval' && q.tool ? 1 : 0;
+  const minOptRows = options.length === 0 ? 0 : options.length <= 3 ? options.length : 5;
+  const nonCompactNeed =
+    lines.length +
+    toolLineCount +
+    fullArgLines.length +
+    (options.length > 0 ? 1 : 0) +
+    minOptRows +
+    (q.allow_custom ? 2 : 0) +
+    2 /* blank+footer */ +
+    4 /* border(2)+marginBottom+BottomBar */;
+  const compactSpacers = nonCompactNeed > termRows;
+  const postLines =
+    (q.allow_custom ? (compactSpacers ? 1 : 2) : 0) + (compactSpacers ? 1 : 2);
 
-  for (let i = 0; i < options.length; i++) {
+  if (q.kind === 'approval' && (q.tool || q.args)) {
+    if (q.tool) lines.push(cWarn(fitCells(`tool: ${q.tool}`, innerWidth, false)));
+    if (q.args) {
+      let chosenArgs = fullArgLines;
+      if (compactSpacers) {
+        chosenArgs = [];
+        for (const cap of [2, 1, 0]) {
+          const candidate = cap > 0 ? formatArgLines(q.args, innerWidth, cap) : [];
+          const remForOpts = termRows - (lines.length + candidate.length) - postLines - 4;
+          const neededMin = options.length > 0 ? Math.min(options.length, 3) : 0;
+          if (remForOpts >= neededMin || cap === 0) {
+            chosenArgs = candidate;
+            break;
+          }
+        }
+      }
+      for (const argLine of chosenArgs) {
+        lines.push(cM(argLine));
+      }
+    }
+  }
+  if (options.length > 0 && !compactSpacers) lines.push('');
+
+  const optBudget = Math.max(1, innerWidth - 2);
+  const availOptRows = Math.max(1, termRows - lines.length - postLines - 4 /* border(2)+marginBottom+BottomBar */);
+  let optStart = 0;
+  let visibleOpts = options.length;
+  let showAbove = false;
+  let showBelow = false;
+  if (options.length > availOptRows) {
+    if (availOptRows >= 3) {
+      visibleOpts = Math.min(options.length, availOptRows - 2);
+      optStart = Math.max(0, Math.min(index - Math.floor(visibleOpts / 2), options.length - visibleOpts));
+      showAbove = optStart > 0;
+      showBelow = optStart + visibleOpts < options.length;
+    } else {
+      visibleOpts = Math.min(options.length, availOptRows);
+      optStart = Math.max(0, Math.min(index - Math.floor(visibleOpts / 2), options.length - visibleOpts));
+    }
+  }
+  const optAbove = optStart;
+  const optBelow = Math.max(0, options.length - optStart - visibleOpts);
+  if (showAbove && optAbove > 0) lines.push(cM(`  ↑ ${optAbove} more`));
+  for (let i = optStart; i < optStart + visibleOpts; i++) {
     const opt = options[i]!;
     const sel = !typing && i === index;
     const mark = q.multi ? (picked.has(opt) ? '[x] ' : '[ ] ') : '';
     lines.push(sel
-      ? `${cP('▌ ')}${cPB(mark + opt)}`
-      : `  ${mark}${opt}`);
+      ? paintSelectionRow(mark + opt, innerWidth, colors)
+      : `  ${fitCells(mark + opt, optBudget, false)}`);
   }
+  if (showBelow && optBelow > 0) lines.push(cM(`  ↓ ${optBelow} more`));
 
   if (q.allow_custom) {
-    lines.push('');
+    if (!compactSpacers) lines.push('');
     const prefix = options.length ? 'or type: ' : 'type: ';
-    const cursor = typing ? '█' : '';
-    lines.push(typing
-      ? `${cP('▌ ')}${cM(prefix)}${paint(colors.text)(custom)}${cP(cursor)}`
-      : `  ${cM(prefix)}${cM('(start typing)')}`);
+    const fixedPrefixW = 2 + stringWidth(prefix);
+    const valBudget = Math.max(1, innerWidth - fixedPrefixW - (typing ? 1 : 0));
+    if (typing) {
+      const clipped = tailCells(custom, valBudget);
+      const shown = `${clipped.prefix ? '…' : ''}${clipped.text}`;
+      lines.push(`${cP('▌ ')}${cM(prefix)}${paint(colors.text)(shown)}${cP('█')}`);
+    } else {
+      const hintText = fitCells('(start typing)', Math.max(1, innerWidth - fixedPrefixW), false);
+      lines.push(`  ${cM(prefix)}${cM(hintText)}`);
+    }
   }
 
-  lines.push('');
-  const footer = q.multi
+  if (!compactSpacers) lines.push('');
+  const footerFull = q.multi
     ? 'space toggle · ↑↓ move · enter submit · esc reject'
     : q.allow_custom
     ? '↑↓ choose · type for free text · enter submit · esc reject'
     : '↑↓ choose · enter submit · esc reject';
-  lines.push(cM(footer));
+  const footer = stringWidth(footerFull) <= innerWidth
+    ? footerFull
+    : (q.multi ? 'space · ↑↓ · enter · esc' : '↑↓ · type · enter · esc');
+  lines.push(cM(fitCells(footer, innerWidth, false)));
 
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
       borderColor={q.kind === 'approval' ? colors.warning : colors.primary}
+      backgroundColor={colors.surface.subtle}
       paddingX={1}
       marginBottom={1}
       width={panelWidth}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { barColor, buildChart, buildWorkChart, levelsOf, MAIN_COLOR, chartWindow, columnsFor, focusOn, forEachNode, opensInPlace, paintColor, panelWidthFor, readableInput, sizeChart, stepFocus, travelMs, COLUMN_WIDTH, LEVELS, PANEL_INSET, PANEL_SNAP_WIDTHS } from "../../../components/right-sidebar/running/agent-chart/agent-chart-model.ts";
 
-const NOW = 1_794_000_000;
+const NOW = Math.floor(new Date(2026, 5, 15, 9, 0, 0).getTime() / 1000);
 const text = english => english;
 const run = (id, started_at, extra = {}) => ({ id, message_id: id, user_message_id: `u_${id}`, execution_id: null, is_report: false, asked_by: "you", asked_preview: `asked ${id}`,
   reply: `Reply ${id}`, started_at, ended_at: started_at + 30, execution_status: null, message_status: "completed", reason_code: null, task_outcome: null, task_text: null, steps: [], ...extra });

@@ -18,6 +18,8 @@ import {
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
 import { describeUpdateProgress } from "@/lib/desktop/update-progress";
+import { useAppActivity } from "@/lib/chat/run/app-activity";
+import { sessionsWithBranchRun, useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 
@@ -34,7 +36,10 @@ export function UpdateBadge() {
   const [state] = useDesktopUpdateState();
   const [open, setOpen] = useState(false);
   // The restart starts a new worker, which stops what is running now.
-  const running = useSessionStore((s) => Object.keys(s.runningTasks).length > 0);
+  const hasRunningTasks = useSessionStore((s) => Object.keys(s.runningTasks).length > 0);
+  const hasBranchRuns = useOtherBranchRuns((s) => Object.keys(sessionsWithBranchRun(s.runs)).length > 0);
+  const hasAppActive = useAppActivity((s) => Object.keys(s.bySession).length > 0);
+  const running = hasRunningTasks || hasBranchRuns || hasAppActive;
   const readyVersion = state?.readyVersion;
   const found = state?.release?.status === "available" ? state.release.latestVersion : null;
   const version = readyVersion || found;
@@ -45,9 +50,14 @@ export function UpdateBadge() {
   const installing = state?.status === "installing";
   const downloading = state?.status === "downloading";
   const progressView = downloading ? describeUpdateProgress(state?.progress, text) : null;
+  const installPhaseLabel = installing && state?.progress
+    ? describeUpdateProgress(state.progress, text).label
+    : text("Restarting to update…", "正在重启以更新…");
   const badgeText = progressView?.percent !== null && progressView !== null
     ? `${progressView.percent}%`
-    : "New";
+    : installing
+      ? "…"
+      : "New";
   return (
     <DM.Root open={open} onOpenChange={setOpen} modal={false}>
       <DM.Trigger asChild>
@@ -59,16 +69,18 @@ export function UpdateBadge() {
           variant="accent"
           className={
             "ml-1.5 h-4 px-1.5 py-0 text-fs-2xs leading-none font-semibold uppercase tracking-[0.05em] cursor-pointer pointer-events-auto"
-            + (progressView?.indeterminate ? " animate-pulse" : "")
+            + (installing || progressView?.indeterminate ? " animate-pulse" : "")
           }
         >
           <button
             type="button"
-            aria-label={readyVersion
-              ? text(`OpenProgram ${version} is ready`, `OpenProgram ${version} 已就绪`)
-              : progressView
-                ? progressView.label
-                : text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}
+            aria-label={installing
+              ? installPhaseLabel
+              : readyVersion
+                ? text(`OpenProgram ${version} is ready`, `OpenProgram ${version} 已就绪`)
+                : progressView
+                  ? progressView.label
+                  : text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}
           >
             {badgeText}
           </button>
@@ -78,24 +90,33 @@ export function UpdateBadge() {
         <DM.Content align="start" sideOffset={6} className={surface + " min-w-[220px]"}>
           {readyVersion && install ? (
             <>
-              <div className={GROUP_LABEL}>{text(`OpenProgram ${version} is ready`, `OpenProgram ${version} 已就绪`)}</div>
-              <p className={MENU_NOTE + (running ? " " + MENU_NOTE_ERROR : "")}>
-                {running
-                  ? text(
-                    "Downloaded and checked. A task is running now; restarting stops it.",
-                    "已下载并校验。现在有任务在运行，重启会中断它。",
-                  )
-                  : text(
-                    "Downloaded and checked. Restarting switches OpenProgram to it.",
-                    "已下载并校验，重启后就换成新版本。",
-                  )}
+              <div className={GROUP_LABEL}>
+                {installing
+                  ? text(`Updating to ${version}…`, `正在更新至 ${version}…`)
+                  : text(`OpenProgram ${version} is ready`, `OpenProgram ${version} 已就绪`)}
+              </div>
+              <p className={MENU_NOTE + (!installing && running ? " " + MENU_NOTE_ERROR : "")}>
+                {installing
+                  ? installPhaseLabel
+                  : running
+                    ? text(
+                      "Downloaded and checked. A task is running now; restarting stops it.",
+                      "已下载并校验。现在有任务在运行，重启会中断它。",
+                    )
+                    : text(
+                      "Downloaded and checked. Restarting switches OpenProgram to it.",
+                      "已下载并校验，重启后就换成新版本。",
+                    )}
               </p>
               <DM.Item
                 className={itemCls(false) + " " + MENU_ITEM_STATES}
                 disabled={installing}
                 onSelect={() => { void install(); }}
               >
-                <MenuRow glyph="restart" label={text("Restart to update", "重启以更新")} />
+                <MenuRow
+                  glyph="restart"
+                  label={installing ? text("Restarting…", "正在重启…") : text("Restart to update", "重启以更新")}
+                />
               </DM.Item>
             </>
           ) : progressView ? (
@@ -112,7 +133,7 @@ export function UpdateBadge() {
                 <div className="flex items-center justify-between gap-3 text-fs-xs">
                   <span className="text-text-primary">{progressView.shortLabel}</span>
                   {progressView.detail && (
-                    <span className="text-text-muted tabular-nums">{progressView.detail}</span>
+                    <span className="text-text-muted">{progressView.detail}</span>
                   )}
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-hover" aria-hidden="true">

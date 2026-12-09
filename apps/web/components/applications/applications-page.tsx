@@ -2,9 +2,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal, Pin } from "lucide-react";
 import { applicationRequest, type ApplicationDefinition } from "@/lib/net/applications";
 import { refreshApplications, useApplicationList } from "@/lib/net/application-list";
+import { sharedRead } from "@/lib/net/shared-get";
+import { useFunctions } from "@/lib/abilities/functions-store";
+import { appPinKey, setProgramsMetaCache, togglePinnedKey } from "@/lib/abilities/pinned-items";
+import type { FunctionsMeta } from "@/lib/types";
 import { useTranslation } from "@/lib/i18n";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { Button } from "@/components/ui/button";
@@ -38,6 +42,7 @@ export function ApplicationsPage() {
   const launcher = useApplicationLauncher(() => router.push("/chat"));
   const { pickFolder, folderPickerDialog } = useFolderPicker();
   const { applications: listed, builtin, loaded } = useApplicationList();
+  const favorites = useFunctions((state) => state.meta.favorites || []);
   const [filter, setFilter] = useState<ApplicationFilter>("all");
   const [installing, setInstalling] = useState(false);
   const [directory, setDirectory] = useState("");
@@ -63,6 +68,18 @@ export function ApplicationsPage() {
     };
     read(0);
     return () => { stopped = true; clearTimeout(retry); };
+  }, []);
+  useEffect(() => {
+    let stopped = false;
+    const before = useFunctions.getState().meta;
+    void sharedRead("/api/programs/meta", () => applicationRequest<FunctionsMeta>("/api/programs/meta"))
+      .then((loadedMeta) => {
+        if (stopped || !loadedMeta || typeof loadedMeta !== "object") return;
+        if (useFunctions.getState().meta !== before) return;
+        setProgramsMetaCache(loadedMeta);
+      })
+      .catch(() => undefined);
+    return () => { stopped = true; };
   }, []);
 
   const rows = useMemo(() => applicationRows(listed, builtin, locale === "zh"), [listed, builtin, locale]);
@@ -132,7 +149,11 @@ export function ApplicationsPage() {
           />
         ) : (
           <section className="flex flex-col" aria-label={text("Applications", "应用")}>
-            {shown.map(row => <div className={styles.application} data-disabled={row.enabled ? undefined : ""} key={row.key} role="group" aria-label={row.title}>
+            {shown.map(row => {
+              const pinKey = appPinKey(row.id);
+              const pinned = favorites.includes(pinKey);
+              const canPin = Boolean(row.definition || row.builtinTab) && (row.enabled || pinned);
+              return <div className={styles.application} data-disabled={row.enabled ? undefined : ""} key={row.key} role="group" aria-label={row.title}>
               <span className={styles.appIcon}><ApplicationIcon icon={row.icon} id={row.id} size={44} /></span>
               <div className={styles.appMain}>
                 <div className={`${styles.appTitle} flex items-baseline gap-[8px] min-w-0`}>
@@ -146,12 +167,27 @@ export function ApplicationsPage() {
               </div>
               <div className={`${styles.appActions} flex items-center gap-[10px] flex-none`}>
                 {(row.definition || row.builtinTab) && <Button variant="elevated" disabled={busy || !row.enabled} onClick={() => open(row)}>{text("Open", "打开")}</Button>}
+                {canPin && <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-pressed={pinned}
+                  aria-label={pinned ? text(`Unpin ${row.title} from sidebar`, `从侧栏取消固定${row.title}`) : text(`Pin ${row.title} to sidebar`, `将${row.title}固定到侧栏`)}
+                  data-tip={pinned ? text("Unpin from sidebar", "从侧栏取消固定") : text("Pin to sidebar", "固定到侧栏")}
+                  className={pinned ? "text-primary" : "text-text-muted"}
+                  onClick={() => void togglePinnedKey(pinKey)}
+                >
+                  <Pin size={14} fill={pinned ? "currentColor" : "none"} aria-hidden />
+                </Button>}
                 <Switch checked={row.enabled} disabled={busy} aria-label={text(`Enable ${row.title}`, `启用${row.title}`)} onCheckedChange={checked => update(row, { enabled: checked })} />
                 <Menu.Root>
                   <Menu.Trigger asChild>
                     <Button variant="ghost" size="icon-xs" aria-label={text(`More for ${row.title}`, `${row.title} 的更多操作`)}><MoreHorizontal aria-hidden /></Button>
                   </Menu.Trigger>
                   <Menu.Portal><Menu.Content side="bottom" align="end" sideOffset={4} className={MENU_PANEL + " min-w-[200px]"}>
+                    {canPin && <Menu.Item className={menuItem} onSelect={() => void togglePinnedKey(pinKey)}>
+                      <MenuRow label={pinned ? text("Unpin from sidebar", "从侧栏取消固定") : text("Pin to sidebar", "固定到侧栏")} />
+                    </Menu.Item>}
                     <Menu.Item className={menuItem} onSelect={() => showInAbilities(row)}><MenuRow label={text("Show in Abilities", "在能力中显示")} /></Menu.Item>
                     {row.definition && <Menu.Item className={menuItem} disabled={busy} onSelect={() => update(row, { hidden: !row.definition?.hidden })}>
                       <MenuRow label={row.definition.hidden ? text("Show in new tab", "在新标签页显示") : text("Hide from new tab", "从新标签页隐藏")} />
@@ -172,7 +208,8 @@ export function ApplicationsPage() {
                   </Menu.Content></Menu.Portal>
                 </Menu.Root>
               </div>
-            </div>)}
+            </div>;
+            })}
           </section>
         )}
       </div>

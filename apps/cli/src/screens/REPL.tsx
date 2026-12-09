@@ -15,6 +15,7 @@ import { Turn } from '../components/Turn.js';
 import { TranscriptViewport } from '../components/TranscriptViewport.js';
 import { PromptInput } from '../components/PromptInput/PromptInput.js';
 import { handleSlash } from '../commands/handler.js';
+import { handleDomainSlash, isUrgentSlashCommand } from '../commands/domainCommands.js';
 import {
   loadBackendCommands,
   findBackendCommand,
@@ -31,9 +32,11 @@ import type {
   Activity,
   BranchRow,
   ChannelActivity,
+  HarnessRow,
   PickerKind,
   PendingDecision,
   PendingAttach,
+  ProjectRow,
   SessionAliasRow,
   ChannelAccountRow,
   PastConversation,
@@ -166,6 +169,8 @@ export const REPL: React.FC<REPLProps> = ({
   const [qrAscii, setQrAscii] = useState<string | undefined>(undefined);
   const [qrStatus, setQrStatus] = useState<string | undefined>(undefined);
   const [agentsList, setAgentsList] = useState<AgentInfo[]>([]);
+  const [harnessesList, setHarnessesList] = useState<HarnessRow[]>([]);
+  const [projectsList, setProjectsList] = useState<ProjectRow[]>([]);
   // Permission tier for tool calls — the modes shared with the web Mode
   // menu. Starts at the default, Bypass; a resumed session restores
   // its saved tier via session_loaded.
@@ -238,6 +243,14 @@ export const REPL: React.FC<REPLProps> = ({
   useEffect(() => {
     void loadBackendCommands();
   }, []);
+
+  useEffect(() => {
+    return client.on((ev) => {
+      if (ev.type === 'projects_list' && Array.isArray(ev.data.projects)) {
+        setProjectsList(ev.data.projects as ProjectRow[]);
+      }
+    });
+  }, [client]);
 
   const pushSystem = (text: string) =>
     setCommitted((m) => [
@@ -449,6 +462,22 @@ export const REPL: React.FC<REPLProps> = ({
             setPickerKind('acct_list');
           });
       };
+      const handledDomain = handleDomainSlash(text, {
+        client,
+        pushSystem,
+        openPicker: (kind) => setPickerKind(kind),
+        currentConversation: conversationId,
+        setConversationTitle,
+        resetConversation: () => {
+          setConversationId(undefined);
+          setConversationTitle(undefined);
+          setStreaming(null);
+          setCommitted([]);
+        },
+        setHarnessesList,
+        setProjectsList,
+      });
+      if (handledDomain) return;
       const handled = handleSlash(text, {
         client,
         pushSystem,
@@ -617,7 +646,7 @@ export const REPL: React.FC<REPLProps> = ({
     client, colors, pushSystem,
     pickerKind, pendingAttach, pendingDecisions,
     chosenChannel, chosenAccount, conversationId,
-    modelsList, model, agentsList, channelAccounts, branchesList,
+    modelsList, model, agentsList, harnessesList, projectsList, channelAccounts, branchesList,
     settingsRows, jobsList, selectedJob,
     registerForm, qrAscii, qrStatus, pastConversations,
     contextSearchQuery, searchResults, searchBaseDraft,
@@ -677,7 +706,13 @@ export const REPL: React.FC<REPLProps> = ({
           busy={!!activity}
           onCancel={onCancel}
           queued={queued}
-          onQueue={(text, files) => setQueued((q) => enqueue(q, text, files))}
+          onQueue={(text, files) => {
+            if (isUrgentSlashCommand(text)) {
+              onSubmit(text, files);
+              return;
+            }
+            setQueued((q) => enqueue(q, text, files));
+          }}
           onTakeQueued={(index) => {
             const [row, rest] = takeAt(queuedRef.current, index);
             setQueued(rest);

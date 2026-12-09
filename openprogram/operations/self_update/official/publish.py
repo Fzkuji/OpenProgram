@@ -832,7 +832,12 @@ def repack(
     layers = {}
     for name, digest in roots.items():
         where = locations[digest]
-        layers[name] = {"manifest": digest, "pack": pack, "offset": where.offset, "length": where.length}
+        entry: dict[str, object] = {"manifest": digest, "pack": pack, "offset": where.offset, "length": where.length}
+        if name.startswith("shell-"):
+            version = str(live.layers[name][1].meta.get("version") or "")
+            if version:
+                entry["version"] = version
+        layers[name] = entry
     previous = json.loads(live.latest.data)
     previous.pop("schema", None)
     sequence = live.sequence + 1

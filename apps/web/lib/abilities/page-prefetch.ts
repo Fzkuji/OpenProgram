@@ -57,9 +57,19 @@ export function prefetchPage(page: PrefetchPage): Promise<void> {
 let idleStarted = false;
 let idleDone = false;
 
+function markIdlePrefetchDone(): void {
+  const perf = (window as unknown as { __opPerf?: { idlePrefetchDone?: boolean } }).__opPerf;
+  if (perf) perf.idlePrefetchDone = true;
+}
+
 /** Once per app start, when the browser is idle: every page, one after another. */
 export function prefetchPagesWhenIdle(): () => void {
-  if (idleStarted || idleDone || typeof window === "undefined") return () => {};
+  if (typeof window === "undefined") return () => {};
+  if (idleDone) {
+    markIdlePrefetchDone();
+    return () => {};
+  }
+  if (idleStarted) return () => {};
   idleStarted = true;
   let stopped = false;
   const run = async () => {
@@ -67,7 +77,10 @@ export function prefetchPagesWhenIdle(): () => void {
       if (stopped) return;
       await prefetchPage(page);
     }
-    if (!stopped) idleDone = true;
+    if (!stopped) {
+      idleDone = true;
+      markIdlePrefetchDone();
+    }
   };
   // Stopped (a remount): the next mount schedules it again, and the pages
   // this run already started are skipped there for QUIET_MS.

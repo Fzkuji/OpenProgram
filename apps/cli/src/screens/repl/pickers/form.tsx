@@ -16,9 +16,11 @@
  */
 import React, { useState } from 'react';
 import { Box, RawAnsi, useInput } from '../../../runtime/index';
+import { stringWidth } from '../../../runtime/ink/stringWidth.js';
+import { wrapAnsi } from '../../../runtime/ink/wrapAnsi.js';
 import { useColors } from '../../../theme/ThemeProvider.js';
-import { paint, paintBold } from '../../../theme/paint.js';
-import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
+import { fitCells, paint, paintBold, paintSelectionRow, tailCells } from '../../../theme/paint.js';
+import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidth.js';
 import type { BackendClient } from '../../../ws/client.js';
 import type { PendingDecision, FormFieldSchema } from '../types.js';
 import { replyAction, rejectAction } from '../questionDecision.js';
@@ -41,6 +43,7 @@ function seed(f: FormFieldSchema): FieldValue {
 export function FormPicker({ client, decision: q, onResolve }: FormPickerProps): React.ReactElement {
   const colors = useColors();
   const panelWidth = usePanelWidth();
+  const termRows = useTerminalHeight();
   const fields = q.schema ?? {};
   const names = Object.keys(fields); // insertion order = display order
   const [cursor, setCursor] = useState(0);
@@ -99,50 +102,86 @@ export function FormPicker({ client, decision: q, onResolve }: FormPickerProps):
       return setVal(name, String(values[name] ?? '').slice(0, -1));
     }
     if (input && !key.ctrl && !key.meta) {
-      let t = input.replace(/[ -]/g, '');
+      let t = input.replace(/[\x00-\x1f\x7f]/g, '');
       if (f.type === 'integer' || f.type === 'number') t = t.replace(/[^0-9.\-]/g, '');
       if (t) setVal(name, String(values[name] ?? '') + t);
     }
   });
 
-  const innerWidth = Math.max(20, panelWidth - 4);
-  const cP = paint(colors.primary);
+  const innerWidth = Math.max(12, panelWidth - 4);
   const cPB = paintBold(colors.primary);
   const cM = paint(colors.muted);
   const cT = paint(colors.text);
+  const cRule = paint(colors.markdown.hr);
 
   const lines: string[] = [];
-  lines.push(cPB('Fill in the form'));
-  lines.push(cPB(q.prompt));
-  if (q.detail) lines.push(cM(q.detail));
+  lines.push(cPB(fitCells('Fill in the form', innerWidth, false)));
+  lines.push(cRule('─'.repeat(innerWidth)));
+  for (const l of wrapAnsi(q.prompt, innerWidth, { hard: true, trim: false }).split('\n')) {
+    lines.push(cPB(l));
+  }
+  if (q.detail) {
+    for (const l of wrapAnsi(q.detail, innerWidth, { hard: true, trim: false }).split('\n')) {
+      lines.push(cM(l));
+    }
+  }
   lines.push('');
 
-  for (let i = 0; i < names.length; i++) {
+  const descW = Math.max(6, innerWidth - 4);
+  const rowBudget = Math.max(1, innerWidth - 2);
+  const activeDesc = fields[names[cursor] ?? '']?.description;
+  const activeDescLines = activeDesc
+    ? wrapAnsi(activeDesc, descW, { hard: true, trim: false }).split('\n').length
+    : 0;
+  const rawAvail = Math.max(1, termRows - lines.length - activeDescLines - 6 /* blank+footer+border(2)+marginBottom+BottomBar */);
+  const maxFields = names.length > rawAvail ? Math.max(1, rawAvail - 2) : rawAvail;
+  const visibleCount = Math.min(maxFields, names.length);
+  const off = Math.max(0, Math.min(cursor - Math.floor(visibleCount / 2), names.length - visibleCount));
+  const above = off;
+  const below = Math.max(0, names.length - off - visibleCount);
+
+  if (above > 0) lines.push(cM(`  ↑ ${above} more`));
+  for (let i = off; i < off + visibleCount; i++) {
     const name = names[i]!;
     const f = fields[name]!;
     const sel = i === cursor;
     const label = f.title || name;
-    let valStr: string;
+    let row: string;
     if (f.type === 'boolean') {
-      valStr = values[name] ? '[x]' : '[ ]';
+      row = `${label}: ${values[name] ? '[x]' : '[ ]'}`;
     } else if (f.enum && f.enum.length) {
-      valStr = `‹ ${String(values[name])} ›`;
+      row = `${label}: ‹ ${String(values[name])} ›`;
+    } else if (sel) {
+      const maxLabelW = Math.min(stringWidth(label), Math.max(6, Math.floor((innerWidth - 6) * 0.45)));
+      const labelClipped = fitCells(label, maxLabelW, false);
+      const valBudget = Math.max(2, innerWidth - 2 - stringWidth(labelClipped) - 2 - 1);
+      const clipped = tailCells(String(values[name] ?? ''), valBudget);
+      row = `${labelClipped}: ${clipped.prefix ? '…' : ''}${clipped.text}█`;
     } else {
-      valStr = String(values[name] ?? '') + (sel ? '█' : '');
+      row = `${label}: ${String(values[name] ?? '')}`;
     }
-    const row = `${label}: ${valStr}`;
-    lines.push(sel ? `${cP('▌ ')}${cPB(row)}` : `  ${cT(row)}`);
-    if (sel && f.description) lines.push(`    ${cM(f.description)}`);
+    lines.push(sel ? paintSelectionRow(row, innerWidth, colors) : `  ${cT(fitCells(row, rowBudget, false))}`);
+    if (sel && f.description) {
+      for (const dl of wrapAnsi(f.description, descW, { hard: true, trim: false }).split('\n')) {
+        lines.push(`    ${cM(dl)}`);
+      }
+    }
   }
+  if (below > 0) lines.push(cM(`  ↓ ${below} more`));
 
   lines.push('');
-  lines.push(cM('↑↓ field · type/←→/space edit · enter submit · esc cancel'));
+  const footerFull = '↑↓ field · type/←→/space edit · enter submit · esc cancel';
+  const footer = stringWidth(footerFull) <= innerWidth
+    ? footerFull
+    : '↑↓ field · edit · enter · esc';
+  lines.push(cM(fitCells(footer, innerWidth, false)));
 
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
       borderColor={colors.primary}
+      backgroundColor={colors.surface.subtle}
       paddingX={1}
       marginBottom={1}
       width={panelWidth}

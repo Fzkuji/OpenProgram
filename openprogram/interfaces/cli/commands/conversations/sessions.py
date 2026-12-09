@@ -1,9 +1,15 @@
-"""``openprogram sessions`` handlers (list / resume / export / archive / import)."""
+"""``openprogram sessions`` handlers."""
 from __future__ import annotations
 
 import json
+import logging
 import sys
+import uuid
 from pathlib import Path
+
+from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
+
+_log = logging.getLogger(__name__)
 
 
 def _cmd_session_archive(session_id: str, archived: bool) -> None:
@@ -44,7 +50,7 @@ def _cmd_session_archive(session_id: str, archived: bool) -> None:
     print(f"{verb} session {session_id}")
 
 
-def _cmd_chat_sessions(scope: str = "active") -> None:
+def _cmd_chat_sessions(scope: str = "active", *, as_json: bool = False) -> None:
     """List chat sessions. ``scope`` is active | archived | all."""
     from openprogram.runtime.context.session_database import default_db
     kwargs: dict = {"limit": 10_000}
@@ -53,6 +59,9 @@ def _cmd_chat_sessions(scope: str = "active") -> None:
     elif scope == "all":
         kwargs["include_archived"] = True
     rows = default_db().list_sessions(**kwargs)
+    if as_json:
+        emit_json({"scope": scope, "sessions": rows})
+        return
     if not rows:
         print(f"No {scope} chat sessions.")
         return
@@ -79,10 +88,13 @@ def _cmd_resume(session_id, answer):
     print(json.dumps({"type": "ok", "message": f"Answer sent to session {session_id}"}))
 
 
-def _cmd_sessions():
+def _cmd_sessions(*, as_json: bool = False) -> None:
     """List active follow-up sessions."""
     from openprogram.state.follow_up_session import list_sessions
     sessions = list_sessions()
+    if as_json:
+        emit_json({"sessions": sessions})
+        return
     if not sessions:
         print("No active sessions.")
         return
@@ -199,3 +211,473 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
             elif r["status"] == "failed":
                 print(f"  {'failed':>8}  {r['title'][:60]}: {r.get('error')}", file=sys.stderr)
     print("\n" + ", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
+
+
+def _session_has_active_run(session_id: str) -> bool:
+    """Return True if any job/execution on ``session_id`` appears active."""
+    try:
+        from openprogram.runtime.jobs import get_runner
+        jobs = get_runner().list_jobs(session_id, limit=20)
+        for job in jobs:
+            status_val = getattr(getattr(job, "status", None), "value", None) or str(getattr(job, "status", ""))
+            if status_val in {"running", "paused", "queued", "admitted", "waiting"}:
+                return True
+    except Exception:
+        _log.debug("failed to check active runs for session %s", session_id, exc_info=True)
+    return False
+
+
+def _parse_optional_model_spec(model_spec: str | None) -> tuple[str | None, str | None]:
+    if not model_spec:
+        return None, None
+    text = model_spec.strip()
+    if "/" in text:
+        provider, model_id = text.split("/", 1)
+        return provider.strip() or None, model_id.strip() or None
+    return None, text or None
+
+
+def _cmd_session_show(session_id: str, *, as_json: bool = False) -> int:
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.conversation.session_settings.session_config import resolve_branch_settings
+    from openprogram.state.store.project import project_store as ps
+
+    db = default_db()
+    row = db.get_session(session_id)
+    if row is None:
+        return emit_error(f"Session {session_id!r} not found", as_json=as_json)
+
+    project = ps.project_for_session(session_id)
+    settings = resolve_branch_settings(session_id, row=row)
+    messages = db.get_branch(session_id)
+    payload = {
+        "session": row,
+        "project": project.to_dict() if project is not None else None,
+        "settings": settings.values,
+        "sources": settings.sources,
+        "branch_id": settings.branch_id,
+        "message_count": len(messages),
+    }
+    if as_json:
+        emit_json(payload)
+        return 0
+
+    print(f"ID:         {row.get('id', session_id)}")
+    print(f"Title:      {(row.get('title') or '').strip() or '(untitled)'}")
+    print(f"Agent:      {row.get('agent_id', 'main')}")
+    print(f"Project:    {project.name + f' ({project.id})' if project is not None else '-'}")
+    print(f"Harness:    {row.get('harness') or 'openprogram'}")
+    print(f"Messages:   {len(messages)}")
+    print(f"Head:       {row.get('head_id') or '-'}")
+    print(f"Archived:   {bool(row.get('archived'))}")
+    if settings.values:
+        print("Settings:")
+        for key in sorted(settings.values):
+            print(f"  {key:<24} {settings.values[key]!r}  ({settings.sources.get(key, '-')})")
+    return 0
+
+
+def _cmd_session_new(
+    *,
+    title: str = "",
+    agent: str = "main",
+    project_id: str | None = None,
+    cwd: str | None = None,
+    harness: str | None = None,
+    model: str | None = None,
+    as_json: bool = False,
+) -> int:
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.project import project_store as ps
+
+    db = default_db()
+    resolved_project_id = project_id
+    resolved_project_path: str | None = None
+    if resolved_project_id:
+        proj = ps.get_project(resolved_project_id)
+        if proj is None:
+            return emit_error(f"Project {resolved_project_id!r} not found", as_json=as_json)
+    elif cwd:
+        resolved_cwd = str(Path(cwd).expanduser().resolve())
+        proj = ps.resolve_project(resolved_cwd)
+        resolved_project_id = proj.id
+        resolved_project_path = proj.path or resolved_cwd
+
+    sid = f"local_{uuid.uuid4().hex[:10]}"
+    extra: dict = {}
+    if resolved_project_id:
+        extra["project_id"] = resolved_project_id
+    if resolved_project_path:
+        extra["project_path"] = resolved_project_path
+        extra["work_dir"] = resolved_project_path
+    try:
+        db.create_session(sid, agent, title=title or "", source="cli", **extra)
+    except Exception as exc:
+        return emit_error(f"Failed to create session: {exc}", as_json=as_json)
+
+    updates: dict = {}
+    if harness is not None:
+        updates["harness"] = harness
+    prov, mod_id = _parse_optional_model_spec(model)
+    if prov is not None:
+        updates["provider_override"] = prov
+    if mod_id is not None:
+        updates["model_override"] = mod_id
+    if updates:
+        db.update_session(sid, **updates)
+
+    created = db.get_session(sid) or {"id": sid, "agent_id": agent, "title": title}
+    if as_json:
+        emit_json(created)
+    else:
+        print(f"Created session {sid} (agent={agent}, project={created.get('project_id') or '-'})")
+    return 0
+
+
+def _cmd_session_send(args, parser) -> int:
+    from openprogram.interfaces.cli.commands.conversations.chat import _cmd_cli_chat
+    from openprogram.interfaces.cli.print_mode import print_turn
+    from openprogram.interfaces.cli.print_mode.print_input import PromptInputError, resolve_prompt
+    from openprogram.runtime.context.session_database import default_db
+
+    as_json = getattr(args, "send_output_format", None) == "json"
+    db = default_db()
+    if db.get_session(args.session_id) is None:
+        return emit_error(f"Session {args.session_id!r} not found", as_json=as_json)
+
+    raw_prompt = getattr(args, "prompt", None)
+    if raw_prompt is None:
+        raw_prompt = "-"
+    try:
+        prompt_text = resolve_prompt(raw_prompt)
+    except PromptInputError as exc:
+        parser.error(str(exc))
+        return 2
+
+    options: dict = {}
+    model_arg = getattr(args, "model", None)
+    if model_arg:
+        try:
+            provider, model_id = print_turn.parse_model(model_arg)
+        except ValueError as exc:
+            parser.error(str(exc))
+            return 2
+        options["model"] = f"{provider}/{model_id}"
+    if getattr(args, "effort", None):
+        options["effort"] = args.effort
+    if getattr(args, "permission_mode", None):
+        options["permission_mode"] = args.permission_mode
+    if getattr(args, "send_output_format", None):
+        options["output_format"] = args.send_output_format
+    if getattr(args, "send_standalone", False):
+        options["standalone"] = True
+
+    _cmd_cli_chat(
+        oneshot=prompt_text,
+        resume=args.session_id,
+        tui=False,
+        **options,
+    )
+    return 0
+
+
+def _cmd_session_rename(session_id: str, title: str, *, as_json: bool = False) -> int:
+    from openprogram.runtime.context.session_database import default_db
+
+    db = default_db()
+    if db.get_session(session_id) is None:
+        return emit_error(f"Session {session_id!r} not found", as_json=as_json)
+    clean_title = title.strip()
+    if not clean_title:
+        return emit_error("Title cannot be empty", as_json=as_json, code=2)
+    db.update_session(session_id, title=clean_title, _user_titled=True)
+    updated = db.get_session(session_id) or {"id": session_id, "title": clean_title}
+    if as_json:
+        emit_json(updated)
+    else:
+        print(f"Renamed session {session_id} -> {clean_title!r}")
+    return 0
+
+
+def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool = False) -> int:
+    from openprogram.runtime.context.session_database import default_db
+
+    db = default_db()
+    if db.get_session(session_id) is None:
+        return emit_error(f"Session {session_id!r} not found", as_json=as_json)
+    if not force and _session_has_active_run(session_id):
+        return emit_error(
+            f"Session {session_id!r} has an active run; pass --force to delete anyway",
+            as_json=as_json,
+        )
+    db.delete_session(session_id)
+    if as_json:
+        emit_json({"deleted": True, "session_id": session_id})
+    else:
+        print(f"Deleted session {session_id}")
+    return 0
+
+
+def _cmd_session_search(
+    query: str,
+    *,
+    session_id: str | None = None,
+    agent_id: str | None = None,
+    limit: int = 20,
+    as_json: bool = False,
+) -> int:
+    from openprogram.runtime.context.session_database import default_db
+
+    db = default_db()
+    needle = query.strip()
+    if not needle:
+        return emit_error("Search query cannot be empty", as_json=as_json, code=2)
+
+    msg_matches = db.search_messages(needle, session_id=session_id, agent_id=agent_id, limit=limit)
+    title_matches: list[dict] = []
+    if session_id is None:
+        lowered = needle.lower()
+        for sess in db.list_sessions(agent_id=agent_id, include_archived=False, limit=500):
+            title = (sess.get("title") or "").strip()
+            if lowered in title.lower():
+                title_matches.append(sess)
+            if len(title_matches) >= limit:
+                break
+
+    payload = {
+        "query": needle,
+        "title_matches": title_matches,
+        "message_matches": msg_matches,
+    }
+    if as_json:
+        emit_json(payload)
+        return 0
+    if not title_matches and not msg_matches:
+        print(f"No matches for {needle!r}.")
+        return 0
+    if title_matches:
+        rows = [[s.get("id", "?"), (s.get("title") or "").strip()[:70]] for s in title_matches]
+        print("Session titles:")
+        print(format_table(["session_id", "title"], rows))
+    if msg_matches:
+        if title_matches:
+            print()
+        rows = [
+            [
+                str(m.get("session_id", "?")),
+                str(m.get("msg_id") or m.get("id") or "?"),
+                str(m.get("role") or "?"),
+                " ".join(str(m.get("snippet") or m.get("content") or "").split())[:70],
+            ]
+            for m in msg_matches
+        ]
+        print("Messages:")
+        print(format_table(["session_id", "msg_id", "role", "excerpt"], rows))
+    return 0
+
+
+def _cmd_session_move(session_id: str, project_id: str, *, as_json: bool = False) -> int:
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.project import project_store as ps
+    from openprogram.state.store.project.relocate_node import record_move
+
+    db = default_db()
+    if db.get_session(session_id) is None:
+        return emit_error(f"Session {session_id!r} not found", as_json=as_json)
+    target = ps.get_project(project_id)
+    if target is None:
+        return emit_error(f"Project {project_id!r} not found", as_json=as_json)
+    if _session_has_active_run(session_id):
+        return emit_error(f"Session {session_id!r} has an active run; wait for it to finish", as_json=as_json)
+
+    old_proj = ps.project_for_session(session_id)
+    try:
+        result = db.move_session(session_id, project_id)
+    except Exception as exc:
+        return emit_error(str(exc), as_json=as_json)
+
+    if result.get("moved"):
+        record_move(
+            db,
+            session_id,
+            old_project_id=old_proj.id if old_proj is not None else "",
+            new_project_id=target.id,
+            old_name=old_proj.name if old_proj is not None else "",
+            new_name=target.name,
+        )
+    if as_json:
+        emit_json({"session_id": session_id, **result})
+    elif result.get("moved"):
+        print(f"Moved session {session_id} -> project {target.name} ({target.id})")
+    else:
+        print(f"Session {session_id} is already in project {target.name} ({target.id})")
+    return 0
+
+
+def _cmd_session_settings(args) -> int:
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.conversation.session_settings.session_config import (
+        resolve_branch_settings,
+        save_session_run_config,
+    )
+
+    as_json = bool(getattr(args, "json", False))
+    session_id = args.session_id
+    db = default_db()
+    row = db.get_session(session_id)
+    if row is None:
+        return emit_error(f"Session {session_id!r} not found", as_json=as_json)
+
+    branch_id = getattr(args, "branch", None)
+    cfg_kwargs: dict = {}
+    if getattr(args, "agent", None) is not None:
+        cfg_kwargs["agent_id"] = args.agent
+    if getattr(args, "permission_mode", None) is not None:
+        cfg_kwargs["permission_mode"] = args.permission_mode
+    if getattr(args, "effort", None) is not None:
+        cfg_kwargs["thinking_effort"] = args.effort
+    sandbox = getattr(args, "sandbox", None)
+    if sandbox is not None:
+        cfg_kwargs["sandbox_enabled"] = (sandbox == "on")
+    web_search = getattr(args, "web_search", None)
+    if web_search is not None:
+        cfg_kwargs["web_search"] = (web_search == "on")
+    fast = getattr(args, "fast", None)
+    if fast is not None:
+        cfg_kwargs["service_tier"] = "fast" if fast == "on" else "default"
+
+    if cfg_kwargs:
+        save_session_run_config(session_id, branch_id=branch_id, **cfg_kwargs)
+
+    session_updates: dict = {}
+    if getattr(args, "harness", None) is not None:
+        session_updates["harness"] = args.harness
+    if getattr(args, "harness_agent", None) is not None:
+        session_updates["harness_agent"] = args.harness_agent
+    prov, mod_id = _parse_optional_model_spec(getattr(args, "model", None))
+    if prov is not None:
+        session_updates["provider_override"] = prov
+    if mod_id is not None:
+        session_updates["model_override"] = mod_id
+    if session_updates:
+        db.update_session(session_id, **session_updates)
+
+    refreshed = db.get_session(session_id) or row
+    resolved = resolve_branch_settings(session_id, branch_id=branch_id, row=refreshed)
+    payload = {
+        "session_id": session_id,
+        "branch_id": resolved.branch_id,
+        "harness": refreshed.get("harness") or "openprogram",
+        "harness_agent": refreshed.get("harness_agent"),
+        "provider_override": refreshed.get("provider_override"),
+        "model_override": refreshed.get("model_override"),
+        "values": resolved.values,
+        "sources": resolved.sources,
+    }
+    if as_json:
+        emit_json(payload)
+        return 0
+    rows = [[k, repr(v), resolved.sources.get(k, "-")] for k, v in sorted(resolved.values.items())]
+    rows.append(["harness", str(payload["harness"]), "session"])
+    if payload["model_override"] or payload["provider_override"]:
+        rows.append([
+            "model",
+            f"{payload['provider_override'] or '-'}/{payload['model_override'] or '-'}",
+            "session",
+        ])
+    print(format_table(["setting", "value", "source"], rows))
+    return 0
+
+
+def _cmd_session_branches(args, parser) -> int:
+    from openprogram.runtime.context.session_database import default_db
+
+    verb = getattr(args, "branches_verb", None)
+    as_json = bool(getattr(args, "json", False))
+    if not verb:
+        parser.print_help()
+        return 2
+
+    db = default_db()
+    session_id = args.session_id
+    if db.get_session(session_id) is None:
+        return emit_error(f"Session {session_id!r} not found", as_json=as_json)
+
+    if verb == "list":
+        from openprogram.state.store.session.graph.branches import build_branches_payload
+        payload = build_branches_payload(session_id, include_graph=False)
+        if as_json:
+            emit_json(payload)
+            return 0
+        branches = payload.get("branches") or []
+        if not branches:
+            print("No branches.")
+            return 0
+        rows = [
+            [
+                "*" if b.get("active") else "",
+                str(b.get("head_msg_id", "?")),
+                str(b.get("name") or "-"),
+                "sub-agent" if b.get("sub_agent") else ("trunk" if b.get("head_msg_id") == payload.get("trunk_head") else "branch"),
+            ]
+            for b in branches
+        ]
+        print(format_table(["active", "head_msg_id", "name", "kind"], rows))
+        return 0
+
+    if verb == "checkout":
+        msg_id = args.msg_id
+        if not db.message_exists(session_id, msg_id):
+            return emit_error(f"Message {msg_id!r} not found in session {session_id!r}", as_json=as_json)
+        db.set_head(session_id, msg_id)
+        if as_json:
+            emit_json({"session_id": session_id, "head_id": msg_id})
+        else:
+            print(f"Checked out {msg_id} in session {session_id}")
+        return 0
+
+    if verb == "rename":
+        head_msg_id = args.head_msg_id
+        if not db.message_exists(session_id, head_msg_id):
+            return emit_error(f"Branch head {head_msg_id!r} not found in session {session_id!r}", as_json=as_json)
+        name = args.name.strip()
+        if not name:
+            return emit_error("Branch name cannot be empty", as_json=as_json, code=2)
+        db.set_branch_name(session_id, head_msg_id, name, name_locked=True)
+        if as_json:
+            emit_json({"session_id": session_id, "head_msg_id": head_msg_id, "name": name})
+        else:
+            print(f"Renamed branch {head_msg_id} -> {name!r}")
+        return 0
+
+    if verb == "delete":
+        head_msg_id = args.head_msg_id
+        try:
+            tail = db.branch_tail(session_id, head_msg_id)
+        except ValueError as exc:
+            return emit_error(str(exc), as_json=as_json)
+        start_id = tail.get("start") or head_msg_id
+        deleted = db.delete_branch_tail(session_id, str(start_id))
+        if as_json:
+            emit_json({"session_id": session_id, "head_msg_id": head_msg_id, "deleted": deleted})
+        else:
+            print(f"Deleted branch {head_msg_id} ({deleted} node(s))")
+        return 0
+
+    if verb == "fork":
+        msg_id = args.msg_id
+        if not db.message_exists(session_id, msg_id):
+            return emit_error(f"Message {msg_id!r} not found in session {session_id!r}", as_json=as_json)
+        from openprogram.runtime.context.session_dag.branch_session import branch_session
+        try:
+            new_sid = branch_session(session_id, msg_id, title=getattr(args, "title", None))
+        except Exception as exc:
+            return emit_error(str(exc), as_json=as_json)
+        if as_json:
+            emit_json({"source_session_id": session_id, "msg_id": msg_id, "new_session_id": new_sid})
+        else:
+            print(f"Forked session {session_id}@{msg_id} -> {new_sid}")
+        return 0
+
+    parser.print_help()
+    return 2

@@ -129,7 +129,7 @@ export function ProjectEditor({ project, onClose, onSaved }: {
           <label className={styles.label}>{text("Name", "名称")}<Input className={inputClass} value={name} onChange={e=>setName(e.target.value)} maxLength={200} required disabled={busy}/></label>
           <fieldset disabled={busy} className={`${styles.section} grid gap-[10px] min-w-0`}><legend className="text-fs-base">{text("Icon", "图标")}</legend>
             {canGenerateLogo && (
-              <div className="grid gap-[8px] rounded-[var(--radius-lg)] bg-bg-secondary p-[10px] shadow-[inset_0_0_0_1px_var(--border)]">
+              <div className="grid gap-[8px] rounded-lg bg-bg-secondary p-[10px] shadow-[inset_0_0_0_1px_var(--border)]">
                 <div className="flex flex-wrap items-center justify-between gap-[8px]">
                   <span className="text-fs-sm font-medium text-text-primary">
                     {text("AI flat logo", "AI 扁平化 Logo")}

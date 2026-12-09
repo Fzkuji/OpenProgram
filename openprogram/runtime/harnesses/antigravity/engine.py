@@ -173,7 +173,26 @@ class AntigravityTurn:
 
     # -- the conversation -------------------------------------------------
 
+    def _imported_home(self) -> Optional[Path]:
+        from openprogram.runtime.context.session_database import default_db
+        try:
+            imported = (default_db().get_session(self.req.session_id) or {}).get("imported_from") or {}
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(imported, dict) or imported.get("agent") != HARNESS_ID or not imported.get("path"):
+            return None
+        path = Path(str(imported["path"]))
+        if "brain" in path.parts:
+            idx = path.parts.index("brain")
+            candidate = Path(*path.parts[:idx])
+            if candidate.is_dir():
+                return candidate
+        return None
+
     def _home(self) -> Path:
+        imported_home = self._imported_home()
+        if imported_home is not None:
+            return imported_home
         return agy.home() if self.via == AGY else client.home()
 
     def _transcript(self, cid: str) -> Path:
@@ -227,8 +246,11 @@ class AntigravityTurn:
         if plan.action == "resume" and plan.thread_id:
             cid = str(plan.thread_id)
             record = next((r for r in records.values() if isinstance(r, dict) and r.get("thread_id") == cid), {})
-            via = record.get("via") or (AGY if (agy.home() / "brain" / cid).is_dir()
-                                        and not (client.home() / "brain" / cid).is_dir() else APP)
+            imported_home = self._imported_home()
+            via = record.get("via") or (AGY if (
+                (imported_home is not None and (imported_home.name in ("antigravity-cli", "antigravity-acp")))
+                or ((agy.home() / "brain" / cid).is_dir() and not (client.home() / "brain" / cid).is_dir())
+            ) else APP)
             if via == AGY and binary is None and client.installed():
                 return APP, handoff.ThreadPlan("start", missed=list(self.history))
             if via == APP and binary is not None and not client.installed():

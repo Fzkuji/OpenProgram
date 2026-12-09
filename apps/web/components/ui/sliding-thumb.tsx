@@ -49,10 +49,21 @@ export function SlidingThumb({ selector, memory, className }: {
     if (!face || !groove) return
     const options = () => Array.from(groove.children).filter((child): child is HTMLElement => child !== face && child instanceof HTMLElement)
     const chosenOption = () => options().find((child) => child.matches(selector))
+    const scaleOf = (rect: DOMRect) => ({
+      // layout-read: ResizeObserver and pointer callbacks normalize CSS transform scale before paint
+      x: groove.offsetWidth && rect.width ? rect.width / groove.offsetWidth : 1,
+      y: groove.offsetHeight && rect.height ? rect.height / groove.offsetHeight : 1,
+    })
     const spotOf = (option: HTMLElement): Spot => {
       const box = groove.getBoundingClientRect()
       const at = option.getBoundingClientRect()
-      return { x: at.left - box.left - groove.clientLeft, y: at.top - box.top - groove.clientTop, width: at.width, height: at.height }
+      const { x: sx, y: sy } = scaleOf(box)
+      return {
+        x: (at.left - box.left) / sx - groove.clientLeft,
+        y: (at.top - box.top) / sy - groove.clientTop,
+        width: at.width / sx,
+        height: at.height / sy,
+      }
     }
     const set = ({ x, y, width, height }: Spot) => {
       face.style.transform = `translate(${x}px, ${y}px)`
@@ -64,7 +75,13 @@ export function SlidingThumb({ selector, memory, className }: {
       const box = face.getBoundingClientRect()
       const outer = groove.getBoundingClientRect()
       if (!box.width) return null
-      return { x: box.left - outer.left - groove.clientLeft, y: box.top - outer.top - groove.clientTop, width: box.width, height: box.height }
+      const { x: sx, y: sy } = scaleOf(outer)
+      return {
+        x: (box.left - outer.left) / sx - groove.clientLeft,
+        y: (box.top - outer.top) / sy - groove.clientTop,
+        width: box.width / sx,
+        height: box.height / sy,
+      }
     }
     const still = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
     const slide = (from: Spot, to: Spot) => {

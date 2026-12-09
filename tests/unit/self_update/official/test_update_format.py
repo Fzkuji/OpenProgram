@@ -347,6 +347,25 @@ def test_an_older_sequence_than_one_seen_is_refused(tmp_path):
     assert channels.seen_sequence(layout) == 7
 
 
+def test_per_pointer_seen_sequence_allows_preview_to_stable_switch(tmp_path):
+    layout = Layout(tmp_path / "runtime")
+    layout.root.mkdir()
+    preview_blob = channels.seal(
+        channels.encode({**json.loads(_pointer(100)[0]), "announce": False}, name=channels.LATEST),
+        PEM,
+    )
+    preview = channels.open_pointer(preview_blob, name=channels.LATEST, trusted_keys=TRUSTED)
+    stable = _parse(*_pointer(50), trusted_keys=TRUSTED)
+    older_stable = _parse(*_pointer(49), trusted_keys=TRUSTED)
+
+    channels.note_seen(layout, preview)
+    channels.note_seen(layout, stable)
+    with pytest.raises(ReleaseError, match="older than 50"):
+        channels.note_seen(layout, older_stable)
+    assert channels.seen_sequence(layout, channels.LATEST) == 100
+    assert channels.seen_sequence(layout, channels.ANNOUNCED) == 50
+
+
 def test_the_pointer_name_follows_the_environment(monkeypatch):
     monkeypatch.delenv(channels.POINTER_VARIABLE, raising=False)
     assert channels.pointer_name() == "channel.json"

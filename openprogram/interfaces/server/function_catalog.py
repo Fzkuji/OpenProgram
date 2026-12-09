@@ -14,6 +14,8 @@ import inspect
 import json
 import os
 import re
+import threading
+import time
 from typing import Optional
 
 from openprogram.runtime.agent.runtime import Runtime
@@ -30,6 +32,34 @@ _PKG_BASE = os.path.dirname(os.path.abspath(_op_pkg.__file__))
 # Function discovery — registry-driven (unified programs/_host/registry.py)
 # ---------------------------------------------------------------------------
 
+_DISCOVER_CACHE_TTL = 10.0
+_discover_lock = threading.Lock()
+_discover_cache: tuple[float, tuple, list[dict]] | None = None
+
+
+def clear_discover_cache() -> None:
+    """Drop cached function catalog (used in tests or after installs)."""
+    global _discover_cache
+    with _discover_lock:
+        _discover_cache = None
+
+
+def _discover_cache_signature(iter_fn) -> tuple:
+    try:
+        from openprogram.programs._host.runtime import _registry, _registry_lock
+        with _registry_lock:
+            reg_keys = tuple(sorted(_registry.keys()))
+    except Exception:
+        reg_keys = ()
+    try:
+        from openprogram.state.paths import get_state_dir
+        prog_dir = get_state_dir() / "programs"
+        prog_mtime = prog_dir.stat().st_mtime_ns if prog_dir.exists() else 0
+    except Exception:
+        prog_mtime = 0
+    return (reg_keys, prog_mtime, id(iter_fn))
+
+
 def _discover_functions() -> list[dict]:
     """Build the function list from the built-in Programs and the harnesses.
 
@@ -39,12 +69,24 @@ def _discover_functions() -> list[dict]:
     owner-recorded directories whose public entries are resolved from
     Agent instance aliases and PROGRAM_ENTRIES in their entry file.
     """
+    global _discover_cache
+    from openprogram.programs._host.registry import TOOL_PROGRAMS, iter_program_files
+
+    sig = _discover_cache_signature(iter_program_files)
+    now = time.monotonic()
+    with _discover_lock:
+        if (
+            _discover_cache is not None
+            and (now - _discover_cache[0]) < _DISCOVER_CACHE_TTL
+            and _discover_cache[1] == sig
+        ):
+            return copy.deepcopy(_discover_cache[2])
+
     result: list[dict] = []
 
     # ``category`` is the Program kind: ``tool`` for the tool packages
     # under ``programs/tools/``, ``application`` for everything else
     # (built-in applications, user packages and harnesses).
-    from openprogram.programs._host.registry import TOOL_PROGRAMS, iter_program_files
     for mod_name, full_path, is_harness in iter_program_files():
         if is_harness:
             info = _extract_function_info(full_path, None, "application")
@@ -59,6 +101,9 @@ def _discover_functions() -> list[dict]:
     # in the live function list so favorites and the chat launcher can
     # resolve them by name.
     result.extend(_discover_package_functions({r["name"] for r in result}))
+
+    with _discover_lock:
+        _discover_cache = (time.monotonic(), _discover_cache_signature(iter_program_files), copy.deepcopy(result))
 
     return result
 

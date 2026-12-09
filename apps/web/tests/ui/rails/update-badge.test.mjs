@@ -86,3 +86,20 @@ test("while downloading an available release, badge shows percentage and popover
   assert.ok(!doc.body.textContent.includes("Download update"), "no silent disabled Download update button");
   await view.unmount();
 });
+
+test("while installing, badge indicates activity and aria-label describes restart", async () => {
+  installBridge({
+    status: "installing",
+    currentVersion: "1.7.0",
+    readyVersion: "1.8.0",
+    installsInPlace: true,
+    progress: { downloaded: 0, total: 0, phase: "quiescing" },
+  });
+  const view = await render(createElement(UpdateBadge));
+  await view.act(flush);
+  const trigger = view.container.querySelector("button");
+  assert.ok(trigger);
+  assert.equal(trigger.textContent, "…");
+  assert.equal(trigger.getAttribute("aria-label"), "Saving running tasks…");
+  await view.unmount();
+});

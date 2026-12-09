@@ -59,7 +59,7 @@ function RunActions({ snapshot, context }: { snapshot: ExecutionSnapshot; contex
   const inspection = useRunInspection(snapshot, context.sessionId, context.active);
   const controls = useExecutionControls(snapshot, inspection, context);
   const decision = context.waitingFor(snapshot);
-  const ask = (label: string, onClick: () => void, busy = false) => <span className={styles.asks}>
+  const ask = (label: string, onClick: () => void, busy = false) => <span className="flex pt-1">
     <Button type="button" size="xs" disabled={!connected || busy}
       onClick={(event: MouseEvent) => { event.stopPropagation(); onClick(); }} onKeyDown={event => event.stopPropagation()}>{label}</Button>
   </span>;

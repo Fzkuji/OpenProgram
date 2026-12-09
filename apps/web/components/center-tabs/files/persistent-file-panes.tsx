@@ -62,7 +62,7 @@ export function PersistentFilePanes({ tabs: openTabs, activeFileIds, layouts }: 
     // changes. A second native engine cannot acquire the same revision lease.
     return <div key={key} style={{ display: "contents" }}>
       <div {...(leaving.has(tab.id) ? { "data-file-pane-leaving": tab.id } : { "data-file-pane-id": tab.id })} data-page-surface="" className={leaving.has(tab.id) ? "center-canvas-content" : layouts.get(tab.id)?.className}
-        style={leaving.has(tab.id) ? { position: "absolute", ...leaving.get(tab.id), minWidth: 0, minHeight: 0, overflow: "hidden", borderRadius: 16, display: "flex", flexDirection: "column", pointerEvents: "none" } : pane(tab.id, active.length > 0)}>
+        style={leaving.has(tab.id) ? { position: "absolute", ...leaving.get(tab.id), minWidth: 0, minHeight: 0, overflow: "hidden", borderRadius: "var(--radius-2xl)", display: "flex", flexDirection: "column", pointerEvents: "none" } : pane(tab.id, active.length > 0)}>
         <FileTabPane projectId={tab.projectId || ""} path={tab.path} sessionId={tab.fileSessionId} readOnly={tab.readOnly} previewSessionId={tab.previewOwnerSessionId} sectionNavigation={requests[tab.id] ? { request: requests[tab.id], consume: sequence => consume(tab.id, sequence) } : undefined} />
       </div>
       {active.filter(alias => alias.id !== tab.id).map(alias => <div key={alias.id} data-file-pane-id={alias.id} data-page-surface="" className={layouts.get(alias.id)?.className} style={pane(alias.id, true)}>

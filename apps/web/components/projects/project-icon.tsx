@@ -5,9 +5,9 @@ import { SolarIcon } from "@/components/solar-icons";
 import { cn } from "@/lib/utils";
 
 const RADIUS_CLASS = {
-  sm: "rounded-[4px]",
-  md: "rounded-[8px]",
-  lg: "rounded-[10px]",
+  sm: "rounded-xs",
+  md: "rounded-md",
+  lg: "rounded-lg",
 } as const;
 
 export function ProjectIcon({

@@ -190,9 +190,10 @@ async def _websocket_handler(ws):
         await ws.send_text(state.json.dumps(
             {"type": "functions_list", "data": functions}, default=str
         ))
-        # Send current provider info
+        # Send current provider info off the event loop
+        provider_info = await state.asyncio.to_thread(state._get_provider_info)
         await ws.send_text(state.json.dumps(
-            {"type": "provider_info", "data": state._get_provider_info()}, default=str
+            {"type": "provider_info", "data": provider_info}, default=str
         ))
         # A page reconnecting to a worker that serves another export reloads.
         from openprogram.interfaces.server.frontend import export_id

@@ -582,6 +582,7 @@ class Live:
         self.model: Optional[str] = None
         self.effort: Optional[str] = None
         self.mode: Optional[str] = None
+        self.allow_bypass: bool = False
         # A turn ran in a process of its own meanwhile: this one's session is behind.
         self.behind = False
         # The environment it was started with beyond OpenProgram's (the Model Services key).

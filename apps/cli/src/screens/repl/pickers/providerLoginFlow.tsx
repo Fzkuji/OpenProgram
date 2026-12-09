@@ -12,8 +12,10 @@
  * unmounts mid-flow.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Box, Text, useInput } from '../../../runtime/index';
+import { Box, Text, useDeclaredCursor, useInput } from '../../../runtime/index';
+import { stringWidth } from '../../../runtime/ink/stringWidth.js';
 import { useColors } from '../../../theme/ThemeProvider.js';
+import { tailCells } from '../../../theme/paint.js';
 import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
 import { openInBrowser } from '../../../utils/backend.js';
 import {
@@ -163,32 +165,46 @@ export function ProviderLoginFlow({
   });
 
   const display = prompt?.secret ? '•'.repeat(Array.from(value).length) : value;
+  const innerW = Math.max(8, width - 4);
+  const clipped = tailCells(display, Math.max(4, innerW - 3));
+  const imeCursorRef = useDeclaredCursor({
+    line: 0,
+    column: 2 + (clipped.prefix ? 1 : 0) + stringWidth(clipped.text),
+    active: Boolean(prompt),
+  });
 
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
       borderColor={colors.primary}
+      backgroundColor={colors.surface.subtle}
       paddingX={1}
       marginBottom={1}
       width={width}
+      flexShrink={0}
     >
-      <Text bold color={colors.primary}>{label}</Text>
+      <Text bold color={colors.primary} backgroundColor={colors.surface.subtle} wrap="truncate-end">{label}</Text>
       {lines.map((l, i) => (
-        <Text key={i} color={colors.muted}>{l}</Text>
+        <Text key={i} color={colors.muted} backgroundColor={colors.surface.subtle}>{l}</Text>
       ))}
       {prompt ? (
         <>
-          <Text color={colors.text}>{prompt.message}</Text>
-          <Box>
-            <Text color={colors.primary}>{'> '}</Text>
-            <Text color={colors.text}>{display}</Text>
-            <Text color={colors.primary}>█</Text>
+          <Text color={colors.text} backgroundColor={colors.surface.subtle}>{prompt.message}</Text>
+          <Box ref={imeCursorRef}>
+            <Box flexShrink={0}>
+              <Text color={colors.primary} backgroundColor={colors.surface.subtle}>{'> '}</Text>
+            </Box>
+            {clipped.prefix ? <Text color={colors.border} backgroundColor={colors.surface.subtle}>…</Text> : null}
+            <Text color={colors.text} backgroundColor={colors.surface.subtle}>{clipped.text}</Text>
+            <Box flexShrink={0}>
+              <Text color={colors.primary} backgroundColor={colors.surface.subtle}>█</Text>
+            </Box>
           </Box>
-          <Text color={colors.muted}>enter submit · esc cancel</Text>
+          <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">enter submit · esc cancel</Text>
         </>
       ) : (
-        <Text color={colors.muted}>working… · esc cancel</Text>
+        <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">working… · esc cancel</Text>
       )}
     </Box>
   );

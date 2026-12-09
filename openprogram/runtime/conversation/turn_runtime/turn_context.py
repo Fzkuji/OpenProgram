@@ -87,6 +87,7 @@ class TurnBindings:
         self._req_session_id: Optional[str] = None
         self._execution_id_token = None
         self._open_applications_token = None
+        self._tool_default_token = None
 
     @classmethod
     def bind(
@@ -147,6 +148,8 @@ class TurnBindings:
         # rather than running ungated (see turn_request_context).
         from openprogram.runtime.agent.turns.request import set_turn_request
         self._turn_request_token = set_turn_request(req)
+        from openprogram.runtime.agent.tool_defaults import _host_default_toolset
+        self._tool_default_token = _host_default_toolset.set("full")
         # The session half of the pair every collaboration tool reads
         # (agent, send_message, todo, worktree_*, read_conversation).
         # Their error text already promises "the dispatcher sets the
@@ -298,12 +301,16 @@ class TurnBindings:
                 override = override_string(provider, model_id)
                 if override:
                     req.model_override = override
-            # Nested model calls must honour the same selection as the chat
-            # loop, not auto-detect a separately authenticated default provider.
-            model = dispatcher._resolve_model(profile, override)
-            req.model_override = f"{model.provider}/{model.id}"
-            _dag_runtime = _create_rt(provider=model.provider, model=model.id)
-            self._runtime_token = _current_runtime_var.set(_dag_runtime)
+            from openprogram.runtime.harness_link import runs_in_harness
+            if runs_in_harness(req):
+                model = None
+            else:
+                # Nested model calls must honour the same selection as the chat
+                # loop, not auto-detect a separately authenticated default provider.
+                model = dispatcher._resolve_model(profile, override)
+                req.model_override = f"{model.provider}/{model.id}"
+                _dag_runtime = _create_rt(provider=model.provider, model=model.id)
+                self._runtime_token = _current_runtime_var.set(_dag_runtime)
         except Exception as exc:
             # Preserve the setup error until an internal model call needs it.
             # Leaving this unbound would select an unrelated global provider,
@@ -389,6 +396,10 @@ class TurnBindings:
         if self._turn_request_token is not None:
             from openprogram.runtime.agent.turns.request import reset_turn_request
             _safe_reset(reset_turn_request, self._turn_request_token)
+        if self._tool_default_token is not None:
+            from openprogram.runtime.agent.tool_defaults import _host_default_toolset
+            _safe_reset(_host_default_toolset.reset, self._tool_default_token)
+            self._tool_default_token = None
         if self._render_range_token is not None:
             _safe_reset(_render_range_var.reset, self._render_range_token)
         if self._session_id_token is not None:

@@ -10,7 +10,7 @@ const hookURL = new URL('../../../lib/net/ws/use-ws.ts', import.meta.url).href;
 const exportsByModule = new Map();
 const source = readFileSync(new URL(hookURL), 'utf8');
 for (const match of source.matchAll(/import\s+(?!type\b)\{([^}]+)\}\s+from\s+["']([^"']+)["']/g)) {
-  exportsByModule.set(match[2], [...(exportsByModule.get(match[2])??[]), ...match[1].split(',').map(s=>s.trim()).filter(s=>s && !s.startsWith('type '))]);
+  exportsByModule.set(match[2], [...(exportsByModule.get(match[2])??[]), ...match[1].split(',').map(s=>s.trim()).filter(s=>s && !s.startsWith('type ')).map(s=>s.split(/\s+as\s+/)[0])]);
 }
 exportsByModule.set('@/lib/chat/send/send-queue', ['useSendQueue','reconcileAfterSessionLoad']);
 // Lazily imported by frame handlers; stubbed like the static imports.
@@ -49,6 +49,7 @@ globalThis.__wsFixture={exports:{
   useEffect:fn=>{cleanup=fn();}, runtimeState:state, setSocket:s=>{state.ws=s;},
   useSessionStore:{getState:()=>store}, useSendQueue:{getState:()=>({queues:{}})},
   waitForOwnerAuthBootstrap:async()=>{},loadProgramsMeta:async()=>{},
+  restoreCachedSessionList:async()=>null,
   loadSessionData:d=>loaded.push(d.id), getQueryClient:()=>null,
   consumeCommandErrorFrame:()=>false,interfaceWindowId:()=> 'test-window',
   reportAttention:event=>{attentionRequests.push(event);return inDesktopApp;},reportNotifiesDesktop:frame=>frame.notify_desktop,

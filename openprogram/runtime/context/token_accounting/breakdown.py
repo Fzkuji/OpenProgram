@@ -37,12 +37,16 @@ def compute_call_breakdown(
 ) -> dict:
     """把一次调用的 input 拆成分类 + per-tool。见论文仓库 spec §5。"""
     tools = tools or []
-    # loaded vs deferred：只有 loaded（带 schema）计入 tools_schema
-    try:
-        from openprogram.runtime import program_host
-        provider_tools, catalog = program_host.host().split_tools_for_dispatch(tools)
-    except Exception:
-        provider_tools, catalog = tools, []
+    # loaded vs deferred：只有 loaded（带 schema）计入 tools_schema；无工具时直接跳过
+    # program_host，避免独立调用/script_roles 触发加载 openprogram.programs。
+    if not tools:
+        provider_tools, catalog = [], []
+    else:
+        try:
+            from openprogram.runtime import program_host
+            provider_tools, catalog = program_host.host().split_tools_for_dispatch(tools)
+        except Exception:
+            provider_tools, catalog = tools, []
 
     alloc = default_allocator.allocate(
         context_window=context_window,

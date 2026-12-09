@@ -27,26 +27,26 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          version: "0.11.16"
 
       # The package itself is needed because the generated reference pages come
       # from reading the real argparse tree and config schema.
-      - name: Install package and docs build dependencies
-        run: pip install -e . markdown-it-py mdit-py-plugins pygments
-
       - name: Read the documentation mount path from the site address
-        run: echo "OPENPROGRAM_DOCS_BASE=$(python -m openprogram.operations.project_site docs-path)" >> "$GITHUB_ENV"
+        run: echo "OPENPROGRAM_DOCS_BASE=$(uv run --locked -- python -m openprogram.operations.project_site docs-path)" >> "$GITHUB_ENV"
 
       - name: Generate reference pages
-        run: python -m scripts.docs_site.generate_reference
+        run: uv run --locked --with markdown-it-py --with mdit-py-plugins --with pygments -- python -m scripts.docs_site.generate_reference
 
       - name: Build docs site
-        run: python -m scripts.docs_site.build
+        run: uv run --locked --with markdown-it-py --with mdit-py-plugins --with pygments -- python -m scripts.docs_site.build
 
       - name: Check landing page
-        run: python -m scripts.docs_site.check_landing
+        run: uv run --locked --with markdown-it-py --with mdit-py-plugins --with pygments -- python -m scripts.docs_site.check_landing
 
       - name: Check docs links
-        run: python -m scripts.docs_site.checklinks
+        run: uv run --locked --with markdown-it-py --with mdit-py-plugins --with pygments -- python -m scripts.docs_site.checklinks
 
       # Final layout: the landing page and the root-level files (robots.txt,
       # sitemap.xml, and CNAME when the address is a custom domain) sit at the
@@ -56,8 +56,13 @@ jobs:
           mkdir -p _publish/docs
           cp -R docs/_site/. _publish/docs/
           cp website/index.html _publish/index.html
-          for f in CNAME favicon.ico robots.txt sitemap.xml llms.txt .nojekyll google01b0015fda12129e.html 7c5062acbc32b8a88d2e6b627d65cbfa.txt; do
+          for f in favicon.ico sitemap.xml; do
             [ -e "_publish/docs/$f" ] && mv "_publish/docs/$f" "_publish/$f"
+          done
+          for src in docs/_static_root/* docs/_static_root/.*; do
+            base="$(basename "$src")"
+            case "$base" in .|..|install.sh|install.ps1|install.cmd) continue ;; esac
+            [ -e "$src" ] && [ -e "_publish/docs/$base" ] && mv "_publish/docs/$base" "_publish/$base"
           done
           mv _publish/docs/install.sh _publish/install
           mv _publish/docs/install.ps1 _publish/install.ps1

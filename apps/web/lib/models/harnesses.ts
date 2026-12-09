@@ -44,6 +44,8 @@ export interface Harness {
   newModels?: { id: string; label: string }[];
   /** Why it could not be read: `not_started` when it is installed but would not start. */
   error?: string;
+  /** Antigravity's currently active permission preset (read-only). */
+  permissionPreset?: string | null;
 }
 
 /** OpenProgram's own engine, as the Harness chip names it. */

@@ -31,7 +31,7 @@ from mcp.types import (
     Tool,
 )
 
-from openprogram.models.providers.types import AgentToolResult
+from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import ImageContent, TextContent
 from openprogram.runtime import program_host
 
@@ -40,11 +40,12 @@ from .client import MCPClient
 _log = logging.getLogger(__name__)
 
 
-def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
-    """Wrap one MCP tool as an AgentTool + register globally.
+def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
+    """Build an ``AgentTool`` for one MCP tool without registering globally.
 
-    Returns the registered AgentTool name, or ``None`` if the tool's
-    input schema couldn't be coerced into a usable parameters dict.
+    Returns ``None`` if the tool is app-only (``visibility`` excludes
+    ``"model"``) or its ``inputSchema`` cannot be coerced into an object
+    schema.
     """
     namespaced = namespace_tool_name(client.config.name, tool.name)
     description = (tool.description or tool.title or namespaced).strip()
@@ -102,17 +103,6 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
             converted.details["mcp_app"] = with_result(view, result)
         return converted
 
-    # Deferred-loading policy (mirrors claude-code's isDeferredTool):
-    #
-    #   1. The whole MCP server can opt out via `always_load=true` in
-    #      its config — every tool ships its full schema from turn 1.
-    #   2. Per-tool, the remote may signal opt-out via
-    #      `_meta['anthropic/alwaysLoad'] == true` — same key claude-code
-    #      uses, so MCP servers written for it work here unchanged.
-    #   3. Otherwise defer: only the name lands in the system-prompt
-    #      catalog, the LLM fetches the schema via `tool_search` when
-    #      it actually wants to use the tool. This is what keeps a
-    #      35-tool Linear server from blowing 20k tokens per request.
     meta = tool.meta if isinstance(getattr(tool, "meta", None), dict) else {}
     always_load_tool = (
         client.config.always_load
@@ -126,21 +116,58 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     else:
         search_hint = None
 
-    agent_tool = program_host.host().build_and_register_tool(
+    agent_tool = AgentTool(
         name=namespaced,
         description=description,
         parameters=parameters,
         label=namespaced,
         execute=_execute,
+    )
+    setattr(agent_tool, "_mcp_server", client.config.name)
+    setattr(agent_tool, "_search_hint", search_hint)
+    setattr(agent_tool, "_sends_on_behalf", sends_on_behalf(tool))
+    setattr(agent_tool, "_mcp_always_load", always_load_tool)
+    return agent_tool
+
+
+def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
+    """Wrap one MCP tool as an AgentTool + register globally.
+
+    Returns the registered AgentTool name, or ``None`` if the tool's
+    input schema couldn't be coerced into a usable parameters dict.
+    """
+    built = build_remote_tool(client, tool)
+    if built is None:
+        return None
+
+    # Deferred-loading policy (mirrors claude-code's isDeferredTool):
+    #
+    #   1. The whole MCP server can opt out via `always_load=true` in
+    #      its config — every tool ships its full schema from turn 1.
+    #   2. Per-tool, the remote may signal opt-out via
+    #      `_meta['anthropic/alwaysLoad'] == true` — same key claude-code
+    #      uses, so MCP servers written for it work here unchanged.
+    #   3. Otherwise defer: only the name lands in the system-prompt
+    #      catalog, the LLM fetches the schema via `tool_search` when
+    #      it actually wants to use the tool. This is what keeps a
+    #      35-tool Linear server from blowing 20k tokens per request.
+    always_load_tool = bool(getattr(built, "_mcp_always_load", False))
+
+    agent_tool = program_host.host().build_and_register_tool(
+        name=built.name,
+        description=built.description,
+        parameters=built.parameters,
+        label=built.label,
+        execute=built.execute,
         toolsets=["mcp", f"mcp:{client.config.name}"],
         defer=not always_load_tool,
     )
     # Sidecar attrs for the MCP origin + search hint — the dispatcher
     # and any future ToolSearch keyword mode reach in through these.
-    setattr(agent_tool, "_mcp_server", client.config.name)
-    setattr(agent_tool, "_search_hint", search_hint)
-    setattr(agent_tool, "_sends_on_behalf", sends_on_behalf(tool))
-    return namespaced
+    setattr(agent_tool, "_mcp_server", getattr(built, "_mcp_server", client.config.name))
+    setattr(agent_tool, "_search_hint", getattr(built, "_search_hint", None))
+    setattr(agent_tool, "_sends_on_behalf", getattr(built, "_sends_on_behalf", False))
+    return built.name
 
 
 # Verbs that put something in front of other people. A read verb first

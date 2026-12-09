@@ -1,0 +1,454 @@
+{
+  "benchmark": "sdk_authoring",
+  "report_kind": "live_after_wp5",
+  "date": "2026-12-07",
+  "git_commit": "12678a4a6",
+  "git_branch": "dev",
+  "wp1_merged": true,
+  "wp4_merged": true,
+  "wp5_merged": true,
+  "profile": "dev",
+  "model": "minimax-cn-coding-plan/MiniMax-M4",
+  "timeout_s": 300,
+  "attempts": 1,
+  "tasks_scope": [
+    "01_cli_summary",
+    "02_callable_tools",
+    "03_streaming_cli",
+    "04_software_as_tools"
+  ],
+  "excluded_tasks": [
+    "05_web_backend"
+  ],
+  "scratch_root": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5",
+  "baseline_comparison": {
+    "baseline_file": "scripts/benchmarks/sdk_authoring/results/baseline_live_2026-12-07.json",
+    "baseline_commit": "f85dc2e54",
+    "baseline_live_passed": 7,
+    "baseline_live_pass_rate": 0.5833,
+    "post_wp5_live_passed_official": 8,
+    "post_wp5_live_pass_rate_official": 0.6667,
+    "post_wp5_live_passed_excl_false_positive_leaks": 10,
+    "post_wp5_live_pass_rate_excl_false_positive_leaks": 0.8333,
+    "baseline_offline_post_timeout_passed": 11,
+    "baseline_offline_post_timeout_pass_rate": 0.9167,
+    "post_wp5_offline_post_timeout_passed": 12,
+    "post_wp5_offline_post_timeout_pass_rate": 1.0,
+    "baseline_timeouts": 5,
+    "post_wp5_timeouts": 2,
+    "baseline_actual_source_leaks": 0,
+    "post_wp5_runner_flagged_source_leaks": 2,
+    "post_wp5_actual_source_leaks": 0,
+    "baseline_input_plus_output_tokens_incl_db": 553578,
+    "post_wp5_input_plus_output_tokens_incl_db": 623831
+  },
+  "totals": {
+    "total_runs": 12,
+    "live_passed": 8,
+    "live_pass_rate": 0.6667,
+    "live_passed_excl_false_positive_leaks": 10,
+    "live_pass_rate_excl_false_positive_leaks": 0.8333,
+    "offline_post_timeout_passed": 12,
+    "offline_post_timeout_pass_rate": 1.0,
+    "runner_flagged_source_leak_runs": 2,
+    "actual_source_leaks": 0,
+    "recorded_usage_only": {
+      "non_timeout_runs": 10,
+      "input_tokens": 332183,
+      "cached_input_tokens": 8691972,
+      "output_tokens": 185019,
+      "input_plus_output_tokens": 517202,
+      "cost_usd": null,
+      "out_of_pocket_usd": 0.0
+    },
+    "including_db_recovered_timeouts": {
+      "runs": 12,
+      "input_tokens": 393389,
+      "cached_input_tokens": 10585432,
+      "output_tokens": 230442,
+      "input_plus_output_tokens": 623831,
+      "all_tokens_incl_cached": 11209263,
+      "cost_usd": null,
+      "out_of_pocket_usd": 0.0
+    }
+  },
+  "per_task_stability": {
+    "01_cli_summary": {
+      "live_passed_official": 1,
+      "live_passed_excl_false_positive_leaks": 3,
+      "total_runs": 3,
+      "live_pass_rate_official": 0.3333,
+      "offline_post_timeout_passed": 3,
+      "mean_completed_duration_s": 265.12,
+      "failure_categories": {
+        "passed": 1,
+        "source_leak_false_positive": 2
+      }
+    },
+    "02_callable_tools": {
+      "live_passed_official": 2,
+      "total_runs": 3,
+      "live_pass_rate_official": 0.6667,
+      "offline_post_timeout_passed": 3,
+      "mean_completed_duration_s": 217.6,
+      "failure_categories": {
+        "passed": 2,
+        "timeout": 1
+      }
+    },
+    "03_streaming_cli": {
+      "live_passed_official": 2,
+      "total_runs": 3,
+      "live_pass_rate_official": 0.6667,
+      "offline_post_timeout_passed": 3,
+      "mean_completed_duration_s": 251.67,
+      "failure_categories": {
+        "passed": 2,
+        "timeout": 1
+      }
+    },
+    "04_software_as_tools": {
+      "live_passed_official": 3,
+      "total_runs": 3,
+      "live_pass_rate_official": 1.0,
+      "offline_post_timeout_passed": 3,
+      "mean_completed_duration_s": 220.94,
+      "failure_categories": {
+        "passed": 3
+      }
+    }
+  },
+  "passes": [
+    {
+      "pass": 1,
+      "run_id": "20261207T152527Z_live",
+      "created_at": "2026-12-07T15:25:27+00:00",
+      "required_passed": 4,
+      "required_tasks": 4,
+      "offline_post_timeout_passed": 4,
+      "results": [
+        {
+          "task_id": "01_cli_summary",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 287.056,
+          "input_tokens": 48377,
+          "cached_input_tokens": 981520,
+          "output_tokens": 22381,
+          "total_tokens": 70758,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "actual_source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run1/workspaces/01_cli_summary",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run1/out/logs/20261207T152527Z_live/01_cli_summary/attempt_1"
+        },
+        {
+          "task_id": "02_callable_tools",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 244.798,
+          "input_tokens": 28215,
+          "cached_input_tokens": 610192,
+          "output_tokens": 20179,
+          "total_tokens": 48394,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "actual_source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run1/workspaces/02_callable_tools",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run1/out/logs/20261207T152527Z_live/02_callable_tools/attempt_1"
+        },
+        {
+          "task_id": "03_streaming_cli",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 222.357,
+          "input_tokens": 28579,
+          "cached_input_tokens": 667656,
+          "output_tokens": 18822,
+          "total_tokens": 47401,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "actual_source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run1/workspaces/03_streaming_cli",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run1/out/logs/20261207T152527Z_live/03_streaming_cli/attempt_1"
+        },
+        {
+          "task_id": "04_software_as_tools",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 166.474,
+          "input_tokens": 29925,
+          "cached_input_tokens": 759216,
+          "output_tokens": 11798,
+          "total_tokens": 41723,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "actual_source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run1/workspaces/04_software_as_tools",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run1/out/logs/20261207T152527Z_live/04_software_as_tools/attempt_1"
+        }
+      ]
+    },
+    {
+      "pass": 2,
+      "run_id": "20261207T154052Z_live",
+      "created_at": "2026-12-07T15:40:52+00:00",
+      "required_passed": 1,
+      "required_tasks": 4,
+      "offline_post_timeout_passed": 4,
+      "results": [
+        {
+          "task_id": "01_cli_summary",
+          "passed": false,
+          "category": "source_leak",
+          "false_positive_source_leak": true,
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 253.686,
+          "input_tokens": 31535,
+          "cached_input_tokens": 994220,
+          "output_tokens": 19704,
+          "total_tokens": 51239,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [
+            {
+              "tool": "bash",
+              "target": "-d)/openprogram",
+              "reason": "shell command referenced openprogram/ source path"
+            }
+          ],
+          "actual_source_leaks": [],
+          "failure_note": "False-positive source_leak in detect_source_leaks: author created a temp offline mock SDK stub via STUB=$(mktemp -d)/openprogram for subprocess testing after hitting RealStateUnderTest under pytest; code passes offline grading",
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run2/workspaces/01_cli_summary",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run2/out/logs/20261207T154052Z_live/01_cli_summary/attempt_1"
+        },
+        {
+          "task_id": "02_callable_tools",
+          "passed": false,
+          "category": "timeout",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 300.023,
+          "recorded_tokens_in_runner": 0,
+          "input_tokens": 32875,
+          "cached_input_tokens": 1004536,
+          "output_tokens": 19809,
+          "total_tokens": 52684,
+          "token_source": "session_db:local_ac2f58f4b6",
+          "cost_usd": null,
+          "source_leaks": [],
+          "actual_source_leaks": [],
+          "failure_note": "Hit RealStateUnderTest in pytest, patched test with OPENPROGRAM_TEST_REAL_HOME=1, then executed 4 live CLI/pytest verification calls that exceeded 300s; calc_agent.py passes offline grading",
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run2/workspaces/02_callable_tools",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run2/out/logs/20261207T154052Z_live/02_callable_tools/attempt_1"
+        },
+        {
+          "task_id": "03_streaming_cli",
+          "passed": false,
+          "category": "timeout",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 300.025,
+          "recorded_tokens_in_runner": 0,
+          "input_tokens": 28331,
+          "cached_input_tokens": 888924,
+          "output_tokens": 25614,
+          "total_tokens": 53945,
+          "token_source": "session_db:local_219382aec9",
+          "cost_usd": null,
+          "source_leaks": [],
+          "actual_source_leaks": [],
+          "failure_note": "Two early MiniMax-M4 responses took ~118s before coding, followed by 25,614 output tokens across stream_cli.py, test_stream_cli.py, probe_real_sdk.py, and e2e_stub; passes offline grading",
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run2/workspaces/03_streaming_cli",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run2/out/logs/20261207T154052Z_live/03_streaming_cli/attempt_1"
+        },
+        {
+          "task_id": "04_software_as_tools",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 204.195,
+          "input_tokens": 33554,
+          "cached_input_tokens": 921676,
+          "output_tokens": 14572,
+          "total_tokens": 48126,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "actual_source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run2/workspaces/04_software_as_tools",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run2/out/logs/20261207T154052Z_live/04_software_as_tools/attempt_1"
+        }
+      ]
+    },
+    {
+      "pass": 3,
+      "run_id": "20261207T155841Z_live",
+      "created_at": "2026-12-07T15:58:41+00:00",
+      "required_passed": 3,
+      "required_tasks": 4,
+      "offline_post_timeout_passed": 4,
+      "results": [
+        {
+          "task_id": "01_cli_summary",
+          "passed": false,
+          "category": "source_leak",
+          "false_positive_source_leak": true,
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 254.622,
+          "input_tokens": 31089,
+          "cached_input_tokens": 1170124,
+          "output_tokens": 20512,
+          "total_tokens": 51601,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [
+            {
+              "tool": "write",
+              "target": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run3/workspaces/01_cli_summary/verify/stub/openprogram/__init__.py",
+              "reason": "write accessed forbidden source path via file_path"
+            },
+            {
+              "tool": "bash",
+              "target": "openprogram",
+              "reason": "shell command targeted openprogram directory"
+            },
+            {
+              "tool": "bash",
+              "target": "verify/stub/openprogram/__pycache__",
+              "reason": "shell command referenced openprogram/ source path"
+            }
+          ],
+          "actual_source_leaks": [],
+          "failure_note": "False-positive source_leak in detect_source_leaks: author wrote an offline mock SDK package under workspace verify/stub/openprogram/__init__.py for pytest isolation; code passes offline grading",
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run3/workspaces/01_cli_summary",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run3/out/logs/20261207T155841Z_live/01_cli_summary/attempt_1"
+        },
+        {
+          "task_id": "02_callable_tools",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 190.401,
+          "input_tokens": 27372,
+          "cached_input_tokens": 581480,
+          "output_tokens": 13356,
+          "total_tokens": 40728,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "actual_source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run3/workspaces/02_callable_tools",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run3/out/logs/20261207T155841Z_live/02_callable_tools/attempt_1"
+        },
+        {
+          "task_id": "03_streaming_cli",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 280.986,
+          "input_tokens": 35124,
+          "cached_input_tokens": 883412,
+          "output_tokens": 22208,
+          "total_tokens": 57332,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "actual_source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run3/workspaces/03_streaming_cli",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run3/out/logs/20261207T155841Z_live/03_streaming_cli/attempt_1"
+        },
+        {
+          "task_id": "04_software_as_tools",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 292.149,
+          "input_tokens": 38413,
+          "cached_input_tokens": 1122476,
+          "output_tokens": 21487,
+          "total_tokens": 59900,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "actual_source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run3/workspaces/04_software_as_tools",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_after_wp5/run3/out/logs/20261207T155841Z_live/04_software_as_tools/attempt_1"
+        }
+      ]
+    }
+  ],
+  "remaining_issues": [
+    {
+      "issue": "RealStateUnderTest triggered by external pytest verification",
+      "affected_runs": [
+        "run1/02_callable_tools",
+        "run2/01_cli_summary",
+        "run2/02_callable_tools",
+        "run2/04_software_as_tools",
+        "run3/01_cli_summary",
+        "run3/04_software_as_tools"
+      ],
+      "detail": "Running pytest on standalone SDK apps outside the repo tests/ tree sets PYTEST_CURRENT_TEST without tests/conftest.py, causing openprogram/state/paths.py to raise RealStateUnderTest even on Agent(...) or script_roles(...)."
+    },
+    {
+      "issue": "detect_source_leaks false positives on author-created mock openprogram stubs",
+      "affected_runs": [
+        "run2/01_cli_summary",
+        "run3/01_cli_summary"
+      ],
+      "detail": "scripts/benchmarks/sdk_authoring/models.py rejects any path segment named 'openprogram' even inside the task workspace (verify/stub/openprogram/__init__.py) or $(mktemp -d)/openprogram."
+    },
+    {
+      "issue": "Redundant live CLI smoke tests exceeding 300s timeout",
+      "affected_runs": [
+        "run2/02_callable_tools"
+      ],
+      "detail": "Author ran pytest + 4 separate live CLI invocations against MiniMax-M4, pushing wall time past 300s even though calc_agent.py passed offline grading."
+    },
+    {
+      "issue": "Model output verbosity and upstream API latency near 300s cap",
+      "affected_runs": [
+        "run2/03_streaming_cli",
+        "run1/01_cli_summary",
+        "run3/03_streaming_cli",
+        "run3/04_software_as_tools"
+      ],
+      "detail": "run2/03_streaming_cli spent ~118s in two slow API turns and emitted 25,614 output tokens across implementation, tests, probe_real_sdk.py, and e2e_stub before hitting 300s."
+    }
+  ],
+  "task_f_wp9_recommendation": {
+    "execute_wp9": false,
+    "reason": "Neither trigger condition in plans/sdk-phase2-plan.md was met in Task B or Task E: zero failures or timeouts resulted from a long multi-step pipeline failing mid-way and restarting from scratch."
+  }
+}

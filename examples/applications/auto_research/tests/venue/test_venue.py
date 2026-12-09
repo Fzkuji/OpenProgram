@@ -8,7 +8,7 @@ import zipfile
 
 import pytest
 
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 venue = importlib.import_module("auto_research.tasks.venue")
 facts = importlib.import_module("auto_research.tasks.venue.facts")

@@ -51,6 +51,14 @@ def has_active_always_on_goal(session_id: str) -> bool:
         return False
 
 
+def _current_app_activity(session_id: str) -> Any:
+    try:
+        from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
+        return app_activity(session_id)
+    except Exception:
+        return None
+
+
 def _row_activity_ts(row: dict[str, Any]) -> float:
     return max(float(row.get("updated_at") or 0.0), float(row.get("created_at") or 0.0))
 
@@ -61,6 +69,7 @@ def _is_protected_row(
     running_ids: Iterable[str] = (),
     current_session_id: str | None = None,
     goal_checker: Callable[[str], bool] | None = None,
+    app_activity_checker: Callable[[str], Any] | None = None,
 ) -> bool:
     sid = row.get("id")
     if not sid or sid == current_session_id:
@@ -69,10 +78,13 @@ def _is_protected_row(
         row.get("pinned")
         or row.get("unread")
         or row.get("needs_input")
+        or row.get("status") == "needs_input"
         or row.get("app_activity")
     ):
         return True
     if sid in running_ids:
+        return True
+    if (app_activity_checker or _current_app_activity)(sid):
         return True
     checker = goal_checker or has_active_always_on_goal
     return bool(checker(sid))
@@ -85,6 +97,7 @@ def is_stale_archive_eligible(
     running_ids: Iterable[str] = (),
     current_session_id: str | None = None,
     goal_checker: Callable[[str], bool] | None = None,
+    app_activity_checker: Callable[[str], Any] | None = None,
 ) -> bool:
     """Return True if an unarchived session row is old enough and safe to archive."""
     if not row.get("id") or row.get("archived"):
@@ -97,6 +110,7 @@ def is_stale_archive_eligible(
         running_ids=running_ids,
         current_session_id=current_session_id,
         goal_checker=goal_checker,
+        app_activity_checker=app_activity_checker,
     )
 
 
@@ -120,6 +134,7 @@ def select_stale_candidates(
     running_ids: set[str] | frozenset[str],
     current_session_id: str | None = None,
     goal_checker: Callable[[str], bool] | None = None,
+    app_activity_checker: Callable[[str], Any] | None = None,
 ) -> tuple[list[str], int]:
     """Partition old unarchived rows into ``(eligible_ids, protected_count)``."""
     eligible: list[str] = []
@@ -135,6 +150,7 @@ def select_stale_candidates(
             running_ids=running_ids,
             current_session_id=current_session_id,
             goal_checker=goal_checker,
+            app_activity_checker=app_activity_checker,
         ):
             protected += 1
         else:

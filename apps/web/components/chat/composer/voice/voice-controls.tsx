@@ -18,14 +18,21 @@ import { cn } from "@/lib/utils";
 import type { VoiceLevel, VoiceState } from "./use-voice-input";
 import styles from "./voice.module.css";
 
-export function MicButton({ state, onToggle }: { state: VoiceState; onToggle: () => void }) {
+export function MicButton({ state, onToggle, sending = false }: {
+  state: VoiceState;
+  onToggle: () => void;
+  sending?: boolean;
+}) {
   const { text } = useTranslation();
   const holdKey = useShortcutLabel("input.voice");
+  const submitKey = useShortcutLabel("input.submit");
   const active = state === "recording" || state === "starting";
   const label = active
     ? text("Stop voice input", "停止语音输入")
     : state === "finishing"
-      ? text("Transcribing…", "正在转写…")
+      ? sending
+        ? text("Transcribing and sending…", "正在转写并发送…")
+        : text("Transcribing…", "正在转写…")
       : text("Voice input", "语音输入");
   return (
     <HoverTip
@@ -33,7 +40,9 @@ export function MicButton({ state, onToggle }: { state: VoiceState; onToggle: ()
         <TipBody
           title={label}
           detail={active
-            ? text("Esc discards this recording.", "按 Esc 放弃这段录音。")
+            ? submitKey
+              ? text(`${submitKey} finishes and sends · Esc discards.`, `按 ${submitKey} 停止并发送 · 按 Esc 放弃。`)
+              : text("Esc discards this recording.", "按 Esc 放弃这段录音。")
             : holdKey
               ? text(`Click, or hold ${holdKey} while typing. Text stays in the box to edit.`,
                 `点击，或在输入时按住 ${holdKey}。文字留在输入框里，可以改完再发。`)
@@ -58,13 +67,19 @@ export function MicButton({ state, onToggle }: { state: VoiceState; onToggle: ()
   );
 }
 
-export function VoiceStrip({ state, levels }: { state: VoiceState; levels: VoiceLevel[] }) {
+export function VoiceStrip({ state, levels, sending = false }: {
+  state: VoiceState;
+  levels: VoiceLevel[];
+  sending?: boolean;
+}) {
   const { text } = useTranslation();
   if (state === "idle") return null;
   if (state === "finishing") {
     return (
       <div className={styles.strip} role="status">
-        <span className={styles.finishing}>{text("Transcribing…", "正在转写…")}</span>
+        <span className={styles.finishing}>
+          {sending ? text("Sending…", "转写并发送…") : text("Transcribing…", "正在转写…")}
+        </span>
       </div>
     );
   }

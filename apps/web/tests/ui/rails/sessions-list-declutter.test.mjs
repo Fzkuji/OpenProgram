@@ -123,15 +123,10 @@ test('project mode truncates to 8 rows while exempting active/pinned/unread, sup
     await act(async () => { moreBtn.click(); });
     assert.equal(renderedIds().length, 12, 'all 12 rows rendered after Show more');
 
-    // Quick filter bypasses truncation
-    const filterBtn = host.querySelector('button[aria-label="Filter chats"]');
-    assert.ok(filterBtn);
-    const filterSvg = filterBtn.querySelector('svg');
-    assert.equal(filterSvg?.getAttribute('width'), '20');
-    assert.equal(filterSvg?.getAttribute('height'), '20');
-    await act(async () => { filterBtn.click(); });
-    const input = host.querySelector('input[aria-label="Filter chats"]');
-    assert.ok(input);
+    // Projects header has no search button and no inline search input (Search lives at top-left of Sidebar)
+    assert.equal(host.querySelector('button[aria-label="Search chats"]'), null, 'no search button on Projects header');
+    assert.equal(host.querySelector('button[aria-label="Filter chats"]'), null, 'no filter button on Projects header');
+    assert.equal(host.querySelector('input'), null, 'no inline search input inside Projects list');
   } finally {
     await act(async () => root.unmount());
     host.remove();

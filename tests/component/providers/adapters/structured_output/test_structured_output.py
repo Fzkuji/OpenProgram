@@ -208,6 +208,7 @@ def test_negotiation_is_unknown_safe_and_prompt_fallback_is_explicit():
     with pytest.raises(StructuredOutputUnsupportedError) as exc:
         negotiate_structured_output(model, capabilities, normalize_response_format(SCHEMA), [])
     assert exc.value.code == "unsupported"
+    assert 'JsonSchemaOutput(..., fallback="prompt")' in str(exc.value)
 
     prompt_output = normalize_response_format({
         "type": "json_schema",

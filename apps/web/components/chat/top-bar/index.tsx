@@ -38,6 +38,7 @@ import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { AgentSelector, PICKER_PANEL } from "./menus/agent-selector";
 import { TriggerMark } from "./menus/provider-quota";
 import { PICKER_QUERY_KEY, triggerMark } from "@/lib/models/provider-state";
+import { readCachedModelNames } from "@/lib/session-store/session-ui-snapshot";
 import { ModelMark } from "./chips/model-mark";
 import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
 import { useBoundChat } from "./bound-chat";
@@ -124,10 +125,21 @@ export function useChatModel(provider: string | undefined, model: string | undef
   const mark = triggerMark(provider ? picker?.providers[provider] : undefined, text);
   const nameById = useMemo(() => {
     const m = new Map<string, string>();
-    for (const mdl of enabledModels ?? []) {
-      if (!mdl.name) continue;
-      m.set(`${mdl.provider}:${mdl.id}`, mdl.name);
-      m.set(mdl.id, mdl.name);
+    if (enabledModels) {
+      for (const mdl of enabledModels) {
+        if (!mdl.name) continue;
+        m.set(`${mdl.provider}:${mdl.id}`, mdl.name);
+        m.set(mdl.id, mdl.name);
+      }
+      return m;
+    }
+    const cachedNames = readCachedModelNames();
+    if (cachedNames) {
+      for (const [k, name] of Object.entries(cachedNames)) {
+        m.set(k, name);
+        const colon = k.indexOf(":");
+        if (colon >= 0) m.set(k.slice(colon + 1), name);
+      }
     }
     return m;
   }, [enabledModels]);

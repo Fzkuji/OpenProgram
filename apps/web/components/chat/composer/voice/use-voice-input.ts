@@ -4,13 +4,17 @@
  * Composer voice input: the microphone button's state machine.
  *
  *   idle ──click / hold ⌥Space──▶ recording ──click / release──▶ finishing ──▶ idle
- *                                     └──────── Esc ────────▶ idle (text removed)
+ *                                     │                              ▲
+ *                                     └──── Enter / Send ────────────┘ (auto-sends on idle)
+ *                                     └──────── Esc ─────────────────▶ idle (text removed)
  *
  * Every phrase the recorder cuts at a pause is posted to
  * /api/voice/transcribe right away; results are inserted in recording
  * order at the caret where recording began, so text appears sentence by
- * sentence while the user keeps talking. Nothing is sent to the chat:
- * the text stays in the input box to edit and send. A recording belongs to
+ * sentence while the user keeps talking. Stopping via the mic button or
+ * releasing ⌥Space leaves the text in the box to edit; `finishAndSend`
+ * (Enter / Send) stops recording, finishes transcribing any remaining
+ * audio, and signals ready-to-send in one step. A recording belongs to
  * the chat it started in: switching chats ends it, and phrases still being
  * transcribed are dropped rather than typed into the other chat.
  */
@@ -22,6 +26,7 @@ import { eventFires, releasesHold } from "../../../../lib/keybindings/registry.t
 import { VoiceRecorder } from "@/lib/voice/recorder";
 import { joinPhrase } from "@/lib/voice/segmenter";
 import { errorDetailText } from "@/lib/net/error-text";
+import type { RunningSendMode } from "../submit/use-chat-submit";
 
 /** POST /api/voice/transcribe. */
 interface TranscribeReply { text?: unknown; error?: unknown; detail?: unknown }
@@ -35,10 +40,43 @@ export interface VoiceLevel {
   speaking: boolean;
 }
 
+export interface VoiceSendReady {
+  seq: number;
+  mode: RunningSendMode;
+  owner: string | null;
+}
+
 /** Columns in the waveform strip; the newest sample enters on the right. */
 export const VOICE_STRIP_SAMPLES = 22;
 
 const SILENT: VoiceLevel = { level: 0, speaking: false };
+
+const INTERACTIVE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"]);
+const INTERACTIVE_SELECTOR =
+  'input, textarea, select, button, a[href], [contenteditable="true"], [contenteditable=""], [role="textbox"], [role="combobox"], [role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+const OPEN_OVERLAY_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
+
+function isInteractiveNode(node: EventTarget | null): boolean {
+  if (!node || typeof node !== "object") return false;
+  const el = node as {
+    tagName?: unknown;
+    isContentEditable?: unknown;
+    closest?: (selector: string) => unknown;
+  };
+  if (typeof el.tagName === "string" && INTERACTIVE_TAGS.has(el.tagName.toUpperCase())) return true;
+  if (el.isContentEditable === true) return true;
+  if (typeof el.closest === "function" && el.closest(INTERACTIVE_SELECTOR)) return true;
+  return false;
+}
+
+function hasOpenOverlay(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    typeof document.querySelector === "function" &&
+    Boolean(document.querySelector(OPEN_OVERLAY_SELECTOR))
+  );
+}
 
 interface Options {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -49,12 +87,16 @@ interface Options {
   disabled?: boolean;
   /** The chat whose draft receives the text. */
   owner?: string | null;
+  /** Focus the textarea when recording starts (desktop). */
+  focusOnStart?: boolean;
 }
 
-export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabled, owner }: Options) {
+export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabled, owner, focusOnStart = false }: Options) {
   const { text } = useTranslation();
   const [state, setState] = useState<VoiceState>("idle");
   const [levels, setLevels] = useState<VoiceLevel[]>(() => Array(VOICE_STRIP_SAMPLES).fill(SILENT));
+  const [sending, setSending] = useState(false);
+  const [sendReady, setSendReady] = useState<VoiceSendReady | null>(null);
   const recorder = useRef<VoiceRecorder | null>(null);
   const inputRef = useRef(input);
   inputRef.current = input;
@@ -78,9 +120,21 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
   const stopWhenStarted = useRef(false);
   // ⌥Space is held down; survives the key listeners being re-attached.
   const holding = useRef(false);
+  const pendingSend = useRef<RunningSendMode | null>(null);
+  const sendSeq = useRef(0);
+  const hadError = useRef(false);
 
   const finishIfDone = useCallback(() => {
-    if (stateRef.current === "finishing" && pending.current === 0) setState("idle");
+    if (stateRef.current !== "finishing" || pending.current !== 0) return;
+    stateRef.current = "idle";
+    setState("idle");
+    const mode = pendingSend.current;
+    pendingSend.current = null;
+    setSending(false);
+    if (mode && !hadError.current) {
+      sendSeq.current += 1;
+      setSendReady({ seq: sendSeq.current, mode, owner: ownerRef.current ?? null });
+    }
   }, []);
 
   const flushResults = useCallback(() => {
@@ -101,8 +155,10 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     if (changed) {
       inputRef.current = value;
       setInput(value);
-      const caret = anchor.current;
-      requestAnimationFrame(() => textareaRef.current?.setSelectionRange(caret, caret));
+      if (pendingSend.current === null) {
+        const caret = anchor.current;
+        requestAnimationFrame(() => textareaRef.current?.setSelectionRange(caret, caret));
+      }
     }
   }, [setInput, textareaRef]);
 
@@ -119,6 +175,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
       const body = await response.json().catch(() => ({})) as TranscribeReply;
       if (gen !== generation.current) return;
       if (!response.ok || body.error) {
+        hadError.current = true;
         results.current.set(seq, "");
         showToast(errorDetailText(body.error ?? body.detail, text("Transcription failed.", "转写失败。")), { tone: "error" });
       } else {
@@ -127,6 +184,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
       flushResults();
     } catch {
       if (gen !== generation.current) return;
+      hadError.current = true;
       results.current.set(seq, "");
       flushResults();
       showToast(text("Could not reach the worker to transcribe.", "无法连接后台进行转写。"), { tone: "error" });
@@ -139,6 +197,16 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
   }, [finishIfDone, flushResults, text]);
 
   const stop = useCallback(() => {
+    if (stateRef.current === "starting") {
+      attempt.current += 1;
+      stopWhenStarted.current = false;
+      holding.current = false;
+      pendingSend.current = null;
+      setSending(false);
+      stateRef.current = "idle";
+      setState("idle");
+      return;
+    }
     if (stateRef.current !== "recording") return;
     recorder.current?.stop();
     recorder.current = null;
@@ -147,11 +215,40 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     finishIfDone();
   }, [finishIfDone]);
 
+  const finishAndSend = useCallback((mode: RunningSendMode = "steer") => {
+    if (stateRef.current === "idle") return;
+    holding.current = false;
+    if (stateRef.current === "starting") {
+      attempt.current += 1;
+      stopWhenStarted.current = false;
+      pendingSend.current = null;
+      setSending(false);
+      stateRef.current = "idle";
+      setState("idle");
+      sendSeq.current += 1;
+      setSendReady({ seq: sendSeq.current, mode, owner: ownerRef.current ?? null });
+      return;
+    }
+    pendingSend.current = mode;
+    setSending(true);
+    if (stateRef.current === "recording") {
+      recorder.current?.stop();
+      recorder.current = null;
+      stateRef.current = "finishing";
+      setState("finishing");
+    }
+    finishIfDone();
+  }, [finishIfDone]);
+
   const start = useCallback(async () => {
     if (stateRef.current !== "idle" || disabled) return;
+    if (focusOnStart) textareaRef.current?.focus?.();
     const startedFor = ownerRef.current;
     const mine = ++attempt.current;
     stopWhenStarted.current = false;
+    pendingSend.current = null;
+    setSending(false);
+    hadError.current = false;
     stateRef.current = "starting";
     setState("starting");
     try {
@@ -162,6 +259,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
           "No speech engine is set up. Choose one in Settings → Voice.",
           "还没有可用的语音识别服务，请在 设置 → 语音 里选择。",
         ), { tone: "error" });
+        stateRef.current = "idle";
         setState("idle");
         return;
       }
@@ -208,6 +306,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     if (ownerRef.current !== startedFor) {
       // The chat changed while the microphone opened.
       next.cancel();
+      stateRef.current = "idle";
       setState("idle");
       return;
     }
@@ -218,12 +317,15 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
       stopWhenStarted.current = false;
       stop();
     }
-  }, [disabled, stop, textareaRef, text, transcribe]);
+  }, [disabled, focusOnStart, stop, textareaRef, text, transcribe]);
 
   const cancel = useCallback(() => {
     if (stateRef.current === "idle") return;
     attempt.current += 1;
     stopWhenStarted.current = false;
+    pendingSend.current = null;
+    setSending(false);
+    hadError.current = false;
     recorder.current?.cancel();
     recorder.current = null;
     generation.current += 1;
@@ -248,7 +350,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     else if (stateRef.current === "idle") void start();
   }, [start, stop]);
 
-  // Esc discards the recording; hold ⌥Space to talk.
+  // Esc discards the recording; hold ⌥Space to talk; Enter finishes & sends even if focus left the box.
   useEffect(() => {
     const inBox = () => {
       const box = wrapperRef.current;
@@ -264,6 +366,29 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
       if (inBox() && eventFires("input.voice", event)) {
         event.preventDefault();
         if (!event.repeat && stateRef.current === "idle") void start();
+        return;
+      }
+      if (
+        stateRef.current !== "idle" &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        !inBox() &&
+        !isInteractiveNode(document.activeElement) &&
+        !isInteractiveNode(event.target) &&
+        !hasOpenOverlay()
+      ) {
+        if (eventFires("input.queue", event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          finishAndSend("queue");
+          return;
+        }
+        if (eventFires("input.submit", event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          finishAndSend("steer");
+          return;
+        }
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
@@ -288,7 +413,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
     };
-  }, [cancel, start, stop, wrapperRef]);
+  }, [cancel, finishAndSend, start, stop, wrapperRef]);
 
   // A chat switch ends the recording. The text already typed stays in the
   // chat it was typed into; late phrases are dropped.
@@ -298,6 +423,8 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     if (stateRef.current === "idle") return;
     attempt.current += 1;
     stopWhenStarted.current = false;
+    pendingSend.current = null;
+    hadError.current = false;
     recorder.current?.cancel();
     recorder.current = null;
     generation.current += 1;
@@ -315,5 +442,15 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     recorder.current = null;
   }, []);
 
-  return { state, levels, start, stop, cancel, toggle };
+  return {
+    state,
+    levels,
+    sending: state === "finishing" && sending,
+    sendReady,
+    start,
+    stop,
+    finishAndSend,
+    cancel,
+    toggle,
+  };
 }

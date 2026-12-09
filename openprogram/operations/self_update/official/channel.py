@@ -36,7 +36,7 @@ published: the next check finds it.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 import ipaddress
 import json
@@ -45,6 +45,8 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import threading
+import time
 from urllib.parse import urlparse
 
 from openprogram.host._platform.filesystem import replace_file
@@ -215,26 +217,45 @@ def parse(data: bytes, signature: bytes, *, name: str, trusted_keys: Iterable[st
 # --- Rollback protection ----------------------------------------------------------
 
 
-def seen_sequence(layout: Layout) -> int:
+def _read_seen(layout: Layout) -> dict:
     try:
-        value = json.loads((layout.root / SEEN_FILE).read_text(encoding="utf-8")).get("sequence")
-    except (OSError, ValueError, AttributeError):
-        return 0
+        data = json.loads((layout.root / SEEN_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def seen_sequence(layout: Layout, pointer: str | None = None) -> int:
+    data = _read_seen(layout)
+    pointers = data.get("pointers")
+    if isinstance(pointers, dict):
+        value = pointers.get(pointer or pointer_name())
+        return value if type(value) is int else 0
+    value = data.get("sequence")
     return value if type(value) is int else 0
 
 
 def note_seen(layout: Layout, channel: Channel) -> None:
-    """Refuse a pointer older than one verified before; remember the newest."""
-    seen = seen_sequence(layout)
+    """Refuse a pointer older than one verified before; remember the newest per pointer."""
+    data = _read_seen(layout)
+    raw_pointers = data.get("pointers")
+    if isinstance(raw_pointers, dict):
+        pointers = {k: v for k, v in raw_pointers.items() if isinstance(k, str) and type(v) is int}
+        seen = pointers.get(channel.pointer, 0)
+    else:
+        pointers = {}
+        legacy = data.get("sequence")
+        seen = legacy if type(legacy) is int else 0
     if channel.sequence < seen:
         raise ReleaseError(
             f"the published update {channel.sequence} is older than {seen}, which this installation has already "
             "seen; it is refused so old code cannot be pushed back"
         )
-    if channel.sequence > seen:
+    if channel.sequence > seen or channel.pointer not in pointers:
+        pointers[channel.pointer] = max(seen, channel.sequence)
         target = layout.root / SEEN_FILE
         temporary = target.with_name(f".{SEEN_FILE}.{os.getpid()}")
-        temporary.write_text(json.dumps({"sequence": channel.sequence}) + "\n", encoding="utf-8")
+        temporary.write_text(json.dumps({"pointers": pointers}) + "\n", encoding="utf-8")
         replace_file(temporary, target)
 
 
@@ -252,7 +273,10 @@ class Transport:
         """The file, ``None`` when it is not there, or :class:`Unreachable`."""
         raise NotImplementedError
 
-    def spans(self, pack: str, spans: list[Span], directory: Path) -> list[Path]:
+    def spans(
+        self, pack: str, spans: list[Span], directory: Path,
+        *, on_span: Callable[[Span, Path], None] | None = None,
+    ) -> list[Path]:
         """Each span's bytes in a file of its own in ``directory``. Raises :class:`ReleaseError`."""
         raise NotImplementedError
 
@@ -275,7 +299,10 @@ class DirectoryTransport(Transport):
         except OSError as exc:
             raise Unreachable(f"{name} could not be read: {exc}") from exc
 
-    def spans(self, pack: str, spans: list[Span], directory: Path) -> list[Path]:
+    def spans(
+        self, pack: str, spans: list[Span], directory: Path,
+        *, on_span: Callable[[Span, Path], None] | None = None,
+    ) -> list[Path]:
         files = []
         try:
             with open(self.directory / pack, "rb") as stream:
@@ -284,6 +311,8 @@ class DirectoryTransport(Transport):
                     target = directory / f"{pack}.{index}"
                     target.write_bytes(stream.read(span.end - span.start))
                     files.append(target)
+                    if on_span is not None:
+                        on_span(span, target)
         except OSError as exc:
             raise ReleaseError(f"{pack} could not be read: {exc}") from exc
         return files
@@ -315,10 +344,12 @@ class HttpTransport(Transport):
             raise ReleaseError(f"updates are read over HTTPS, not {self.base_url}")
         self._final: dict[str, str] = {}
         self._fetched = 0
+        self._lock = threading.Lock()
 
     @property
     def fetched_bytes(self) -> int:
-        return self._fetched
+        with self._lock:
+            return self._fetched
 
     def _curl(self, *arguments: str, timeout: float) -> subprocess.CompletedProcess:
         from openprogram.operations.self_update.github_release import github
@@ -356,53 +387,79 @@ class HttpTransport(Transport):
                     raise Unreachable(f"{name} could not be read: HTTP {status or done.returncode}")
                 data = target.read_bytes()
         if data is not None:
-            self._fetched += len(data)
+            with self._lock:
+                self._fetched += len(data)
         return data
 
     def _where(self, pack: str) -> str:
-        if pack not in self._final:
-            url = f"{self.base_url}/{pack}"
-            if self.local:
-                self._final[pack] = url
-            else:
-                from openprogram.operations.self_update.github_release import github
+        with self._lock:
+            cached = self._final.get(pack)
+        if cached is not None:
+            return cached
+        url = f"{self.base_url}/{pack}"
+        if self.local:
+            resolved = url
+        else:
+            from openprogram.operations.self_update.github_release import github
 
-                try:
-                    self._final[pack] = github._final_download_url(url, pack)
-                except github.DownloadFailed as exc:
-                    raise ReleaseError(f"{pack} could not be reached: {exc}") from exc
-        return self._final[pack]
+            try:
+                resolved = github._final_download_url(url, pack)
+            except github.DownloadFailed as exc:
+                message = str(exc)
+                raise ReleaseError(message if message.startswith(pack) else f"{pack} could not be reached: {exc}") from exc
+        with self._lock:
+            return self._final.setdefault(pack, resolved)
 
     def _one(self, pack: str, span: Span, target: Path) -> Path:
         """One range. A server that answers with anything but those bytes (a whole file, say) is not asked again."""
         size = span.end - span.start
         problem = ""
-        for _attempt in range(self.ATTEMPTS):
+        for attempt in range(self.ATTEMPTS):
             # --max-filesize stops a body larger than the range before it is written.
             done = self._curl("--range", f"{span.start}-{span.end - 1}", "--max-filesize", str(size),
                               "--write-out", "%{http_code}", "--output", str(target), self._where(pack), timeout=3600)
             status = done.stdout.decode("ascii", "replace").strip()
             got = target.stat().st_size if target.is_file() else 0
             if done.returncode == 0 and status == "206" and got == size:
-                self._fetched += size
+                with self._lock:
+                    self._fetched += size
                 return target
             problem = (f"HTTP {status}" if status not in ("206", "") else done.stderr.decode("utf-8", "replace").strip()) \
                 or "it did not finish"
             if status in ("403", "410"):  # The CDN address expired: ask GitHub again.
-                self._final.pop(pack, None)
+                with self._lock:
+                    self._final.pop(pack, None)
             elif status not in ("", "000", "429") and not status.startswith("5") and not _proxy_status(status):
                 # Not a dropped connection or a server hiccup: asking again gets the same answer.
                 break
+            if attempt + 1 < self.ATTEMPTS:
+                time.sleep(attempt + 1)
         target.unlink(missing_ok=True)
         raise ReleaseError(f"{pack} could not be downloaded: {problem}")
 
-    def spans(self, pack: str, spans: list[Span], directory: Path) -> list[Path]:
-        from concurrent.futures import ThreadPoolExecutor
+    def spans(
+        self, pack: str, spans: list[Span], directory: Path,
+        *, on_span: Callable[[Span, Path], None] | None = None,
+    ) -> list[Path]:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
 
         self._where(pack)
         targets = [directory / f"{pack}.{index}" for index in range(len(spans))]
+        if on_span is None:
+            with ThreadPoolExecutor(max_workers=self.PARALLEL) as pool:
+                return list(pool.map(lambda pair: self._one(pack, *pair), zip(spans, targets)))
+        results: list[Path | None] = [None] * len(spans)
         with ThreadPoolExecutor(max_workers=self.PARALLEL) as pool:
-            return list(pool.map(lambda pair: self._one(pack, *pair), zip(spans, targets)))
+            futures = {
+                pool.submit(self._one, pack, span, target): (index, span)
+                for index, (span, target) in enumerate(zip(spans, targets))
+            }
+            for future in as_completed(futures):
+                index, span = futures[future]
+                path = future.result()
+                results[index] = path
+                on_span(span, path)
+        return [path for path in results if path is not None]
 
 
 def read(transport: Transport, *, name: str | None = None, trusted_keys: Iterable[str] | None = None) -> Channel | None:

@@ -6,7 +6,7 @@ import shutil
 
 import pytest
 
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 wf = importlib.import_module("auto_research.tasks.revision.workflow")
 build = importlib.import_module("auto_research.tasks.revision.steps.prepare.build")

@@ -31,10 +31,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useCompactControlsRow } from "./controls/use-compact-controls-row";
 import { createPortal } from "react-dom";
 
+import dynamic from "next/dynamic";
 import { useBoundComposerSettings, useBoundSetComposerSettings } from "./state/use-composer-settings";
 import { settingOrigin } from "@/lib/session-store/branch-settings";
 import { useSessionStore } from "@/lib/session-store";
-import { PhoneComposerBar } from "./controls/phone-composer-bar";
+
+const PhoneComposerBar = dynamic(
+  () => import("./controls/phone-composer-bar").then((m) => m.PhoneComposerBar),
+  { ssr: false },
+);
 import { useAwaitingAnswer } from "@/lib/chat/decisions/answer-wait";
 import { useSessionScope } from "@/lib/session-store/session-scope";
 import { getSocket } from "@/lib/runtime-bridge/state";
@@ -58,7 +63,6 @@ import { DROP_PANE, useComposerAttachments } from "./attach/use-composer-attachm
 import { useFileMention } from "./attach/mention/use-file-mention";
 import type { MentionSources } from "./attach/mention/mention-sources";
 import type { MentionScope } from "./attach/mention/at-mention";
-import { showToast } from "@/lib/format-utils/toast";
 import { isDraftSession, useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { runningApps } from "@/lib/net/computer-use-apps";
 import { loadResourcePages } from "@/lib/chat/resources/session-resources";
@@ -70,7 +74,7 @@ import { useFnFormSubmit } from "./modes/fn-form/use-fn-form-submit";
 import { useFunctionDispatch } from "./modes/fn-form/use-function-dispatch";
 import { useSlashMenu } from "./slash/use-slash-menu";
 import { useThinkingEffort } from "./controls/effort/use-thinking-effort";
-import { useSessionAgentSettings } from "./state/use-session-agent-settings";
+import { useSessionAgentSettings, useSessionComposerSettled } from "./state/use-session-agent-settings";
 import { useToolsToggles } from "./controls/toggles/use-tools-toggles";
 import { useModelAvailability } from "./controls/toggles/use-model-availability";
 import { isHarnessProvider } from "@/lib/models/harnesses";
@@ -300,6 +304,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   // Agent settings feed the model chip below — this conversation's own
   // (a split pane never shows or changes the other pane's model).
   const agentSettings = useSessionAgentSettings();
+  const composerSettled = useSessionComposerSettled();
   const chatAgent = agentSettings.chat || NO_CHAT_AGENT;
   // The effort picker only appears once a chat model is actually
   // selected; with no model picked it stays hidden.
@@ -390,6 +395,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     wrapperRef,
     disabled: fnFormActive,
     owner: draftOwner,
+    focusOnStart: !touchPhone,
   });
   // Drives the animated send arrow from the whole button's hover.
   const sendIconRef = useRef<AnimatedNavIconHandle>(null);
@@ -508,21 +514,26 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     dispatchFunction,
     mentionScope,
   });
-  // Dictated text is still arriving: sending now would send half of it and
-  // type the rest into an emptied box.
+  // While voice input is active or still transcribing, Enter/Send stops
+  // recording, waits for the final phrase to land, and submits in one step.
   const submit = (mode?: Parameters<typeof submitDraft>[0]) => {
     if (voice.state !== "idle") {
-      voice.stop();
-      showToast(text(
-        "Dictation is still being transcribed. Send when the text has arrived.",
-        "听写还在转写，文字出来后再发送。",
-      ));
+      voice.finishAndSend(mode ?? "steer");
       return;
     }
     // What leaves the composer stops being a refill; a command does not.
     if (draftOwner && !input.trimStart().startsWith("/")) forgetRefill(draftOwner);
     return submitDraft(mode);
   };
+  const handledVoiceSendSeq = useRef(0);
+  useEffect(() => {
+    const ready = voice.sendReady;
+    if (!ready || ready.seq === handledVoiceSendSeq.current) return;
+    handledVoiceSendSeq.current = ready.seq;
+    if (fnFormActive || ready.owner !== draftOwner) return;
+    if (draftOwner && !input.trimStart().startsWith("/")) forgetRefill(draftOwner);
+    void submitDraft(ready.mode);
+  }, [voice.sendReady, fnFormActive, draftOwner, input, submitDraft]);
 
   // Pick a slash command. Commands with a REQUIRED argument (an
   // `<angle-bracket>` placeholder in `args`) fill the input so the
@@ -623,11 +634,14 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     if (draftOwner) setRewindUploading(draftOwner, attachmentsLoading);
   }, [draftOwner, attachmentsLoading]);
   const hasAttachments = pendingImages.length > 0 || pendingDocs.length > 0 || !!pendingRecording;
+  const voiceActive = voice.state !== "idle";
+  const sendEmpty = !input.trim() && !hasAttachments;
   const sendDisabled = fnFormActive
     ? false
-    : attachmentBlock != null
+    : voice.sending
+      || attachmentBlock != null
       || pasteMissing.size > 0
-      || (!input.trim() && !hasAttachments);
+      || (sendEmpty && (touchPhone || !voiceActive));
   const sendTitle = fnFormActive
     ? missingFnParams.length > 0
       ? text(
@@ -635,12 +649,16 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
           `请填写必填字段：${missingFnParams.join(", ")}`,
         )
       : fnFormSubmitAction?.label ?? text("Run", "运行")
+    : voice.sending
+    ? text("Transcribing and sending…", "正在转写并发送…")
     : pasteMissing.size > 0
     ? text("Paste content lost. Remove the red chip and re-paste.", "粘贴内容已丢失。请移除红色标签后重新粘贴。")
     : attachmentBlock === "loading"
     ? text("Wait for attachments to finish reading", "请等待附件读取完成")
     : attachmentBlock === "error"
     ? text("Remove or replace the failed attachment", "请移除或重新添加失败的附件")
+    : voiceActive
+    ? text("Stop recording and send", "停止录音并发送")
     : text("Send message", "发送消息");
 
   /* ---- Render -------------------------------------------------------- */
@@ -826,8 +844,8 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
 
         {/* Voice input: mic in the bottom-left corner, live level strip
             before send in the bottom-right. */}
-        {!fnFormActive ? <MicButton state={voice.state} onToggle={voice.toggle} /> : null}
-        {!fnFormActive ? <VoiceStrip state={voice.state} levels={voice.levels} /> : null}
+        {!fnFormActive ? <MicButton state={voice.state} onToggle={voice.toggle} sending={voice.sending} /> : null}
+        {!fnFormActive ? <VoiceStrip state={voice.state} levels={voice.levels} sending={voice.sending} /> : null}
 
         {/* Chat and function-form actions stay independent of decision cards. */}
         <button
@@ -884,7 +902,12 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
       </div>{/* /.composerStack */}
       {touchPhone ? null : (
         <TuckRow store={tuck.store} enabled={tuck.enabled} side="below">
-          <div ref={controlsRowRef} className={`${styles.controlsRow} composer-bottom-row`}>
+          <div
+            ref={controlsRowRef}
+            className={`${styles.controlsRow} composer-bottom-row`}
+            data-settling={!composerSettled ? "" : undefined}
+            style={!composerSettled ? { opacity: 0, pointerEvents: "none" } : undefined}
+          >
             {controlsCluster}
           </div>
         </TuckRow>

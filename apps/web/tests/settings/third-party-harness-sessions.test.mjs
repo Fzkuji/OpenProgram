@@ -90,9 +90,16 @@ function serve() {
   };
 }
 
+const activeViews = new Set();
+async function mountSection() {
+  const view = await render(h(ThirdPartyHarnessesSection));
+  activeViews.add(view);
+  return view;
+}
+
 async function open() {
   serve();
-  const view = await render(h(ThirdPartyHarnessesSection));
+  const view = await mountSection();
   await settle(view);
   assert.equal(button(view.container, "Clients").getAttribute("aria-pressed"), "true");
   assert.equal(view.container.querySelector(".sessionTitle"), null);
@@ -105,7 +112,14 @@ const titles = (view) => [...view.container.querySelectorAll(".sessionTitle")].m
 const button = (root, text) => [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === text || b.getAttribute("aria-label") === text);
 const row = (view, title) => [...view.container.querySelectorAll(".session")].find((r) => r.querySelector(".sessionTitle")?.textContent === title);
 
-afterEach(() => { document.body.innerHTML = ""; invalidateAllSettings(); });
+afterEach(async () => {
+  for (const view of activeViews) {
+    try { await view.unmount(); } catch {}
+  }
+  activeViews.clear();
+  document.body.innerHTML = "";
+  invalidateAllSettings();
+});
 
 test("sessions are grouped by folder, the newest open; a running one can't be moved, and says why", async () => {
   const view = await open();
@@ -116,7 +130,7 @@ test("sessions are grouped by folder, the newest open; a running one can't be mo
 
   const running = row(view, "still running");
   assert.equal(button(running, "Move to Trash").disabled, true);
-  assert.match(running.querySelector(".actions [data-tip]:last-child").getAttribute("data-tip"), /Still running in Terminal/);
+  assert.match(button(running, "Move to Trash").closest("[data-tip]").getAttribute("data-tip"), /Still running in Terminal/);
   assert.equal(button(row(view, "fix the login"), "Move to Trash").disabled, false);
 
   await view.act(async () => { folders[1].click(); await settle(view); });
@@ -170,7 +184,7 @@ async function openTrash() {
   store.trash = [structuredClone(trashed)];
   invalidateAllSettings();
   await view.unmount();
-  const again = await render(h(ThirdPartyHarnessesSection));
+  const again = await mountSection();
   await settle(again);
   await again.act(async () => { button(again.container, "Sessions and Usage").click(); await settle(again); });
   const tab = [...again.container.querySelectorAll("[role=tab]")].find((t) => t.textContent.startsWith("Trash"));

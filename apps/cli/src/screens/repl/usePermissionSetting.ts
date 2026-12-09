@@ -27,6 +27,17 @@ export function usePermissionSetting(
     if (!sessionId) { setMode('bypass'); return; }
     const read = () => client.send({ action: 'set_permission', session_id: sessionId });
     const unsubscribe = client.on((event) => {
+      if (event.type === 'session_loaded' && event.data.id === sessionId) {
+        const loadedMode = event.data.permission_mode ?? event.data.settings?.permission_mode;
+        const loadedVer = event.data.permission_version;
+        if (typeof loadedVer === 'number' && loadedVer >= (version.current ?? 0)) {
+          version.current = loadedVer;
+        }
+        if (loadedMode) {
+          draft.current = false;
+          setMode(loadedMode);
+        }
+      }
       if (event.type === 'chat_ack' && event.data.session_id === sessionId) read();
       if (event.type !== 'permission_changed' || event.data.session_id !== sessionId) return;
       const value = event.data;

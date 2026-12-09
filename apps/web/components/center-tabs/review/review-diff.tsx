@@ -302,10 +302,10 @@ function NoteCard({ agent = false, title, severity, body, actions }: {
   return (
     <div className={styles.card} data-note={agent ? "finding" : "comment"} data-severity={severity}>
       <span className={agent ? styles.avatarAgent : styles.avatar} aria-hidden="true">{agent ? "✦" : title.slice(0, 1)}</span>
-      <div className={styles.cardMain}>
+      <div className="min-w-0 flex-1">
         <div className={styles.cardTitle}>{title}</div>
         <div className={styles.cardBody}>{body}</div>
-        <div className={styles.cardActions}>{actions}</div>
+        <div className="mt-1.5 flex justify-end gap-1">{actions}</div>
       </div>
     </div>
   );
@@ -352,7 +352,7 @@ function CommentForm({ initial, value, onChange, submitLabel, onCancel, onSubmit
         placeholder={text("Comment for the agent", "给 agent 的评论")}
         aria-label={text("Comment on this line", "评论这一行")}
       />
-      <div className={styles.commentActions}>
+      <div className="flex justify-end gap-1.5">
         <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
           {text("Cancel", "取消")}
         </Button>

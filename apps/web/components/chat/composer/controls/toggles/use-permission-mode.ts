@@ -15,7 +15,19 @@ import { branchTarget } from "@/lib/agents/branch-target";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionScope } from "@/lib/session-store/session-scope";
 import { permissionSnapshotPatch } from "@/lib/session-store/permission-state";
+import {
+  clearSeededPermissionLoaded,
+  getAntigravityPreset,
+  isSessionPermissionSeeded,
+  readSessionUiSnapshot,
+  seedAntigravityPreset,
+  seedSessionPermissionLoaded,
+  subscribeAntigravityPreset,
+  writeSessionUiSnapshot,
+} from "@/lib/session-store/session-ui-snapshot";
 import { useTranslation } from "@/lib/i18n";
+
+export { clearSeededPermissionLoaded, seedAntigravityPreset, seedSessionPermissionLoaded };
 import { harnessOf } from "@/lib/models/harnesses";
 import { useSessionAgentSettings } from "../../state/use-session-agent-settings";
 
@@ -27,6 +39,7 @@ export interface PermissionModeOption {
   label: string;
   key?: string;   // 数字快捷键提示
   description?: string;
+  tag?: string;
   /** The mode a session starts in (DEFAULT_MODE) — the menu tags it "Default". */
   isDefault?: boolean;
 }
@@ -36,7 +49,7 @@ export interface PermissionModeOption {
 // valid for stored conversations, so it is listed only while it is current.
 const MODE_LABELS: {
   value: PermissionMode; en: string; zh: string; key?: string;
-  enDesc?: string; zhDesc?: string;
+  enDesc?: string; zhDesc?: string; tag?: string;
 }[] = [
   {
     value: "auto", en: "Auto", zh: "Auto", key: "1",
@@ -134,16 +147,50 @@ const ASK_OR_RUN_LABELS: typeof MODE_LABELS = [
   },
 ];
 
-// Antigravity's: its own permission setting applies to every conversation (the app's,
+// Antigravity's: its own permission setting applies to execution (the app's,
 // or agy's settings.json when a turn runs headless in agy), and a message from here
-// cannot change it (runtime/harnesses/antigravity/).
-const APP_SETTING_LABELS: typeof MODE_LABELS = [
-  {
-    value: "bypass", en: "As set in Antigravity", zh: "按 Antigravity 的设置", key: "1",
-    enDesc: "Antigravity's own permission setting applies",
-    zhDesc: "使用 Antigravity 自己的权限设置",
-  },
-];
+// cannot change it (runtime/harnesses/antigravity/); Plan stays selectable per session.
+const ANTIGRAVITY_PRESET_NAMES: Record<string, string> = {
+  request_review: "Request Review",
+  default: "Default",
+  auto: "Auto",
+  turbo: "Turbo",
+};
+
+function antigravityLabels(preset: string | null): typeof MODE_LABELS {
+  const name = preset
+    ? (ANTIGRAVITY_PRESET_NAMES[preset] ?? preset.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()))
+    : null;
+  const bypassRow: (typeof MODE_LABELS)[number] = name
+    ? {
+        value: "bypass",
+        en: name,
+        zh: name,
+        tag: "Antigravity",
+        key: "1",
+        enDesc: "Change in Antigravity",
+        zhDesc: "在 Antigravity 中修改",
+      }
+    : {
+        value: "bypass",
+        en: "As set in Antigravity",
+        zh: "按 Antigravity 的设置",
+        key: "1",
+        enDesc: "Uses Antigravity's permission setting",
+        zhDesc: "使用 Antigravity 的权限设置",
+      };
+  return [
+    bypassRow,
+    {
+      value: "plan",
+      en: "Plan",
+      zh: "Plan",
+      key: "2",
+      enDesc: "Plans without making changes",
+      zhDesc: "只做计划，不做修改",
+    },
+  ];
+}
 
 /** The outside agents whose only modes are running every tool or asking before each. */
 const ASK_OR_RUN = new Set(["deepseek-harness", "gemini-cli", "hermes", "cursor"]);
@@ -160,9 +207,9 @@ const CURSOR_LABELS: typeof MODE_LABELS = [
 ];
 
 /** The modes a conversation's engine offers, named for what it does with each. */
-function labelsFor(harness: string | null): typeof MODE_LABELS {
+function labelsFor(harness: string | null, externalPreset: string | null): typeof MODE_LABELS {
   if (harness === "claude-code") return CLAUDE_CODE_LABELS;
-  if (harness === "antigravity") return APP_SETTING_LABELS;
+  if (harness === "antigravity") return antigravityLabels(externalPreset);
   if (harness === "cursor") return CURSOR_LABELS;
   if (harness && ASK_OR_RUN.has(harness)) return ASK_OR_RUN_LABELS;
   return harness ? HARNESS_LABELS : MODE_LABELS;
@@ -170,7 +217,7 @@ function labelsFor(harness: string | null): typeof MODE_LABELS {
 
 /** A stored mode as the engine's own menu shows it. */
 function shownMode(harness: string | null, stored: PermissionMode): PermissionMode {
-  if (harness === "antigravity") return "bypass";
+  if (harness === "antigravity") return stored === "plan" ? "plan" : "bypass";
   if (harness && ASK_OR_RUN.has(harness)) return stored === "bypass" ? "bypass" : "ask";
   if (harness && harness !== "claude-code" && stored === "plan") return "ask";
   return stored;
@@ -187,6 +234,7 @@ export interface PermissionModeHook {
   menuOpen: boolean;
   setMenuOpen: (v: boolean | ((prev: boolean) => boolean)) => void;
   set: (m: PermissionMode) => void;
+  refresh: () => void;
 }
 
 export function usePermissionMode(): PermissionModeHook {
@@ -197,6 +245,7 @@ export function usePermissionMode(): PermissionModeHook {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [defaultMode, setDefaultMode] = useState<PermissionMode>(DEFAULT_MODE);
+  const [externalPreset, setExternalPreset] = useState<string | null>(() => getAntigravityPreset());
   const generation = useRef(0);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -205,36 +254,75 @@ export function usePermissionMode(): PermissionModeHook {
   const [menuOpen, setMenuOpen] = useState(false);
   const chat = useSessionAgentSettings().chat;
   const harnessId = chat?.harness ?? harnessOf(chat?.provider) ?? null;
+  const isAntigravity = harnessId === "antigravity";
   const inHarness = !!harnessId;
+  const snapshotMode = sid ? readSessionUiSnapshot(sid)?.permission_mode : null;
+  const validSnapshotMode = snapshotMode && VALID_MODES.has(snapshotMode as PermissionMode)
+    ? (snapshotMode as PermissionMode)
+    : null;
   const stored = (
     settings.effective_permission
     || settings.permission_mode
+    || validSnapshotMode
     || defaultMode
   ) as PermissionMode;
   const mode: PermissionMode = shownMode(harnessId, stored);
-  const options: PermissionModeOption[] = labelsFor(harnessId)
+  const options: PermissionModeOption[] = labelsFor(harnessId, isAntigravity ? externalPreset : null)
     .filter((m) => inHarness || m.value !== "acceptEdits" || mode === "acceptEdits")
     .map((m) => ({
       value: m.value,
       label: text(m.en, m.zh),
       key: m.key,
       description: m.enDesc ? text(m.enDesc, m.zhDesc ?? m.enDesc) : undefined,
+      tag: m.tag,
       isDefault: m.value === DEFAULT_MODE,
     }));
-  const apply = useCallback((data: { mode?: unknown; version?: unknown } | null) => {
+  const applyPreset = useCallback((data: { external_permission_preset?: unknown } | null) => {
+    if (data && "external_permission_preset" in data) {
+      const next = typeof data.external_permission_preset === "string" && data.external_permission_preset
+        ? data.external_permission_preset
+        : null;
+      seedAntigravityPreset(next);
+    }
+  }, []);
+  useEffect(() => subscribeAntigravityPreset(setExternalPreset), []);
+  const apply = useCallback((data: { mode?: unknown; version?: unknown; external_permission_preset?: unknown } | null) => {
     if (!data) return;
+    applyPreset(data);
     const patch = permissionSnapshotPatch(settingsRef.current, data);
     if (patch) setComposerSettings(patch);
-  }, [setComposerSettings]);
+    if (sid && typeof data.mode === "string" && VALID_MODES.has(data.mode as PermissionMode)) {
+      writeSessionUiSnapshot(sid, {
+        permission_mode: data.mode,
+        ...(typeof data.external_permission_preset === "string"
+          ? { external_permission_preset: data.external_permission_preset }
+          : {}),
+      });
+    }
+  }, [sid, setComposerSettings, applyPreset]);
   useEffect(() => {
     let active = true;
     generation.current += 1;
     setError(null);
     setPending(false);
-    void wsRequest<{ mode?: unknown; version?: unknown; error?: string; default_mode?: string }>(
-      "set_permission", { session_id: sid, ...branchTarget(branchId) }, "permission_changed", { requestId: true },
+    const cachedPreset = getAntigravityPreset();
+    if (isAntigravity) setExternalPreset(cachedPreset);
+    if (!sid) return () => { active = false; };
+    if (
+      isSessionPermissionSeeded(sid, branchId)
+      && settingsRef.current.permission_version !== undefined
+      && (!isAntigravity || cachedPreset !== null)
+    ) {
+      return () => { active = false; };
+    }
+    const payload = isAntigravity
+      ? { session_id: sid, ...branchTarget(branchId), harness: "antigravity" }
+      : { session_id: sid, ...branchTarget(branchId) };
+    void wsRequest<{ mode?: unknown; version?: unknown; error?: string; default_mode?: string; external_permission_preset?: unknown }>(
+      "set_permission", payload, "permission_changed", { requestId: true },
     ).then((data) => {
       if (!active) return;
+      applyPreset(data);
       if (data && !data.error) apply(data);
       else if (typeof data?.default_mode === "string" && VALID_MODES.has(data.default_mode as PermissionMode)) {
         const next = data.default_mode as PermissionMode;
@@ -242,7 +330,21 @@ export function usePermissionMode(): PermissionModeHook {
       }
     });
     return () => { active = false; };
-  }, [sid, branchId, apply]);
+  }, [sid, branchId, isAntigravity, apply, applyPreset]);
+  const refresh = useCallback(() => {
+    if (!isAntigravity || pending) return;
+    const operationGeneration = generation.current;
+    void wsRequest<{ mode?: unknown; version?: unknown; error?: string; external_permission_preset?: unknown }>(
+      "set_permission",
+      { session_id: sid, ...branchTarget(branchId), harness: "antigravity", refresh: true },
+      "permission_changed",
+      { requestId: true },
+    ).then((data) => {
+      if (operationGeneration !== generation.current) return;
+      applyPreset(data);
+      if (data && !data.error) apply(data);
+    });
+  }, [isAntigravity, pending, sid, branchId, apply, applyPreset]);
   const set = useCallback((m: PermissionMode) => {
     if (pending) return;
     setError(null);
@@ -252,7 +354,7 @@ export function usePermissionMode(): PermissionModeHook {
     void (async () => {
       // A confirmed version is sufficient for the atomic update. Send it now,
       // without delaying the change behind another settings read.
-      const current = expectedVersion !== undefined ? { version: expectedVersion } : await wsRequest<{ mode?: unknown; version?: number; error?: string }>(
+      const current = expectedVersion !== undefined ? { version: expectedVersion } : await wsRequest<{ mode?: unknown; version?: number; error?: string; external_permission_preset?: unknown }>(
         "set_permission", { session_id: sid, ...branchTarget(branchId) }, "permission_changed", { requestId: true },
       );
       if (operationGeneration !== generation.current) return;
@@ -264,12 +366,15 @@ export function usePermissionMode(): PermissionModeHook {
         setError(text("Could not read permission settings. Reconnect and retry.", "无法读取权限设置，请重新连接后重试。"));
         return;
       }
-      const result = await wsRequest<{ mode?: unknown; version?: unknown; error?: string }>(
+      const result = await wsRequest<{ mode?: unknown; version?: unknown; error?: string; external_permission_preset?: unknown }>(
         "set_permission", { session_id: sid, ...branchTarget(branchId), mode: m, expected_version: expectedVersion ?? current.version },
         "permission_changed", { requestId: true },
       );
       if (operationGeneration !== generation.current) return;
       apply(result ?? current);
+      if (sid && result && !result.error) {
+        writeSessionUiSnapshot(sid, { permission_mode: m });
+      }
       if (!result || result.error) setError(result?.error === "permission_version_conflict"
         ? text("Another window changed permissions; check the current mode and retry.", "另一个窗口已更改权限，请检查当前模式后重试。")
         : text("Permission update was not confirmed. Reconnect and retry.", "权限更新尚未确认，请重新连接后重试。"));
@@ -277,5 +382,5 @@ export function usePermissionMode(): PermissionModeHook {
       if (operationGeneration === generation.current) setPending(false);
     });
   }, [pending, sid, branchId, setComposerSettings, apply, text]);
-  return { mode, options, menuOpen, setMenuOpen, set, pending, error };
+  return { mode, options, menuOpen, setMenuOpen, set, pending, error, refresh };
 }

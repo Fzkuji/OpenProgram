@@ -104,7 +104,7 @@ export function ManualDeviceDialog({ machine, onClose }: { machine: MachineInfo 
               {draft.editing ? text(`Edit "${editingName}"`, `编辑“${editingName}”`) : text("Set up a device by hand", "手动设置设备")}
             </DialogTitle>
           </DialogHeader>
-          <div className={styles.authForm}>
+          <div className="grid grid-cols-2 max-[760px]:grid-cols-1 gap-3 p-4">
             <label className={styles.authField}>
               {draft.editing ? text("ID", "ID") : text("ID (optional)", "ID（可选）")}
               <HoverTip label={draft.editing

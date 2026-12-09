@@ -1291,7 +1291,10 @@ async function checkFullUpdateFallback(directory) {
   await handoff.check({ force: true });
   await handoff.download();
   await handoff.install();
-  assert.deepEqual(applied, [{ versionId: "20261201T120000Z-abcdef123456" }]);
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].versionId, "20261201T120000Z-abcdef123456");
+  assert.equal(applied[0].applyHeld, true);
+  assert.equal(typeof applied[0].onProgress, "function");
 }
 
 async function checkChannel(directory) {
@@ -1610,6 +1613,115 @@ async function checkChannel(directory) {
     ]);
   } finally {
     fs.rmSync(progressDir, { recursive: true, force: true });
+  }
+  // Per-channel channelSequences: seeing Preview seq 60 never blocks Stable seq 42, while
+  // concurrent install() calls coalesce, check() skips during download, and prepared state survives 404/errors + startup hydration.
+  {
+    const robustDir = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-update-robust-"));
+    try {
+      const robustPath = path.join(robustDir, "update-state.json");
+      const preview = { ...channel, pointer: "latest", sequence: 60, announce: false, notes: "daily sync" };
+      const channelFiles = {
+        "channel.json": Buffer.from(JSON.stringify(seal(channel), null, 1)),
+        "latest.json": Buffer.from(JSON.stringify(seal(preview), null, 1)),
+      };
+      let failChecks = false;
+      let missingChannel = false;
+      let checkCalls = 0;
+      const robustFetch = async (requestUrl, options) => {
+        const name = requestUrl.split("/").pop();
+        if (requestUrl.includes("/download/updates/")) {
+          checkCalls += 1;
+          if (failChecks) throw new TypeError("offline");
+          if (missingChannel) return new Response("", { status: 404 });
+          if (channelFiles[name]) return new Response(channelFiles[name]);
+        }
+        return githubStandIn(releaseWith("1.0.0", [])).fetchImpl(requestUrl, options);
+      };
+      const baseRunning = { sequence: 30, shell_compat: 1, shellCompat: { min: 1, max: 1 } };
+      let installRuns = 0;
+      let releaseInstall;
+      const installGate = new Promise((resolve) => { releaseInstall = resolve; });
+      const svc = make(robustFetch, {
+        statePath: robustPath,
+        readRunningBuild: () => baseRunning,
+        prepareVersionUpdate: async () => ({
+          ok: true, outcome: "prepared", prepared: true, applied: false,
+          result: { outcome: "prepared", version: "held-ver-1" },
+        }),
+        applyVersionUpdate: async () => {
+          installRuns += 1;
+          await installGate;
+          return { ok: true, outcome: "activated", applied: true };
+        },
+        relaunchApp: () => {},
+      });
+      await svc.setUpdateChannel("preview");
+      assert.equal(readStateFile(robustPath).channelSequences.preview, 60);
+      const backToStable = await svc.setUpdateChannel("stable");
+      assert.equal(backToStable.status, "available", "Preview seq 60 must not block Stable seq 42");
+      assert.equal(readStateFile(robustPath).channelSequences.stable, 42);
+
+      // Prepare update, then verify check() preserves ready state on transient errors & 404.
+      await svc.download();
+      assert.equal(svc.getState().status, "ready");
+      failChecks = true;
+      const onError = await svc.check({ force: true });
+      assert.equal(onError.status, "ready");
+      assert.equal(onError.readyVersion, "1.0.1");
+      failChecks = false;
+      missingChannel = true;
+      const on404 = await svc.check({ force: true });
+      assert.equal(on404.status, "ready");
+      assert.equal(on404.readyVersion, "1.0.1");
+      missingChannel = false;
+
+      // Startup hydration restores readyVersion from readPreparedUpdate.
+      const hydrated = make(robustFetch, {
+        statePath: robustPath,
+        readRunningBuild: () => baseRunning,
+        readPreparedUpdate: () => ({ version: "1.0.1", kind: "version", versionId: "held-ver-1" }),
+        applyVersionUpdate: async () => {
+          installRuns += 1;
+          await installGate;
+          return { ok: true, outcome: "activated", applied: true };
+        },
+        relaunchApp: () => {},
+      });
+      assert.equal(hydrated.getState().status, "ready");
+      assert.equal(hydrated.getState().readyVersion, "1.0.1");
+
+      // Concurrent install() coalesces, and check() returns state immediately while installing.
+      const p1 = hydrated.install();
+      const p2 = hydrated.install();
+      const callsBefore = checkCalls;
+      assert.equal((await hydrated.check()).status, "installing");
+      assert.equal(checkCalls, callsBefore, "check() skips network work while install is running");
+      releaseInstall();
+      await Promise.all([p1, p2]);
+      assert.equal(installRuns, 1, "concurrent install() calls share a single installPromise");
+
+      // check() skips network work while download() is active.
+      let releaseDownload;
+      const downloadGate = new Promise((resolve) => { releaseDownload = resolve; });
+      const dlSvc = make(robustFetch, {
+        statePath: path.join(robustDir, "dl-state.json"),
+        readRunningBuild: () => baseRunning,
+        prepareVersionUpdate: async () => {
+          await downloadGate;
+          return { ok: true, outcome: "prepared", prepared: true, applied: false };
+        },
+      });
+      await dlSvc.check({ force: true });
+      const dlPromise = dlSvc.download();
+      const callsBeforeCheck = checkCalls;
+      assert.equal((await dlSvc.check()).status, "downloading");
+      assert.equal(checkCalls, callsBeforeCheck, "check() skips network work while download is running");
+      releaseDownload();
+      await dlPromise;
+    } finally {
+      fs.rmSync(robustDir, { recursive: true, force: true });
+    }
   }
 }
 

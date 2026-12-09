@@ -59,12 +59,12 @@ export function ConnectionBanner() {
         alignItems: "center",
         gap: 8,
         padding: "6px 12px",
-        borderRadius: 999,
+        borderRadius: "var(--radius-full)",
         background: "var(--bg-surface, var(--surface))",
         border: "1px solid var(--border)",
         color: "var(--text-primary)",
-        boxShadow: "var(--shadow-md, 0 4px 16px rgba(0, 0, 0, 0.16))",
-        fontSize: "var(--fs-xs, 12px)",
+        boxShadow: "var(--shadow-popover)",
+        fontSize: "var(--fs-xs)",
         lineHeight: 1.2,
         whiteSpace: "nowrap",
       }}
@@ -74,8 +74,8 @@ export function ConnectionBanner() {
         style={{
           width: 7,
           height: 7,
-          borderRadius: "999px",
-          background: "var(--warning, #d97706)",
+          borderRadius: "var(--radius-full)",
+          background: "var(--accent-yellow)",
           flex: "0 0 auto",
         }}
       />
@@ -93,7 +93,7 @@ export function ConnectionBanner() {
           alignItems: "center",
           gap: 4,
           padding: "2px 8px",
-          borderRadius: 999,
+          borderRadius: "var(--radius-full)",
           border: "1px solid var(--border)",
           background: "transparent",
           color: "var(--text-primary)",
@@ -101,7 +101,7 @@ export function ConnectionBanner() {
           cursor: "pointer",
         }}
       >
-        <RefreshCw size={11} aria-hidden="true" />
+        <RefreshCw size={12} aria-hidden="true" />
         <span>{text("Retry", "立即重连")}</span>
       </button>
     </div>

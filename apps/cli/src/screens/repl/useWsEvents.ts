@@ -15,7 +15,7 @@ import {
   JobResourceView,
   JobRow,
 } from '../../ws/client.js';
-import { Turn } from '../../components/Turn.js';
+import { Turn, type TurnBlock } from '../../components/Turn.js';
 import { trimHistoryFile } from '../../utils/history.js';
 import { randomLocalId, renderModel, stripProviderPrefix } from './helpers.js';
 import { handleChatResponse, offSelectedBranch, selectBranch } from './wsHandlers/handleChatResponse.js';
@@ -41,6 +41,91 @@ import type {
 } from './types.js';
 import { PERMISSION_MODES } from './types.js';
 import { formatJobResourceMessage } from '../../commands/jobResource.js';
+
+export interface LoadedBlock {
+  type?: string;
+  text?: string;
+  tool?: string;
+  tool_call_id?: string;
+  input?: unknown;
+  result?: string | null;
+  is_error?: boolean;
+  outcome?: string | null;
+  full_output?: { total_lines?: number | null } | null;
+}
+
+export interface LoadedMessage {
+  role?: string;
+  content?: string;
+  thinking?: string | null;
+  blocks?: LoadedBlock[];
+}
+
+function serializeLoadedInput(input: unknown): string | undefined {
+  if (typeof input === 'string') return input || undefined;
+  if (input && typeof input === 'object') {
+    try {
+      return JSON.stringify(input);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Hydrate `session_loaded.messages` including thinking & tool blocks when present. */
+export function hydrateLoadedMessages(
+  sessionId: string | undefined,
+  messages: LoadedMessage[] | undefined,
+): Turn[] {
+  const turns: Turn[] = [];
+  (messages ?? []).forEach((m, i) => {
+    if (!m.role) return;
+    const role = (
+      m.role === 'assistant' ? 'assistant' : m.role === 'user' ? 'user' : 'system'
+    ) as 'assistant' | 'user' | 'system';
+    const turnId = `loaded-${sessionId ?? 's'}-${i}`;
+    const blocks: TurnBlock[] = [];
+
+    if (Array.isArray(m.blocks) && m.blocks.length > 0) {
+      m.blocks.forEach((b, idx) => {
+        if (b.type === 'thinking' && typeof b.text === 'string' && b.text) {
+          blocks.push({ kind: 'thinking', text: b.text });
+        } else if (b.type === 'text' && typeof b.text === 'string' && b.text) {
+          blocks.push({ kind: 'text', text: b.text });
+        } else if (b.type === 'tool' && typeof b.tool === 'string' && b.tool) {
+          const isErr =
+            Boolean(b.is_error) || b.outcome === 'unknown' || b.outcome === 'not_started';
+          const totalLines = b.full_output?.total_lines;
+          blocks.push({
+            kind: 'tool',
+            call: {
+              id: `${turnId}-t${idx}`,
+              ...(b.tool_call_id ? { callId: b.tool_call_id } : {}),
+              tool: b.tool,
+              input: serializeLoadedInput(b.input),
+              result: typeof b.result === 'string' ? b.result : undefined,
+              status: isErr ? 'error' : 'done',
+              ...(typeof totalLines === 'number' ? { totalLines } : {}),
+            },
+          });
+        }
+      });
+    } else if (role === 'assistant' && typeof m.thinking === 'string' && m.thinking) {
+      blocks.push({ kind: 'thinking', text: m.thinking });
+      if (m.content) blocks.push({ kind: 'text', text: m.content });
+    }
+
+    if (!m.content && blocks.length === 0) return;
+    turns.push({
+      id: turnId,
+      role,
+      text: m.content ?? '',
+      ...(blocks.length > 0 ? { blocks } : {}),
+    });
+  });
+  return turns;
+}
 
 export interface WsEventsCtx {
   client: BackendClient;
@@ -509,7 +594,7 @@ export function useWsEvents(ctx: WsEventsCtx): void {
         const data = ev.data as {
           id?: string;
           title?: string;
-          messages?: Array<{ role?: string; content?: string }>;
+          messages?: LoadedMessage[];
           provider_info?: { model?: string };
           settings?: {
             thinking_effort?: ThinkingEffort | null;
@@ -544,17 +629,7 @@ export function useWsEvents(ctx: WsEventsCtx): void {
           c.setThinkingEffort(effort);
         }
 
-        const turns = (data.messages ?? [])
-          .filter((m) => m.role && m.content)
-          .map((m, i) => ({
-            id: `loaded-${data.id}-${i}`,
-            role: (m.role === 'assistant' ? 'assistant' : m.role === 'user' ? 'user' : 'system') as
-              | 'assistant'
-              | 'user'
-              | 'system',
-            text: m.content ?? '',
-          }));
-        c.setCommitted(turns);
+        c.setCommitted(hydrateLoadedMessages(data.id, data.messages));
         c.setStreaming(null);
       } else if (ev.type === 'model_switched') {
         if (ev.data?.model) c.setModel(ev.data.model);

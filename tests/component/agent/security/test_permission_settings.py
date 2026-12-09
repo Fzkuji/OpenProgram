@@ -162,3 +162,79 @@ def test_spawn_snapshot_of_a_web_owner_is_valid_job_input(permissions, monkeypat
     assert snapshot == {"mode": "ask", "rules": {"allow": ["bash(git status)"], "deny": [], "ask": []}}
     turn = JobAgentInputV1.from_job(child, permission_snapshot=snapshot).to_turn_request()
     assert turn.permission_rules == PermissionRules(allow=["bash(git status)"])
+
+
+def test_antigravity_external_permission_preset_in_set_permission(permissions, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.permissions import handle_set_permission
+    from openprogram.runtime.harnesses.antigravity import client
+
+    db, actor = permissions
+    db.create_session("ag-app", "main", permission_mode="bypass", harness="antigravity")
+    db.create_session(
+        "ag-agy", "main", permission_mode="bypass", harness="antigravity",
+        harness_threads={"antigravity-harness": {"main": {"thread_id": "t1", "via": "agy"}}},
+    )
+    refresh_calls = []
+
+    def fake_preset(*, refresh: bool = False):
+        refresh_calls.append(refresh)
+        return "AGENT_PERMISSION_PRESET_TURBO"
+
+    monkeypatch.setattr("openprogram.interfaces.server.server._broadcast", lambda frame: None)
+    monkeypatch.setattr(client, "permission_preset", fake_preset)
+
+    class WS:
+        scope = {"state": {"authority": {**actor}}}
+        def __init__(self):
+            self.frames = []
+        async def send_text(self, value):
+            self.frames.append(json.loads(value))
+
+    ws = WS()
+    asyncio.run(handle_set_permission(ws, {"session_id": "one", "request_id": "r1"}))
+    assert "external_permission_preset" not in ws.frames[-1]["data"]
+    assert refresh_calls == []
+
+    asyncio.run(handle_set_permission(ws, {"session_id": "ag-app", "request_id": "r2"}))
+    assert ws.frames[-1]["data"]["external_permission_preset"] == "turbo"
+    assert refresh_calls == [False]
+
+    asyncio.run(handle_set_permission(ws, {"session_id": "ag-app", "request_id": "r2b", "refresh": True}))
+    assert ws.frames[-1]["data"]["external_permission_preset"] == "turbo"
+    assert refresh_calls == [False, True]
+
+    asyncio.run(handle_set_permission(ws, {"session_id": "ag-agy", "request_id": "r3"}))
+    assert ws.frames[-1]["data"]["external_permission_preset"] is None
+
+    asyncio.run(handle_set_permission(ws, {"session_id": "unsent-ag", "harness": "antigravity", "request_id": "r4"}))
+    assert ws.frames[-1]["data"]["error"] == "session_not_found"
+    assert ws.frames[-1]["data"]["external_permission_preset"] == "turbo"
+    assert refresh_calls == [False, True, False]
+
+
+def test_config_cache_and_session_extra_fields(tmp_path, monkeypatch):
+    from openprogram.state import config as cfg_mod
+    from openprogram.state.store.session.session_store import SessionStore
+
+    cfg_path = tmp_path / "config.json"
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: cfg_path)
+    cfg_mod.clear_config_cache()
+
+    assert cfg_mod.read_config() == {}
+    cfg_mod.write_config({"alpha": 1, "nested": {"k": "v"}})
+    d1 = cfg_mod.read_config()
+    d1["nested"]["k"] = "mutated"
+    d2 = cfg_mod.read_config()
+    assert d2 == {"alpha": 1, "nested": {"k": "v"}}
+    assert cfg_mod.read_config_value("alpha") == 1
+
+    cfg_mod.update_config(lambda c: c.__setitem__("beta", 2))
+    assert cfg_mod.read_config()["beta"] == 2
+    cfg_mod.clear_config_cache()
+
+    store = SessionStore(tmp_path / "sessions")
+    store.create_session("s-extra", "main", harness="antigravity", harness_agent="default")
+    row = store.get_session("s-extra")
+    assert row["harness"] == "antigravity"
+    assert row["harness_agent"] == "default"
+    assert row["extra_meta"]["harness"] == "antigravity"

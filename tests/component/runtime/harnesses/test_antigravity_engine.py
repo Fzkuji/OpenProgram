@@ -189,3 +189,86 @@ def test_a_synced_conversations_model_starts_on_the_one_the_app_offers_for_it():
     assert _starting_model("gemini-3.1-flash-lite-preview") == "flash_lite"
     assert _starting_model("gemini-4-argon") is None
     assert _starting_model(None) is None
+
+
+def test_permission_preset_does_not_launch_closed_app(monkeypatch):
+    from openprogram.runtime.harnesses.antigravity import client
+    client.clear_hub_cache()
+    client.clear_permission_preset_cache()
+    monkeypatch.setattr(client, "hub", lambda app_home=None: None)
+    monkeypatch.setattr(client, "running", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not launch")))
+    assert client.permission_preset() is None
+
+
+def test_hub_discovery_caches_while_pid_alive_and_invalidates_on_death(tmp_path, monkeypatch):
+    from openprogram.runtime.harnesses.antigravity import client
+    client.clear_hub_cache()
+    daemon = tmp_path / "daemon"
+    daemon.mkdir()
+    hub_file = daemon / "hub_1.json"
+    hub_file.write_text(json.dumps({"pid": 12345, "httpPort": 7788, "csrfToken": "tok-a"}), encoding="utf-8")
+
+    alive = True
+    monkeypatch.setattr(client, "_alive", lambda pid: alive and pid == 12345)
+    assert client.hub(tmp_path) == (7788, "tok-a")
+
+    # Cached while pid is alive: overwrite file with a different port and ensure cached value stays until expiry/death.
+    hub_file.write_text(json.dumps({"pid": 12345, "httpPort": 9999, "csrfToken": "tok-b"}), encoding="utf-8")
+    assert client.hub(tmp_path) == (7788, "tok-a")
+
+    # When pid dies, cache invalidates immediately.
+    alive = False
+    assert client.hub(tmp_path) is None
+    client.clear_hub_cache()
+
+
+def test_permission_preset_reads_live_hub_caches_and_handles_errors(monkeypatch):
+    from openprogram.runtime.harnesses.antigravity import client
+    client.clear_permission_preset_cache()
+    calls = 0
+
+    def post(port, token, service, method, body, timeout=60.0):
+        nonlocal calls
+        calls += 1
+        return {"globalPreset": "AGENT_PERMISSION_PRESET_TURBO" if calls == 1 else "AGENT_PERMISSION_PRESET_AUTO"}
+
+    monkeypatch.setattr(client, "hub", lambda app_home=None: (4242, "tok"))
+    monkeypatch.setattr(client, "_post", post)
+    assert client.permission_preset() == "AGENT_PERMISSION_PRESET_TURBO"
+    assert client.permission_preset() == "AGENT_PERMISSION_PRESET_TURBO"
+    assert calls == 1
+    assert client.permission_preset(refresh=True) == "AGENT_PERMISSION_PRESET_AUTO"
+    assert calls == 2
+
+    def fail(*a, **kw):
+        raise client.AntigravityError("down")
+
+    monkeypatch.setattr(client, "_post", fail)
+    assert client.permission_preset(refresh=True) is None
+
+
+def test_normalize_permission_preset():
+    from openprogram.runtime.harnesses.antigravity import client
+    assert client.normalize_permission_preset("AGENT_PERMISSION_PRESET_TURBO") == "turbo"
+    assert client.normalize_permission_preset("AGENT_PERMISSION_PRESET_AUTO") == "auto"
+    assert client.normalize_permission_preset("AGENT_PERMISSION_PRESET_DEFAULT") == "default"
+    assert client.normalize_permission_preset("AGENT_PERMISSION_PRESET_REQUEST_REVIEW") == "request_review"
+    assert client.normalize_permission_preset("AGENT_PERMISSION_PRESET_UNSPECIFIED") is None
+    assert client.normalize_permission_preset(None) is None
+    assert client.normalize_permission_preset("CUSTOM_MODE") == "custom_mode"
+
+
+def test_plan_mode_prepends_read_only_prefix_on_app_turn(app):
+    app.reply = [{"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Planned."}]
+    plan_req = _request("make a plan")
+    plan_req.permission_mode = "plan"
+    _run(plan_req)
+    assert app.sent[-1][1].startswith("[Plan mode:")
+    assert "make a plan" in app.sent[-1][1]
+
+    app.reply = [{"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Done."}]
+    bypass_req = _request("do work", msg="m2")
+    bypass_req.permission_mode = "bypass"
+    history = [{"id": "m1", "role": "user", "content": "make a plan"}, {"id": "m1_reply", "role": "assistant", "content": "Planned."}]
+    _run(bypass_req, history=history)
+    assert app.sent[-1][1] == "do work"

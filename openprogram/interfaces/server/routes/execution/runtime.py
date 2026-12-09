@@ -21,10 +21,12 @@ import asyncio
 
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server import runtime_management as _rt_mgmt_mod
 from openprogram.runtime.events import emit_ws_frame
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 _log = logging.getLogger(__name__)
+_ORIG_DEFAULT_IS_ENABLED = _rt_mgmt_mod._default_is_enabled
 
 
 def _runtime_build_error_response(exc: Exception, provider: str | None = None):
@@ -135,6 +137,114 @@ def stored_branch_settings(session_id: str | None, shown: dict | None) -> dict |
     if not db.is_created(session_id):
         return None
     return snapshot(shown if shown is not None else (db.get_session(session_id) or {}))
+
+
+def build_agent_settings_payload(
+    _s,
+    *,
+    session_id: str | None = None,
+    conv: dict | None = None,
+    branch_id: str | None = None,
+    init_providers: bool = True,
+) -> dict:
+    """Assemble the ``agent_settings`` payload synchronously for a session or default view."""
+    if init_providers:
+        _s._init_providers()
+
+    chat_session_id = None
+    chat_locked = False
+    if session_id:
+        if conv is None:
+            with _s._sessions_lock:
+                conv = _s._sessions.get(session_id)
+            if conv is None:
+                conv = _s._get_or_create_session(session_id)
+        if conv:
+            rt = conv.get("runtime")
+            if rt:
+                chat_session_id = getattr(rt, "_session_id", None)
+
+    shown = branch_view(session_id, conv, branch_id)
+    if shown is not None:
+        chat_provider, chat_model = _s.runtime_management._resolve_session_provider_model(
+            shown, snapshot=True,
+        )
+    elif conv:
+        chat_provider, chat_model = _s.runtime_management._resolve_session_provider_model(conv)
+    elif _s._user_pinned_provider and _s._user_pinned_model:
+        chat_provider, chat_model = _s._user_pinned_provider, _s._user_pinned_model
+    else:
+        chat_provider, chat_model = _s.runtime_management._last_used_chat_model()
+
+    # Gate on the user-enabled set — the same source the model picker
+    # reads — so a model disabled in Settings is never advertised.
+    from openprogram.runtime.harnesses import is_harness_provider
+    _rm = _s.runtime_management
+    exec_provider = _rm._exec_provider
+    exec_model = _rm._exec_model
+    custom_gate = _rm._default_is_enabled is not _ORIG_DEFAULT_IS_ENABLED
+    if custom_gate:
+        def _is_enabled(provider: str | None, model: str | None) -> bool:
+            return bool(provider) and bool(_rm._default_is_enabled(provider, model))
+    else:
+        need_chat_check = bool(chat_provider) and not is_harness_provider(chat_provider)
+        need_exec_check = bool(exec_provider) and not is_harness_provider(exec_provider)
+        enabled_keys = _rm._enabled_model_keys() if (need_chat_check or need_exec_check) else set()
+
+        def _is_enabled(provider: str | None, model: str | None) -> bool:
+            if not provider:
+                return False
+            if is_harness_provider(provider):
+                return True
+            if not enabled_keys:
+                return False
+            if model:
+                bare = model.split(":", 1)[1] if ":" in model else model
+                return (provider, model) in enabled_keys or (provider, bare) in enabled_keys
+            return any(p == provider for (p, _m) in enabled_keys)
+
+    if not _is_enabled(chat_provider, chat_model):
+        chat_provider, chat_model = None, None
+    if not _is_enabled(exec_provider, exec_model):
+        exec_provider, exec_model = None, None
+
+    from openprogram.interfaces.server.branch_settings import current_branch
+    from openprogram.models.providers.settings.fast import fast_capability
+
+    active_branch_id = current_branch(session_id)
+    settings = stored_branch_settings(session_id, shown)
+    chat_thinking = _s._get_thinking_config_for_model(chat_provider, chat_model)
+    exec_thinking = (
+        chat_thinking
+        if (exec_provider, exec_model) == (chat_provider, chat_model)
+        else _s._get_thinking_config_for_model(exec_provider, exec_model)
+    )
+    chat_fast_cap = fast_capability(chat_provider, chat_model)
+    return {
+        "active_branch_id": active_branch_id,
+        "branch_id": branch_id if shown is not None else active_branch_id,
+        **({"settings": settings} if settings is not None else {}),
+        "chat": {
+            "provider": chat_provider,
+            "model": chat_model,
+            # The engine the branch runs in (None: OpenProgram's own) and its agent choice.
+            "harness": (settings or shown or conv or {}).get("harness"),
+            "harness_agent": (settings or shown or conv or {}).get("harness_agent"),
+            "session_id": chat_session_id,
+            "locked": chat_locked,
+            "thinking": chat_thinking,
+            # 当前模型有无 Fast（service_tier）档——composer 据此
+            # 显隐"高速"开关，与 thinking 显隐同一模式。
+            "fast": chat_fast_cap is not None,
+            "fast_capability": chat_fast_cap,
+        },
+        "exec": {
+            "provider": exec_provider,
+            "model": exec_model,
+            "thinking": exec_thinking,
+        },
+        "available": _s.runtime_management._available_providers,
+    }
 
 
 def register(app):
@@ -352,82 +462,25 @@ def register(app):
         ``settings`` holds the answered branch's stored settings once the
         conversation exists."""
         from openprogram.interfaces.server import server as _s
-        from openprogram.models.listing.listing import (
-            supports_fast as _supports_fast,
-        )
         await asyncio.to_thread(_s._init_providers)
 
-        chat_session_id = None
-        chat_locked = False
-        conv = None
         if session_id:
-            with _s._sessions_lock:
-                conv = _s._sessions.get(session_id)
-            if conv is None:
-                conv = await run_for_conversation(session_id, _s._get_or_create_session, session_id)
-            if conv:
-                rt = conv.get("runtime")
-                if rt:
-                    chat_session_id = getattr(rt, "_session_id", None)
-        # The branch records are read under the conversation's lock: off the loop.
-        shown = await run_for_conversation(session_id, branch_view, session_id, conv, branch_id)
-        # So is the conversation's model pin.
-        if shown is not None:
-            chat_provider, chat_model = await run_for_conversation(session_id, 
-                _s.runtime_management._resolve_session_provider_model, shown, snapshot=True)
-        elif conv:
-            chat_provider, chat_model = await run_for_conversation(session_id, 
-                _s.runtime_management._resolve_session_provider_model, conv)
-        elif _s._user_pinned_provider and _s._user_pinned_model:
-            chat_provider, chat_model = _s._user_pinned_provider, _s._user_pinned_model
+            content = await run_for_conversation(
+                session_id,
+                build_agent_settings_payload,
+                _s,
+                session_id=session_id,
+                branch_id=branch_id,
+                init_providers=False,
+            )
         else:
-            chat_provider, chat_model = _s.runtime_management._last_used_chat_model()
-
-        # Gate on the user-enabled set — the same source the model picker
-        # reads — so a model disabled in Settings is never advertised.
-        _rm = _s.runtime_management
-        if not _rm._default_is_enabled(chat_provider, chat_model):
-            chat_provider, chat_model = None, None
-        exec_provider = _rm._exec_provider
-        exec_model = _rm._exec_model
-        if not _rm._default_is_enabled(exec_provider, exec_model):
-            exec_provider, exec_model = None, None
-
-        from openprogram.models.providers.settings.fast import fast_capability
-
-        from openprogram.interfaces.server.branch_settings import current_branch
-        active_branch_id = await run_for_conversation(session_id, current_branch, session_id)
-        # The answered branch's stored effort, web search and the rest: a
-        # pane rereads after ``agent_settings_changed``, so a write made
-        # elsewhere reaches it without a reload.
-        settings = await run_for_conversation(session_id, stored_branch_settings, session_id, shown)
-        return JSONResponse(content={
-            "active_branch_id": active_branch_id,
-            "branch_id": branch_id if shown is not None else active_branch_id,
-            **({"settings": settings} if settings is not None else {}),
-            "chat": {
-                "provider": chat_provider,
-                "model": chat_model,
-                # The engine the branch runs in (None: OpenProgram's own) and its agent choice.
-                "harness": (settings or shown or conv or {}).get("harness"),
-                "harness_agent": (settings or shown or conv or {}).get("harness_agent"),
-                "session_id": chat_session_id,
-                "locked": chat_locked,
-                "thinking": _s._get_thinking_config_for_model(chat_provider, chat_model),
-                # 当前模型有无 Fast（service_tier）档——composer 据此
-                # 显隐"高速"开关，与 thinking 显隐同一模式。
-                "fast": _supports_fast(chat_provider, chat_model),
-                "fast_capability": fast_capability(chat_provider, chat_model),
-            },
-            "exec": {
-                "provider": exec_provider,
-                "model": exec_model,
-                "thinking": _s._get_thinking_config_for_model(
-                    exec_provider, exec_model,
-                ),
-            },
-            "available": _s.runtime_management._available_providers,
-        })
+            content = build_agent_settings_payload(
+                _s,
+                session_id=None,
+                branch_id=branch_id,
+                init_providers=False,
+            )
+        return JSONResponse(content=content)
 
     @app.post("/api/agent_settings")
     async def set_agent_settings(body: dict = None):

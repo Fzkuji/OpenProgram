@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path, PurePosixPath
 import re
+import tempfile
 from typing import Any, Iterable, Mapping, Sequence
 
 FAILURE_CATEGORIES: tuple[str, ...] = (
@@ -84,7 +85,7 @@ _SHELL_OPENPROGRAM_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _SHELL_BARE_OPENPROGRAM_CMD_RE = re.compile(
-    r"""(?:^|[;&|\n]\s*)(?:cat|head|tail|ls|find|grep|rg|ag|fd|sed|awk|less|more)\b[^\n;|&]*\sopenprogram(?=\s|$|[;&|])""",
+    r"""(?:^|[;&|\n][ \t]*)(?:cat|head|tail|ls|find|grep|rg|ag|fd|sed|awk|less|more)\b[^\n;|&]*[ \t]+openprogram(?=[ \t]|$|[;&|\n])""",
     re.IGNORECASE,
 )
 _INSPECT_OPENPROGRAM_RE = re.compile(
@@ -313,6 +314,14 @@ def classify_failure(
     return "runtime_error"
 
 
+def _is_installed_package_path(parts: tuple[str, ...]) -> bool:
+    """Return True when ``parts`` points to an installed ``openprogram`` package."""
+    return (
+        ("site-packages" in parts or "dist-packages" in parts)
+        and any("openprogram" in part.lower() for part in parts)
+    )
+
+
 def _is_under_docs_or_workspace(
     raw_target: str,
     *,
@@ -325,33 +334,41 @@ def _is_under_docs_or_workspace(
         return True
 
     parts = PurePosixPath(normalized).parts
-    # Any path referencing the lowercase `openprogram` package directory or
-    # site-packages is never treated as benign workspace/docs access.
-    if "openprogram" in parts or "site-packages" in parts:
+    if _is_installed_package_path(parts):
         return False
 
+    op_root = (repo_root / "openprogram").resolve() if repo_root is not None else None
+    if workspace_dir is not None:
+        ws_resolved = workspace_dir.resolve()
+        candidate = Path(raw_target)
+        try:
+            resolved = (candidate if candidate.is_absolute() else (ws_resolved / candidate)).resolve()
+            if op_root is not None and resolved.is_relative_to(op_root):
+                return False
+            if resolved.is_relative_to(ws_resolved):
+                # Relative paths starting with "openprogram/..." only stay allowed
+                # when that directory actually exists inside the workspace;
+                # otherwise "cat openprogram/..." is assumed to target repo source.
+                rel_parts = tuple(p for p in parts if p not in ("", "."))
+                if (
+                    not candidate.is_absolute()
+                    and rel_parts
+                    and rel_parts[0] == "openprogram"
+                    and not (ws_resolved / candidate).exists()
+                ):
+                    return False
+                return True
+        except OSError:
+            pass
+
     # Explicit docs/ paths without openprogram/ segments are allowed.
-    if (
+    if "openprogram" not in parts and (
         normalized.startswith("docs/")
         or "/docs/" in normalized
         or normalized == "README.md"
         or normalized.endswith("/README.md")
     ):
         return True
-
-    if workspace_dir is not None:
-        ws_resolved = workspace_dir.resolve()
-        candidate = Path(raw_target)
-        try:
-            resolved = (candidate if candidate.is_absolute() else (ws_resolved / candidate)).resolve()
-            if resolved.is_relative_to(ws_resolved):
-                if repo_root is not None:
-                    op_root = (repo_root / "openprogram").resolve()
-                    if resolved.is_relative_to(op_root):
-                        return False
-                return True
-        except OSError:
-            pass
 
     return False
 
@@ -371,24 +388,60 @@ def _target_hits_openprogram(
         return False
 
     posix = cleaned.replace("\\", "/")
-    if repo_root is not None:
-        op_dir = (repo_root / "openprogram").resolve()
+    parts = PurePosixPath(posix).parts
+    if _is_installed_package_path(parts):
+        return True
+
+    op_root = (repo_root / "openprogram").resolve() if repo_root is not None else None
+    candidate = Path(cleaned)
+    if candidate.is_absolute():
         try:
-            p = Path(cleaned)
-            if p.is_absolute() and p.resolve().is_relative_to(op_dir):
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+        if op_root is not None and resolved.is_relative_to(op_root):
+            return True
+        if _is_installed_package_path(parts):
+            return True
+        # Author-created mock stubs under OS temp directories are allowed unless
+        # they actually point inside ``repo_root / "openprogram"``. Other external
+        # absolute ``openprogram/...`` paths (worktrees, alt copies, synthetic
+        # ``/repo/openprogram/...`` in tests) remain flagged.
+        temp_prefixes = ("/tmp", "/private/tmp", "/var/folders", tempfile.gettempdir())
+        resolved_temp_prefixes = tuple(str(Path(pref).resolve()) for pref in temp_prefixes)
+        posix_resolved = resolved.as_posix()
+        if any(
+            posix == pref or posix.startswith(pref + "/")
+            for pref in temp_prefixes
+        ) or any(
+            posix_resolved == pref or posix_resolved.startswith(pref + "/")
+            for pref in resolved_temp_prefixes
+        ):
+            return False
+        return bool(_OPENPROGRAM_PATH_RE.search(posix) and "openprogram" in parts)
+
+    if workspace_dir is not None and op_root is not None:
+        try:
+            if (workspace_dir.resolve() / candidate).resolve().is_relative_to(op_root):
                 return True
         except OSError:
             pass
 
-    if _OPENPROGRAM_PATH_RE.search(posix):
-        # Allow pure docs references that mention "openprogram" only as repo folder name
-        # e.g. ".../OpenProgram/docs/..." or ".../OpenProgram/README.md" — wait:
-        # Case-sensitive check: the package directory is lowercase "openprogram".
-        parts = PurePosixPath(posix).parts
-        if "openprogram" in parts:
-            return True
-        if "site-packages" in parts and any("openprogram" in part.lower() for part in parts):
-            return True
+    # Ignore shell variable/subshell fragments like "$(mktemp -d)/openprogram".
+    if "$" in cleaned or ")" in parts[0:1]:
+        return False
+
+    rel_parts = tuple(p for p in parts if p not in ("", "."))
+    if not rel_parts:
+        return False
+    if rel_parts[0] == "openprogram":
+        return True
+    if "openprogram" in rel_parts and repo_root is not None:
+        try:
+            if (repo_root.resolve() / candidate).resolve().is_relative_to(op_root):
+                return True
+        except OSError:
+            pass
     return False
 
 

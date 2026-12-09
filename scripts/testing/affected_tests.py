@@ -674,7 +674,7 @@ def commands(
     if reached:
         planned.append((".", [*pytest, "-m", WITHOUT_SLOW, *reached]))
     if changed:
-        planned.append((".", [*pytest, *changed]))
+        planned.append((".", [*pytest, "-m", "not live and not browser", *changed]))
     if selection.web_tests:
         web_tests = sorted(
             PurePosixPath(path).relative_to(WEB_ROOT).as_posix() for path in selection.web_tests

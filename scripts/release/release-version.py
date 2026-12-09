@@ -41,21 +41,34 @@ TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?")
 
 @dataclass(frozen=True)
 class Place:
-    """One file and the single line in it that holds the version."""
+    """One file and the line(s) in it that hold the version."""
 
     path: str
     pattern: re.Pattern[str]  # group 1 is the version
     parsed: Callable[[str], str | None] | None = None  # a real parser, to confirm the edit
     installer: bool = False  # moves only with a feature release X.Y.0
+    patterns: tuple[re.Pattern[str], ...] = ()
 
     def read(self, text: str) -> str | None:
+        if self.patterns:
+            values: list[str] = []
+            for pattern in self.patterns:
+                found = pattern.findall(text)
+                if len(found) != 1:
+                    return None
+                values.append(found[0])
+            return values[0] if len(set(values)) == 1 else None
         found = self.pattern.findall(text)
         return found[0] if len(found) == 1 else None
 
     def write(self, text: str, version: str) -> str:
-        match = self.pattern.search(text)
-        assert match is not None
-        return text[:match.start(1)] + version + text[match.end(1):]
+        targets = self.patterns or (self.pattern,)
+        current = text
+        for pattern in targets:
+            match = pattern.search(current)
+            assert match is not None
+            current = current[:match.start(1)] + version + current[match.end(1):]
+        return current
 
 
 def _toml_project(text: str) -> str | None:
@@ -90,6 +103,17 @@ PLACES = (
     Place("scripts/release/install-release.ps1", re.compile(
         rf'(?m)^\$Version = if \(\$env:OPENPROGRAM_VERSION\) \{{ \$env:OPENPROGRAM_VERSION \}} else \{{ "{V}" \}}$'),
         installer=True),
+    Place(
+        "website/index.html",
+        re.compile(rf'<span class="new">v{V}</span>'),
+        patterns=(
+            re.compile(rf'class="eyebrow" href="https://github\.com/Fzkuji/OpenProgram/releases/tag/v{V}"'),
+            re.compile(rf'<span class="new">v{V}</span>'),
+            re.compile(rf'<p class="dl-caption" data-caption>v{V} · '),
+            re.compile(rf'class="dl-foot[^"]*"><a href="https://github\.com/Fzkuji/OpenProgram/releases/tag/v{V}">Release notes</a>'),
+            re.compile(rf'caption\.innerHTML="v{V} · "\+build\.caption'),
+        ),
+    ),
 )
 
 

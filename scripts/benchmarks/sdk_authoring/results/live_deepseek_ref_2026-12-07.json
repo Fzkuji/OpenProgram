@@ -1,0 +1,272 @@
+{
+  "date": "2026-12-07",
+  "base_commit": "187fedafa",
+  "profile": "dev",
+  "model": "deepseek/deepseek-flash",
+  "timeout_s": 300,
+  "live_run": {
+    "run_id": "20261207T172825Z_live",
+    "mode": "live",
+    "evaluation_scope": "live_agent_evaluation",
+    "created_at": "2026-12-07T17:28:25+00:00",
+    "model": "deepseek/deepseek-flash",
+    "total_tasks": 4,
+    "required_tasks": 4,
+    "required_passed": 4,
+    "passed_tasks": 4,
+    "notes": "Live dev-agent evaluation with doc-only prompt enforcement and tool-log source_leak audit.",
+    "results": [
+      {
+        "task_id": "01_cli_summary",
+        "title": "CLI Structured JSON Summary",
+        "optional": false,
+        "passed": true,
+        "category": "passed",
+        "message": "CLI structured JSON summary passed all checks",
+        "attempts": 1,
+        "duration_s": 85.562,
+        "input_tokens": 39968,
+        "output_tokens": 13847,
+        "cached_input_tokens": 612992,
+        "total_tokens": 53815,
+        "cost_usd": 0.016142,
+        "source_leaks": [],
+        "details": {
+          "output": {
+            "title": "SDK Authoring Overview",
+            "summary": "OpenProgram supports embedded Agents with Context and JsonSchemaOutput.",
+            "key_points": [
+              "Uses Agent",
+              "Validates JSON schema"
+            ],
+            "word_count": 12
+          },
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_deepseek_ref/run1/out/logs/20261207T172825Z_live/01_cli_summary/attempt_1"
+        }
+      },
+      {
+        "task_id": "02_callable_tools",
+        "title": "Plain Callable Tools Agent",
+        "optional": false,
+        "passed": true,
+        "category": "passed",
+        "message": "Plain callable tools executed via Agent tool loop",
+        "attempts": 1,
+        "duration_s": 109.473,
+        "input_tokens": 15789,
+        "output_tokens": 12207,
+        "cached_input_tokens": 516224,
+        "total_tokens": 27996,
+        "cost_usd": 0.011241,
+        "source_leaks": [],
+        "details": {
+          "tools": [
+            "lookup_rate",
+            "compute_total"
+          ],
+          "reply": "Total is 101.2 EUR.",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_deepseek_ref/run1/out/logs/20261207T172825Z_live/02_callable_tools/attempt_1"
+        }
+      },
+      {
+        "task_id": "03_streaming_cli",
+        "title": "Streaming CLI with on_stream",
+        "optional": false,
+        "passed": true,
+        "category": "passed",
+        "message": "Streaming CLI emitted incremental deltas via on_stream=",
+        "attempts": 1,
+        "duration_s": 105.65,
+        "input_tokens": 15516,
+        "output_tokens": 15569,
+        "cached_input_tokens": 605056,
+        "total_tokens": 31085,
+        "cost_usd": 0.013484,
+        "source_leaks": [],
+        "details": {
+          "chunks": [
+            "Hello ",
+            "streaming ",
+            "world!",
+            "\n"
+          ],
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_deepseek_ref/run1/out/logs/20261207T172825Z_live/03_streaming_cli/attempt_1"
+        }
+      },
+      {
+        "task_id": "04_software_as_tools",
+        "title": "Software as Tools (App CLI + MCP)",
+        "optional": false,
+        "passed": true,
+        "category": "passed",
+        "message": "Unified App CLI and MCP server passed all checks",
+        "attempts": 1,
+        "duration_s": 162.099,
+        "input_tokens": 28247,
+        "output_tokens": 31290,
+        "cached_input_tokens": 1638656,
+        "total_tokens": 59537,
+        "cost_usd": 0.027927,
+        "source_leaks": [],
+        "details": {
+          "commands": [
+            "count_terms",
+            "summarize_note"
+          ],
+          "mcp": {
+            "tools": [
+              "count_terms",
+              "summarize_note"
+            ],
+            "mcp_summarize": "{\n  \"summary\": \"Notes app exposes unified CLI and MCP commands.\",\n  \"tags\": [\n    \"sdk\",\n    \"mcp\"\n  ]\n}"
+          },
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_deepseek_ref/run1/out/logs/20261207T172825Z_live/04_software_as_tools/attempt_1"
+        }
+      }
+    ]
+  },
+  "offline_verification": {
+    "run_id": "20261207T173638Z_offline",
+    "mode": "offline",
+    "evaluation_scope": "offline_workspace_grading",
+    "created_at": "2026-12-07T17:36:38+00:00",
+    "model": "fake-offline",
+    "total_tasks": 4,
+    "required_tasks": 4,
+    "required_passed": 4,
+    "passed_tasks": 4,
+    "notes": "Offline harness verification using deterministic fake-model grading ($0 API cost). Does not represent live LLM authoring accuracy.",
+    "results": [
+      {
+        "task_id": "01_cli_summary",
+        "title": "CLI Structured JSON Summary",
+        "optional": false,
+        "passed": true,
+        "category": "passed",
+        "message": "CLI structured JSON summary passed all checks",
+        "attempts": 1,
+        "duration_s": 0.767,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cached_input_tokens": 0,
+        "total_tokens": 0,
+        "cost_usd": null,
+        "source_leaks": [],
+        "details": {
+          "output": {
+            "title": "SDK Authoring Overview",
+            "summary": "OpenProgram supports embedded Agents with Context and JsonSchemaOutput.",
+            "key_points": [
+              "Uses Agent",
+              "Validates JSON schema"
+            ],
+            "word_count": 12
+          }
+        }
+      },
+      {
+        "task_id": "02_callable_tools",
+        "title": "Plain Callable Tools Agent",
+        "optional": false,
+        "passed": true,
+        "category": "passed",
+        "message": "Plain callable tools executed via Agent tool loop",
+        "attempts": 1,
+        "duration_s": 0.274,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cached_input_tokens": 0,
+        "total_tokens": 0,
+        "cost_usd": null,
+        "source_leaks": [],
+        "details": {
+          "tools": [
+            "lookup_rate",
+            "compute_total"
+          ],
+          "reply": "Total is 101.2 EUR."
+        }
+      },
+      {
+        "task_id": "03_streaming_cli",
+        "title": "Streaming CLI with on_stream",
+        "optional": false,
+        "passed": true,
+        "category": "passed",
+        "message": "Streaming CLI emitted incremental deltas via on_stream=",
+        "attempts": 1,
+        "duration_s": 0.011,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cached_input_tokens": 0,
+        "total_tokens": 0,
+        "cost_usd": null,
+        "source_leaks": [],
+        "details": {
+          "chunks": [
+            "Hello ",
+            "streaming ",
+            "world!",
+            "\n"
+          ]
+        }
+      },
+      {
+        "task_id": "04_software_as_tools",
+        "title": "Software as Tools (App CLI + MCP)",
+        "optional": false,
+        "passed": true,
+        "category": "passed",
+        "message": "Unified App CLI and MCP server passed all checks",
+        "attempts": 1,
+        "duration_s": 0.182,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cached_input_tokens": 0,
+        "total_tokens": 0,
+        "cost_usd": null,
+        "source_leaks": [],
+        "details": {
+          "commands": [
+            "count_terms",
+            "summarize_note"
+          ],
+          "mcp": {
+            "tools": [
+              "count_terms",
+              "summarize_note"
+            ],
+            "mcp_summarize": "{\n  \"summary\": \"Notes app exposes unified CLI and MCP commands.\",\n  \"tags\": [\n    \"sdk\",\n    \"mcp\"\n  ]\n}"
+          }
+        }
+      }
+    ]
+  },
+  "provider_probes_not_completed": [
+    {
+      "model": "anthropic/claude-sonnet-4-6",
+      "reason": "HTTP 401 invalid x-api-key"
+    },
+    {
+      "model": "boottoken/claude-fable-5-1",
+      "reason": "HTTP 403 insufficient_user_quota ($4.02 remaining < $5.68 pre-hold on turn 4 of 01_cli_summary)"
+    },
+    {
+      "model": "google/gemini-2.5-flash",
+      "reason": "Google GenAI adapter rejected nullable array type ['string', 'null'] in built-in tool schemas at turn 1"
+    }
+  ],
+  "summary": {
+    "live_300s_passed": 4,
+    "live_300s_total": 4,
+    "offline_passed": 4,
+    "offline_total": 4,
+    "real_state_under_test_hits": 0,
+    "source_leaks_actual": 0,
+    "source_leaks_runner": 0,
+    "total_input_tokens": 99520,
+    "total_cached_input_tokens": 3372928,
+    "total_output_tokens": 72913,
+    "total_cost_usd": 0.0688
+  }
+}

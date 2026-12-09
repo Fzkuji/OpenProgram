@@ -98,19 +98,20 @@ openprogram web    # 작업 공간 열기 http://localhost:18100
 ## 한눈에 보기
 
 ```python
-from openprogram import Agent
+from openprogram import Agent, Context
 
-class SupportAgent(Agent):
-    def triage(self, ticket: str) -> str:
-        """Classify the ticket, then draft a reply."""
-        kind = self(ticket, choices=["bug", "question"])
-        if kind == "bug":
-            logs = search_logs(ticket)  # your own helper
-            return self(f"Reply using:\n{logs}")
-        return self("Draft a short reply.")
+support = Agent(instructions="Triage support tickets concisely.", tools=[])
+
+def triage(ticket: str) -> str:
+    """Classify the ticket, then draft a reply."""
+    kind = support.choose(ticket, {"bug": "Software defect", "question": "Usage question"})
+    if kind == "bug":
+        logs = search_logs(ticket)  # your own helper
+        return support("Reply using the ticket and logs.", context=Context({"ticket": ticket, "logs": logs}))
+    return support("Draft a short reply.", context=Context({"ticket": ticket}))
 ```
 
-[에이전트 작성하기](https://openprogram.io/docs/capabilities/agentic-programming/writing-functions/agent.html)를 보세요.
+[워크플로 작성하기](https://openprogram.io/docs/capabilities/workflows/authoring.html), [SDK로 소프트웨어 개발하기](https://openprogram.io/docs/capabilities/agentic-programming/embedding-in-your-own-stack.html), [도구로서의 소프트웨어(`App` 및 `connect`)](https://openprogram.io/docs/capabilities/agentic-programming/software-as-tools.html)를 보세요.
 
 ## 소식
 

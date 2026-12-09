@@ -715,7 +715,10 @@ def _build_programs(agent: Any) -> str:
     if sdk_guide:
         lines.append(
             "When the user asks for standalone LLM-embedded software (such as a Python web app or CLI), "
-            f"use `from openprogram import Agent, Context` and read {sdk_guide} first."
+            "use the primary pattern (`from openprogram import Agent, Context, App, run_scope` with "
+            "`tools=`, `response_format=`, `on_stream=`, and `role.choose(...)`, plus "
+            "`from openprogram.mcp import connect` for configured MCP servers) and read "
+            f"{sdk_guide} first."
         )
     lines += [
         "When the user asks for a workflow or a Program, or sends a recorded demonstration to turn into one:",

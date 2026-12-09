@@ -747,7 +747,7 @@ def _print_store_status(status: dict, *, as_json: bool, dry_run: bool) -> int:
 
 def _upgrade_version_store(
     directory: Optional[str], *, as_json: bool, check_only: bool = False, dry_run: bool = False,
-    prepare: bool = False,
+    prepare: bool = False, apply_held: bool = False,
 ) -> int:
     """An official update on a version-store install: fetched or from a local copy, then through a switch.
 
@@ -802,6 +802,7 @@ def _upgrade_version_store(
         else:
             result, about = official_update.apply_update(
                 say=None if as_json else print, on_progress=progress_cb, transport=transport,
+                apply_held=apply_held,
             )
     except ReleaseError as exc:
         return say(False, "release-refused", str(exc), prepared=False, applied=False)
@@ -835,6 +836,7 @@ def _cmd_upgrade(args) -> int:
             getattr(args, "release_directory", None), as_json=as_json,
             check_only=check_only, dry_run=bool(getattr(args, "dry_run", False)),
             prepare=bool(getattr(args, "prepare", False)),
+            apply_held=bool(getattr(args, "apply_held", False)),
         )
     if getattr(args, "release_directory", None):
         print(json.dumps({"ok": False, "reason": "not-version-store", "detail": "--from needs a version-store install"})

@@ -1,15 +1,14 @@
 <title>软件即工具：一份定义同时生成 CLI 与 MCP</title>
 <meta name="description" content="用 @app.command 写一次 Python 函数，同时生成 argparse CLI、JSON Schema 与 stdio MCP 服务器，并由 OpenProgram 延迟加载发现。">
 <h1>软件即工具：一份定义同时生成 CLI 与 MCP</h1>
-<p>使用 <code translate="no">openprogram.interfaces.sdk.App</code>，只需编写一次带类型注解的普通 Python 函数，就能同时得到给人使用的命令行工具和给 Agent 使用的 stdio MCP 服务器。两端从同一份 schema 生成器推导参数解析和 <code translate="no">inputSchema</code>，因此参数名、类型、说明和校验规则始终一致。</p>
+<p>使用 <code translate="no">from openprogram import App</code>，只需编写一次带类型注解的普通 Python 函数，就能同时得到给人使用的命令行工具和给 Agent 使用的 stdio MCP 服务器。两端从同一份 schema 生成器推导参数解析和 <code translate="no">inputSchema</code>，因此参数名、类型、说明和校验规则始终一致。</p>
 
 <h2>用 <code translate="no">@app.command</code> 定义一次命令</h2>
 <p>创建一个 <code translate="no">App</code> 实例，并用 <code translate="no">@app.command</code> 装饰每个 Python 函数。参数类型注解和 Google 风格的 <code translate="no">Args:</code> docstring 会自动转为 CLI 参数和 MCP 工具 schema。命令内部调用 <code translate="no">Agent(...)</code> 时<strong>默认不授予工具</strong>（<code translate="no">tools=[]</code>）；如果内部模型调用需要工具，请显式传入 <code translate="no">tools=[...]</code> 或 <code translate="no">toolset="default"</code> / <code translate="no">toolset="full"</code>。</p>
 <pre translate="no" tabindex="0"><code>from pathlib import Path
 from typing import Any
 
-from openprogram import Agent, Context, JsonSchemaOutput, check_cancelled
-from openprogram.interfaces.sdk import App
+from openprogram import Agent, App, Context, JsonSchemaOutput, check_cancelled
 
 SUMMARY_SCHEMA = JsonSchemaOutput(
     name="paper_summary",
@@ -22,12 +21,13 @@ SUMMARY_SCHEMA = JsonSchemaOutput(
         "required": ["summary", "key_points"],
         "additionalProperties": False,
     },
+    fallback="prompt",
 )
 
 writer = Agent(instructions="Summarize documents concisely.", tools=[])
 app = App("paper_tools", description="Summarize documents and count keywords.")
 
-@app.command
+@app.command(render=lambda res: f"{res['summary']}\n- " + "\n- ".join(res["key_points"]))
 def summarize(path: str, max_words: int = 120) -&gt; dict[str, Any]:
     """Summarize a local text or markdown document.
 
@@ -61,7 +61,7 @@ def keyword_stats(path: str, keywords: list[str], case_sensitive: bool = False) 
 if __name__ == "__main__":
     app.run()</code></pre>
 
-<h2>CLI 用法、<code translate="no">--list</code>、<code translate="no">schema</code> 与 <code translate="no">--json</code></h2>
+<h2>CLI 用法、人类可读格式、<code translate="no">schema</code> 与 <code translate="no">--json</code></h2>
 <p>每个 <code translate="no">App</code> 都会基于标准库 <code translate="no">argparse</code> 自动生成已注册命令的子命令及内置自省命令：</p>
 <table class="stack">
 <thead><tr><th scope="col">调用方式</th><th scope="col">行为</th></tr></thead>
@@ -72,26 +72,76 @@ if __name__ == "__main__":
 <tr><th scope="row"><code translate="no">python -m my_tool.app serve-mcp</code></th><td>以 stdio 方式启动 MCP 服务器，暴露全部命令</td></tr>
 </tbody>
 </table>
-<p>CLI 参数根据共享 JSON Schema 自动映射 Python 类型：</p>
+<p>CLI 参数映射与人类可读输出规则：</p>
 <ul>
 <li><code translate="no">bool</code> 生成 <code translate="no">--flag</code> / <code translate="no">--no-flag</code>（<code translate="no">BooleanOptionalAction</code>）。</li>
 <li><code translate="no">list[T]</code> 支持重复参数（<code translate="no">--keywords a --keywords b</code>）、多值（<code translate="no">--keywords a b</code>）或 JSON 数组字符串（<code translate="no">--keywords '["a", "b"]'</code>）。</li>
 <li><code translate="no">Literal[...]</code> 校验可选值；<code translate="no">Optional[T]</code> 接受 <code translate="no">null</code> 或在省略时使用默认值。</li>
 <li>复杂对象与联合类型接受 JSON 字符串，输入不合法时输出用法并以非零退出码退出。</li>
+<li><strong>人类可读 CLI 输出</strong>：给 <code translate="no">@app.command(render=fn)</code> 或 <code translate="no">app.add_command(..., render=fn)</code> 传入 <code translate="no">render=fn</code>（即 <code translate="no">fn(result) -&gt; str</code>）可定制人类 CLI 输出。未提供 <code translate="no">render=</code> 时，非空的 <code translate="no">list</code> 嵌套 <code translate="no">dict</code> 会自动渲染成对齐的表格。<code translate="no">render=</code> 与默认表格均不影响 <code translate="no">--json</code> 和 MCP 返回值。</li>
 </ul>
+
+<h2><code translate="no">App</code> 方法与离线测试速查</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">成员</th><th scope="col">签名与用途</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">App(name, description="", *, version="0.1.0")</code></th><td>顶层导出（<code translate="no">from openprogram import App</code>；<code translate="no">openprogram.interfaces.sdk.App</code> 保留为别名）</td></tr>
+<tr><th scope="row"><code translate="no">@app.command(render=...)</code> / <code translate="no">app.add_command(fn, *, name=None, description=None, search_hint=None, always_load=False, render=None)</code></th><td>从一个带类型注解的 Python 函数同时注册 CLI 子命令与 MCP 工具</td></tr>
+<tr><th scope="row"><code translate="no">app.main(argv=None, *, stdout=None, stderr=None) -&gt; int</code></th><td>解析 CLI 参数并执行子命令，返回退出码（适合单元测试，无需起子进程）</td></tr>
+<tr><th scope="row"><code translate="no">app.run(argv=None) -&gt; None</code></th><td>执行 <code translate="no">app.main(argv)</code> 并以退出码触发 <code translate="no">SystemExit</code></td></tr>
+<tr><th scope="row"><code translate="no">app.schema(command_name=None) -&gt; dict</code></th><td>返回全部或单个命令的 JSON Schema 描述</td></tr>
+<tr><th scope="row"><code translate="no">app.call(name, arguments=None) -&gt; Any</code></th><td>在 Python 中按名字同步调用已注册命令</td></tr>
+<tr><th scope="row"><code translate="no">app.serve_mcp() -&gt; int</code></th><td>同步运行 stdio MCP 服务器循环（对应 CLI 的 <code translate="no">serve-mcp</code>）</td></tr>
+</tbody>
+</table>
 
 <h2>通过 <code translate="no">serve-mcp</code> 注册到 OpenProgram</h2>
 <p>用一行 <code translate="no">openprogram mcp add</code> 把应用注册给 OpenProgram 的 Agent：</p>
 <pre translate="no" tabindex="0"><code>openprogram mcp add paper_tools -- python -m examples.sdk_app.app serve-mcp</code></pre>
 <p>OpenProgram 会从 <code translate="no">mcp_servers.json</code> 启动该 stdio 服务器，并把每个命令以 <code translate="no">&lt;server&gt;__&lt;command&gt;</code>（例如 <code translate="no">paper_tools__summarize</code>）的名字放进延迟工具目录。每个命令 docstring 的第一句话会写入 <code translate="no">_meta["anthropic/searchHint"]</code>，让 <code translate="no">tool_search</code> 能按关键词检索到它。当命令返回 <code translate="no">dict</code> 时，MCP 服务器会同时返回格式化 JSON 文本和 <code translate="no">structuredContent</code>。</p>
 
-<h2>协作式取消与测试</h2>
-<p>在循环或耗时操作前调用 <code translate="no">openprogram</code> 的 <code translate="no">check_cancelled()</code>。在 CLI 模式下按 <code translate="no">Ctrl-C</code>（<code translate="no">SIGINT</code>）会触发取消并以退出码 <code translate="no">130</code> 干净退出；在 MCP 模式下，客户端发送取消通知也会通过同一个钩子停下运行中的命令。对内部调用了 <code translate="no">Agent</code> 的命令，可以用 <code translate="no">script_roles</code> 做不依赖网络的单元测试。</p>
-<pre translate="no" tabindex="0"><code>from openprogram import script_roles
+<h2>协作式取消与离线测试</h2>
+<p>从 <code translate="no">openprogram</code> 导入 <code translate="no">CancelledError, check_cancelled</code>，在循环或耗时操作前调用 <code translate="no">check_cancelled()</code>。在 CLI 模式下按 <code translate="no">Ctrl-C</code>（<code translate="no">SIGINT</code>）会触发取消并以退出码 <code translate="no">130</code> 干净退出；在 MCP 模式下，客户端发送取消通知也会通过同一个钩子停下运行中的命令。用 <code translate="no">app.main([...], stdout=..., stderr=...)</code> 配合 <code translate="no">script_roles</code> 或 <code translate="no">Runtime(call=...)</code> 测试 <code translate="no">App</code> 命令，无需网络请求：</p>
+<pre translate="no" tabindex="0"><code>import io
+import json
+from openprogram import Runtime, run_scope, script_roles
 from examples.sdk_app.app import app, writer
 
+# 1. 使用 script_roles 脚本化回复
+out = io.StringIO()
 with script_roles({writer: [{"summary": "Short summary", "key_points": ["One schema"]}]}):
-    code = app.main(["summarize", "--path", "README.md", "--json"])
-    assert code == 0</code></pre>
+    code = app.main(["summarize", "--path", "README.md", "--json"], stdout=out)
+    assert code == 0
+    assert json.loads(out.getvalue())["summary"] == "Short summary"
+
+# 2. 或通过 run_scope(runtime=...) 注入离线 Runtime 桩
+rt = Runtime(call=lambda content, model="test", response_format=None: '{"summary": "Stub", "key_points": []}', model="test")
+try:
+    with run_scope(runtime=rt):
+        assert app.main(["summarize", "--path", "README.md", "--json"], stdout=io.StringIO()) == 0
+finally:
+    rt.close()</code></pre>
 <p class="note">完整可运行示例见 <a href="https://github.com/Fzkuji/OpenProgram/tree/main/examples/sdk_app"><code translate="no">examples/sdk_app</code></a>。</p>
+<p class="note">真实例子：<a href="https://github.com/Fzkuji/OpenProgram/blob/main/examples/applications/auto_research/cli.py"><code translate="no">examples/applications/auto_research/cli.py</code></a> 从 <code translate="no">auto_research</code> 的任务注册表动态生成 90 个 CLI 子命令与 MCP 工具，共用同一个 <code translate="no">openprogram.App</code> 入口。</p>
+
+<h2>在自己的脚本里使用已配置的 MCP 工具</h2>
+<p>要在独立 Python 脚本里复用 <code translate="no">mcp_servers.json</code> 中已配置的 MCP 服务器，请从 <code translate="no">openprogram.mcp</code> 导入 <code translate="no">connect</code>（异步代码使用 <code translate="no">connect_async</code>），传入一个或多个服务器名称。把返回的 <code translate="no">AgentTool</code> 列表传给 <code translate="no">Agent(tools=...)</code>；退出上下文块时，所有连接与 stdio 子进程都会自动关闭。</p>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent
+from openprogram.mcp import connect, connect_async
+
+with connect("github", "linear", only=["linear__*", "github__search_issues"], allow=["linear__create_issue"]) as tools:
+    agent = Agent(instructions="File confirmed issues in Linear.", tools=tools)
+    agent("把这个 bug 记到 Linear")
+
+# 异步脚本直接复用调用方当前的事件循环：
+async def run():
+    async with connect_async("github", allow=True) as tools:
+        agent = Agent(instructions="Inspect open issues.", tools=tools)
+        return await agent.arun("Summarize open bugs")</code></pre>
+<p>由于 MCP 工具通常会访问或修改外部服务，独立的 <code translate="no">connect</code> 默认仍走正常权限审批（与直接传入的普通 Python 函数不同）。需要放行时请通过 <code translate="no">allow</code> 显式声明：</p>
+<ul>
+<li><code translate="no">allow=None</code>（默认）：不标记为调用方信任，按正常权限规则审批（无分类器模型的独立 <code translate="no">auto</code> 模式下会被拦下）。</li>
+<li><code translate="no">allow=["linear__create_issue", "github__*"]</code>：仅放行匹配的带命名空间工具名（支持精确名称或 <code translate="no">fnmatch</code> 通配符）。</li>
+<li><code translate="no">allow=True</code>：放行本次 <code translate="no">connect</code> 返回的全部工具。<code translate="no">Agent(..., tools_deny=[...])</code> 仍然优先于 <code translate="no">allow</code>。</li>
+</ul>
 <p class="next"><a href="embedding-in-your-own-stack.zh.html">用 OpenProgram SDK 开发软件</a> · <a href="../mcp.zh.html">MCP 服务器</a> · <a href="../../interfaces/sdk.zh.html">Worker 客户端 SDK</a> · <a href="../../reference/api/agent.zh.html">Agent 与 Context API</a></p>

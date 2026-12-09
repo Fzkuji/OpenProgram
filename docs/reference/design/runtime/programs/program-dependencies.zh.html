@@ -1,7 +1,7 @@
 <title>程序依赖</title>
 <meta name="description" content="用户的程序包怎样声明它导入的第三方 Python 包、装在哪里、为什么这样定，以及与参考框架的对比。">
 <h1>程序依赖</h1>
-<p>程序包写明它导入的 Python 包，检查时把它们装好。状态：设计，尚未实现。</p>
+<p>程序包写明它导入的 Python 包，检查时把它们装好。状态：已实现（<code translate="no">programs/_host/dependencies.py</code>）；能力页怎样显示这些包等你选。</p>
 
 <figure id="flow">
 <svg class="fig-wide" viewBox="0 0 680 236" role="img" aria-label="pyproject.toml 声明依赖。openprogram programs check 把所有已检查程序的依赖一起解析，固定运行时版本、只用 wheel，装成新的一层。整层就位后，Worker 把它放在 sys.path 里运行时之后，程序像导入普通模块一样导入 pandas。">
@@ -43,7 +43,7 @@
 <tbody>
 <tr><th scope="row">在哪声明</th><td>程序包 <code translate="no">pyproject.toml</code> 的 <code translate="no">[project].dependencies</code>。PyPI 上的 PEP 508 包名和版本范围；不收 URL、Git、本地路径。</td><td>不用导入程序包就能读到，而依赖装好之前它导入不了。Hermes Agent 也先读这一项。Agent 本来就会写。</td></tr>
 <tr><th scope="row">何时安装</th><td><code translate="no">openprogram programs check</code>，在导入探测和测试之前，沙箱之外。加载时从不安装。</td><td>Hermes 在启用时安装，发现时从不安装。检查本来就是让一个版本可调用的那一步。</td></tr>
-<tr><th scope="row">装在哪里</th><td>所有用户程序共用一层：<code translate="no">&lt;state&gt;/extras/programs/&lt;解释器&gt;/&lt;代次&gt;/</code>，用 <code translate="no">pip --target</code> 装进暂存目录，再改名就位。</td><td>Hermes 每一代发布一个共享环境。复用 <code translate="no">state/extra_packages.py</code> 的暂存、回执和去掉重复副本。</td></tr>
+<tr><th scope="row">装在哪里</th><td>所有用户程序共用一层：<code translate="no">&lt;state&gt;/program-dependencies/&lt;解释器&gt;/&lt;代次&gt;/</code>，用 <code translate="no">pip --target</code> 装进暂存目录，再改名就位。</td><td>Hermes 每一代发布一个共享环境。复用 <code translate="no">state/extra_packages.py</code> 的暂存、回执和去掉重复副本。</td></tr>
 <tr><th scope="row">隔离</th><td>同一个 Worker 解释器，这一层放在 <code translate="no">sys.path</code> 里运行时和功能附加包之后。不给每个程序单独解释器。</td><td>入口要在 Worker 里导入才能注册，<code translate="no">sys.modules</code> 里一个包也只能有一个版本：分开放只会藏住冲突。应用的后端是自己的进程，所以保留自己的环境。</td></tr>
 <tr><th scope="row">冲突</th><td>运行时自带的每个版本都是固定约束。所有已检查程序的依赖一起解析；解析不出来时检查失败，写明是哪个包、被哪个程序或运行时固定。上一层照常服务。</td><td>Hermes：核心的固定版本有约束力，解不出的插件被拒绝，旧环境保留。</td></tr>
 <tr><th scope="row">安全</th><td>只用 wheel（<code translate="no">--only-binary=:all:</code>），不交互，10 分钟上限。</td><td>照 Claude Code 的安装限制：安装过程不运行任何代码。这些包和程序本身一样按可信代码运行。</td></tr>

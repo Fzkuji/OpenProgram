@@ -258,8 +258,8 @@ assert.match(desktopChrome, /if \(accent\) chrome\.link = accent/);
 assert.match(desktopMain, /accentColor/);
 assert.match(bridgeTypes, /accentColor\?:\s*string/);
 assert.doesNotMatch(layout, /localStorage\.getItem\('agentic_custom_css'\)/);
-assert.match(desktopChrome, /custom:\s*"beige-dark"/);
-assert.match(desktopChrome, /"custom-light":\s*"beige-light"/);
+assert.match(desktopChrome, /custom:\s*"dark"/);
+assert.match(desktopChrome, /"custom-light":\s*"light"/);
 assert.equal(chromeBgs["beige-dark"], "#191918");
 assert.equal(chromeBgs["beige-light"], "#fbfaf8");
 

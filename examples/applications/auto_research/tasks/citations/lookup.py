@@ -5,7 +5,7 @@ Plain code: network calls, no model calls.
 
 from concurrent.futures import ThreadPoolExecutor
 
-from openprogram.runtime.agent.scopes.state import check_cancelled
+from openprogram import check_cancelled
 
 from . import sources
 from .refs import AUTHENTIC_TITLE, assess, score, title_sim

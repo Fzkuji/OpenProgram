@@ -675,7 +675,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
         # wizard, so this is where a fresh install gets them.
         from openprogram.runtime.agent_registry.builtin_agents import create_builtin_agents
         try:
-            create_builtin_agents()
+            await asyncio.to_thread(create_builtin_agents)
         except Exception:
             logger.warning("built-in Agents were not installed", exc_info=True)
 
@@ -722,7 +722,6 @@ def create_app(*, owner_auth=None, port: int = 18100):
         _reconcile_interrupted_runs,
         _start_mcp_servers,
         _load_plugins,
-        _retire_agent_workspace_files,
         _start_skills_watcher,
         _start_plugin_autoupdate,
         _start_release_check,
@@ -755,14 +754,27 @@ def create_app(*, owner_auth=None, port: int = 18100):
         _log(f"[startup] ready after {(time.monotonic() - began) * 1000:.0f} ms of startup steps")
         from openprogram.runtime.context.token_accounting.tokens import load_encoding
         threading.Thread(target=load_encoding, name="openprogram-tokenizer-load", daemon=True).start()
-        from openprogram.models.usage.harnesses import start_warm_scan
-        start_warm_scan()
-        from openprogram.runtime.harnesses.models import warm_all
-        warm_all()
-        from openprogram.interfaces.server.optional_features import update_outdated_later
-        update_outdated_later()
-        from openprogram.state.memory.checkpoints import run_checkpoints
+        threading.Thread(target=_discover_functions, name="openprogram-functions-warm", daemon=True).start()
         checkpoint_stop = asyncio.Event()
+        retire_task = asyncio.create_task(_retire_agent_workspace_files())
+
+        async def _deferred_warm():
+            # Stagger heavy background probes past the initial /healthz + /ws +
+            # session hydration window so user interaction sees zero contention.
+            try:
+                await asyncio.wait_for(checkpoint_stop.wait(), timeout=1.5)
+                return
+            except asyncio.TimeoutError:
+                pass
+            from openprogram.models.usage.harnesses import start_warm_scan
+            start_warm_scan()
+            from openprogram.runtime.harnesses.models import warm_all
+            warm_all()
+            from openprogram.interfaces.server.optional_features import update_outdated_later
+            update_outdated_later()
+
+        warm_task = asyncio.create_task(_deferred_warm())
+        from openprogram.state.memory.checkpoints import run_checkpoints
         checkpoint_task = asyncio.create_task(run_checkpoints(checkpoint_stop))
         from openprogram.state.store.project.discovery import run_discovery
         discovery_task = asyncio.create_task(run_discovery(
@@ -811,6 +823,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
             lag_watch.stop()
             sample_requests.stop()
             checkpoint_stop.set()
+            await warm_task
+            await retire_task
             await checkpoint_task
             await discovery_task
             await notices_task

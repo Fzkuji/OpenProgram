@@ -333,6 +333,22 @@ def main(argv: list[str] | None = None) -> int:
     require(f"v{version}" in visible_text
             and f"https://github.com/Fzkuji/OpenProgram/releases/tag/v{version}" in page.anchors,
             f"landing release note does not name the current version v{version}", failures)
+    stale_links = {
+        tag for tag in re.findall(
+            r"https://github\.com/Fzkuji/OpenProgram/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)", source
+        )
+        if tag != f"v{version}"
+    }
+    require(not stale_links,
+            f"landing page has stale release links {', '.join(sorted(stale_links))} != v{version}", failures)
+    stale_captions = {
+        tag for tag in re.findall(
+            r'(?:data-caption>|innerHTML=")(v[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?) · ', source
+        )
+        if tag != f"v{version}"
+    }
+    require(not stale_captions,
+            f"landing page has stale download captions {', '.join(sorted(stale_captions))} != v{version}", failures)
     require("pip install openprogram" not in visible_text,
             "landing page still advertises unsupported pip install", failures)
 

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 from auto_research.tasks.humaneval import guide as gd
 from auto_research.tasks.humaneval import survey as sv

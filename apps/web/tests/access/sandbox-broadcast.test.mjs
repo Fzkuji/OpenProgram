@@ -10,7 +10,7 @@ const target=repo+'/apps/web/lib/net/ws/use-ws.ts';
 const code=ts.transpileModule(readFileSync(target,'utf8'),{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText;
 const mocks=new Map();
 for(const m of code.matchAll(/import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']/g)) {
- const names=m[1].split(',').map(x=>x.trim()).filter(Boolean);
+ const names=m[1].split(',').map(x=>x.trim().split(/\s+as\s+/)[0]).filter(Boolean);
  mocks.set(m[2],(mocks.get(m[2])??'')+names.map(n=>`export const ${n} = globalThis.probeValues[${JSON.stringify(n)}] ?? (()=>{});`).join('\n'));
 }
 mocks.set('@/lib/session-store','export const useSessionStore = globalThis.probeValues.useSessionStore');
@@ -22,6 +22,7 @@ globalThis.probeValues={
  useSessionStore:{getState:()=>({composerSettingsBySession:{A:{active_branch_id:"a"}},setComposerSettings:(patch,id)=>{Object.assign(state,patch);void id}})},
  recordExecutionCursor:()=>({}),consumeCommandErrorFrame:()=>false,
  createHistoryFragmentDecoder:()=>({receive:wire=>[wire],clear(){}}),
+ restoreCachedSessionList:async()=>null,
  runtimeState:{},setSocket:s=>{socket=s},waitForOwnerAuthBootstrap:async()=>{},
 };
 globalThis.location={protocol:'http:',host:'unused'};

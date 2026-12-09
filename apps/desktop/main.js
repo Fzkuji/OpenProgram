@@ -253,18 +253,23 @@ function updateFileFilters() {
  * ``--prepare`` downloads, builds and tries the update and stops before the
  * switch; without it a prepared update is switched to.
  */
-function runVersionStoreUpdate(extraArgs = [], updateChannel = "stable", { versionId = null, onProgress = null } = {}) {
+function runVersionStoreUpdate(
+  extraArgs = [],
+  updateChannel = "stable",
+  { versionId = null, applyHeld = false, onProgress = null } = {},
+) {
+  const args = applyHeld && extraArgs.length === 0 ? ["--apply-held"] : extraArgs;
   const launch = shellContext.resolveWorker();
   // Restart to update switches with the prepared version's own updater, so a
   // fix to switching reaches the update that brings it. That version's Python
   // failing to answer at all falls back to this version's.
   const candidate = versionId && candidatePython(versionId);
   if (candidate) {
-    const ownUpdater = () => spawnUpgrade(launch, extraArgs, updateChannel, onProgress);
-    return spawnUpgrade({ ...launch, authCommand: candidate }, extraArgs, updateChannel, onProgress)
+    const ownUpdater = () => spawnUpgrade(launch, args, updateChannel, onProgress);
+    return spawnUpgrade({ ...launch, authCommand: candidate }, args, updateChannel, onProgress)
       .then((outcome) => (outcome.answered ? outcome : ownUpdater()), ownUpdater);
   }
-  return spawnUpgrade(launch, extraArgs, updateChannel, onProgress);
+  return spawnUpgrade(launch, args, updateChannel, onProgress);
 }
 
 /** The Python of a sealed version on this computer, or null. */
@@ -333,6 +338,71 @@ function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null) {
   });
 }
 
+/** Flush pending history/windows and release embedded windows before exiting for an update relaunch. */
+async function prepareForRelaunch() {
+  appQuitting = true;
+  flushHistorySync();
+  try {
+    sessionWindows.recordOpenWindows(sessionWindowsFile(), [...windows.values()]
+      .filter((ctx) => ctx.id !== "main" && !ctx.pendingTransferToken && !ctx.win.isDestroyed())
+      .map((ctx) => ({ windowId: ctx.id, bounds: ctx.win.getBounds() })));
+  } catch (error) {
+    console.error(`[desktop] could not record open windows: ${error.message}`);
+  }
+  try {
+    await embeddedWindows?.releaseAll?.();
+  } catch (_error) {
+    /* best effort release before app.exit(0) */
+  }
+}
+
+/** Hydrate an already-prepared held update or staged full App on startup. */
+function readPreparedVersionUpdate(release) {
+  if (!release) return null;
+  if (shellContext?.fullUpdate?.ready) {
+    try {
+      const ready = shellContext.fullUpdate.ready();
+      if (ready && typeof ready.version === "string" && ready.version === release.latestVersion) {
+        return { version: ready.version, kind: "app" };
+      }
+    } catch (_error) { /* ignore unreadable full-update state */ }
+  }
+  const stateDir = webPort.stateDirectory();
+  if (!stateDir) return null;
+  let active;
+  try {
+    active = JSON.parse(fs.readFileSync(path.join(stateDir, "self-updates", "active.json"), "utf8"));
+  } catch (_error) {
+    return null;
+  }
+  const updateId = typeof active?.update_id === "string" ? active.update_id : "";
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(updateId)) return null;
+  let state;
+  try {
+    state = JSON.parse(fs.readFileSync(path.join(stateDir, "self-updates", updateId, "state.json"), "utf8"));
+  } catch (_error) {
+    return null;
+  }
+  const detail = state?.detail;
+  if (state?.phase !== "ready" || detail?.held !== true) return null;
+  const versionMatch = !release.version || !detail.latest_version || detail.latest_version === release.version;
+  const announceMatch = typeof detail.announce !== "boolean"
+    || detail.announce === !String(release.latestVersion || "").includes(" Preview ");
+  if (!versionMatch || !announceMatch) return null;
+  let candidateVersion = typeof detail.candidate_version === "string" ? detail.candidate_version : "";
+  if (!candidateVersion) {
+    try {
+      const req = JSON.parse(fs.readFileSync(path.join(stateDir, "self-updates", updateId, "request.json"), "utf8"));
+      if (typeof req?.candidate_version === "string") candidateVersion = req.candidate_version;
+    } catch (_error) { /* ignore */ }
+  }
+  return {
+    version: release.latestVersion || String(detail.latest_version || detail.target || ""),
+    kind: "version",
+    versionId: candidateVersion || null,
+  };
+}
+
 /** How a packaged App (macOS, Windows, an AppImage) swaps in the App shell the updater staged, or null. */
 function desktopShellSwap(appImage) {
   if (!app.isPackaged || !shellContext?.runtimeRoot) return null;
@@ -343,7 +413,7 @@ function desktopShellSwap(appImage) {
     appVersion: app.getVersion(),
     isNewer: (version) => compareVersions(version, app.getVersion()) > 0,
     // Restart to update pictured the window already (pictureWindow).
-    quit: () => { setTimeout(() => app.quit(), 300); },
+    quit: () => { void prepareForRelaunch().finally(() => { setTimeout(() => app.quit(), 300); }); },
   });
 }
 
@@ -367,13 +437,16 @@ function initializeDesktopUpdates() {
     readCurrentVersion: versionStore ? runningReleaseVersion : null,
     applyVersionUpdate: versionStore ? (channel, options) => runVersionStoreUpdate([], channel, options) : null,
     prepareVersionUpdate: versionStore ? (channel, options) => runVersionStoreUpdate(["--prepare"], channel, options) : null,
+    readPreparedUpdate: versionStore ? readPreparedVersionUpdate : null,
     // After the switch the new version's own App code runs from the next start.
     pictureWindow: captureUpdateSnapshot,
     relaunchApp: () => {
-      setTimeout(() => {
-        app.relaunch(shellContext?.relaunchOptions?.());
-        app.exit(0);
-      }, 300);
+      void prepareForRelaunch().finally(() => {
+        setTimeout(() => {
+          app.relaunch(shellContext?.relaunchOptions?.());
+          app.exit(0);
+        }, 300);
+      });
     },
     readRunningBuild: versionStore
       ? () => readRunningBuild(shellContext.runtimeRoot, shellContext.versionId, shellContext.shellCompat || null)
@@ -757,6 +830,7 @@ async function spawnManagedWorker(action) {
 }
 
 function spawnWorker(action = "start") {
+  cachedWorkerStartUrl = null;
   if (shellContext) {
     void spawnManagedWorker(action);
     return;
@@ -810,7 +884,12 @@ let portHeldBy = null;
 // Asking means starting Python (`web auth-url`), so it never blocks the main
 // process, and callers that ask at the same time share one run.
 let workerStartUrlTask = null;
+let cachedWorkerStartUrl = null;
+const WORKER_START_URL_CACHE_MS = 10_000;
 function resolveWorkerStartUrl() {
+  if (cachedWorkerStartUrl && Date.now() - cachedWorkerStartUrl.at < WORKER_START_URL_CACHE_MS) {
+    return Promise.resolve(cachedWorkerStartUrl.url);
+  }
   if (!workerStartUrlTask) {
     workerStartUrlTask = (async () => {
       let heldBy = null;
@@ -818,6 +897,7 @@ function resolveWorkerStartUrl() {
         heldBy = holder || "another program or account";
       });
       portHeldBy = heldBy;
+      if (url) cachedWorkerStartUrl = { url, at: Date.now() };
       return url;
     })().finally(() => { workerStartUrlTask = null; });
   }
@@ -832,6 +912,7 @@ function followMovedWebPort() {
   if (relaunchingForPort) return true;
   const moved = webPort.movedWebPort(WEB_PORT_CHOICE, WEB_PORT_FILES);
   if (moved === null) return false;
+  cachedWorkerStartUrl = null;
   relaunchingForPort = true;
   console.log(`[desktop] the worker moved from port ${WEB_PORT} to ${moved}: reopening on it`);
   // An AppImage relaunches from its file, not its mount, which goes away.
@@ -871,8 +952,13 @@ function authenticatedStartUrl(notePortHeld) {
 function readLocalJson(url, headers = {}, timeoutMs = 1500) {
   return new Promise((resolve) => {
     const request = http.get(url, { headers, timeout: timeoutMs }, (response) => {
+      if (typeof response?.on !== "function") {
+        response?.resume?.();
+        resolve(null);
+        return;
+      }
       let body = "";
-      response.setEncoding("utf8");
+      if (typeof response.setEncoding === "function") response.setEncoding("utf8");
       response.on("data", (chunk) => { body += chunk; });
       response.on("end", () => {
         try {
@@ -888,8 +974,8 @@ function readLocalJson(url, headers = {}, timeoutMs = 1500) {
 }
 
 /** The version the worker on this App's port runs; older workers answer only with a token. */
-async function runningWorkerVersion(authenticatedUrl) {
-  const health = await readLocalJson(HEALTH_URL);
+async function runningWorkerVersion(authenticatedUrl, prefetchedHealth = null) {
+  const health = prefetchedHealth ?? await readLocalJson(HEALTH_URL);
   if (typeof health?.version === "string") return health.version;
   const token = ownerAuthTokenFromStartUrl(authenticatedUrl);
   if (!token) return null;
@@ -911,10 +997,10 @@ function expectedWorkerVersion() {
 const WORKER_VERSION_RESTART_MS = 60_000;
 let workerVersionRestart = null;
 
-async function restartWorkerFromOtherVersion(authenticatedUrl) {
+async function restartWorkerFromOtherVersion(authenticatedUrl, prefetchedHealth = null) {
   const expected = expectedWorkerVersion();
   if (!expected || recoveryCoordinator.workerVersionChecked) return false;
-  const running = await runningWorkerVersion(authenticatedUrl);
+  const running = await runningWorkerVersion(authenticatedUrl, prefetchedHealth);
   if (workerVersionAction(recoveryCoordinator, running, expected) !== "restart") return false;
   console.log(`[desktop] the running worker is ${running}, this App is ${expected}: restarting it`);
   workerVersionRestart = { expected, authenticatedUrl, until: Date.now() + WORKER_VERSION_RESTART_MS };
@@ -956,13 +1042,14 @@ async function resolveStartUrl() {
   if (followMovedWebPort()) return errorPageUrl();
   let workerWasReachable = false;
   for (let i = 0; i < 3; i++) {
-    const healthy = await probe(HEALTH_URL, 1000);
+    const health = await readLocalJson(HEALTH_URL, {}, 1000);
+    const healthy = health !== null;
     if (!healthy && !await webPort.portListening(WEB_PORT)) continue;
     const authenticated = await resolveWorkerStartUrl();
     if (authenticated) {
       workerWasReachable = true;
       recoveryCoordinator.workerSpawned = false;
-      if (await restartWorkerFromOtherVersion(authenticated)) return errorPageUrl();
+      if (await restartWorkerFromOtherVersion(authenticated, health)) return errorPageUrl();
       if (await restartWorkerForPermission(authenticated)) return errorPageUrl();
       return authenticated;
     }
@@ -1166,6 +1253,7 @@ const {
   allowedDownloadPath,
   validDownloadEntry,
   publicDownloadEntry,
+  ensureLoaded: ensureDownloadsLoaded,
   loadDownloads,
   saveDownloads,
   downloadEntry,
@@ -1871,6 +1959,7 @@ function registerWebTabIpc() {
   });
   ipcMain.handle("downloads:list", (event, options) => {
     if (!contextForSender(event)) return [];
+    ensureDownloadsLoaded();
     const query = String(options?.query || "").trim().toLowerCase();
     return [...downloads.values()]
       .filter((entry) => !query || entry.filename.toLowerCase().includes(query)
@@ -1900,6 +1989,7 @@ function registerWebTabIpc() {
   });
   ipcMain.handle("downloads:clear", (event) => {
     if (!contextForSender(event)) return false;
+    ensureDownloadsLoaded();
     const prior = new Map(downloads);
     for (const [id, entry] of downloads) {
       if (!activeDownloads.has(id)) downloads.delete(id);
@@ -2699,7 +2789,7 @@ const registerMainWindow = () => registerSingleMainWindow({
       path.join(app.getPath("userData"), "webtab-user-agent.json"), webTabUserAgent).catch(() => 0);
     registerWebTabIdentity();
     session.fromPartition("persist:webtabs").registerPreloadScript({ type: "frame", id: "webtab-pinch", filePath: path.join(__dirname, "main", "web-views", "webtab-preload.js") });
-    registerDownloads();
+    registerDownloads(undefined, { deferLoad: true });
     registerWebTabIpc();
     registerTabTransferIpc();
     registerOwnerAuthIpc();

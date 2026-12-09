@@ -199,7 +199,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                     active={false}
                     icon={<ScreenshotIcon size={16} />}
                     label={text("Take a screenshot", "截图")}
-                    trailing={<span className="text-fs-xs text-muted-foreground"><ActionKeyText action="app.screenshot" /></span>}
+                    trailing={<span className="text-fs-xs text-text-muted"><ActionKeyText action="app.screenshot" /></span>}
                     onSelect={() => onScreenshot()}
                   />
                 ) : null}

@@ -31,7 +31,7 @@ except Exception:          # missing optional dep, unsupported platform
 <tr><th scope="row">配置</th><td>零配置可用；不要求文件、向导或首次运行提示</td></tr>
 <tr><th scope="row">状态</th><td><code translate="no">openprogram.state.paths</code> 的 <code translate="no">get_state_dir() / "harnesses" / "&lt;pkg&gt;"</code>。绝不用已废弃的 <code translate="no">~/.agentic</code> 或其他写死的家目录路径。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram</code></th><td>不作 Git 依赖：<code translate="no">pip install &lt;harness&gt;</code> 会重新拉取甚至降级宿主。只写成前提说明。</td></tr>
-<tr><th scope="row">自身依赖</th><td>写在 <code translate="no">pyproject.toml</code> 或 <code translate="no">requirements.txt</code>；由 harness 的安装步骤安装，宿主绝不自动安装。重型或原生依赖放进 extra。</td></tr>
+<tr><th scope="row">自身依赖</th><td>写在 <code translate="no">pyproject.toml</code> 或 <code translate="no">requirements.txt</code>；<code translate="no">openprogram programs install</code> 把它们装进程序共用的包，只用 wheel，宿主自带的版本固定（<a href="../runtime/programs/program-dependencies.zh.html">程序依赖</a>）。可选 extra 不安装。</td></tr>
 <tr><th scope="row">平台</th><td>不支持就是 <code translate="no">PROGRAM_ENTRIES = []</code>，经 <code translate="no">except</code> 或 <code translate="no">platform.system()</code> 判断，绝不在导入时抛 <code translate="no">NotImplementedError</code>。运行时探测后端（<code translate="no">shutil.which</code>、<code translate="no">importlib.util.find_spec</code>）；各系统的设置写进 README。</td></tr>
 </tbody>
 </table>

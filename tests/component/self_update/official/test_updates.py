@@ -812,7 +812,6 @@ def test_a_server_that_ignores_the_range_is_not_asked_again(tmp_path):
         httpd.shutdown()
 
 
-
 def test_a_code_a_local_proxy_invents_is_asked_again(tmp_path, monkeypatch):
     transport = channels.HttpTransport("http://127.0.0.1:1")
     transport._final["pack-0123456789ab.pack"] = "http://127.0.0.1:1/pack-0123456789ab.pack"
@@ -894,3 +893,56 @@ def test_only_a_404_reads_as_missing(tmp_path):
             publish.read_live(transport, trusted_keys=TRUSTED)
     finally:
         httpd.shutdown()
+
+
+def test_repack_preserves_shell_layer_version(world):
+    from openprogram.operations.self_update.official import objects
+
+    first = world.publish()
+    live = world.live()
+    shell_digest = objects.sha256_bytes(b"shell-entry")
+    shell_meta = {"schema": 2, "version": "1.10.0", "compat": {"min": 1, "max": 1}}
+    shell_entries = [objects.Entry("Contents/Info.plist", 11, 0o644, False, shell_digest)]
+    shell_layer = objects.Layer("shell-macos-arm64", shell_meta, shell_entries, {})
+
+    def trailer(here, add):
+        shell_layer.objects = dict(here)
+        shell_manifest = objects.write_trees(shell_layer, add)[0]
+        world._shell_manifest = shell_manifest
+
+    pack, locations = objects.write_pack(
+        world.served,
+        {shell_digest: lambda: b"shell-entry"},
+        trailer=trailer,
+    )
+    where = locations[world._shell_manifest]
+    previous = json.loads(live.latest.data)
+    previous.pop("schema", None)
+    previous.pop("pointer", None)
+    fields = {
+        **previous,
+        "sequence": live.sequence + 1,
+        "layers": {
+            **previous["layers"],
+            "shell-macos-arm64": {
+                "manifest": world._shell_manifest,
+                "pack": pack,
+                "offset": where.offset,
+                "length": where.length,
+                "version": "1.10.0",
+            },
+        },
+        "packs": {**previous["packs"], pack: publish.pack_info(world.served / pack)},
+    }
+    blob = channels.seal(channels.encode(fields, name=channels.LATEST), PEM)
+    (world.served / channels.LATEST).write_bytes(blob)
+
+    updated_live = world.live()
+    repacked_out = world.served / "repacked"
+    publication = publish.repack(world.transport(), updated_live, repacked_out, key_pem=PEM, trusted_keys=TRUSTED)
+    repacked_pointer = channels.open_pointer((repacked_out / channels.LATEST).read_bytes(),
+                                             name=channels.LATEST, trusted_keys=TRUSTED)
+    assert "shell-macos-arm64" in repacked_pointer.layers
+    raw = json.loads(repacked_pointer.data)
+    assert raw["layers"]["shell-macos-arm64"]["version"] == "1.10.0"
+    assert first.sequence < publication.sequence

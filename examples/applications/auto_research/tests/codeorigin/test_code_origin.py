@@ -3,7 +3,7 @@
 import csv
 import json
 
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 from auto_research.tasks.codeorigin import code_origin
 from auto_research.tasks.codeorigin import swh

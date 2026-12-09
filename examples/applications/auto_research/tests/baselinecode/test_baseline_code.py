@@ -6,7 +6,7 @@ import json
 import subprocess
 
 import pytest
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 from auto_research.tasks.baselinecode import apply_edit, baseline_code
 from auto_research.tasks.baselinecode import find

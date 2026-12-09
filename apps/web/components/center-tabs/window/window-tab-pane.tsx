@@ -34,7 +34,7 @@ export function WindowTabPane({ tabId, windowId, app }: { tabId: string; windowI
 
 function Notice({ text, icon, action }: { text: string; icon?: boolean; action?: React.ReactNode }) {
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-fs-sm text-muted-foreground">
+    <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-fs-sm text-text-muted">
       {icon && <AppWindow size={28} aria-hidden="true" />}
       <p className="max-w-[420px]">{text}</p>
       {action}
@@ -74,8 +74,8 @@ function WindowPicker({ tabId }: { tabId: string }) {
       <div className="flex w-full max-w-[640px] flex-col gap-4 px-6 py-10">
         <div className="flex items-start justify-between gap-4">
           <div className="flex flex-col gap-1">
-            <h2 className="text-fs-lg font-medium text-foreground">{text("Choose a window", "选择一个窗口")}</h2>
-            <p className="text-fs-sm text-muted-foreground">{mode === "stream"
+            <h2 className="text-fs-lg font-medium text-text-primary">{text("Choose a window", "选择一个窗口")}</h2>
+            <p className="text-fs-sm text-text-muted">{mode === "stream"
               ? text("The window moves behind this tab and you use it here, as if it were part of OpenProgram. Close the tab to put it back.",
                 "窗口会移到这个标签页的后面，你在这里直接使用它，就像它是 OpenProgram 的一部分。关闭标签页，它就回到原来的位置。")
               : text("The window moves into this tab and works as part of OpenProgram. Close the tab to put it back.",
@@ -86,7 +86,7 @@ function WindowPicker({ tabId }: { tabId: string }) {
           </Button>
         </div>
         {windows && windows.length === 0 && (
-          <p className="py-10 text-center text-fs-sm text-muted-foreground">
+          <p className="py-10 text-center text-fs-sm text-text-muted">
             {text("No other application has a window open on this desktop.", "这个桌面上没有其他应用打开的窗口。")}
           </p>
         )}
@@ -101,10 +101,10 @@ function WindowPicker({ tabId }: { tabId: string }) {
                 >
                   {item.icon
                     ? <img src={item.icon} width={28} height={28} alt="" aria-hidden="true" className="shrink-0" />
-                    : <AppWindow size={28} aria-hidden="true" className="shrink-0 text-muted-foreground" />}
+                    : <AppWindow size={28} aria-hidden="true" className="shrink-0 text-text-muted" />}
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate text-fs-sm text-foreground">{item.app}</span>
-                    <span className="truncate text-fs-sm text-muted-foreground">{item.title || text("Untitled window", "无标题窗口")}</span>
+                    <span className="truncate text-fs-sm text-text-primary">{item.app}</span>
+                    <span className="truncate text-fs-sm text-text-muted">{item.title || text("Untitled window", "无标题窗口")}</span>
                   </span>
                 </button>
               </li>

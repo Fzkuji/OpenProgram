@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { themeCss } from "@/lib/chat/markdown/visual-frames";
 import previewStyles from "./preview.module.css";
@@ -34,7 +34,9 @@ export function HtmlPreview({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const readyRef = useRef(false);
   const latestDraftRef = useRef(draftContent);
-  latestDraftRef.current = draftContent;
+  useLayoutEffect(() => {
+    latestDraftRef.current = draftContent;
+  }, [draftContent]);
   const [viewport, setViewport] = useState<ViewportPreset>("full");
   const [reloadSeq, setReloadSeq] = useState(0);
   const useDraftFrame = Boolean(hasLocalChanges && draftContent !== undefined);

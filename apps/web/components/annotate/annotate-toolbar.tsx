@@ -103,7 +103,7 @@ export function AnnotateToolbar({
   const mod = isMacPlatform() ? "⌘" : "Ctrl+";
 
   const tools = (
-    <div className={styles.group} role="group" aria-label={text("Drawing tool", "绘制工具")}>
+    <div className="flex items-center gap-[2px]" role="group" aria-label={text("Drawing tool", "绘制工具")}>
       {(Object.keys(ICONS) as Tool[]).map((value) => (
         <ActionButton key={value} label={names[value]} detail={keyOf(value)} icon={ICONS[value]}
           active={tool === value} onClick={() => onToolChange(tool === value ? null : value)} />
@@ -121,7 +121,7 @@ export function AnnotateToolbar({
   );
 
   const style = (
-    <div className={styles.style}>
+    <div className="flex items-center gap-2">
       <div className={styles.colors} role="radiogroup" aria-label={text("Colour", "颜色")}>
         {COLORS.map((swatch) => (
           <button key={swatch} type="button" role="radio" aria-checked={color === swatch} aria-label={swatch}
@@ -143,17 +143,17 @@ export function AnnotateToolbar({
 
   if (layout === "inline") {
     return (
-      <div className={cn(styles.inline, className)}>
+      <div className={cn(styles.inline, "flex flex-wrap items-center gap-3", className)}>
         {tools}
         {style}
-        <div className={styles.group}>{history}</div>
+        <div className="flex items-center gap-[2px]">{history}</div>
         {actions}
       </div>
     );
   }
 
   const bar = (
-    <div className={cn(styles.bar, styles.surface)}>
+    <div className={cn(styles.bar, styles.surface, "flex items-center gap-[2px] p-1.5")}>
       {tools}
       <span className={styles.divider} />
       {history}
@@ -161,9 +161,9 @@ export function AnnotateToolbar({
       {actions}
     </div>
   );
-  const styleBar = tool ? <div className={cn(styles.bar, styles.surface, styles.styleBar)}>{style}</div> : null;
+  const styleBar = tool ? <div className={cn(styles.bar, styles.surface, styles.styleBar, "flex items-center gap-[2px] px-2.5 py-1.5")}>{style}</div> : null;
   return (
-    <div className={cn(styles.floating, className)} data-style-above={styleAbove || undefined}>
+    <div className={cn("flex flex-col items-start gap-1.5", className)} data-style-above={styleAbove || undefined}>
       {styleAbove ? styleBar : null}
       {bar}
       {styleAbove ? null : styleBar}

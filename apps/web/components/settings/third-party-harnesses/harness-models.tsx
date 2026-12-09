@@ -217,7 +217,7 @@ export function HarnessModels() {
                   onChange={(value) => void save(row, { tiers: { ...(row.tiers ?? {}), [tier.key]: value } })} />
               ) : (
                 <SimpleSelect
-                  contentClassName={local.modelMenu}
+                  contentClassName={cn(local.modelMenu, "max-w-[min(480px,calc(100vw-24px))]")}
                   aria-label={tier.label}
                   value={row.tiers?.[tier.key] ?? ""}
                   onValueChange={(value) => void save(row, { tiers: { ...(row.tiers ?? {}), [tier.key]: value } })}
@@ -252,11 +252,11 @@ export function HarnessModels() {
           return (
             <Fragment key={row.id}>
             <div className={local.modelAgent}>
-              <div className={local.modelAgentRow}>
-                <div className={local.modelIdentity}>
+              <div className="grid grid-cols-[minmax(0,1fr)_240px_var(--ui-button-h-sm)] @max-[520px]:grid-cols-[minmax(0,1fr)_var(--ui-button-h-sm)] items-center gap-x-3 gap-y-2 py-2.5 pr-2.5 pl-[14px]">
+                <div className={`${local.modelIdentity} flex items-center gap-2.5 min-w-0`}>
                   <ProviderIcon id={row.icon || row.id} size={20} />
-                  <div className={local.modelText}>
-                    <div className={local.modelNameLine}>
+                  <div className="flex min-w-0 flex-col gap-[2px]">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <span className={local.agentName}>{row.label}</span>
                       {failed[row.id] ? (
                         <HoverTip label={failed[row.id]}>
@@ -284,9 +284,9 @@ export function HarnessModels() {
                       <Switch checked={row.terminal} aria-label={text(`${row.label} through OpenProgram`, `${row.label} 通过 OpenProgram`)} onCheckedChange={(terminal) => void save(row, { terminal })} />
                     </div>
                   ) : (
-                    <div className={local.modelPicker}>
+                    <div className={`${local.modelPicker} flex flex-col gap-1`}>
                       <SimpleSelect
-                        contentClassName={local.modelMenu}
+                        contentClassName={cn(local.modelMenu, "max-w-[min(480px,calc(100vw-24px))]")}
                         aria-label={text(`${row.label} models`, `${row.label} 模型`)}
                         value={row.model}
                         disabled={row.follow_cli_enabled === true}
@@ -302,7 +302,7 @@ export function HarnessModels() {
                     </details>
                   )}
                 </div>
-                <div className={local.modelMore}>
+                <div className={`${local.modelMore} flex justify-end`}>
                   {hasMenu && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -336,14 +336,14 @@ export function HarnessModels() {
                 </div>
               </div>
               {row.follow_cli_error && !missingSourceError && (
-                <FieldDescription className={local.modelNotice} role="status">
+                <FieldDescription className="mt-0 mr-[14px] mb-3 ml-[44px] @max-[520px]:ml-[14px]" role="status">
                   {text("Follow failed", "跟随失败")}：{row.follow_cli_error}
                 </FieldDescription>
               )}
-              {notices[row.id] && <FieldDescription className={local.modelNotice}>{notices[row.id]}</FieldDescription>}
+              {notices[row.id] && <FieldDescription className="mt-0 mr-[14px] mb-3 ml-[44px] @max-[520px]:ml-[14px]">{notices[row.id]}</FieldDescription>}
               {hasDetails && isExpanded && (
-                <div id={`harness-details-${row.id}`} className={local.modelDetails}>
-                  <div className={local.modelRows}>
+                <div id={`harness-details-${row.id}`} className={`${local.modelDetails} pt-0 pr-[14px] pb-[14px] pl-[44px] @max-[520px]:pl-[14px]`}>
+                  <div className={`${local.modelRows} mt-1 flex flex-col`}>
                     {row.id === "claude_code" && <ClaudePlanSignIn />}
                     {(!row.switch || row.terminal) && tierRows}
                   </div>
@@ -352,10 +352,10 @@ export function HarnessModels() {
             </div>
             {row.id === "antigravity" && row.installed === true && missingAgy && (
               <div className={local.modelAgent}>
-                <div className={local.modelAgentRow}>
-                  <div className={local.modelIdentity}>
+                <div className="grid grid-cols-[minmax(0,1fr)_240px_var(--ui-button-h-sm)] @max-[520px]:grid-cols-[minmax(0,1fr)_var(--ui-button-h-sm)] items-center gap-x-3 gap-y-2 py-2.5 pr-2.5 pl-[14px]">
+                  <div className={`${local.modelIdentity} flex items-center gap-2.5 min-w-0`}>
                     <ProviderIcon id="antigravity-color" size={20} />
-                    <div className={local.modelText}>
+                    <div className="flex min-w-0 flex-col gap-[2px]">
                       <span className={local.agentName}>Antigravity CLI (agy)</span>
                       <div className={local.modelStatus}>{text("Not installed", "未安装")}</div>
                     </div>
@@ -417,13 +417,13 @@ function OptionPick({ field, value, empty, onChange }: {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger aria-label={field.label} className={cn(SELECT_TRIGGER, local.optionTrigger, "w-full max-w-48 min-w-0")} data-size="default">
-        <span className="truncate">{selected?.label ?? value}</span><ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
+        <span className="truncate">{selected?.label ?? value}</span><ChevronDownIcon className="pointer-events-none size-4 text-text-muted" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className={cn(MENU_PANEL, local.modelMenu)}>
+      <DropdownMenuContent align="start" className={cn(MENU_PANEL, local.modelMenu, "max-w-[min(480px,calc(100vw-24px))]")}>
         <div className={GROUP_LABEL}>{field.label}</div>
         {options.map((option) => (
           <DropdownMenuItem key={option.value} className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={() => onChange(option.value)}>
-            <div className={local.optionText}>
+            <div className="min-w-0 max-w-[380px]">
               <MenuRow label={typeof option.label === "string" ? option.label : option.value} checked={option.value === value} />
               {"note" in option && option.note && <span className={local.optionNote}>{option.note}</span>}
             </div>
@@ -450,9 +450,9 @@ function MultiPick({ field, value, empty, label, onChange }: {
     <DropdownMenu>
       <DropdownMenuTrigger aria-label={field.label} className={cn(SELECT_TRIGGER, local.optionTrigger, "w-full max-w-48 min-w-0")} data-size="default">
         <span className="truncate">{picked.length ? picked.map(label).join(", ") : empty}</span>
-        <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
+        <ChevronDownIcon className="pointer-events-none size-4 text-text-muted" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className={cn(MENU_PANEL, local.modelMenu)}>
+      <DropdownMenuContent align="start" className={cn(MENU_PANEL, local.modelMenu, "max-w-[min(480px,calc(100vw-24px))]")}>
         <div className={GROUP_LABEL}>{field.label}</div>
         {(field.options ?? []).map((option) => (
           <DropdownMenuItem
@@ -461,7 +461,7 @@ function MultiPick({ field, value, empty, label, onChange }: {
             // several are picked: the menu stays open
             onSelect={(e) => { e.preventDefault(); toggle(option.value); }}
           >
-            <div className={local.optionText}>
+            <div className="min-w-0 max-w-[380px]">
               <MenuRow label={typeof option.label === "string" ? option.label : option.value} checked={picked.includes(option.value)} />
               {option.note && <span className={local.optionNote}>{option.note}</span>}
             </div>

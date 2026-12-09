@@ -174,7 +174,7 @@ export function SessionList({
               >
                 <ChevronRight className={local.chevron} data-open={open || undefined} aria-hidden="true" />
                 <span className={local.folderName}>{folderName(g.cwd) || text("No folder", "没有文件夹")}</span>
-                <span className={local.folderPath}>{g.cwd}</span>
+                <span className={`${local.folderPath} max-[560px]:hidden`}>{g.cwd}</span>
                 <span className={local.folderCount}>{g.sessions.length}</span>
               </button>
             </div>
@@ -182,10 +182,13 @@ export function SessionList({
               const key = sessionKey(s);
               return (
                 <Fragment key={key}>
-                  <div className={local.session} data-selecting={selecting || undefined}>
+                  <div
+                    className={`${local.session} grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] max-[560px]:grid-cols-[auto_minmax(0,1fr)_auto_auto]`}
+                    data-selecting={selecting || undefined}
+                  >
                     {selecting && (
                       <HoverTip label={why(s)} disabled={!!s.deletable}>
-                        <span className={local.check} tabIndex={s.deletable ? -1 : 0}>
+                        <span className="inline-flex" tabIndex={s.deletable ? -1 : 0}>
                           <Checkbox
                             checked={selected.has(key)}
                             disabled={!s.deletable}
@@ -195,7 +198,7 @@ export function SessionList({
                         </span>
                       </HoverTip>
                     )}
-                    <ProviderIcon id={ICON[s.agent] ?? s.agent} size={18} />
+                    <ProviderIcon id={ICON[s.agent] ?? s.agent} size={20} />
                     <button
                       type="button"
                       className={local.sessionMain}
@@ -209,17 +212,17 @@ export function SessionList({
                         {[s.branch, s.models.slice(0, 2).join(", "), clientName(s.client), ago(s.last_ts)].filter(Boolean).join(" · ")}
                       </div>
                     </button>
-                    <div className={`${local.sessionNum} ${local.sessionTokens}`}>
+                    <div className={`${local.sessionNum} max-[560px]:hidden`}>
                       {fmtNum(s.total_tokens)}
                       <div className={local.sessionMeta}>{text(`${s.calls.toLocaleString()} calls`, `${s.calls.toLocaleString()} 次调用`)}</div>
                     </div>
                     <div className={local.sessionNum}>{cost(s.cost, s.unpriced_calls)}</div>
-                    <div className={local.actions}>
+                    <div className="flex items-center gap-[2px]">
                       {s.resume ? (
                         <CopyButton value={s.resume} label={text("Copy the command that continues it", "复制继续这个会话的命令")} size="icon-sm" />
                       ) : (
                         // the Antigravity app has no command that continues a conversation
-                        <span className={local.noResume} />
+                        <span className="w-[var(--ui-button-h-sm)]" />
                       )}
                       {s.deletable ? (
                         <HoverTip label={text("Move to Trash", "移到回收站")}>
@@ -230,7 +233,7 @@ export function SessionList({
                       ) : (
                         // a disabled button takes no pointer: the tip sits on a focusable wrapper
                         <HoverTip label={why(s)}>
-                          <span tabIndex={0} className={local.check}>
+                          <span tabIndex={0} className="inline-flex">
                             <Button variant="ghost" size="icon-sm" disabled aria-label={text("Move to Trash", "移到回收站")}>
                               <Trash2 />
                             </Button>
@@ -244,7 +247,7 @@ export function SessionList({
               );
             })}
             {open && shown.length < g.sessions.length && (
-              <Button variant="ghost" size="sm" className={local.more} onClick={() => setFull((f) => new Set(f).add(g.cwd))}>
+              <Button variant="ghost" size="sm" className="self-start" onClick={() => setFull((f) => new Set(f).add(g.cwd))}>
                 {text(`Show all ${g.sessions.length}`, `显示全部 ${g.sessions.length} 个`)}
               </Button>
             )}
@@ -262,7 +265,7 @@ function SessionDetail({ session: s }: { session: Session }) {
   const size = detail?.size ?? s.size ?? 0;
   const path = detail?.paths[0] ?? s.path ?? "";
   return (
-    <dl className={local.detail}>
+    <dl className={`${local.detail} grid grid-cols-[110px_minmax(0,1fr)] max-[560px]:grid-cols-1 gap-x-[14px] gap-y-1.5 pt-1 pr-[14px] pb-[14px] pl-[44px] max-[560px]:pl-[14px]`}>
       <dt>{text("Session ID", "会话 ID")}</dt>
       <dd>{s.id}</dd>
       {s.resume && (
@@ -303,7 +306,7 @@ export function TrashList({
     <div className={local.sessions}>
       {trash.map((t) => (
         <div key={t.key} className={local.session} data-trash>
-          <ProviderIcon id={ICON[t.agent] ?? t.agent} size={18} />
+          <ProviderIcon id={ICON[t.agent] ?? t.agent} size={20} />
           <div className={local.sessionMain}>
             <div className={local.sessionTitle}>{t.title || text("Untitled session", "未命名会话")}</div>
             <div className={local.sessionMeta}>
@@ -322,7 +325,7 @@ export function SelectionBar({ count, onCancel, onDelete }: { count: number; onC
   return (
     <div className={local.selectionBar} role="toolbar" aria-label={text("Selected sessions", "已选会话")}>
       <span className={local.selectionCount}>{text(`${count} selected`, `已选 ${count} 个`)}</span>
-      <span className={local.grow} />
+      <span className="flex-1" />
       <Button variant="ghost" size="sm" onClick={onCancel}>{text("Cancel", "取消")}</Button>
       <Button variant="destructive" size="sm" disabled={count === 0} onClick={onDelete}>{text("Move to Trash", "移到回收站")}</Button>
     </div>

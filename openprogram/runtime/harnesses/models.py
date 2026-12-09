@@ -355,6 +355,9 @@ def read_harness(harness_id: str, *, refresh: bool = False) -> dict:
         from openprogram.runtime.harnesses.gemini_cli import client
         signed_in, key = client.sign_in_now()
         entry = {**entry, "signedIn": signed_in, "usesSettingsKey": key is not None}
+    elif harness_id == "antigravity" and entry.get("installed"):
+        from openprogram.runtime.harnesses.antigravity import client
+        entry = {**entry, "permissionPreset": client.normalize_permission_preset(client.permission_preset())}
     return entry
 
 

@@ -39,6 +39,7 @@ subprocess (no cwd dependence).
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -534,7 +535,7 @@ def _read_registry() -> dict[str, dict]:
 
 # One parsed registry per published file, for lookups that change nothing.
 _snapshot_lock = threading.Lock()
-_snapshot: Optional[tuple[Path, tuple, int, dict]] = None
+_snapshot: Optional[tuple[Path, tuple, int, dict, dict[str, str]]] = None
 # A file changed again within this long of being read can keep the same
 # size and timestamp on a file system with coarse timestamps, so a file
 # that young is read again instead of trusted.
@@ -543,6 +544,45 @@ _SNAPSHOT_SETTLE_NS = 1_000_000_000
 
 def _file_identity(stat: os.stat_result) -> tuple:
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def _build_session_index(data: dict[str, dict]) -> dict[str, str]:
+    index: dict[str, str] = {}
+    for pid, d in data.items():
+        if not isinstance(d, dict):
+            continue
+        for sid in (d.get("session_ids") or []):
+            if sid not in index:
+                index[sid] = pid
+    return index
+
+
+def _registry_snapshot_with_index() -> tuple[dict[str, dict], dict[str, str]]:
+    """The registry and ``session_id -> project_id`` map as last published."""
+    global _snapshot
+    p = _registry_path()
+    try:
+        identity = _file_identity(os.stat(p))
+    except FileNotFoundError:
+        return {}, {}
+    except OSError as exc:
+        raise ProjectStoreError(f"cannot read project registry {p}: {exc}") from exc
+    held = _snapshot
+    if (held is not None and held[0] == p and held[1] == identity
+            and identity[3] + _SNAPSHOT_SETTLE_NS < held[2]):
+        return held[3], held[4]
+    # The identity is taken before the read. If a writer publishes in
+    # between, the newer content is kept under the older identity, which the
+    # next lookup no longer finds on disk and so reads again.
+    read_at = time.time_ns()
+    data = _load_registry_file(p)
+    if data is None:
+        data = _read_registry()
+        return data, _build_session_index(data)
+    index = _build_session_index(data)
+    with _snapshot_lock:
+        _snapshot = (p, identity, read_at, data, index)
+    return data, index
 
 
 def _registry_snapshot() -> dict[str, dict]:
@@ -554,28 +594,7 @@ def _registry_snapshot() -> dict[str, dict]:
     change or the state after it. The parsed file is kept until a different
     file is published. The result is shared; callers must not modify it.
     """
-    global _snapshot
-    p = _registry_path()
-    try:
-        identity = _file_identity(os.stat(p))
-    except FileNotFoundError:
-        return {}
-    except OSError as exc:
-        raise ProjectStoreError(f"cannot read project registry {p}: {exc}") from exc
-    held = _snapshot
-    if (held is not None and held[0] == p and held[1] == identity
-            and identity[3] + _SNAPSHOT_SETTLE_NS < held[2]):
-        return held[3]
-    # The identity is taken before the read. If a writer publishes in
-    # between, the newer content is kept under the older identity, which the
-    # next lookup no longer finds on disk and so reads again.
-    read_at = time.time_ns()
-    data = _load_registry_file(p)
-    if data is None:
-        return _read_registry()
-    with _snapshot_lock:
-        _snapshot = (p, identity, read_at, data)
-    return data
+    return _registry_snapshot_with_index()[0]
 
 
 def _write_registry(reg: dict[str, dict]) -> None:
@@ -832,16 +851,43 @@ def _settings_path_for(project: Project) -> Path:
     return owned
 
 
+_project_settings_lock = threading.Lock()
+_project_settings_cache: dict[str, tuple[tuple[int, int, int, int], dict]] = {}
+
+
+def clear_project_settings_cache() -> None:
+    """Drop cached per-project settings (used in tests)."""
+    with _project_settings_lock:
+        _project_settings_cache.clear()
+
+
 def load_project_settings(project_id: str) -> dict:
     """读项目级配置 dict。项目不存在 / 无配置 → {}。"""
     proj = get_project(project_id)
     if proj is None:
         return {}
     p = _settings_path_for(proj)
+    cache_key = str(p)
     try:
-        if p.exists():
-            data = json.loads(p.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
+        st = p.stat()
+    except FileNotFoundError:
+        with _project_settings_lock:
+            _project_settings_cache.pop(cache_key, None)
+        return {}
+    except OSError as e:
+        _log.warning("project settings unreadable at %s: %s", p, e)
+        return {}
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+    with _project_settings_lock:
+        hit = _project_settings_cache.get(cache_key)
+        if hit is not None and hit[0] == sig:
+            return copy.deepcopy(hit[1])
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            with _project_settings_lock:
+                _project_settings_cache[cache_key] = (sig, copy.deepcopy(data))
+            return copy.deepcopy(data)
     except (OSError, json.JSONDecodeError) as e:
         _log.warning("project settings unreadable at %s: %s", p, e)
     return {}
@@ -858,6 +904,8 @@ def save_project_settings(project_id: str, settings: dict) -> None:
         p.write_text(
             json.dumps(settings, indent=2, ensure_ascii=False), encoding="utf-8",
         )
+        with _project_settings_lock:
+            _project_settings_cache.pop(str(p), None)
     except (OSError, TypeError, ValueError) as e:
         _log.warning("project settings NOT saved for %s at %s: %s",
                      project_id, p, e)
@@ -1297,10 +1345,12 @@ def prune_sessions(alive_ids: set[str]) -> int:
 
 def project_for_session(session_id: str) -> Optional[Project]:
     """Reverse lookup: which project owns this session, if any."""
-    for d in _registry_snapshot().values():
-        if session_id in (d.get("session_ids") or []):
-            return Project.from_dict(d)
-    return None
+    data, index = _registry_snapshot_with_index()
+    pid = index.get(session_id)
+    if pid is None:
+        return None
+    d = data.get(pid)
+    return Project.from_dict(d) if isinstance(d, dict) else None
 
 
 __all__ = [

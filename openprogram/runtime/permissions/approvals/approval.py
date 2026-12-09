@@ -446,7 +446,15 @@ def wrap_with_approval(
                 code = prepared.verdict.code
                 return _denied(refusal.stale(code, f"{reason}; submit the operation again.")
                                if code == "PERMISSION_REVIEW_STALE"
-                               else refusal.auto(name, args, code, reason))
+                               else refusal.auto(
+                                   name,
+                                   args,
+                                   code,
+                                   reason,
+                                   standalone_mcp=bool(
+                                       getattr(agent_tool, "_openprogram_mcp_standalone", False)
+                                   ),
+                               ))
         return await _run_original(call_id, args, cancel, on_update)
 
     async def _gated_execute(call_id, args, cancel, on_update):
@@ -471,6 +479,7 @@ def wrap_with_approval(
     for _attr in (
         "_is_agent_method", "_python_callable", "_method_options", "_dag_expose", "_defer", "_tier", "_program_owner", "_package_owner", "_run_in_worker", "_mcp_server",
         "_runtime_implementation", "_requires_approval", "_accept_edits_safe",
+        "_openprogram_mcp_standalone",
     ):
         setattr(wrapped, _attr, getattr(agent_tool, _attr, None))
     object.__setattr__(wrapped, "_permission_managed", True)

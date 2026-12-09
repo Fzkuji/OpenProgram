@@ -11,6 +11,7 @@ import { create } from "zustand";
 import { useEffect } from "react";
 
 import { wsRequest } from "@/lib/net/ws/ws-request";
+import { onReconnected } from "@/lib/net/ws/change-bus";
 import type { WorktreeRow } from "./worktree-model";
 
 interface SessionWorktrees {
@@ -47,6 +48,7 @@ export function refreshSessionWorktrees(sessionId: string): Promise<void> {
 }
 
 let listening = false;
+let activeSessionId: string | null = null;
 function listen(): void {
   if (listening || typeof window === "undefined") return;
   listening = true;
@@ -56,15 +58,23 @@ function listen(): void {
     const sessionId = detail.data?.parent_session;
     if (sessionId && useWorktreesStore.getState().bySession[sessionId]) void refreshSessionWorktrees(sessionId);
   });
+  onReconnected(() => {
+    if (activeSessionId && !useWorktreesStore.getState().bySession[activeSessionId]?.loaded) {
+      void refreshSessionWorktrees(activeSessionId);
+    }
+  });
 }
 
 /** The conversation's worktrees; read on first use and kept current. */
 export function useSessionWorktrees(sessionId: string | null): SessionWorktrees {
   const value = useWorktreesStore((s) => (sessionId ? s.bySession[sessionId] : undefined));
   useEffect(() => {
+    activeSessionId = sessionId;
     if (!sessionId) return;
     listen();
-    void refreshSessionWorktrees(sessionId);
+    if (!useWorktreesStore.getState().bySession[sessionId]?.loaded) {
+      void refreshSessionWorktrees(sessionId);
+    }
   }, [sessionId]);
   return value ?? EMPTY;
 }

@@ -60,10 +60,11 @@ const ART = new Set([
 // text themselves, and a canvas `ctx.font` rejects var().
 const NUMERIC_SIZE = new Set([
   "components/center-tabs/pages/terminal-page.tsx",
+  "components/chat/composer/attach/image/image-annotator.tsx",
+  "components/screenshot/screenshot-overlay.tsx",
   "components/session-resources/terminal-resources.tsx",
   "lib/chat/markdown/mermaid.ts",
   "lib/documents/raster-editor.ts",
-  "lib/documents/svg-editor.ts",
   "lib/documents/svg-editor.ts",
 ]);
 
@@ -78,6 +79,13 @@ const COLOUR_DATA = new Set([
   // Agent characters keep their own fixed colours, like a generated avatar.
   "components/avatar/bot/catalog.ts",
   "components/center-tabs/pages/launchpad/launchpad-icons.tsx",
+  // Canvas 2D animated intro drawing.
+  "components/chat/welcome/always-on-intro.tsx",
+  // Full-screen desktop screenshot capture HUD & canvas eyedropper (sits over OS screen).
+  "components/screenshot/screenshot-overlay.module.css",
+  "components/screenshot/screenshot-overlay.tsx",
+  // SVG mask data-URI (single-colour mask, tinted by CSS background).
+  "components/sidebar/sessions/status-marker.tsx",
   // A chat app's logo is drawn in its own brand colour.
   "lib/channels/channel-brands.ts",
   "components/files/file-type-icon.module.css",
@@ -88,6 +96,8 @@ const COLOUR_DATA = new Set([
   // The letter-avatar swatches the user picks from.
   "components/settings/sections/general-section.tsx",
   "components/settings/token-usage/index.tsx",
+  // Canvas 2D annotation drawing palette.
+  "lib/annotate/marks.ts",
   "lib/chat/code-rain.ts",
   "lib/chat/markdown/mermaid.ts",
   "lib/documents/raster-editor.ts",
@@ -96,14 +106,15 @@ const COLOUR_DATA = new Set([
   "lib/effort/effort-color.ts",
   // A web page's own colour, read from a picture of it on a canvas.
   "lib/browser/web-tab/picture-edge.ts",
-  // A chat channel's brand colour, filling its one-colour logo.
-  "lib/channels/channel-brands.ts",
   "lib/prefs/appearance/theme-config.ts",
   "lib/prefs/user-profile.ts",
   "lib/runtime-bridge/dag/interaction/view/minimap.ts",
 ]);
 const COLOUR_OWNERS = /^app\/styles\/(?:themes|design)\//;
 const COLOUR_LITERAL = /(?<![&\w])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])|\b(?:rgba?|hsla?)\(/;
+// The phone app (apps/mobile) follows iOS / Telegram native metrics, radii,
+// SF icon sizes and palette rather than the desktop design tiers.
+const PHONE_SKIN = /^(?:app\/styles\/base\/phone(?:-app)?\.css$|components\/phone\/|components\/layout\/phone-title-menu\.tsx$)/;
 
 // The tiers, read from their definitions so the lists cannot fall behind.
 const tiersIn = (file, pattern) =>
@@ -167,7 +178,7 @@ function stray(value) {
 const problems = [];
 for (const dir of ["app", "components", "lib"]) {
   for (const path of walk(dir)) {
-    if (OWNERS.has(path)) continue;
+    if (OWNERS.has(path) || PHONE_SKIN.test(path)) continue;
     const lines = readFileSync(join(root, path), "utf8").split("\n");
     lines.forEach((line, index) => {
       const at = `${relative(root, join(root, path))}:${index + 1}`;

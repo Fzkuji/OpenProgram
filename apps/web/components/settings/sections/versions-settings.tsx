@@ -80,12 +80,12 @@ export function VersionsSettings() {
                 data-slot="version-row"
                 className="grid grid-cols-[6rem_4.5rem_1fr_auto] items-center gap-x-3 py-3 min-h-13"
               >
-                <span className="font-medium tabular-nums">{versionName(version, text)}</span>
+                <span className="font-medium">{versionName(version, text)}</span>
                 <span className="flex">
                   {version.current ? <Badge>{text("In use", "正在使用")}</Badge>
                     : version.local ? <Badge variant="secondary">{text("Local", "本地")}</Badge> : null}
                 </span>
-                <span className="text-fs-base text-text-muted tabular-nums">{versionDate(version.built_at, text)}</span>
+                <span className="text-fs-base text-text-muted">{versionDate(version.built_at, text)}</span>
                 {version.current ? <span /> : (
                   <Button
                     variant="elevated"

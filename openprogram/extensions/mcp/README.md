@@ -46,6 +46,7 @@ interface: ``openprogram.interfaces.mcp_server``.
 - **`registry.py`** — Manager for the set of MCP servers attached to this worker
 - **`remote_hub.py`** — Another computer's OpenProgram's MCP hub, as a server of OpenProgram's MCP page
 - **`sampling.py`** — Sampling
+- **`standalone.py`** — Standalone MCP client connections for scripts using ``openprogram.mcp``
 - **`token_storage.py`** — File-backed ``TokenStorage`` for the MCP SDK's ``OAuthClientProvider``,
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

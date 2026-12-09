@@ -797,9 +797,6 @@
 .slashMenuItemActive .slashMenuIcon {
   color: var(--text-primary);
 }
-.slashMenuName {
-  flex-shrink: 0;
-}
 .slashMenuArgs {
   flex-shrink: 0;
   color: var(--text-muted);

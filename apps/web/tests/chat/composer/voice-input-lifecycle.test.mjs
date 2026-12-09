@@ -8,8 +8,27 @@ import { createRoot } from 'react-dom/client';
 const mocks = {
   '@/lib/format-utils/toast': 'export const showToast = (m) => globalThis.voiceProbe.toasts.push(m);',
   '@/lib/i18n': 'export const useTranslation = () => ({ text: (en) => en, t: (en) => en });',
-  '@/lib/voice/segmenter': 'export const joinPhrase = (_before, phrase) => phrase;',
-  '@/lib/voice/recorder': 'export class VoiceRecorder { constructor() { globalThis.voiceProbe.recorders.push(this); this.released = false; this.stopped = false; } start() { return globalThis.voiceProbe.mic.promise; } stop() { this.stopped = true; this.released = true; } cancel() { this.released = true; } }',
+  '@/lib/voice/segmenter': 'export const joinPhrase = (before, phrase) => { const t = String(phrase || "").trim(); return !t ? "" : before ? " " + t : t; };',
+  '@/lib/voice/recorder': `export class VoiceRecorder {
+    constructor(callbacks) {
+      this.callbacks = callbacks;
+      globalThis.voiceProbe.recorders.push(this);
+      this.released = false;
+      this.stopped = false;
+    }
+    start() { return globalThis.voiceProbe.mic.promise; }
+    emit(wav = new Blob(['phrase'])) { this.callbacks?.onPhrase?.(wav); }
+    stop() {
+      this.stopped = true;
+      if (globalThis.voiceProbe.flushPhrase) {
+        const phrase = globalThis.voiceProbe.flushPhrase;
+        globalThis.voiceProbe.flushPhrase = null;
+        this.callbacks?.onPhrase?.(phrase);
+      }
+      this.released = true;
+    }
+    cancel() { this.released = true; }
+  }`,
 };
 registerHooks({
   resolve(specifier, context, next) {
@@ -30,27 +49,57 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function fixture(fn) {
+async function fixture(fn, { initialInput = '', focusOnStart = false } = {}) {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  const probe = { toasts: [], recorders: [], hook: null, mic: deferred() };
+  const probe = {
+    toasts: [],
+    recorders: [],
+    sent: [],
+    transcribeCalls: [],
+    flushPhrase: null,
+    hook: null,
+    input: initialInput,
+    mic: deferred(),
+    setOwner: null,
+    setInput: null,
+  };
   globalThis.voiceProbe = probe;
   const status = deferred();
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => ({ json: () => status.promise });
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/api/voice/transcribe')) {
+      const d = deferred();
+      probe.transcribeCalls.push({ url, body: init?.body, ...d });
+      return d.promise;
+    }
+    return { json: () => status.promise };
+  };
   const textareaRef = { current: null };
   const wrapperRef = { current: null };
   function Probe() {
-    const [input, setInput] = React.useState('');
-    probe.hook = useVoiceInput({ textareaRef, input, setInput, wrapperRef, owner: 'chat-a' });
+    const [input, setInput] = React.useState(initialInput);
+    const [owner, setOwner] = React.useState('chat-a');
+    probe.input = input;
+    probe.setInput = setInput;
+    probe.setOwner = setOwner;
+    probe.hook = useVoiceInput({ textareaRef, input, setInput, wrapperRef, owner, focusOnStart });
+    const handledSeq = React.useRef(0);
+    React.useEffect(() => {
+      const ready = probe.hook?.sendReady;
+      if (!ready || ready.seq === handledSeq.current) return;
+      handledSeq.current = ready.seq;
+      if (ready.owner !== owner) return;
+      probe.sent.push({ text: input, mode: ready.mode, owner: ready.owner });
+    }, [probe.hook?.sendReady, owner, input]);
     return null;
   }
   await act(async () => root.render(React.createElement(Probe)));
   let mounted = true;
   const unmount = async () => { mounted = false; await act(async () => root.unmount()); };
   try {
-    await fn({ probe, status, wrapperRef, unmount });
+    await fn({ probe, status, wrapperRef, textareaRef, unmount });
   } finally {
     globalThis.fetch = originalFetch;
     if (mounted) await act(async () => root.unmount());
@@ -123,3 +172,231 @@ test('releasing hold-to-talk before the microphone opens stops right after it do
     box.remove();
   }
 }));
+
+async function startRecording(probe, status) {
+  status.resolve({ resolved_engine: 'local' });
+  let started;
+  await act(async () => { started = probe.hook.start(); });
+  await act(async () => { probe.mic.resolve(); await started; });
+  assert.equal(probe.hook.state, 'recording');
+  return probe.recorders[0];
+}
+
+function jsonReply(body, ok = true) {
+  return { ok, json: async () => body };
+}
+
+test('finishAndSend stops recording, transcribes tail phrase, and sends in one step', () => fixture(async ({ probe, status }) => {
+  await startRecording(probe, status);
+  probe.flushPhrase = new Blob(['tail']);
+  await act(async () => { probe.hook.finishAndSend('steer'); });
+  assert.equal(probe.recorders[0].stopped, true);
+  assert.equal(probe.hook.state, 'finishing');
+  assert.equal(probe.hook.sending, true);
+  assert.equal(probe.transcribeCalls.length, 1);
+  assert.deepEqual(probe.sent, []);
+
+  await act(async () => {
+    probe.transcribeCalls[0].resolve(jsonReply({ text: 'hello world' }));
+    await Promise.resolve();
+  });
+  assert.equal(probe.hook.state, 'idle');
+  assert.equal(probe.hook.sending, false);
+  assert.equal(probe.toasts.length, 0);
+  assert.deepEqual(probe.sent, [{ text: 'hello world', mode: 'steer', owner: 'chat-a' }]);
+}));
+
+test('finishAndSend waits for out-of-order phrases and sends once with queue mode', () => fixture(async ({ probe, status }) => {
+  const rec = await startRecording(probe, status);
+  await act(async () => { rec.emit(new Blob(['p1'])); });
+  probe.flushPhrase = new Blob(['p2']);
+  await act(async () => { probe.hook.finishAndSend('queue'); });
+  assert.equal(probe.transcribeCalls.length, 2);
+
+  // Tail finishes first; must wait for phrase 1 and preserve order.
+  await act(async () => {
+    probe.transcribeCalls[1].resolve(jsonReply({ text: 'second phrase' }));
+    await Promise.resolve();
+  });
+  assert.equal(probe.hook.state, 'finishing');
+  assert.equal(probe.hook.sending, true);
+  assert.deepEqual(probe.sent, []);
+
+  await act(async () => {
+    probe.transcribeCalls[0].resolve(jsonReply({ text: 'first phrase' }));
+    await Promise.resolve();
+  });
+  assert.equal(probe.hook.state, 'idle');
+  assert.equal(probe.hook.sending, false);
+  assert.deepEqual(probe.sent, [{ text: 'first phrase second phrase', mode: 'queue', owner: 'chat-a' }]);
+}));
+
+test('finishAndSend sends immediately when nothing is left to transcribe', () => fixture(async ({ probe, status }) => {
+  await startRecording(probe, status);
+  await act(async () => { probe.hook.finishAndSend('steer'); });
+  assert.equal(probe.recorders[0].stopped, true);
+  assert.equal(probe.hook.state, 'idle');
+  assert.equal(probe.hook.sending, false);
+  assert.deepEqual(probe.sent, [{ text: 'existing draft', mode: 'steer', owner: 'chat-a' }]);
+}, { initialInput: 'existing draft' }));
+
+test('finishAndSend while already finishing arms auto-send once without double-sending', () => fixture(async ({ probe, status }) => {
+  await startRecording(probe, status);
+  probe.flushPhrase = new Blob(['tail']);
+  await act(async () => { probe.hook.stop(); });
+  assert.equal(probe.hook.state, 'finishing');
+  assert.equal(probe.hook.sending, false);
+
+  await act(async () => {
+    probe.hook.finishAndSend('steer');
+    probe.hook.finishAndSend('steer');
+  });
+  assert.equal(probe.hook.sending, true);
+
+  await act(async () => {
+    probe.transcribeCalls[0].resolve(jsonReply({ text: 'final text' }));
+    await Promise.resolve();
+  });
+  assert.deepEqual(probe.sent, [{ text: 'final text', mode: 'steer', owner: 'chat-a' }]);
+}));
+
+test('Esc while finishing with auto-send armed cancels send and drops late transcription', () => fixture(async ({ probe, status }) => {
+  const rec = await startRecording(probe, status);
+  await act(async () => { rec.emit(new Blob(['p1'])); });
+  await act(async () => {
+    probe.transcribeCalls[0].resolve(jsonReply({ text: 'first' }));
+    await Promise.resolve();
+  });
+  assert.equal(probe.input, 'first');
+
+  probe.flushPhrase = new Blob(['p2']);
+  await act(async () => { probe.hook.finishAndSend('steer'); });
+  assert.equal(probe.hook.state, 'finishing');
+  assert.equal(probe.hook.sending, true);
+
+  await act(async () => { probe.hook.cancel(); });
+  assert.equal(probe.hook.state, 'idle');
+  assert.equal(probe.hook.sending, false);
+  assert.equal(probe.input, '');
+
+  await act(async () => {
+    probe.transcribeCalls[1].resolve(jsonReply({ text: 'second' }));
+    await Promise.resolve();
+  });
+  assert.equal(probe.input, '');
+  assert.deepEqual(probe.sent, []);
+}));
+
+test('switching owner while finishing with auto-send armed cancels send in the new chat', () => fixture(async ({ probe, status }) => {
+  await startRecording(probe, status);
+  probe.flushPhrase = new Blob(['tail']);
+  await act(async () => { probe.hook.finishAndSend('steer'); });
+  assert.equal(probe.hook.state, 'finishing');
+
+  await act(async () => { probe.setOwner('chat-b'); });
+  assert.equal(probe.hook.state, 'idle');
+  assert.equal(probe.hook.sending, false);
+
+  await act(async () => {
+    probe.transcribeCalls[0].resolve(jsonReply({ text: 'from chat-a' }));
+    await Promise.resolve();
+  });
+  assert.deepEqual(probe.sent, []);
+}));
+
+test('transcription failure after finishAndSend shows error toast and does not auto-send', () => fixture(async ({ probe, status }) => {
+  await startRecording(probe, status);
+  probe.flushPhrase = new Blob(['tail']);
+  await act(async () => { probe.hook.finishAndSend('steer'); });
+
+  await act(async () => {
+    probe.transcribeCalls[0].resolve(jsonReply({ error: 'STT down' }, false));
+    await Promise.resolve();
+  });
+  assert.equal(probe.hook.state, 'idle');
+  assert.equal(probe.hook.sending, false);
+  assert.equal(probe.toasts.length, 1);
+  assert.equal(probe.input, 'keep me');
+  assert.deepEqual(probe.sent, []);
+
+  // Also check network rejection path.
+  probe.mic = deferred();
+  const status2 = deferred();
+  status2.resolve({ resolved_engine: 'local' });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/api/voice/transcribe')) {
+      return Promise.reject(new Error('network error'));
+    }
+    return { json: () => status2.promise };
+  };
+  try {
+    let s2;
+    await act(async () => { s2 = probe.hook.start(); });
+    await act(async () => { probe.mic.resolve(); await s2; });
+    probe.flushPhrase = new Blob(['tail2']);
+    await act(async () => { probe.hook.finishAndSend('steer'); await Promise.resolve(); });
+    assert.equal(probe.hook.state, 'idle');
+    assert.equal(probe.toasts.length, 2);
+    assert.deepEqual(probe.sent, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}, { initialInput: 'keep me' }));
+
+test('finishAndSend while starting aborts mic startup and sends existing draft', () => fixture(async ({ probe, status }) => {
+  let started;
+  await act(async () => { started = probe.hook.start(); });
+  assert.equal(probe.hook.state, 'starting');
+
+  await act(async () => { probe.hook.finishAndSend('steer'); });
+  assert.equal(probe.hook.state, 'idle');
+  assert.deepEqual(probe.sent, [{ text: 'typed draft', mode: 'steer', owner: 'chat-a' }]);
+
+  await act(async () => { status.resolve({ resolved_engine: 'local' }); await started; });
+  assert.equal(probe.recorders.length, 0);
+}, { initialInput: 'typed draft' }));
+
+test('window Enter while recording sends when focus is outside, without hijacking other inputs', () => fixture(async ({ probe, status }) => {
+  await startRecording(probe, status);
+  const otherInput = document.createElement('input');
+  document.body.append(otherInput);
+  let activeEl = otherInput;
+  Object.defineProperty(document, 'activeElement', { configurable: true, get: () => activeEl });
+  const fireEnter = (target = document.body) => {
+    const event = new window.Event('keydown', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'key', { value: 'Enter' });
+    Object.defineProperty(event, 'code', { value: 'Enter' });
+    Object.defineProperty(event, 'target', { value: target });
+    window.dispatchEvent(event);
+    return event;
+  };
+  try {
+    // Focused on another <input>: ignored.
+    const ev1 = fireEnter(otherInput);
+    assert.equal(ev1.defaultPrevented, false);
+    assert.equal(probe.hook.state, 'recording');
+
+    // Focused on document.body: stops and sends.
+    activeEl = document.body;
+    probe.flushPhrase = new Blob(['body-enter']);
+    await act(async () => { fireEnter(document.body); });
+    assert.equal(probe.recorders[0].stopped, true);
+    assert.equal(probe.hook.state, 'finishing');
+    await act(async () => {
+      probe.transcribeCalls[0].resolve(jsonReply({ text: 'via window enter' }));
+      await Promise.resolve();
+    });
+    assert.deepEqual(probe.sent, [{ text: 'via window enter', mode: 'steer', owner: 'chat-a' }]);
+  } finally {
+    delete document.activeElement;
+    otherInput.remove();
+  }
+}));
+
+test('focusOnStart focuses textareaRef when starting recording', () => fixture(async ({ probe, status, textareaRef }) => {
+  let focused = 0;
+  textareaRef.current = { selectionStart: 0, focus() { focused += 1; }, setSelectionRange() {} };
+  await startRecording(probe, status);
+  assert.equal(focused, 1);
+}, { focusOnStart: true }));

@@ -35,11 +35,16 @@ const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
     return (
       <div
         className={cn(
-          "flex items-center gap-1.5 h-[var(--ui-button-h)] rounded-md px-2",
+          "flex cursor-text items-center gap-1.5 h-[var(--ui-button-h)] rounded-md px-2",
           "bg-[var(--bg-input)] border border-[var(--border)] transition-colors",
           "focus-within:border-[color:var(--accent-blue)]",
           className
         )}
+        onMouseDown={(event) => {
+          if (event.target instanceof Element && event.target.closest("input, button")) return
+          event.preventDefault()
+          innerRef.current?.focus()
+        }}
         onMouseEnter={() => searchRef.current?.startAnimation?.()}
         onMouseLeave={() => searchRef.current?.stopAnimation?.()}
       >

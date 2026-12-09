@@ -48,7 +48,7 @@ PYTHONPATH="$PWD" .venv/bin/python -m scripts.benchmarks.sdk_authoring.run --mod
 | `01_cli_summary` | CLI Structured JSON Summary | no | `cli_summary.py` | `Agent`, `Context`, `JsonSchemaOutput` |
 | `02_callable_tools` | Plain Callable Tools Agent | no | `calc_agent.py` | `Agent(..., tools=[fn1, fn2])` tool loop & schema generation |
 | `03_streaming_cli` | Streaming CLI with `on_stream` | no | `stream_cli.py` | `Agent(..., on_stream=...)` incremental text deltas |
-| `04_software_as_tools` | Software as Tools (`App` CLI + MCP) | no | `notes_app.py` | `openprogram.interfaces.sdk.App`, `--list`, `schema`, `--json`, `serve-mcp`, `anthropic/searchHint` |
+| `04_software_as_tools` | Software as Tools (`App` CLI + MCP) | no | `notes_app.py` | `openprogram.App`, `--list`, `schema`, `--json`, `serve-mcp`, `anthropic/searchHint` |
 | `05_web_backend` | Minimal Web Backend + HTML UI | **yes** | `web_app.py` | FastAPI HTML + JSON API backed by `Agent` and `Context` |
 
 ## Failure Taxonomy

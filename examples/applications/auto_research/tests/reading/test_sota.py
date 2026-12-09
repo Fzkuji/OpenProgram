@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 from auto_research.tasks.citations import sources
 from auto_research.tasks.reading import reader, sota

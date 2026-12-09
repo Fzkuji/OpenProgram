@@ -241,9 +241,10 @@ def _build_request_context(
     from openprogram.runtime import program_host
     from openprogram.runtime.agent.loop import hooks as _loop_hooks, tool_epoch
 
-    _program_host = program_host.host()
     _loaded = loaded_tools(llm_messages)
-    _program_host.note_request_loaded(_loaded)
+    _program_host = program_host.host() if (context.tools or _loaded) else None
+    if _program_host is not None:
+        _program_host.note_request_loaded(_loaded)
     _submit = None
     if structured_plan is not None and structured_plan.mode == "tool":
         _submit = {
@@ -257,21 +258,33 @@ def _build_request_context(
         context.tools or [],
         _submit,
     )
-    _provider_tools, _ = _program_host.split_tools_for_dispatch(
-        [tool for tool in (context.tools or []) if tool.name not in _epoch.withheld],
-        _loaded,
-        loaded_records(llm_messages),
-    )
+    if _program_host is not None:
+        _provider_tools, _ = _program_host.split_tools_for_dispatch(
+            [tool for tool in (context.tools or []) if tool.name not in _epoch.withheld],
+            _loaded,
+            loaded_records(llm_messages),
+        )
+    else:
+        _provider_tools = []
     _provider_tools = _loop_hooks.annotate_tools(_provider_tools, context.tools)
     _note_tool_loaded(config, llm_messages)
-    try:
-        from openprogram.runtime.context.prompt_assembly.tool_snapshot_node import record_tool_snapshot
-        from openprogram.runtime.context.session_database import default_db
+    if config.session_id and not str(config.session_id).startswith("op-"):
+        from openprogram.runtime.agent.turns.request import get_turn_request
 
-        record_tool_snapshot(default_db(), config.session_id, list(context.tools or []),
-                             epoch=_epoch.as_json())
-    except Exception:
-        _log.warning("tool snapshot not recorded for session %s", config.session_id, exc_info=True)
+        _active_req = get_turn_request()
+        _is_standalone_req = (
+            getattr(_active_req, "agent_id", None) == "standalone"
+            and getattr(_active_req, "source", None) == "python"
+        )
+        if not _is_standalone_req:
+            try:
+                from openprogram.runtime.context.prompt_assembly.tool_snapshot_node import record_tool_snapshot
+                from openprogram.runtime.context.session_database import default_db
+
+                record_tool_snapshot(default_db(), config.session_id, list(context.tools or []),
+                                     epoch=_epoch.as_json())
+            except Exception:
+                _log.warning("tool snapshot not recorded for session %s", config.session_id, exc_info=True)
     if _epoch.submit is not None:
         _provider_tools = [*_provider_tools, Tool(**_epoch.submit)]
     return Context(system_prompt=sys_prompt, messages=llm_messages, tools=_provider_tools)

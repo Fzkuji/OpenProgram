@@ -166,7 +166,7 @@ const DICT = {
 
   // Sidebar secondary labels and actions
   "sidebar.refresh": { en: "Refresh", zh: "刷新" },
-  "sidebar.favorite_functions": { en: "Favorite Programs", zh: "收藏程序" },
+  "sidebar.favorite_functions": { en: "Pinned", zh: "快捷入口" },
   "sidebar.show": { en: "Show", zh: "显示" },
   "sidebar.hide": { en: "Hide", zh: "隐藏" },
   "sidebar.clear_all": { en: "Clear all", zh: "清空全部" },

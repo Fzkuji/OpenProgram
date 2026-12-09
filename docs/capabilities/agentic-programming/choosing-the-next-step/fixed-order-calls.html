@@ -1,33 +1,28 @@
 <title>Fixed-order calls</title>
-<meta name="description" content="Call sub-functions in an order hard-coded in Python, with or without the LLM.">
-<h1>Fixed-order calls</h1><pre translate="no" tabindex="0"><code>from openprogram import Agent
-from openprogram.runtime.agent import llm
+<meta name="description" content="Call sub-functions in an order hard-coded in Python, with or without Agent roles.">
+<meta name="covers" content="openprogram/runtime/agent/">
+<h1>Fixed-order calls</h1><pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, run_scope
 
-class ExampleAgent(Agent):
-    method_options = {
-        'survey_pipeline': {'tool': True, 'input': {'task': {'description': 'Research topic.'}}},
-    }
+summarizer = Agent(instructions="Summarize research findings concisely.", tools=[])
 
-    def survey_pipeline(self, task: str) -&gt; dict:
-        """Run the full research pipeline: survey, find gaps, generate ideas."""
+def survey_pipeline(task: str) -&gt; dict:
+    """Run the full research pipeline: survey, find gaps, generate ideas."""
+    with run_scope():
         survey = survey_topic(topic=task)
         gaps = identify_gaps(survey=survey)
         ideas = generate_ideas(gaps=gaps)
-
-        return {"survey": survey, "gaps": gaps, "ideas": ideas}
-
-        # Or summarise with one model call instead:
-        # return llm([{"type": "text", "text": f"Survey:\n{survey}\n\nGaps:\n{gaps}\n\nIdeas:\n{ideas}"}])
-
-_example_agent = ExampleAgent()
-survey_pipeline = _example_agent.survey_pipeline</code></pre>
+        brief = summarizer(
+            "Summarize the survey, gaps, and ideas in one paragraph.",
+            context=Context({"survey": survey, "gaps": gaps, "ideas": ideas}),
+        )
+    return {"survey": survey, "gaps": gaps, "ideas": ideas, "brief": brief}</code></pre>
 <p class="note">Survey, gaps, ideas. Also: draft, review, revise; collect, clean, analyze.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Point</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">llm()</code></th><td>Optional, any number of calls in one function, mixed with any number of <code translate="no">Agent</code> method calls</td></tr>
+<tr><th scope="row"><code translate="no">Agent</code> + <code translate="no">Context</code></th><td>Optional: call any number of roles in one Python function, passing previous outputs explicitly via <code translate="no">Context(...)</code></td></tr>
 <tr><th scope="row">Data</th><td>Plain Python variables: one return value is the next argument</td></tr>
-<tr><th scope="row">Runtime</th><td>Sub-methods run on the caller's; no <code translate="no">runtime</code> argument between steps</td></tr>
+<tr><th scope="row">Runtime</th><td><code translate="no">run_scope()</code> reuses one <code translate="no">Runtime</code> across steps without passing <code translate="no">runtime</code> manually</td></tr>
 </tbody>
 </table>
 <h2>Python between steps</h2><pre translate="no" tabindex="0"><code>survey = survey_topic(topic=task)
@@ -41,10 +36,9 @@ gaps = identify_gaps(survey="\n".join(filtered))</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Call</th><th scope="col">Recorded as</th></tr></thead>
 <tbody>
-<tr><th scope="row">The method that starts the execution</th><td>One node</td></tr>
-<tr><th scope="row">Each <code translate="no">llm()</code> or model request</th><td>One child node, <code translate="no">caller</code> pointing at that method</td></tr>
-<tr><th scope="row">Helper or method on the same Agent</th><td>No node of its own; shares the active call</td></tr>
-<tr><th scope="row">Another Agent</th><td>Its own DAG; the parent stores the result and a <code translate="no">child_session_id</code> reference</td></tr>
+<tr><th scope="row">The entry function or <code translate="no">run_scope</code></th><td>One session scope (persisted when <code translate="no">trace_dir</code> or a store is active)</td></tr>
+<tr><th scope="row">Each <code translate="no">Agent</code> call</th><td>Child nodes under the active call frame</td></tr>
+<tr><th scope="row">Plain Python helper</th><td>Runs directly without creating extra model nodes</td></tr>
 </tbody>
 </table>
 <h2>Errors</h2><pre translate="no" tabindex="0"><code>try:
@@ -62,7 +56,7 @@ if not survey or "error" in survey.lower():
 <thead><tr><th scope="col"></th><th scope="col">Fixed order</th><th scope="col"><a href="tool-calling.html">Tool calling</a> or <a href="next-step-decision.html">decision</a></th></tr></thead>
 <tbody>
 <tr><th scope="row">Order decided by</th><td>Python</td><td>The LLM</td></tr>
-<tr><th scope="row">Sub-functions run</th><td>All of them</td><td>Tool loop: many, across rounds. Decision menu: one.</td></tr>
+<tr><th scope="row">Sub-functions run</th><td>All of them</td><td>Tool loop: many, across rounds. Decision menu: one (<code translate="no">role.choose</code>).</td></tr>
 <tr><th scope="row">Flexibility</th><td>Fixed pipeline</td><td>Varies with the task</td></tr>
 </tbody>
 </table>

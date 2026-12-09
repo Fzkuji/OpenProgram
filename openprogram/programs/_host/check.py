@@ -3,7 +3,11 @@
 A Python package is imported in a separate process, its
 ``PROGRAM_ENTRIES`` are checked against the entry contract, and its
 ``tests/`` run under pytest, inside the OS sandbox when one is available
-(no network, no writes to the package). When everything passes, the change
+(no network, no writes to the package). The Python packages the package
+declares in ``pyproject.toml`` are installed first, with every other
+Program's, into the Programs' shared layer (``dependencies``); the import
+and the tests see that layer, and it becomes the one the worker serves only
+when the check passes. When everything passes, the change
 is committed to the package's own Git repository and the commit is recorded
 in ``refs/openprogram/checked``. That ref is what makes it callable; a plain
 ``git commit`` is not loaded.
@@ -31,6 +35,8 @@ _SOURCE_ROOT = str(Path(openprogram.__file__).resolve().parent.parent)
 _PROBE = r'''
 import json, sys
 sys.path[:0] = [sys.argv[1], sys.argv[2]]
+if sys.argv[4:5] and sys.argv[4]:
+    sys.path.append(sys.argv[4])
 from openprogram.runtime.agent.scopes.site import add_program_root
 add_program_root(sys.argv[1])
 report = {"entries": [], "problems": []}
@@ -55,6 +61,8 @@ print("\n@@CHECK@@" + json.dumps(report))
 _RUNNER = r'''
 import importlib, os, sys
 sys.path[:0] = [sys.argv[1], sys.argv[2]]
+if sys.argv[5:6] and sys.argv[5]:
+    sys.path.append(sys.argv[5])
 from openprogram.runtime.agent.scopes.site import add_program_root
 add_program_root(sys.argv[1])
 # Register the entries as tools, as the worker does, so tests can call them
@@ -76,12 +84,13 @@ class CheckFailed(Exception):
         self.report = report
 
 
-def _probe(directory: Path) -> dict:
+def _probe(directory: Path, packages: Path | None = None) -> dict:
     with tempfile.TemporaryDirectory(prefix="openprogram-program-probe-") as raw:
         script = Path(raw) / "probe.py"
         script.write_text(_PROBE, encoding="utf-8")
         completed = subprocess.run(
-            [sys.executable, "-I", "-B", str(script), str(directory.parent), _SOURCE_ROOT, directory.name],
+            [sys.executable, "-I", "-B", str(script), str(directory.parent), _SOURCE_ROOT, directory.name,
+             str(packages or "")],
             capture_output=True, text=True, timeout=300, cwd=raw,
         )
     marker = completed.stdout.rfind("@@CHECK@@")
@@ -97,7 +106,7 @@ def _test_files(directory: Path) -> list[Path]:
     return sorted(path for path in tests.rglob("test_*.py") if "__pycache__" not in path.parts)
 
 
-def _run_tests(directory: Path) -> dict:
+def _run_tests(directory: Path, packages: Path | None = None) -> dict:
     from openprogram.host import sandbox
     from openprogram.state import sandbox_settings
 
@@ -109,7 +118,7 @@ def _run_tests(directory: Path) -> dict:
         (instance / "tmp").mkdir()
         command = shlex.join([
             sys.executable, "-I", "-B", str(runner),
-            str(directory.parent), _SOURCE_ROOT, str(directory), str(directory / "tests"),
+            str(directory.parent), _SOURCE_ROOT, str(directory), str(directory / "tests"), str(packages or ""),
         ])
         env = dict(os.environ)
         sandboxed = sys.platform in {"darwin", "linux"} and not sandbox.unavailable_reason()
@@ -120,7 +129,8 @@ def _run_tests(directory: Path) -> dict:
             )
             argv, shell = sandbox.wrap_command(
                 command, str(instance), policy, private_tmp=True, allow_subprocesses=True,
-                read_only_roots=(_SOURCE_ROOT, str(directory.parent), sys.prefix, sys.base_prefix),
+                read_only_roots=(_SOURCE_ROOT, str(directory.parent), sys.prefix, sys.base_prefix,
+                                 *([str(packages)] if packages else [])),
             )
             env = sandbox.child_env(policy)
         else:
@@ -208,7 +218,22 @@ def check_program(directory: str | os.PathLike, *, message: str = "", commit: bo
     if problem:
         report["problems"] = [problem]
         raise CheckFailed(problem, report)
-    probe = _probe(path)
+    from openprogram.programs._host import dependencies
+    try:
+        requirements = dependencies.declared(path)
+        found = dependencies.problems(requirements)
+        if found:
+            raise dependencies.DependencyError("pyproject.toml: " + " ".join(found))
+        by_owner = dependencies.program_declarations(exclude=path.name)
+        if requirements:
+            by_owner[path.name] = requirements
+        packages = dependencies.build(by_owner)
+    except dependencies.DependencyError as exc:
+        report["problems"] = [str(exc)]
+        raise CheckFailed(str(exc), report) from None
+    if requirements:
+        report["python_packages"] = requirements
+    probe = _probe(path, packages)
     report["entries"] = probe.get("entries", [])
     report["problems"] = probe.get("problems", [])
     if report["problems"]:
@@ -216,7 +241,7 @@ def check_program(directory: str | os.PathLike, *, message: str = "", commit: bo
             report["traceback"] = probe["traceback"]
         raise CheckFailed("; ".join(report["problems"]), report)
     if _test_files(path):
-        report["tests"] = _run_tests(path)
+        report["tests"] = _run_tests(path, packages)
         if not report["tests"]["passed"]:
             raise CheckFailed("Tests failed.", report)
     else:
@@ -231,6 +256,7 @@ def check_program(directory: str | os.PathLike, *, message: str = "", commit: bo
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             report["problems"] = [f"Cannot record the checked commit: {exc}"]
             raise CheckFailed(report["problems"][0], report) from None
+        dependencies.publish(packages)
     report["ok"] = True
     return report
 

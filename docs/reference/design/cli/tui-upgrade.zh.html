@@ -28,12 +28,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">显示什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">所有工具</th><td>状态字形用主题的工具颜色（<code translate="no">◌</code> 运行、<code translate="no">●</code> 完成、<code translate="no">✗</code> 出错），粗体工具名，括号里是它作用的参数，内容在 <code translate="no">⎿</code> 下。其他 provider 的名字（<code translate="no">Bash</code>、<code translate="no">MultiEdit</code>、<code translate="no">TodoWrite</code>、<code translate="no">Task</code>）映射到同一套渲染</td></tr>
+<tr><th scope="row">所有工具</th><td>运行中显示动态盲文微调器（<code translate="no">⠋</code>–<code translate="no">⠏</code>），完成 <code translate="no">●</code>、出错 <code translate="no">✗</code>，使用主题工具颜色；粗体工具名，括号里是作用参数，耗时 &ge; 1 秒时附带时长标记（<code translate="no">(2s)</code>），内容在 <code translate="no">⎿</code> 下。其他 provider 的名字（<code translate="no">Bash</code>、<code translate="no">MultiEdit</code>、<code translate="no">TodoWrite</code>、<code translate="no">Task</code>）映射到同一套渲染</td></tr>
 <tr><th scope="row">bash</th><td>输出折叠到 3 行，然后 <code translate="no">… +N lines (ctrl+o to expand)</code>；帧是预览时 N 取服务端给的完整输出行数。只隐藏一行时直接显示这一行</td></tr>
 <tr><th scope="row">read、grep、glob、list</th><td>一行：<code translate="no">Read 52 lines</code>、<code translate="no">Found 8 files</code>、<code translate="no">Found 3 matches</code>、<code translate="no">No matches</code>；内容只在展开时显示</td></tr>
-<tr><th scope="row">edit、apply_patch、write</th><td><code translate="no">Added X lines, removed Y lines</code> 加 diff：绿色新增、红色删除、三行上下文，折叠段显示 <code translate="no">⋮</code>，超过 12 行才折叠。行号在结果到达时读一次被编辑的文件得到；文件不在本机时不显示行号，不给错的</td></tr>
+<tr><th scope="row">edit、apply_patch、write</th><td><code translate="no">Added X lines, removed Y lines</code> 加 diff：整行绿/红底色、排除前导缩进的行内词级高亮、至少 3 位宽且标注 <code translate="no">noSelect</code> 的行号边栏（拖拽复制不带行号和符号）、三行上下文、折叠段显示 <code translate="no">⋮</code>，超过 12 行才折叠。行号在结果到达时读一次被编辑的文件得到；文件不在本机时不显示行号，不给错的</td></tr>
 <tr><th scope="row">agent</th><td><code translate="no">Running…</code>，然后 <code translate="no">Done (2m 10s)</code> 和回复开头；后台 agent 显示 <code translate="no">Started in the background</code></td></tr>
-<tr><th scope="row">task_start、task_step</th><td>最新一次任务调用画出 <code translate="no">todos_update</code> 帧里的任务：标题和计数步骤里已完成的数量，然后 <code translate="no">☒</code> 完成或放弃并划线，<code translate="no">◼</code> 进行中加粗，<code translate="no">☐</code> 待办。不嵌套：文字和其他调用仍然平铺。</td></tr>
+<tr><th scope="row">task_start、task_step</th><td>最新一次任务调用画出 <code translate="no">todos_update</code> 帧里的任务：标题和计数步骤里已完成的数量及紧凑 <code translate="no">▓░</code> 进度条，然后 <code translate="no">☒</code> 完成或放弃并划线，<code translate="no">◼</code> 进行中加粗，<code translate="no">☐</code> 待办。不嵌套：文字和其他调用仍然平铺。</td></tr>
+<tr><th scope="row">思考块</th><td><code translate="no">thinking</code> 流式增量聚合成带耗时的 <code translate="no">∴ Thinking</code> 块；默认折叠为单行（流式期间显示尾部预览），Ctrl+O 原地展开带 <code translate="no">│</code> 竖线</td></tr>
 <tr><th scope="row">展开</th><td>Ctrl+O 展开或折叠整个转录里的工具输出；折叠提示写当前生效的键</td></tr>
 <tr><th scope="row">匹配</th><td>结果按 <code translate="no">tool_call_id</code> 找到自己的调用，同名工具并发时结果落在正确的行；没有 id 的帧退回到同名最新的运行中调用</td></tr>
 </tbody>
@@ -125,20 +126,22 @@
 <tr><th scope="row">提问</th><td>提问和审批占用输入槽而不是弹窗；转录保持可滚动，esc 只有一个含义</td></tr>
 <tr><th scope="row">危险操作</th><td>选择器里的破坏性操作在行内确认：再按一次，行变红。没有嵌套确认层</td></tr>
 <tr><th scope="row">选择器</th><td>从 <code translate="no">pickerKind</code> 枚举逐个迁移到 ModalProvider 和 Form 组件</td></tr>
-<tr><th scope="row">Spinner</th><td>一条合成行，随宽度渐进取舍</td></tr>
-<tr><th scope="row">Markdown</th><td>marked-terminal，按流式状态、文本和宽度对每个文本段 memoize；cell-grid 渲染器每帧重绘</td></tr>
+<tr><th scope="row">Spinner</th><td>盲文微调器搭配逐字素扫光高亮（<code translate="no">ShimmerText</code>）、耗时与速率/工具摘要，随面板宽度渐进取舍</td></tr>
+<tr><th scope="row">Markdown</th><td>基于 <code translate="no">marked.lexer()</code> 的自研终端排版器（<code translate="no">apps/cli/src/utils/markdown.ts</code>），响应主题与内容宽度：一级标题底线、行内代码底色胶囊、OSC 8 链接、带内置语法高亮（<code translate="no">apps/cli/src/utils/syntax.ts</code>）和 <code translate="no">codeHeaderBg</code> 徽标的圆角代码块、支持列对齐且窄屏自动转置为键值卡片的 Unicode 表格、保留单波浪线（<code translate="no">~100</code>）、ANSI SGR/OSC 8 换行状态重平衡（<code translate="no">rebalanceAnsiLines</code>），以及单调分块流式渲染（<code translate="no">splitStreamingMarkdown</code> / <code translate="no">renderStreamingMarkdown</code>）</td></tr>
+<tr><th scope="row">主题与表面层次</th><td>通过 WCAG 对比度校验的 <code translate="no">dark</code>、<code translate="no">dark-dim</code>、<code translate="no">light</code>、<code translate="no">light-dim</code> 四套调色板（<code translate="no">apps/cli/src/theme/themes.ts</code>）：用户轮次淡底色与左导轨、输入框/菜单/面板表面层次（由 <code translate="no">RawAnsi</code> 浮层继承）、覆盖 <code translate="no">Picker</code>、<code translate="no">MultiSelect</code>、<code translate="no">SettingsPanel</code>、<code translate="no">QuestionPicker</code>、<code translate="no">MultiAskPicker</code> 与 <code translate="no">FormPicker</code> 的选中行高亮底色、6 级思考强度色阶、共用的 <code translate="no">DiffRowView</code> diff 行组件，以及 <code translate="no">/theme</code> 内的实时预览卡片</td></tr>
+<tr><th scope="row">状态栏与滚动</th><td><code translate="no">BottomBar</code> 内的 <code translate="no">▰▱</code> 上下文进度指示、<code translate="no">/context</code> 分段用量条、左导轨样式的 <code translate="no">GoalStatus</code> 与 <code translate="no">ChannelActivityFeed</code>、圆角带图标的 <code translate="no">ToastHost</code> 提示，以及向上滚动后在 <code translate="no">TranscriptViewport</code> 右下角出现的可点击 <code translate="no">↓ N lines below · End to jump</code> 胶囊</td></tr>
 </tbody>
 </table>
-<p class="note">保留 vendored hermes-ink 渲染器：已有鼠标跟踪和 ScrollBox，换 OpenTUI 没有收益。</p>
+<p class="note">保留 vendored hermes-ink 渲染器：已有鼠标跟踪和 ScrollBox，换 OpenTUI 没有收益。视觉打磨吸收了 Claude Code（行内摘要、探索分组、扫光、思考块、diff 底色）、Codex（窄表格转卡片、自适应表面对比度）、OpenCode（紧凑行内工具、表面层次）与 Pi（流式围栏防抖、单波浪线保留）。</p>
 
 <h2 id="implementation-status">实现状态</h2>
 <table class="stack">
 <thead><tr><th scope="col">部分</th><th scope="col">内容</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">基础</th><td>hermes-ink、四个主题、BottomBar、Ctrl+K、自动补全建议、<code translate="no">@file</code>、按会话草稿、账号和渠道流程、Markdown memoize、运行中决定占用输入槽</td><td>已实现</td></tr>
-<tr><th scope="row">转录</th><td>按工具渲染、3 行折叠和准确计数、Ctrl+O 展开、edit / apply_patch / write 的 diff、子 agent 和 todo 视图、按 <code translate="no">tool_call_id</code> 匹配结果</td><td>已实现</td></tr>
-<tr><th scope="row">输入</th><td>排队消息（可见、可选中、可编辑、可删除、轮次后发出），按路径、粘贴、剪贴板和 <code translate="no">@path</code> 附加图片和 PDF</td><td>已实现</td></tr>
+<tr><th scope="row">基础</th><td>hermes-ink、深浅主题与表面层次及 <code translate="no">/theme</code> 实时预览、带上下文指示器的 <code translate="no">BottomBar</code>、扫光 <code translate="no">Spinner</code>、回到底部胶囊、统一的二级交互面板与状态条、Ctrl+K、自动补全建议、<code translate="no">@file</code>、按会话草稿、账号和渠道流程、流式分块 Markdown、运行中决定占用输入槽</td><td>已实现</td></tr>
+<tr><th scope="row">转录</th><td>主题与宽度感知的 Markdown（含语法高亮与窄表格卡片）、单调流式排版、可折叠 <code translate="no">∴ Thinking</code> 块、连续只读/搜索工具聚合（<code translate="no">Explored</code>）、按工具渲染、3 行折叠和准确计数、Ctrl+O 展开、带 <code translate="no">noSelect</code> 行号栏和词级高亮的 diff、<code translate="no">/diff</code> 富文本 diff 视图、客户端 <code translate="no">load_session</code> 块还原、子 agent 和 todo 进度视图、按 <code translate="no">tool_call_id</code> 匹配结果</td><td>已实现</td></tr>
+<tr><th scope="row">输入</th><td>多行自动展开输入框（最多 5 行并跟踪原生 IME 光标）、排队消息（可见、可选中、可编辑、可删除、轮次后发出），按路径、粘贴、剪贴板和 <code translate="no">@path</code> 附加图片和 PDF</td><td>已实现</td></tr>
 <tr><th scope="row">按键</th><td>共用的动作表和规则、<code translate="no">keybindings.json</code> 和警告、<code translate="no">?</code> 帮助、在 <code translate="no">/keybindings</code> 里录键</td><td>已实现</td></tr>
-<tr><th scope="row">未实现</th><td><code translate="no">load_session</code> 回复带工具块（恢复的对话只显示文字）；<code translate="no">/diff</code> 走 diff 视图；子 agent 的 <code translate="no">Done</code> 行里的调用数和 token 数（流里没有）；图片缩放；合成 spinner 行、注册表统一、行内危险确认和选择器迁移</td><td>未实现</td></tr>
+<tr><th scope="row">未实现</th><td>服务端 <code translate="no">flat_rows</code> 在 <code translate="no">load_session</code> 回复里携带工具块（目前只下发 <code translate="no">{id, role, content}</code>）；子 agent 的 <code translate="no">Done</code> 行里的调用数和 token 数（流里没有）；图片缩放；注册表统一、行内危险确认和选择器迁移</td><td>未实现</td></tr>
 </tbody>
 </table>

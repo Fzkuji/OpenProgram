@@ -97,25 +97,28 @@ def _run_turn_with_history(
         exec_content.append({"type": "text", "text": rendered_history})
     exec_content.append({"type": "text", "text": message})
 
+    from openprogram.runtime.agent.tool_defaults import host_tool_default
+
     try:
         rt = _runtimes.get_runtime_for(agent)
         toolset = _turn_toolset(agent)
-        if console is not None:
-            reply_text = _exec_streaming(rt, exec_content, console, toolset=toolset)
-        else:
-            if response_format is None:
-                reply = rt.exec(content=exec_content, toolset=toolset)
-                reply_text = str(reply or "").strip() or ""
+        with host_tool_default(toolset):
+            if console is not None:
+                reply_text = _exec_streaming(rt, exec_content, console, toolset=toolset)
             else:
-                reply = rt.exec(
-                    content=exec_content,
-                    response_format=response_format,
-                    toolset=toolset,
-                )
-                import json as _json
-                reply_text = _json.dumps(
-                    reply, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-                )
+                if response_format is None:
+                    reply = rt.exec(content=exec_content, toolset=toolset)
+                    reply_text = str(reply or "").strip() or ""
+                else:
+                    reply = rt.exec(
+                        content=exec_content,
+                        response_format=response_format,
+                        toolset=toolset,
+                    )
+                    import json as _json
+                    reply_text = _json.dumps(
+                        reply, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                    )
     except Exception as e:  # noqa: BLE001
         if response_format is not None:
             raise

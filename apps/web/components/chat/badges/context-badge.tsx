@@ -54,10 +54,7 @@ interface ContextBadgeProps {
 function useLaidOut(ref: RefObject<HTMLElement | null>, active: boolean): boolean {
   const [laidOut, setLaidOut] = useState(false);
   useLayoutEffect(() => {
-    if (!active) {
-      setLaidOut(false);
-      return;
-    }
+    if (!active) return;
     const node = ref.current;
     if (!node) return;
     const update = () => setLaidOut(node.getClientRects().length > 0);

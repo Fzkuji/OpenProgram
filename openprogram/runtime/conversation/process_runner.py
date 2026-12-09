@@ -580,6 +580,8 @@ def _child_entry(
         # AgentSession created inside this tool inherits it.
         from openprogram.runtime.agent.turns.request import set_turn_request
         set_turn_request(req)
+        from openprogram.runtime.agent.tool_defaults import _host_default_toolset
+        _host_default_toolset.set("full")
         from openprogram.runtime.conversation.turn_admission.turn_request_context import set_original_owner_input
         set_original_owner_input(original_owner_input)
 

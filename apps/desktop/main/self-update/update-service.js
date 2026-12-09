@@ -33,6 +33,8 @@ const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
 const DOWNLOAD_ATTEMPTS = 5;
 const DOWNLOAD_RETRY_DELAY_MS = 1_000;
 const DOWNLOAD_RETRY_LIMIT_MS = 30_000;
+const CHANNEL_READ_ATTEMPTS = 3;
+const CHANNEL_RETRY_DELAY_MS = 500;
 const RESPONSE_ABORT = Symbol("openprogramUpdateAbort");
 const NOT_PUBLISHED = "not-published";
 // The update channel: channel.json on the rolling `updates` release, read by
@@ -298,8 +300,9 @@ function defaultPersistedState() {
     lastAttemptAt: 0,
     lastSuccessAt: 0,
     release: null,
-    // The highest channel sequence seen; a lower one is a replay, ignored.
+    // Highest channel sequence seen for the active channel (kept synced with channelSequences).
     channelSequence: 0,
+    channelSequences: { stable: 0, preview: 0 },
     // The updater's answer to whether this App can swap in a new App shell:
     // { app: shellSwap.id, value }. It decides; the App only asks.
     shellSwap: null,
@@ -309,15 +312,26 @@ function defaultPersistedState() {
 function normalizePersistedState(value) {
   const defaults = defaultPersistedState();
   if (!value || value.schema !== 1) return defaults;
+  const updateChannel = UPDATE_CHANNELS.includes(value.updateChannel) ? value.updateChannel : "stable";
+  const legacySeq = Number.isSafeInteger(value.channelSequence) && value.channelSequence >= 0
+    ? value.channelSequence : 0;
+  const rawSeqs = value.channelSequences && typeof value.channelSequences === "object"
+    ? value.channelSequences : null;
+  const channelSequences = {
+    stable: Number.isSafeInteger(rawSeqs?.stable) && rawSeqs.stable >= 0
+      ? rawSeqs.stable : (!rawSeqs && updateChannel === "stable" ? legacySeq : 0),
+    preview: Number.isSafeInteger(rawSeqs?.preview) && rawSeqs.preview >= 0
+      ? rawSeqs.preview : (!rawSeqs && updateChannel === "preview" ? legacySeq : 0),
+  };
   return {
     schema: 1,
     automaticChecks: typeof value.automaticChecks === "boolean" ? value.automaticChecks : true,
-    updateChannel: UPDATE_CHANNELS.includes(value.updateChannel) ? value.updateChannel : "stable",
+    updateChannel,
     lastAttemptAt: Number.isFinite(value.lastAttemptAt) && value.lastAttemptAt >= 0 ? value.lastAttemptAt : 0,
     lastSuccessAt: Number.isFinite(value.lastSuccessAt) && value.lastSuccessAt >= 0 ? value.lastSuccessAt : 0,
     release: value.release && typeof value.release === "object" ? value.release : null,
-    channelSequence: Number.isSafeInteger(value.channelSequence) && value.channelSequence >= 0
-      ? value.channelSequence : 0,
+    channelSequence: channelSequences[updateChannel],
+    channelSequences,
     shellSwap: value.shellSwap && typeof value.shellSwap.app === "string" && typeof value.shellSwap.value === "boolean"
       ? { app: value.shellSwap.app, value: value.shellSwap.value } : null,
   };
@@ -747,17 +761,30 @@ function channelReleaseUrl(version) {
  * and upload that replace it; the next check finds it). channel.json must
  * name an announced release, like channel.py's `parse`.
  */
-async function readChannel(fetchImpl, keys = RELEASE_PUBLIC_KEYS, updateChannel = "stable") {
+async function readChannel(
+  fetchImpl,
+  keys = RELEASE_PUBLIC_KEYS,
+  updateChannel = "stable",
+  { attempts = CHANNEL_READ_ATTEMPTS, retryDelayMs = CHANNEL_RETRY_DELAY_MS } = {},
+) {
   const preview = updateChannel === "preview";
+  const url = channelAssetUrl(preview ? PREVIEW_FILE : CHANNEL_FILE);
   let blob;
-  try {
-    blob = await readLimited(
-      await requestWithRedirects(fetchImpl, channelAssetUrl(preview ? PREVIEW_FILE : CHANNEL_FILE)),
-      MAX_POINTER_BYTES,
-    );
-  } catch (error) {
-    if (error.httpStatus === 404) return null;
-    throw error;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      blob = await readLimited(
+        await requestWithRedirects(fetchImpl, url),
+        MAX_POINTER_BYTES,
+      );
+      break;
+    } catch (error) {
+      if (error.httpStatus === 404) return null;
+      if (!error?.transient || attempt >= attempts) throw error;
+      if (retryDelayMs > 0) {
+        const delay = retryDelayMs * 2 ** (attempt - 1);
+        await new Promise((resolve) => { setTimeout(resolve, delay); });
+      }
+    }
   }
   let envelope;
   try {
@@ -896,6 +923,7 @@ class DesktopUpdateService {
     readCurrentVersion = null,
     applyVersionUpdate = null,
     prepareVersionUpdate = null,
+    readPreparedUpdate = null,
     relaunchApp = () => {},
     pictureWindow = async () => {},
     updateSourceKeys = RELEASE_PUBLIC_KEYS,
@@ -919,6 +947,7 @@ class DesktopUpdateService {
     // Prepares a version-store update without switching: "ready" then offers
     // Restart to update, which switches and starts the App again.
     this.prepareVersionUpdate = prepareVersionUpdate;
+    this.readPreparedUpdate = versionStore ? readPreparedUpdate : null;
     this.relaunchApp = relaunchApp;
     // Pictures the window as the person sees it, before the switch stops the
     // worker behind it; the App shows that picture while it starts again.
@@ -998,8 +1027,27 @@ class DesktopUpdateService {
     if (repairedState) {
       try { saveStateFileAtomic(this.statePath, this.persisted); } catch (_error) { /* retry later */ }
     }
+    // The prepared version-store update: { version, key, kind: "version" | "app", versionId? }.
+    this.prepared = null;
+    let initialStatus = this.persisted.release?.status || "idle";
+    let initialReadyVersion = null;
+    if (this.readPreparedUpdate && this.persisted.release) {
+      try {
+        const restored = this.readPreparedUpdate(this.persisted.release);
+        if (restored && typeof restored.version === "string" && restored.version) {
+          this.prepared = {
+            version: restored.version,
+            key: restored.key || releaseKey(this.persisted.release),
+            kind: restored.kind || "version",
+            versionId: typeof restored.versionId === "string" && restored.versionId ? restored.versionId : null,
+          };
+          initialStatus = "ready";
+          initialReadyVersion = restored.version;
+        }
+      } catch (_error) { /* ignore unreadable held state */ }
+    }
     this.publicState = {
-      status: this.persisted.release?.status || "idle",
+      status: initialStatus,
       currentVersion,
       automaticChecks: this.persisted.automaticChecks,
       updateChannel: this.persisted.updateChannel,
@@ -1012,12 +1060,11 @@ class DesktopUpdateService {
       updateKind: null,
       needsNewShell: null,
       // The version prepared to swap in on restart; the sidebar's badge.
-      readyVersion: null,
+      readyVersion: initialReadyVersion,
     };
-    // The prepared version-store update: { version, key, kind: "version" }.
-    this.prepared = null;
     this.checkPromise = null;
     this.downloadPromise = null;
+    this.installPromise = null;
   }
 
   getState() {
@@ -1053,7 +1100,13 @@ class DesktopUpdateService {
   async setUpdateChannel(channel) {
     if (!UPDATE_CHANNELS.includes(channel)) throw new Error(`unknown update channel: ${channel}`);
     if (channel === this.persisted.updateChannel) return this.getState();
-    const next = { ...this.persisted, updateChannel: channel, release: null };
+    const channelSequences = this.persisted.channelSequences || { stable: 0, preview: 0 };
+    const next = {
+      ...this.persisted,
+      updateChannel: channel,
+      channelSequence: channelSequences[channel] || 0,
+      release: null,
+    };
     saveStateFileAtomic(this.statePath, next);
     this.persisted = next;
     this.prepared = null;
@@ -1076,6 +1129,7 @@ class DesktopUpdateService {
 
   /** One check; main.js runs one ~30 s after start and then every hour. */
   async check() {
+    if (this.downloadPromise || this.installPromise) return this.getState();
     if (this.checkPromise) return this.checkPromise;
     this.checkPromise = this.runCheck(this.now()).finally(() => { this.checkPromise = null; });
     return this.checkPromise;
@@ -1161,10 +1215,23 @@ class DesktopUpdateService {
    */
   async resolveChannel() {
     const channel = await readChannel(this.fetchImpl, this.updateSourceKeys, this.persisted.updateChannel);
-    if (!channel || channel.sequence < this.persisted.channelSequence) {
+    const chName = this.persisted.updateChannel;
+    const seenSeq = this.persisted.channelSequences?.[chName] ?? this.persisted.channelSequence ?? 0;
+    if (!channel) {
+      const kept = this.persisted.release;
+      if (kept && this.prepared && this.prepared.key === releaseKey(kept)) {
+        return { release: kept, status: "available", needsNewShell: null };
+      }
+      return { release: kept && { ...kept, status: "up-to-date" }, status: "up-to-date", needsNewShell: null };
+    }
+    if (channel.sequence < seenSeq) {
       const kept = this.persisted.release;
       return { release: kept && { ...kept, status: "up-to-date" }, status: "up-to-date", needsNewShell: null };
     }
+    this.persisted.channelSequences = {
+      ...(this.persisted.channelSequences || { stable: 0, preview: 0 }),
+      [chName]: channel.sequence,
+    };
     this.persisted.channelSequence = channel.sequence;
     const running = this.runningBuild();
     let release = channelRelease(channel, running, this.currentVersion);
@@ -1204,9 +1271,11 @@ class DesktopUpdateService {
       this.persisted.lastAttemptAt = now;
       this.persist();
       if (this.readCurrentVersion) this.currentVersion = this.readCurrentVersion() || this.currentVersion;
-      this.publish({
-        status: "checking", currentVersion: this.currentVersion, error: null, errorKind: null, needsNewShell: null,
-      });
+      if (!this.prepared) {
+        this.publish({
+          status: "checking", currentVersion: this.currentVersion, error: null, errorKind: null, needsNewShell: null,
+        });
+      }
       let resolved;
       if (this.readRunningBuild) {
         resolved = await this.resolveChannel();
@@ -1236,13 +1305,19 @@ class DesktopUpdateService {
         errorKind: null,
       });
     } catch (error) {
+      const keptPrepared = this.prepared && this.prepared.key === releaseKey(this.persisted.release);
       if (error instanceof DesktopAssetNotPublished) {
+        if (keptPrepared) return this.getState();
         this.persisted.release = null;
         try { this.persist(); } catch (_persistError) { /* state remains in memory */ }
         this.publish({ status: NOT_PUBLISHED, checkedAt: now, release: null, error: null, errorKind: null });
         return this.getState();
       }
       try { this.persist(); } catch (_persistError) { /* state remains in memory */ }
+      if (keptPrepared) {
+        this.publish({ status: "ready", readyVersion: this.prepared.version });
+        return this.getState();
+      }
       this.publish({ status: "error", ...updateErrorFields(error, "check") });
     }
     return this.getState();
@@ -1539,6 +1614,8 @@ class DesktopUpdateService {
       // update is switched to reaches the very update that brings it.
       const outcome = await this.applyVersionUpdate(this.persisted.updateChannel, {
         versionId: this.prepared?.versionId || null,
+        applyHeld: true,
+        onProgress: this.makeVersionProgressReporter(),
       });
       this.noteShellSwap(outcome);
       // A new App was staged only now (the one prepared earlier went missing): Restart to update swaps it in.
@@ -1579,12 +1656,14 @@ class DesktopUpdateService {
 
   /** Restart to update: switch to the prepared version, swapping in a staged App shell first. */
   async install() {
+    if (this.installPromise) return this.installPromise;
     const release = this.persisted.release;
     if (!this.prepared || this.prepared.key !== releaseKey(release)) {
       throw new Error("no prepared update is ready to install");
     }
-    if (this.prepared.kind === "app") return this.installApp();
-    return this.installVersion(release);
+    const run = this.prepared.kind === "app" ? this.installApp() : this.installVersion(release);
+    this.installPromise = Promise.resolve(run).finally(() => { this.installPromise = null; });
+    return this.installPromise;
   }
 
   /** Restart to update with a complete App the shell downloaded: it quits, and the new App opens in its place. */

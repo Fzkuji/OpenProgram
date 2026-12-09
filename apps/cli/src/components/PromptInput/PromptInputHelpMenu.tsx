@@ -14,14 +14,18 @@ const MAX_VISIBLE = 8;
 export const PromptInputHelpMenu: React.FC<PromptInputHelpMenuProps> = ({ items, selectedIndex }) => {
   const colors = useColors();
   const width = usePanelWidth();
-  const labelWidth = Math.max(10, Math.min(20, Math.floor(width * 0.28)));
-  const descWidth = Math.max(10, width - labelWidth - 7);
-  const footer = width >= 70
-    ? `${selectedIndex + 1}/${items.length} · ↑↓ choose · enter run · tab fill`
-    : `${selectedIndex + 1}/${items.length} · enter/tab`;
+  const innerW = Math.max(16, width - 4);
+  const labelWidth = Math.min(20, Math.max(8, Math.floor(innerW * 0.30)));
+  const descWidth = Math.max(4, innerW - 2 - labelWidth - 1);
   if (items.length === 0) {
     return (
-      <Box paddingX={1}>
+      <Box
+        borderStyle="round"
+        borderColor={colors.border}
+        backgroundColor={colors.surface.subtle}
+        paddingX={1}
+        width={width}
+      >
         <Text color={colors.muted}>(no matching commands)</Text>
       </Box>
     );
@@ -33,23 +37,38 @@ export const PromptInputHelpMenu: React.FC<PromptInputHelpMenuProps> = ({ items,
   const end = Math.min(items.length, start + MAX_VISIBLE);
   if (end - start < MAX_VISIBLE) start = Math.max(0, end - MAX_VISIBLE);
   const visible = items.slice(start, end);
+  const arrows = [start > 0 ? '↑' : '', end < items.length ? '↓' : ''].filter(Boolean).join('');
+  const countLabel = `${selectedIndex + 1}/${items.length}${arrows ? ` ${arrows}` : ''}`;
+  const footer = width >= 70
+    ? `${countLabel} · ↑↓ choose · enter run · tab fill`
+    : `${countLabel} · enter/tab`;
 
   return (
-    <Box flexDirection="column" paddingX={1}>
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor={colors.border}
+      backgroundColor={colors.surface.subtle}
+      paddingX={1}
+      width={width}
+    >
       {visible.map((c, i) => {
         const idx = start + i;
         const selected = idx === selectedIndex;
         const arrow = selected ? '▌' : ' ';
+        const rowBg = selected ? colors.surface.selectionBg : colors.surface.subtle;
         return (
-          <Box key={c.name}>
-            <Text color={selected ? colors.primary : colors.border}>{arrow} </Text>
-            <Box width={labelWidth}>
-              <Text color={selected ? colors.primary : colors.text} bold={selected}>
+          <Box key={c.name} backgroundColor={rowBg}>
+            <Box flexShrink={0}>
+              <Text color={selected ? colors.primary : colors.border} backgroundColor={rowBg}>{arrow} </Text>
+            </Box>
+            <Box width={labelWidth} flexShrink={0}>
+              <Text color={colors.text} backgroundColor={rowBg} bold={selected} wrap="truncate-end">
                 /{c.name}
               </Text>
             </Box>
-            <Box width={descWidth}>
-              <Text color={selected ? colors.text : colors.muted} wrap="truncate-end">
+            <Box width={descWidth} flexShrink={1}>
+              <Text color={selected ? colors.text : colors.muted} backgroundColor={rowBg} wrap="truncate-end">
                 {c.description}
               </Text>
             </Box>
@@ -57,7 +76,7 @@ export const PromptInputHelpMenu: React.FC<PromptInputHelpMenuProps> = ({ items,
         );
       })}
       {items.length > MAX_VISIBLE ? (
-        <Text color={colors.muted}>{footer}</Text>
+        <Text color={colors.muted} wrap="truncate-end">{footer}</Text>
       ) : null}
     </Box>
   );

@@ -35,6 +35,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
+import { Box } from '../runtime/index';
 
 export interface ModalEntry {
   id: number;
@@ -132,5 +133,9 @@ export const ModalHost: React.FC = () => {
   const { stack } = useModal();
   const top = stack[stack.length - 1];
   if (!top) return null;
-  return <React.Fragment key={top.id}>{top.content}</React.Fragment>;
+  return (
+    <Box key={top.id} flexDirection="column" flexShrink={0}>
+      {top.content}
+    </Box>
+  );
 };

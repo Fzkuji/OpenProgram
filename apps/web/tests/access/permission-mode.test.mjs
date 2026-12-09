@@ -13,7 +13,7 @@ registerHooks({
       "@/lib/net/ws/ws-request": "export const wsRequest = (...args) => globalThis.permissionHarness.request(...args);",
       "@/lib/i18n": "export const useTranslation = () => ({text: en => en});",
       "../../state/use-session-agent-settings": "export const useSessionAgentSettings = () => globalThis.permissionHarness.agentSettings ?? {};",
-      "@/lib/models/harnesses": "export const harnessOf = p => p === 'codex-harness' ? 'codex' : null;",
+      "@/lib/models/harnesses": "export const harnessOf = p => p === 'codex-harness' ? 'codex' : p === 'antigravity-harness' ? 'antigravity' : null;",
     };
     if (specifier in sources) return { url: `data:text/javascript,${encodeURIComponent(sources[specifier])}`, shortCircuit: true };
     if (specifier === "@/lib/agents/branch-target") return {
@@ -21,6 +21,9 @@ registerHooks({
     };
     if (specifier === "@/lib/session-store/permission-state") return {
       url: new URL("../../lib/session-store/permission-state.ts", import.meta.url).href, shortCircuit: true,
+    };
+    if (specifier === "@/lib/session-store/session-ui-snapshot") return {
+      url: new URL("../../lib/session-store/session-ui-snapshot.ts", import.meta.url).href, shortCircuit: true,
     };
     return nextResolve(specifier, context);
   },
@@ -31,7 +34,12 @@ globalThis.document = window.document;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { usePermissionMode } = await import("../../components/chat/composer/controls/toggles/use-permission-mode.ts");
+const {
+  clearSeededPermissionLoaded,
+  seedAntigravityPreset,
+  seedSessionPermissionLoaded,
+  usePermissionMode,
+} = await import("../../components/chat/composer/controls/toggles/use-permission-mode.ts");
 
 async function mounted(check, initial = { mode: "ask", version: 4 }) {
   const requests = [];
@@ -156,4 +164,100 @@ test("a conversation Codex runs names Codex's modes, and Plan reads as Read only
     assert.deepEqual(hook().options.map((o) => o.label), ["Full access", "Auto", "Ask for approval", "Read only"]);
     assert.equal(hook().mode, "ask");
   });
+});
+
+test("Antigravity displays live preset with Plan option, tag, and refresh()", async () => {
+  await mounted(async ({ h, requests, hook, root, Probe }) => {
+    h.agentSettings = { chat: { provider: "antigravity-harness", model: "flash", harness: "antigravity" } };
+    await act(async () => root.render(createElement(Probe)));
+    const read = requests.shift();
+    assert.equal(read.payload.harness, "antigravity");
+    await act(async () => read.resolve({ mode: "bypass", version: 5, external_permission_preset: "turbo" }));
+    assert.deepEqual(hook().options.map((o) => o.label), ["Turbo", "Plan"]);
+    assert.equal(hook().options[0].tag, "Antigravity");
+    assert.equal(hook().options[0].description, "Change in Antigravity");
+    assert.equal(hook().mode, "bypass");
+
+    await act(async () => hook().set("plan"));
+    const writePlan = requests.shift();
+    assert.equal(writePlan.payload.mode, "plan");
+    await act(async () => writePlan.resolve({ mode: "plan", version: 6, external_permission_preset: "turbo" }));
+    assert.equal(hook().mode, "plan");
+
+    await act(async () => hook().set("bypass"));
+    const writeBypass = requests.shift();
+    assert.equal(writeBypass.payload.mode, "bypass");
+    await act(async () => writeBypass.resolve({ mode: "bypass", version: 7, external_permission_preset: "turbo" }));
+    assert.equal(hook().mode, "bypass");
+
+    await act(async () => hook().refresh());
+    const refreshed = requests.shift();
+    assert.equal(refreshed.payload.harness, "antigravity");
+    assert.equal(refreshed.payload.refresh, true);
+    await act(async () => refreshed.resolve({ mode: "bypass", version: 7, external_permission_preset: "auto" }));
+    assert.deepEqual(hook().options.map((o) => o.label), ["Auto", "Plan"]);
+    assert.equal(hook().options[0].tag, "Antigravity");
+
+    // Switching away from Antigravity and back preserves the cached preset immediately before WS replies.
+    h.agentSettings = {};
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => requests.shift().resolve({ mode: "ask", version: 7 }));
+    h.agentSettings = { chat: { provider: "antigravity-harness", model: "flash", harness: "antigravity" } };
+    await act(async () => root.render(createElement(Probe)));
+    assert.deepEqual(hook().options.map((o) => o.label), ["Auto", "Plan"]);
+    await act(async () => requests.shift().resolve({ mode: "bypass", version: 7, external_permission_preset: "auto" }));
+
+    await act(async () => hook().refresh());
+    const clear = requests.shift();
+    assert.equal(clear.payload.refresh, true);
+    await act(async () => clear.resolve({ mode: "bypass", version: 7, external_permission_preset: null }));
+    assert.deepEqual(hook().options.map((o) => o.label), ["As set in Antigravity", "Plan"]);
+    assert.equal(hook().options[0].tag, undefined);
+  });
+});
+
+test("Antigravity unsent draft reads external preset and non-Antigravity refresh() is a no-op", async () => {
+  await mounted(async ({ h, requests, hook, root, Probe }) => {
+    await act(async () => hook().refresh());
+    assert.equal(requests.length, 0);
+
+    h.agentSettings = { chat: { provider: "antigravity-harness", model: "flash", harness: "antigravity" } };
+    await act(async () => root.render(createElement(Probe)));
+    const read = requests.shift();
+    assert.equal(read.payload.harness, "antigravity");
+    await act(async () => read.resolve({ error: "session_not_found", default_mode: "auto", external_permission_preset: "default" }));
+    assert.deepEqual(hook().options.map((o) => o.label), ["Default", "Plan"]);
+    assert.equal(hook().options[0].tag, "Antigravity");
+
+    // Seeding preset from session_loaded immediately updates mounted hook without waiting for set_permission.
+    await act(async () => seedAntigravityPreset("turbo"));
+    assert.deepEqual(hook().options.map((o) => o.label), ["Turbo", "Plan"]);
+  });
+});
+
+test("seeded session with permission_version skips initial set_permission read", async () => {
+  const requests = [];
+  let hook;
+  seedSessionPermissionLoaded("session-seeded", "b1");
+  globalThis.permissionHarness = {
+    sid: "session-seeded",
+    settings: { active_branch_id: "b1", permission_mode: "bypass", permission_version: 3 },
+    apply() {},
+    request(action, payload) {
+      requests.push({ action, payload });
+      return Promise.resolve({});
+    },
+  };
+  function Probe() { hook = usePermissionMode(); return null; }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    assert.equal(requests.length, 0);
+    assert.equal(hook.mode, "bypass");
+  } finally {
+    clearSeededPermissionLoaded();
+    await act(async () => root.unmount());
+    delete globalThis.permissionHarness;
+  }
 });

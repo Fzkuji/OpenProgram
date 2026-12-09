@@ -98,19 +98,20 @@ Web サイトに接続できない場合：`curl -fsSL https://raw.githubusercon
 ## ひと目でわかる
 
 ```python
-from openprogram import Agent
+from openprogram import Agent, Context
 
-class SupportAgent(Agent):
-    def triage(self, ticket: str) -> str:
-        """Classify the ticket, then draft a reply."""
-        kind = self(ticket, choices=["bug", "question"])
-        if kind == "bug":
-            logs = search_logs(ticket)  # 自分で用意するヘルパー関数
-            return self(f"Reply using:\n{logs}")
-        return self("Draft a short reply.")
+support = Agent(instructions="Triage support tickets concisely.", tools=[])
+
+def triage(ticket: str) -> str:
+    """Classify the ticket, then draft a reply."""
+    kind = support.choose(ticket, {"bug": "Software defect", "question": "Usage question"})
+    if kind == "bug":
+        logs = search_logs(ticket)  # 自分で用意するヘルパー関数
+        return support("Reply using the ticket and logs.", context=Context({"ticket": ticket, "logs": logs}))
+    return support("Draft a short reply.", context=Context({"ticket": ticket}))
 ```
 
-[エージェントの書き方](https://openprogram.io/docs/capabilities/agentic-programming/writing-functions/agent.html)を参照してください。
+[ワークフローの書き方](https://openprogram.io/docs/capabilities/workflows/authoring.html)、[SDK によるソフトウェア開発](https://openprogram.io/docs/capabilities/agentic-programming/embedding-in-your-own-stack.html)、および[ツールとしてのソフトウェア（`App` と `connect`）](https://openprogram.io/docs/capabilities/agentic-programming/software-as-tools.html)を参照してください。
 
 ## ニュース
 

@@ -98,19 +98,20 @@ Todos os recursos, com o seu design: [índice de recursos](https://openprogram.i
 ## Uma olhada rápida
 
 ```python
-from openprogram import Agent
+from openprogram import Agent, Context
 
-class SupportAgent(Agent):
-    def triage(self, ticket: str) -> str:
-        """Classify the ticket, then draft a reply."""
-        kind = self(ticket, choices=["bug", "question"])
-        if kind == "bug":
-            logs = search_logs(ticket)  # sua própria função auxiliar
-            return self(f"Reply using:\n{logs}")
-        return self("Draft a short reply.")
+support = Agent(instructions="Triage support tickets concisely.", tools=[])
+
+def triage(ticket: str) -> str:
+    """Classify the ticket, then draft a reply."""
+    kind = support.choose(ticket, {"bug": "Software defect", "question": "Usage question"})
+    if kind == "bug":
+        logs = search_logs(ticket)  # sua própria função auxiliar
+        return support("Reply using the ticket and logs.", context=Context({"ticket": ticket, "logs": logs}))
+    return support("Draft a short reply.", context=Context({"ticket": ticket}))
 ```
 
-Veja [como escrever agentes](https://openprogram.io/docs/capabilities/agentic-programming/writing-functions/agent.html).
+Veja [como escrever workflows](https://openprogram.io/docs/capabilities/workflows/authoring.html), [desenvolver software com o SDK](https://openprogram.io/docs/capabilities/agentic-programming/embedding-in-your-own-stack.html) e [software como ferramentas (`App` e `connect`)](https://openprogram.io/docs/capabilities/agentic-programming/software-as-tools.html).
 
 ## Novidades
 

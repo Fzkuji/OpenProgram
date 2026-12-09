@@ -27,8 +27,8 @@ from datetime import date
 from pathlib import Path
 
 from openprogram import Agent, Context
-from openprogram.models.providers.structured_output import JsonSchemaOutput
-from openprogram.runtime.agent.scopes.state import check_cancelled
+from openprogram import JsonSchemaOutput
+from openprogram import check_cancelled
 
 import auto_research
 from auto_research import checks

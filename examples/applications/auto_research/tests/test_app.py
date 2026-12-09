@@ -86,3 +86,48 @@ def test_the_folder_browser_lists_subfolders_and_marks_repositories(paper, tmp_p
     assert listed["parent"] == str(tmp_path.resolve().parent)
     with pytest.raises(ValueError, match="not a folder"):
         backend.browse({"path": str(tmp_path / "missing")}, Context(""))
+
+
+def test_project_distinguishes_missing_folder_from_non_git_and_allows_spaces(tmp_path):
+    missing = tmp_path / "missing"
+    with pytest.raises(ValueError, match="is not a folder"):
+        backend.project(Context(""), {"project": str(missing)})
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(ValueError, match="not a Git repository"):
+        backend.project(Context(""), {"project": str(plain)})
+
+    spaced = tmp_path / "LLM Knowledge"
+    spaced.mkdir()
+    subprocess.run(["git", "init", "-q", str(spaced)], check=True)
+    assert backend.project(Context(""), {"project": str(spaced)}) == spaced.resolve()
+
+
+def test_pick_folder_passes_start_via_argv_and_handles_cancel_or_missing_chooser(tmp_path, monkeypatch):
+    start = tmp_path / 'folder with "quotes" and spaces'
+    start.mkdir()
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{start}/\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert backend.pick_folder({"start": str(start)}, Context("")) == {"path": str(start)}
+    assert seen[-1][-2:] == ["--", str(start)]
+    assert str(start) not in " ".join(seen[-1][:-2])
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="execution error: User canceled. (-128)"),
+    )
+    assert backend.pick_folder({}, Context("")) == {"cancelled": True}
+
+    def raise_missing(*args, **kwargs):
+        raise FileNotFoundError("osascript")
+
+    monkeypatch.setattr(subprocess, "run", raise_missing)
+    with pytest.raises(RuntimeError, match="no folder chooser"):
+        backend.pick_folder({}, Context(""))

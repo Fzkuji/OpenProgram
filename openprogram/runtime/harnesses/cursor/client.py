@@ -112,12 +112,36 @@ def _config_dir() -> Path:
     return default_homes()[1]
 
 
+_SIGNED_IN_CACHE_SECONDS = 15.0
+_signed_in_lock = threading.Lock()
+_signed_in_cache: tuple[float, bool] | None = None
+
+
+def clear_signed_in_cache() -> None:
+    """Drop cached ``signed_in()`` state."""
+    global _signed_in_cache
+    with _signed_in_lock:
+        _signed_in_cache = None
+
+
 def signed_in() -> bool:
     """Whether ``cursor-agent`` has a sign-in, looked at without running it: ``CURSOR_API_KEY``,
     its keychain item's presence on macOS, its ``auth.json``, or the account its config names.
     No credential's value is read."""
+    global _signed_in_cache
     if os.environ.get("CURSOR_API_KEY"):
         return True
+    now = time.monotonic()
+    with _signed_in_lock:
+        if _signed_in_cache is not None and now - _signed_in_cache[0] < _SIGNED_IN_CACHE_SECONDS:
+            return _signed_in_cache[1]
+    result = _signed_in_uncached()
+    with _signed_in_lock:
+        _signed_in_cache = (now, result)
+    return result
+
+
+def _signed_in_uncached() -> bool:
     if sys.platform == "darwin":
         try:
             # Without -w: whether the item exists, not its value.

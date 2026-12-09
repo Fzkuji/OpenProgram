@@ -879,7 +879,10 @@ export function useWS(): void {
             include_archived: envelope.include_archived,
             project_id: envelope.project_id,
           });
-          if (Array.isArray(d)) useAppActivity.getState().seed(d);
+          if (Array.isArray(d)) {
+            if (envelope.append || envelope.project_id) useAppActivity.getState().merge(d);
+            else useAppActivity.getState().seed(d);
+          }
           return true;
         }
         case "app_activity":

@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from openprogram import Agent, Context
-from openprogram.models.providers.structured_output import JsonSchemaOutput
+from openprogram import JsonSchemaOutput
 
 from . import brief, registry, stages
 from .trail import Trail

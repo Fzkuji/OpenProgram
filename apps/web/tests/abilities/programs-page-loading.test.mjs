@@ -21,7 +21,7 @@ await build({
       : a.path.includes('use-application-launcher') ? 'export const useApplicationLauncher=()=>({launch:async(app)=>{(globalThis.launched??=[]).push(app.id)},error:"",dialog:null});'
       : a.path.includes('center-tabs-store') ? 'export const useCenterTabs={getState:()=>({openBuiltinTab:(page)=>{(globalThis.openedTabs??=[]).push(page)}})};'
       : a.path.includes('i18n') ? 'const text=(en)=>en; const t=(key)=>key; export const useTranslation=()=>({text,t});'
-      : a.path.includes('functions-store') ? 'const state=(globalThis.functionsState={meta:{favorites:[],folders:{},icons:{}},setMeta(m){this.meta=m}});export const useFunctions={getState:()=>state};'
+      : a.path.includes('functions-store') ? 'import { useSyncExternalStore } from "react"; const listeners = new Set(); const state = (globalThis.functionsState = { meta: { favorites: [], folders: {}, icons: {} }, setMeta(m) { this.meta = m; listeners.forEach((fn) => fn()); } }); const subscribe = (fn) => { listeners.add(fn); return () => listeners.delete(fn); }; export const useFunctions = (sel) => useSyncExternalStore(subscribe, () => sel(state), () => sel(state)); useFunctions.getState = () => state;'
       : a.path.includes('runtime-bridge') ? 'export const runtimeState=(globalThis.runtimeStateMock={});'
       // The Files tree (tests/abilities/programs-page-tree covers the real one):
       // a row per entry that selects it when clicked.
@@ -54,10 +54,11 @@ globalThis.fetch = async (url, init={}) => {
 };
 let block=false;
 const waiting=[];
+let metaResponse={favorites:[],folders:{},icons:{}};
 globalThis.programFetch = async url => {
   requests.push(url);
   if (block && !url.includes('/meta')) await new Promise(resolve=>waiting.push(resolve));
-  if (url.includes('/meta')) return {favorites:[],folders:{},icons:{}};
+  if (url.includes('/meta')) return metaResponse;
   const u=new URL(url,'http://local');
   if (u.searchParams.get('revision') === explorerRevision) return {unchanged:true,revision:explorerRevision};
   if (u.pathname.endsWith('/explorer') && explorerEmpty) return {revision:explorerRevision,entries:[],default_selection:null};
@@ -135,4 +136,45 @@ test('the favourite toggle reports its state, saves the meta and updates the sto
     await act(async()=>buttonNamed(host,'Use in chat').dispatchEvent(new window.Event('click',{bubbles:true})));
     assert.equal(globalThis.routerPushes.at(-1),'/chat?run=beta_run&cat=application');
   } finally { await act(async()=>root.unmount()); host.remove(); }
+});
+
+test('sidebar unpins and application pins made while ProgramsPage is open are preserved when favouriting a workflow', async()=>{
+  metaResponse={favorites:['alpha_run','app:browser'],folders:{},icons:{}};
+  globalThis.functionsState.setMeta({favorites:[],folders:{},icons:{}});
+  const host=document.createElement('div'); document.body.append(host);
+  const root=createRoot(host);
+  try {
+    await act(async()=>root.render(createElement(ProgramsPage)));
+    await settle();
+    await act(async()=>rowOf(host,'applications/alpha').dispatchEvent(new window.Event('click',{bubbles:true})));
+    await settle();
+    assert.match(host.querySelector('h2').textContent,/alpha/);
+    assert.equal(buttonNamed(host,'Unfavorite').getAttribute('aria-pressed'),'true');
+
+    // Simulate external unpin (alpha_run) and app pin (app:example.pdf-editor) while ProgramsPage stays open.
+    await act(async()=>{
+      globalThis.functionsState.setMeta({
+        favorites:['app:browser','app:example.pdf-editor'],
+        folders:{},
+        icons:{},
+      });
+    });
+    await settle();
+    assert.equal(buttonNamed(host,'Favorite').getAttribute('aria-pressed'),'false');
+
+    await act(async()=>rowOf(host,'applications/beta').dispatchEvent(new window.Event('click',{bubbles:true})));
+    await settle();
+    assert.match(host.querySelector('h2').textContent,/beta/);
+    await act(async()=>buttonNamed(host,'Favorite').dispatchEvent(new window.Event('click',{bubbles:true})));
+    await settle();
+
+    assert.deepEqual(postedMeta.at(-1).favorites,['app:browser','app:example.pdf-editor','beta_run']);
+    assert.deepEqual(globalThis.functionsState.meta.favorites,['app:browser','app:example.pdf-editor','beta_run']);
+    assert.deepEqual(globalThis.runtimeStateMock.programsMeta.favorites,['app:browser','app:example.pdf-editor','beta_run']);
+  } finally {
+    metaResponse={favorites:[],folders:{},icons:{}};
+    globalThis.functionsState.setMeta({favorites:[],folders:{},icons:{}});
+    await act(async()=>root.unmount());
+    host.remove();
+  }
 });

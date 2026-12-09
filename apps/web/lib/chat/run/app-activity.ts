@@ -24,6 +24,8 @@ interface AppActivityStore {
   set: (sessionId: string, activity: AppActivity | null) => void;
   /** The session list's rows, each with what it is doing now. */
   seed: (rows: readonly { id?: unknown; app_activity?: unknown }[]) => void;
+  /** Merge a subsequent page or project slice without dropping existing entries. */
+  merge: (rows: readonly { id?: unknown; app_activity?: unknown }[]) => void;
 }
 
 function activityOf(value: unknown): AppActivity | null {
@@ -49,6 +51,21 @@ export const useAppActivity = create<AppActivityStore>((set) => ({
       if (typeof row.id === "string" && activity) next[row.id] = activity;
     }
     return { bySession: next };
+  }),
+  merge: (rows) => set((s) => {
+    let next: Record<string, AppActivity> | null = null;
+    for (const row of rows) {
+      if (typeof row.id !== "string") continue;
+      const activity = activityOf(row.app_activity);
+      if (activity) {
+        next ??= { ...s.bySession };
+        next[row.id] = activity;
+      } else if (row.id in (next ?? s.bySession)) {
+        next ??= { ...s.bySession };
+        delete next[row.id];
+      }
+    }
+    return next ? { bySession: next } : s;
   }),
 }));
 

@@ -23,6 +23,10 @@ import. A new version replaces the old one after the calls running in the
 worker have finished, up to 30 seconds; past that the next pass tries again.
 When the new version fails to import, the previous one is imported back from
 the cache and the status reads ``error`` with a note naming both versions.
+
+The third-party packages the packages declare come from the Programs' shared
+layer (``dependencies``), which each pass puts on ``sys.path`` before
+importing; after a runtime update the pass starts installing it again.
 """
 from __future__ import annotations
 
@@ -718,11 +722,14 @@ def _point_finder(name: str, directory: Path) -> None:
 def load_user_packages(root: Path | None = None) -> dict[str, PackageStatus]:
     """Load, reload or drop the user's packages to match the directory."""
     from openprogram.runtime.agent.scopes.site import add_program_root
+    from openprogram.programs._host import dependencies
     root = root or programs_root()
     with _lock:
         add_program_root(root)
         add_program_root(_cache_root(root))
         _install_finder()
+        dependencies.activate()
+        dependencies.rebuild_if_outdated(_dependencies_installed)
         found = {name: path for name, path in _candidates(root).items() if name not in _under_check}
         _migrate_checked_refs(root, found)
         for name in list(_status):
@@ -757,7 +764,23 @@ def load_user_packages(root: Path | None = None) -> dict[str, PackageStatus]:
                 _load_one(name, directory)
         finally:
             _asked_states.clear()
+        waiting = dependencies.waiting()
+        if waiting:
+            note = "Python packages " + ", ".join(waiting) + " load when OpenProgram next starts."
+            for status in _status.values():
+                if status.state == "error" and not status.note:
+                    status.note = note
         return dict(_status)
+
+
+def _dependencies_installed() -> None:
+    """The shared layer was installed again: every package is looked at anew,
+    those that failed without it included."""
+    global _retries
+    with _lock:
+        _fingerprints.clear()
+        _failed.clear()
+        _retries += 1
 
 
 def package_statuses() -> list[dict]:

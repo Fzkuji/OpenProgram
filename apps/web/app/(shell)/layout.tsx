@@ -1,7 +1,6 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { Sidebar } from "@/components/sidebar/sidebar";
 
 const AppShell = dynamic(
   () => import("@/components/app-shell").then((m) => m.AppShell),
@@ -9,7 +8,7 @@ const AppShell = dynamic(
     ssr: false,
     loading: () => (
       <div className="app">
-        <Sidebar />
+        <aside id="sidebar" className="sidebar" aria-hidden="true" />
       </div>
     ),
   },

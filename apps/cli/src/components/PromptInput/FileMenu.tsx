@@ -14,13 +14,17 @@ const MAX_VISIBLE = 8;
 export const FileMenu: React.FC<FileMenuProps> = ({ items, selectedIndex }) => {
   const colors = useColors();
   const width = usePanelWidth();
-  const pathWidth = Math.max(10, width - 4);
-  const footer = width >= 70
-    ? `${selectedIndex + 1}/${items.length} · ↑↓ choose · enter/tab insert · esc cancel`
-    : `${selectedIndex + 1}/${items.length} · enter/tab`;
+  const innerW = Math.max(16, width - 4);
+  const pathWidth = Math.max(4, innerW - 2);
   if (items.length === 0) {
     return (
-      <Box paddingX={1}>
+      <Box
+        borderStyle="round"
+        borderColor={colors.border}
+        backgroundColor={colors.surface.subtle}
+        paddingX={1}
+        width={width}
+      >
         <Text color={colors.muted}>(no matching files)</Text>
       </Box>
     );
@@ -31,19 +35,39 @@ export const FileMenu: React.FC<FileMenuProps> = ({ items, selectedIndex }) => {
   const end = Math.min(items.length, start + MAX_VISIBLE);
   if (end - start < MAX_VISIBLE) start = Math.max(0, end - MAX_VISIBLE);
   const visible = items.slice(start, end);
+  const arrows = [start > 0 ? '↑' : '', end < items.length ? '↓' : ''].filter(Boolean).join('');
+  const countLabel = `${selectedIndex + 1}/${items.length}${arrows ? ` ${arrows}` : ''}`;
+  const footer = width >= 70
+    ? `${countLabel} · ↑↓ choose · enter/tab insert · esc cancel`
+    : `${countLabel} · enter/tab`;
 
   return (
-    <Box flexDirection="column" paddingX={1}>
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor={colors.border}
+      backgroundColor={colors.surface.subtle}
+      paddingX={1}
+      width={width}
+    >
       {visible.map((m, i) => {
         const idx = start + i;
         const selected = idx === selectedIndex;
+        const rowBg = selected ? colors.surface.selectionBg : colors.surface.subtle;
         return (
-          <Box key={m.path}>
-            <Text color={selected ? colors.primary : colors.border}>
-              {selected ? '▌ ' : '  '}
-            </Text>
-            <Box width={pathWidth}>
-              <Text color={selected ? colors.primary : colors.text} bold={selected} wrap="truncate-end">
+          <Box key={m.path} backgroundColor={rowBg}>
+            <Box flexShrink={0}>
+              <Text color={selected ? colors.primary : colors.border} backgroundColor={rowBg}>
+                {selected ? '▌ ' : '  '}
+              </Text>
+            </Box>
+            <Box width={pathWidth} flexShrink={1}>
+              <Text
+                color={colors.text}
+                backgroundColor={rowBg}
+                bold={selected}
+                wrap="truncate-end"
+              >
                 {m.path}
                 {m.isDir ? '/' : ''}
               </Text>
@@ -52,7 +76,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({ items, selectedIndex }) => {
         );
       })}
       {items.length > MAX_VISIBLE ? (
-        <Text color={colors.muted}>{footer}</Text>
+        <Text color={colors.muted} wrap="truncate-end">{footer}</Text>
       ) : null}
     </Box>
   );

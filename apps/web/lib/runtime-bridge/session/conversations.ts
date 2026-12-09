@@ -28,7 +28,13 @@ import {
   refreshStatusSource,
   setChannelHealth,
 } from "../ui";
-import { loadAgentSettings } from "../providers";
+import { applySessionAgentSettingsSnapshot, loadAgentSettings } from "../providers";
+import {
+  seedAntigravityPreset,
+  seedSandboxState,
+  seedSessionPermissionLoaded,
+  writeSessionUiSnapshot,
+} from "@/lib/session-store/session-ui-snapshot";
 import {
   refreshHistoryContextRange,
   renderHistoryGraph,
@@ -451,9 +457,46 @@ export function loadSessionData(data: LegacyConv): void {
   }
   const loadedSettings = data.settings as Record<string, unknown> | undefined;
   if (loadedSettings) {
+    if ("external_permission_preset" in loadedSettings) {
+      const preset = typeof loadedSettings.external_permission_preset === "string" && loadedSettings.external_permission_preset
+        ? loadedSettings.external_permission_preset
+        : null;
+      seedAntigravityPreset(preset);
+    }
     const store = useSessionStore.getState();
     const branchId = typeof data.active_branch_id === "string" ? data.active_branch_id : null;
     store.setComposerSettings(branchSettingsPatch(store.composerSettingsBySession[id] ?? {}, branchId, loadedSettings), id);
+    if (loadedSettings.permission_mode !== undefined || loadedSettings.permission_version !== undefined) {
+      seedSessionPermissionLoaded(id, branchId);
+    }
+    if (typeof loadedSettings.sandbox === "boolean") {
+      seedSandboxState(id, branchId, {
+        sandbox: loadedSettings.sandbox,
+        sandbox_available: loadedSettings.sandbox_available as boolean | undefined,
+        sandbox_unavailable_reason: (loadedSettings.sandbox_unavailable_reason as string | null | undefined) ?? null,
+      });
+    }
+    if (!isDraftSession(id)) {
+      writeSessionUiSnapshot(id, {
+        harness: typeof loadedSettings.harness === "string" && loadedSettings.harness ? loadedSettings.harness : null,
+        harness_agent: typeof loadedSettings.harness_agent === "string" && loadedSettings.harness_agent ? loadedSettings.harness_agent : null,
+        permission_mode: typeof loadedSettings.permission_mode === "string" && loadedSettings.permission_mode ? loadedSettings.permission_mode : null,
+        ...(typeof loadedSettings.sandbox === "boolean" ? { sandbox: loadedSettings.sandbox } : {}),
+        ...(typeof loadedSettings.external_permission_preset === "string"
+          ? { external_permission_preset: loadedSettings.external_permission_preset }
+          : {}),
+      });
+    }
+  }
+  const embeddedAgentSettings = (data as { agent_settings?: Record<string, unknown> | null }).agent_settings;
+  if (embeddedAgentSettings && typeof embeddedAgentSettings === "object") {
+    applySessionAgentSettingsSnapshot(id, embeddedAgentSettings as never, {
+      updateFocused: id === runtimeState.currentSessionId,
+    });
+  }
+  const embeddedBranches = (data as { branches?: BranchesListPayload | null }).branches;
+  if (embeddedBranches && typeof embeddedBranches === "object" && embeddedBranches.session_id) {
+    onBranchesListMessage(embeddedBranches);
   }
   const turns = (data.turns as WireTurn[] | undefined) ?? [];
   const window = data.window as TurnWindow | undefined;
@@ -471,7 +514,19 @@ export function loadSessionData(data: LegacyConv): void {
     }
   }
   for (const [k, v] of Object.entries(data)) {
-    if (v !== undefined && k !== "summary" && k !== "goal" && k !== "todos" && k !== "todo_plans" && k !== "turns" && k !== "window") cleanedData[k] = v;
+    if (
+      v !== undefined
+      && k !== "summary"
+      && k !== "goal"
+      && k !== "todos"
+      && k !== "todo_plans"
+      && k !== "turns"
+      && k !== "window"
+      && k !== "agent_settings"
+      && k !== "branches"
+    ) {
+      cleanedData[k] = v;
+    }
   }
   map[id] = Object.assign({}, map[id] || {}, cleanedData);
   // Keep the sidebar's store entry in sync with the freshly-loaded
@@ -496,11 +551,13 @@ export function loadSessionData(data: LegacyConv): void {
   // `refreshChannelBadge` is just `refreshStatusSource` — one call covers
   // both of the legacy pair here.
   refreshStatusSource();
-  delete branchesByConv[id];
-  fetchBranches(id).then(() => refreshBranchBadge());
+  if (!(embeddedBranches && typeof embeddedBranches === "object" && embeddedBranches.session_id)) {
+    delete branchesByConv[id];
+    fetchBranches(id).then(() => refreshBranchBadge());
+  }
 
   renderSessionMessages(map[id]);
-  refreshFocusedSession(id, data);
+  refreshFocusedSession(id, data, Boolean(embeddedAgentSettings));
 }
 
 /** Focus moved to a session a split pane already shows and keeps current:
@@ -514,16 +571,18 @@ export function focusLoadedSession(id: string): void {
   refreshStatusSource();
   delete branchesByConv[id];
   fetchBranches(id).then(() => refreshBranchBadge());
-  refreshFocusedSession(id, conv);
+  refreshFocusedSession(id, conv, false);
 }
 
-function refreshFocusedSession(id: string, data: LegacyConv): void {
+function refreshFocusedSession(id: string, data: LegacyConv, skipAgentSettingsFetch = false): void {
   const map = convs();
   const fts = (data.function_trees as TreeNode[] | undefined) || [];
   for (const ft of fts) {
     if (ft && (ft.path || ft.name)) runtimeState.trees.push(ft);
   }
-  void loadAgentSettings();
+  if (!skipAgentSettingsFetch) {
+    void loadAgentSettings();
+  }
   const headId = (map[id] as { head_id?: string | null }).head_id ?? null;
   const incoming = data.context_stats as { breakdown?: object } | undefined;
   if (incoming?.breakdown) {

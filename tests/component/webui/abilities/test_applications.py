@@ -95,3 +95,162 @@ def test_application_environments_seed_from_the_real_python_behind_a_named_launc
 
     real.unlink()
     assert catalog.base_interpreter() == sys.executable
+
+
+def _stub_venv_runner(calls, delay=0.0):
+    import time
+    from pathlib import Path
+
+    def fake_run(cmd, check=False, capture_output=False, timeout=None):
+        if len(cmd) >= 3 and cmd[1:3] == ["-m", "venv"]:
+            calls.append(list(cmd))
+            if delay:
+                time.sleep(delay)
+            env_dir = Path(cmd[-1])
+            base = Path(cmd[0])
+            py = env_dir / ("Scripts/python.exe" if base.suffix == ".exe" else "bin/python")
+            py.parent.mkdir(parents=True, exist_ok=True)
+            if not py.exists() and not py.is_symlink():
+                py.symlink_to(base)
+            (env_dir / "lib" / "python3.12" / "site-packages").mkdir(parents=True, exist_ok=True)
+            (env_dir / "pyvenv.cfg").write_text(f"home = {base.parent}\n", encoding="utf-8")
+        return None
+
+    return fake_run
+
+
+def test_ensure_environment_rebuilds_when_python_symlink_is_broken(tmp_path, monkeypatch):
+    import site
+    import subprocess
+    from openprogram.programs._host.ui import catalog
+
+    base = tmp_path / "base" / "bin" / "python3.12"
+    base.parent.mkdir(parents=True)
+    base.write_text("")
+    missing = tmp_path / "gone" / "bin" / "python3.12"
+
+    monkeypatch.setattr(catalog, "home", lambda: tmp_path / "rt")
+    monkeypatch.setattr(catalog, "base_interpreter", lambda: str(base))
+    monkeypatch.setattr(site, "getsitepackages", lambda: [str(tmp_path / "host-site")])
+
+    defn = {"id": "test.broken", "backend": {"kind": "python", "entry": "b:ops", "dependencies": []}}
+    key = catalog.environment_key(defn)
+    exe = catalog.python_path(key)
+    env_dir = exe.parent.parent
+    exe.parent.mkdir(parents=True)
+    exe.symlink_to(missing)
+    (env_dir / ".openprogram-ready").write_text(key, encoding="utf-8")
+
+    calls = []
+    monkeypatch.setattr(subprocess, "run", _stub_venv_runner(calls))
+
+    got = catalog.ensure_environment(defn)
+    assert got == exe
+    assert got.is_file()
+    assert got.resolve() == base.resolve()
+    assert len(calls) == 1
+    assert (env_dir / ".openprogram-ready").read_text(encoding="utf-8") == f"{key}\n{base.resolve()}\n"
+
+
+def test_ensure_environment_rebuilds_when_base_interpreter_changes(tmp_path, monkeypatch):
+    import site
+    import subprocess
+    from openprogram.programs._host.ui import catalog
+
+    base_v1 = tmp_path / "v1" / "bin" / "python3.12"
+    base_v2 = tmp_path / "v2" / "bin" / "python3.12"
+    for b in (base_v1, base_v2):
+        b.parent.mkdir(parents=True)
+        b.write_text("")
+
+    current = [str(base_v1)]
+    monkeypatch.setattr(catalog, "home", lambda: tmp_path / "rt")
+    monkeypatch.setattr(catalog, "base_interpreter", lambda: current[0])
+    monkeypatch.setattr(site, "getsitepackages", lambda: [str(tmp_path / "host-site")])
+
+    calls = []
+    monkeypatch.setattr(subprocess, "run", _stub_venv_runner(calls))
+
+    defn = {"id": "test.upgrade", "backend": {"kind": "python", "entry": "b:ops", "dependencies": []}}
+    key = catalog.environment_key(defn)
+    exe = catalog.ensure_environment(defn)
+    env_dir = exe.parent.parent
+    assert exe.resolve() == base_v1.resolve()
+    assert len(calls) == 1
+
+    # Switching base_interpreter (even while base_v1 still exists) forces a rebuild.
+    current[0] = str(base_v2)
+    exe = catalog.ensure_environment(defn)
+    assert exe.resolve() == base_v2.resolve()
+    assert len(calls) == 2
+
+    # Legacy key-only marker that already points to base_v2 is upgraded in place without rebuilding.
+    ready = env_dir / ".openprogram-ready"
+    ready.write_text(key, encoding="utf-8")
+    exe = catalog.ensure_environment(defn)
+    assert len(calls) == 2
+    assert ready.read_text(encoding="utf-8") == f"{key}\n{base_v2.resolve()}\n"
+
+    # Legacy key-only marker pointing at stale base_v1 is rebuilt against base_v2.
+    ready.write_text(key, encoding="utf-8")
+    exe.unlink()
+    exe.symlink_to(base_v1)
+    exe = catalog.ensure_environment(defn)
+    assert len(calls) == 3
+    assert exe.resolve() == base_v2.resolve()
+
+
+def test_ensure_environment_refreshes_host_pth_without_rebuilding(tmp_path, monkeypatch):
+    import site
+    import subprocess
+    from openprogram.programs._host.ui import catalog
+
+    base = tmp_path / "base" / "bin" / "python3.12"
+    base.parent.mkdir(parents=True)
+    base.write_text("")
+
+    sites = [[str(tmp_path / "site1")]]
+    monkeypatch.setattr(catalog, "home", lambda: tmp_path / "rt")
+    monkeypatch.setattr(catalog, "base_interpreter", lambda: str(base))
+    monkeypatch.setattr(site, "getsitepackages", lambda: sites[0])
+
+    calls = []
+    monkeypatch.setattr(subprocess, "run", _stub_venv_runner(calls))
+
+    defn = {"id": "test.pth", "backend": {"kind": "python", "entry": "b:ops", "dependencies": []}}
+    exe = catalog.ensure_environment(defn)
+    pth = exe.parent.parent / "lib" / "python3.12" / "site-packages" / "openprogram-host.pth"
+    assert pth.read_text(encoding="locale") == f"{tmp_path / 'site1'}\n"
+    assert len(calls) == 1
+
+    sites[0] = [str(tmp_path / "site2")]
+    exe2 = catalog.ensure_environment(defn)
+    assert exe2 == exe
+    assert len(calls) == 1
+    assert pth.read_text(encoding="locale") == f"{tmp_path / 'site2'}\n"
+
+
+def test_ensure_environment_serializes_concurrent_builds(tmp_path, monkeypatch):
+    import site
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    from openprogram.programs._host.ui import catalog
+
+    base = tmp_path / "base" / "bin" / "python3.12"
+    base.parent.mkdir(parents=True)
+    base.write_text("")
+
+    monkeypatch.setattr(catalog, "home", lambda: tmp_path / "rt")
+    monkeypatch.setattr(catalog, "base_interpreter", lambda: str(base))
+    monkeypatch.setattr(site, "getsitepackages", lambda: [str(tmp_path / "host-site")])
+
+    calls = []
+    monkeypatch.setattr(subprocess, "run", _stub_venv_runner(calls, delay=0.05))
+
+    defn = {"id": "test.concurrent", "backend": {"kind": "python", "entry": "b:ops", "dependencies": []}}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: catalog.ensure_environment(defn), range(2)))
+
+    assert results[0] == results[1]
+    assert results[0].is_file()
+    assert len(calls) == 1

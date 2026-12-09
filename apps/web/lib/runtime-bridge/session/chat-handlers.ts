@@ -538,6 +538,7 @@ interface SessionRow {
   /** Project NAME this conversation belongs to (home-folder name for
    *  ad-hoc chats) — drives the sidebar's "group by project" view. */
   project?: string | null;
+  machine_id?: string | null;
 }
 
 /** A conversation the user is looking at never shows the unread dot: its
@@ -603,6 +604,7 @@ function mergeSessionRow(convs: Record<string, ReturnType<typeof runtimeState.co
       created_at: c.created_at,
       updated_at: c.updated_at,
       channel: c.channel || null,
+      machine_id: c.machine_id || null,
       harness: c.harness || null,
       model: c.model || null,
       account_id: c.account_id || null,
@@ -646,6 +648,7 @@ function mergeSessionRow(convs: Record<string, ReturnType<typeof runtimeState.co
   if ("sort_at" in c) existing.sort_at = c.sort_at || 0;
   if ("sort_since" in c) existing.sort_since = c.sort_since || 0;
   if ("project" in c) existing.project = c.project || "";
+  if ("machine_id" in c) existing.machine_id = c.machine_id || null;
   if (c.agent_id) existing.agent_id = c.agent_id;
   if (c.created_at != null && existing.created_at == null) {
     existing.created_at = c.created_at;
@@ -841,6 +844,7 @@ export function handleSessionUpdated(
       created_at: data.created_at ?? data.updated_at ?? 0,
       updated_at: data.updated_at ?? data.created_at ?? 0,
       channel: data.channel || null,
+      machine_id: data.machine_id || null,
       harness: data.harness || null,
       model: data.model || null,
       account_id: data.account_id || null,
@@ -879,6 +883,7 @@ export function handleSessionUpdated(
   }
   if (data.updated_at != null) existing.updated_at = data.updated_at;
   if ("project" in data) existing.project = data.project || "";
+  if ("machine_id" in data) existing.machine_id = data.machine_id || null;
   if ("harness" in data) existing.harness = data.harness || null;
   if ("model" in data) existing.model = data.model || null;
   if ("channel" in data) existing.channel = data.channel || null;

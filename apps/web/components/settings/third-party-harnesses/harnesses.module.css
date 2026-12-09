@@ -2,18 +2,6 @@
    token-usage/usage.module.css; this file adds the harness cards, the quota
    meter and the session list. */
 
-.agents {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 12px;
-}
-
-.agentHead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .agentName {
   font-weight: 600;
   color: var(--text-bright);
@@ -23,13 +11,6 @@
   margin-left: auto;
   font-size: var(--fs-xs);
   color: var(--text-secondary);
-}
-
-.agentNums {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 24px;
-  margin: 8px 0 4px;
 }
 
 .quota {
@@ -63,19 +44,6 @@
   background: var(--text-bright);
 }
 
-/* The harness tabs, Trash, search and Select take more than a narrow pane:
-   search and Select go to a row of their own, still at the right. */
-.subnav {
-  flex-wrap: wrap;
-  row-gap: 8px;
-  padding-block: 6px;
-}
-
-.search {
-  width: 220px;
-  max-width: 100%;
-}
-
 .sessions {
   border: 1px solid var(--border);
   border-radius: var(--ui-list-radius);
@@ -84,7 +52,6 @@
 
 .session {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
   gap: 12px;
   align-items: center;
   padding: 10px 12px 10px 14px;
@@ -125,17 +92,6 @@
   outline: 2px solid var(--ring);
   outline-offset: 2px;
   border-radius: var(--radius-xs);
-}
-
-.actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-/* Holds a control's tip while the control is disabled. */
-.check {
-  display: inline-flex;
 }
 
 /* A folder the sessions ran in: open or folded. */
@@ -204,16 +160,11 @@
   flex: none;
   font-size: var(--fs-xs);
   color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
 }
 
 /* A row's details: label and value, the values in the code face. */
 .detail {
-  display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
-  gap: 6px 14px;
   margin: 0;
-  padding: 4px 14px 14px 44px;
   background: var(--bg-hover);
   font-size: var(--fs-sm);
 }
@@ -252,10 +203,6 @@
   color: var(--text-bright);
 }
 
-.grow {
-  flex: 1;
-}
-
 .sessionTitle {
   font-size: var(--fs-sm);
   color: var(--text-bright);
@@ -277,45 +224,16 @@
   text-align: right;
   font-size: var(--fs-sm);
   color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-/* In place of the copy button of a session no command continues. */
-.noResume {
-  width: var(--ui-button-h-sm);
-}
-
-.more {
-  align-self: flex-start;
 }
 
 /* Phone width: the numbers move under the title. */
 @media (max-width: 560px) {
-  .session {
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-  }
   .session[data-selecting] {
     grid-template-columns: auto auto minmax(0, 1fr) auto auto;
-  }
-  .folderPath {
-    display: none;
-  }
-  .detail {
-    grid-template-columns: 1fr;
-    padding-left: 14px;
-  }
-  .sessionTokens {
-    display: none;
   }
 }
 
 /* The Models card: one row per choice, divided as settings rows are. */
-.modelRows {
-  display: flex;
-  flex-direction: column;
-  margin-top: 4px;
-}
-
 .modelRows > * + * {
   border-top: 1px solid var(--border);
 }
@@ -329,40 +247,20 @@
   container-type: inline-size;
 }
 .modelAgent + .modelAgent { border-top: 1px solid var(--border); }
-.modelAgentRow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 240px var(--ui-button-h-sm);
-  align-items: center;
-  column-gap: 12px;
-  row-gap: 8px;
-  padding: 10px 10px 10px 14px;
-}
-.modelIdentity { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.modelText { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.modelNameLine { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
 .modelStatus { font-size: var(--fs-xs); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modelSwitch { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); color: var(--text-secondary); white-space: nowrap; }
 .modelPrimary, .modelPicker { min-width: 0; }
-.modelPicker { display: flex; flex-direction: column; gap: 4px; }
 .modelPicker > button { width: 100%; max-width: none; min-width: 0; }
 .modelPrimary > button { width: 100%; }
-.modelMore { display: flex; justify-content: flex-end; }
-.modelDetails { padding: 0 14px 14px 44px; }
 .modelDetails .modelRows { max-width: 720px; }
-.modelNotice { margin: 0 14px 12px 44px; }
 @container (max-width: 520px) {
-  .modelAgentRow { grid-template-columns: minmax(0, 1fr) var(--ui-button-h-sm); }
   .modelIdentity { grid-column: 1; grid-row: 1; }
   .modelMore { grid-column: 2; grid-row: 1; }
   .modelPrimary { grid-column: 1 / -1; grid-row: 2; padding-left: 30px; }
-  .modelDetails { padding-left: 14px; }
-  .modelNotice { margin-left: 14px; }
 }
 
-.optionText { min-width: 0; max-width: 380px; }
 .optionNote { display: block; white-space: normal; color: var(--text-secondary); font-size: var(--fs-xs); }
 
-.modelMenu { max-width: min(480px, calc(100vw - 24px)); }
 .modelMenu [data-slot="select-item"] span { white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; }
 
 .modelDetails [data-slot="select-trigger"], .optionTrigger {

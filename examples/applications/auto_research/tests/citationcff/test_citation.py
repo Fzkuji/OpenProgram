@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 from auto_research.tasks.citationcff import gather as g
 from auto_research.tasks.citationcff import workflow as wf

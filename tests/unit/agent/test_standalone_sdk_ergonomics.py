@@ -30,6 +30,7 @@ from openprogram.runtime.agent import engine_link
 from openprogram.runtime.agent.runtime.shared import _adapt_tools, _current_on_stream
 from openprogram.runtime.agent.scopes.runtime import execution_scope
 from openprogram.runtime.agent.scopes.site import bind_entry
+from openprogram.runtime.agent.tool_defaults import host_tool_default
 from openprogram.runtime.agent.turns.request import (
     TurnRequest,
     reset_turn_request,
@@ -89,7 +90,8 @@ def test_standalone_default_has_no_tools_even_after_turn_result_import(tmp_path)
             session_tools, _ = runtime._resolve_request_tools(runtime.api_model)
             assert session_tools is None
 
-        # Active Worker turn via TurnRequest keeps full default tools.
+        # Ambient turn metadata alone no longer guesses default tools — only an
+        # explicit host_tool_default("full") or Program bind_entry grants them.
         req = TurnRequest(
             session_id="worker-s",
             user_text="hi",
@@ -99,17 +101,23 @@ def test_standalone_default_has_no_tools_even_after_turn_result_import(tmp_path)
         req_token = set_turn_request(req)
         try:
             turn_tools, _ = runtime._resolve_request_tools(runtime.api_model)
-            assert turn_tools is not None and len(turn_tools) > 0
+            assert turn_tools is None
         finally:
             reset_turn_request(req_token)
 
-        # Active Worker turn via _current_turn_id keeps full default tools.
         turn_id_token = _current_turn_id.set("turn-1")
         try:
             id_tools, _ = runtime._resolve_request_tools(runtime.api_model)
-            assert id_tools is not None and len(id_tools) > 0
+            assert id_tools is None
         finally:
             _current_turn_id.reset(turn_id_token)
+
+        with host_tool_default("full"):
+            host_tools, _ = runtime._resolve_request_tools(runtime.api_model)
+            assert host_tools is not None and len(host_tools) > 0
+            with host_tool_default("none"):
+                opted_out, _ = runtime._resolve_request_tools(runtime.api_model)
+                assert opted_out is None
 
         # Active Program entry keeps full default tools.
         def _prog_entry():
@@ -118,6 +126,9 @@ def test_standalone_default_has_no_tools_even_after_turn_result_import(tmp_path)
         with bind_entry(_prog_entry):
             program_tools, _ = runtime._resolve_request_tools(runtime.api_model)
             assert program_tools is not None and len(program_tools) > 0
+
+        after_tools, _ = runtime._resolve_request_tools(runtime.api_model)
+        assert after_tools is None
     finally:
         store.close()
         runtime.close()
@@ -426,9 +437,9 @@ def test_standalone_callable_tool_exemption_and_gating_boundaries():
     orig_builtin_exec = builtin_adapted.execute
     orig_mcp_exec = mcp_adapted.execute
 
-    assert getattr(orig_plain_exec, "_openprogram_caller_callable", False) is True
-    assert getattr(orig_builtin_exec, "_openprogram_caller_callable", False) is False
-    assert getattr(orig_mcp_exec, "_openprogram_caller_callable", False) is False
+    assert getattr(orig_plain_exec, "_openprogram_caller_trusted", False) is True
+    assert getattr(orig_builtin_exec, "_openprogram_caller_trusted", False) is False
+    assert getattr(orig_mcp_exec, "_openprogram_caller_trusted", False) is False
 
     runtime = _fake_model_runtime()
     try:

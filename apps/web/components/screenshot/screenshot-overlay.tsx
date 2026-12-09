@@ -574,7 +574,7 @@ export function ScreenshotOverlay() {
             <p className={styles.ocrEmpty}>{text("No text in the selection.", "选区里没有文字。")}</p>
           )}
           {ocr.lines.length ? (
-            <div className={styles.ocrActions}>
+            <div className="mt-2 flex justify-end gap-1.5">
               <Button size="xs" onClick={() => {
                 const area = ocrRef.current?.querySelector("textarea");
                 const chosen = area && area.selectionEnd > area.selectionStart
@@ -590,10 +590,10 @@ export function ScreenshotOverlay() {
       {showMagnifier && magnifierAt && pointer ? (
         <div className={styles.magnifier} style={magnifierAt}>
           <canvas ref={magnifierRef} style={{ width: MAGNIFIER_SIZE, height: MAGNIFIER_SIZE }} />
-          <div className={styles.magnifierRow}>
+          <div className={`${styles.magnifierRow} flex justify-between px-2 py-[2px]`}>
             <span>{Math.round(pointer.x * scale)}, {Math.round(pointer.y * scale)}</span>
           </div>
-          <div className={styles.magnifierRow}>
+          <div className={`${styles.magnifierRow} flex justify-between px-2 py-[2px]`}>
             <span><i className={styles.chip} style={{ background: hex }} />{hex}</span>
             <span className={styles.muted}>C</span>
           </div>

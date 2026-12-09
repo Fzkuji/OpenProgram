@@ -102,13 +102,30 @@ def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None 
     }
 
 
-def _alive_session_ids() -> set[str]:
-    """当前真实存在的会话 id 集（SessionDB 有内容的）。"""
+def _session_id_sets() -> tuple[set[str], set[str]]:
+    """Return ``(alive_ids, unarchived_ids)`` from a single SessionDB index read."""
     try:
         from openprogram.runtime.context.session_database import default_db
-        return {r.get("id") for r in default_db().list_sessions(limit=100_000, include_archived=True) if r.get("id")}
+        alive: set[str] = set()
+        unarchived: set[str] = set()
+        for r in default_db().list_sessions(limit=100_000, include_archived=True):
+            sid = r.get("id")
+            if not sid:
+                continue
+            alive.add(sid)
+            if not r.get("archived"):
+                unarchived.add(sid)
+        return alive, unarchived
     except Exception:
-        return set()
+        return set(), set()
+
+
+def _alive_session_ids() -> set[str]:
+    """当前真实存在的会话 id 集（SessionDB 有内容的）。"""
+    return _session_id_sets()[0]
+
+
+_DEFAULT_ALIVE_SESSION_IDS = _alive_session_ids
 
 
 def _session_meta(session_id: str) -> dict:
@@ -135,13 +152,15 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
     try:
         from openprogram.state.store.project import project_store as _projects
         _projects.get_default_project()  # ensure the default label exists
-        alive = _alive_session_ids()
-        unarchived = set()
-        try:
-            from openprogram.runtime.context.session_database import default_db
-            unarchived = {r.get("id") for r in default_db().list_sessions(limit=100_000) if r.get("id")}
-        except Exception:
-            unarchived = alive
+        if _alive_session_ids is _DEFAULT_ALIVE_SESSION_IDS:
+            alive, unarchived = _session_id_sets()
+        else:
+            alive = _alive_session_ids()
+            try:
+                from openprogram.runtime.context.session_database import default_db
+                unarchived = {r.get("id") for r in default_db().list_sessions(limit=100_000) if r.get("id")}
+            except Exception:
+                unarchived = alive
         projects = [_project_dict(p, alive, unarchived) for p in _projects.list_projects()]
         current_project_id = None
         if session_id:

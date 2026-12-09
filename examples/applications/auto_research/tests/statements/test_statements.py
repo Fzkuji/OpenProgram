@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 from auto_research.tasks.statements import gather as ga
 from auto_research.tasks.statements import workflow as wf

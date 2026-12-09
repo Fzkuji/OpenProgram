@@ -132,6 +132,17 @@ if ! test -x "$python"; then
   exit 1
 fi
 
+if test -z "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" && test -x "${python:-}"; then
+  while IFS= read -r _proxy_line; do
+    test -n "$_proxy_line" && export "$_proxy_line"
+  done < <(PYTHONPATH="$repo_root" "$python" -B -c '
+from openprogram.host.security import http_proxy
+for key, value in http_proxy.subprocess_proxy_env().items():
+    if key.upper().endswith("_PROXY") and "\n" not in value and "\r" not in value:
+        print(f"{key}={value}")
+' 2>/dev/null || true)
+fi
+
 # A release is refused here, before anything has moved, when a version place,
 # the notes or (for a feature release) the Office archive is wrong.
 check_tag() {

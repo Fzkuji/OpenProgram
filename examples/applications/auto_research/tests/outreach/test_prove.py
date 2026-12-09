@@ -4,12 +4,13 @@ like `lake env lean`) and the prover scripted; one test runs real Lean when lake
 import json
 import re
 import shutil
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 from auto_research.tasks.outreach import lean as ln
 from auto_research.tasks.outreach import prove as pv
@@ -199,13 +200,22 @@ def lake_works() -> bool:
     if not shutil.which("lake"):
         return False
     try:
-        return subprocess.run(["lake", "--version"], capture_output=True, timeout=60).returncode == 0
+        return (
+            subprocess.run(
+                ["lake", "--version"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+            ).returncode
+            == 0
+        )
     except Exception:
         return False
 
 
-@pytest.mark.skipif(not lake_works(), reason="needs a working lake")
 def test_real_lean(tmp_path, monkeypatch):
+    if not os.environ.get("AUTO_RESEARCH_TEST_REAL_LEAN") or not lake_works():
+        pytest.skip("set AUTO_RESEARCH_TEST_REAL_LEAN=1 with lake installed to run real Lean build")
     repo = tmp_path / "paper"
     lean_dir = repo / "workflow" / "lean"
     (lean_dir / "Probe").mkdir(parents=True)

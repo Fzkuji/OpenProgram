@@ -9,17 +9,26 @@ import { jsonFetch } from "@/lib/net/fetch-client";
 import { sharedRead } from "@/lib/net/shared-get";
 import { getQueryClient } from "@/lib/query-client";
 import { useTranslation } from "@/lib/i18n";
+import { writeCachedAgentSummaries } from "@/lib/session-store/session-ui-snapshot";
 
 export const AGENTS_KEY = ["agents"] as const;
 
 /** The saved Agents; callers that ask while a request is out share its answer
  *  (the Agents page and the shell's list both ask as the page opens). */
 export function readAgents(): Promise<Agent[]> {
-  return sharedRead("/api/agents", () => jsonFetch<{ agents: Agent[] }>("/api/agents").then((data) => data.agents));
+  return sharedRead("/api/agents", () =>
+    jsonFetch<{ agents: Agent[] }>("/api/agents").then((data) => {
+      writeCachedAgentSummaries(data.agents ?? []);
+      return data.agents;
+    }),
+  );
 }
 
 export function useAgents() {
-  return useQuery({ queryKey: AGENTS_KEY, queryFn: readAgents });
+  return useQuery({
+    queryKey: AGENTS_KEY,
+    queryFn: readAgents,
+  });
 }
 
 /** Tell the Worker the window's language: the built-in Agents nobody has

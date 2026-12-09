@@ -18,8 +18,12 @@ functions; the file lives at ``openprogram.state.paths.get_config_path()``
 
 from __future__ import annotations
 
+import copy
 import json
+import os
 import threading
+import time
+from pathlib import Path
 from typing import Any, Callable
 
 from openprogram.state.paths import get_config_path
@@ -33,43 +37,67 @@ def _document(path, raw: bytes | None) -> dict[str, Any]:
     return config if isinstance(config, dict) else {}
 
 
+_CONFIG_SETTLE_NS = 1_000_000_000
+_config_cache_lock = threading.Lock()
+_config_cache: tuple[Path, tuple, int, bytes | None, dict[str, Any]] | None = None
+
+
+def clear_config_cache() -> None:
+    """Drop the cached parsed ``config.json`` snapshot."""
+    global _config_cache
+    with _config_cache_lock:
+        _config_cache = None
+
+
 def read_config() -> dict[str, Any]:
     """The whole config file as a dict, or ``{}`` if it is missing."""
+    global _config_cache
     path = get_config_path()
     from openprogram.host._platform.filesystem import retry_sharing_violation
 
     try:
-        # Unlocked, so on Windows it can meet a writer's replace mid-flight.
-        raw = retry_sharing_violation(path.read_bytes)
+        st = os.stat(path)
+        identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
     except FileNotFoundError:
+        identity = ()
+        st = None
+
+    with _config_cache_lock:
+        held = _config_cache
+        if (
+            st is not None
+            and held is not None
+            and held[0] == path
+            and held[1] == identity
+            and st.st_mtime_ns + _CONFIG_SETTLE_NS < held[2]
+        ):
+            return copy.deepcopy(held[4])
+
+    if st is None:
         raw = None
-    return _document(path, raw)
+    else:
+        try:
+            raw = retry_sharing_violation(path.read_bytes)
+        except FileNotFoundError:
+            raw = None
 
+    read_at = time.time_ns()
+    with _config_cache_lock:
+        held = _config_cache
+        if held is not None and held[0] == path and raw is not None and held[3] == raw:
+            _config_cache = (path, identity, read_at, raw, held[4])
+            return copy.deepcopy(held[4])
 
-#: The bytes :func:`read_config_value` last parsed, and what they held.
-_parsed_bytes: tuple[bytes | None, dict[str, Any]] = (None, {})
+    doc = _document(path, raw)
+    if raw is not None:
+        with _config_cache_lock:
+            _config_cache = (path, identity, read_at, raw, doc)
+    return copy.deepcopy(doc)
 
 
 def read_config_value(key: str) -> Any:
-    """One top-level value of the config file, a copy the caller may change.
-
-    For a value read many times per request: the file is read each time, and
-    parsed only when its bytes changed.
-    """
-    import copy
-    from openprogram.host._platform.filesystem import retry_sharing_violation
-
-    global _parsed_bytes
-    path = get_config_path()
-    try:
-        raw = retry_sharing_violation(path.read_bytes)
-    except FileNotFoundError:
-        raw = None
-    known, document = _parsed_bytes
-    if raw is None or raw != known:
-        document = _document(path, raw)
-        _parsed_bytes = (raw, document)
-    return copy.deepcopy(document.get(key))
+    """One top-level value of the config file, a copy the caller may change."""
+    return read_config().get(key)
 
 
 def read_config_with_revision() -> tuple[dict[str, Any], str]:
@@ -91,12 +119,14 @@ def write_config(cfg: dict[str, Any], *, expected_revision: str | None = None):
     data = json.dumps(cfg, indent=2) + "\n"
     from openprogram.state.private_files import _private_atomic_write
 
-    return _private_atomic_write(
+    res = _private_atomic_write(
         path,
         lambda handle: handle.write(data.encode("utf-8")),
         root=path.parent,
         expected_revision=expected_revision,
     )
+    clear_config_cache()
+    return res
 
 
 # In-process lock for the read-modify-write critical section. Cross-process
@@ -139,4 +169,5 @@ def update_config(
             root=path.parent,
             expected_revision=expected_revision,
         )
+    clear_config_cache()
     return updated

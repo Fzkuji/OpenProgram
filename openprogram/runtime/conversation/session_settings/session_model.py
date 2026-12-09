@@ -95,6 +95,9 @@ def ensure_session_chat_model(
     provider, model = read_session_chat_model(session_id)
     if provider and model:
         return provider, model
+    from openprogram.runtime.harness_link import is_harness_provider
+    if provider and is_harness_provider(provider):
+        return provider, model
     provider, model = new_session_chat_model(agent_id)
     from openprogram.runtime.agent.turns.request import get_turn_request
     request = get_turn_request()

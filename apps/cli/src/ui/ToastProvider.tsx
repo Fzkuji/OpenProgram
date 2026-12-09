@@ -114,6 +114,13 @@ export function useToast(): ToastApi {
   return v;
 }
 
+const TOAST_ICONS: Record<AlertVariant, string> = {
+  info: 'ℹ',
+  success: '✓',
+  warning: '⚠',
+  error: '✗',
+};
+
 /**
  * Render slot for active toasts. Mount once near the root, after
  * <ModalHost> so toasts overlay any open modal. Renders nothing
@@ -124,22 +131,26 @@ export const ToastHost: React.FC = () => {
   const colors = useColors();
   if (toasts.length === 0) return null;
   return (
-    <Box flexDirection="column" alignItems="flex-end" paddingRight={1}>
+    <Box flexDirection="column" alignItems="flex-end" paddingRight={1} flexShrink={0}>
       {toasts.map((t) => {
         const color =
           t.variant === 'error'   ? colors.error :
           t.variant === 'warning' ? colors.warning :
           t.variant === 'success' ? colors.success :
                                     colors.primary;
+        const icon = TOAST_ICONS[t.variant ?? 'info'];
         return (
           <Box
             key={t.id}
-            borderStyle="single"
+            borderStyle="round"
             borderColor={color}
+            backgroundColor={colors.surface.raised}
             paddingX={1}
             marginTop={0}
           >
-            <Text color={color}>{t.message}</Text>
+            <Text color={color} backgroundColor={colors.surface.raised}>
+              {icon} {t.message}
+            </Text>
           </Box>
         );
       })}

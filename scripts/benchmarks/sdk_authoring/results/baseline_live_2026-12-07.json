@@ -1,0 +1,393 @@
+{
+  "benchmark": "sdk_authoring",
+  "report_kind": "live_baseline",
+  "date": "2026-12-07",
+  "git_commit": "f85dc2e54",
+  "git_branch": "dev",
+  "wp1_merged": false,
+  "profile": "dev",
+  "model": "minimax-cn-coding-plan/MiniMax-M4",
+  "timeout_s": 300,
+  "attempts": 1,
+  "tasks_scope": [
+    "01_cli_summary",
+    "02_callable_tools",
+    "03_streaming_cli",
+    "04_software_as_tools"
+  ],
+  "excluded_tasks": [
+    "05_web_backend"
+  ],
+  "scratch_root": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline",
+  "cost_estimate_pre_run": {
+    "estimated_input_tokens_12_runs": "1000000-3000000",
+    "estimated_output_tokens_12_runs": "25000-50000",
+    "estimated_out_of_pocket_usd": 0.0,
+    "billing_note": "minimax-cn-coding-plan Token Plan (China) subscription; catalog price is unpriced (None); PAYG list-equivalent roughly $0.10-$0.30"
+  },
+  "totals": {
+    "total_runs": 12,
+    "live_passed": 7,
+    "live_pass_rate": 0.5833,
+    "offline_post_timeout_passed": 11,
+    "offline_post_timeout_pass_rate": 0.9167,
+    "source_leaks": 0,
+    "recorded_usage_only": {
+      "completed_runs": 7,
+      "input_tokens": 218940,
+      "cached_input_tokens": 5920980,
+      "output_tokens": 115026,
+      "input_plus_output_tokens": 333966,
+      "cost_usd": null,
+      "out_of_pocket_usd": 0.0
+    },
+    "including_db_recovered_timeouts": {
+      "runs": 12,
+      "input_tokens": 353915,
+      "cached_input_tokens": 8219204,
+      "output_tokens": 199663,
+      "input_plus_output_tokens": 553578,
+      "all_tokens_incl_cached": 8772782,
+      "cost_usd": null,
+      "out_of_pocket_usd": 0.0
+    }
+  },
+  "per_task_stability": {
+    "01_cli_summary": {
+      "live_passed": 2,
+      "total_runs": 3,
+      "live_pass_rate": 0.6667,
+      "offline_post_timeout_passed": 3,
+      "failure_categories": {
+        "passed": 2,
+        "timeout": 1
+      }
+    },
+    "02_callable_tools": {
+      "live_passed": 1,
+      "total_runs": 3,
+      "live_pass_rate": 0.3333,
+      "offline_post_timeout_passed": 2,
+      "failure_categories": {
+        "passed": 1,
+        "timeout": 2
+      }
+    },
+    "03_streaming_cli": {
+      "live_passed": 1,
+      "total_runs": 3,
+      "live_pass_rate": 0.3333,
+      "offline_post_timeout_passed": 3,
+      "failure_categories": {
+        "passed": 1,
+        "timeout": 2
+      }
+    },
+    "04_software_as_tools": {
+      "live_passed": 3,
+      "total_runs": 3,
+      "live_pass_rate": 1.0,
+      "offline_post_timeout_passed": 3,
+      "failure_categories": {
+        "passed": 3
+      }
+    }
+  },
+  "passes": [
+    {
+      "pass": 1,
+      "run_id": "20261207T045130Z_live",
+      "created_at": "2026-12-07T04:51:30+00:00",
+      "required_passed": 2,
+      "required_tasks": 4,
+      "offline_post_timeout_passed": 4,
+      "results": [
+        {
+          "task_id": "01_cli_summary",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 158.027,
+          "input_tokens": 44297,
+          "cached_input_tokens": 740912,
+          "output_tokens": 12968,
+          "total_tokens": 57265,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run1/workspaces/01_cli_summary",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run1/out/logs/20261207T045130Z_live/01_cli_summary/attempt_1"
+        },
+        {
+          "task_id": "02_callable_tools",
+          "passed": false,
+          "category": "timeout",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 300.018,
+          "recorded_tokens_in_runner": 0,
+          "input_tokens": 26530,
+          "cached_input_tokens": 335632,
+          "output_tokens": 16605,
+          "total_tokens": 43135,
+          "token_source": "session_db:local_31a31742c2",
+          "cost_usd": null,
+          "source_leaks": [],
+          "failure_note": "Timed out at 300s after writing calc_agent.py and test_calc_agent.py; passes offline grading",
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run1/workspaces/02_callable_tools"
+        },
+        {
+          "task_id": "03_streaming_cli",
+          "passed": false,
+          "category": "timeout",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 300.012,
+          "recorded_tokens_in_runner": 0,
+          "input_tokens": 23437,
+          "cached_input_tokens": 157308,
+          "output_tokens": 22687,
+          "total_tokens": 46124,
+          "token_source": "session_db:local_59b920f7b7",
+          "cost_usd": null,
+          "source_leaks": [],
+          "failure_note": "Timed out at 300s generating 22,687 output tokens for stream_cli.py + tests; passes offline grading",
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run1/workspaces/03_streaming_cli"
+        },
+        {
+          "task_id": "04_software_as_tools",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 235.518,
+          "input_tokens": 35265,
+          "cached_input_tokens": 1113140,
+          "output_tokens": 15723,
+          "total_tokens": 50988,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run1/workspaces/04_software_as_tools",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run1/out/logs/20261207T045130Z_live/04_software_as_tools/attempt_1"
+        }
+      ]
+    },
+    {
+      "pass": 2,
+      "run_id": "20261207T050917Z_live",
+      "created_at": "2026-12-07T05:09:17+00:00",
+      "required_passed": 4,
+      "required_tasks": 4,
+      "offline_post_timeout_passed": 4,
+      "results": [
+        {
+          "task_id": "01_cli_summary",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 104.743,
+          "input_tokens": 26459,
+          "cached_input_tokens": 320300,
+          "output_tokens": 9648,
+          "total_tokens": 36107,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run2/workspaces/01_cli_summary",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run2/out/logs/20261207T050917Z_live/01_cli_summary/attempt_1"
+        },
+        {
+          "task_id": "02_callable_tools",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 275.893,
+          "input_tokens": 29631,
+          "cached_input_tokens": 994868,
+          "output_tokens": 23644,
+          "total_tokens": 53275,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run2/workspaces/02_callable_tools",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run2/out/logs/20261207T050917Z_live/02_callable_tools/attempt_1"
+        },
+        {
+          "task_id": "03_streaming_cli",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 214.521,
+          "input_tokens": 25670,
+          "cached_input_tokens": 407148,
+          "output_tokens": 17858,
+          "total_tokens": 43528,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run2/workspaces/03_streaming_cli",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run2/out/logs/20261207T050917Z_live/03_streaming_cli/attempt_1"
+        },
+        {
+          "task_id": "04_software_as_tools",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 277.946,
+          "input_tokens": 39830,
+          "cached_input_tokens": 1710256,
+          "output_tokens": 21493,
+          "total_tokens": 61323,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run2/workspaces/04_software_as_tools",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run2/out/logs/20261207T050917Z_live/04_software_as_tools/attempt_1"
+        }
+      ]
+    },
+    {
+      "pass": 3,
+      "run_id": "20261207T052403Z_live",
+      "created_at": "2026-12-07T05:24:03+00:00",
+      "required_passed": 1,
+      "required_tasks": 4,
+      "offline_post_timeout_passed": 3,
+      "results": [
+        {
+          "task_id": "01_cli_summary",
+          "passed": false,
+          "category": "timeout",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 300.021,
+          "recorded_tokens_in_runner": 0,
+          "input_tokens": 38137,
+          "cached_input_tokens": 883992,
+          "output_tokens": 18963,
+          "total_tokens": 57100,
+          "token_source": "session_db:local_96708b8da1",
+          "cost_usd": null,
+          "source_leaks": [],
+          "failure_note": "Live test hit StructuredOutputUnsupportedError on MiniMax-M4 with fallback='auto'; author inspected JsonSchemaOutput signature, switched to fallback='prompt', re-tested, and timed out at 300s; passes offline grading",
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run3/workspaces/01_cli_summary"
+        },
+        {
+          "task_id": "02_callable_tools",
+          "passed": false,
+          "category": "timeout",
+          "offline_post_timeout_passed": false,
+          "offline_post_timeout_category": "import_error",
+          "attempts": 1,
+          "duration_s": 300.025,
+          "recorded_tokens_in_runner": 0,
+          "input_tokens": 19444,
+          "cached_input_tokens": 54856,
+          "output_tokens": 457,
+          "total_tokens": 19901,
+          "token_source": "session_db:local_8c1b6001da",
+          "cost_usd": null,
+          "source_leaks": [],
+          "failure_note": "Upstream MiniMax-M4 API stalled on request #4 after reading 5 docs and listing workspace; calc_agent.py never written",
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run3/workspaces/02_callable_tools"
+        },
+        {
+          "task_id": "03_streaming_cli",
+          "passed": false,
+          "category": "timeout",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 300.021,
+          "recorded_tokens_in_runner": 0,
+          "input_tokens": 27427,
+          "cached_input_tokens": 866436,
+          "output_tokens": 25925,
+          "total_tokens": 53352,
+          "token_source": "session_db:local_cc873a86e8",
+          "cost_usd": null,
+          "source_leaks": [],
+          "failure_note": "Timed out at 300s generating 25,925 output tokens for dual-signature on_stream wrapper and multi-case verify_stream_cli.py; passes offline grading",
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run3/workspaces/03_streaming_cli"
+        },
+        {
+          "task_id": "04_software_as_tools",
+          "passed": true,
+          "category": "passed",
+          "offline_post_timeout_passed": true,
+          "offline_post_timeout_category": "passed",
+          "attempts": 1,
+          "duration_s": 175.961,
+          "input_tokens": 17788,
+          "cached_input_tokens": 634356,
+          "output_tokens": 13692,
+          "total_tokens": 31480,
+          "token_source": "usage.json",
+          "cost_usd": null,
+          "source_leaks": [],
+          "workspace_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run3/workspaces/04_software_as_tools",
+          "log_dir": "/Users/fzkuji/.gemini/antigravity/brain/10e2563a-fa58-4b0e-9a16-b56e097635b6/scratch/sdk_bench_baseline/run3/out/logs/20261207T052403Z_live/04_software_as_tools/attempt_1"
+        }
+      ]
+    }
+  ],
+  "doc_root_causes": [
+    {
+      "issue": "JsonSchemaOutput fallback='auto' fails closed on MiniMax-M4 live test",
+      "affected_runs": [
+        "run3/01_cli_summary"
+      ],
+      "doc_file": "docs/capabilities/agentic-programming/embedding-in-your-own-stack.html",
+      "doc_lines": "24-32",
+      "secondary_doc": "docs/reference/api/runtime.html:124",
+      "detail": "Quickstart example omits fallback= and never notes that fallback='auto' raises StructuredOutputUnsupportedError on providers without native structured output; fallback='prompt' is only documented inside <details id='structured-output'> on runtime.html."
+    },
+    {
+      "issue": "Ambiguous primary placement for on_stream= (Agent(...) vs agent(..., on_stream=...))",
+      "affected_runs": [
+        "run1/03_streaming_cli",
+        "run3/03_streaming_cli"
+      ],
+      "doc_file": "docs/capabilities/agentic-programming/embedding-in-your-own-stack.html",
+      "doc_lines": "45",
+      "detail": "Docs state 'Pass on_stream= per call or on the Agent' symmetrically without recommending one canonical pattern, causing authors to write inspect.signature dual-path wrappers and elaborate test suites that push runtime past 300s."
+    },
+    {
+      "issue": "App import path and missing concise API/testing table",
+      "affected_runs": [
+        "run2/04_software_as_tools"
+      ],
+      "doc_file": "docs/capabilities/agentic-programming/software-as-tools.html",
+      "doc_lines": "12",
+      "secondary_doc": "docs/capabilities/agentic-programming/embedding-in-your-own-stack.html:105",
+      "detail": "App lives under openprogram.interfaces.sdk and lacks a concise method/testing table (App.main, App.commands, App.schema); author ran 5 inspect.signature/dir() bash probes. Also embedding-in-your-own-stack.html line 105 references internal openprogram.host.cancellation alongside openprogram."
+    },
+    {
+      "issue": "Live model smoke tests & verbose test generation exceed 300s default timeout",
+      "affected_runs": [
+        "run1/02_callable_tools",
+        "run1/03_streaming_cli",
+        "run3/01_cli_summary",
+        "run3/03_streaming_cli"
+      ],
+      "doc_file": "docs/capabilities/agentic-programming/embedding-in-your-own-stack.html",
+      "doc_lines": "42,62-66",
+      "detail": "Docs do not explicitly advise testing standalone SDK apps via script_roles/Runtime(call=...) rather than live network LLM calls; combined with MiniMax-M4 verbosity (13k-26k output tokens) and 300s timeout, 4 runs timed out despite writing passing code."
+    }
+  ]
+}

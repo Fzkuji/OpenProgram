@@ -17,9 +17,11 @@
  */
 import React, { useState } from 'react';
 import { Box, RawAnsi, useInput } from '../../../runtime/index';
+import { stringWidth } from '../../../runtime/ink/stringWidth.js';
+import { wrapAnsi } from '../../../runtime/ink/wrapAnsi.js';
 import { useColors } from '../../../theme/ThemeProvider.js';
-import { paint, paintBold } from '../../../theme/paint.js';
-import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
+import { fitCells, paint, paintBold, paintSelectionRow, tailCells } from '../../../theme/paint.js';
+import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidth.js';
 import type { BackendClient } from '../../../ws/client.js';
 import type { PendingDecision, AskOne } from '../types.js';
 import { replyAction, rejectAction } from '../questionDecision.js';
@@ -45,6 +47,7 @@ function finalize(q: AskOne, a: One): string | string[] {
 export function MultiAskPicker({ client, decision: q, onResolve }: MultiAskPickerProps): React.ReactElement {
   const colors = useColors();
   const panelWidth = usePanelWidth();
+  const termRows = useTerminalHeight();
   const questions = q.questions ?? [];
   const [qi, setQi] = useState(0);   // current question index
   const [oi, setOi] = useState(0);   // option cursor within current question
@@ -112,47 +115,90 @@ export function MultiAskPicker({ client, decision: q, onResolve }: MultiAskPicke
     if (cur.allow_custom) {
       if (key.backspace || key.delete) return patch(qi, { custom: curAns.custom.slice(0, -1) });
       if (input && !key.ctrl && !key.meta) {
-        const t = input.replace(/[ -]/g, '');
+        const t = input.replace(/[\x00-\x1f\x7f]/g, '');
         if (t) patch(qi, { custom: curAns.custom + t });
       }
     }
   });
 
-  const innerWidth = Math.max(20, panelWidth - 4);
+  const innerWidth = Math.max(12, panelWidth - 4);
   const cP = paint(colors.primary);
   const cPB = paintBold(colors.primary);
   const cM = paint(colors.muted);
   const cT = paint(colors.text);
+  const cS = paint(colors.success);
+  const cRule = paint(colors.markdown.hr);
 
   const lines: string[] = [];
-  // Header: badge + progress dots + N/M.
-  const dots = questions.map((_, i) =>
-    i === qi ? '●' : answered(answers[i]!) ? '◉' : '○').join(' ');
-  lines.push(`${cPB('需要你的输入')}   ${cM(dots)}  ${cM(`${qi + 1}/${questions.length}`)}`);
-  if (q.prompt) lines.push(cM(q.prompt));
+  // Header: badge + colored progress dots (when width permits) + N/M.
+  const counter = `${qi + 1}/${questions.length}`;
+  const dotsPlainW = questions.length > 0 ? questions.length * 2 - 1 : 0;
+  const headingLabel = 'Input needed';
+  if (stringWidth(headingLabel) + 3 + dotsPlainW + 2 + stringWidth(counter) <= innerWidth) {
+    const dots = questions.map((_, i) =>
+      i === qi ? cP('●') : answered(answers[i]!) ? cS('◉') : cM('○')).join(' ');
+    lines.push(`${cPB(headingLabel)}   ${dots}  ${cM(counter)}`);
+  } else {
+    const titleBudget = Math.max(4, innerWidth - stringWidth(counter) - 1);
+    const titleClip = fitCells(headingLabel, titleBudget, false);
+    const gap = Math.max(1, innerWidth - stringWidth(titleClip) - stringWidth(counter));
+    lines.push(`${cPB(titleClip)}${' '.repeat(gap)}${cM(counter)}`);
+  }
+  lines.push(cRule('─'.repeat(innerWidth)));
+  if (q.prompt) {
+    for (const l of wrapAnsi(q.prompt, innerWidth, { hard: true, trim: false }).split('\n')) {
+      lines.push(cM(l));
+    }
+  }
   lines.push('');
 
   if (cur) {
-    lines.push(cPB(cur.prompt));
-    for (let i = 0; i < cur.options.length; i++) {
+    for (const l of wrapAnsi(cur.prompt, innerWidth, { hard: true, trim: false }).split('\n')) {
+      lines.push(cPB(l));
+    }
+    const optBudget = Math.max(1, innerWidth - 2);
+    const postLines = (cur.allow_custom ? 1 : 0) + 2;
+    const availOptRows = Math.max(2, termRows - lines.length - postLines - 5);
+    let optStart = 0;
+    let visibleOpts = cur.options.length;
+    if (cur.options.length > availOptRows) {
+      const windowCap = Math.max(1, availOptRows - 2);
+      visibleOpts = Math.min(cur.options.length, windowCap);
+      optStart = Math.max(0, Math.min(oi - Math.floor(visibleOpts / 2), cur.options.length - visibleOpts));
+    }
+    const optAbove = optStart;
+    const optBelow = Math.max(0, cur.options.length - optStart - visibleOpts);
+    if (optAbove > 0) lines.push(cM(`  ↑ ${optAbove} more`));
+    for (let i = optStart; i < optStart + visibleOpts; i++) {
       const opt = cur.options[i]!;
       const sel = i === oi;
       const mark = cur.multi ? (curAns.picked.has(opt) ? '[x] ' : '[ ] ') : '';
-      lines.push(sel ? `${cP('▌ ')}${cPB(mark + opt)}` : `  ${cT(mark + opt)}`);
+      lines.push(sel
+        ? paintSelectionRow(mark + opt, innerWidth, colors)
+        : `  ${cT(fitCells(mark + opt, optBudget, false))}`);
     }
+    if (optBelow > 0) lines.push(cM(`  ↓ ${optBelow} more`));
     if (cur.allow_custom) {
-      lines.push(`  ${cM('自由输入: ')}${cT(curAns.custom)}${cP('█')}`);
+      const valBudget = Math.max(1, innerWidth - 11); // '  custom: ' (10) + '█' (1)
+      const clipped = tailCells(curAns.custom, valBudget);
+      const shown = `${clipped.prefix ? '…' : ''}${clipped.text}`;
+      lines.push(`  ${cM('custom: ')}${cT(shown)}${cP('█')}`);
     }
   }
 
   lines.push('');
-  lines.push(cM('←→/tab 切题 · ↑↓ 选 · space 多选 · enter 选/提交 · ⌃enter 提交 · esc 拒绝'));
+  const footer =
+    innerWidth >= 74 ? '←→/tab switch · ↑↓ choose · space toggle · enter select · esc reject'
+    : innerWidth >= 42 ? '←→/tab · ↑↓ pick · enter · esc reject'
+    : '←→ · ↑↓ · enter · esc';
+  lines.push(cM(fitCells(footer, innerWidth, false)));
 
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
       borderColor={colors.primary}
+      backgroundColor={colors.surface.subtle}
       paddingX={1}
       marginBottom={1}
       width={panelWidth}

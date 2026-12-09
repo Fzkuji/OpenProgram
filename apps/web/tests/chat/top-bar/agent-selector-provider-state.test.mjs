@@ -32,7 +32,7 @@ installLoader({
       "export const DropdownMenuContent = ({ children }) => h('div', { 'data-menu-content': '' }, children);",
     ].join("\n"),
     "/components/ui/tooltip.tsx": `${passthrough} export const HoverTip = ({ label, children }) => h('div', { 'data-hover-tip': '' }, label, children); export const TipBody = ({ title, detail }) => h('span', { 'data-tip-body': '' }, title, '|', detail);`,
-    "/lib/session-store/index.ts": "export const useSessionStore = (select) => select({ composerSettingsBySession: {} });",
+    "/lib/session-store/index.ts": "export const useSessionStore = (select) => select({ composerSettingsBySession: {}, conversations: {} });",
     "/lib/runtime-bridge/ui.ts": "export const closeAllPopovers = () => {};",
     "/lib/tabs/top-bar-sync.ts": "export const pushAgentSettings = () => {}; export const pushBranchInfo = () => {}; export const pushStatusBadge = () => {};",
     "/components/chat/top-bar/menus/project-menu.tsx": "export const ProjectBadge = () => null;",

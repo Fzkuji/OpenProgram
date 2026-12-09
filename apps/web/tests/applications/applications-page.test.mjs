@@ -45,6 +45,7 @@ await build({
   } }],
 });
 const { window, document } = parseHTML("<html><body></body></html>");
+window.location = { pathname: "/applications", search: "", hash: "" };
 Object.assign(globalThis, { window, document, HTMLElement: window.HTMLElement, HTMLFormElement: window.HTMLFormElement, Node: window.Node, IS_REACT_ACT_ENVIRONMENT: true });
 globalThis.getComputedStyle = () => ({ getPropertyValue: () => "", display: "block" });
 globalThis.requestAnimationFrame = fn => setTimeout(fn, 0);
@@ -98,6 +99,13 @@ test("the Launchpad tile art is the application icon", () => {
 });
 
 test("the Applications page lists every application with Open, a switch and a menu", async () => {
+  const postedMeta = [];
+  globalThis.fetch = async (url, init = {}) => {
+    if (url === "/api/programs/meta" && init.method === "POST") {
+      postedMeta.push(JSON.parse(init.body));
+    }
+    return new Response("{}");
+  };
   Object.assign(globalThis, { calls: [], tabs: [], launched: [], pushed: [], applicationList: { loaded: true, applications: [pdf, calculator], builtin: [browser] } });
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
@@ -117,6 +125,20 @@ test("the Applications page lists every application with Open, a switch and a me
     assert.deepEqual(globalThis.launched, ["example.pdf-editor"]);
     await click(openOf(rows[0]));
     assert.deepEqual(globalThis.tabs, ["browser"]);
+    // Enabled applications can be pinned/unpinned to the sidebar; disabled unpinned ones cannot.
+    const pdfPin = rows[2].querySelector('button[aria-label="Pin PDF editor to sidebar"]');
+    assert.ok(pdfPin);
+    assert.equal(pdfPin.getAttribute("aria-pressed"), "false");
+    assert.equal(rows[1].querySelector('button[aria-label*="sidebar"]'), null);
+    await click(pdfPin);
+    await settle();
+    assert.deepEqual(postedMeta.at(-1).favorites, ["app:example.pdf-editor"]);
+    const pdfUnpin = rows[2].querySelector('button[aria-label="Unpin PDF editor from sidebar"]');
+    assert.ok(pdfUnpin);
+    assert.equal(pdfUnpin.getAttribute("aria-pressed"), "true");
+    await click(pdfUnpin);
+    await settle();
+    assert.deepEqual(postedMeta.at(-1).favorites, []);
     // Every row has an icon, an enabled switch and a more menu.
     for (const row of rows) {
       assert.ok(row.querySelector("svg"), row.getAttribute("aria-label"));
@@ -125,7 +147,8 @@ test("the Applications page lists every application with Open, a switch and a me
     }
     await click(rows[1].querySelector('button[role="switch"]'));
     await settle();
-    assert.deepEqual(globalThis.calls[0], ["/api/applications/example.calculator", "PATCH", { enabled: true }]);
+    assert.deepEqual(globalThis.calls[0], ["/api/programs/meta"]);
+    assert.deepEqual(globalThis.calls.at(-1), ["/api/applications/example.calculator", "PATCH", { enabled: true }]);
 
     // The filter keeps only the built-in or the installed ones.
     const filter = label => [...host.querySelectorAll('[role="radio"]')].find(button => button.textContent === label);

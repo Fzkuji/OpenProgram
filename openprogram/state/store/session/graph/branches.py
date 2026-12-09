@@ -363,7 +363,30 @@ def _branches_in_use(session: dict | None, leaves: list[dict]) -> set[str]:
     return kept
 
 
-def build_branches_payload(session_id: str | None) -> dict:
+def _single_branch_trunk_head(nodes: dict, start_id: str | None) -> str | None:
+    """Resolve ``trunk_head`` in O(depth) when a session has at most one branch."""
+    cur = start_id
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        node = nodes.get(cur)
+        if node is None:
+            break
+        meta = getattr(node, "metadata", None) or {}
+        display = meta.get("display")
+        hidden = bool(meta.get("hidden")) and not meta.get("always_on_report")
+        if (
+            not hidden
+            and not getattr(node, "caller", None)
+            and display not in ("root", "runtime")
+            and getattr(node, "role", None) in ("user", "assistant", "llm")
+        ):
+            return getattr(node, "id", cur)
+        cur = getattr(node, "predecessor", None)
+    return None
+
+
+def build_branches_payload(session_id: str | None, *, include_graph: bool = True) -> dict:
     """Build the ``branches_list`` data dict for a session.
 
     Sync + side-effect-free so any thread can call it — the WS handler
@@ -373,15 +396,14 @@ def build_branches_payload(session_id: str | None) -> dict:
     """
     rows: list[dict] = []
     active_head = None
-    graph: list[dict] = []
+    graph: list[dict] | None = [] if include_graph else None
+    trunk_head = None
     if session_id:
         try:
             from openprogram.state.store.current import current_store
             db = current_store()
             sess = db.get_session(session_id)
             active_head = (sess or {}).get("head_id")
-            from openprogram.state.store.session.graph.builder import build_session_graph
-            graph = build_session_graph(session_id, active_head)
             leaves = db.list_branches(session_id)
             nodes = _session_nodes(session_id)
             heads = [row["head_msg_id"] for row in leaves]
@@ -389,6 +411,26 @@ def build_branches_payload(session_id: str | None) -> dict:
             in_use = _branches_in_use(sess, leaves)
             runtime_started = runtime_started_heads(nodes, heads, kept=in_use)
             scheduled = scheduled_heads(nodes, heads, kept=in_use)
+            if include_graph or len(leaves) > 1:
+                from openprogram.state.store.session.graph.builder import build_session_graph
+                built_graph = build_session_graph(session_id, active_head)
+                if include_graph:
+                    graph = built_graph
+                best_depth = -1.0
+                for n in built_graph:
+                    if (n.get("_lane") or 0) != 0:
+                        continue
+                    if n.get("display") in ("root", "runtime"):
+                        continue
+                    if n.get("role") not in ("user", "assistant"):
+                        continue
+                    d = n.get("_depth") or 0
+                    if d > best_depth:
+                        best_depth = d
+                        trunk_head = n.get("id")
+            else:
+                start_id = leaves[0]["head_msg_id"] if leaves else active_head
+                trunk_head = _single_branch_trunk_head(nodes, start_id)
             for row in leaves:
                 # An archived branch is retired from the agent list
                 # (agent-collaboration.md §2.6). The panel is the same
@@ -429,21 +471,12 @@ def build_branches_payload(session_id: str | None) -> dict:
                 })
         except Exception as e:
             _log.warning("[list_branches] %s: %s", session_id, e)
-    # 主干 tip（lane 0 最深的对话节点）：HEAD 在这里时顶栏显示 main，
-    # 而不是 detached——学 git，主线不是"游离"状态。
-    trunk_head = None
-    best_depth = -1.0
-    for n in graph:
-        if (n.get("_lane") or 0) != 0:
-            continue
-        if n.get("display") in ("root", "runtime"):
-            continue
-        if n.get("role") not in ("user", "assistant"):
-            continue
-        d = n.get("_depth") or 0
-        if d > best_depth:
-            best_depth = d
-            trunk_head = n.get("id")
-    return {"session_id": session_id, "branches": rows,
-            "active": active_head, "trunk_head": trunk_head,
-            "graph": graph}
+    payload = {
+        "session_id": session_id,
+        "branches": rows,
+        "active": active_head,
+        "trunk_head": trunk_head,
+    }
+    if include_graph:
+        payload["graph"] = graph if graph is not None else []
+    return payload

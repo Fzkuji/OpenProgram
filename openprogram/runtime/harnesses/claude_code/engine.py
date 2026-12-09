@@ -30,6 +30,7 @@ import queue
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Optional
 
 from openprogram.runtime.harnesses import handoff, split_ref
@@ -303,6 +304,19 @@ class ClaudeTurn:
             imported = (db.get_session(self.req.session_id) or {}).get("imported_from") or {}
             # A session resumes only from the folder it was made in.
             folder = record.get("cwd") or (imported.get("cwd") if isinstance(imported, dict) else None)
+            transcript = imported.get("path") if isinstance(imported, dict) else None
+            if transcript and os.path.isfile(str(transcript)):
+                import re as _re
+                from openprogram.state.store.session.external_import import claude_code as _cc_import
+                slug = os.path.basename(os.path.dirname(str(transcript)))
+                current_slug = _re.sub(r"[^A-Za-z0-9]", "-", str(folder)) if folder else ""
+                if current_slug != slug:
+                    for rec in _cc_import._records(Path(str(transcript))):
+                        origin_cwd = rec.get("cwd")
+                        if isinstance(origin_cwd, str) and origin_cwd and os.path.isdir(origin_cwd):
+                            if _re.sub(r"[^A-Za-z0-9]", "-", origin_cwd) == slug or not (folder and os.path.isdir(str(folder))):
+                                folder = origin_cwd
+                                break
             if folder and os.path.isdir(str(folder)):
                 cwd = str(folder)
         self.cwd = cwd
@@ -364,10 +378,27 @@ class ClaudeTurn:
         launch = json.dumps([self._gateway_ref(), self._tiers()], sort_keys=True)
         return {"OPENPROGRAM_GATEWAY": hashlib.sha256(launch.encode("utf-8")).hexdigest()[:16]}
 
+    def _needs_bypass_flag(self, mode: str) -> bool:
+        """Whether Claude Code needs ``--allow-dangerously-skip-permissions`` at launch
+        (either starting in bypass mode, or in plan mode over a bypass prior mode)."""
+        if mode == "bypassPermissions":
+            return True
+        if mode == "plan":
+            try:
+                from openprogram.runtime.permissions.modes import global_default_permission
+                from openprogram.runtime.permissions.state import permission_state
+
+                state = permission_state(self.req.session_id, branch_id=getattr(self.req, "branch_id", None))
+                target = state.get("before_plan") or global_default_permission()
+                return PERMISSION_MODES.get(str(target), "") == "bypassPermissions"
+            except Exception:
+                return False
+        return False
+
     def _launch(self, binary: str, session_args: list[str], agent: Optional[str]) -> list[str]:
         model, effort, mode = self._wanted()
         argv = [*client.stream_args(binary), *session_args]
-        if mode == "bypassPermissions":
+        if self._needs_bypass_flag(mode):
             argv.append("--allow-dangerously-skip-permissions")
         argv += ["--permission-mode", mode]
         reference = self._gateway_ref()
@@ -430,7 +461,6 @@ class ClaudeTurn:
         """The person's attached images, as the image blocks Claude Code reads."""
         import base64
         import mimetypes
-        from pathlib import Path
         blocks: list[dict] = []
         for attachment in getattr(self.req, "attachments", None) or []:
             if not (isinstance(attachment, dict) and attachment.get("type") == "image"):
@@ -477,6 +507,10 @@ class ClaudeTurn:
             # Signed in, or the Model Services key changed, since it started: start it again.
             client.pool().release(key, live, broken=True)
             live = None
+        if live is not None and self._needs_bypass_flag(self._wanted()[2]) and not getattr(live, "allow_bypass", False):
+            # Upgrading to bypassPermissions requires --allow-dangerously-skip-permissions at launch.
+            client.pool().release(key, live, broken=True)
+            live = None
         if live is not None:
             try:
                 live.process.drop_pending()  # a turn reads only what comes after its message
@@ -502,6 +536,7 @@ class ClaudeTurn:
         live.env = env
         live.user_model = mark
         live.model, live.effort, live.mode = self._wanted()
+        live.allow_bypass = self._needs_bypass_flag(live.mode)
         client.pool().put(key, live)
         return live, note
 
@@ -590,6 +625,8 @@ class ClaudeTurn:
                     # and the Harness menu shows the sign-in as it is now.
                     broken = True
                     _read_again()
+                    if _key_env(self.config_dir) is None and "claude auth login" not in message.lower():
+                        message = f"{message} Sign in with `claude auth login` or add an Anthropic key in Model Services."
                 raise LLMError(message=f"Claude Code: {message}", reason=reason,
                                provider=PROVIDER, model=self.model_id)
             else:

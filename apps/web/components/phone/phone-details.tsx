@@ -94,24 +94,21 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
   const project = useCurrentProject({ sessionId, chatKey: sessionId });
   const folderHere = useMachines((s) => projectFolderHere(project, s.items));
   const [previewFile, setPreviewFile] = useState<string | null>(null);
+  const activePreviewFile = page === "files" ? previewFile : null;
   const title = (conv && displayTitle(conv as LegacyConv)) || text("New chat", "新对话");
   const lines = useChangedLines(page ? undefined : project?.path);
-
-  useEffect(() => {
-    if (page !== "files") setPreviewFile(null);
-  }, [page]);
 
   if (page) {
     const names: Record<DetailsPage, string> = {
       changes: text("Changes", "改动"),
-      files: previewFile ? (previewFile.split("/").pop() || text("Files", "文件")) : text("Files", "文件"),
+      files: activePreviewFile ? (activePreviewFile.split("/").pop() || text("Files", "文件")) : text("Files", "文件"),
       activity: text("Activity", "活动"),
       resources: text("Resources", "资源"),
       step: text("Step", "步骤"),
     };
     return (
       <Page pageContent={false} className="phone-details-page" data-page={page}>
-        {page === "files" && previewFile ? (
+        {page === "files" && activePreviewFile ? (
           <Navbar
             backLink={text("Files", "文件")}
             onBackClick={() => setPreviewFile(null)}
@@ -127,8 +124,8 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
               <p className="phone-details-empty">{text("This chat has no project folder", "这个对话没有绑定项目文件夹")}</p>
             ) : !folderHere ? (
               <p className="phone-details-empty">{text("Files live on the remote machine", "文件位于远程机器上")}</p>
-            ) : previewFile ? (
-              <FileTabPane projectId={project.id} path={previewFile} sessionId={sessionId} readOnly />
+            ) : activePreviewFile ? (
+              <FileTabPane projectId={project.id} path={activePreviewFile} sessionId={sessionId} readOnly />
             ) : (
               <FileTree projectId={project.id} onOpenFile={setPreviewFile} />
             )

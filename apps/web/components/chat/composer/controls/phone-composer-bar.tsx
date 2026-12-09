@@ -389,10 +389,9 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
           <PickRow
             title={text("Agent", "智能体")}
             value={agent.currentId ?? ""}
-            disabled={agent.running}
             groups={[
-              { label: agent.liveAgents.length ? text("Chat", "对话") : undefined, options: agent.chatAgents.map((a) => ({ value: a.id, label: a.name || a.id })) },
-              ...(agent.liveAgents.length ? [{ label: text("Always-on", "常驻"), options: agent.liveAgents.map((a) => ({ value: a.id, label: a.name || a.id })) }] : []),
+              { label: agent.liveAgents.length ? text("Chat", "对话") : undefined, options: agent.chatAgents.map((a) => ({ value: a.id, label: a.name || a.id, disabled: (agent.running && a.id !== agent.currentId) || agent.isCrossMode(a) })) },
+              ...(agent.liveAgents.length ? [{ label: text("Always-on", "常驻"), options: agent.liveAgents.map((a) => ({ value: a.id, label: a.name || a.id, disabled: (agent.running && a.id !== agent.currentId) || agent.isCrossMode(a) })) }] : []),
             ]}
             onPick={(id) => { const found = agent.agents?.find((a) => a.id === id); if (found) void agent.pick(found); }}
           />

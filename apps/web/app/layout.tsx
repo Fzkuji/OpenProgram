@@ -117,6 +117,16 @@ export default function RootLayout({
                     && window.matchMedia('(max-width: 900px)').matches)) {
                   document.documentElement.setAttribute('data-sidebar-closed', '');
                 }
+
+                // Tag desktop window classes synchronously before first paint
+                // so Electron titlebar / frame CSS applies from frame 0.
+                var desktop = window.openprogramDesktop;
+                if (desktop) {
+                  document.documentElement.classList.add('is-desktop');
+                  if (desktop.platform === 'win32') {
+                    document.documentElement.classList.add('desktop-windows');
+                  }
+                }
               } catch (e) {}
             })();`,
           }}

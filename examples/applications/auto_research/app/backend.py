@@ -28,7 +28,7 @@ def pdf_library():
 
 def workflows():
     """auto_research and its libraries, loaded the way `openprogram programs run` loads them."""
-    from openprogram.programs._host.packages import load_user_packages
+    from openprogram.programs.host_api import load_user_packages
     load_user_packages()
     from auto_research import registry, stages, workflow
     from auto_research import trail as workflow_trail
@@ -43,6 +43,8 @@ def project(context, value=None) -> Path:
     if not path:
         raise ValueError("choose a project folder first")
     paper = Path(path).expanduser().resolve()
+    if not paper.is_dir():
+        raise ValueError(f"{paper} is not a folder")
     if not (paper / ".git").exists():
         raise ValueError(f"{paper} is not a Git repository; choose the paper's repository")
     return paper
@@ -53,7 +55,7 @@ def projects(value, context):
     and the folder the host bound this app to."""
     found = []
     try:
-        from openprogram.state.store.project.project_store import list_projects
+        from openprogram.programs.host_api import list_projects
         for p in list_projects():
             path = Path(p.path)
             if (path / ".git").exists():
@@ -97,11 +99,21 @@ def browse(value, context):
 
 def pick_folder(value, context):
     """The macOS folder chooser. Returns the chosen path, or cancelled."""
-    script = ['-e', 'activate', '-e', 'POSIX path of (choose folder with prompt "选择项目文件夹")']
-    if value.get("start") and Path(value["start"]).is_dir():
-        script[-1] = f'POSIX path of (choose folder with prompt "选择项目文件夹" default location POSIX file "{value["start"]}")'
+    start = value.get("start")
+    if start and Path(start).is_dir():
+        cmd = [
+            "osascript",
+            "-e", "on run argv",
+            "-e", "activate",
+            "-e", 'POSIX path of (choose folder with prompt "选择项目文件夹" default location POSIX file (item 1 of argv))',
+            "-e", "end run",
+            "--",
+            str(Path(start)),
+        ]
+    else:
+        cmd = ["osascript", "-e", "activate", "-e", 'POSIX path of (choose folder with prompt "选择项目文件夹")']
     try:
-        done = subprocess.run(["osascript", *script], capture_output=True, text=True, timeout=900)
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
     except FileNotFoundError:
         raise RuntimeError("this system has no folder chooser; use the folder browser")
     if done.returncode != 0:

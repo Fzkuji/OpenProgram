@@ -87,12 +87,6 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const officeAlwaysEdit = !readOnly && format.visualEditor === "office" && !!office?.editable;
   const restingMode = officeAlwaysEdit ? "edit" : "preview";
   const [mode, setMode] = useState<"preview" | "split" | "edit" | "source" | "html-preview">(restingMode);
-  useEffect(() => {
-    setMode(restingMode);
-    setSelected(null);
-    setError(null);
-    setEditorOpened(false);
-  }, [projectId, path, sessionId, restingMode]);
   const [converting, setConverting] = useState(false);
   const conversion = useRef<{ path: string; key: string; bytes: File } | null>(null);
   const imageConversion = useRef<{ source: Blob; path: string; key: string; bytes: File } | null>(null);
@@ -107,6 +101,12 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const [historyIndex, setHistoryIndex] = useState<DocumentHistoryPage["model_index"]>();
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<VersionPreview | null>(null);
+  useEffect(() => {
+    setMode(restingMode);
+    setSelected(null);
+    setError(null);
+    setEditorOpened(false);
+  }, [projectId, path, sessionId, restingMode]);
   const selectionRequest = useRef(0);
   const sectionNavigationRef = useRef(sectionNavigation);
   sectionNavigationRef.current = sectionNavigation;
@@ -408,7 +408,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       {canConvertPng && <button type="button" className={BUTTON}
         disabled={!currentBytes || converting || state.restoring || state.renaming} onClick={() => void convertImage()}>
         {text("Convert to PNG", "转换为 PNG")}</button>}
-      <div className={styles.actions}>
+      <div className="flex shrink-0 items-center gap-1">
         <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
           aria-label={text("Refresh", "刷新")} data-tip={text("Refresh", "刷新")}
           onClick={() => void refresh()} {...refreshIcon.handlers}>
@@ -498,10 +498,10 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       </>}
     </fieldset>}
     <div className={styles.bodyHost}>
-      {isRaster && currentBytes && editorOpened && <div className={styles.singlePane} hidden={mode !== "edit" || Boolean(selected)}>
+      {isRaster && currentBytes && editorOpened && <div className="h-full min-h-0 overflow-auto" hidden={mode !== "edit" || Boolean(selected)}>
         <RasterSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} mode={mode === "edit" ? "edit" : "preview"} onReady={(value) => { rasterEditor.current = value; setRasterReady(Boolean(value)); }} />
       </div>}
-      {isSvg && currentBytes && editorOpened && !readOnly && <div className={styles.singlePane} hidden={mode !== "edit" || Boolean(selected)}>
+      {isSvg && currentBytes && editorOpened && !readOnly && <div className="h-full min-h-0 overflow-auto" hidden={mode !== "edit" || Boolean(selected)}>
         <Suspense fallback={null}>
           <SvgSurface
             key={state.editorRevision}
@@ -515,8 +515,8 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         </Suspense>
       </div>}
 
-      {isPdf && currentBytes ? <><div className={styles.singlePane} hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload /></div>{selected && <div className={styles.singlePane}><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className={styles.singlePane} hidden={Boolean(selected)}><OfficeSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>{selected && <div className={styles.singlePane}><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" /></div>}</> : selected ? <div className={styles.singlePane}><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
-        snapshot={{ project_id: projectId, path, content: selected.content, binary: !isText, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? styles.splitPane : styles.singlePane}>
+      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><OfficeSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
+        snapshot={{ project_id: projectId, path, content: selected.content, binary: !isText, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? `${styles.splitPane} grid grid-cols-2 h-full min-h-0 overflow-hidden` : "h-full min-h-0 overflow-auto"}>
       {!isRaster && editorOpened && <div hidden={(isSvg ? mode !== "source" : mode !== "edit" && !isSplit) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
         {readOnly && isSvg ? (
           <NumberedCode content={content} path={path} />

@@ -22,6 +22,7 @@ import { backendBase, backendFetch } from '../../../utils/backend.js';
 import {
   streamText,
   upsertStreamingText,
+  upsertStreamingThinking,
   appendStreamingTool,
   finalizeStreamingTools,
   completeToolBlocks,
@@ -297,6 +298,11 @@ function handleStreamEvent(d: ChatResponseData, c: WsEventsCtx): void {
     // newest running call of that tool).
     const ev = { ...inner, tool: inner.tool };
     c.setStreaming((s) => (s ? { ...s, blocks: completeToolBlocks(s.blocks ?? [], ev) } : s));
+    return;
+  }
+  if (inner.type === 'thinking' && typeof inner.text === 'string') {
+    upsertStreamingThinking(c.setStreaming, inner.text);
+    c.setActivity((a) => (a ? { ...a, verb: 'Thinking' } : a));
     return;
   }
   if (inner.type === 'text' && typeof inner.text === 'string') {

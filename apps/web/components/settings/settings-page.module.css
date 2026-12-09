@@ -93,9 +93,6 @@
    it, a line only between rows, so the first and last rows sit as far from
    what is above and below as every row does from its neighbours. Labels
    line up with the section title over them. */
-.card {
-  min-width: 0;
-}
 .card + .card {
   margin-top: 40px;
 }
@@ -165,12 +162,6 @@
   font-size: var(--fs-xs);
   overflow-wrap: anywhere;
 }
-.authForm {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  padding: 16px;
-}
 .authField {
   display: flex;
   flex-direction: column;
@@ -179,9 +170,6 @@
   color: var(--text-primary);
 }
 .authFieldWide { grid-column: 1 / -1; }
-@media (max-width: 760px) {
-  .authForm { grid-template-columns: minmax(0, 1fr); }
-}
 /* Help and save status under a settings row label. */
 .rowHelp {
   margin-top: 2px;

@@ -15,8 +15,9 @@
  */
 import React, { useEffect, useState } from 'react';
 import { Box, RawAnsi, useInput } from '../runtime/index';
+import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { useColors } from '../theme/ThemeProvider.js';
-import { paint, paintBold } from '../theme/paint.js';
+import { fitCells, paint, paintBold, paintSelectionRow } from '../theme/paint.js';
 import { useTerminalSize } from './hooks.js';
 
 export interface MultiSelectOption<V = string> {
@@ -93,50 +94,65 @@ export function MultiSelect<V = string>({
   });
 
   const panelWidth = Math.max(24, cols);
-  const innerWidth = Math.max(20, panelWidth - 4);
-  const visible = Math.min(maxVisible, filteredPairs.length);
+  const innerWidth = Math.max(12, panelWidth - 4);
+  const rawAvail = Math.max(1, termRows - 8 /* border(2)+title+rule+blank+footer+marginBottom+BottomBar */);
+  const maxRowsForItems = Math.max(
+    1,
+    Math.min(maxVisible, filteredPairs.length > rawAvail ? rawAvail - 2 : rawAvail),
+  );
+  const visible = Math.min(maxRowsForItems, filteredPairs.length);
   const off = Math.max(0, Math.min(
     index - Math.floor(visible / 2),
     filteredPairs.length - visible,
   ));
+  const above = Math.max(0, off);
+  const below = Math.max(0, filteredPairs.length - off - visible);
 
-  const cP = paint(colors.primary);
   const cPB = paintBold(colors.primary);
   const cM = paint(colors.muted);
+  const cB = paint(colors.border);
+  const cRule = paint(colors.markdown.hr);
 
   const lines: string[] = [];
-  const indicator = filter
+  const rawIndicator = filter
     ? `filter: ${filter} · ${filteredPairs.length}/${options.length} · ${checked.size} checked`
     : `${checked.size}/${options.length} checked`;
-  const pad = Math.max(1, innerWidth - title.length - indicator.length);
-  lines.push(`${cPB(title)}${' '.repeat(pad)}${cM(indicator)}`);
-  lines.push('');
+  const indText = fitCells(rawIndicator, Math.max(6, Math.floor(innerWidth * 0.55)), false);
+  const titleText = fitCells(title, Math.max(4, innerWidth - stringWidth(indText) - 1), false);
+  const pad = Math.max(1, innerWidth - stringWidth(titleText) - stringWidth(indText));
+  lines.push(`${cPB(titleText)}${' '.repeat(pad)}${cM(indText)}`);
+  lines.push(cRule('─'.repeat(innerWidth)));
+  if (above > 0) lines.push(`  ${cB('↑')} ${cM(`${above} more`)}`);
 
   const slice = filteredPairs.slice(off, off + visible);
+  const rowBudget = Math.max(1, innerWidth - 2);
   for (let i = 0; i < slice.length; i++) {
     const { o, i: orig } = slice[i]!;
     const sel = off + i === index;
     const mark = checked.has(orig) ? '[x]' : '[ ]';
-    const desc = o.description ? `  ${o.description}` : '';
-    lines.push(sel
-      ? `${cP('▌ ')}${cPB(`${mark} ${o.label}`)}${cP(desc)}`
-      : `  ${mark} ${o.label}${cM(desc)}`);
+    const labelPart = `${mark} ${o.label}`;
+    if (sel) {
+      const fullText = o.description ? `${labelPart}  ${o.description}` : labelPart;
+      lines.push(paintSelectionRow(fullText, innerWidth, colors));
+    } else {
+      const clippedLabel = fitCells(labelPart, rowBudget, false);
+      const rem = Math.max(0, rowBudget - stringWidth(clippedLabel) - 2);
+      const clippedDesc = o.description && rem > 2 ? `  ${fitCells(o.description, rem, false)}` : '';
+      lines.push(`  ${clippedLabel}${cM(clippedDesc)}`);
+    }
   }
+  if (below > 0) lines.push(`  ${cB('↓')} ${cM(`${below} more`)}`);
 
   lines.push('');
-  lines.push(cM(FOOTER));
-
-  // Don't grow taller than the terminal; the lines array is already
-  // capped by maxVisible. termRows is consulted to defensively warn
-  // future maintainers that ridiculously tall MultiSelects need
-  // pagination — we leave that to a later iteration.
-  void termRows;
+  const footerText = innerWidth >= stringWidth(FOOTER) ? FOOTER : 'space · ↑↓ · enter · esc';
+  lines.push(cM(fitCells(footerText, innerWidth, false)));
 
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
       borderColor={colors.primary}
+      backgroundColor={colors.surface.subtle}
       paddingX={1}
       marginBottom={1}
       width={panelWidth}

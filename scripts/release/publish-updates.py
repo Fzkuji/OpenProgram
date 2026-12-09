@@ -35,6 +35,7 @@ about 5 calls. See docs/reference/design/distribution/automatic-updates.html.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -177,23 +179,39 @@ class GitHub:
     def _env(self) -> dict[str, str]:
         return {**http_proxy.subprocess_proxy_env(), "GH_TOKEN": self._token}
 
-    def api(self, *arguments: str, missing_ok: bool = False) -> dict | None:
-        self.calls += 1
-        result = subprocess.run(["gh", "api", *arguments], capture_output=True, text=True, env=self._env(), timeout=3600)
-        if result.returncode != 0:
-            if missing_ok and "404" in (result.stderr or result.stdout):
+    def api(self, *arguments: str, missing_ok: bool = False) -> dict | list | None:
+        detail = ""
+        for attempt in range(3):
+            self.calls += 1
+            result = subprocess.run(["gh", "api", *arguments], capture_output=True, text=True, env=self._env(),
+                                    timeout=3600)
+            if result.returncode == 0:
+                return json.loads(result.stdout) if result.stdout.strip() else None
+            detail = (result.stderr or result.stdout).strip()
+            if missing_ok and "404" in detail:
                 return None
-            raise Failed(f"gh api {arguments[-1] if arguments else ''} failed: {(result.stderr or result.stdout).strip()}")
-        return json.loads(result.stdout) if result.stdout.strip() else None
+            if "already_exists" in detail or "HTTP 404" in detail or "HTTP 422" in detail or "HTTP 403" in detail:
+                break
+            if attempt < 2:
+                time.sleep(attempt + 1)
+        raise Failed(f"gh api {arguments[-1] if arguments else ''} failed: {detail}")
 
     def release(self) -> dict:
-        """The ``updates`` release with its assets, made the first time."""
+        """The ``updates`` release with all of its assets, made the first time."""
         found = self.api(f"repos/{OWNER}/{REPO}/releases/tags/{channels.UPDATES_TAG}", missing_ok=True)
         if found is None:
             found = self.api("-X", "POST", f"repos/{OWNER}/{REPO}/releases", "-f", f"tag_name={channels.UPDATES_TAG}",
                              "-f", "target_commitish=main", "-f", f"name={RELEASE_TITLE}", "-f", f"body={RELEASE_BODY}",
                              "-F", "prerelease=true", "-f", "make_latest=false")
-        return {"id": found["id"], "assets": {asset["name"]: asset["id"] for asset in found.get("assets") or []}}  # type: ignore[index]
+            assets = found.get("assets") or []  # type: ignore[union-attr]
+        else:
+            paged = self.api("--paginate", "--slurp", f"repos/{OWNER}/{REPO}/releases/{found['id']}/assets?per_page=100")  # type: ignore[index]
+            assets = [
+                asset
+                for page in (paged if isinstance(paged, list) else [])
+                for asset in (page if isinstance(page, list) else [page])
+            ]
+        return {"id": found["id"], "assets": {asset["name"]: asset["id"] for asset in assets}}  # type: ignore[index]
 
     def upload(self, release: dict, path: Path) -> None:
         if path.name in release["assets"]:
@@ -272,8 +290,11 @@ def upload(publication: publish.Publication, github: GitHub, release: dict, live
         github.upload(release, publication.directory / name)
         shutil.copy2(publication.directory / name, state / "history" / f"{publication.sequence:08d}-{name}")
         pointers[name] = channels.open_pointer((publication.directory / name).read_bytes(), name=name)
-    _drop_dead_packs(github, release, [pointers.get(channels.LATEST, live.latest),
-                                       pointers.get(channels.ANNOUNCED, live.announced)], transport, keep)
+    try:
+        _drop_dead_packs(github, release, [pointers.get(channels.LATEST, live.latest),
+                                           pointers.get(channels.ANNOUNCED, live.announced)], transport, keep)
+    except Exception as exc:  # noqa: BLE001 - the pointer upload already succeeded.
+        print(f"updates: warning: could not clean up unreferenced packs: {exc}", file=sys.stderr)
 
 
 def _repair(github: GitHub, release: dict, live: publish.Live) -> None:
@@ -288,15 +309,59 @@ def _repair(github: GitHub, release: dict, live: publish.Live) -> None:
             print(f"updates: put back {name} (sequence {pointer.sequence}), which the release had lost")
 
 
+class CachedTransport(channels.HttpTransport):
+    """Read local cached packs first and skip small-file probes absent from the known release asset set."""
+
+    def __init__(self, cache_dir: Path, known_assets: set[str] | None = None,
+                 base_url: str = channels.UPDATES_URL) -> None:
+        super().__init__(base_url)
+        self.cache_dir = cache_dir
+        self.known_assets = known_assets
+
+    def small(self, name: str) -> bytes | None:
+        if self.known_assets is not None and name not in self.known_assets:
+            return None
+        return super().small(name)
+
+    def spans(
+        self, pack: str, spans: list[channels.Span], directory: Path,
+        *, on_span: Callable[[channels.Span, Path], None] | None = None,
+    ) -> list[Path]:
+        local_pack = self.cache_dir / pack
+        if local_pack.is_file():
+            files: list[Path] = []
+            with open(local_pack, "rb") as stream:
+                for index, span in enumerate(spans):
+                    stream.seek(span.start)
+                    target = directory / f"{pack}.{index}"
+                    target.write_bytes(stream.read(span.end - span.start))
+                    files.append(target)
+                    if on_span is not None:
+                        on_span(span, target)
+            return files
+        return super().spans(pack, spans, directory, on_span=on_span)
+
+
 # --- Commands -----------------------------------------------------------------------------
 
 
-def _decision(options: argparse.Namespace) -> tuple[str, publish.Live, publish.Decision]:
+def _transport(known_assets: set[str] | None = None) -> CachedTransport:
+    if known_assets is None:
+        try:
+            known_assets = set(GitHub().release()["assets"])
+        except Failed:
+            known_assets = None
+    return CachedTransport(_state() / "packs", known_assets=known_assets)
+
+
+def _decision(
+    options: argparse.Namespace, *, transport: channels.Transport | None = None,
+) -> tuple[str, publish.Live, publish.Decision, channels.Transport]:
     commit = _commit(options.commit)
-    transport = channels.HttpTransport()
-    live = _live(transport)
-    return commit, live, publish.decide(ROOT, commit, live, _state(), release=options.release, transport=transport,
-                                        shell_platforms=_released_shell_platforms(options.release))
+    active_transport = transport or _transport()
+    live = _live(active_transport)
+    return commit, live, publish.decide(ROOT, commit, live, _state(), release=options.release, transport=active_transport,
+                                          shell_platforms=_released_shell_platforms(options.release)), active_transport
 
 
 def _released_shell_platforms(release: str | None) -> set[str] | None:
@@ -311,7 +376,7 @@ def _released_shell_platforms(release: str | None) -> set[str] | None:
 
 
 def _plan(options: argparse.Namespace) -> int:
-    commit, live, decision = _decision(options)
+    commit, live, decision, _transport = _decision(options)
     what = f"release {options.release}" if options.release else "latest.json only (no one is notified)"
     if options.release:
         what += " (feature release: announced once the Release workflow built installers and runtime layers)" \
@@ -326,7 +391,14 @@ def _plan(options: argparse.Namespace) -> int:
 
 
 def _run(options: argparse.Namespace) -> int:
-    commit, live, decision = _decision(options)
+    github = GitHub()
+    if options.release and publish.feature_release(options.release) and not github.published_release(options.release):
+        print(f"refused: {options.release} is announced only after the Release workflow published its installers; "
+              "run this again when it finished", file=sys.stderr)
+        return EXIT_REFUSED
+    release = github.release()
+    transport = _transport(set(release["assets"]))
+    commit, live, decision, _transport_used = _decision(options, transport=transport)
     if decision.refused:
         print(f"refused: {decision.refused}", file=sys.stderr)
         return EXIT_REFUSED
@@ -339,13 +411,6 @@ def _run(options: argparse.Namespace) -> int:
         print(f"updates: {commit[:12]} is already published")
         return 0
     notes = app_notes(_notes(options.release)) if options.release else ""
-    github = GitHub()
-    if options.release and publish.feature_release(options.release) and not github.published_release(options.release):
-        print(f"refused: {options.release} is announced only after the Release workflow published its installers; "
-              "run this again when it finished", file=sys.stderr)
-        return EXIT_REFUSED
-    release = github.release()
-    transport = channels.HttpTransport()
     _repair(github, release, live)
     out = _state() / "out" / commit[:12]
     shutil.rmtree(out, ignore_errors=True)
@@ -358,7 +423,10 @@ def _run(options: argparse.Namespace) -> int:
         if isinstance(layer, publish.LayerRecord):
             (_state() / "runtime" / f"{layer.name}.json").unlink(missing_ok=True)
             if layer.record in release["assets"]:
-                github.delete(release, layer.record)
+                try:
+                    github.delete(release, layer.record)
+                except Exception as exc:  # noqa: BLE001 - the pointer upload already succeeded.
+                    print(f"updates: warning: could not delete {layer.record}: {exc}", file=sys.stderr)
     shutil.rmtree(out, ignore_errors=True)
     print(f"updates: published {commit[:12]} as sequence {publication.sequence} "
           f"({', '.join(publication.pointers)}; {len(publication.new_packs)} new pack) with {github.calls} GitHub calls")

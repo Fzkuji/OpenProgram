@@ -283,7 +283,7 @@ export function PermissionsSettings() {
                   <span className="inline-flex flex-wrap items-center gap-2">
                     <span>{capabilityName(row, text)}</span>
                     {highlighted ? (
-                      <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[11px] font-medium text-blue-400">
+                      <span className="rounded-xs bg-blue-500/15 px-1.5 py-0.5 text-fs-2xs font-medium text-blue-400">
                         {text("Requested", "当前需要")}
                       </span>
                     ) : null}

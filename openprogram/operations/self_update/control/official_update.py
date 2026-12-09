@@ -215,6 +215,7 @@ def describe_held(record: UpdateRecord) -> dict:
 
 def activate_held(
     record: UpdateRecord, *, store: SelfUpdateStore | None = None, host=None, layout: Layout | None = None,
+    interactive: bool = False, on_progress=None,
 ) -> replay.ReplayResult | None:
     """Switch to a held update. ``None`` when it no longer fits and was cancelled.
 
@@ -248,7 +249,9 @@ def activate_held(
             target.cancel_held("the local line moved after it was prepared")
             return None
         # Up to the new worker answering as the candidate; nothing the owner waits for comes after that.
-        SwitchController(target, update_id, live, layout).advance(release_hold=True, until=UpdatePhase.VERIFYING)
+        SwitchController(
+            target, update_id, live, layout, interactive=interactive, on_progress=on_progress,
+        ).advance(release_hold=True, until=UpdatePhase.VERIFYING)
     current = target.load(update_id)
     if current.state.phase is UpdatePhase.VERIFYING:
         _hand_over(update_id, target)
@@ -367,6 +370,7 @@ def prepare_update(
 def apply_update(
     *, store: SelfUpdateStore | None = None, say=None, on_progress=None,
     trusted_keys: Iterable[str] | None = None, host=None, layout: Layout | None = None, transport=None,
+    apply_held: bool = False,
 ) -> tuple[replay.ReplayResult, dict]:
     """``upgrade``: switch to the held update when it is still what would be installed, else install as usual."""
     from ..official import fetch
@@ -375,18 +379,26 @@ def apply_update(
     held = held_update(target)
     found = None
     if held is not None:
-        try:
-            found = fetch.discover(trusted_keys=trusted_keys, transport=transport)
-        except ReleaseError:
-            found = None  # Offline: the held update is what there is.
-        if found is None or (found.done is None and describe_held(held)["target"] == found.target):
-            about = _about(held, found)
-            result = activate_held(held, store=target, host=host, layout=layout)
+        if apply_held:
+            about = _about(held)
+            result = activate_held(
+                held, store=target, host=host, layout=layout, interactive=True, on_progress=on_progress,
+            )
             if result is not None:
                 return result, about
-            found = None  # Cancelled because ``local`` moved: install it the usual way.
-        elif found.done is not None:
-            target.cancel_held("nothing to install any more")
+        else:
+            try:
+                found = fetch.discover(trusted_keys=trusted_keys, transport=transport)
+            except ReleaseError:
+                found = None  # Offline: the held update is what there is.
+            if found is None or (found.done is None and describe_held(held)["target"] == found.target):
+                about = _about(held, found)
+                result = activate_held(held, store=target, host=host, layout=layout, on_progress=on_progress)
+                if result is not None:
+                    return result, about
+                found = None  # Cancelled because ``local`` moved: install it the usual way.
+            elif found.done is not None:
+                target.cancel_held("nothing to install any more")
     if found is None:
         if on_progress is not None:
             on_progress("checking", 0, 0)

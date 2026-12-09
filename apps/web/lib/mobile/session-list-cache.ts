@@ -77,7 +77,7 @@ async function readIdbSnapshot<T>(key: string): Promise<T[] | null> {
   }
 }
 
-function useLocalStorageSnapshot(): boolean {
+function shouldUseLocalStorageSnapshot(): boolean {
   return !!mobileBridge() || typeof indexedDB === "undefined";
 }
 
@@ -159,7 +159,7 @@ export function cacheSessionList(rows: readonly object[]): void {
       .sort((a, b) => (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0))
       .slice(0, MAX_CACHED_SESSIONS)
       .map(toCacheSummary);
-    if (useLocalStorageSnapshot()) {
+    if (shouldUseLocalStorageSnapshot()) {
       writeLocal(at, JSON.stringify(kept));
     } else {
       void writeIdbSnapshot(at, kept);
@@ -169,7 +169,7 @@ export function cacheSessionList(rows: readonly object[]): void {
 
 /** The synchronous list kept from the last run (Mobile / non-IDB environments), or null. */
 export function cachedSessionList<T>(): T[] | null {
-  if (!useLocalStorageSnapshot()) return null;
+  if (!shouldUseLocalStorageSnapshot()) return null;
   const at = sessionKey();
   if (!at) return null;
   try {

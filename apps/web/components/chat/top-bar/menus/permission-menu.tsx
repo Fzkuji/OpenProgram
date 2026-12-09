@@ -55,7 +55,7 @@ import { MenuCheck } from "@/components/ui/menu/menu-check";
 
 export function PermissionBadge() {
   const { text } = useTranslation();
-  const { mode, options, set, pending, error } = usePermissionMode();
+  const { mode, options, set, pending, error, refresh } = usePermissionMode();
   const [open, setOpen] = useState(false);
   const iconRef = useRef<AnimatedNavIconHandle>(null);
 
@@ -71,6 +71,7 @@ export function PermissionBadge() {
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
       closeAllPopovers();
+      refresh();
     }
     setOpen(next);
   }
@@ -139,8 +140,8 @@ export function PermissionBadge() {
                       session's default mode. */}
                   <span className="flex items-center gap-[8px]">
                     <span className={o.description ? ITEM_TITLE : "truncate"}>{o.label}</span>
-                    {o.isDefault ? (
-                      <span className={MENU_TAG}>{text("Default", "默认")}</span>
+                    {o.tag || o.isDefault ? (
+                      <span className={MENU_TAG}>{o.tag ?? text("Default", "默认")}</span>
                     ) : null}
                   </span>
                   {o.description ? (

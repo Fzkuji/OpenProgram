@@ -1,7 +1,7 @@
 # `examples/auto_research_lite/`
 
 Minimal research assistant (`search_papers`, `build_outline`, `check_citations`)
-written once with `openprogram.interfaces.sdk.App` and exposed as both a CLI
+written once with `openprogram.App` and exposed as both a CLI
 and a stdio MCP server.
 
 ## CLI usage
@@ -63,3 +63,5 @@ into the deferred tool catalog so agents discover them via `tool_search`.
 ```sh
 pytest -q examples/auto_research_lite
 ```
+
+For a larger production-scale multi-task `App` example (90 CLI/MCP commands), see [`examples/applications/auto_research/cli.py`](../applications/auto_research/cli.py).

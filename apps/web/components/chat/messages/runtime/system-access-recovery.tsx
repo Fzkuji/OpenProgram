@@ -136,7 +136,7 @@ export function SystemAccessRecovery({ output, requiredCapabilities, targetApp, 
   if (!missing.length && restarting.length > 0) {
     return <div role="status" aria-label={text("System access", "系统权限")}
       style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", color: "var(--text-secondary)" }}>
-      <Lock size={15} aria-hidden style={{ flex: "none", color: "var(--accent-yellow)" }} />
+      <Lock size={16} aria-hidden style={{ flex: "none", color: "var(--accent-yellow)" }} />
       <span>{text("Applying Screen Recording permission…", "正在应用录屏权限…")}</span>
       {local && typeof relaunch === "function" && <Button type="button" variant="elevated" size="sm" onClick={() => void relaunch()}>
         {text("Restart OpenProgram", "重启 OpenProgram")}
@@ -149,7 +149,7 @@ export function SystemAccessRecovery({ output, requiredCapabilities, targetApp, 
   if (!missing.length) return <div role="status" style={{ color: "var(--text-secondary)" }}>{text("System access is ready.", "系统权限已就绪。")}</div>;
   return <div role="status" aria-label={text("System access", "系统权限")}
     style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", color: "var(--text-secondary)" }}>
-    <Lock size={15} aria-hidden style={{ flex: "none", color: "var(--accent-yellow)" }} />
+    <Lock size={16} aria-hidden style={{ flex: "none", color: "var(--accent-yellow)" }} />
     <span>{message}</span>
     {local && actionable.length > 0 && (
       <Button type="button" variant="elevated" size="sm" onClick={() => openPermissions(actionable.map(row => row.id))}>

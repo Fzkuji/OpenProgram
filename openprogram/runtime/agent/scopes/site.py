@@ -145,16 +145,26 @@ class bind_site:
     def __init__(self, site: CallSite | None):
         self.site = site
         self.token = None
+        self._tool_default_token = None
 
     def __enter__(self):
+        from openprogram.runtime.agent.tool_defaults import _host_default_toolset
         from .state import current_call_id
+
         site = self.site
         if site is not None:
             site = CallSite(site.frames, site.entry, current_call_id() or None)
+            if _host_default_toolset.get() is None:
+                self._tool_default_token = _host_default_toolset.set("full")
         self.token = _current_site.set(site)
         return site
 
     def __exit__(self, *exc):
+        if self._tool_default_token is not None:
+            from openprogram.runtime.agent.tool_defaults import _host_default_toolset
+
+            _host_default_toolset.reset(self._tool_default_token)
+            self._tool_default_token = None
         _current_site.reset(self.token)
         return False
 
@@ -165,15 +175,25 @@ class bind_entry:
     def __init__(self, function):
         self.function = function
         self.token = None
+        self._tool_default_token = None
 
     def __enter__(self):
+        from openprogram.runtime.agent.tool_defaults import _host_default_toolset
         from openprogram.state.store import _store
         from .state import current_call_id
+
         entry = ProgramEntry(self.function, _store.get(), current_call_id() or "")
         self.token = _current_entry.set(entry)
+        if _host_default_toolset.get() is None:
+            self._tool_default_token = _host_default_toolset.set("full")
         return entry
 
     def __exit__(self, *exc):
+        if self._tool_default_token is not None:
+            from openprogram.runtime.agent.tool_defaults import _host_default_toolset
+
+            _host_default_toolset.reset(self._tool_default_token)
+            self._tool_default_token = None
         _current_entry.reset(self.token)
         return False
 

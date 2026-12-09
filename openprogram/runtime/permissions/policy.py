@@ -270,6 +270,7 @@ def _ask_or_nobody(agent_tool, req, args, code: str, layer: str, rule: str | Non
         agent_tool.name, args, source=req.source, mode=req.permission_mode,
         wanted=code, layer=layer, rule=rule,
         origin=rule_origin(req.session_id, rule, "ask") if rule else "global settings",
+        standalone_mcp=bool(getattr(agent_tool, "_openprogram_mcp_standalone", False)),
     ), rule=rule)
 
 

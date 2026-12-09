@@ -196,7 +196,7 @@
 <tr><th scope="row">停止</th><td><code translate="no">CancelCascadeInvocation</code>；没结束的卡片记为已停止</td></tr>
 <tr><th scope="row">分开记</th><td>这里跑的每一轮按用户消息所在的步骤记下（<code translate="no">step:&lt;n&gt;</code>），同步不会再写一遍；之后在 App 里聊的回合进到开启它的那个对话</td></tr>
 <tr><th scope="row">模型</th><td>新对话从 Flash、Pro 或 Flash Lite 开始；同步来的对话沿用它的数据库为各步记下的模型（记录自己的字段可能是 <code translate="no">MODEL_…</code> 占位名），换成这个名字对应的 App 模型。只装了 agy 时，菜单列出 <code translate="no">agy models</code> 给出的模型</td></tr>
-<tr><th scope="row">权限</th><td>每个对话都用 App 自己的设置（<code translate="no">GetPermissionSettings</code>）：试过消息里的 <code translate="no">permissionsConfig</code> 和预设覆盖，都不生效。菜单只有一项：按 Antigravity 的设置</td></tr>
+<tr><th scope="row">权限</th><td>执行沿用 App 自己的设置：试过消息里的 <code translate="no">permissionsConfig</code> 和预设覆盖，都不生效。App 运行时（关闭时不拉起），OpenProgram 通过 <code translate="no">GetPermissionSettings</code> 只读读取当前预设来标注执行项（如 <code translate="no">Turbo</code> 配 <code translate="no">Antigravity</code> 标签与“在 Antigravity 中修改”说明，读不到时回退为“按 Antigravity 的设置”），同时在菜单里提供单会话的 <code translate="no">Plan</code>（只读规划前缀）</td></tr>
 </tbody>
 </table>
 
@@ -208,7 +208,7 @@
 <tr><th scope="row">一轮</th><td>在对话的文件夹里运行 <code translate="no">agy -p &lt;消息&gt; --output-format json --print-timeout 360m</code>，第一轮带上交接；之后的轮次加 <code translate="no">-r &lt;对话 id&gt;</code>。选的模型在 agy 列出时作为 <code translate="no">--model</code> 传入，App 的 Flash、Pro 对应到 agy 的名字；Default 用 agy 自己的默认。图片不传，消息里写明</td></tr>
 <tr><th scope="row">运行中</th><td><code translate="no">~/.gemini/antigravity-cli/brain/&lt;id&gt;/</code> 里的对话记录边写边显示，用和 App 相同的读取器。第一轮的对话是带着这条消息新出现的文件夹，或信封里的 <code translate="no">conversation_id</code></td></tr>
 <tr><th scope="row">信封</th><td>定下回复（<code translate="no">response</code>，记录里没显示时补上）、用量（思考 token 算作输出）和 <code translate="no">denied_actions</code>，按 agy 报告的原样列在回复里。状态 <code translate="no">ERROR</code> 让这一轮失败；退出码 3 是它的时间上限；没登录时提示在终端运行一次 <code translate="no">agy</code></td></tr>
-<tr><th scope="row">权限</th><td>agy 自己的 <code translate="no">settings.json</code>（<code translate="no">permissions.allow</code>）。无头运行不能询问，其余的一律拒绝并列出。Plan 模式加 <code translate="no">--mode plan</code>；菜单仍只有一项：按 Antigravity 的设置</td></tr>
+<tr><th scope="row">权限</th><td>agy 自己的 <code translate="no">settings.json</code>（<code translate="no">permissions.allow</code>）。无头运行不能询问，其余的一律拒绝并列出。<code translate="no">Plan</code> 模式加 <code translate="no">--mode plan</code>；菜单显示“按 Antigravity 的设置”和 <code translate="no">Plan</code></td></tr>
 <tr><th scope="row">停止</th><td>结束它的进程组：先 terminate，3 秒后 kill；没结束的卡片记为已停止</td></tr>
 <tr><th scope="row">作为助手</th><td>没有同名的已保存 Agent 时，<code translate="no">agent(agent="antigravity")</code>（或 <code translate="no">agy</code>）；装了 agy 时它和 Agent 一起列出：任务进去，agy 的回复出来。助手的线程记在 <code translate="no">agent:&lt;它的第一条消息&gt;</code> 下，和调用者的分支分开，之后发给它的消息用 <code translate="no">-r</code> 接着同一个对话</td></tr>
 <tr><th scope="row">取自 magpie</th><td>agy 和它数据的位置、对话记录的读法；magpie 自己不无头运行 agy</td></tr>

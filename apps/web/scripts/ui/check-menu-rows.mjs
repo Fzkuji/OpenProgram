@@ -12,7 +12,7 @@ const read = (path) => readFileSync(new URL(path, root), "utf8");
 const MENUS = [
   "components/sidebar/sessions/conv-menu.tsx",
   "components/sidebar/projects/project-menu.tsx",
-  "components/chat/pane/view-controls.tsx",
+  "components/chat/pane/session-actions-menu.tsx",
   "components/center-tabs/strip/main-menu.tsx",
   "app/menu-overlay/main-menu/page.tsx",
   "components/center-tabs/tab-actions/tab-context-menu.tsx",
@@ -40,7 +40,7 @@ for (const path of MENUS) {
 // the same order; a check is never in the icon slot.
 const bridge = read("lib/desktop/desktop-bridge-types.ts");
 assert.match(bridge, /glyph\?: MenuGlyph;/);
-assert.match(bridge, /keys\?: MenuKeys;/);
+assert.match(bridge, /keys\?: MenuKeys(?:\s*\|\s*string)?;/);
 const overlay = read("app/menu-overlay/context-menu/page.tsx");
 assert.match(overlay, /if \(isMenuGlyph\(item\.glyph\)\) return <MenuIcon glyph=\{item\.glyph\} \/>;/);
 assert.equal(overlay.match(/<ItemKeys item=\{item\} \/>\s*<ItemCheck item=\{item\} \/>/g)?.length, 2, "flat and nested rows end with key then check");

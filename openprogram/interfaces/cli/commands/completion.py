@@ -28,12 +28,7 @@ import argparse
 
 
 def _collect_verbs(parser: argparse.ArgumentParser) -> list[tuple[str, list[str]]]:
-    """Walk the parser tree → ``[(verb, [sub-verbs...]), ...]``.
-
-    Only goes one level deep — sufficient for our CLI shape where
-    most subcommands have one layer of verbs (``providers list``,
-    ``programs run``, ...) and the leaf flags don't need completion.
-    """
+    """Walk the parser tree → ``[(verb, [sub-verbs...]), ...]``."""
     verbs: list[tuple[str, list[str]]] = []
     for action in parser._actions:  # noqa: SLF001 — argparse internal
         if not isinstance(action, argparse._SubParsersAction):
@@ -46,6 +41,27 @@ def _collect_verbs(parser: argparse.ArgumentParser) -> list[tuple[str, list[str]
                     break
             verbs.append((name, sub_verbs))
     return verbs
+
+
+def _collect_nested_verbs(parser: argparse.ArgumentParser) -> dict[tuple[str, str], list[str]]:
+    """Collect two-level subcommands such as ``sessions branches -> [list, ...]``."""
+    nested: dict[tuple[str, str], list[str]] = {}
+    for action in parser._actions:  # noqa: SLF001 — argparse internal
+        if not isinstance(action, argparse._SubParsersAction):
+            continue
+        for name, sub in action.choices.items():
+            for sub_action in sub._actions:  # noqa: SLF001
+                if not isinstance(sub_action, argparse._SubParsersAction):
+                    continue
+                for sub_name, sub_sub in sub_action.choices.items():
+                    leaf_verbs: list[str] = []
+                    for leaf_action in sub_sub._actions:  # noqa: SLF001
+                        if isinstance(leaf_action, argparse._SubParsersAction):
+                            leaf_verbs.extend(leaf_action.choices.keys())
+                            break
+                    if leaf_verbs:
+                        nested[(name, sub_name)] = leaf_verbs
+    return nested
 
 
 def _collect_top_flags(parser: argparse.ArgumentParser) -> list[str]:
@@ -64,24 +80,49 @@ def _collect_top_flags(parser: argparse.ArgumentParser) -> list[str]:
 # bash
 # ---------------------------------------------------------------------------
 
-def _emit_bash(verbs: list[tuple[str, list[str]]], top_flags: list[str]) -> str:
+def _emit_bash(
+    verbs: list[tuple[str, list[str]]],
+    top_flags: list[str],
+    nested: dict[tuple[str, str], list[str]] | None = None,
+) -> str:
     verb_list = " ".join(v for v, _ in verbs)
     cases: list[str] = []
     for verb, sub_verbs in verbs:
         if not sub_verbs:
             continue
-        cases.append(
-            f'        {verb})\n'
-            f'            COMPREPLY=( $(compgen -W "{ " ".join(sub_verbs) }" -- "$cur") )\n'
-            f'            return 0\n'
-            f'            ;;'
-        )
+        nested_cases = []
+        for (parent, child), leaves in (nested or {}).items():
+            if parent == verb and leaves:
+                nested_cases.append(
+                    f'                {child})\n'
+                    f'                    COMPREPLY=( $(compgen -W "{" ".join(leaves)}" -- "$cur") )\n'
+                    f'                    return 0\n'
+                    f'                    ;;'
+                )
+        if nested_cases:
+            nested_block = "\n".join(nested_cases)
+            cases.append(
+                f'        {verb})\n'
+                f'            case "$subverb" in\n'
+                f'{nested_block}\n'
+                f'            esac\n'
+                f'            COMPREPLY=( $(compgen -W "{" ".join(sub_verbs)}" -- "$cur") )\n'
+                f'            return 0\n'
+                f'            ;;'
+            )
+        else:
+            cases.append(
+                f'        {verb})\n'
+                f'            COMPREPLY=( $(compgen -W "{" ".join(sub_verbs)}" -- "$cur") )\n'
+                f'            return 0\n'
+                f'            ;;'
+            )
     cases_block = "\n".join(cases) if cases else "        *)\n            ;;"
     flags = " ".join(top_flags)
     return f"""# bash completion for openprogram
 # Source this file or add to /etc/bash_completion.d/
 _openprogram() {{
-    local cur prev verb
+    local cur prev verb subverb
     COMPREPLY=()
     cur="${{COMP_WORDS[COMP_CWORD]}}"
     prev="${{COMP_WORDS[COMP_CWORD-1]}}"
@@ -96,12 +137,17 @@ _openprogram() {{
         return 0
     fi
 
-    # Find the verb (skip --flag VALUE pairs)
+    # Find verb and optional subverb (skip flags)
     verb=""
+    subverb=""
     for ((i=1; i<COMP_CWORD; i++)); do
         if [[ "${{COMP_WORDS[i]}}" != -* ]]; then
-            verb="${{COMP_WORDS[i]}}"
-            break
+            if [ -z "$verb" ]; then
+                verb="${{COMP_WORDS[i]}}"
+            elif [ -z "$subverb" ]; then
+                subverb="${{COMP_WORDS[i]}}"
+                break
+            fi
         fi
     done
 
@@ -117,18 +163,43 @@ complete -F _openprogram openprogram
 # zsh
 # ---------------------------------------------------------------------------
 
-def _emit_zsh(verbs: list[tuple[str, list[str]]], top_flags: list[str]) -> str:
+def _emit_zsh(
+    verbs: list[tuple[str, list[str]]],
+    top_flags: list[str],
+    nested: dict[tuple[str, str], list[str]] | None = None,
+) -> str:
     verb_lines = "\n".join(f"            '{v}:OpenProgram subcommand'" for v, _ in verbs)
     sub_cases: list[str] = []
     for verb, sub_verbs in verbs:
         if not sub_verbs:
             continue
         sub_lines = " ".join(f"'{sv}'" for sv in sub_verbs)
-        sub_cases.append(
-            f'        {verb})\n'
-            f'            _values "{verb} verb" {sub_lines}\n'
-            f'            ;;'
-        )
+        nested_cases = []
+        for (parent, child), leaves in (nested or {}).items():
+            if parent == verb and leaves:
+                leaf_lines = " ".join(f"'{lv}'" for lv in leaves)
+                nested_cases.append(
+                    f'                {child})\n'
+                    f'                    _values "{parent} {child} verb" {leaf_lines}\n'
+                    f'                    return\n'
+                    f'                    ;;'
+                )
+        if nested_cases:
+            nested_block = "\n".join(nested_cases)
+            sub_cases.append(
+                f'        {verb})\n'
+                f'            case $words[2] in\n'
+                f'{nested_block}\n'
+                f'            esac\n'
+                f'            _values "{verb} verb" {sub_lines}\n'
+                f'            ;;'
+            )
+        else:
+            sub_cases.append(
+                f'        {verb})\n'
+                f'            _values "{verb} verb" {sub_lines}\n'
+                f'            ;;'
+            )
     sub_block = "\n".join(sub_cases) if sub_cases else ""
     return f"""#compdef openprogram
 # Save to a dir on $fpath, e.g. ~/.zsh/completions/_openprogram
@@ -162,7 +233,11 @@ _openprogram "$@"
 # PowerShell
 # ---------------------------------------------------------------------------
 
-def _emit_powershell(verbs: list[tuple[str, list[str]]], top_flags: list[str]) -> str:
+def _emit_powershell(
+    verbs: list[tuple[str, list[str]]],
+    top_flags: list[str],
+    nested: dict[tuple[str, str], list[str]] | None = None,
+) -> str:
     verb_list = ", ".join(f"'{v}'" for v, _ in verbs)
     flag_list = ", ".join(f"'{f}'" for f in top_flags)
     sub_branches: list[str] = []
@@ -174,6 +249,14 @@ def _emit_powershell(verbs: list[tuple[str, list[str]]], top_flags: list[str]) -
             f"        '{verb}' {{ @({sv_list}) }}"
         )
     sub_block = "\n".join(sub_branches) if sub_branches else "        # no sub-verbs"
+    nested_branches: list[str] = []
+    for (parent, child), leaves in (nested or {}).items():
+        if leaves:
+            lv_list = ", ".join(f"'{lv}'" for lv in leaves)
+            nested_branches.append(
+                f"        '{parent}:{child}' {{ @({lv_list}) }}"
+            )
+    nested_block = "\n".join(nested_branches) if nested_branches else "        # no nested verbs"
     return f"""# PowerShell completion for openprogram
 # Append to $PROFILE, or run once via:
 #   openprogram completion powershell | Out-String | Invoke-Expression
@@ -197,15 +280,26 @@ Register-ArgumentCompleter -Native -CommandName openprogram -ScriptBlock {{
         return
     }}
 
-    # Find the verb (first non-flag positional after openprogram)
-    $verb = $null
+    # Find the verb and optional subverb (first two non-flag positionals)
+    $pos = @()
     for ($i = 1; $i -lt $count; $i++) {{
-        if (-not $tokens[$i].StartsWith('-')) {{ $verb = $tokens[$i]; break }}
+        if (-not $tokens[$i].StartsWith('-')) {{ $pos += $tokens[$i] }}
     }}
+    $verb = if ($pos.Count -ge 1) {{ $pos[0] }} else {{ $null }}
+    $subverb = if ($pos.Count -ge 2) {{ $pos[1] }} else {{ $null }}
 
-    $subVerbs = switch ($verb) {{
+    $subVerbs = $null
+    if ($verb -and $subverb) {{
+        $subVerbs = switch ("$verb`:$subverb") {{
+{nested_block}
+            default {{ $null }}
+        }}
+    }}
+    if ($null -eq $subVerbs) {{
+        $subVerbs = switch ($verb) {{
 {sub_block}
-        default {{ @() }}
+            default {{ @() }}
+        }}
     }}
 
     $subVerbs | Where-Object {{ $_ -like "$current*" }} |
@@ -227,36 +321,9 @@ EMITTERS = {
 
 
 def _build_root_parser_for_completion() -> argparse.ArgumentParser:
-    """Reconstruct the root parser so we can walk it without
-    actually running ``main()``.
-
-    Imports ``openprogram.interfaces.cli.application`` and invokes the parser-building
-    section — same code path as a real CLI invocation, except we
-    intercept right before ``parser.parse_args()``.
-    """
-    from openprogram.interfaces.cli import application as _cli
-    # Re-run main()'s parser construction in a controlled way by
-    # patching parse_args to capture the parser then bail. Less
-    # invasive than refactoring main() to expose the parser.
-    captured: list[argparse.ArgumentParser] = []
-    real_parse_args = argparse.ArgumentParser.parse_args
-
-    def _capture(self, args=None, namespace=None):
-        captured.append(self)
-        raise SystemExit(0)
-
-    argparse.ArgumentParser.parse_args = _capture  # type: ignore[method-assign]
-    try:
-        try:
-            _cli.main()
-        except SystemExit:
-            pass
-    finally:
-        argparse.ArgumentParser.parse_args = real_parse_args  # type: ignore[method-assign]
-
-    if not captured:
-        raise RuntimeError("Could not capture root parser from openprogram.interfaces.cli.application.main")
-    return captured[0]
+    """Build the root parser cleanly via ``openprogram.interfaces.cli.parser.build_parser``."""
+    from openprogram.interfaces.cli.parser import build_parser
+    return build_parser()
 
 
 def _cmd_completion(shell: str) -> int:
@@ -272,8 +339,9 @@ def _cmd_completion(shell: str) -> int:
     parser = _build_root_parser_for_completion()
     verbs = _collect_verbs(parser)
     top_flags = _collect_top_flags(parser)
+    nested = _collect_nested_verbs(parser)
 
-    out = emit(verbs, top_flags)
+    out = emit(verbs, top_flags, nested)
     print(out, end="")
     return 0
 

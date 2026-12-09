@@ -1,56 +1,70 @@
 <title>Agent 与 Context</title>
-<meta name="description" content="模型调用、Agent 类、Context、方法配置、持久步骤和会话回合的 Python API。">
+<meta name="description" content="Agent、Context、JsonSchemaOutput、流式输出、run_scope 与高级 Agent 子类化的 Python API。">
 <h1>Agent 与 Context</h1>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">入口</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent()</code> / <code translate="no">agent_async()</code></th><td>执行模型工具循环</td></tr>
-<tr><th scope="row"><code translate="no">Agent</code></th><td>保存可复用配置，为普通子类方法建立作用域</td></tr>
-<tr><th scope="row"><code translate="no">Context</code></th><td>提供命名内容和历史选择</td></tr>
+<tr><th scope="row"><code translate="no">Agent</code></th><td>保存可复用角色配置（<code translate="no">instructions</code>、<code translate="no">tools</code>、<code translate="no">on_stream</code>、<code translate="no">model</code>、<code translate="no">effort</code>）；通过 <code translate="no">role(prompt, context=..., response_format=...)</code>、<code translate="no">await role.arun(...)</code> 或 <code translate="no">role.choose(...)</code> 调用</td></tr>
+<tr><th scope="row"><code translate="no">Context</code></th><td>提供命名内容块和历史选择</td></tr>
+<tr><th scope="row"><code translate="no">JsonSchemaOutput</code></th><td>校验结构化 JSON 回复（默认 <code translate="no">fallback="auto"</code> 在不支持原生输出的 Provider 上严格失败；传入 <code translate="no">fallback="prompt"</code> 可跨任意 Provider 回退到提示词约束）</td></tr>
+<tr><th scope="row"><code translate="no">run_scope</code></th><td>在多次调用间复用同一个 <code translate="no">Runtime</code>，并可选将 DAG Trace 落盘</td></tr>
 </tbody>
 </table>
-<pre translate="no"><code>from openprogram import Agent, agent, agent_async
+<pre translate="no"><code>from openprogram import Agent, Context, JsonSchemaOutput, run_scope
 
-answer = agent("Summarize this text", tools=[])
+def lookup_note(topic: str) -&gt; str:
+    """Look up background notes for a topic.
 
-class Researcher(Agent):
-    instructions = "Return a short, factual answer."
-    tools = []
+    Args:
+        topic: Topic name to look up.
+    """
+    return f"Background notes on {topic}."
 
-    def prepare(self, question):
-        """Remove surrounding whitespace."""
-        return question.strip()
+SUMMARY_SCHEMA = JsonSchemaOutput(
+    name="summary",
+    schema={
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    },
+    fallback="prompt",
+)
 
-    def research(self, question):
-        """Answer the prepared question."""
-        return self(self.prepare(question))
+def on_event(event: dict) -&gt; None:
+    if event.get("type") == "text":
+        print(event.get("text", ""), end="", flush=True)
 
-researcher = Researcher(model="configured-model")
-answer = researcher.research("A question")
-# In async code: answer = await researcher.arun("A question")
-# Or: answer = await agent_async("A question", tools=[])</code></pre>
-<p class="note">所有入口复用现有 Runtime 和 Session DAG。普通调用不用手动构造 Context。</p>
-<h2 id="direct-calls-and-agent-classes">直接调用与 Agent 类</h2>
+researcher = Agent(
+    instructions="Return a short, factual answer.",
+    tools=[lookup_note],
+    on_stream=on_event,
+)
+
+with run_scope(trace_dir="./traces"):
+    route = researcher.choose("Check topic status", {"lookup": "Needs notes", "direct": "Answer directly"})
+    answer = researcher(
+        "Summarize the topic.",
+        context=Context({"route": route}),
+        response_format=SUMMARY_SCHEMA,
+    )
+# 异步代码：answer = await researcher.arun("Summarize the topic.")</code></pre>
+<p class="note">独立调用 <code translate="no">Agent</code> 会自动复用 <code translate="no">~/.openprogram</code> 已配置的 Provider，且<strong>默认不授予工具</strong>（<code translate="no">tools=[]</code>），除非你显式传入 <code translate="no">tools=[...]</code> 或 <code translate="no">toolset=</code>。普通调用不用手动构造 <code translate="no">Context</code>。</p>
+
+<h2 id="primary-options">常用 <code translate="no">Agent</code> 选项</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">选项</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">prompt</code></th><td>字符串或内容块</td></tr>
-<tr><th scope="row"><code translate="no">model</code>, <code translate="no">effort</code>, <code translate="no">runtime</code></th><td>常用选项。工具执行选项见 <a href="runtime.zh.html">Runtime</a></td></tr>
-<tr><th scope="row"><code translate="no">tools</code></th><td><code translate="no">None</code> 解析可用工具，<code translate="no">[]</code> 表示不要工具</td></tr>
-<tr><th scope="row"><code translate="no">choices</code></th><td>结束回复变成<a href="../../capabilities/agentic-programming/choosing-the-next-step/next-step-decision.zh.html">下一步决策</a>，返回解析后的选择</td></tr>
+<tr><th scope="row"><code translate="no">instructions</code></th><td>该角色的系统指令</td></tr>
+<tr><th scope="row"><code translate="no">tools</code></th><td>普通 Python 函数或 <code translate="no">AgentTool</code> 列表（例如来自 <code translate="no">openprogram.mcp.connect</code>）。<code translate="no">[]</code> 表示不要工具；<code translate="no">None</code> 按宿主默认解析（独立脚本里默认为 0 个工具，除非显式传 <code translate="no">toolset="default"</code> 或 <code translate="no">"full"</code>）。</td></tr>
+<tr><th scope="row"><code translate="no">on_stream</code></th><td>在 <code translate="no">Agent(..., on_stream=...)</code> 上配置回调 <code translate="no">fn(event: dict)</code>，实时接收 <code translate="no">{"type": "text", "text": ...}</code> 与工具事件</td></tr>
+<tr><th scope="row"><code translate="no">response_format</code></th><td>传入 <code translate="no">JsonSchemaOutput(name=..., schema=..., fallback=...)</code>（或 JSON Schema 字典）。默认 <code translate="no">fallback="auto"</code> 在未验证原生结构化输出的 Provider 上会严格抛出 <code translate="no">StructuredOutputUnsupportedError</code>；传入 <code translate="no">fallback="prompt"</code> 可通过提示词 Schema 约束与本地校验重试适配所有 Provider，传入 <code translate="no">fallback="none"</code> 则只允许原生输出。</td></tr>
+<tr><th scope="row"><code translate="no">context</code></th><td>实例级默认 <code translate="no">Context(...)</code>，会与单次调用的 <code translate="no">context=Context(...)</code> 合并</td></tr>
+<tr><th scope="row"><code translate="no">model</code>, <code translate="no">effort</code>, <code translate="no">runtime</code></th><td>模型/思考力度覆盖或显式 <code translate="no">Runtime</code>。工具执行选项见 <a href="runtime.zh.html">Runtime</a></td></tr>
+<tr><th scope="row"><code translate="no">role.choose(prompt, options)</code></th><td>不带工具从 <code translate="no">options: dict[str, str]</code> 中选一个键，返回选中的选项 ID</td></tr>
 </tbody>
 </table>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">规则</th><th scope="col">行为</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">Agent(model=, instructions=, context=, tools=, runtime=, effort=, **options)</code></th><td>实例设置覆盖类默认值，单次调用选项覆盖实例设置。<code translate="no">**options</code> 接受 <code translate="no">agent()</code> 的关键字选项。</td></tr>
-<tr><th scope="row"><code translate="no">Agent.from_spec(spec, **overrides)</code></th><td>使用 AgentSpec 配置，不创建已保存的 Agent 条目</td></tr>
-<tr><th scope="row">构造</th><td>不发模型请求，不建执行会话</td></tr>
-<tr><th scope="row">调用</th><td>继承活动中的执行，否则自有一个独立执行并释放其资源。重用实例不会接续之前的独立对话。</td></tr>
-<tr><th scope="row">方法</th><td>实例、静态和类方法自动获得调用作用域，包括单下划线辅助方法。排除双下划线方法和生成器。记录不会注册模型工具。</td></tr>
-</tbody>
-</table>
-<p class="note">类与方法接口受 <a href="https://github.com/NVIDIA-NeMo/labs-OO-Agents">NVIDIA-labs OO Agents</a> 启发。OpenProgram 不声明与 NOOA API 兼容。</p>
+
 <h2 id="context-content-and-visibility">Context</h2>
 <pre translate="no"><code>from openprogram import Agent, Context
 
@@ -82,26 +96,65 @@ researcher = Agent(context=context, tools=[])</code></pre>
 </tbody>
 </table>
 <p class="note">这些设置不能扩大工具权限。模型交互保留在执行会话中。</p>
-<h2 id="explicit-session-lifetime">显式会话生命周期</h2>
-<p>要让多次独立调用接续同一会话，传入现有的 <code translate="no">SessionNodeWriter</code>。</p>
-<pre translate="no"><code>from openprogram import Agent, Context
-from openprogram.state.store import SessionStore, SessionNodeWriter
 
-store = SessionStore(root_path="/var/lib/myapp/sessions")
-store.create_session("research", agent_id="main")
-writer = SessionNodeWriter(store, "research")
-researcher = Agent(context=Context(store=writer), tools=[])
-try:
+<h2 id="explicit-session-lifetime">作用域复用与持久 Trace</h2>
+<p>用 <code translate="no">run_scope</code> 在多次 <code translate="no">Agent</code> 调用之间共享同一个 <code translate="no">Runtime</code>，并将 DAG Trace 落盘到指定目录：</p>
+<pre translate="no"><code>from openprogram import Agent, Context, run_scope
+
+researcher = Agent(instructions="Analyze project notes.", tools=[])
+with run_scope(trace_dir="./traces", session_id="research") as scope:
     first = researcher("List the project requirements.")
-    second = researcher("Review the requirements from the previous call.")
-finally:
-    store.close()</code></pre>
+    second = researcher(
+        "Review the requirements from the previous call.",
+        context=Context({"previous": first}),
+    )</code></pre>
 <ul>
-<li><code translate="no">head_id</code> 选择现有分支末端；<code translate="no">None</code> 接续当前 head。</li>
-<li>store 由调用方持有并关闭，执行作用域不会关闭它。</li>
-<li>这提供了 NOOA 风格重复实例调用所需的事件生命周期。Agent 仍只保存配置，默认调用仍相互独立。</li>
+<li><code translate="no">trace_dir</code> 会把会话 DAG 写入对应目录；省略它（或传 <code translate="no">False</code>）则只复用 <code translate="no">Runtime</code>、不落盘。</li>
+<li>退出 <code translate="no">run_scope</code> 时会自动关闭由该作用域创建的 <code translate="no">Runtime</code> 和存储句柄。</li>
 </ul>
-<h2 id="method-behavior">方法配置</h2>
+
+<h2>高级用法</h2>
+
+<h3 id="direct-calls-and-agent-classes">直接调用 <code translate="no">agent()</code>、单次覆盖与 <code translate="no">Agent</code> 子类</h3>
+<p>除了 <code translate="no">Agent</code> + <code translate="no">Context</code> 主写法之外，也可以直接调用 <code translate="no">agent()</code> / <code translate="no">agent_async()</code>，在单次调用中临时覆盖参数（如 <code translate="no">role(prompt, on_stream=...)</code> 或 <code translate="no">choices=</code>），或继承 <code translate="no">Agent</code> 为普通方法自动建立调用作用域。</p>
+<details>
+<summary>独立 <code translate="no">agent()</code>、继承 <code translate="no">Agent</code> 与实例规则</summary>
+<pre translate="no"><code>from openprogram import Agent, agent, agent_async
+
+answer = agent("Summarize this text", tools=[])
+
+class Researcher(Agent):
+    instructions = "Return a short, factual answer."
+    tools = []
+
+    def prepare(self, question):
+        """Remove surrounding whitespace."""
+        return question.strip()
+
+    def research(self, question):
+        """Answer the prepared question."""
+        return self(self.prepare(question))
+
+researcher = Researcher(model="configured-model")
+answer = researcher.research("A question")
+# 或：answer = await agent_async("A question", tools=[])</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">Agent(model=, instructions=, context=, tools=, runtime=, effort=, **options)</code></th><td>实例设置覆盖类默认值，单次调用选项覆盖实例设置。<code translate="no">**options</code> 接受 <code translate="no">agent()</code> 的关键字选项。</td></tr>
+<tr><th scope="row"><code translate="no">Agent.from_spec(spec, **overrides)</code></th><td>使用 AgentSpec 配置，不创建已保存的 Agent 条目</td></tr>
+<tr><th scope="row">构造</th><td>不发模型请求，不建执行会话</td></tr>
+<tr><th scope="row">调用</th><td>继承活动中的执行，否则自有一个独立执行并释放其资源。重用实例不会接续之前的独立对话。</td></tr>
+<tr><th scope="row">方法</th><td>实例、静态和类方法自动获得调用作用域，包括单下划线辅助方法。排除双下划线方法和生成器。记录不会注册模型工具。</td></tr>
+<tr><th scope="row"><code translate="no">choices</code></th><td>结束回复变成<a href="../../capabilities/agentic-programming/choosing-the-next-step/next-step-decision.zh.html">下一步决策</a>，返回解析后的选择</td></tr>
+</tbody>
+</table>
+<p class="note">类与方法接口受 <a href="https://github.com/NVIDIA-NeMo/labs-OO-Agents">NVIDIA-labs OO Agents</a> 启发。OpenProgram 不声明与 NOOA API 兼容。</p>
+</details>
+
+<h3 id="method-behavior">方法配置</h3>
+<details>
+<summary>继承 <code translate="no">Agent</code> 时的 <code translate="no">method_options</code></summary>
 <pre translate="no"><code>from openprogram import Agent
 from openprogram.runtime.agent import llm
 
@@ -117,7 +170,7 @@ class ExampleAgent(Agent):
 _example_agent = ExampleAgent()
 f = _example_agent.f</code></pre>
 <p class="note">签名和 docstring 提供名称、类型、默认值和摘要，其余由 <code translate="no">method_options</code> 提供，无需装饰器。Agent 负责方法执行和注册，Context 解析请求内容和可见历史。</p>
-<h3 id="execution-and-context-settings">执行与 Context</h3>
+<h4 id="execution-and-context-settings">执行与 Context</h4>
 <table class="stack">
 <thead><tr><th scope="col">参数</th><th scope="col">类型</th><th scope="col">默认值</th><th scope="col">含义</th></tr></thead>
 <tbody>
@@ -145,6 +198,7 @@ f = _example_agent.f</code></pre>
 <tr><th scope="row"><code translate="no">subcalls</code></th><td>此帧开始后写入的，取最新 N 个</td><td><code translate="no">-1</code>，不限，帧能看到自身进展</td><td><code translate="no">N&gt;=0</code> 截断；<code translate="no">0</code> 隔断本帧</td></tr>
 </tbody>
 </table>
+</details>
 <details>
 <summary>工具注册参数</summary>
 <p><code translate="no">tool=True</code> 时，方法注册为 <code translate="no">openprogram.programs</code> 中可由 LLM 调用的工具，与 <code translate="no">@function</code> 工具并列，名称和语义与 <code translate="no">@function</code> 相同。</p>
@@ -172,7 +226,7 @@ f = _example_agent.f</code></pre>
 </tbody>
 </table>
 </details>
-<h3 id="choosing-the-runtime">方法使用的 Runtime</h3>
+<h4 id="choosing-the-runtime">方法使用的 Runtime</h4>
 <p>方法运行在其 Agent 的 Runtime 上，Agent 没有时用调用方的：<code translate="no">ExampleAgent(runtime=rt).f("x")</code> 让 <code translate="no">f</code>、其中的模型请求和它调用的 Agent 方法都用 <code translate="no">rt</code>。在程序入口配置 Runtime，不要通过方法参数传递。一个工作流用两个模型时，给第二个角色单独的 Agent 实例。</p>
 <details>
 <summary>旧函数：Runtime 注入</summary>
@@ -198,9 +252,11 @@ f = _example_agent.f</code></pre>
 </table>
 <p class="note"><code translate="no">expose="hidden"</code> 不写任何节点。没有安装 DAG 存储时，记录为空操作。</p>
 </details>
-<h2 id="durable-steps-and-code-selection">持久步骤与代码选择</h2>
-<pre translate="no"><code>from openprogram import Agent
-from openprogram.runtime.agent.durable_steps import step
+
+<h3 id="durable-steps-and-code-selection">持久步骤与代码选择</h3>
+<details>
+<summary>可恢复 Program 步骤（<code translate="no">step</code>、<code translate="no">workflow</code>、<code translate="no">parallel</code>）</summary>
+<pre translate="no"><code>from openprogram import Agent, step
 
 class ExampleAgent(Agent):
     method_options = {
@@ -242,8 +298,6 @@ report = _example_agent.report</code></pre>
 <tr><th scope="row">绝不自动重试</th><td>显式暂停、取消、未答复的审批、不确定的外部结果</td></tr>
 </tbody>
 </table>
-<details>
-<summary>编写要点</summary>
 <ul>
 <li>持久状态经 JSON 步骤输入和结果传递。步骤之间不要共享可变全局变量、闭包或默认值。</li>
 <li>在模块作用域导入步骤依赖。源码定义的 Python 辅助函数会被递归保留。</li>
@@ -253,7 +307,8 @@ report = _example_agent.report</code></pre>
 <li>函数运行对话框会区分声明此契约的函数和中断后需要重新运行的普通函数。</li>
 </ul>
 </details>
-<h2 id="managed-program-sources">受管 Program 源码</h2>
+
+<h3 id="managed-program-sources">受管 Program 源码</h3>
 <table class="stack">
 <thead><tr><th scope="col">捕获</th><th scope="col">不捕获</th></tr></thead>
 <tbody>
@@ -261,7 +316,8 @@ report = _example_agent.report</code></pre>
 </tbody>
 </table>
 <p class="note">包在 <code translate="no">PROGRAM_ENTRIES</code> 中列出公开入口，普通入口可带 <code translate="no">__agent_options__</code> 映射。被捕获的辅助函数不会变成工具。显式方法元数据保留，生成器排除。</p>
-<h2 id="session-turns-and-continuation">会话回合与继续</h2>
+
+<h3 id="session-turns-and-continuation">会话回合与继续</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">名称</th><th scope="col">效果</th></tr></thead>
 <tbody>
@@ -273,4 +329,4 @@ report = _example_agent.report</code></pre>
 </tbody>
 </table>
 <p class="note">事件回调接收 runtime 事件字典，在执行线程上运行。持久暂停和转向沿用现有执行控制所有者和安全点协议。</p>
-<p class="next"><a href="runtime.zh.html">Runtime</a></p>
+<p class="next"><a href="runtime.zh.html">Runtime</a> · <a href="../../capabilities/agentic-programming/embedding-in-your-own-stack.zh.html">用 SDK 开发软件</a></p>

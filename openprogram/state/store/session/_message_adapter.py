@@ -220,7 +220,8 @@ def _node_to_msg(node: Call, session_id: str) -> dict:
 
 
 def _row_to_session(row: dict) -> dict[str, Any]:
-    extra = _decode_extra(row.get("extra_json"))
+    raw_extra = row.get("extra")
+    extra = dict(raw_extra) if isinstance(raw_extra, dict) else _decode_extra(row.get("extra_json"))
     out: dict[str, Any] = {
         "id": row["id"],
         "agent_id": row.get("agent_id") or "",

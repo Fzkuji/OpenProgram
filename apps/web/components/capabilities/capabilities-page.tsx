@@ -42,7 +42,8 @@ function kindHref(id: string): string {
 export function CapabilitiesPage() {
   const pathname = usePathname() || "";
   const { t, text } = useTranslation();
-  const [kind, setKind] = useState(() => kindFromPath(pathname));
+  const [kindOverride, setKindOverride] = useState<{ path: string; kind: CapabilityKind } | null>(null);
+  const kind = kindOverride && kindOverride.path === pathname ? kindOverride.kind : kindFromPath(pathname);
   const [query, setQueryState] = useState(persistedQuery);
   // The field takes each key at once; the lists filter a render behind.
   const listQuery = useDeferredValue(query);
@@ -50,18 +51,14 @@ export function CapabilitiesPage() {
   const [programReloadNonce, setProgramReloadNonce] = useState(0);
 
   useEffect(() => {
-    setKind(kindFromPath(pathname));
-  }, [pathname]);
-
-  useEffect(() => {
     try { sessionStorage.setItem("op.ability.kind", kind); } catch { /* ignore */ }
   }, [kind]);
 
   useEffect(() => {
-    const onPop = () => setKind(kindFromPath(window.location.pathname));
+    const onPop = () => setKindOverride({ path: pathname, kind: kindFromPath(window.location.pathname) });
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, []);
+  }, [pathname]);
 
   const refreshPlugins = usePluginsStore((s) => s.refresh);
   const fetchSkills = useSkills((s) => s.fetchSkills);
@@ -75,7 +72,7 @@ export function CapabilitiesPage() {
     setMcpReloadNonce(0);
     setProgramReloadNonce(0);
     const href = kindHref(id);
-    setKind(kindFromPath(href));
+    setKindOverride({ path: pathname, kind: kindFromPath(href) });
     pushPath(href);
   };
 

@@ -1,7 +1,9 @@
-"""Read-only CLI job resource views."""
+"""CLI job resource views, logs, and cancellation."""
 from __future__ import annotations
 
 import json
+
+from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
 
 def job_resource_payload(
@@ -59,3 +61,96 @@ def _cmd_jobs_list(session_id: str | None = None, *, as_json: bool = False) -> i
 
 def _cmd_jobs_get(job_id: str, *, as_json: bool = False) -> int:
     return _print_payload(job_resource_payload(job_id=job_id), as_json=as_json)
+
+
+def _cmd_jobs_cancel(
+    job_id: str, *, reason: str | None = None, as_json: bool = False,
+) -> int:
+    from openprogram.host.security.backend_endpoint import OwnerAuthError, resolve_backend_endpoint
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.jobs import get_runner
+
+    runner = get_runner()
+    job = runner.get_job(job_id)
+    record = default_store().get_execution(job_id)
+    if job is None and record is None:
+        return emit_error(f"Job {job_id!r} not found", as_json=as_json)
+
+    try:
+        resolve_backend_endpoint()
+    except OwnerAuthError:
+        cancelled = runner.cancel_execution(job_id, reason=reason)
+        if cancelled is None:
+            return emit_error(f"Could not cancel job {job_id!r}", as_json=as_json)
+        status_val = getattr(getattr(cancelled, "status", None), "value", None) or str(getattr(cancelled, "status", "cancelled"))
+        payload = {"job_id": job_id, "status": status_val, "via": "local", "reason": reason}
+        if as_json:
+            emit_json(payload)
+        else:
+            print(f"Cancelled job {job_id} ({status_val})")
+        return 0
+
+    import uuid
+    from openprogram.interfaces.cli.commands.conversations.execution import _worker_request
+
+    expected_version = getattr(record, "status_version", None)
+    if expected_version is None and job is not None:
+        view = runner.get_job_resource_view(job_id)
+        if view is not None:
+            expected_version = view.to_dict().get("status_version")
+    status_code, resp = _worker_request(
+        "POST",
+        "/api/execution/cancel",
+        {
+            "type": "execution.command",
+            "action": "execution.cancel",
+            "command_id": f"cli-jobs-cancel-{uuid.uuid4().hex}",
+            "execution_id": job_id,
+            "expected_version": int(expected_version or 1),
+            "payload": {"reason": reason} if reason else {},
+        },
+    )
+    if status_code >= 400:
+        detail = resp.get("error") if isinstance(resp, dict) else resp
+        return emit_error(f"Worker refused cancel ({status_code}): {detail}", as_json=as_json)
+    if as_json:
+        emit_json({"job_id": job_id, "via": "worker", **(resp if isinstance(resp, dict) else {"response": resp})})
+    else:
+        print(f"Cancelled job {job_id} via worker")
+    return 0
+
+
+def _cmd_jobs_logs(
+    job_id: str, *, after: int = 0, as_json: bool = False,
+) -> int:
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.projections.public import public_event
+
+    store = default_store()
+    record = store.get_execution(job_id)
+    if record is None:
+        return emit_error(f"Job {job_id!r} not found", as_json=as_json)
+
+    replay = store.read_event_replay(job_id, after_sequence=after, include_events=True)
+    raw_events = getattr(replay, "events", None) or []
+    events = [public_event(ev) for ev in raw_events]
+    if as_json:
+        emit_json({
+            "job_id": job_id,
+            "status": getattr(getattr(record, "status", None), "value", None) or str(getattr(record, "status", "?")),
+            "after_sequence": after,
+            "latest_sequence": getattr(replay, "latest_sequence", after),
+            "events": events,
+        })
+        return 0
+    if not events:
+        print(f"No events for job {job_id} after sequence {after}.")
+        return 0
+    for ev in events:
+        seq = ev.get("sequence", "?")
+        kind = ev.get("event_type") or ev.get("type") or "event"
+        detail = ev.get("summary") or ev.get("reason_code") or ev.get("status") or ""
+        if not detail and isinstance(ev.get("payload"), dict):
+            detail = json.dumps(ev["payload"], ensure_ascii=False)[:120]
+        print(f"[{seq}] {kind}  {detail}".rstrip())
+    return 0

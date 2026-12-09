@@ -4,8 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from openprogram import Agent, Context, JsonSchemaOutput, check_cancelled
-from openprogram.interfaces.sdk import App
+from openprogram import Agent, App, Context, JsonSchemaOutput, check_cancelled
 
 SUMMARY_SCHEMA = JsonSchemaOutput(
     name="paper_summary",

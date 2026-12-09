@@ -55,6 +55,9 @@ const PLATFORM_GLOBALS = new Set([
   // all null-guarded — in a browser tab the bridge is legitimately absent.
   "openprogramDesktop",
   "openprogramTerminals",
+  // Injected by the iOS WKWebView host (apps/mobile). Reads are null-guarded.
+  "openprogramMobile",
+  "webkit",
   // Standard DOM / BOM surface.
   "addEventListener", "removeEventListener", "dispatchEvent",
   "location", "history", "navigator", "document", "screen", "frames",

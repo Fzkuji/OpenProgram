@@ -10,42 +10,40 @@ const menuSource = readFileSync(
   "utf8",
 );
 
-test("Agent picker pins errors and running-turn hint above the scrollable list", () => {
-  assert.match(menuSource, /state\.runningTasks\?\.\[sessionId\]/);
+test("Agent logo stays full-color during chat while menu items block switching during running turns or across modes", () => {
+  assert.doesNotMatch(menuSource, /disabled=\{running\}/);
+  assert.doesNotMatch(menuSource, /aria-disabled/);
+  assert.doesNotMatch(menuSource, /opacity-50/);
+  assert.doesNotMatch(menuSource, /if \(next && running\) return;/);
 
+  assert.match(menuSource, /state\.runningTasks\?\.\[sessionId\]/);
   const errorIndex = menuSource.indexOf("{error ? (");
-  const runningIndex = menuSource.indexOf(") : running ? (");
+  const runningBannerIndex = menuSource.indexOf("runningHint}</div>");
   const scrollIndex = menuSource.indexOf("overflow-y-auto");
   const chatMapIndex = menuSource.indexOf("{chatAgents.map(row)}");
   const manageIndex = menuSource.indexOf('navigate("/agents")');
 
   assert.notEqual(errorIndex, -1);
-  assert.notEqual(runningIndex, -1);
+  assert.notEqual(runningBannerIndex, -1);
   assert.notEqual(scrollIndex, -1);
   assert.notEqual(chatMapIndex, -1);
   assert.notEqual(manageIndex, -1);
 
-  assert.ok(errorIndex < runningIndex && runningIndex < scrollIndex && scrollIndex < chatMapIndex);
+  assert.ok(errorIndex < runningBannerIndex && runningBannerIndex < scrollIndex && scrollIndex < chatMapIndex);
   assert.ok(chatMapIndex < manageIndex);
   assert.match(menuSource, /disabled=\{disabled\}/);
-  assert.match(menuSource, /const disabled = running && agent\.id !== currentId/);
+  assert.match(menuSource, /const disabled = \(running && agent\.id !== currentId\) \|\| crossMode;/);
+  assert.match(menuSource, /const isCrossMode = \(agent: Agent\) => isExisting && Boolean\(agent\.always_on\?\.enabled\) !== alwaysOn;/);
 });
 
-test("Agent switcher chip is disabled and dimmed while a turn is running", () => {
-  assert.match(menuSource, /if \(next && running\) return;/);
-  assert.match(menuSource, /useEffect\(\(\) => \{\s*if \(running\) setOpen\(false\);\s*\}, \[running\]\);/);
-  assert.match(menuSource, /detail=\{running\s*\?\s*text\(/);
-  assert.match(menuSource, /disabled=\{running\}/);
-  assert.match(menuSource, /aria-disabled=\{running \|\| undefined\}/);
-  assert.match(menuSource, /running && "opacity-50 disabled:pointer-events-auto disabled:cursor-not-allowed"/);
-});
-
-test("phone composer disables OpenProgram Agent row while a turn is running", () => {
+test("phone composer keeps Agent row enabled during chat and marks running or cross-mode options disabled", () => {
   const phoneSource = readFileSync(
     join(root, "components/chat/composer/controls/phone-composer-bar.tsx"),
     "utf8",
   );
   const blockStart = phoneSource.indexOf("{harness.harness ? null : (\n          <PickRow");
   assert.notEqual(blockStart, -1);
-  assert.match(phoneSource.slice(blockStart, blockStart + 250), /disabled=\{agent\.running\}/);
+  const block = phoneSource.slice(blockStart, blockStart + 520);
+  assert.doesNotMatch(block, /disabled=\{agent\.running\}/);
+  assert.match(block, /disabled: \(agent\.running && a\.id !== agent\.currentId\) \|\| agent\.isCrossMode\(a\)/);
 });

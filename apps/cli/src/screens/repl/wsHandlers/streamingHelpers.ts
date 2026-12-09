@@ -30,14 +30,46 @@ export const newAssistantTurn = (): Turn => ({
 export const streamText = (event: { text?: string; separator?: string }): string =>
   (event.separator ?? '') + (event.text ?? '');
 
+/** Stamp endedAt on any open thinking block when another block or turn finish lands. */
+function closeOpenThinking(blocks: TurnBlock[], now: number): TurnBlock[] {
+  let changed = false;
+  const next = blocks.map((b): TurnBlock => {
+    if (b.kind === 'thinking' && b.endedAt === undefined) {
+      changed = true;
+      return { ...b, endedAt: now };
+    }
+    return b;
+  });
+  return changed ? next : blocks;
+}
+
+export const upsertStreamingThinking = (
+  setStreaming: SetStreaming,
+  delta: string,
+): void => {
+  const now = Date.now();
+  setStreaming((s) => {
+    const base: Turn = s ?? newAssistantTurn();
+    const blocks = (base.blocks ?? []).slice();
+    const last = blocks[blocks.length - 1];
+    if (last && last.kind === 'thinking') {
+      blocks[blocks.length - 1] = { ...last, text: last.text + delta };
+    } else {
+      blocks.push({ kind: 'thinking', text: delta, startedAt: now });
+    }
+    return { ...base, blocks, streaming: true };
+  });
+};
+
 export const upsertStreamingText = (
   setStreaming: SetStreaming,
   delta: string,
   separator = '',
 ): void => {
+  const now = Date.now();
   setStreaming((s) => {
     const base: Turn = s ?? newAssistantTurn();
-    const blocks = (base.blocks ?? []).slice();
+    const blocks = closeOpenThinking(base.blocks ?? [], now).slice();
     const last = blocks[blocks.length - 1];
     if (last && last.kind === 'text') {
       blocks[blocks.length - 1] = { kind: 'text', text: last.text + delta };
@@ -60,12 +92,13 @@ export const appendStreamingTool = (
   input?: string,
   toolCallId?: string,
 ): void => {
+  const now = Date.now();
   setStreaming((s) => {
     const base: Turn = s ?? newAssistantTurn();
-    const blocks = (base.blocks ?? []).slice();
-    const callId = `t-${Date.now()}-${blocks.length}`;
+    const blocks = closeOpenThinking(base.blocks ?? [], now).slice();
+    const callId = `t-${now}-${blocks.length}`;
     const call: ToolCall = {
-      id: callId, tool, input, status: 'running', startedAt: Date.now(),
+      id: callId, tool, input, status: 'running', startedAt: now,
       ...(toolCallId ? { callId: toolCallId } : {}),
     };
     blocks.push({ kind: 'tool', call });
@@ -74,9 +107,10 @@ export const appendStreamingTool = (
 };
 
 export const finalizeStreamingTools = (setStreaming: SetStreaming): void => {
+  const now = Date.now();
   setStreaming((s) => {
     if (!s) return s;
-    const blocks = (s.blocks ?? []).map((b): TurnBlock =>
+    const blocks = closeOpenThinking(s.blocks ?? [], now).map((b): TurnBlock =>
       b.kind === 'tool' && b.call.status === 'running'
         ? { kind: 'tool', call: { ...b.call, status: 'done' as const } }
         : b,

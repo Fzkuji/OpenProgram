@@ -77,7 +77,7 @@ def _hook() -> None:
     if _hooked:
         return
     try:
-        from openprogram.models.usage import register_usage_hook
+        from openprogram.programs.host_api import register_usage_hook
     except ImportError:     # outside the host: nothing is metered
         return
     register_usage_hook(_count)

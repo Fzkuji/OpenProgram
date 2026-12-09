@@ -233,6 +233,7 @@ class MCPClient:
         #   "fatal"          — non-recoverable startup failure (bad
         #                      command, unreachable URL, etc.)
         self.error_kind: Optional[str] = None
+        self._last_error: Optional[str] = None
         self._session: Optional[ClientSession] = None
         self._ready = asyncio.Event()
         self._shutdown = asyncio.Event()
@@ -521,7 +522,7 @@ class MCPClient:
                 self.error_kind = "needs_reauth"
                 self._ready.set()
                 return
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 # First-attempt failure on startup is fatal — the
                 # config is probably wrong (bad command, dead URL,
                 # missing API key). Don't auto-retry: noisy and
@@ -548,6 +549,7 @@ class MCPClient:
                     continue
                 # First-attempt failure or transient-retry budget
                 # exhausted — record + stop.
+                self._last_error = _supervisor_error(self.config, exc)
                 self.error = "mcp_server_unavailable"
                 self.error_kind = "fatal"
                 self._ready.set()
@@ -704,6 +706,7 @@ class MCPClient:
             # reconnection stops surfacing the prior failure to the UI.
             self.error = None
             self.error_kind = None
+            self._last_error = None
             self._ready.set()
             self._announce()
             # Hold the session open until either shutdown

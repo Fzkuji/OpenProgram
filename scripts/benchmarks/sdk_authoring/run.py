@@ -201,8 +201,16 @@ def _run_live_via_print(
         returncode = done.returncode
     except subprocess.TimeoutExpired as exc:
         timed_out = True
-        stdout_text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-        stderr_text = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
+        stdout_text = (
+            exc.stdout.decode("utf-8", errors="replace")
+            if isinstance(exc.stdout, (bytes, bytearray))
+            else (exc.stdout or "")
+        )
+        stderr_text = (
+            exc.stderr.decode("utf-8", errors="replace")
+            if isinstance(exc.stderr, (bytes, bytearray))
+            else (exc.stderr or "")
+        )
         returncode = 124
 
     events: list[dict[str, Any]] = []
@@ -219,6 +227,11 @@ def _run_live_via_print(
                 usage = parsed
         except json.JSONDecodeError:
             usage = {}
+
+    if stdout_text:
+        (log_dir / "stdout.jsonl").write_text(stdout_text, encoding="utf-8")
+    if stderr_text:
+        (log_dir / "stderr.log").write_text(stderr_text, encoding="utf-8")
 
     return {
         "timed_out": timed_out,
@@ -302,7 +315,11 @@ def _resolve_task_workspace(
         if candidate.is_dir():
             return candidate
         if single_task:
+            if mode == "live":
+                workspace_dir.mkdir(parents=True, exist_ok=True)
             return workspace_dir
+        if mode == "live":
+            candidate.mkdir(parents=True, exist_ok=True)
         return candidate
 
     task_ws = run_workspaces_dir / spec.task_id
@@ -341,6 +358,7 @@ def run_benchmark(
     grade_impl = grader_fn or grade_task_workspace
 
     results: list[TaskResult] = []
+    resolved_model: str | None = model
     with tempfile.TemporaryDirectory() as tmp_ws_root:
         tmp_root = Path(tmp_ws_root)
         single_task = len(selected) == 1
@@ -391,12 +409,14 @@ def run_benchmark(
             all_leaks: list[SourceLeak] = []
             timed_out = False
             attempts_used = 0
+            last_log_dir: Path | None = None
             prompt = build_live_prompt(spec, task_ws)
 
             for attempt_idx in range(1, attempts + 1):
                 attempts_used = attempt_idx
-                log_dir = tmp_root / "logs" / spec.task_id / f"attempt_{attempt_idx}"
+                log_dir = output_dir / "logs" / run_id / spec.task_id / f"attempt_{attempt_idx}"
                 log_dir.mkdir(parents=True, exist_ok=True)
+                last_log_dir = log_dir
                 if live_driver is not None:
                     driver_out = live_driver(
                         spec=spec,
@@ -427,6 +447,8 @@ def run_benchmark(
                     )
 
                 usage = driver_out.get("usage") or {}
+                if resolved_model is None and usage.get("model"):
+                    resolved_model = str(usage["model"])
                 total_in += int(usage.get("input_tokens") or 0)
                 total_out += int(usage.get("output_tokens") or 0)
                 total_cached += int(usage.get("cached_input_tokens") or 0)
@@ -479,6 +501,9 @@ def run_benchmark(
                 timed_out=timed_out,
                 source_leaks=all_leaks,
             )
+            task_details = dict(final_grade.details)
+            if last_log_dir is not None:
+                task_details["log_dir"] = str(last_log_dir)
             results.append(
                 TaskResult(
                     task_id=spec.task_id,
@@ -495,7 +520,7 @@ def run_benchmark(
                     total_tokens=total_in + total_out,
                     cost_usd=round(total_cost, 6) if total_cost is not None else None,
                     source_leaks=all_leaks,
-                    details=dict(final_grade.details),
+                    details=task_details,
                 )
             )
 
@@ -516,7 +541,7 @@ def run_benchmark(
         mode=mode,
         evaluation_scope=eval_scope,
         created_at=now.isoformat(timespec="seconds"),
-        model=model if mode == "live" else "fake-offline",
+        model=resolved_model if mode == "live" else "fake-offline",
         total_tasks=len(results),
         required_tasks=len(required_results),
         required_passed=sum(1 for r in required_results if r.passed),

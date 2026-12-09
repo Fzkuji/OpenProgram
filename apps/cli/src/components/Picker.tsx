@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Box, useInput, RawAnsi } from '../runtime/index';
+import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { useColors } from '../theme/ThemeProvider.js';
-import { paint, paintBold } from '../theme/paint.js';
+import { fitCells, paint, paintBg, paintBold, paintStyle } from '../theme/paint.js';
 import { usePanelWidth, useTerminalHeight } from '../utils/useTerminalWidth.js';
 
 export interface PickerItem<V> {
@@ -85,41 +86,57 @@ export function Picker<V>({
   const below = Math.max(0, filtered.length - off - layout.visible);
   const slice = filtered.slice(off, off + layout.visible);
 
-  const innerWidth = Math.max(20, panelWidth - 4);
-  const labelWidth = Math.max(8, Math.min(28, Math.floor(innerWidth / 3)));
+  const innerWidth = Math.max(12, panelWidth - 4);
+  const labelWidth = Math.max(6, Math.min(28, Math.floor(innerWidth / 3)));
 
-  const cP = paint(colors.primary);
   const cPB = paintBold(colors.primary);
   const cM = paint(colors.muted);
   const cB = paint(colors.border);
+  const cRule = paint(colors.markdown.hr);
+  const selBg = colors.surface.selectionBg;
+  const cSelMark = paintStyle({ color: colors.primary, backgroundColor: selBg, bold: true });
+  const cSelLabel = paintStyle({ color: colors.text, backgroundColor: selBg, bold: true });
+  const cSelDesc = paintStyle({ color: colors.text, backgroundColor: selBg });
+  const cSelPad = paintBg(selBg);
 
-  const indicator = filter
+  const rawIndicator = filter
     ? `filter: ${filter} · ${filtered.length === 0 ? '(no matches)' : `${index + 1}/${filtered.length}`}`
     : (filtered.length === 0 ? '(no matches)' : `${index + 1}/${filtered.length}`);
-  const pad = Math.max(1, innerWidth - title.length - indicator.length);
+  const indText = fitCells(rawIndicator, Math.max(6, Math.floor(innerWidth * 0.55)), false);
+  const titleBudget = Math.max(4, innerWidth - stringWidth(indText) - 1);
+  const titleText = fitCells(title, titleBudget, false);
+  const pad = Math.max(1, innerWidth - stringWidth(titleText) - stringWidth(indText));
 
   const lines: string[] = [];
-  lines.push(`${cPB(title)}${' '.repeat(pad)}${cM(indicator)}`);
-  if (layout.spacers) lines.push('');
+  lines.push(`${cPB(titleText)}${' '.repeat(pad)}${cM(indText)}`);
+  if (layout.spacers) lines.push(cRule('─'.repeat(innerWidth)));
   if (above > 0) lines.push(`  ${cB('↑')} ${cM(`${above} more`)}`);
+  const descBudget = Math.max(0, innerWidth - 2 - labelWidth - 2);
   for (let i = 0; i < slice.length; i++) {
     const it = slice[i]!;
     const sel = off + i === index;
-    const label = fit(it.label, labelWidth);
-    const desc = it.description ? `  ${it.description}` : '';
+    const label = fitCells(it.label, labelWidth);
+    const rawDesc = it.description ? fitCells(it.description, descBudget, false) : '';
+    const desc = rawDesc ? `  ${rawDesc}` : '';
+    const usedCells = 2 + labelWidth + (rawDesc ? 2 + stringWidth(rawDesc) : 0);
+    const tailPad = Math.max(0, innerWidth - usedCells);
     lines.push(sel
-      ? `${cP('▌ ')}${cPB(label)}${cP(desc)}`
+      ? `${cSelMark('▌ ')}${cSelLabel(label)}${cSelDesc(desc)}${tailPad > 0 ? cSelPad(' '.repeat(tailPad)) : ''}`
       : `  ${label}${cM(desc)}`);
   }
   if (below > 0) lines.push(`  ${cB('↓')} ${cM(`${below} more`)}`);
   if (layout.spacers) lines.push('');
-  if (layout.footer) lines.push(cM(FOOTER));
+  if (layout.footer) {
+    const footerText = innerWidth >= stringWidth(FOOTER) ? FOOTER : '↑↓ · type · enter · esc';
+    lines.push(cM(fitCells(footerText, innerWidth, false)));
+  }
 
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
       borderColor={colors.primary}
+      backgroundColor={colors.surface.subtle}
       paddingX={1}
       marginBottom={1}
       width={panelWidth}
@@ -136,7 +153,3 @@ function rowsNeeded(visible: number, total: number, spacers: boolean, footer: bo
 }
 
 function fits(needed: number, budget: number): boolean { return needed <= budget; }
-
-function fit(s: string, w: number): string {
-  return s.length === w ? s : s.length > w ? s.slice(0, w) : s + ' '.repeat(w - s.length);
-}

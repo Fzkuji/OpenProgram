@@ -98,19 +98,20 @@ openprogram web    # 開啟工作區，網址 http://localhost:18100
 ## 一眼看懂
 
 ```python
-from openprogram import Agent
+from openprogram import Agent, Context
 
-class SupportAgent(Agent):
-    def triage(self, ticket: str) -> str:
-        """Classify the ticket, then draft a reply."""
-        kind = self(ticket, choices=["bug", "question"])
-        if kind == "bug":
-            logs = search_logs(ticket)  # 你自己的輔助函式
-            return self(f"Reply using:\n{logs}")
-        return self("Draft a short reply.")
+support = Agent(instructions="Triage support tickets concisely.", tools=[])
+
+def triage(ticket: str) -> str:
+    """Classify the ticket, then draft a reply."""
+    kind = support.choose(ticket, {"bug": "Software defect", "question": "Usage question"})
+    if kind == "bug":
+        logs = search_logs(ticket)  # 你自己的輔助函式
+        return support("Reply using the ticket and logs.", context=Context({"ticket": ticket, "logs": logs}))
+    return support("Draft a short reply.", context=Context({"ticket": ticket}))
 ```
 
-參見[撰寫 Agent](https://openprogram.io/docs/capabilities/agentic-programming/writing-functions/agent.html)。
+參見[編寫工作流](https://openprogram.io/docs/capabilities/workflows/authoring.zh.html)、[用 SDK 開發軟體](https://openprogram.io/docs/capabilities/agentic-programming/embedding-in-your-own-stack.zh.html)與[軟體即工具（`App` 與 `connect`）](https://openprogram.io/docs/capabilities/agentic-programming/software-as-tools.zh.html)。
 
 ## 動態
 

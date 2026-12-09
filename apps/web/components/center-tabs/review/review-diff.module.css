@@ -106,7 +106,7 @@
   margin: 6px 16px 10px var(--review-inset);
   padding: 10px 12px;
   border: 1px solid var(--border-light);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--bg-primary);
   font-family: var(--font-sans);
   font-size: var(--fs-sm);
@@ -131,7 +131,6 @@
   color: var(--accent-purple);
   background: color-mix(in srgb, var(--accent-purple) 14%, transparent);
 }
-.cardMain { min-width: 0; flex: 1; }
 .cardTitle {
   font-size: var(--fs-xs);
   font-weight: 600;
@@ -144,15 +143,4 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.cardActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 4px;
-  margin-top: 6px;
-}
 .comment textarea { min-height: 64px; }
-.commentActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}

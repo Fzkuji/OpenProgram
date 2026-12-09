@@ -200,12 +200,17 @@ _WANTED = {
 }
 
 
+def _standalone_mcp_allow_hint(name: str) -> str:
+    return f'allow it via connect(..., allow=["{name}"]) or allow=True'
+
+
 def no_one_to_approve(name: str, args: Any, *, source: str, mode: str, wanted: str,
-                      layer: Layer, rule: str | None = None, origin: str = "global settings") -> Refusal:
+                      layer: Layer, rule: str | None = None, origin: str = "global settings",
+                      standalone_mcp: bool = False) -> Refusal:
     need = f'rule "{rule}"' if rule else _WANTED.get(wanted, f"{mode} mode")
     return Refusal(layer, "NO_ONE_TO_APPROVE", describe(name, args),
                    f"this needs approval ({need}) and this {source} turn has no one to approve it",
-                   _no_approver_change(name, args, wanted, rule, origin))
+                   _no_approver_change(name, args, wanted, rule, origin, standalone_mcp=standalone_mcp))
 
 
 def helper_cannot_ask(name: str, args: Any, *, layer: Layer, wanted: str, mode: str,
@@ -241,7 +246,8 @@ def non_interactive(name: str, args: Any, *, layer: Layer, wanted: str) -> Refus
                           "continue without this action")
 
 
-def _no_approver_change(name: str, args: Any, wanted: str, rule: str | None, origin: str) -> str:
+def _no_approver_change(name: str, args: Any, wanted: str, rule: str | None, origin: str,
+                        *, standalone_mcp: bool = False) -> str:
     """Only what would work: a hold and an ask rule outrank every allow rule, and leaving the sandbox ignores them."""
     if wanted == "RULE_OUTBOUND_HOLD":
         return ("put the full draft in your final message or report, so the owner can send it; "
@@ -251,6 +257,8 @@ def _no_approver_change(name: str, args: Any, wanted: str, rule: str | None, ori
         return f'the owner edits or removes the ask rule "{rule}" in Permission rules in {origin}'
     if wanted == "SANDBOX_ESCALATION":
         return "set the mode at the bottom to Bypass permissions, or turn off the Sandbox switch for this conversation"
+    if standalone_mcp:
+        return f"{_standalone_mcp_allow_hint(name)}, or add an allow rule: {_exact_rule(name, args)}"
     return f"set the mode at the bottom to Bypass permissions, or add an allow rule: {_exact_rule(name, args)}"
 
 
@@ -300,10 +308,14 @@ def declined(name: str, args: Any, *, layer: Layer = "mode", note: str | None = 
     return Refusal(layer, "APPROVAL_DENIED", describe(name, args), why, "ask again, or change the mode")
 
 
-def auto(name: str, args: Any, code: str, reason: str) -> Refusal:
+def auto(name: str, args: Any, code: str, reason: str, *, standalone_mcp: bool = False) -> Refusal:
     state = "blocked" if code == "AUTO_CLASSIFIER_DENY" else "could not run"
-    return Refusal("mode", code, describe(name, args), f"Auto review {state}: {reason}",
-                   "the mode selector, or an allow rule")
+    change = (
+        f"{_standalone_mcp_allow_hint(name)}, or use the mode selector / an allow rule"
+        if standalone_mcp
+        else "the mode selector, or an allow rule"
+    )
+    return Refusal("mode", code, describe(name, args), f"Auto review {state}: {reason}", change)
 
 
 def code_scope(what: str, why: str) -> Refused:

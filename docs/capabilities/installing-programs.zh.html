@@ -28,9 +28,9 @@ openprogram programs uninstall &lt;name&gt;</code></pre>
 <table class="stack">
 <thead><tr><th scope="col">形态</th><th scope="col">判断依据</th><th scope="col">结果</th></tr></thead>
 <tbody>
-<tr><th scope="row">Package</th><td>克隆根目录有 <code translate="no">__init__.py</code></td><td>按仓库名转成合法导入名（<code translate="no">My-Tools</code> → <code translate="no">my_tools</code>）。通过 <code translate="no">openprogram programs check</code> 后加载。<code translate="no">PROGRAM_ENTRIES</code> 和检查见 <a href="workflows/README.zh.html#self-programming-workflows">Workflow 自动化</a>。</td></tr>
+<tr><th scope="row">Package</th><td>克隆根目录有 <code translate="no">__init__.py</code></td><td>按仓库名转成合法导入名（<code translate="no">My-Tools</code> → <code translate="no">my_tools</code>）。通过 <code translate="no">openprogram programs check</code> 后加载；检查时安装它 <code translate="no">pyproject.toml</code> 声明的 Python 包。<code translate="no">PROGRAM_ENTRIES</code> 和检查见 <a href="workflows/README.zh.html#self-programming-workflows">Workflow 自动化</a>。</td></tr>
 <tr><th scope="row">Application</th><td><code translate="no">application.json</code></td><td>记录到 catalog，见<a href="applications.zh.html">应用</a>。<code translate="no">--trust</code> 授权审查过的 Python 后端；<code translate="no">--replace</code> 接受变化的 digest。</td></tr>
-<tr><th scope="row">Harness</th><td><code translate="no">&lt;package&gt;/agentics/__init__.py</code></td><td>从 <code translate="no">pyproject.toml</code>/<code translate="no">setup.py</code>（优先）或 <code translate="no">requirements.txt</code> 安装它自己声明的依赖，并记录为 owner 批准的来源。下次扫描后 <code translate="no">PROGRAM_ENTRIES</code> 出现在聊天、Programs 页和 <code translate="no">openprogram programs run</code>。</td></tr>
+<tr><th scope="row">Harness</th><td><code translate="no">&lt;package&gt;/agentics/__init__.py</code></td><td>把它声明的 Python 包（<code translate="no">pyproject.toml</code> 的 <code translate="no">[project].dependencies</code>，没有则 <code translate="no">requirements.txt</code>）装进<a href="../reference/design/runtime/programs/program-dependencies.zh.html">程序共用的包</a>，并记录为 owner 批准的来源。下次扫描后 <code translate="no">PROGRAM_ENTRIES</code> 出现在聊天、Programs 页和 <code translate="no">openprogram programs run</code>。</td></tr>
 </tbody>
 </table>
 <h2 id="upgrade-and-uninstall">升级、卸载、校验</h2>

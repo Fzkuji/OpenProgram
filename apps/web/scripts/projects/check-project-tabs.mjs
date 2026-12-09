@@ -10,7 +10,8 @@ const read = (path) => readFileSync(new URL(path, root), "utf8");
 const sections = {
   "components/projects/projects-page.tsx": ["SettingsSection", "SettingsRow"],
   "components/projects/project-config-section.tsx": ["SettingsSection", "SettingsRow", "SimpleSelect"],
-  "components/projects/permissions-section.tsx": ["SettingsSection", "SettingsRow", "ManageIconButton", "<Button variant=\"elevated\""],
+  "components/projects/permissions-section.tsx": ["PermissionRulesPanel"],
+  "components/settings/sections/security-policy-section.tsx": ["SettingsSection", "SettingsRow", "ManageIconButton", "<Button variant=\"elevated\""],
   "components/projects/computer-use-apps-section.tsx": ["SettingsSection", "ManageIconButton", "<Badge"],
 };
 for (const [file, parts] of Object.entries(sections)) {

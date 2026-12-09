@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-LINKS = frozenset({"turn_engine", "runs_in_harness"})
+LINKS = frozenset({"turn_engine", "runs_in_harness", "is_harness_provider"})
 
 _providers: dict[str, Callable[..., Any]] = {}
 
@@ -45,4 +45,10 @@ def runs_in_harness(request: Any) -> bool:
     return bool(provider(request)) if provider is not None else False
 
 
-__all__ = ["LINKS", "register", "runs_in_harness", "turn_engine"]
+def is_harness_provider(provider: Any) -> bool:
+    """Whether ``provider`` names one of the registered external harnesses."""
+    fn = _providers.get("is_harness_provider")
+    return bool(fn(provider)) if fn is not None else False
+
+
+__all__ = ["LINKS", "is_harness_provider", "register", "runs_in_harness", "turn_engine"]

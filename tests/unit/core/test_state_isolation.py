@@ -91,6 +91,32 @@ def test_the_refusal_is_for_tests_only_and_can_be_opted_out_of(monkeypatch, tmp_
     assert paths.get_state_dir() == tmp_path / ".openprogram"
 
 
+def test_external_project_pytest_is_not_refused(monkeypatch, tmp_path):
+    """External SDK projects running pytest against real HOME are not blocked."""
+    paths = _as_the_account_home(monkeypatch, tmp_path)
+    monkeypatch.delenv("OPENPROGRAM_TEST_REAL_HOME", raising=False)
+
+    ext_root_test = tmp_path / "test_my_app.py"
+    ext_root_test.write_text("def test_app(): pass\n", encoding="utf-8")
+    ext_nested_test = tmp_path / "tests" / "test_nested_app.py"
+    ext_nested_test.parent.mkdir(parents=True, exist_ok=True)
+    ext_nested_test.write_text("def test_nested(): pass\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+
+    # External pytest nodeids (both absolute and relative to an external tests/ dir)
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", f"{ext_root_test}::test_app (call)")
+    assert paths.get_state_dir() == tmp_path / ".openprogram"
+
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/test_nested_app.py::test_nested (call)")
+    assert paths.get_state_dir() == tmp_path / ".openprogram"
+
+    # An OpenProgram repository test stays guarded even if cwd changed to tmp_path.
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/unit/core/test_state_isolation.py::test_x (call)")
+    with pytest.raises(paths.RealStateUnderTest):
+        paths.get_state_dir()
+
+
 def test_the_account_home_is_read_from_the_account_not_from_home():
     from openprogram.state import paths
 

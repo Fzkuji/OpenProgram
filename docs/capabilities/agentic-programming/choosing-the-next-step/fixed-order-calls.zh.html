@@ -1,33 +1,28 @@
 <title>固定顺序调用</title>
-<meta name="description" content="按 Python 写死的顺序调用子函数，可以调用也可以不调用 LLM。">
-<h1>固定顺序调用</h1><pre translate="no" tabindex="0"><code>from openprogram import Agent
-from openprogram.runtime.agent import llm
+<meta name="description" content="按 Python 写死的顺序调用子函数，可以按需嵌入 Agent 角色。">
+<meta name="covers" content="openprogram/runtime/agent/">
+<h1>固定顺序调用</h1><pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, run_scope
 
-class ExampleAgent(Agent):
-    method_options = {
-        'survey_pipeline': {'tool': True, 'input': {'task': {'description': 'Research topic.'}}},
-    }
+summarizer = Agent(instructions="Summarize research findings concisely.", tools=[])
 
-    def survey_pipeline(self, task: str) -&gt; dict:
-        """Run the full research pipeline: survey, find gaps, generate ideas."""
+def survey_pipeline(task: str) -&gt; dict:
+    """Run the full research pipeline: survey, find gaps, generate ideas."""
+    with run_scope():
         survey = survey_topic(topic=task)
         gaps = identify_gaps(survey=survey)
         ideas = generate_ideas(gaps=gaps)
-
-        return {"survey": survey, "gaps": gaps, "ideas": ideas}
-
-        # Or summarise with one model call instead:
-        # return llm([{"type": "text", "text": f"Survey:\n{survey}\n\nGaps:\n{gaps}\n\nIdeas:\n{ideas}"}])
-
-_example_agent = ExampleAgent()
-survey_pipeline = _example_agent.survey_pipeline</code></pre>
+        brief = summarizer(
+            "Summarize the survey, gaps, and ideas in one paragraph.",
+            context=Context({"survey": survey, "gaps": gaps, "ideas": ideas}),
+        )
+    return {"survey": survey, "gaps": gaps, "ideas": ideas, "brief": brief}</code></pre>
 <p class="note">调研、找缺口、出想法。也适用于：起草、评审、修改；采集、清洗、分析。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">llm()</code></th><td>可选，一个函数里可调用多次，并可混用任意多个 <code translate="no">Agent</code> 方法调用</td></tr>
+<tr><th scope="row"><code translate="no">Agent</code> + <code translate="no">Context</code></th><td>可选：在一个 Python 函数里调用任意次角色，用 <code translate="no">Context(...)</code> 显式传入上一步输出</td></tr>
 <tr><th scope="row">数据</th><td>普通 Python 变量：一步的返回值就是下一步的参数</td></tr>
-<tr><th scope="row">Runtime</th><td>子方法运行在调用者的 Runtime 上，步骤之间不传 <code translate="no">runtime</code></td></tr>
+<tr><th scope="row">Runtime</th><td><code translate="no">run_scope()</code> 在各步之间复用同一个 <code translate="no">Runtime</code>，无需逐层传递 <code translate="no">runtime</code> 参数</td></tr>
 </tbody>
 </table>
 <h2>步骤之间插入 Python</h2><pre translate="no" tabindex="0"><code>survey = survey_topic(topic=task)
@@ -41,10 +36,9 @@ gaps = identify_gaps(survey="\n".join(filtered))</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">调用</th><th scope="col">记录方式</th></tr></thead>
 <tbody>
-<tr><th scope="row">启动这次执行的方法</th><td>一个节点</td></tr>
-<tr><th scope="row">每次 <code translate="no">llm()</code> 或模型请求</th><td>一个子节点，<code translate="no">caller</code> 指向该方法</td></tr>
-<tr><th scope="row">同一 Agent 上的帮助函数或方法</th><td>没有自己的节点，共用当前调用</td></tr>
-<tr><th scope="row">另一个 Agent</th><td>自己的 DAG；父级保存结果和 <code translate="no">child_session_id</code> 引用</td></tr>
+<tr><th scope="row">入口函数或 <code translate="no">run_scope</code></th><td>一个会话作用域（传入 <code translate="no">trace_dir</code> 或绑定存储时落盘）</td></tr>
+<tr><th scope="row">每次 <code translate="no">Agent</code> 调用</th><td>挂在当前调用帧下的子节点</td></tr>
+<tr><th scope="row">普通 Python 辅助函数</th><td>直接执行，不产生额外模型节点</td></tr>
 </tbody>
 </table>
 <h2>错误处理</h2><pre translate="no" tabindex="0"><code>try:
@@ -62,7 +56,7 @@ if not survey or "error" in survey.lower():
 <thead><tr><th scope="col"></th><th scope="col">固定顺序</th><th scope="col"><a href="tool-calling.zh.html">工具调用</a>或<a href="next-step-decision.zh.html">决策</a></th></tr></thead>
 <tbody>
 <tr><th scope="row">顺序由谁决定</th><td>Python</td><td>LLM</td></tr>
-<tr><th scope="row">运行多少子函数</th><td>全部</td><td>工具循环：多轮、多个。决策菜单：一个。</td></tr>
+<tr><th scope="row">运行多少子函数</th><td>全部</td><td>工具循环：多轮、多个。决策菜单：一个（<code translate="no">role.choose</code>）。</td></tr>
 <tr><th scope="row">灵活性</th><td>固定流水线</td><td>随任务变化</td></tr>
 </tbody>
 </table>

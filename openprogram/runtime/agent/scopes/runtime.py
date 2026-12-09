@@ -217,7 +217,6 @@ def execution_scope(runtime=None):
             # Told apart from a request some turn built: only this one may
             # still become the profile owner's (profile_model_in_use).
             request._process_owned = not profile_model
-            request._standalone_scope = True
             token = current_turn_request.set(request)
             stack.callback(current_turn_request.reset, token)
         yield current

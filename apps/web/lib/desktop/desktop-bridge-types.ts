@@ -268,7 +268,9 @@ export type DesktopUpdatePhase =
   | "downloading"
   | "staging_app"
   | "building"
-  | "verifying";
+  | "verifying"
+  | "quiescing"
+  | "switching";
 
 export interface DesktopUpdateState {
   status:

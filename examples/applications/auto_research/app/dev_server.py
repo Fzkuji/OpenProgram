@@ -62,10 +62,9 @@ def start(project: Path, operation: str, value: dict) -> dict:
 
     def work():
         try:
-            from openprogram.runtime.agent.runtime.factory import create_runtime
-            from openprogram.runtime.agent.scopes.state import _current_runtime
-            _current_runtime.set(create_runtime(model=None))
-            result = backend.operations[operation](value, Context(project, run))
+            from openprogram import create_runtime, run_scope
+            with run_scope(False, runtime=create_runtime(model=None)):
+                result = backend.operations[operation](value, Context(project, run))
             run.update(status="completed", result=result)
         except Exception as e:
             traceback.print_exc()

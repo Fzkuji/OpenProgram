@@ -27,6 +27,7 @@ import {
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PlusIcon,
+  SearchIcon,
 } from "../animated-icons";
 import { usePathname } from "next/navigation";
 import { motion } from "framer-motion";
@@ -37,13 +38,17 @@ import { SessionsList } from "./sessions/sessions-list";
 import { FavoritesList } from "./sessions/favorites-list";
 import { SectionHeader } from "./sessions/section-header";
 import {
+  sidebarNavIconClass,
   sidebarNavItemClass,
   sidebarNavLabelClass,
   sidebarToggleClass,
 } from "./nav-classes";
+import { openCommandPalette } from "@/lib/command-palette";
+import { useModKeyHeld, useShortcutCaps } from "@/lib/keybindings/use-keybindings";
 import { SidebarPrimaryNav } from "./sidebar-primary-nav";
 import { Sidebar as SidebarShell } from "@/components/ui/sidebar";
 import { useWindowGlobals } from "./use-window-globals";
+import { hasPinnedEntries } from "@/lib/abilities/pinned-items";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
 import { useResizableRail } from "../layout/use-resizable-rail";
@@ -99,10 +104,133 @@ function CloseOnNavigate({ onNavigate }: { onNavigate: () => void }) {
   return null;
 }
 
-export const Sidebar = memo(function Sidebar() {
+/** Fixed top actions (`New chat` + `Search`): kept in a memoized leaf so
+ *  keybinding hydration and modifier-key hold only re-render these two rows,
+ *  never the whole `<Sidebar />`. */
+const SidebarTopActions = memo(function SidebarTopActions({ onNewChat }: { onNewChat: () => void }) {
   const { t, text } = useTranslation();
+  const newChatIconRef = useRef<AnimatedNavIconHandle>(null);
+  const searchIconRef = useRef<AnimatedNavIconHandle>(null);
+  const newChatKeys = useShortcutCaps("app.newChat");
+  const searchKeys = useShortcutCaps("app.commandPalette");
+  const modHeld = useModKeyHeld();
 
-  const [open, setOpen] = useState<boolean>(() => (mountedBefore ? readPersistedSidebarOpen() : true));
+  return (
+    <div className="flex flex-col gap-px shrink-0 px-[8px] pt-[8px]">
+      <div
+        className={sidebarNavItemClass + " rail-row"}
+        id="navNewChat"
+        onClick={() => onNewChat()}
+        onMouseEnter={() => newChatIconRef.current?.startAnimation?.()}
+        onMouseLeave={() => newChatIconRef.current?.stopAnimation?.()}
+        role="button"
+        tabIndex={0}
+        onKeyDown={activateOnKey(onNewChat)}
+        data-tip-keys={newChatKeys}
+      >
+        <span
+          className="flex size-[22.4px] shrink-0 -mx-[3.2px] items-center
+            justify-center rounded-full bg-[color:var(--new-chat-chip)]
+            text-nav-color transition-colors duration-150 ease-out
+            group-hover:bg-[color:var(--new-chat-chip-hover)]
+            group-hover:[transform:scale(1.1)]
+            group-active:bg-text-primary
+            group-active:[transform:scale(0.98)]
+            [transition:transform_0.3s_cubic-bezier(0.165,0.85,0.45,1),background_0.15s_ease,color_0.15s_ease]
+            group-hover:text-nav-color-hover"
+        >
+          <PlusIcon ref={newChatIconRef} size={16} />
+        </span>
+        <span className="sidebar-nav-text flex min-w-0 flex-1 items-center gap-[8px]">
+          <span className={sidebarNavLabelClass}>{t("nav.new_chat")}</span>
+          {newChatKeys ? (
+            <span
+              aria-hidden="true"
+              className={
+                "ml-auto shrink-0 text-fs-xs text-text-muted transition-opacity duration-150 " +
+                (modHeld ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100")
+              }
+            >
+              {newChatKeys}
+            </span>
+          ) : null}
+        </span>
+      </div>
+      <div
+        className={sidebarNavItemClass + " rail-row"}
+        id="navSearch"
+        onClick={() => openCommandPalette()}
+        onMouseEnter={() => searchIconRef.current?.startAnimation?.()}
+        onMouseLeave={() => searchIconRef.current?.stopAnimation?.()}
+        role="button"
+        tabIndex={0}
+        onKeyDown={activateOnKey(openCommandPalette)}
+        aria-label={text("Search", "搜索")}
+        data-tip-keys={searchKeys}
+      >
+        <span className={sidebarNavIconClass}>
+          <SearchIcon ref={searchIconRef} size={20} aria-hidden="true" />
+        </span>
+        <span className="sidebar-nav-text flex min-w-0 flex-1 items-center gap-[8px]">
+          <span className={sidebarNavLabelClass}>{text("Search", "搜索")}</span>
+          {searchKeys ? (
+            <span
+              aria-hidden="true"
+              className={
+                "ml-auto shrink-0 text-fs-xs text-text-muted transition-opacity duration-150 " +
+                (modHeld ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100")
+              }
+            >
+              {searchKeys}
+            </span>
+          ) : null}
+        </span>
+      </div>
+    </div>
+  );
+});
+
+/** Pinned / favorite entries section: kept in a memoized leaf so loading
+ *  functions or applications in `useWindowGlobals()` only re-renders this
+ *  section, never the whole `<Sidebar />`. */
+const SidebarPinnedSection = memo(function SidebarPinnedSection() {
+  const { t } = useTranslation();
+  const [favCollapsed, setFavCollapsed] = useState(false);
+  const { availableFunctions, programsMeta, appRows = [] } = useWindowGlobals();
+  const hasFavorites = hasPinnedEntries(
+    programsMeta?.favorites,
+    availableFunctions || [],
+    appRows,
+  );
+  if (!hasFavorites) return null;
+
+  return (
+    <SidebarSection
+      id="favSection"
+      title={t("sidebar.favorite_functions")}
+      collapsed={favCollapsed}
+      onToggle={() => setFavCollapsed((v) => !v)}
+      // px-[8px] on the SECTION (not just the list) so the header
+      // label lands at the same 16px indent as the Recents section
+      // headers below — those sit inside #convList's px-[8px] AND
+      // their own SectionHeader px-[8px] (8+8). Without it the fav
+      // header was 8px too far left of "Today" / "Yesterday".
+      // No vertical padding: the SectionHeader's own top padding is
+      // the one separator, so every label sits 16px below whatever
+      // precedes it.
+      className="rail-open-only rail-open-width px-[8px]"
+    >
+      <div id="favList" className="flex flex-col gap-px">
+        <FavoritesList />
+      </div>
+    </SidebarSection>
+  );
+});
+
+export const Sidebar = memo(function Sidebar() {
+  const { text } = useTranslation();
+
+  const [open, setOpen] = useState<boolean>(readPersistedSidebarOpen);
   const openRef = useRef(open);
   openRef.current = open;
   // The phone layout's header button, scrim and edge swipe open and close
@@ -131,24 +259,16 @@ export const Sidebar = memo(function Sidebar() {
     storageKey: "openprogram.left-sidebar-width",
     maxWindowShare: 0.3,
   });
-  const [favCollapsed, setFavCollapsed] = useState(false);
   // 下面滚动区一旦向下滚动就为 true —— 驱动固定 New chat 行底部的
   // 分隔线（Claude 风格）。
   const [navScrolled, setNavScrolled] = useState(false);
   const toggleIconRef = useRef<AnimatedNavIconHandle>(null);
   const toggleOpenIconRef = useRef<AnimatedNavIconHandle>(null);
-  const newChatIconRef = useRef<AnimatedNavIconHandle>(null);
   const navScrollerRef = useRef<HTMLDivElement>(null);
   const navSpacerRef = useRef<HTMLDivElement>(null);
   const navLinksRef = useRef<HTMLDivElement>(null);
   useStableScrollEnd(navScrollerRef, navSpacerRef);
   useNavLinksReturn(open, closedSettled, navScrollerRef, navLinksRef);
-
-  const { availableFunctions, programsMeta } = useWindowGlobals();
-  const favSet = new Set(programsMeta.favorites || []);
-  const hasFavorites = (availableFunctions || []).some((f) =>
-    favSet.has(f.name),
-  );
 
   // 挂载时从 localStorage 同步。必须在首次绘制前（useLayoutEffect）：
   // useEffect 在绘制后才跑，收起状态刷新页面会先画一帧展开、再播
@@ -157,7 +277,7 @@ export const Sidebar = memo(function Sidebar() {
   useLayoutEffect(() => {
     mountedBefore = true;
     const persisted = readPersistedSidebarOpen();
-    setOpen(persisted);
+    if (persisted !== openRef.current) setOpen(persisted);
     runtimeState.sidebarOpen = persisted;
   }, []);
   // 水合前由 layout.tsx 内联脚本打上的强制收起属性，要等 DOM 上的
@@ -320,33 +440,7 @@ export const Sidebar = memo(function Sidebar() {
           自身无底 padding——不占任何额外空白。滚动时的空白+分隔线由一个
           绝对定位浮层盖上（见下方 navScrolled 浮层），与本块无关、不占
           布局、默认不存在。 */}
-      <div className="flex flex-col gap-px shrink-0 px-[8px] pt-[8px]">
-        <div
-          className={sidebarNavItemClass + " rail-row"}
-          id="navNewChat"
-          onClick={() => newChat()}
-          onMouseEnter={() => newChatIconRef.current?.startAnimation?.()}
-          onMouseLeave={() => newChatIconRef.current?.stopAnimation?.()}
-          role="button"
-          tabIndex={0}
-          onKeyDown={activateOnKey(newChat)}
-        >
-          <span
-            className="flex size-[22.4px] shrink-0 -mx-[3.2px] items-center
-              justify-center rounded-full bg-[color:var(--new-chat-chip)]
-              text-nav-color transition-colors duration-150 ease-out
-              group-hover:bg-[color:var(--new-chat-chip-hover)]
-              group-hover:[transform:scale(1.1)]
-              group-active:bg-text-primary
-              group-active:[transform:scale(0.98)]
-              [transition:transform_0.3s_cubic-bezier(0.165,0.85,0.45,1),background_0.15s_ease,color_0.15s_ease]
-              group-hover:text-nav-color-hover"
-          >
-            <PlusIcon ref={newChatIconRef} size={16} />
-          </span>
-          <span className={sidebarNavLabelClass}>{t("nav.new_chat")}</span>
-        </div>
-      </div>
+      <SidebarTopActions onNewChat={newChat} />
 
       {/* New chat 以下（导航链接 + 收藏 + 会话列表）一起滚动。滚动区外
           包一层 relative 容器，用来锚定「滚动时才出现的浮层」。 */}
@@ -385,27 +479,7 @@ export const Sidebar = memo(function Sidebar() {
           {/* Favorite functions — only when at least one favourite exists.
           Like the conversation list below it, it stays mounted while the
           sidebar is collapsed, at the open width, faded out. */}
-          {hasFavorites && (
-            <SidebarSection
-              id="favSection"
-              title={t("sidebar.favorite_functions")}
-              collapsed={favCollapsed}
-              onToggle={() => setFavCollapsed((v) => !v)}
-              // px-[8px] on the SECTION (not just the list) so the header
-              // label lands at the same 16px indent as the Recents section
-              // headers below — those sit inside #convList's px-[8px] AND
-              // their own SectionHeader px-[8px] (8+8). Without it the fav
-              // header was 8px too far left of "Today" / "Yesterday".
-              // No vertical padding: the SectionHeader's own top padding is
-              // the one separator, so every label sits 16px below whatever
-              // precedes it.
-              className="rail-open-only rail-open-width px-[8px]"
-            >
-              <div id="favList" className="flex flex-col gap-px">
-                <FavoritesList />
-              </div>
-            </SidebarSection>
-          )}
+          <SidebarPinnedSection />
 
           {/* The conversation list — classic Recents (date buckets by
               default; State / Flat via the filter's Group-by row), or the

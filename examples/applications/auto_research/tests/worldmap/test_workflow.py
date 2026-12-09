@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 from auto_research.tasks.worldmap import argmap, argument_map
 from auto_research.tasks.worldmap import workflow as wf

@@ -130,7 +130,7 @@ def summary(amap: dict) -> str:
 def known_projects() -> list[tuple[str, str]]:
     """(name, path) of the projects OpenProgram knows; none when it cannot be read."""
     try:
-        from openprogram.state.store.project.project_store import list_projects
+        from openprogram.programs.host_api import list_projects
         return [(p.name, p.path) for p in list_projects() if getattr(p, "path", "")]
     except Exception:  # noqa: BLE001  not inside OpenProgram, or its store cannot be read
         return []

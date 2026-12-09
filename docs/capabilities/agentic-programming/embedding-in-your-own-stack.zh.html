@@ -1,25 +1,26 @@
 <title>用 OpenProgram SDK 开发软件</title>
-<meta name="description" content="在独立 Python 软件和 CLI 中嵌入 Agent、Context、Runtime、工具与 Worker 客户端。">
+<meta name="description" content="在独立 Python 软件和 CLI 中嵌入 Agent、Context、App、JsonSchemaOutput、run_scope 与 MCP 工具。">
 <h1>用 OpenProgram SDK 开发软件</h1>
 <p>可以把 <code translate="no">openprogram</code> 当作普通 Python 库放进任何 Web 后端、CLI、桌面服务或脚本。库调用不会启动 Web UI 或终端 UI，也不会改动已安装的 OpenProgram 产品。</p>
 
-<h2>统一的公共导出</h2>
+<h2>主写法公共导出</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">导入</th><th scope="col">用途</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">from openprogram import Agent, Context, Runtime, create_runtime</code></th><td>进程内模型调用、显式上下文块与 Provider 解析</td></tr>
+<tr><th scope="row"><code translate="no">from openprogram import Agent, Context, App</code></th><td>进程内模型调用、显式上下文块与单源定义的 CLI + MCP 应用</td></tr>
 <tr><th scope="row"><code translate="no">from openprogram import JsonSchemaOutput, StructuredOutputError, LLMError</code></th><td>校验后的 JSON Schema 输出与结构化传输/校验错误</td></tr>
-<tr><th scope="row"><code translate="no">from openprogram import CancelledError, check_cancelled, step, script_roles</code></th><td>协作式取消、步骤辅助（在 Worker/Program 运行中会记录检查点；在独立脚本里直接执行函数、不落盘）与确定性角色脚本测试</td></tr>
+<tr><th scope="row"><code translate="no">from openprogram import CancelledError, check_cancelled, run_scope, script_roles</code></th><td>协作式取消、Runtime/Trace 作用域复用与不依赖网络的确定性测试</td></tr>
+<tr><th scope="row"><code translate="no">from openprogram.mcp import connect, connect_async</code></th><td>在独立脚本中连接 <code translate="no">mcp_servers.json</code> 已配置的 MCP 服务器</td></tr>
 <tr><th scope="row"><code translate="no">from openprogram.interfaces.sdk import OpenProgram, AsyncOpenProgram</code></th><td>跨进程驱动运行中的 OpenProgram Worker 的客户端</td></tr>
 </tbody>
 </table>
 
-<h2>自动复用本机配置好的模型，或传入自定义模型</h2>
-<p>直接调用 <code translate="no">Agent</code> 或使用 <code translate="no">create_runtime()</code>，无需启动 Worker 即可复用 <code translate="no">~/.openprogram</code> 下已配置的 Provider、API Key 和登录态。独立嵌入调用<strong>默认不授予工具</strong>（<code translate="no">tools=[]</code> / 无默认工具集），除非你显式传入 <code translate="no">tools=[...]</code>，或主动指定 <code translate="no">toolset="default"</code> / <code translate="no">toolset="full"</code>。</p>
-<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, JsonSchemaOutput, create_runtime
+<h2>核心主写法：<code translate="no">Agent</code>、<code translate="no">Context</code> 与 <code translate="no">JsonSchemaOutput</code></h2>
+<p>用 <code translate="no">Agent(instructions=..., tools=[...])</code> 定义可复用角色，用 <code translate="no">Context(...)</code> 传入结构化上下文，用 <code translate="no">role.choose(...)</code> 做分支选择。独立调用 <code translate="no">Agent</code> 会自动复用 <code translate="no">~/.openprogram</code> 下已配置的 Provider 与凭据，且<strong>默认不授予工具</strong>（<code translate="no">tools=[]</code>），除非你显式传入 <code translate="no">tools=[...]</code>，或主动指定 <code translate="no">toolset="default"</code> / <code translate="no">toolset="full"</code>。</p>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, JsonSchemaOutput
 
-runtime = create_runtime()  # 复用 ~/.openprogram 的 Provider 与凭据
-analyst = Agent(instructions="Extract structured action items.", runtime=runtime)
+triage = Agent(instructions="Classify support requests concisely.", tools=[])
+analyst = Agent(instructions="Extract structured action items.", tools=[])
 
 schema = JsonSchemaOutput(
     name="summary",
@@ -29,21 +30,27 @@ schema = JsonSchemaOutput(
         "required": ["items"],
         "additionalProperties": False,
     },
+    fallback="prompt",
 )
 
-try:
+notes = "Ship the CLI by Friday and add smoke tests."
+kind = triage.choose(notes, {"action": "Contains action items", "fyi": "Informational only"})
+if kind == "action":
     result = analyst(
         "List the action items.",
-        context=Context({"notes": "Ship the CLI by Friday and add smoke tests."}),
+        context=Context({"notes": notes}),
         response_format=schema,
-    )
-finally:
-    runtime.close()</code></pre>
-<p class="note">如果要接入自己的模型客户端或离线测试桩，可以给 <code translate="no">Runtime(call=my_model_call, model="host-model")</code> 传入 <code translate="no">call=</code> 回调。由你的宿主代码负责创建并关闭该 <code translate="no">Runtime</code>。</p>
+    )</code></pre>
+<p><strong>结构化输出 <code translate="no">fallback=</code> 参数</strong>：用于控制 <code translate="no">JsonSchemaOutput</code> 在不支持原生结构化输出的 Provider 上的行为：</p>
+<ul>
+<li><code translate="no">fallback="auto"</code>（默认）：支持时走原生结构化输出或已验证的隐藏严格工具路径；在缺乏原生结构化输出验证的 Provider/模型（例如部分 OpenAI 兼容自定义端点或 MiniMax）上<strong>严格失败</strong>并抛出 <code translate="no">StructuredOutputUnsupportedError</code>（<code translate="no">StructuredOutputError</code> 的子类）。</li>
+<li><code translate="no">fallback="prompt"</code>：回退到提示词中的 JSON Schema 约束配合本地校验与重试，使软件可跨任意已配置 Provider 稳定运行。</li>
+<li><code translate="no">fallback="none"</code>：仅允许原生结构化输出。</li>
+</ul>
 
-<h2>直接传普通 Python 函数作工具、流式回调与测试</h2>
-<p>可以直接把同步或 <code translate="no">async</code> Python 函数放进 <code translate="no">tools=[...]</code>。参数类型注解和 docstring 会自动转成 JSON Schema，且依然经过 OpenProgram 的策略链（<code translate="no">tools_deny</code>、<code translate="no">tools_allow</code>）。在单次调用或 <code translate="no">Agent</code> 上传入 <code translate="no">on_stream=</code> 即可与 <code translate="no">runtime.on_stream</code> 叠加调用，实时接收文本和工具事件，且不会修改共享的 <code translate="no">Runtime</code>。</p>
-<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, script_roles
+<h2>工具、流式输出与独立调用权限规则</h2>
+<p>把同步或 <code translate="no">async</code> 普通 Python 函数放进 <code translate="no">tools=[...]</code> 即可作为工具。参数类型注解和 docstring 会自动转为 JSON Schema。将 <code translate="no">on_stream=</code> 传给 <code translate="no">Agent</code> 即可持续接收文本增量和工具事件：</p>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent
 
 def lookup_ticket(ticket_id: str) -&gt; dict[str, str]:
     """Read ticket status by ID.
@@ -53,58 +60,81 @@ def lookup_ticket(ticket_id: str) -&gt; dict[str, str]:
     """
     return {"id": ticket_id, "status": "open"}
 
-helper = Agent(instructions="Answer using ticket data.", tools=[lookup_ticket])
-reply = helper(
-    "Check ticket T-42",
-    on_stream=lambda event: print(event.get("text", ""), end="") if event.get("type") == "text" else None,
-)
+def on_event(event: dict) -&gt; None:
+    if event.get("type") == "text":
+        print(event.get("text", ""), end="", flush=True)
 
-# 不依赖网络的确定性单元测试：
+helper = Agent(
+    instructions="Answer using ticket data.",
+    tools=[lookup_ticket],
+    on_stream=on_event,
+)
+reply = helper("Check ticket T-42")</code></pre>
+<p>独立进程中的权限规则取决于工具来源：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">工具来源</th><th scope="col">独立调用权限行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">调用方传入的普通 Python 函数（<code translate="no">tools=[fn]</code>）</th><td>直接执行，不弹审批确认（显式配置的 <code translate="no">tools_deny</code> 仍会拒绝）</td></tr>
+<tr><th scope="row">内置工具与 MCP 工具（<code translate="no">toolset=...</code> 或 <code translate="no">connect(...)</code>）</th><td>照常走审批策略；在无分类器模型的独立 <code translate="no">auto</code> 模式下默认被拦下</td></tr>
+<tr><th scope="row">显式信任的 MCP 工具（<code translate="no">connect(..., allow=[...])</code>）</th><td>通过 <code translate="no">allow=["server__tool"]</code> 或 <code translate="no">allow=True</code> 仅对本次 <code translate="no">connect</code> 连接作用域放行（<code translate="no">tools_deny</code> 仍优先于 <code translate="no">allow</code>）</td></tr>
+</tbody>
+</table>
+
+<h2>不依赖网络的测试</h2>
+<p>验证独立 Agent 和 CLI 时，请优先使用离线确定性测试，避免在烟雾测试中发起慢速的真实 LLM 请求。可以用 <code translate="no">script_roles</code> 预置角色回复并断言收到的提示词，或向 <code translate="no">Runtime(call=...)</code> 传入离线桩函数：</p>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, Runtime, script_roles
+
 writer = Agent(instructions="Summarize concisely.", tools=[])
+
+# 1. 脚本化确定性测试（支持字符串、对应 JsonSchemaOutput 的字典或可调用对象）
 with script_roles({writer: ["One-line summary"]}) as calls:
     assert writer("Summarize", context=Context({"draft": "Full text"})) == "One-line summary"
-assert "Full text" in calls[writer][0].text</code></pre>
+assert "Full text" in calls[writer][0].text
 
-<h2>持久化追踪与嵌入完整的 Worker Agent</h2>
-<p>默认情况下，未绑定 store 的独立调用只使用临时内存/临时目录记录。如果要在你的应用目录里保留完整的 DAG 调用链，请显式绑定 <code translate="no">SessionStore</code> 和 <code translate="no">SessionNodeWriter</code>。当软件需要一个带文件、Shell、浏览器和记忆工具的完整自治 Agent 时，请通过 <code translate="no">openprogram.interfaces.sdk</code> 驱动 Worker，而不是把 Worker 状态混进进程内调用。</p>
-<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context
-from openprogram.interfaces.sdk import OpenProgram
-from openprogram.state.store import SessionNodeWriter, SessionStore, session_scope
-
-# 1. 显式进程内追踪持久化
-store = SessionStore(root_path="/var/lib/myapp/sessions")
-store.create_session("research", agent_id="main")
-researcher = Agent(instructions="Analyze project notes.", tools=[])
+# 2. 自定义离线 Runtime 回调
+rt = Runtime(call=lambda content, model="test", response_format=None: "stub reply", model="test")
 try:
-    with session_scope(store, "research"):
-        first = researcher("List the project requirements.")
-        second = researcher("Review the requirements.", context=Context({"previous": first}))
+    assert Agent(instructions="Test", runtime=rt, tools=[])("hi") == "stub reply"
 finally:
-    store.close()
+    rt.close()</code></pre>
 
-# 2. 通过 Worker 客户端嵌入完整自治 Agent
+<h2>用 <code translate="no">run_scope</code> 复用 Runtime 与落盘 Trace</h2>
+<p>用 <code translate="no">run_scope</code> 包裹多步流程，可在多次调用间共享同一个 <code translate="no">Runtime</code>，并可选将 DAG Trace 落盘到指定目录。需要完整自治的 Worker Agent（带内置文件、Shell、浏览器和记忆工具）时，请使用 <code translate="no">openprogram.interfaces.sdk</code> 中的 <code translate="no">OpenProgram</code>。</p>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, run_scope
+from openprogram.interfaces.sdk import OpenProgram
+
+researcher = Agent(instructions="Analyze project notes.", tools=[])
+
+with run_scope(trace_dir="./traces") as scope:
+    first = researcher("List the project requirements.")
+    second = researcher("Review the requirements.", context=Context({"previous": first}))
+print("Trace saved under:", scope.trace_path)
+
+# 或跨进程驱动 Worker Agent：
 with OpenProgram() as client:
     turn = client.session().run("Inspect README.md and summarize the CLI.")
     print(turn.text)</code></pre>
 
-<h2>同时提供 CLI，并按场景选择交付形态</h2>
-<p>用这套 SDK 开发独立软件（例如 FastAPI 后端配合标准 Web 前端）时，建议顺手为同一套业务逻辑提供干净的 CLI 入口，这样人和 Agent 都能调用同一套能力。只在确实需要宿主容器能力时，才使用 OpenProgram 宿主封装：</p>
+<h2>把软件暴露给 Agent</h2>
+<p>用 <code translate="no">from openprogram import App</code> 和 <code translate="no">@app.command</code> 写一次 Python 函数，即可同时生成易读的 CLI（支持 <code translate="no">--list</code>、<code translate="no">--json</code>、<code translate="no">schema</code> 和 <code translate="no">render=</code>）和 stdio MCP 服务器（<code translate="no">serve-mcp</code>），OpenProgram 会通过 <code translate="no">anthropic/searchHint</code> 自动发现它们。完整用法与 <code translate="no">connect</code> 见<a href="software-as-tools.zh.html">软件即工具</a>。</p>
 <table class="stack">
 <thead><tr><th scope="col">形态</th><th scope="col">最适合</th><th scope="col">权衡</th></tr></thead>
 <tbody>
-<tr><th scope="row">独立 SDK 软件（+ CLI）</th><td>用常规 Web/桌面/CLI 技术栈构建完整软件，把 <code translate="no">openprogram</code> 作为内嵌 AI 引擎</td><td>服务端、UI 构建和进程生命周期归软件自己；提供 CLI 后任何 Agent 都能直接调用</td></tr>
+<tr><th scope="row">独立 SDK 软件（+ <code translate="no">App</code> CLI/MCP）</th><td>用常规 Web/桌面/CLI 技术栈构建完整软件，把 <code translate="no">openprogram</code> 作为内嵌 AI 引擎</td><td>服务端、UI 构建和进程生命周期归软件自己；人与 Agent 都可通过 CLI 或 <code translate="no">serve-mcp</code> 调用</td></tr>
 <tr><th scope="row">宿主内嵌 Application（<code translate="no">application.json</code>）</th><td>需要 OpenProgram 沙箱 iframe 标签页、凭据隔离或宿主能力（<code translate="no">audio.record</code>、<code translate="no">speech</code>、项目绑定）的软件</td><td>运行在宿主桥接与 manifest 能力/runner 规则之下</td></tr>
 <tr><th scope="row">无界面 Workflow 包</th><td>放在 <code translate="no">~/.openprogram/programs/</code> 下直接作为 Agent 工具的可复用 Python 函数</td><td>没有自定义界面；通过 <code translate="no">openprogram programs check</code> 校验并提交</td></tr>
 </tbody>
 </table>
 
-<h2>宿主钩子</h2>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">钩子</th><th scope="col">位置</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">set_cancellation_check</code>、<code translate="no">CancelledError</code>、<code translate="no">check_cancelled</code></th><td><code translate="no">openprogram.host.cancellation</code>（<code translate="no">CancelledError</code> 和 <code translate="no">check_cancelled</code> 也可直接从 <code translate="no">openprogram</code> 导入）</td></tr>
-<tr><th scope="row"><code translate="no">set_session_id_provider</code>（问题路由）</th><td><code translate="no">openprogram.runtime.agent.scopes.state</code></td></tr>
-</tbody>
-</table>
+<h2>高级用法</h2>
+<details>
+<summary>手动管理 Runtime、单次调用覆盖、继承 <code translate="no">Agent</code> 与协作式取消</summary>
+<ul>
+<li><strong>手动管理 <code translate="no">Runtime</code></strong>：调用 <code translate="no">rt = create_runtime()</code>（或 <code translate="no">Runtime(call=...)</code>）并传给 <code translate="no">Agent(..., runtime=rt)</code>；不用 <code translate="no">run_scope</code> 时在 <code translate="no">finally</code> 中调用 <code translate="no">rt.close()</code>。</li>
+<li><strong>单次调用覆盖</strong>：在某次调用中传入 <code translate="no">model=</code>、<code translate="no">on_stream=</code> 或 <code translate="no">tools=</code>（如 <code translate="no">agent(prompt, on_stream=...)</code>）可临时覆盖实例级配置。</li>
+<li><strong>协作式取消</strong>：从 <code translate="no">openprogram</code> 导入 <code translate="no">CancelledError, check_cancelled</code>，在循环中调用 <code translate="no">check_cancelled()</code>。</li>
+<li><strong>继承 <code translate="no">Agent</code> 与持久步骤 <code translate="no">step</code></strong>：关于 <code translate="no">method_options</code> 和 <code translate="no">step()</code> 的细节见 <a href="../../reference/api/agent.zh.html">Agent 与 Context API</a>。</li>
+</ul>
+</details>
 <p class="note">导入与隔离检查：<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/component/runtime/test_standalone_embed.py"><code translate="no">test_standalone_embed.py</code></a>。</p>
-<p class="next"><a href="../../interfaces/sdk.zh.html">Worker 客户端 SDK</a> · <a href="../../reference/api/runtime.zh.html">Runtime</a> · <a href="../../reference/api/agent.zh.html">Agent 与 Context API</a> · <a href="writing-functions/agent.zh.html">Agent 调用与方法</a></p>
+<p class="next"><a href="software-as-tools.zh.html">软件即工具</a> · <a href="../../interfaces/sdk.zh.html">Worker 客户端 SDK</a> · <a href="../../reference/api/runtime.zh.html">Runtime</a> · <a href="../../reference/api/agent.zh.html">Agent 与 Context API</a></p>

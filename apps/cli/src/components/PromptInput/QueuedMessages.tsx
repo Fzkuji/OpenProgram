@@ -21,12 +21,24 @@ export const QueuedMessages: React.FC<{
         const { line, more } = previewLine(q.text);
         const active = selected === i;
         return (
-          <Box key={q.id}>
-            <Text color={active ? colors.accent : colors.border}>{active ? '› ' : '↳ '}</Text>
-            <Text color={active ? colors.text : colors.muted} bold={active} wrap="truncate-end">
-              {line || ' '}
-            </Text>
-            {more > 0 ? <Text color={colors.border}>{` +${more} line${more === 1 ? '' : 's'}`}</Text> : null}
+          <Box key={q.id} backgroundColor={active ? colors.surface.selectionBg : undefined}>
+            <Box flexShrink={0}>
+              <Text color={active ? colors.accent : colors.border} backgroundColor={active ? colors.surface.selectionBg : undefined}>
+                {active ? '› ' : '↳ '}
+              </Text>
+            </Box>
+            <Box flexShrink={1}>
+              <Text color={active ? colors.text : colors.muted} backgroundColor={active ? colors.surface.selectionBg : undefined} bold={active} wrap="truncate-end">
+                {line || ' '}
+              </Text>
+            </Box>
+            {more > 0 ? (
+              <Box flexShrink={0}>
+                <Text color={colors.border} backgroundColor={active ? colors.surface.selectionBg : undefined}>
+                  {` +${more} line${more === 1 ? '' : 's'}`}
+                </Text>
+              </Box>
+            ) : null}
           </Box>
         );
       })}

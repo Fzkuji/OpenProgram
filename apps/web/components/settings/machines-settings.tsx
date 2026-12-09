@@ -199,7 +199,7 @@ export function MachinesSettings() {
           title={text("Devices", "设备列表")}
           action={<Button onClick={() => setAdding(true)}>{text("Add device", "添加设备")}</Button>}
         />
-        <div className={styles.card}>
+        <div className={`${styles.card} min-w-0`}>
           {!loaded ? <div className={styles.row} aria-hidden="true" /> : null}
           {loaded ? items.map((machine) => {
             const local = machine.id === LOCAL_ID;

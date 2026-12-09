@@ -1,15 +1,14 @@
 <title>Software as tools: one definition for CLI and MCP</title>
 <meta name="description" content="Expose Python functions with @app.command to generate an argparse CLI, JSON Schema, and a stdio MCP server that OpenProgram discovers via deferred loading.">
 <h1>Software as tools: one definition for CLI and MCP</h1>
-<p>With <code translate="no">openprogram.interfaces.sdk.App</code>, you write ordinary typed Python functions once and get both a command-line interface for people and a stdio MCP server for Agents. Both surfaces derive their argument parsing and <code translate="no">inputSchema</code> from the same schema generator, so flags, types, descriptions and validation never drift.</p>
+<p>With <code translate="no">from openprogram import App</code>, you write ordinary typed Python functions once and get both a command-line interface for people and a stdio MCP server for Agents. Both surfaces derive their argument parsing and <code translate="no">inputSchema</code> from the same schema generator, so flags, types, descriptions and validation never drift.</p>
 
 <h2>Define commands once with <code translate="no">@app.command</code></h2>
 <p>Create an <code translate="no">App</code> instance and decorate each Python function with <code translate="no">@app.command</code>. Parameter types and Google-style <code translate="no">Args:</code> docstrings become CLI flags and MCP tool schemas automatically. Inside a command, <code translate="no">Agent(...)</code> receives <strong>no tools by default</strong> (<code translate="no">tools=[]</code>); pass <code translate="no">tools=[...]</code> or <code translate="no">toolset="default"</code> / <code translate="no">toolset="full"</code> explicitly if the inner model call needs tools.</p>
 <pre translate="no" tabindex="0"><code>from pathlib import Path
 from typing import Any
 
-from openprogram import Agent, Context, JsonSchemaOutput, check_cancelled
-from openprogram.interfaces.sdk import App
+from openprogram import Agent, App, Context, JsonSchemaOutput, check_cancelled
 
 SUMMARY_SCHEMA = JsonSchemaOutput(
     name="paper_summary",
@@ -22,12 +21,13 @@ SUMMARY_SCHEMA = JsonSchemaOutput(
         "required": ["summary", "key_points"],
         "additionalProperties": False,
     },
+    fallback="prompt",
 )
 
 writer = Agent(instructions="Summarize documents concisely.", tools=[])
 app = App("paper_tools", description="Summarize documents and count keywords.")
 
-@app.command
+@app.command(render=lambda res: f"{res['summary']}\n- " + "\n- ".join(res["key_points"]))
 def summarize(path: str, max_words: int = 120) -&gt; dict[str, Any]:
     """Summarize a local text or markdown document.
 
@@ -61,7 +61,7 @@ def keyword_stats(path: str, keywords: list[str], case_sensitive: bool = False) 
 if __name__ == "__main__":
     app.run()</code></pre>
 
-<h2>CLI usage, <code translate="no">--list</code>, <code translate="no">schema</code> and <code translate="no">--json</code></h2>
+<h2>CLI usage, human formatting, <code translate="no">schema</code> and <code translate="no">--json</code></h2>
 <p>Every <code translate="no">App</code> provides subcommands for each registered function plus built-in inspection commands using Python's standard-library <code translate="no">argparse</code>:</p>
 <table class="stack">
 <thead><tr><th scope="col">Invocation</th><th scope="col">Behavior</th></tr></thead>
@@ -72,26 +72,77 @@ if __name__ == "__main__":
 <tr><th scope="row"><code translate="no">python -m my_tool.app serve-mcp</code></th><td>Start a stdio MCP server exposing all commands</td></tr>
 </tbody>
 </table>
-<p>CLI flags mirror Python parameter types directly from the shared JSON Schema:</p>
+<p>CLI flags and human formatting rules:</p>
 <ul>
 <li><code translate="no">bool</code> generates <code translate="no">--flag</code> / <code translate="no">--no-flag</code> (<code translate="no">BooleanOptionalAction</code>).</li>
 <li><code translate="no">list[T]</code> accepts repeatable flags (<code translate="no">--keywords a --keywords b</code>), multiple values (<code translate="no">--keywords a b</code>), or a JSON array string (<code translate="no">--keywords '["a", "b"]'</code>).</li>
 <li><code translate="no">Literal[...]</code> validates allowed choices; <code translate="no">Optional[T]</code> accepts <code translate="no">null</code> or uses the default when omitted.</li>
 <li>Complex objects and unions accept JSON strings and fail with a non-zero exit code and usage message on invalid input.</li>
+<li><strong>Human CLI rendering</strong>: pass <code translate="no">render=fn</code> to <code translate="no">@app.command(render=fn)</code> or <code translate="no">app.add_command(..., render=fn)</code> to format human CLI output (<code translate="no">fn(result) -&gt; str</code>). Without <code translate="no">render=</code>, a non-empty <code translate="no">list</code> of <code translate="no">dict</code>s prints as an aligned table. Neither <code translate="no">render=</code> nor table formatting affects <code translate="no">--json</code> output or MCP tool responses.</li>
 </ul>
+
+<h2><code translate="no">App</code> methods and offline testing quick reference</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Member</th><th scope="col">Signature / Role</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">App(name, description="", *, version="0.1.0")</code></th><td>Top-level export (<code translate="no">from openprogram import App</code>; <code translate="no">openprogram.interfaces.sdk.App</code> kept as alias)</td></tr>
+<tr><th scope="row"><code translate="no">@app.command(render=...)</code> / <code translate="no">app.add_command(fn, *, name=None, description=None, search_hint=None, always_load=False, render=None)</code></th><td>Register a CLI subcommand and MCP tool from one typed Python function</td></tr>
+<tr><th scope="row"><code translate="no">app.main(argv=None, *, stdout=None, stderr=None) -&gt; int</code></th><td>Run CLI parsing/dispatch and return an exit code (ideal for unit tests without spawning subprocesses)</td></tr>
+<tr><th scope="row"><code translate="no">app.run(argv=None) -&gt; None</code></th><td>Execute <code translate="no">app.main(argv)</code> and raise <code translate="no">SystemExit</code></td></tr>
+<tr><th scope="row"><code translate="no">app.schema(command_name=None) -&gt; dict</code></th><td>Return the JSON Schema descriptor for all commands or one command</td></tr>
+<tr><th scope="row"><code translate="no">app.call(name, arguments=None) -&gt; Any</code></th><td>Invoke a registered command synchronously by name in Python</td></tr>
+<tr><th scope="row"><code translate="no">app.serve_mcp() -&gt; int</code></th><td>Run the stdio MCP server loop synchronously (also invoked by <code translate="no">serve-mcp</code>)</td></tr>
+</tbody>
+</table>
 
 <h2>Register with OpenProgram via <code translate="no">serve-mcp</code></h2>
 <p>Expose the app to OpenProgram Agents with one command using <code translate="no">openprogram mcp add</code>:</p>
 <pre translate="no" tabindex="0"><code>openprogram mcp add paper_tools -- python -m examples.sdk_app.app serve-mcp</code></pre>
 <p>OpenProgram spawns the stdio server from <code translate="no">mcp_servers.json</code> and registers each command as <code translate="no">&lt;server&gt;__&lt;command&gt;</code> (for example <code translate="no">paper_tools__summarize</code>) in the deferred tool catalog. The first sentence of each command's docstring is written to <code translate="no">_meta["anthropic/searchHint"]</code> so <code translate="no">tool_search</code> matches it by keyword. When a command returns a <code translate="no">dict</code>, the MCP server returns both formatted JSON text and <code translate="no">structuredContent</code>.</p>
 
-<h2>Cooperative cancellation and tests</h2>
-<p>Call <code translate="no">check_cancelled()</code> from <code translate="no">openprogram</code> inside loops or before expensive steps. In CLI mode, pressing <code translate="no">Ctrl-C</code> (<code translate="no">SIGINT</code>) triggers cancellation and exits cleanly with status <code translate="no">130</code>; over MCP, a client cancellation notification cancels the active command through the same hook. Use <code translate="no">script_roles</code> to test commands that invoke <code translate="no">Agent</code> without network calls.</p>
-<pre translate="no" tabindex="0"><code>from openprogram import script_roles
+<h2>Cooperative cancellation and offline tests</h2>
+<p>Import <code translate="no">CancelledError, check_cancelled</code> from <code translate="no">openprogram</code> and call <code translate="no">check_cancelled()</code> inside loops or before expensive steps. In CLI mode, pressing <code translate="no">Ctrl-C</code> (<code translate="no">SIGINT</code>) triggers cancellation and exits cleanly with status <code translate="no">130</code>; over MCP, a client cancellation notification cancels the active command through the same hook. Test <code translate="no">App</code> commands offline using <code translate="no">app.main([...], stdout=..., stderr=...)</code> together with <code translate="no">script_roles</code> or <code translate="no">Runtime(call=...)</code>:</p>
+<pre translate="no" tabindex="0"><code>import io
+import json
+from openprogram import Runtime, script_roles
 from examples.sdk_app.app import app, writer
 
+# 1. Scripted reply via script_roles
+out = io.StringIO()
 with script_roles({writer: [{"summary": "Short summary", "key_points": ["One schema"]}]}):
-    code = app.main(["summarize", "--path", "README.md", "--json"])
-    assert code == 0</code></pre>
+    code = app.main(["summarize", "--path", "README.md", "--json"], stdout=out)
+    assert code == 0
+    assert json.loads(out.getvalue())["summary"] == "Short summary"
+
+# 2. Or inject an offline Runtime(call=...) directly into a scoped run
+from openprogram import run_scope
+rt = Runtime(call=lambda content, model="test", response_format=None: '{"summary": "Stub", "key_points": []}', model="test")
+try:
+    with run_scope(runtime=rt):
+        assert app.main(["summarize", "--path", "README.md", "--json"], stdout=io.StringIO()) == 0
+finally:
+    rt.close()</code></pre>
 <p class="note">See the complete runnable example in <a href="https://github.com/Fzkuji/OpenProgram/tree/main/examples/sdk_app"><code translate="no">examples/sdk_app</code></a>.</p>
+<p class="note">Production-scale example: <a href="https://github.com/Fzkuji/OpenProgram/blob/main/examples/applications/auto_research/cli.py"><code translate="no">examples/applications/auto_research/cli.py</code></a> builds 90 CLI subcommands and MCP tools dynamically from the <code translate="no">auto_research</code> task registry under one <code translate="no">openprogram.App</code> entrypoint.</p>
+
+<h2>Using configured MCP tools in your own scripts</h2>
+<p>To use MCP servers configured in <code translate="no">mcp_servers.json</code> inside a standalone Python script, connect to one or more named servers with <code translate="no">connect</code> (or <code translate="no">connect_async</code> for async code) from <code translate="no">openprogram.mcp</code>. Pass the returned <code translate="no">AgentTool</code> list to <code translate="no">Agent(tools=...)</code>; all connections and stdio subprocesses close when the context exits.</p>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent
+from openprogram.mcp import connect, connect_async
+
+with connect("github", "linear", only=["linear__*", "github__search_issues"], allow=["linear__create_issue"]) as tools:
+    agent = Agent(instructions="File confirmed issues in Linear.", tools=tools)
+    agent("Record this bug in Linear")
+
+# Async scripts use the caller's running event loop:
+async def run():
+    async with connect_async("github", allow=True) as tools:
+        agent = Agent(instructions="Inspect open issues.", tools=tools)
+        return await agent.arun("Summarize open bugs")</code></pre>
+<p>Because MCP tools can act on external services, standalone <code translate="no">connect</code> keeps normal permission gating enabled by default (unlike plain Python functions you pass directly). Grant execution explicitly with <code translate="no">allow</code>:</p>
+<ul>
+<li><code translate="no">allow=None</code> (default): tools are not marked caller-trusted and run through normal permission checks (blocked in standalone <code translate="no">auto</code> mode when no classifier is configured).</li>
+<li><code translate="no">allow=["linear__create_issue", "github__*"]</code>: marks matching namespaced tools (exact names or <code translate="no">fnmatch</code> globs) as caller-trusted in standalone mode.</li>
+<li><code translate="no">allow=True</code>: marks all tools returned by this <code translate="no">connect</code> block as caller-trusted. <code translate="no">Agent(..., tools_deny=[...])</code> still overrides <code translate="no">allow</code>.</li>
+</ul>
 <p class="next"><a href="embedding-in-your-own-stack.html">Build software with the SDK</a> · <a href="../mcp.html">MCP servers</a> · <a href="../../interfaces/sdk.html">Worker Client SDK</a> · <a href="../../reference/api/agent.html">Agent and Context API</a></p>

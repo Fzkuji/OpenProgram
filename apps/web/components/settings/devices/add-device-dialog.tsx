@@ -232,7 +232,7 @@ export function AddDeviceDialog({
               sub={text("A virtual machine, Docker, a remote desktop… describe it.", "虚拟机、Docker、远程桌面……描述一下就行。")}
               onClick={() => setStep("agent")}
             />
-            <button type="button" className="self-start pt-1 text-fs-sm text-text-muted hover:text-foreground" onClick={onManual}>
+            <button type="button" className="self-start pt-1 text-fs-sm text-text-muted hover:text-text-primary" onClick={onManual}>
               {text("Set up by hand", "手动设置")}
             </button>
           </div>

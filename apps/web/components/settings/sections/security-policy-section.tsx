@@ -182,10 +182,19 @@ export function PermissionRulesPanel({
   scope: Scope;
   projectId?: string;
 }) {
-  const { text } = useTranslation();
   const targetId = scope === "global" ? GLOBAL_PROJECT_ID : (projectId || "");
+  return <PermissionRulesPanelInner key={targetId} scope={scope} targetId={targetId} />;
+}
+
+function PermissionRulesPanelInner({
+  scope,
+  targetId,
+}: {
+  scope: Scope;
+  targetId: string;
+}) {
+  const { text } = useTranslation();
   const currentTarget = useRef(targetId);
-  currentTarget.current = targetId;
 
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
@@ -248,12 +257,6 @@ export function PermissionRulesPanel({
   useEffect(() => {
     if (!targetId) return;
     const controller = new AbortController();
-    setRules(EMPTY);
-    setGlobalRules(EMPTY);
-    setDraft({ deny: "", ask: "", allow: "" });
-    setNotice("");
-    setTestResult(null);
-    setTestError("");
 
     const refresh = async () => {
       for (let attempt = 0; !controller.signal.aborted; attempt++) {

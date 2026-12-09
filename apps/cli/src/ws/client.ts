@@ -84,6 +84,15 @@ export type WsRequest =
   | { action: 'detach_session'; channel: string; account_id: string; peer: string }
   | { action: 'get_settings'; session_id?: string }
   | { action: 'set_setting'; key: string; value: unknown }
+  | { action: 'set_sandbox'; session_id: string; sandbox_enabled?: boolean | null; request_id?: string }
+  | { action: 'rename_session'; session_id: string; title?: string }
+  | { action: 'list_projects'; session_id?: string }
+  | { action: 'list_machines' }
+  | { action: 'move_session_to_project'; session_id: string; project_id: string }
+  | { action: 'list_worktrees'; session_id?: string | null; status?: string }
+  | { action: 'merge_worktree'; worktree_id: string; strategy?: string; delete_branch?: boolean; commit_pending?: boolean; message?: string }
+  | { action: 'discard_worktree'; worktree_id: string; force?: boolean; delete_branch?: boolean }
+  | { action: 'keep_worktree'; worktree_id: string }
   | { action: 'sandbox'; session_id?: string }
   | { action: 'compact'; session_id: string }
   | { action: 'operation.cancel'; session_id: string; op_id: string }
@@ -275,6 +284,11 @@ export interface SessionLoadedEnvelope {
   data: {
     id: string;
     messages: Array<{ role: string; content: string; [k: string]: unknown }>;
+    harness?: string;
+    harness_agent?: string;
+    permission_mode?: 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
+    permission_version?: number;
+    external_permission_preset?: string;
     settings?: {
       tools_override?: string[] | null;
       thinking_effort?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | null;
@@ -550,6 +564,13 @@ export type WsEnvelope =
   | { type: 'branch_deleted'; data: { session_id: string; head_msg_id?: string; ok?: boolean;
                                       deleted?: number; new_head?: string | null; error?: string | null } }
   | { type: 'branch_checked_out'; data: { session_id: string; head_msg_id?: string } }
+  | { type: 'projects_list'; data: { projects?: unknown[]; current_project_id?: string | null } }
+  | { type: 'machines'; data: { machines?: Array<Record<string, unknown>> } }
+  | { type: 'worktrees_list'; data: { session_id?: string | null; worktrees?: unknown[] } }
+  | { type: 'merge_worktree_result'; data: { worktree_id?: string; status?: string; merge_sha?: string; error?: string } }
+  | { type: 'discard_worktree_result'; data: { worktree_id?: string; status?: string; error?: string } }
+  | { type: 'keep_worktree_result'; data: { worktree_id?: string; status?: string; error?: string } }
+  | { type: 'session_updated'; data: { id?: string; session_id?: string; title?: string; [k: string]: unknown } }
   | { type: 'pong' };
 
 export type WsListener = (ev: WsEnvelope) => void;

@@ -42,7 +42,7 @@ def summarize(text: str) -&gt; str:
 <thead class="sr"><tr><th scope="col">Idea</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
 <tr><th scope="row">The LLM writes code</th><td>The agent writes functions with ordinary file edits; no dedicated <code translate="no">create()</code> or <code translate="no">fix()</code> is needed. After <code translate="no">openprogram programs check</code>, the worker loads them from <code translate="no">~/.openprogram/programs/</code> without a restart. Code is data, the LLM the compiler, functions the product.</td></tr>
-<tr><th scope="row">One SDK, tools or software</th><td>Expose functions as Agent tools in a Workflow, or embed the same <code translate="no">Agent</code> and <code translate="no">Context</code> primitives inside standalone Web/CLI software — adding a CLI lets Agents invoke that software too.</td></tr>
+<tr><th scope="row">One SDK, tools or software</th><td>Expose functions as Agent tools in a Workflow, embed <code translate="no">Agent</code> and <code translate="no">Context</code> (with <code translate="no">run_scope</code> and <code translate="no">openprogram.mcp.connect</code>) inside standalone Web/CLI software, or define commands once with <code translate="no">App</code> to generate both a CLI and a stdio MCP server.</td></tr>
 </tbody>
 </table>
 <h2>Against traditional frameworks</h2>
@@ -69,4 +69,4 @@ def summarize(text: str) -&gt; str:
 </tbody>
 </table>
 </details>
-<p class="next"><a href="https://arxiv.org/abs/2606.15874">Paper</a>, KDD 2026 AgenticSE workshop · <a href="../../start/GETTING_STARTED.html">Getting started</a> · <a href="embedding-in-your-own-stack.html">Build software with the SDK</a> · <a href="../../reference/API.html">API reference</a> · <a href="../../reference/design/README.html">Design</a></p>
+<p class="next"><a href="https://arxiv.org/abs/2606.15874">Paper</a>, KDD 2026 AgenticSE workshop · <a href="../../start/GETTING_STARTED.html">Getting started</a> · <a href="embedding-in-your-own-stack.html">Build software with the SDK</a> · <a href="software-as-tools.html">Software as tools</a> · <a href="../../reference/API.html">API reference</a> · <a href="../../reference/design/README.html">Design</a></p>

@@ -267,6 +267,37 @@ class _ListOptionAction(argparse.Action):
         setattr(namespace, self.dest, [*(existing or []), *converted])
 
 
+def _format_cell(cell: Any) -> str:
+    if cell is None:
+        return ""
+    if isinstance(cell, (dict, list)):
+        text = json.dumps(cell, ensure_ascii=False, default=str)
+    else:
+        text = str(cell)
+    return " ".join(text.splitlines())
+
+
+def _format_table(rows_data: list[dict[str, Any]]) -> str:
+    columns = list(dict.fromkeys(key for row in rows_data for key in row))
+    if not columns:
+        return json.dumps(rows_data, ensure_ascii=False, indent=2, default=str)
+    formatted_rows = [
+        [_format_cell(row.get(col)) for col in columns]
+        for row in rows_data
+    ]
+    widths = [
+        max(len(col), *(len(row[idx]) for row in formatted_rows))
+        for idx, col in enumerate(columns)
+    ]
+    header = "  ".join(col.ljust(widths[idx]) for idx, col in enumerate(columns)).rstrip()
+    divider = "  ".join("-" * widths[idx] for idx in range(len(columns))).rstrip()
+    body = [
+        "  ".join(row[idx].ljust(widths[idx]) for idx in range(len(columns))).rstrip()
+        for row in formatted_rows
+    ]
+    return "\n".join([header, divider, *body])
+
+
 def _format_human(value: Any) -> str:
     if value is None:
         return ""
@@ -286,6 +317,8 @@ def _format_human(value: Any) -> str:
                 lines.append(f"{key}: {item}")
         return "\n".join(lines)
     if isinstance(value, list):
+        if value and all(isinstance(item, dict) for item in value):
+            return _format_table(value)
         if all(not isinstance(item, (dict, list)) for item in value):
             return "\n".join(str(item) for item in value)
         return json.dumps(value, ensure_ascii=False, indent=2, default=str)
@@ -302,6 +335,7 @@ class CommandEntry:
     input_schema: dict[str, Any]
     search_hint: str
     always_load: bool = False
+    render: Callable[[Any], str] | None = None
 
     def meta(self) -> dict[str, Any]:
         meta: dict[str, Any] = {}
@@ -403,8 +437,11 @@ class App:
         description: str | None = None,
         search_hint: str | None = None,
         always_load: bool = False,
+        render: Callable[[Any], str] | None = None,
     ) -> Callable[..., Any]:
         """Register a Python function as both a CLI subcommand and an MCP tool."""
+        if render is not None and not callable(render):
+            raise TypeError("render must be callable.")
         spec = callable_to_tool_spec(fn)
         cmd_name = spec["name"] if name is None else name
         if not cmd_name or not _TOOL_NAME_RE.fullmatch(cmd_name):
@@ -430,6 +467,7 @@ class App:
             input_schema=spec["parameters"],
             search_hint=hint,
             always_load=bool(always_load),
+            render=render,
         )
         return fn
 
@@ -441,6 +479,7 @@ class App:
         description: str | None = None,
         search_hint: str | None = None,
         always_load: bool = False,
+        render: Callable[[Any], str] | None = None,
     ) -> Callable[..., Any]:
         """Decorator registering a function on this :class:`App`."""
         if fn is not None:
@@ -450,6 +489,7 @@ class App:
                 description=description,
                 search_hint=search_hint,
                 always_load=always_load,
+                render=render,
             )
 
         def _decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -459,6 +499,7 @@ class App:
                 description=description,
                 search_hint=search_hint,
                 always_load=always_load,
+                render=render,
             )
 
         return _decorator
@@ -721,6 +762,12 @@ class App:
             out_stream.write(
                 json.dumps(result, ensure_ascii=False, indent=2, default=str) + "\n"
             )
+        elif entry.render is not None:
+            rendered = entry.render(result)
+            if rendered is not None:
+                text = rendered if isinstance(rendered, str) else str(rendered)
+                if text:
+                    out_stream.write(text if text.endswith("\n") else text + "\n")
         else:
             rendered = _format_human(result)
             if rendered:

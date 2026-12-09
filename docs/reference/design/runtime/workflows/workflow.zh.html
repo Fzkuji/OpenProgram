@@ -104,7 +104,7 @@ PROGRAM_ENTRIES = [weekly_report]</code></pre>
 <tr><th scope="row">Agent</th><td>普通文件工具，按产品页指引。OpenProgram 不附带第一方 skill。</td></tr>
 <tr><th scope="row"><code translate="no">workflows</code> 提示块</th><td>用户 workflow 的位置、指南位置、工作顺序：从当前对话、之前的对话（<code translate="no">list_agents</code>、<code translate="no">read_conversation</code>）、记忆和录制中补全约定；只问缺的；编写；运行 <code translate="no">check</code>。见<a href="workflow-recording.zh.html">录制 Workflow</a>。</td></tr>
 <tr><th scope="row"><code translate="no">script_roles</code></th><td><code translate="no">openprogram.programs._authoring.testing</code>：脚本化回复，捕获的请求带 <code translate="no">text</code> 和 <code translate="no">history_text</code></td></tr>
-<tr><th scope="row"><code translate="no">openprogram programs check &lt;dir&gt; [-m MESSAGE] [--json]</code></th><td>在子进程导入，校验 <code translate="no">PROGRAM_ENTRIES</code> 和签名，在系统沙箱里跑测试（无网络、包只读、空 <code translate="no">HOME</code>），成功后提交，并把提交记录到 <code translate="no">refs/openprogram/checked</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram programs check &lt;dir&gt; [-m MESSAGE] [--json]</code></th><td>安装 <code translate="no">pyproject.toml</code> 声明的 Python 包（<a href="../programs/program-dependencies.zh.html">程序依赖</a>），在子进程导入，校验 <code translate="no">PROGRAM_ENTRIES</code> 和签名，在系统沙箱里跑测试（无网络、包只读、空 <code translate="no">HOME</code>），成功后提交，并把提交记录到 <code translate="no">refs/openprogram/checked</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram programs list [--json]</code></th><td>全部 Program；用户 workflow 是其中的 <code translate="no">package</code> 行，带加载状态</td></tr>
 </tbody>
 </table>

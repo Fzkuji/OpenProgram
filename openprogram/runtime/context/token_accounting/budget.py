@@ -174,6 +174,8 @@ def estimate_tools_breakdown(tools: list[Any]) -> list[dict]:
     """Per-tool token 明细。口径 = _estimate_one_tool（与
     BudgetAllocator._estimate_tools 共用同一条计价规则）。
     返回 [{"name","tokens","deferred"}, ...]，顺序同入参。"""
+    if not tools:
+        return []
     try:
         from openprogram.runtime import program_host
         provider_tools, _catalog = program_host.host().split_tools_for_dispatch(tools)

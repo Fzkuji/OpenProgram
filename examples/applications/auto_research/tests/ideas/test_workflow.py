@@ -8,7 +8,7 @@ import re
 import pytest
 
 from openprogram import Runtime
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 from auto_research.tasks.ideas import workflow as wf
 from auto_research.tasks.survey import search

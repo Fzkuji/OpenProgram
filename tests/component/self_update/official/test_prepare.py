@@ -347,3 +347,34 @@ def test_fetch_objects_reports_monotonic_progress_and_stops_watcher(tmp_path: Pa
     assert counts == sorted(counts) and len(seen) >= 3
     assert assemble.object_store(layout).has(digest)
     assert not any(t.name == "update-fetch-progress" and t.is_alive() for t in threading.enumerate())
+
+
+def test_apply_held_skips_discover_and_quiesces_interactively(world, version_store, monkeypatch, capsys) -> None:
+    from openprogram.interfaces.cli.commands.updates import upgrade
+
+    store, layout, host = world
+    _prepare(world)
+
+    monkeypatch.setattr(fetch, "discover", lambda **_: (_ for _ in ()).throw(AssertionError("discover must not run")))
+    progress: list[tuple[str, int, int]] = []
+    result, about = official_update.apply_update(
+        store=store, host=host, layout=layout, apply_held=True,
+        on_progress=lambda phase, downloaded, total: progress.append((phase, downloaded, total)),
+    )
+    assert result.outcome == replay.ACTIVATED and result.version == NEW
+    assert about["latest_version"] == TARGET
+    assert ("quiescing", 0, 0) in progress
+    assert ("switching", 0, 0) in progress
+
+    seen_flags: list[bool] = []
+    monkeypatch.setattr(
+        official_update,
+        "apply_update",
+        lambda *, apply_held=False, **_: (
+            seen_flags.append(apply_held),
+            (replay.ReplayResult(outcome=replay.ACTIVATED, message="done", release=TARGET), {"channel": "stable"}),
+        )[1],
+    )
+    assert upgrade._cmd_upgrade(_arguments(apply_held=True)) == 0
+    assert seen_flags == [True]
+    capsys.readouterr()

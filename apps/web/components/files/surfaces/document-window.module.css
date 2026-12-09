@@ -4,7 +4,6 @@
 .subtoolbar { display:flex; flex-wrap:nowrap; align-items:center; gap:4px; min-height:36px; padding:4px 10px; border-bottom:1px solid var(--border-subtle); overflow-x:auto; scrollbar-width:none; flex-shrink:0; font-size:var(--fs-xs); color:var(--text-secondary); }
 .subtoolbar::-webkit-scrollbar { display:none; }
 .title { flex:1 1 auto; display:flex; align-items:center; gap:6px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--fs-sm); color:var(--text-primary); }
-.actions { display:flex; align-items:center; gap:4px; flex-shrink:0; }
 .sep { width:1px; height:16px; background:var(--border-subtle); flex-shrink:0; margin:0 2px; }
 .statusPill { font-size:var(--fs-xs); color:var(--text-muted); white-space:nowrap; flex-shrink:0; padding:0 4px; }
 .savePill { display:inline-flex; align-items:center; height:var(--ui-button-h-xs); padding:0 8px; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); background:var(--bg-secondary); color:var(--text-primary); font:inherit; font-size:var(--fs-xs); cursor:pointer; white-space:nowrap; flex-shrink:0; }
@@ -38,8 +37,6 @@
 .updateNotice { display:flex; flex-wrap:wrap; gap:6px 12px; padding:8px 12px; font-size:var(--fs-xs); color:var(--text-secondary); background:var(--bg-secondary); border-bottom:1px solid var(--border-subtle); }
 
 .bodyHost { flex:1; min-height:0; overflow:hidden; container-type:inline-size; }
-.singlePane { height:100%; min-height:0; overflow:auto; }
-.splitPane { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); height:100%; min-height:0; overflow:hidden; }
 .splitPane > * { min-width:0; min-height:0; height:100%; overflow:auto; }
 .splitPane > :first-child { border-right:1px solid var(--border-subtle); }
 @container (max-width: 720px) {

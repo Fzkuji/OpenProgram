@@ -134,18 +134,42 @@ def _account_home() -> Optional[str]:
     return home
 
 
+def _is_openprogram_repo_test() -> bool:
+    """Return True when ``PYTEST_CURRENT_TEST`` belongs to OpenProgram's own ``tests/`` tree."""
+    current = os.environ.get(_ENV_UNDER_TEST, "").strip()
+    if not current:
+        return False
+    repo_root = Path(__file__).resolve().parents[2]
+    repo_tests = (repo_root / "tests").resolve()
+    if not (repo_tests / "conftest.py").is_file():
+        return False
+    node_file = current.split("::", 1)[0].strip()
+    if not node_file:
+        return False
+    raw_path = Path(node_file)
+    try:
+        resolved = raw_path.resolve() if raw_path.is_absolute() else (Path.cwd() / raw_path).resolve()
+        if resolved.exists():
+            return resolved.is_relative_to(repo_tests)
+        if not raw_path.is_absolute():
+            repo_candidate = (repo_root / raw_path).resolve()
+            return repo_candidate.exists() and repo_candidate.is_relative_to(repo_tests)
+    except OSError:
+        return False
+    return False
+
+
 def _refuse_real_state_under_test(canonical: Path) -> None:
-    """Refuse the account's own state folder while a test is running.
+    """Refuse the account's own state folder while an OpenProgram repo test runs.
 
     The suite's ``tests/conftest.py`` points ``HOME`` at a throwaway folder,
-    but a test file run without it (a copy in a scratch folder, ``pytest
-    --noconftest``, a child process handed the real ``HOME``) would resolve
-    ``~/.openprogram`` itself and register its fake projects and
-    conversations there, or find and use the instance running from it. Every
-    state path and the Worker's endpoint files come through
-    ``get_state_dir``, so refusing here covers all of them.
+    but an OpenProgram repo test run without it (a scratch copy inside
+    ``tests/``, ``pytest --noconftest``, a child process handed the real
+    ``HOME``) would resolve ``~/.openprogram`` itself and register fake projects
+    and conversations there, or use the instance running from it. External
+    SDK projects running ``pytest`` on their own tests are not blocked.
     """
-    if not os.environ.get(_ENV_UNDER_TEST) or os.environ.get(_ENV_TEST_REAL_HOME) == "1":
+    if not _is_openprogram_repo_test() or os.environ.get(_ENV_TEST_REAL_HOME) == "1":
         return
     home = _account_home()
     if home is None:

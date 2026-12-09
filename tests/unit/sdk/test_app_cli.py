@@ -7,8 +7,9 @@ from typing import Any, Literal, Optional, Union
 
 import pytest
 
-from openprogram.host.cancellation import CancelledError, check_cancelled, set_cancellation_check
-from openprogram.interfaces.sdk import App
+from openprogram import App, CancelledError, check_cancelled
+from openprogram.host.cancellation import set_cancellation_check
+from openprogram.interfaces.sdk import App as LegacyApp
 from openprogram.runtime.agent.tool_schema import callable_to_tool_spec
 
 
@@ -289,3 +290,108 @@ def test_command_registration_validation() -> None:
 
     with pytest.raises(ValueError, match="reserved"):
         app.add_command(ping, name="serve-mcp")
+
+
+def test_top_level_app_alias_and_lazy_import() -> None:
+    import openprogram
+
+    assert App is LegacyApp
+    assert "App" in openprogram.__all__
+    assert openprogram._LAZY["App"] == ("openprogram.interfaces.sdk.app", "App")
+
+
+def test_human_render_callback_and_list_of_dicts_table() -> None:
+    import asyncio
+
+    import mcp.types as mcp_types
+
+    app = App("render_demo")
+
+    @app.command(render=lambda res: f"Score: {res['score']} ({res['status']})")
+    def summary(item: str) -> dict[str, Any]:
+        """Return a summary payload."""
+        return {"item": item, "score": 98, "status": "ok"}
+
+    def list_items() -> list[dict[str, Any]]:
+        """List structured items."""
+        return [
+            {"name": "alpha", "count": 3},
+            {"name": "beta-longer", "count": 12, "note": "extra"},
+        ]
+
+    app.add_command(list_items)
+
+    @app.command
+    def empty_list() -> list[dict[str, Any]]:
+        """Return an empty list."""
+        return []
+
+    def custom_add(x: int) -> dict[str, int]:
+        """Double a value."""
+        return {"value": x * 2}
+
+    app.add_command(custom_add, render=lambda res: f"doubled={res['value']}")
+
+    # Custom render on @app.command
+    out = io.StringIO()
+    err = io.StringIO()
+    assert app.main(["summary", "--item", "a"], stdout=out, stderr=err) == 0, err.getvalue()
+    assert out.getvalue() == "Score: 98 (ok)\n"
+
+    # Custom render on app.add_command
+    out_add = io.StringIO()
+    assert app.main(["custom_add", "--x", "5"], stdout=out_add, stderr=err) == 0, err.getvalue()
+    assert out_add.getvalue() == "doubled=10\n"
+
+    # --json bypasses custom render
+    json_out = io.StringIO()
+    assert app.main(["summary", "--item", "a", "--json"], stdout=json_out, stderr=err) == 0
+    assert json.loads(json_out.getvalue()) == {"item": "a", "score": 98, "status": "ok"}
+
+    # Default list-of-dicts table rendering
+    table_out = io.StringIO()
+    assert app.main(["list_items"], stdout=table_out, stderr=err) == 0, err.getvalue()
+    lines = table_out.getvalue().splitlines()
+    assert lines[0].startswith("name")
+    assert "count" in lines[0] and "note" in lines[0]
+    assert set(lines[1].replace(" ", "")) == {"-"}
+    assert "alpha" in lines[2] and "3" in lines[2]
+    assert "beta-longer" in lines[3] and "extra" in lines[3]
+
+    # --json bypasses default table rendering
+    table_json = io.StringIO()
+    assert app.main(["list_items", "--json"], stdout=table_json, stderr=err) == 0
+    assert json.loads(table_json.getvalue()) == [
+        {"name": "alpha", "count": 3},
+        {"name": "beta-longer", "count": 12, "note": "extra"},
+    ]
+
+    # Empty list stays silent in human mode
+    empty_out = io.StringIO()
+    assert app.main(["empty_list"], stdout=empty_out, stderr=err) == 0
+    assert empty_out.getvalue() == ""
+
+    # MCP call_tool is unaffected by custom render or table formatting
+    server = app.build_mcp_server()
+    call_handler = server.request_handlers[mcp_types.CallToolRequest]
+
+    async def _invoke(name: str, arguments: dict[str, Any]) -> Any:
+        req = mcp_types.CallToolRequest(
+            method="tools/call",
+            params=mcp_types.CallToolRequestParams(name=name, arguments=arguments),
+        )
+        return await call_handler(req)
+
+    res_summary = asyncio.run(_invoke("summary", {"item": "a"})).root
+    assert res_summary.isError is False
+    assert json.loads(res_summary.content[0].text) == {"item": "a", "score": 98, "status": "ok"}
+
+    res_list = asyncio.run(_invoke("list_items", {})).root
+    assert res_list.isError is False
+    assert json.loads(res_list.content[0].text) == [
+        {"name": "alpha", "count": 3},
+        {"name": "beta-longer", "count": 12, "note": "extra"},
+    ]
+
+    with pytest.raises(TypeError, match="render must be callable"):
+        app.add_command(lambda: "x", name="bad_render", render="not-callable")  # type: ignore[arg-type]

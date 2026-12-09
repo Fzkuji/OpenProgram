@@ -70,50 +70,42 @@ _TUI_TTY_ERR: int | None = None
 
 
 def _looks_like_tui_invocation(argv: list[str]) -> bool:
-    """Return True if argv corresponds to launching the Ink TUI.
+    """Return True iff ``argv`` launches the interactive TUI.
 
-    Used by :func:`_maybe_redirect_for_tui` after argparse has accepted the
-    invocation to decide whether to dup2 stdio into a log file before the Ink
-    Node process takes over the terminal.
-
-    Bare ``openprogram`` and ``openprogram --resume <id>`` go to the TUI.
-    Any subcommand (``programs``, ``skills``,
-    ``web``, ...) and one-shot flags (``--print`` / ``-p``) keep stdio
-    plain — no TUI, no redirect.
-
-    This is intentionally capability-based rather than platform-based. Modern
-    Windows Terminal / ConPTY supports Ink raw input; terminals without it
-    fail quickly and ``run_cli_chat`` restores stdio before using Rich.
+    Bare ``openprogram``, ``openprogram tui``, ``openprogram chat``, and
+    ``openprogram --resume <id>`` launch the TUI. Any ``--print`` / ``-p`` /
+    ``--help`` / ``--version`` flag or any other subcommand (current or future)
+    keeps plain stdio with no startup log redirect.
     """
-    bypass_words = {
-        "agents", "sessions", "channels", "machines", "config", "permissions", "programs", "skills", "plugins", "references", "doctor",
-        "providers", "web", "resume", "init",
-        "worker", "memory", "mcp", "trash", "backup",
-        "recordings", "stop", "status", "restart", "upgrade", "help",
-        "execution", "jobs", "scheduler-worker", "cron-worker", "self-update", "dev", "versions",
-        "performance", "terminal-setup", "features", "trace",
-    }
     bypass_flags = {
         "--print", "-p", "--help", "-h", "--version", "--print-prompt",
+    }
+    value_flags = {
+        "--profile", "--resume", "--output-format", "--permission-mode",
+        "--session-id", "--at", "--json-schema", "--model", "--effort",
+        "--usage-file", "--transcript-file",
+    }
+    bool_flags = {
+        "--standalone", "--include-partial-messages", "--continue", "-c",
+        "--no-project-binding", "--no-web", "--no-alt-screen", "--screen-reader",
     }
     skip_value = False
     for arg in argv:
         if skip_value:
             skip_value = False
             continue
-        if arg in bypass_flags:
+        if arg in bypass_flags or arg.startswith("--print=") or arg.startswith("-p="):
             return False
-        if arg.startswith("--print=") or arg.startswith("-p="):
-            return False
-        # Values are data, not subcommands. A profile or session id named
-        # "web" must not disable the TUI startup redirect.
-        if arg in {"--profile", "--resume"}:
+        if arg in value_flags:
             skip_value = True
             continue
-        if arg.startswith("--profile=") or arg.startswith("--resume="):
+        if any(arg.startswith(flag + "=") for flag in value_flags):
             continue
-        if arg in bypass_words:
-            return False
+        if arg in bool_flags:
+            continue
+        if arg.startswith("-"):
+            continue
+        return arg in ("tui", "chat")
     return True
 
 
@@ -774,12 +766,62 @@ def _dispatch_sessions_command(args) -> None:
     if args.command == "sessions":
         verb = getattr(args, "sessions_verb", None)
         if verb == "list":
+            as_json = bool(getattr(args, "json", False))
             if getattr(args, "chat", False):
                 scope = ("archived" if args.archived
                          else "all" if args.all_scope else "active")
-                _cmd_chat_sessions(scope)
+                _cmd_chat_sessions(scope, as_json=as_json)
             else:
-                _cmd_sessions()
+                _cmd_sessions(as_json=as_json)
+        elif verb == "show":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_show
+            sys.exit(_cmd_session_show(args.session_id, as_json=bool(getattr(args, "json", False))))
+        elif verb == "new":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_new
+            sys.exit(_cmd_session_new(
+                title=getattr(args, "title", ""),
+                agent=getattr(args, "agent", "main"),
+                project_id=getattr(args, "project_id", None),
+                cwd=getattr(args, "cwd", None),
+                harness=getattr(args, "harness", None),
+                model=getattr(args, "model", None),
+                as_json=bool(getattr(args, "json", False)),
+            ))
+        elif verb == "send":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_send
+            sys.exit(_cmd_session_send(args, args._cmd_parser))
+        elif verb == "rename":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_rename
+            sys.exit(_cmd_session_rename(args.session_id, args.title, as_json=bool(getattr(args, "json", False))))
+        elif verb == "delete":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_delete
+            sys.exit(_cmd_session_delete(
+                args.session_id,
+                force=bool(getattr(args, "force", False)),
+                as_json=bool(getattr(args, "json", False)),
+            ))
+        elif verb == "search":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_search
+            sys.exit(_cmd_session_search(
+                args.query,
+                session_id=getattr(args, "session_id", None),
+                agent_id=getattr(args, "agent_id", None),
+                limit=getattr(args, "limit", 20),
+                as_json=bool(getattr(args, "json", False)),
+            ))
+        elif verb == "move":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_move
+            sys.exit(_cmd_session_move(
+                args.session_id,
+                args.project_id,
+                as_json=bool(getattr(args, "json", False)),
+            ))
+        elif verb == "settings":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_settings
+            sys.exit(_cmd_session_settings(args))
+        elif verb == "branches":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_branches
+            sys.exit(_cmd_session_branches(args, args._cmd_parser))
         elif verb == "archive":
             _cmd_session_archive(args.session_id, True)
         elif verb == "unarchive":
@@ -884,13 +926,22 @@ def _dispatch_execution_command(args) -> None:
         _need_subcommand(args._cmd_parser)
 
     if args.command == "jobs":
-        from openprogram.interfaces.cli.commands.conversations.jobs import _cmd_jobs_get, _cmd_jobs_list
+        from openprogram.interfaces.cli.commands.conversations.jobs import (
+            _cmd_jobs_cancel,
+            _cmd_jobs_get,
+            _cmd_jobs_list,
+            _cmd_jobs_logs,
+        )
 
         verb = getattr(args, "jobs_verb", None)
         if verb == "list":
             sys.exit(_cmd_jobs_list(args.session_id, as_json=args.json))
         if verb == "get":
             sys.exit(_cmd_jobs_get(args.job_id, as_json=args.json))
+        if verb == "cancel":
+            sys.exit(_cmd_jobs_cancel(args.job_id, reason=getattr(args, "reason", None), as_json=args.json))
+        if verb == "logs":
+            sys.exit(_cmd_jobs_logs(args.job_id, after=getattr(args, "after", 0), as_json=args.json))
         _need_subcommand(args._cmd_parser)
 
 
@@ -1326,8 +1377,52 @@ def _dispatch_trace_command(args) -> None:
         _need_subcommand(args._cmd_parser)
 
 
+def _dispatch_domain_command(args) -> None:
+    """Dispatch Wave A/B CLI domain subcommands."""
+    if args.command == "projects":
+        from openprogram.interfaces.cli.commands.conversations.projects import dispatch_projects
+        sys.exit(dispatch_projects(args, args._cmd_parser))
+    if args.command == "harnesses":
+        from openprogram.interfaces.cli.commands.capabilities.harnesses import dispatch_harnesses
+        sys.exit(dispatch_harnesses(args, args._cmd_parser))
+    if args.command == "models":
+        from openprogram.interfaces.cli.commands.providers.models import dispatch_models
+        sys.exit(dispatch_models(args, args._cmd_parser))
+    if args.command == "scheduler":
+        from openprogram.interfaces.cli.commands.background_processes.scheduler import dispatch_scheduler
+        sys.exit(dispatch_scheduler(args, args._cmd_parser))
+    if args.command == "usage":
+        from openprogram.interfaces.cli.commands.maintenance.usage import dispatch_usage
+        sys.exit(dispatch_usage(args, args._cmd_parser))
+    if args.command == "gateway":
+        from openprogram.interfaces.cli.commands.providers.gateway import dispatch_gateway
+        sys.exit(dispatch_gateway(args, args._cmd_parser))
+    if args.command == "worktrees":
+        from openprogram.interfaces.cli.commands.conversations.worktrees import dispatch_worktrees
+        sys.exit(dispatch_worktrees(args, args._cmd_parser))
+    if args.command == "goals":
+        from openprogram.interfaces.cli.commands.conversations.goals import dispatch_goals
+        sys.exit(dispatch_goals(args, args._cmd_parser))
+    if args.command == "remote-access":
+        from openprogram.interfaces.cli.commands.background_processes.remote_access import dispatch_remote_access
+        sys.exit(dispatch_remote_access(args, args._cmd_parser))
+    if args.command == "voice":
+        from openprogram.interfaces.cli.commands.capabilities.voice import dispatch_voice
+        sys.exit(dispatch_voice(args, args._cmd_parser))
+
+
 # Subcommand name -> the helper that runs its family.
 _COMMAND_DISPATCH = {
+    "projects": _dispatch_domain_command,
+    "harnesses": _dispatch_domain_command,
+    "models": _dispatch_domain_command,
+    "scheduler": _dispatch_domain_command,
+    "usage": _dispatch_domain_command,
+    "gateway": _dispatch_domain_command,
+    "worktrees": _dispatch_domain_command,
+    "goals": _dispatch_domain_command,
+    "remote-access": _dispatch_domain_command,
+    "voice": _dispatch_domain_command,
     "transcript": _dispatch_transcript_command,
     "trace": _dispatch_trace_command,
     "rescue": _dispatch_maintenance_command,

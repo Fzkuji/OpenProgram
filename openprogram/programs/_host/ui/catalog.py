@@ -21,10 +21,12 @@ import shutil
 import site
 import subprocess
 import sys
+import threading
 import uuid
 
 from . import catalog_store
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host.security import http_proxy
 
 ID = re.compile(r"[a-z][a-z0-9._-]{0,95}\Z")
 ICON = re.compile(r"[a-z][a-z0-9-]{0,39}\Z")
@@ -411,6 +413,15 @@ def python_path(key: str) -> Path:
     return home() / "environments" / key / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+_env_locks_guard = threading.Lock()
+_env_locks: dict[str, threading.Lock] = {}
+
+
+def _environment_lock(key: str) -> threading.Lock:
+    with _env_locks_guard:
+        return _env_locks.setdefault(key, threading.Lock())
+
+
 def delete_environment(definition: dict) -> None:
     """Delete the Python environment ``definition``'s dependencies were installed into.
 
@@ -418,7 +429,9 @@ def delete_environment(definition: dict) -> None:
     the next use builds it again.
     """
     if definition.get("backend"):
-        shutil.rmtree(home() / "environments" / environment_key(definition), ignore_errors=True)
+        key = environment_key(definition)
+        with _environment_lock(key):
+            shutil.rmtree(home() / "environments" / key, ignore_errors=True)
 
 
 def write_host_path_file(location: Path, paths: list[str]) -> Path:
@@ -435,42 +448,112 @@ def write_host_path_file(location: Path, paths: list[str]) -> Path:
     return target
 
 
+def _environment_site_packages(environment: Path) -> list[Path]:
+    if os.name == "nt":
+        return [environment / "Lib" / "site-packages"]
+    return list(environment.glob("lib/python*/site-packages"))
+
+
+def _sync_host_path_files(environment: Path) -> None:
+    """Keep the host's site-packages current across code-layer updates."""
+    paths = site.getsitepackages()
+    expected = "\n".join(paths) + "\n"
+    for location in _environment_site_packages(environment):
+        if not location.is_dir():
+            continue
+        target = location / "openprogram-host.pth"
+        try:
+            if target.is_file() and target.read_text(encoding="locale") == expected:
+                continue
+        except (OSError, UnicodeDecodeError):
+            pass
+        write_host_path_file(location, paths)
+
+
+def _pyvenv_home(environment: Path) -> Path | None:
+    cfg = environment / "pyvenv.cfg"
+    try:
+        for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "home":
+                return Path(value.strip()).resolve()
+    except OSError:
+        return None
+    return None
+
+
+def _environment_ready_marker(key: str, base: str) -> str:
+    return f"{key}\n{Path(base).resolve()}\n"
+
+
+def _environment_is_valid(environment: Path, executable: Path, key: str, base: str) -> bool:
+    """Whether ``environment`` is ready and still backed by ``base``."""
+    ready = environment / ".openprogram-ready"
+    if not ready.is_file() or not executable.is_file():
+        return False
+    try:
+        resolved_base = Path(base).resolve()
+        resolved_exec = executable.resolve() if executable.is_symlink() else executable
+        base_parent = Path(base).parent.resolve()
+    except OSError:
+        return False
+    if not resolved_base.is_file():
+        return False
+    try:
+        marker = ready.read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    if marker == f"{key}\n{resolved_base}":
+        if executable.is_symlink() and resolved_exec != resolved_base:
+            return False
+        return True
+    # Legacy environments only recorded the key; verify they still point at base before upgrading.
+    if marker == key:
+        if executable.is_symlink():
+            if resolved_exec != resolved_base:
+                return False
+        elif _pyvenv_home(environment) not in {base_parent, resolved_base.parent}:
+            return False
+        ready.write_text(_environment_ready_marker(key, base), encoding="utf-8")
+        return True
+    return False
+
+
 def ensure_environment(definition: dict) -> Path:
     """The backend's Python, creating its environment on first use."""
     key = environment_key(definition)
     executable = python_path(key)
     environment = executable.parent.parent
     ready = environment / ".openprogram-ready"
-    if ready.exists():
-        return executable
-    if environment.exists():
-        shutil.rmtree(environment)
-    environment.parent.mkdir(parents=True, exist_ok=True)
-    # The base environment is read-only; application dependencies
-    # install only into this application's own environment.
-    try:
-        subprocess.run(
-            [base_interpreter(), "-m", "venv", "--system-site-packages", str(environment)],
-            check=True, capture_output=True, timeout=300,
-        )
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        raise ValueError("application Python environment creation failed") from exc
-    # Inherit the host framework's dependency locations after this
-    # application's own site-packages, including a host virtualenv.
-    sites = list(environment.glob("lib/python*/site-packages"))
-    if os.name == "nt":
-        sites = [environment / "Lib" / "site-packages"]
-    for location in sites:
-        write_host_path_file(location, site.getsitepackages())
-    dependencies = definition["backend"].get("dependencies", [])
-    if dependencies:
+    with _environment_lock(key):
+        base = base_interpreter()
+        if _environment_is_valid(environment, executable, key, base):
+            _sync_host_path_files(environment)
+            return executable
+        if environment.exists():
+            shutil.rmtree(environment)
+        environment.parent.mkdir(parents=True, exist_ok=True)
+        # The base environment is read-only; application dependencies
+        # install only into this application's own environment.
         try:
-            subprocess.run([str(executable), "-m", "pip", "install", "--disable-pip-version-check", *dependencies],
-                           check=True, capture_output=True, timeout=300)
+            subprocess.run(
+                [base, "-m", "venv", "--system-site-packages", str(environment)],
+                check=True, capture_output=True, timeout=300,
+            )
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            raise ValueError("application dependency installation failed") from exc
-    ready.write_text(key, encoding="utf-8")
-    return executable
+            raise ValueError("application Python environment creation failed") from exc
+        # Inherit the host framework's dependency locations after this
+        # application's own site-packages, including a host virtualenv.
+        _sync_host_path_files(environment)
+        dependencies = definition["backend"].get("dependencies", [])
+        if dependencies:
+            try:
+                subprocess.run([str(executable), "-m", "pip", "install", "--disable-pip-version-check", *dependencies],
+                               check=True, capture_output=True, timeout=300, env=http_proxy.subprocess_proxy_env())
+            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                raise ValueError("application dependency installation failed") from exc
+        ready.write_text(_environment_ready_marker(key, base), encoding="utf-8")
+        return executable
 
 
 def check_backend(root: Path, definition: dict) -> None:

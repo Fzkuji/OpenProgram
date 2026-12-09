@@ -1,1 +1,1 @@
-"""Example standalone CLI + MCP software built with ``openprogram.interfaces.sdk.App``."""
+"""Example standalone CLI + MCP software built with ``openprogram.App``."""

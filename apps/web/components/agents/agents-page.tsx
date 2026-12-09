@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
 import { AGENTS_KEY, readAgents, useAgents } from "@/lib/agents/agents-query";
@@ -105,7 +105,9 @@ export function AgentsPage() {
     queryClient.setQueryData<Agent[]>(AGENTS_KEY, (prev) => updater((prev ?? []).map(normalizeAgent)));
   }, [queryClient]);
   const tabRef = useRef(tab);
-  tabRef.current = tab;
+  useLayoutEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
   const applyAgent = useCallback((raw: Agent, restore = false, keepTab = false) => {
     const saved = normalizeAgent(clone(raw));
     const cached = restore ? cachedDrafts.get(saved.id) : undefined;
@@ -132,12 +134,17 @@ export function AgentsPage() {
     if (!mounted.current) return;
     showRows(saved.map(normalizeAgent), preferredId);
   }, [queryClient, showRows]);
+  const draftId = draft?.id ?? "";
+  const baselineRev = baseline?.revision ?? null;
+  const conflictRev = conflict?.revision ?? null;
   const draftIdRef = useRef("");
-  draftIdRef.current = draft?.id ?? "";
   const baselineRevRef = useRef<number | null>(null);
-  baselineRevRef.current = baseline?.revision ?? null;
   const conflictRevRef = useRef<number | null>(null);
-  conflictRevRef.current = conflict?.revision ?? null;
+  useLayoutEffect(() => {
+    draftIdRef.current = draftId;
+    baselineRevRef.current = baselineRev;
+    conflictRevRef.current = conflictRev;
+  }, [draftId, baselineRev, conflictRev]);
   // Select the initial agent when the shared list lands, and fold in live WS
   // updates for the selected agent (preserving unsaved local drafts via conflict).
   useEffect(() => {

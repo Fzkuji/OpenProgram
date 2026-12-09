@@ -26,7 +26,7 @@ def _project_name_map() -> tuple[dict[str, str], str]:
         return {}, ""
 
 
-def _project_member_ids(project_id: str) -> set[str] | None:
+def _project_member_ids(project_id: str, all_rows: list[dict] | None = None) -> set[str] | None:
     """Return all session IDs belonging to ``project_id`` (with default fallback), or None if unknown."""
     try:
         from openprogram.interfaces.server.remote_machines.links import remote_projects, split_project_key
@@ -46,7 +46,8 @@ def _project_member_ids(project_id: str) -> set[str] | None:
         owned = set(target.session_ids or [])
         if target.is_default:
             claimed = {sid for p in projects if not p.is_default for sid in (p.session_ids or [])}
-            return {r["id"] for r in _all_db_rows() if r.get("id") and (r["id"] in owned or r["id"] not in claimed)}
+            source_rows = all_rows if all_rows is not None else _all_db_rows()
+            return {r["id"] for r in source_rows if r.get("id") and (r["id"] in owned or r["id"] not in claimed)}
         return owned
     except Exception:
         return None
@@ -174,7 +175,7 @@ def build_sessions_page(
 
     pool = conv_list if include_archived else [c for c in conv_list if not c.get("archived")]
     if project_id:
-        members = _project_member_ids(project_id)
+        members = _project_member_ids(project_id, all_rows=rows)
         if members is not None:
             pool = [c for c in pool if c["id"] in members]
 

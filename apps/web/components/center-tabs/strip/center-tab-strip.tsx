@@ -547,7 +547,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
         // ponytail: onOpenNewTab already releases (every new-tab path runs
         // through it); this stays a plain click handler.
       >
-        {phone ? <SquarePen size={21} strokeWidth={1.8} /> : <Plus size={16} />}
+        {phone ? <SquarePen size={20} strokeWidth={1.8} /> : <Plus size={16} />}
       </button>
       {!phone ? (
         <TabListMenu

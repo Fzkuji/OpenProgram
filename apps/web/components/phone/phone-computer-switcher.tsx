@@ -10,9 +10,11 @@
  * the second kind is a filter on the same list.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject, type TransitionEventHandler } from "react";
 import { Check, Laptop, Link2, Plus, Settings2 } from "lucide-react";
 import { Link, List, ListItem } from "framework7-react";
+
+import { useModalA11y } from "@/lib/hooks/use-modal-a11y";
 
 import { useTranslation } from "@/lib/i18n";
 import { LOCAL_ID, ensureMachines, machineOnline, useMachines } from "@/lib/machines/store";
@@ -261,11 +263,49 @@ function ButtonMorph({ open, from, mark, onClose, children }: {
   }, [shown, from]);
 
   if (!shown || !box) return null;
+  return (
+    <ButtonMorphPanel
+      box={box}
+      grown={grown}
+      height={height}
+      bodyRef={body}
+      mark={mark}
+      onClose={onClose}
+      onTransitionEnd={(event) => {
+        if (event.target === event.currentTarget && event.propertyName === "height" && !grown) setShown(false);
+      }}
+    >
+      {children}
+    </ButtonMorphPanel>
+  );
+}
+
+function ButtonMorphPanel({
+  box,
+  grown,
+  height,
+  bodyRef,
+  mark,
+  onClose,
+  onTransitionEnd,
+  children,
+}: {
+  box: { top: number; left: number; width: number; height: number; color: string };
+  grown: boolean;
+  height: number;
+  bodyRef: RefObject<HTMLDivElement | null>;
+  mark: ReactNode;
+  onClose: () => void;
+  onTransitionEnd: TransitionEventHandler<HTMLDivElement>;
+  children: ReactNode;
+}) {
+  const modal = useModalA11y(onClose);
   const radius = box.height / 2;
   return (
     <>
       <div className="phone-morph-backdrop" onClick={onClose} />
       <div
+        {...modal}
         className="phone-morph"
         data-grown={grown ? "" : undefined}
         style={{
@@ -275,12 +315,10 @@ function ButtonMorph({ open, from, mark, onClose, children }: {
           height: grown ? Math.max(height, box.height) : box.height,
           borderRadius: radius,
         }}
-        onTransitionEnd={(event) => {
-          if (event.target === event.currentTarget && event.propertyName === "height" && !grown) setShown(false);
-        }}
+        onTransitionEnd={onTransitionEnd}
       >
         <div className="phone-morph-mark" style={{ width: box.width, height: box.height, color: box.color }} aria-hidden="true">{mark}</div>
-        <div ref={body} className="phone-morph-body" style={{ width: Math.max(MENU_WIDTH, box.width) }}>{children}</div>
+        <div ref={bodyRef} className="phone-morph-body" style={{ width: Math.max(MENU_WIDTH, box.width) }}>{children}</div>
       </div>
     </>
   );

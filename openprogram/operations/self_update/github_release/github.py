@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path, PurePosixPath
 from typing import Optional
@@ -318,12 +319,24 @@ def _validated_release_url(value: str) -> str:
     return value
 
 
+_last_curl_error = threading.local()
+
+
+def _set_curl_error(detail: str) -> None:
+    _last_curl_error.detail = detail
+
+
+def _get_curl_error() -> str:
+    return str(getattr(_last_curl_error, "detail", "") or "")
+
+
 def _curl_once(url: str, *, probe: bool = False) -> Optional[tuple[int, Optional[str], bytes]]:
     """One request with no redirect followed: ``(status, Location, body)``.
 
     ``probe`` asks for one byte and accepts the status even if curl stopped
     early, because a server that ignores ranges would send the whole file.
     """
+    _set_curl_error("")
     body_path = ""
     try:
         current = _validated_release_url(url)
@@ -350,14 +363,21 @@ def _curl_once(url: str, *, probe: bool = False) -> Optional[tuple[int, Optional
             timeout=35,
             env=_curl_environment(),
         )
+        stderr_line = next(
+            (line.strip() for line in completed.stderr.decode("utf-8", "replace").splitlines() if line.strip()),
+            "",
+        )
         if completed.returncode != 0 and not probe:
+            _set_curl_error(f"curl exit {completed.returncode}: {stderr_line}" if stderr_line else f"curl exit {completed.returncode}")
             return None
         blocks = [part for part in re.split(br"\r?\n\r?\n", completed.stdout) if part.startswith(b"HTTP/")]
         if not blocks:
+            _set_curl_error(stderr_line or f"curl exit {completed.returncode} with no HTTP response")
             return None
         header = blocks[-1].decode("iso-8859-1")
         status_match = re.match(r"HTTP/\S+\s+(\d{3})", header)
         if status_match is None:
+            _set_curl_error("unparseable HTTP response header")
             return None
         location = next(
             (line.split(":", 1)[1].strip() for line in header.splitlines() if line.lower().startswith("location:")),
@@ -365,9 +385,15 @@ def _curl_once(url: str, *, probe: bool = False) -> Optional[tuple[int, Optional
         )
         path = Path(body_path)
         if path.stat().st_size > _SMALL_FILE_BYTES:
+            _set_curl_error("response exceeded small-file size limit")
             return None
+        _set_curl_error("")
         return int(status_match.group(1)), location, path.read_bytes()
-    except Exception:
+    except subprocess.TimeoutExpired:
+        _set_curl_error("curl timed out after 35s")
+        return None
+    except Exception as exc:
+        _set_curl_error(str(exc))
         return None
     finally:
         if body_path:
@@ -429,7 +455,8 @@ def release_file(initial_url: str) -> Optional[bytes]:
     for _ in range(6):
         answer = _curl_with_retry(current)
         if answer is None:
-            raise DownloadFailed(f"{initial_url} could not be read")
+            detail = _get_curl_error()
+            raise DownloadFailed(f"{initial_url} could not be read" + (f" ({detail})" if detail else ""))
         status, location, content = answer
         if status in _REDIRECTS:
             if not location:
@@ -488,7 +515,8 @@ def _final_download_url(url: str, name: str) -> str:
     for _ in range(6):
         answer = _curl_with_retry(current, probe=True)
         if answer is None:
-            raise DownloadFailed(f"{name} could not be reached")
+            detail = _get_curl_error()
+            raise DownloadFailed(f"{name} could not be reached" + (f" ({detail})" if detail else ""))
         status, location, _content = answer
         if status in _REDIRECTS and location:
             try:

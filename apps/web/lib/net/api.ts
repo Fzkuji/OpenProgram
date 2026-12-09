@@ -1,6 +1,7 @@
 import { jsonFetch } from "./fetch-client";
 import { sharedRead } from "./shared-get.ts";
 import { branchTarget } from "@/lib/agents/branch-target";
+import { writeCachedModelNames } from "@/lib/session-store/session-ui-snapshot";
 import type {
   Provider,
   Model,
@@ -74,10 +75,14 @@ function mapModel(m: RawModel, provider: string): Model {
  *  the read. `?probe=local` asks local servers now (the picker opening). */
 const enabledModels = <T>(url = "/api/models/enabled") => sharedRead(url, () => jsonFetch<T>(url));
 type PickerRead = { models: RawModel[]; providers?: Record<string, PickerProvider> };
-const pickerModels = (data: PickerRead) => ({
-  models: data.models.map((m) => mapModel(m, m.provider ?? "")),
-  providers: data.providers ?? {},
-});
+const pickerModels = (data: PickerRead) => {
+  const mapped = {
+    models: data.models.map((m) => mapModel(m, m.provider ?? "")),
+    providers: data.providers ?? {},
+  };
+  writeCachedModelNames(mapped.models);
+  return mapped;
+};
 
 export const api = {
   listProviders: () =>

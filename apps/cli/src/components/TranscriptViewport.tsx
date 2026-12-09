@@ -2,16 +2,20 @@ import React, {
   type MutableRefObject,
   type ReactNode,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
+  useState,
 } from 'react';
 import {
   Box,
   ScrollBox,
   type ScrollBoxHandle,
+  Text,
   useStdin,
   useTerminalSize,
 } from '../runtime/index.js';
+import { useColors } from '../theme/ThemeProvider.js';
 
 export interface TranscriptViewportProps {
   children: ReactNode;
@@ -33,19 +37,54 @@ type InputEventLike = {
   stopImmediatePropagation: () => void;
 };
 
+interface ScrollIndicator {
+  scrolledUp: boolean;
+  linesBelow: number;
+}
+
+function readScrollIndicator(scroll: ScrollBoxHandle | null): ScrollIndicator {
+  if (!scroll) return { scrolledUp: false, linesBelow: 0 };
+  const maxScroll = Math.max(0, scroll.getScrollHeight() - scroll.getViewportHeight());
+  const effectiveTop = Math.max(0, Math.min(maxScroll, scroll.getScrollTop() + scroll.getPendingDelta()));
+  const linesBelow = Math.max(0, maxScroll - effectiveTop);
+  const scrolledUp = !scroll.isSticky() && linesBelow > 0;
+  return { scrolledUp, linesBelow: scrolledUp ? linesBelow : 0 };
+}
+
 export const TranscriptViewport: React.FC<TranscriptViewportProps> = ({
   children,
   scrollRef,
   stickyBottom = false,
 }) => {
+  const colors = useColors();
   const localRef = useRef<ScrollBoxHandle | null>(null);
+  const [scrollHandle, setScrollHandle] = useState<ScrollBoxHandle | null>(null);
+  const [indicator, setIndicator] = useState<ScrollIndicator>({ scrolledUp: false, linesBelow: 0 });
   const { inputEmitter, setRawMode } = useStdin();
-  const { rows } = useTerminalSize();
+  const { rows, columns } = useTerminalSize();
 
   const setRef = useCallback((handle: ScrollBoxHandle | null) => {
     localRef.current = handle;
+    setScrollHandle(handle);
     if (scrollRef) scrollRef.current = handle;
   }, [scrollRef]);
+
+  const syncIndicator = useCallback(() => {
+    const next = readScrollIndicator(localRef.current);
+    setIndicator((prev) =>
+      prev.scrolledUp === next.scrolledUp && prev.linesBelow === next.linesBelow ? prev : next,
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!scrollHandle) return;
+    syncIndicator();
+    return scrollHandle.subscribe(syncIndicator);
+  }, [scrollHandle, syncIndicator]);
+
+  useEffect(() => {
+    syncIndicator();
+  });
 
   const runScroll = (
     apply: (scroll: ScrollBoxHandle) => void,
@@ -119,6 +158,20 @@ export const TranscriptViewport: React.FC<TranscriptViewportProps> = ({
       >
         {children}
       </ScrollBox>
+      {indicator.scrolledUp ? (
+        <Box justifyContent="flex-end" paddingX={1} flexShrink={0}>
+          <Box
+            backgroundColor={colors.surface.raised}
+            paddingX={1}
+            onClick={() => localRef.current?.scrollToBottom()}
+          >
+            <Text color={colors.primary} bold wrap="truncate-end">
+              ↓ {indicator.linesBelow} line{indicator.linesBelow === 1 ? '' : 's'} below
+            </Text>
+            {columns >= 44 ? <Text color={colors.muted} wrap="truncate-end"> · End to jump</Text> : null}
+          </Box>
+        </Box>
+      ) : null}
     </Box>
   );
 };

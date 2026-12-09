@@ -930,7 +930,8 @@ def _build_plan(
     provider = getattr(model, "provider", "")
     api = getattr(model, "api", "")
     raise StructuredOutputUnsupportedError(
-        f"Structured output is not verified for provider={provider!r}, api={api!r}",
+        f"Structured output is not verified for provider={provider!r}, api={api!r}. "
+        'Pass JsonSchemaOutput(..., fallback="prompt") to use prompt-enforced JSON instead.',
         code="unsupported",
         issues=[projection_issue] if projection_issue is not None else None,
     )

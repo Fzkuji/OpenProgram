@@ -9,8 +9,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Literal
 
-from openprogram import Agent, Context, JsonSchemaOutput, check_cancelled
-from openprogram.interfaces.sdk import App
+from openprogram import Agent, App, Context, JsonSchemaOutput, check_cancelled
 
 DEFAULT_CORPUS_PATH = Path(__file__).with_name("sample_corpus.json")
 _ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}

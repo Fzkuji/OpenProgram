@@ -590,7 +590,7 @@ const data = await requestReviewScope({
             … menu. A running review adds its time and a stop button. */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="sm" className={styles.scopeButton} aria-label={text("Review scope", "审阅范围")}>
+            <Button type="button" variant="ghost" size="sm" className="min-w-0 gap-1.5" aria-label={text("Review scope", "审阅范围")}>
               <span className={styles.scopeName}>{scopeLabels[scope]}</span>
               <span className={styles.totals}>
                 <i>+{scopeState.added ?? "—"}</i>

@@ -51,39 +51,25 @@ def test_a_source_checkout_starts_no_check(monkeypatch):
     availability.start()
 
 
-def test_harness_dependencies_stay_out_of_a_managed_install(monkeypatch, tmp_path):
+def test_a_harness_installs_its_declared_packages_into_the_programs_layer(monkeypatch, tmp_path, capsys):
+    """Never into the runtime, which a managed install must keep as built."""
     from openprogram.interfaces.cli.commands.capabilities import programs
-    from openprogram.programs._host import sources
+    from openprogram.programs._host import dependencies
 
-    (tmp_path / "requirements.txt").write_text("example\n")
-    target = tmp_path / "state" / "program-dependencies" / "python3.12"
-    commands = []
-    monkeypatch.setattr(detect, "detect_install_method", lambda: detect.InstallMethod.MANAGED_RELEASE)
-    monkeypatch.setattr(sources, "dependency_directory", lambda: target)
-    monkeypatch.setattr("subprocess.call", lambda command: commands.append(command) or 0)
-    programs._install_dependencies(str(tmp_path), "harness")
+    clone = tmp_path / "Some-Harness"
+    clone.mkdir()
+    (clone / "requirements.txt").write_text("example==1.0\n")
+    built, published = [], []
+    monkeypatch.setattr(dependencies, "program_declarations", lambda exclude="": {"other": ["dep==2.0"]})
+    monkeypatch.setattr(dependencies, "build", lambda by_owner: built.append(by_owner) or tmp_path / "generation")
+    monkeypatch.setattr(dependencies, "publish", published.append)
+    monkeypatch.setattr("subprocess.call", lambda *_a, **_k: pytest.fail("no pip into the runtime"))
+    programs._install_dependencies(str(clone), "harness")
+    assert built == [{"other": ["dep==2.0"], "Some-Harness": ["example==1.0"]}]
+    assert published == [tmp_path / "generation"]
 
-    assert commands[0][:4] == [programs.sys.executable, "-m", "pip", "install"]
-    assert commands[0][4:7] == ["--target", str(target), "--upgrade"]
-    assert target.is_dir()
-
-
-def test_a_source_checkout_installs_dependencies_as_before(monkeypatch, tmp_path):
-    from openprogram.interfaces.cli.commands.capabilities import programs
-
-    (tmp_path / "requirements.txt").write_text("example\n")
-    commands = []
-    monkeypatch.setattr(detect, "detect_install_method", lambda: detect.InstallMethod.SOURCE_CHECKOUT)
-    monkeypatch.setattr("subprocess.call", lambda command: commands.append(command) or 0)
-    programs._install_dependencies(str(tmp_path), "harness")
-    assert "--target" not in commands[0]
-
-
-def test_installed_dependencies_come_after_the_products_own(monkeypatch, tmp_path):
-    from openprogram.programs._host import sources
-
-    monkeypatch.setattr(sources, "dependency_directory", lambda: tmp_path)
-    monkeypatch.setattr(sources.sys, "path", ["first"])
-    sources.use_dependency_directory()
-    sources.use_dependency_directory()
-    assert sources.sys.path == ["first", str(tmp_path)]
+    def refuse(by_owner):
+        raise dependencies.DependencyError("cannot resolve")
+    monkeypatch.setattr(dependencies, "build", refuse)
+    programs._install_dependencies(str(clone), "harness")
+    assert "cannot resolve" in capsys.readouterr().out

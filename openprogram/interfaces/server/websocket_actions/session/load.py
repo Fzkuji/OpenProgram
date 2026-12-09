@@ -226,6 +226,25 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
     _run_task = _s._run_identity(conv["id"]) if _run_active else None
     _running_branches = _s._running_branches(conv["id"])
     _stats, refresh_context_after_load = _context_stats_for_load(conv)
+    from openprogram.interfaces.server.websocket_actions.permissions import _external_permission_preset
+    _is_ag, _ag_preset = _external_permission_preset(_db_sess, _db_sess.get("active_branch_id"), {})
+    from openprogram.interfaces.server.routes.execution.runtime import build_agent_settings_payload
+    _agent_settings = None
+    try:
+        _agent_settings = build_agent_settings_payload(
+            _s,
+            session_id=session_id,
+            conv=conv,
+            branch_id=_db_sess.get("active_branch_id"),
+        )
+    except Exception as _e:
+        _s._log(f"[load_session] agent_settings snapshot skipped {session_id}: {_e}")
+    _branches_payload = None
+    try:
+        from openprogram.state.store.session.graph.branches import build_branches_payload
+        _branches_payload = build_branches_payload(session_id, include_graph=False)
+    except Exception as _e:
+        _s._log(f"[load_session] branches snapshot skipped {session_id}: {_e}")
     from openprogram.programs.tools.planning.goal.presentation import history_projection
     from .listing import build_session_row
     tree_data = {}  # tree Context retired — execution trace lives in SessionDB DAG nodes
@@ -250,6 +269,8 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         "branched_from": _branched_from(_db_sess),
         "context_tree": tree_data,
         "provider_info": _provider_info_from_snapshot(_db_sess),
+        **({"agent_settings": _agent_settings} if _agent_settings is not None else {}),
+        **({"branches": _branches_payload} if _branches_payload is not None else {}),
         "context_stats": _stats or None,
         "channel": _db_sess.get("channel"),
         "account_id": _db_sess.get("account_id"),
@@ -270,6 +291,9 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
             "thinking_effort": run_cfg.thinking_effort,
             "permission_mode": _effective_permission,
             "permission_version": _permission_state["version"],
+            "harness": _db_sess.get("harness"),
+            "harness_agent": _db_sess.get("harness_agent"),
+            **({"external_permission_preset": _ag_preset} if _is_ag else {}),
             "additional_working_dirs": run_cfg.additional_working_dirs,
             **_sandbox_ui(run_cfg.sandbox_enabled),
             # Each setting as it resolves, where from, and what the
@@ -280,7 +304,7 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         "run_task": _run_task,
         "running_branches": _running_branches,
         "run_seq": _run_seq,
-        "status": (_ddb().get_session(session_id) or {}).get("status", "idle"),
+        "status": _db_sess.get("status", "idle"),
     }
     return data, _run_task, refresh_context_after_load
 
@@ -348,6 +372,44 @@ async def _send_running_task_state(ws, _s, session_id, _run_task) -> None:
         }, default=str))
 
 
+def _open_waits_for_replay(session_id) -> list[dict]:
+    """Read open waits and build their replay frames off the asyncio event loop."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.waits import DurableWaitStore, question_frame_data
+    frames: list[dict] = []
+    store = default_store()
+    for q in DurableWaitStore(store).list_open(session_id=session_id):
+        request = dict(q.request)
+        execution = store.get_execution(q.execution_id)
+        if q.kind == "system_access":
+            frames.append({
+                "type": "system_access.waiting",
+                "data": {
+                    "id": q.wait_id,
+                    "wait_id": q.wait_id,
+                    "kind": q.kind,
+                    "session_id": session_id,
+                    "execution_id": q.execution_id,
+                    "required_capabilities": list(request.get("required_capabilities", [])),
+                    "capabilities": list(request.get("capabilities", [])),
+                    "wait_generation": q.claim_generation,
+                    "expected_version": execution.status_version if execution is not None else 0,
+                    "expires_at": q.expires_at,
+                    "reason_code": "system_access_required",
+                    "live": False,
+                },
+            })
+            continue
+        frames.append({
+            "type": "question.asked",
+            "data": question_frame_data(
+                q, session_id=session_id,
+                expected_version=execution.status_version if execution is not None else 0,
+            ),
+        })
+    return frames
+
+
 async def _replay_open_waits(ws, _s, session_id) -> None:
     """Resend the question and system-access frames of waits still open for this session."""
     # Reconnect recovery (user-input-requests.md): a function may be
@@ -357,37 +419,9 @@ async def _replay_open_waits(ws, _s, session_id) -> None:
     # questions for this session as the SAME frame the live path sends,
     # so the frontend's existing card logic redraws with no extra round trip.
     try:
-        from openprogram.runtime.execution import default_store
-        from openprogram.runtime.execution.waits import DurableWaitStore, question_frame_data
-        for q in DurableWaitStore(default_store()).list_open(session_id=session_id):
-            request = dict(q.request)
-            execution = default_store().get_execution(q.execution_id)
-            if q.kind == "system_access":
-                await ws.send_text(json.dumps({
-                    "type": "system_access.waiting",
-                    "data": {
-                        "id": q.wait_id,
-                        "wait_id": q.wait_id,
-                        "kind": q.kind,
-                        "session_id": session_id,
-                        "execution_id": q.execution_id,
-                        "required_capabilities": list(request.get("required_capabilities", [])),
-                        "capabilities": list(request.get("capabilities", [])),
-                        "wait_generation": q.claim_generation,
-                        "expected_version": execution.status_version if execution is not None else 0,
-                        "expires_at": q.expires_at,
-                        "reason_code": "system_access_required",
-                        "live": False,
-                    },
-                }, default=str))
-                continue
-            await ws.send_text(json.dumps({
-                "type": "question.asked",
-                "data": question_frame_data(
-                    q, session_id=session_id,
-                    expected_version=execution.status_version if execution is not None else 0,
-                ),
-            }, default=str))
+        frames = await _session_io(_open_waits_for_replay, session_id)
+        for frame in frames:
+            await ws.send_text(json.dumps(frame, default=str))
     except Exception as e:
         _s._log(f"[load_session] question replay {session_id}: {e}")
 

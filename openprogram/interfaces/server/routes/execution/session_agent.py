@@ -53,6 +53,15 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
         current = config_for_branch(session, named or session.get("active_branch_id"))
     except BranchConfigConflict as exc:
         return 409, {"error": "branch_config_conflict", "code": exc.code, "message": str(exc)}
+    cur_agent_id = current.get("agent_id") or session.get("agent_id") or "main"
+    cur_spec = manager.get(cur_agent_id) if cur_agent_id else None
+    cur_always_on = bool((getattr(cur_spec, "always_on", None) or {}).get("enabled"))
+    target_always_on = bool((getattr(spec, "always_on", None) or {}).get("enabled"))
+    if cur_spec is not None and cur_always_on != target_always_on:
+        return 409, {
+            "error": "always_on_mode_mismatch",
+            "message": "Cannot switch between an Always-on Agent and a regular Chat Agent in an existing conversation.",
+        }
     model = {"provider": spec.model.provider or "", "id": spec.model.id or ""}
     if current.get("agent_id") == spec.id:
         return 200, {"session_id": session_id, "agent_id": spec.id, "model": model,

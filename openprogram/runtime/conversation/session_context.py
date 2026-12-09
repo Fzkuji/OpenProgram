@@ -91,6 +91,9 @@ def session_context(
     from openprogram.runtime.agent.scopes.state import (
         _current_runtime as _runtime_var,
     )
+    from openprogram.runtime.agent.tool_defaults import (
+        _host_default_toolset as _tool_default_var,
+    )
 
     db = default_db()
     created = False
@@ -118,6 +121,7 @@ def session_context(
     installed: list[tuple[Any, Any]] = []
     installed.append((_store_var, _store_var.set(SessionNodeWriter(db, sid))))
     installed.append((_turn_id_var, _turn_id_var.set(tid)))
+    installed.append((_tool_default_var, _tool_default_var.set("full")))
     if rt is not None:
         installed.append((_runtime_var, _runtime_var.set(rt)))
 

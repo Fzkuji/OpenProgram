@@ -42,20 +42,34 @@ import argparse
 import ast
 import hashlib
 import importlib.util
+import os
 from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY = "Fzkuji/OpenProgram"
 INSTALL = ROOT / "openprogram/programs/applications/office_editor/install.py"
 SAFE_HTTP = ROOT / "openprogram/host/security/safe_http.py"
 NOT_PUBLISHED = 3
+
+
+def _gh_env() -> dict[str, str]:
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from openprogram.host.security import http_proxy
+
+        return http_proxy.subprocess_proxy_env()
+    except Exception:
+        return dict(os.environ)
 
 
 def pins(path: Path = INSTALL) -> dict[str, object]:
@@ -95,13 +109,22 @@ def problem(path: Path, pinned: dict[str, object]) -> str | None:
 
 def fetch(output: Path, pinned: dict[str, object], opener=urllib.request.urlopen) -> int:
     url = f"{pinned['OFFICE_RELEASES']}/latest/download/{pinned['OFFICE_ARCHIVE_NAME']}"
-    try:
-        response = opener(urllib.request.Request(url, headers={"User-Agent": "OpenProgram-release"}), timeout=60)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            print(f"the newest published release has no {pinned['OFFICE_ARCHIVE_NAME']}", file=sys.stderr)
-            return NOT_PUBLISHED
-        raise
+    response = None
+    for attempt in range(3):
+        try:
+            response = opener(urllib.request.Request(url, headers={"User-Agent": "OpenProgram-release"}), timeout=60)
+            break
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                print(f"the newest published release has no {pinned['OFFICE_ARCHIVE_NAME']}", file=sys.stderr)
+                return NOT_PUBLISHED
+            if error.code not in {408, 429, 500, 502, 503, 504} or attempt == 2:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if attempt == 2:
+                raise
+        time.sleep(attempt + 1)
+    assert response is not None
     output.parent.mkdir(parents=True, exist_ok=True)
     with response, output.open("wb") as handle:
         shutil.copyfileobj(response, handle, 1024 * 1024)
@@ -130,17 +153,18 @@ def seed(tag: str, path: Path, pinned: dict[str, object], run=subprocess.run) ->
     reason = problem(path, pinned)
     if reason is not None:
         raise SystemExit(f"{path} is not the pinned Office archive: {reason}")
-    view = run(["gh", "release", "view", tag, "--json", "isDraft", "--jq", ".isDraft"],
-               capture_output=True, text=True)
+    env = _gh_env()
+    view = run(["gh", "release", "view", tag, "--json", "isDraft", "--jq", ".isDraft", "-R", REPOSITORY],
+               capture_output=True, text=True, env=env)
     if view.returncode == 0 and view.stdout.strip() != "true":
         raise SystemExit(f"{tag} is already public; a release is never changed after publishing")
     if view.returncode == 0:
-        command = ["gh", "release", "upload", tag, str(path), "--clobber"]
+        command = ["gh", "release", "upload", tag, str(path), "--clobber", "-R", REPOSITORY]
     else:
         command = ["gh", "release", "create", tag, str(path), "--draft",
                    "--title", f"OpenProgram {tag.removeprefix('v')} Release",
-                   "--notes", "The Release workflow writes these notes when it publishes."]
-    run(command, check=True)
+                   "--notes", "The Release workflow writes these notes when it publishes.", "-R", REPOSITORY]
+    run(command, check=True, env=env)
     print(f"{path.name} is on the draft release {tag}; the Release workflow carries it from there")
     return 0
 
@@ -148,12 +172,20 @@ def seed(tag: str, path: Path, pinned: dict[str, object], run=subprocess.run) ->
 def released(tag: str, pinned: dict[str, object], run=subprocess.run) -> bool:
     """Whether the newest published release or the draft of ``tag`` has the archive."""
     name = pinned["OFFICE_ARCHIVE_NAME"]
+    env = _gh_env()
     # Without a tag gh views the newest published release, never a draft.
     for target in ([], [tag]):
-        listed = run(["gh", "release", "view", *target, "--json", "assets", "--jq", ".assets[].name"],
-                     capture_output=True, text=True)
-        if listed.returncode == 0 and name in listed.stdout.split():
-            return True
+        listed = run(["gh", "release", "view", *target, "--json", "assets", "--jq", ".assets[].name",
+                      "-R", REPOSITORY], capture_output=True, text=True, env=env)
+        if listed.returncode == 0:
+            if name in listed.stdout.split():
+                return True
+            continue
+        detail = (listed.stderr or "").strip()
+        lower = detail.lower()
+        if not detail or "not found" in lower or "404" in lower:
+            continue
+        raise SystemExit(f"gh release view failed while checking Office archive: {detail}")
     return False
 
 

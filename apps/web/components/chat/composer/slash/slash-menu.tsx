@@ -118,7 +118,7 @@ export function SlashMenu({
             <span aria-hidden className={styles.slashMenuIcon}>
               <SolarIcon name={commandIcon(c)} size={16} fit="fill" />
             </span>
-            <span className={styles.slashMenuName}>{c.name}</span>
+            <span className="shrink-0">{c.name}</span>
             {c.args ? <span className={styles.slashMenuArgs}>{c.args}</span> : null}
             <span className={styles.slashMenuDesc}>{slashDescription(c, text)}</span>
           </div>

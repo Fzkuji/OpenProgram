@@ -55,9 +55,8 @@ export interface ConvMenuProject { id: string; name: string }
 
 export interface ConvMenuProps {
   conv: ConvMenuConv;
-  /** Existing group names across all conversations, for the
-   *  "Move to group" sub-list. */
-  groups: string[];
+  /** Existing group names across all conversations (legacy optional prop). */
+  groups?: string[];
   /** The other projects, for the "Move to project" sub-list; the chat's
    *  own project is left out. Absent until the registry has answered. */
   projects?: ConvMenuProject[];
@@ -66,9 +65,9 @@ export interface ConvMenuProps {
   onAutoRename: () => void;
   onTogglePin: () => void;
   onToggleArchive: () => void;
-  /** "" ungroups; any other string assigns/creates that group. */
-  onMoveToGroup: (group: string) => void;
-  onNewGroup: () => void;
+  /** "" ungroups; any other string assigns/creates that group (legacy optional prop). */
+  onMoveToGroup?: (group: string) => void;
+  onNewGroup?: () => void;
   onCopyLink: () => void;
   /** Download the session as a file; the format picks the renderer. */
   onExport: (format: "md" | "html") => void;

@@ -517,6 +517,7 @@ export interface ConvSummary {
   source?: string;
   peer_display?: string;
   channel?: string;
+  machine_id?: string;
   /** The outside agent it runs in now (`codex`) and that agent's model. */
   harness?: string;
   model?: string;

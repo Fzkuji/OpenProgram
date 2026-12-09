@@ -13,7 +13,7 @@ from typing import Any
 import anyio
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from openprogram.interfaces.sdk import App
+from openprogram import App
 
 from scripts.benchmarks.sdk_authoring.fake_model import (
     fake_runtime_context,
@@ -106,7 +106,7 @@ def grade(workspace: Path, *, live: bool = False) -> GradeResult:
                     return GradeResult(
                         passed=False,
                         category="api_misuse",
-                        message="notes_app.py must export an openprogram.interfaces.sdk.App instance named 'app'",
+                        message="notes_app.py must export an openprogram.App instance named 'app'",
                     )
 
                 # 1. --list --json

@@ -898,10 +898,10 @@
   height: 14px;
   padding: 0 3px;
   box-sizing: border-box;
-  border-radius: 9999px;
+  border-radius: var(--radius-full);
   background: var(--accent-blue, var(--accent));
   color: var(--primary-foreground);
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   line-height: 14px;
   font-weight: 600;
   text-align: center;
@@ -930,10 +930,6 @@
   padding: 4px 6px 6px;
   margin-bottom: 4px;
   border-bottom: 1px solid var(--border);
-}
-.tabListRows {
-  max-height: 340px;
-  overflow-y: auto;
 }
 .tabListRow {
   width: 100%;

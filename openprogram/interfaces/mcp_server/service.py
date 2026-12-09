@@ -760,10 +760,16 @@ class MCPService:
                 # from running or change its ownership outcome.
                 question_registry = None
             record.question_registry = question_registry
+            from openprogram.runtime.agent.tool_defaults import host_tool_default
+
+            def _run_mcp_turn(*, request, cancel_event):
+                with host_tool_default("full"):
+                    return self._process_user_turn(
+                        request, cancel_event=cancel_event,
+                    )
+
             adapter = CanonicalAgentAdapter(
-                turn_runner=lambda *, request, cancel_event: self._process_user_turn(
-                    request, cancel_event=cancel_event,
-                ),
+                turn_runner=_run_mcp_turn,
                 question_registry=question_registry,
             )
             admission = adapter.admit(
@@ -986,13 +992,15 @@ class MCPService:
                     return
 
         execution_failed = False
+        from openprogram.runtime.agent.tool_defaults import host_tool_default
         try:
-            result = await gated.execute(
-                call_id,
-                copied_arguments,
-                cancel_event,
-                update_callback,
-            )
+            with host_tool_default("full"):
+                result = await gated.execute(
+                    call_id,
+                    copied_arguments,
+                    cancel_event,
+                    update_callback,
+                )
             if not isinstance(result, AgentToolResult):
                 raise TypeError
             detached = result.model_copy(deep=True)

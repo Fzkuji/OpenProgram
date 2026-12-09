@@ -175,6 +175,12 @@ class Page:
         # in the widened state (the state after a person's first scroll).
         self.page.evaluate("() => document.getElementById('chatArea')?.dispatchEvent(new Event('scroll'))")
 
+    def wait_idle_prefetch(self) -> None:
+        """Wait for the once-per-start idle page prefetch to finish before measuring
+        navigations or follow-up actions, so its 3 s requestIdleCallback timer does
+        not fire inside a measured step."""
+        self.page.wait_for_function("() => Boolean(window.__opPerf && window.__opPerf.idlePrefetchDone)", timeout=30000)
+
     def navigate(self, path: str) -> None:
         self.page.evaluate("p => window.__opPerf.navigate(p)", path)
 
@@ -228,6 +234,7 @@ def flow_chat(p: Page) -> None:
     p.measure("cold_start", lambda: page.goto(ORIGIN + "/chat"),
               lambda: (p.wait_text(f"Question {last}:"), p.row(1).wait_for(state="visible"), p.started()),
               load=True)
+    p.wait_idle_prefetch()
     editor = page.locator(".cm-content[id^=composer-chat-input]")
     text = "Check why the sidebar renders on every keystroke"
     editor.click()
@@ -295,6 +302,7 @@ def flow_settings(p: Page) -> None:
     page = p.page
     page.goto(ORIGIN + "/chat")
     p.wait_text(title(1))
+    p.wait_idle_prefetch()
     p.settle()
     p.measure("open_settings", lambda: page.keyboard.press("Meta+Comma"),
               lambda: page.locator("[data-settings-view]").first.wait_for(state="visible"))
@@ -309,6 +317,7 @@ def flow_routes(p: Page) -> None:
     page = p.page
     page.goto(ORIGIN + "/chat")
     p.wait_text(title(1))
+    p.wait_idle_prefetch()
     p.settle()
     for route in PAGE_ROUTES:
         p.measure(f"route_{route}", lambda route=route: p.navigate(f"/{route}"), lambda route=route: p.wait_path(f"/{route}"))
@@ -319,6 +328,7 @@ def flow_memory(p: Page) -> None:
     page.goto(ORIGIN + "/chat")
     p.wait_text(title(1))
     p.started()
+    p.wait_idle_prefetch()
     p.settle()
 
     def switches() -> None:

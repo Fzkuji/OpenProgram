@@ -32,6 +32,7 @@ import {
 } from '../../ws/client.js';
 import { randomLocalId, tsToDate } from './helpers.js';
 import { cancelExecution } from './cancelExecution.js';
+import { backendBase, backendFetch } from '../../utils/backend.js';
 import { buildChannelPicker } from './pickers/channel.js';
 import { buildRegisterPicker } from './pickers/register.js';
 import { buildQuestionPicker } from './pickers/question.js';
@@ -44,11 +45,13 @@ import type {
   AgentInfo,
   BranchRow,
   ChannelAccountRow,
+  HarnessRow,
   PastConversation,
   PendingAttach,
   PendingDecision,
   PickerKind,
   PermissionMode,
+  ProjectRow,
   RegisterForm,
   SearchResultRow,
   SessionAliasRow,
@@ -78,6 +81,8 @@ export interface PickerCtx {
   selectedJob: JobRow | null;
   model: string | undefined;
   agentsList: AgentInfo[];
+  harnessesList?: HarnessRow[];
+  projectsList?: ProjectRow[];
   channelAccounts: ChannelAccountRow[];
   branchesList: BranchRow[];
   registerForm: RegisterForm;
@@ -195,7 +200,8 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     client, colors, pushSystem,
     pickerKind, pendingAttach,
     chosenChannel, chosenAccount, conversationId,
-    modelsList, settingsRows, jobsList, selectedJob, model, agentsList, channelAccounts,
+    modelsList, settingsRows, jobsList, selectedJob, model, agentsList,
+    harnessesList = [], projectsList = [], channelAccounts,
     registerForm, qrAscii, qrStatus, pastConversations,
     contextSearchQuery, searchResults, searchBaseDraft, thinkingEffort,
     permissionMode,
@@ -208,6 +214,67 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     onSubmit,
     sessionAliasesRef,
   } = ctx;
+
+  if (pickerKind === 'harness') {
+    const items: PickerItem<string>[] = [
+      { label: 'openprogram (built-in)', description: 'Native OpenProgram harness', value: '' },
+      ...harnessesList.map((h) => ({
+        label: h.label || h.id,
+        description: `${h.installed ? 'installed' : 'missing'} · ${h.signedIn ? 'signed-in' : 'signed-out'}${h.permissionPreset ? ` · ${h.permissionPreset}` : ''}`,
+        value: h.id,
+      })),
+    ];
+    return (
+      <Picker
+        title="Execution Harness"
+        items={items}
+        onSelect={(item) => {
+          setPickerKind(null);
+          if (!conversationId) {
+            pushSystem('/harness needs an active conversation.');
+            return;
+          }
+          void backendFetch(`${backendBase()}/api/sessions/${encodeURIComponent(conversationId)}/harness`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ harness: item.value }),
+          }).then(async (resp) => {
+            if (!resp.ok) {
+              const err = (await resp.json().catch(() => ({}))) as { error?: string };
+              pushSystem(`Harness switch failed: ${err.error || `HTTP ${resp.status}`}`);
+            } else {
+              pushSystem(`Harness switched to ${item.value || 'openprogram'}.`);
+            }
+          }).catch((e) => pushSystem(`Harness switch failed: ${String(e)}`));
+        }}
+        onCancel={() => setPickerKind(null)}
+      />
+    );
+  }
+
+  if (pickerKind === 'project') {
+    const visible = projectsList.filter((p) => !p.hidden);
+    return (
+      <Picker
+        title="Move Session to Project"
+        items={visible.map((p) => ({
+          label: p.name + (p.is_default ? ' *' : ''),
+          description: p.path || p.id,
+          value: p.id,
+        }))}
+        onSelect={(item) => {
+          setPickerKind(null);
+          if (!conversationId) {
+            pushSystem('/project move needs an active conversation.');
+            return;
+          }
+          client.send({ action: 'move_session_to_project', session_id: conversationId, project_id: item.value });
+          pushSystem(`Moving session ${conversationId} -> ${item.label}.`);
+        }}
+        onCancel={() => setPickerKind(null)}
+      />
+    );
+  }
 
   if (pickerKind === 'jobs') {
     return (

@@ -26,7 +26,11 @@ deadline=$(( $(date +%s) + 2 * 86400 ))
 
 notify() {
   printf '%s %s\n' "$(date '+%F %T')" "$1"
-  osascript -e "display notification \"$1\" with title \"OpenProgram $tag\"" >/dev/null 2>&1 || true
+  osascript \
+    -e 'on run argv' \
+    -e 'display notification (item 1 of argv) with title (item 2 of argv)' \
+    -e 'end run' \
+    -- "$1" "OpenProgram $tag" >/dev/null 2>&1 || true
 }
 
 _gh_run_state() {
@@ -39,20 +43,31 @@ done = subprocess.run(
     capture_output=True, text=True, env=http_proxy.subprocess_proxy_env(),
 )
 if done.returncode != 0:
+    sys.stderr.write(done.stderr)
     raise SystemExit(done.returncode)
 sys.stdout.write(done.stdout.strip())
 " "$run" "$repository")
 }
 
+printf '%s started announce watcher for %s (run %s, pid %s)\n' "$(date '+%F %T')" "$tag" "$run" "$$"
 refused_at=""
 while test "$(date +%s)" -lt "$deadline"; do
-  state="$(_gh_run_state 2>/dev/null)" || state=""
+  state="$(_gh_run_state)" || {
+    printf '%s gh run view failed; retrying\n' "$(date '+%F %T')"
+    state=""
+  }
   if test "${state%% *}" = completed && test "$state" != "$refused_at"; then
     status=0
-    (cd "$root" && "$python" -B scripts/release/publish-updates.py announce "$tag") || status=$?
+    announce_out=""
+    announce_out="$((cd "$root" && "$python" -B scripts/release/publish-updates.py announce "$tag") 2>&1)" || status=$?
+    test -n "$announce_out" && printf '%s\n' "$announce_out"
     if test "$status" -eq 0; then
       notify "$tag 已发布，用户的 App 一小时内会提示更新"
       exit 0
+    fi
+    if printf '%s\n' "$announce_out" | grep -Eiq 'No space left on device|Errno 28'; then
+      notify "$tag 自动通知因磁盘空间不足退出，见 ~/.openprogram-release/announce-$tag.log"
+      exit "$status"
     fi
     # Refused: the run lacks something; wait for it to be re-run. Any other
     # failure (the network) is tried again at the next check.

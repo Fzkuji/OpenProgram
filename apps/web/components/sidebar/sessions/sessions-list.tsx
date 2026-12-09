@@ -28,8 +28,6 @@
 import { copyText } from "@/lib/clipboard";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { SearchIcon, type AnimatedNavIconHandle } from "@/components/animated-icons";
-import { SearchInput } from "@/components/ui/search-input";
 import { useAppRouter } from "@/lib/nav/use-app-router";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useCurrentSessionId } from "../use-window-globals";
@@ -65,13 +63,12 @@ import { buildSections } from "./sections";
 import { ProjectGroupHeader } from "./project-group-header";
 import { ConvRow, type ConvRowActivity, type ConvRowSource } from "./conv-item";
 import { ConvRowHolder, useRowWindow, WINDOW_MIN_ROWS } from "./use-row-window";
-import { ActivityBell, ActivityMenu, HEADER_ACTION_BUTTON } from "./activity-header";
+import { ActivityBell, ActivityMenu } from "./activity-header";
 import { ArchiveStaleDialog } from "./archive-stale-dialog";
 import { activitySections, unreadIds, type ActivityState } from "./activity";
 import { markSessionReadLocally, requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { SYNCED_SOURCES } from "@/lib/models/harnesses";
-import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
 
 interface SidebarProject extends EditableProject {
   id: string;
@@ -296,27 +293,12 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     window.dispatchEvent(new Event("project-changed"));
   }
 
-  // On-demand mini filter bar (hidden by default; expanded via search button).
-  const [quickFilterOpen, setQuickFilterOpen] = useState(false);
   const [archiveStaleOpen, setArchiveStaleOpen] = useState(false);
   useEffect(() => {
     const onOpen = () => setArchiveStaleOpen(true);
     window.addEventListener("openprogram:archive-stale-dialog", onOpen);
     return () => window.removeEventListener("openprogram:archive-stale-dialog", onOpen);
   }, []);
-  const [quickQuery, setQuickQuery] = useState("");
-  const quickInputRef = useRef<HTMLInputElement>(null);
-  const searchIconRef = useRef<AnimatedNavIconHandle>(null);
-  const [quickServerHits, setQuickServerHits] = useState<Array<{
-    session_id: string;
-    session_title?: string;
-    message_id?: string | null;
-    preview?: string;
-    archived?: boolean;
-    project?: string;
-    updated_at?: number;
-  }>>([]);
-  const quickSearchActive = quickQuery.trim().length > 0;
   // Ephemeral per-project row expansion (in-memory only so reload returns tidy).
   const PROJECT_PREVIEW = 8;
   const PROJECT_STEP = 15;
@@ -357,55 +339,6 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   useEffect(() => {
     if (!socketOpen) requestedArchiveRef.current = false;
   }, [socketOpen]);
-
-  // Debounced server search when quick filter has >= 2 chars (covers unloaded older & archived).
-  useEffect(() => {
-    const q = quickQuery.trim();
-    if (!quickFilterOpen || q.length < 2) {
-      setQuickServerHits((prev) => (prev.length ? [] : prev));
-      return;
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      void wsRequest<{
-        results?: Array<{
-          session_id?: string;
-          session_title?: string;
-          message_id?: string | null;
-          preview?: string;
-          archived?: boolean;
-          project?: string;
-          updated_at?: number;
-        }>;
-      }>("search_messages", {
-        query: q,
-        include_titles: true,
-        include_archived: true,
-        group_by_session: true,
-        limit: 15,
-      }, "search_results", { requestId: true, signal: controller.signal }).then((res) => {
-        if (controller.signal.aborted) return;
-        const rows = (res?.results ?? [])
-          .filter((r): r is typeof r & { session_id: string } => typeof r.session_id === "string" && !!r.session_id)
-          .map((r) => ({
-            session_id: r.session_id,
-            session_title: r.session_title,
-            message_id: r.message_id,
-            preview: r.preview,
-            archived: r.archived,
-            project: r.project,
-            updated_at: r.updated_at,
-          }));
-        setQuickServerHits(rows);
-      }).catch(() => {
-        if (!controller.signal.aborted) setQuickServerHits([]);
-      });
-    }, 200);
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [quickFilterOpen, quickQuery]);
 
   // Transient "Link copied" toast.
   const [toast, setToast] = useState<string | null>(null);
@@ -584,13 +517,6 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     if (view.project && view.project !== "all") {
       arr = filterProjectItems(projects, arr, view.project);
     }
-    const q = quickQuery.trim().toLowerCase();
-    if (q) {
-      arr = arr.filter((c) => {
-        const hay = `${labelFor(c, "")} ${c.preview || ""} ${c.project || ""} ${c.channel || ""}`.toLowerCase();
-        return hay.includes(q);
-      });
-    }
     const cmp = (a: LegacyConv, b: LegacyConv) => {
       if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
       if (view.sort === "title") {
@@ -608,7 +534,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     return [...arr].sort(cmp);
     // placedAt reads only projectMode.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [convArr, projectMode, view.status, view.source, view.lastActivity, view.project, view.sort, view.sortDirection, projects, nowMinute, quickQuery]);
+  }, [convArr, projectMode, view.status, view.source, view.lastActivity, view.project, view.sort, view.sortDirection, projects, nowMinute]);
 
   const isOldBucketKey = (key: string) => key.startsWith("b-") || key.startsWith("c-");
   const [closedDefaultOldBuckets, setClosedDefaultOldBuckets] = useState<string[]>([]);
@@ -633,8 +559,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     (!projectMode && view.status === "archived") ||
     view.source !== "all" ||
     view.lastActivity !== "all" ||
-    (view.project !== "" && view.project !== "all") ||
-    quickSearchActive;
+    (view.project !== "" && view.project !== "all");
 
   // Recomputed per render like `visible` — the list is small and the
   // inputs (visible, projects) change together anyway. Sessions with no
@@ -861,7 +786,6 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     : null;
 
   const isSectionCollapsed = (key: string): boolean => {
-    if (quickSearchActive) return false;
     if (isOldBucketKey(key)) {
       if (view.openedOldBuckets.includes(key)) return false;
       if (key === defaultOpenOldBucketKey && !closedDefaultOldBuckets.includes(key)) return false;
@@ -915,7 +839,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const el = loadMoreRef.current;
-    if (!el || !hasMoreSessions || loadingMoreSessions || activityMode || quickSearchActive) return;
+    if (!el || !hasMoreSessions || loadingMoreSessions || activityMode) return;
     if (typeof IntersectionObserver === "undefined") return;
     const obs = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
@@ -924,7 +848,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     }, { rootMargin: "200px" });
     obs.observe(el);
     return () => obs.disconnect();
-  }, [hasMoreSessions, loadingMoreSessions, activityMode, quickSearchActive]);
+  }, [hasMoreSessions, loadingMoreSessions, activityMode]);
 
   const collapseAllProjects = useCallback(() => {
     const next = new Set(collapsedProjects);
@@ -959,35 +883,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const PROJECTS_SECTION_KEY = "__projects__";
   const projectSectionKey = (section: string) => section ? `project-section:${section}` : PROJECTS_SECTION_KEY;
   const visibleProjectGroups = groupedProjects.filter(group => !isSectionCollapsed(projectSectionKey(projectSection(group.key))));
-  // The search toggle, bell, and filter ride together on the first header.
-  const toggleQuickFilter = () => {
-    setQuickFilterOpen((open) => {
-      const next = !open;
-      if (next) requestAnimationFrame(() => quickInputRef.current?.focus());
-      else setQuickQuery("");
-      return next;
-    });
-  };
+  // The bell and filter ride together on the first header.
   const listActions = (
     <span className="flex items-center gap-[8px]">
-      <button
-        type="button"
-        aria-label={text("Filter chats", "过滤会话")}
-        data-tip={text("Filter chats", "过滤会话")}
-        aria-pressed={quickFilterOpen}
-        onClick={(e) => {
-          e.stopPropagation();
-          toggleQuickFilter();
-        }}
-        onMouseEnter={() => searchIconRef.current?.startAnimation?.()}
-        onMouseLeave={() => searchIconRef.current?.stopAnimation?.()}
-        className={
-          HEADER_ACTION_BUTTON +
-          (quickFilterOpen || quickSearchActive ? " bg-bg-hover text-text-secondary" : " text-text-muted")
-        }
-      >
-        <SearchIcon ref={searchIconRef} size={20} aria-hidden="true" />
-      </button>
       <ActivityBell />
       <RecentsFilter
         projects={projects}
@@ -1235,7 +1133,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         const headerName = showCount ? (
           <>
             {sec.label}
-            <span className="ml-1.5 text-fs-xs text-text-muted tabular-nums">{sec.items.length}</span>
+            <span className="ml-1.5 text-fs-xs text-text-muted">{sec.items.length}</span>
           </>
         ) : sec.label;
         return sec.label === "" ? (
@@ -1269,36 +1167,12 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     </>
   );
 
-  const extraQuickHits = useMemo(() => {
-    if (!quickSearchActive || !quickServerHits.length) return [];
-    const shownIds = new Set(visible.map((c) => c.id));
-    return quickServerHits.filter((h) => !shownIds.has(h.session_id)).slice(0, 10);
-  }, [quickSearchActive, quickServerHits, visible]);
-
   return (
     <>
-      {quickFilterOpen ? (
-        <SearchInput
-          ref={quickInputRef}
-          value={quickQuery}
-          onChange={setQuickQuery}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              setQuickQuery("");
-              setQuickFilterOpen(false);
-            }
-          }}
-          placeholder={text("Filter by title or project…", "按标题或项目过滤…")}
-          aria-label={text("Filter chats", "过滤会话")}
-          className="mt-[8px]"
-        />
-      ) : null}
-
-      {!activityMode && !quickSearchActive && totalActive >= ARCHIVE_HINT_THRESHOLD && !archiveHintDismissed ? (
+      {!activityMode && totalActive >= ARCHIVE_HINT_THRESHOLD && !archiveHintDismissed ? (
         <div
           data-archive-nudge="true"
-          className="mb-[6px] flex items-center gap-[6px] rounded-[var(--ui-list-radius)] border border-border/70 bg-bg-tertiary/60 px-[8px] py-[4px] text-fs-xs text-text-secondary"
+          className="mb-[6px] flex items-center gap-[6px] rounded-lg border border-border/70 bg-bg-tertiary/60 px-[8px] py-[4px] text-fs-xs text-text-secondary"
         >
           <span className="min-w-0 flex-1 truncate">
             {text(`${totalActive} active chats`, `当前 ${totalActive} 个活跃会话`)}
@@ -1325,38 +1199,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           window finds them under this element. */}
       <div ref={rowWindow.scopeRef} className="contents">{body}</div>
 
-      {extraQuickHits.length > 0 ? (
-        <div className="mt-[8px] flex flex-col gap-px border-t border-border/60 pt-[6px]">
-          <div className="px-[8px] py-[4px] text-fs-xs text-text-muted">
-            {text("History & archived matches", "历史与已归档匹配")}
-          </div>
-          {extraQuickHits.map((hit) => (
-            <button
-              key={`${hit.session_id}:${hit.message_id ?? "title"}`}
-              type="button"
-              onClick={() => openSessionAtMessage(hit.session_id, hit.message_id ?? undefined)}
-              className="ui-list-item flex flex-col items-start gap-[1px] text-left hover:bg-bg-hover"
-              style={{ height: "auto", paddingTop: "5px", paddingBottom: "5px" }}
-            >
-              <span className="flex w-full items-center gap-[6px] min-w-0">
-                <span className="truncate flex-1 text-fs-sm text-text-primary">
-                  {hit.session_title || hit.session_id}
-                </span>
-                {hit.archived ? (
-                  <span className="shrink-0 rounded px-1 text-[10px] text-text-muted border border-border">
-                    {text("Archived", "已归档")}
-                  </span>
-                ) : null}
-              </span>
-              {hit.preview ? (
-                <span className="w-full truncate text-fs-xs text-text-muted">{hit.preview}</span>
-              ) : null}
-            </button>
-          ))}
-        </div>
-      ) : null}
-
-      {!activityMode && !quickSearchActive && hasMoreSessions ? (
+      {!activityMode && hasMoreSessions ? (
         <div ref={loadMoreRef} className="px-[8px] py-[4px]">
           <button
             type="button"

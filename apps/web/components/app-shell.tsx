@@ -9,19 +9,15 @@ import { BuiltinAgentLanguage } from "@/lib/agents/agents-query";
 import { PageShell } from "./page-shell";
 import { Sidebar } from "./sidebar/sidebar";
 import { RightSidebar } from "./right-sidebar/right-sidebar";
-import { PhoneShell } from "./layout/phone-shell";
 import { useTouchPhone } from "@/lib/layout/phone";
 import { useHoldsOwnConversation } from "./applications/application-conversation";
 import { ControlTips } from "./control-tips";
 import { CenterTabStrip } from "./center-tabs/strip/center-tab-strip";
 import { CanvasControls } from "./center-tabs/canvas/canvas-controls";
-import { CanvasOverview } from "./center-tabs/canvas/canvas-overview";
 import { playCanvasTransition } from "@/lib/tabs/canvas/canvas-transition";
 import { sessionForShellReturn } from "@/lib/tabs/navigation/shell-session";
 import { canvasCssGeometry, leaves, rowLayout } from "@/lib/tabs/canvas/canvas-layout";
 import { smallCanvasPanes, useCenterBodySize, watchCenterBodySize } from "@/lib/tabs/canvas/center-body-size";
-import { WebTabPip } from "./center-tabs/pip/web-tab-pip";
-import { AppPreviewPip } from "./center-tabs/pip/app-preview-pip";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { topLevelTabs } from "@/lib/browser/web-tab/web-page-management";
 import {
@@ -36,14 +32,11 @@ import {
 import { ToastHost } from "./ui/toast-host";
 import { ConnectionBanner } from "./ui/connection-banner";
 import { VersionNotices } from "./settings/version-notices";
-import { RewindDialog } from "./chat/rewind/rewind-dialog";
-import { RewindPicker } from "./chat/rewind/rewind-picker";
 import { CommandPalette } from "./command-palette";
 import { Composer } from "./chat/composer";
 import { LegacyTopbarBridge } from "./chat/top-bar";
 import { WelcomeScreen } from "./chat/welcome/welcome-screen";
 import { MessageList } from "./chat/messages/list/message-list";
-import { PeerSessionPane } from "./chat/pane/peer-session-pane";
 import { DagView } from "./chat/dag/dag-view";
 import { ViewControls } from "./chat/pane/view-controls";
 import { useSessionStore } from "@/lib/session-store";
@@ -169,8 +162,28 @@ function preloadDeferredPanes(): void {
 
 import { PersistentFilePanes } from "./center-tabs/files/persistent-file-panes";
 
-import { CodeRainArrivals } from "./chat/welcome/code-rain-arrivals";
-
+// Heavy overlay / secondary surfaces load in separate chunks so first shell
+// paint stays focused on core chat & navigation.
+const CodeRainArrivals = dynamic(
+  () => import("./chat/welcome/code-rain-arrivals").then((m) => m.CodeRainArrivals),
+  { ssr: false },
+);
+const PhoneShell = dynamic(() => import("./layout/phone-shell").then((m) => m.PhoneShell), { ssr: false });
+const CanvasOverview = dynamic(
+  () => import("./center-tabs/canvas/canvas-overview").then((m) => m.CanvasOverview),
+  { ssr: false },
+);
+const WebTabPip = dynamic(() => import("./center-tabs/pip/web-tab-pip").then((m) => m.WebTabPip), { ssr: false });
+const AppPreviewPip = dynamic(
+  () => import("./center-tabs/pip/app-preview-pip").then((m) => m.AppPreviewPip),
+  { ssr: false },
+);
+const RewindDialog = dynamic(() => import("./chat/rewind/rewind-dialog").then((m) => m.RewindDialog), { ssr: false });
+const RewindPicker = dynamic(() => import("./chat/rewind/rewind-picker").then((m) => m.RewindPicker), { ssr: false });
+const PeerSessionPane = dynamic(
+  () => import("./chat/pane/peer-session-pane").then((m) => m.PeerSessionPane),
+  { ssr: false },
+);
 // The phone app (Framework7, its stylesheet included) loads only on a phone.
 const PhoneApp = dynamic(() => import("./phone/phone-app").then((m) => m.PhoneApp), { ssr: false });
 // First-run desktop permission onboarding loads only inside the Electron app.
@@ -328,7 +341,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [composerMount, setComposerMount] = useState<HTMLElement | null>(null);
   const [welcomeMount, setWelcomeMount] = useState<HTMLElement | null>(null);
   const [messagesMount, setMessagesMount] = useState<HTMLElement | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (touchPhone) {
       setComposerMount(null);
       setWelcomeMount(null);
@@ -458,14 +471,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, [router]);
 
-  // Desktop shell (Electron): tag <html> with `is-desktop` for global CSS,
-  // flip the React layout to Chrome-macOS style (full-width tab row above
-  // all three columns, traffic lights living in that row), and wire
-  // File > New Tab / Close Tab menu accelerators at startup — installing
-  // only from the web-tab pane would leave Cmd+T dead until a web tab was
-  // opened once. First frame renders the browser layout, then snaps to
-  // desktop — acceptable one-time flash inside Electron.
-  const [isDesktop, setIsDesktop] = useState(false);
+  // Desktop shell (Electron): read `desktopBridge()` synchronously on Frame 0
+  // so Electron never mounts browser-layout CenterTabStrip and snaps to
+  // desktop-tab-row after hydration. Inline <head> script also sets the
+  // html classes pre-paint; useEffect finishes menu handler registration.
+  const [isDesktop] = useState(() => Boolean(desktopBridge()));
   useEffect(() => {
     const bridge = desktopBridge();
     if (bridge) {
@@ -473,7 +483,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (bridge.platform === "win32") {
         document.documentElement.classList.add("desktop-windows");
       }
-      setIsDesktop(true);
       installDesktopMenuHandlers();
     }
   }, []);

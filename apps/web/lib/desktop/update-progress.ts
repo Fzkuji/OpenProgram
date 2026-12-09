@@ -55,6 +55,22 @@ export function describeUpdateProgress(
         percent: null,
         indeterminate: true,
       };
+    case "quiescing":
+      return {
+        label: text("Saving running tasks…", "正在保存运行中的任务…"),
+        shortLabel: text("Saving…", "正在保存…"),
+        detail: null,
+        percent: null,
+        indeterminate: true,
+      };
+    case "switching":
+      return {
+        label: text("Switching to new version…", "正在切换到新版本…"),
+        shortLabel: text("Switching…", "正在切换…"),
+        detail: null,
+        percent: null,
+        indeterminate: true,
+      };
     default:
       break;
   }

@@ -6,10 +6,12 @@
 <tbody>
 <tr><th scope="row">输入框左下角的麦克风按钮</th><td>点一下开始，再点一下停止</td></tr>
 <tr><th scope="row">打字时按住 ⌥空格（Alt+空格）</th><td>说话；松开即停止</td></tr>
+<tr><th scope="row">录音时按 Enter</th><td>停止录音，转写完成后直接发送</td></tr>
 <tr><th scope="row">Esc</th><td>放弃录音并删除它插入的文字</td></tr>
 </tbody>
 </table>
-<p>每次停顿时，这一句被转写并插入到光标处。不会自动发送。录音时，发送按钮前的指示条在安静时显示一个点，说话时显示音量竖条。停止后，最后一句转写完成按钮才恢复。浏览器或 App 第一次使用时请求麦克风权限。</p>
+<p>每次停顿时，这一句被转写并插入到光标处。点麦克风停止或松开 ⌥空格 会把文字留在输入框里继续编辑；录音时按 Enter 则直接停止录音，等最后一句转写完成后一并发送。</p>
+<p>录音时，发送按钮前的指示条在安静时显示一个点，说话时显示音量竖条。最后一句转写完成后按钮才恢复。浏览器或 App 第一次使用时请求麦克风权限。</p>
 <h2>识别服务</h2>
 <p>所有选项都在 <strong>设置 → 语音</strong>，也可用 <code translate="no">openprogram config set voice.engine local</code>。</p>
 <table class="stack">

@@ -1,7 +1,22 @@
-"""Public entries for configured Agents and task-local Context.
+"""Public entries for configured Agents, task-local Context, and unified Apps.
 
-Imports are lazy. Importing openprogram does not create a Runtime, session,
-provider, tool registration, or user interface.
+Imports are lazy. Importing ``openprogram`` does not create a Runtime, session,
+provider, tool registration, or user interface, and does not import ``mcp``,
+``httpx``, ``argparse``, or ``openprogram.interfaces.sdk.app``.
+
+Exports are grouped by role:
+
+- **Primary**: ``Agent``, ``Context``, ``App``, ``JsonSchemaOutput``,
+  ``StructuredOutputError``, ``LLMError``, ``CancelledError``,
+  ``check_cancelled``, ``run_scope``
+- **Testing**: ``script_roles``
+- **Advanced**: ``Runtime``, ``create_runtime``, ``agent``, ``agent_async``,
+  ``decision``, ``step``
+- **Host / Internal**: ``ChatAgent``, ``Session``, ``TurnRequest``, ``TurnResult``
+
+See ``openprogram.mcp`` (``connect``, ``connect_async``) for configured MCP
+servers in standalone scripts, and ``openprogram.interfaces.sdk.OpenProgram``
+for driving a running Worker.
 
 This package is also the composition root of the layers (see
 ``tests/contracts/repository/test_layer_order.py``): every layer below
@@ -13,47 +28,57 @@ of the layers below them here too (``host.lower_layers``,
 """
 
 __all__ = [
-    "Runtime",
-    "create_runtime",
-    "decision",
-    "Session",
+    # Primary
     "Agent",
-    "ChatAgent",
-    "TurnRequest",
-    "TurnResult",
     "Context",
-    "agent",
-    "agent_async",
+    "App",
     "JsonSchemaOutput",
     "StructuredOutputError",
     "LLMError",
     "CancelledError",
     "check_cancelled",
-    "step",
-    "script_roles",
     "run_scope",
+    # Testing
+    "script_roles",
+    # Advanced
+    "Runtime",
+    "create_runtime",
+    "agent",
+    "agent_async",
+    "decision",
+    "step",
+    # Host / Internal
+    "ChatAgent",
+    "Session",
+    "TurnRequest",
+    "TurnResult",
 ]
 
 _LAZY = {
-    "ChatAgent": ("openprogram.runtime.conversation.chat", "ChatAgent"),
-    "TurnRequest": ("openprogram.runtime.agent.turns.request", "TurnRequest"),
-    "TurnResult": ("openprogram.runtime.conversation.turn_runtime.types", "TurnResult"),
+    # Primary
     "Agent": ("openprogram.runtime.agent.core", "Agent"),
     "Context": ("openprogram.runtime.context", "Context"),
-    "agent": ("openprogram.runtime.agent.invoke", "agent"),
-    "agent_async": ("openprogram.runtime.agent.invoke", "agent_async"),
-    "Runtime": ("openprogram.runtime.agent.runtime", "Runtime"),
-    "create_runtime": ("openprogram.runtime.agent.runtime.factory", "create_runtime"),
-    "Session": ("openprogram.state.follow_up_session", "Session"),
-    "decision": ("openprogram.runtime.agent.decision", None),
+    "App": ("openprogram.interfaces.sdk.app", "App"),
     "JsonSchemaOutput": ("openprogram.models.providers.structured_output", "JsonSchemaOutput"),
     "StructuredOutputError": ("openprogram.models.providers.structured_output", "StructuredOutputError"),
     "LLMError": ("openprogram.models.providers.failures.errors", "LLMError"),
     "CancelledError": ("openprogram.host.cancellation", "CancelledError"),
     "check_cancelled": ("openprogram.host.cancellation", "check_cancelled"),
-    "step": ("openprogram.runtime.agent.durable_steps", "step"),
-    "script_roles": ("openprogram.runtime.agent.testing", "script_roles"),
     "run_scope": ("openprogram.runtime.agent.scopes.runtime", "run_scope"),
+    # Testing
+    "script_roles": ("openprogram.runtime.agent.testing", "script_roles"),
+    # Advanced
+    "Runtime": ("openprogram.runtime.agent.runtime", "Runtime"),
+    "create_runtime": ("openprogram.runtime.agent.runtime.factory", "create_runtime"),
+    "agent": ("openprogram.runtime.agent.invoke", "agent"),
+    "agent_async": ("openprogram.runtime.agent.invoke", "agent_async"),
+    "decision": ("openprogram.runtime.agent.decision", None),
+    "step": ("openprogram.runtime.agent.durable_steps", "step"),
+    # Host / Internal
+    "ChatAgent": ("openprogram.runtime.conversation.chat", "ChatAgent"),
+    "Session": ("openprogram.state.follow_up_session", "Session"),
+    "TurnRequest": ("openprogram.runtime.agent.turns.request", "TurnRequest"),
+    "TurnResult": ("openprogram.runtime.conversation.turn_runtime.types", "TurnResult"),
 }
 
 

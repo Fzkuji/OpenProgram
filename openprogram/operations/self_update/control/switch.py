@@ -48,6 +48,7 @@ CHECKPOINT_REQUESTED = "checkpoint-requested"
 CONTROLLER_START_SECONDS = 30.0
 TURN_RELEASE_SECONDS = 1800
 QUIET_SECONDS = 600
+INTERACTIVE_QUIESCE_SECONDS = 15
 QUIESCE_LIMIT_SECONDS = 1800
 #: How long the running version gets to answer before it is replaced.
 OLD_PROBE_SECONDS = 300
@@ -500,8 +501,19 @@ class LiveHost:
 class SwitchController:
     """Drive one update from its durable phase to a terminal phase."""
 
-    def __init__(self, store: SelfUpdateStore, update_id: str, host: Any, layout: Layout) -> None:
+    def __init__(
+        self,
+        store: SelfUpdateStore,
+        update_id: str,
+        host: Any,
+        layout: Layout,
+        *,
+        interactive: bool = False,
+        on_progress=None,
+    ) -> None:
         self.store, self.update_id, self.host, self.layout = store, update_id, host, layout
+        self.interactive = interactive
+        self.on_progress = on_progress
         self.directory = store.root / update_id
         self.journal_path = self.directory / JOURNAL
 
@@ -599,11 +611,18 @@ class SwitchController:
 
     def _quiescing(self) -> None:
         record = self._record()
-        entered = record.state.updated_at
-        if not self._idle(entered + QUIET_SECONDS):
+        if self.on_progress is not None:
+            self.on_progress("quiescing", 0, 0)
+        if self.interactive:
             self.host.request_checkpoint(record)
-            if not self._idle(entered + QUIESCE_LIMIT_SECONDS):
-                raise Failed("tasks were still running after 30 minutes")
+            if not self._idle(time.time() + INTERACTIVE_QUIESCE_SECONDS):
+                _log.warning("tasks still running on interactive restart; checkpointed for resume")
+        else:
+            entered = record.state.updated_at
+            if not self._idle(entered + QUIET_SECONDS):
+                self.host.request_checkpoint(record)
+                if not self._idle(entered + QUIESCE_LIMIT_SECONDS):
+                    raise Failed("tasks were still running after 30 minutes")
         record = self._record()
         reference = self.host.probe_old(record)
         present = pointers.read_or_recover(self.layout)
@@ -624,6 +643,8 @@ class SwitchController:
     def _activating(self) -> None:
         record = self._record()
         version = candidate_version(record)
+        if self.on_progress is not None:
+            self.on_progress("switching", 0, 0)
         journal = self._journal()
         present = pointers.read_or_recover(self.layout)
         if present.version != version and present.generation > int(journal["generation"]):
@@ -646,7 +667,8 @@ class SwitchController:
         deadline = time.time() + MAINTENANCE_SECONDS
         self._close_admission(deadline=deadline)
         self.host.request_checkpoint(record)
-        if not self.host.wait_idle(min(time.time() + 60, deadline)):
+        grace = INTERACTIVE_QUIESCE_SECONDS if self.interactive else 60
+        if not self.host.wait_idle(min(time.time() + grace, deadline)):
             _log.warning("tasks still running at the switch; they resume after the restart")
         self._note(stopped=True)
         self.host.stop_worker()

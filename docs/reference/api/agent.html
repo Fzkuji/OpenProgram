@@ -1,56 +1,70 @@
 <title>Agent and Context</title>
-<meta name="description" content="The Python API for model calls, Agent classes, Context, method options, durable steps and session turns.">
+<meta name="description" content="The Python API for Agent, Context, JsonSchemaOutput, streaming, run_scope, and advanced Agent subclassing.">
 <h1>Agent and Context</h1>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Entry</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent()</code> / <code translate="no">agent_async()</code></th><td>Runs a model tool loop</td></tr>
-<tr><th scope="row"><code translate="no">Agent</code></th><td>Stores reusable configuration, scopes ordinary subclass methods</td></tr>
-<tr><th scope="row"><code translate="no">Context</code></th><td>Supplies named content and history selection</td></tr>
+<tr><th scope="row"><code translate="no">Agent</code></th><td>Stores reusable role configuration (<code translate="no">instructions</code>, <code translate="no">tools</code>, <code translate="no">on_stream</code>, <code translate="no">model</code>, <code translate="no">effort</code>); call <code translate="no">role(prompt, context=..., response_format=...)</code>, <code translate="no">await role.arun(...)</code>, or <code translate="no">role.choose(...)</code></td></tr>
+<tr><th scope="row"><code translate="no">Context</code></th><td>Supplies named content blocks and history selection</td></tr>
+<tr><th scope="row"><code translate="no">JsonSchemaOutput</code></th><td>Validates structured JSON replies (<code translate="no">fallback="auto"</code> fails closed on unsupported providers; pass <code translate="no">fallback="prompt"</code> for universal prompt-guided fallback)</td></tr>
+<tr><th scope="row"><code translate="no">run_scope</code></th><td>Reuses one <code translate="no">Runtime</code> across calls and optionally persists DAG traces to disk</td></tr>
 </tbody>
 </table>
-<pre translate="no"><code>from openprogram import Agent, agent, agent_async
+<pre translate="no"><code>from openprogram import Agent, Context, JsonSchemaOutput, run_scope
 
-answer = agent("Summarize this text", tools=[])
+def lookup_note(topic: str) -&gt; str:
+    """Look up background notes for a topic.
 
-class Researcher(Agent):
-    instructions = "Return a short, factual answer."
-    tools = []
+    Args:
+        topic: Topic name to look up.
+    """
+    return f"Background notes on {topic}."
 
-    def prepare(self, question):
-        """Remove surrounding whitespace."""
-        return question.strip()
+SUMMARY_SCHEMA = JsonSchemaOutput(
+    name="summary",
+    schema={
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    },
+    fallback="prompt",
+)
 
-    def research(self, question):
-        """Answer the prepared question."""
-        return self(self.prepare(question))
+def on_event(event: dict) -&gt; None:
+    if event.get("type") == "text":
+        print(event.get("text", ""), end="", flush=True)
 
-researcher = Researcher(model="configured-model")
-answer = researcher.research("A question")
-# In async code: answer = await researcher.arun("A question")
-# Or: answer = await agent_async("A question", tools=[])</code></pre>
-<p class="note">All entries use the existing Runtime and Session DAG. Ordinary calls need no manual Context.</p>
-<h2 id="direct-calls-and-agent-classes">Direct calls and Agent classes</h2>
+researcher = Agent(
+    instructions="Return a short, factual answer.",
+    tools=[lookup_note],
+    on_stream=on_event,
+)
+
+with run_scope(trace_dir="./traces"):
+    route = researcher.choose("Check topic status", {"lookup": "Needs notes", "direct": "Answer directly"})
+    answer = researcher(
+        "Summarize the topic.",
+        context=Context({"route": route}),
+        response_format=SUMMARY_SCHEMA,
+    )
+# In async code: answer = await researcher.arun("Summarize the topic.")</code></pre>
+<p class="note">Standalone <code translate="no">Agent</code> calls reuse configured providers under <code translate="no">~/.openprogram</code> and receive <strong>no tools by default</strong> (<code translate="no">tools=[]</code>) unless you pass <code translate="no">tools=[...]</code> or <code translate="no">toolset=</code>. Ordinary calls need no manual <code translate="no">Context</code>.</p>
+
+<h2 id="primary-options">Primary <code translate="no">Agent</code> options</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Option</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">prompt</code></th><td>A string or content blocks</td></tr>
-<tr><th scope="row"><code translate="no">model</code>, <code translate="no">effort</code>, <code translate="no">runtime</code></th><td>Common options. Tool execution options: <a href="runtime.html">Runtime</a></td></tr>
-<tr><th scope="row"><code translate="no">tools</code></th><td><code translate="no">None</code> resolves available tools. <code translate="no">[]</code> requests none.</td></tr>
-<tr><th scope="row"><code translate="no">choices</code></th><td>The closing reply becomes a <a href="../../capabilities/agentic-programming/choosing-the-next-step/next-step-decision.html">next-step decision</a>; returns the resolved pick</td></tr>
+<tr><th scope="row"><code translate="no">instructions</code></th><td>System instructions for this role</td></tr>
+<tr><th scope="row"><code translate="no">tools</code></th><td>List of Python functions or <code translate="no">AgentTool</code> objects (e.g. from <code translate="no">openprogram.mcp.connect</code>). <code translate="no">[]</code> requests none; <code translate="no">None</code> resolves ambient host defaults (0 tools in standalone scripts unless <code translate="no">toolset="default"</code> or <code translate="no">"full"</code> is passed).</td></tr>
+<tr><th scope="row"><code translate="no">on_stream</code></th><td>Callback <code translate="no">fn(event: dict)</code> passed on <code translate="no">Agent(..., on_stream=...)</code> to receive incremental <code translate="no">{"type": "text", "text": ...}</code> and tool events</td></tr>
+<tr><th scope="row"><code translate="no">response_format</code></th><td>Pass <code translate="no">JsonSchemaOutput(name=..., schema=..., fallback=...)</code> (or a JSON Schema dict). <code translate="no">fallback="auto"</code> (default) fails closed with <code translate="no">StructuredOutputUnsupportedError</code> on providers lacking verified native structured output; pass <code translate="no">fallback="prompt"</code> for prompt-based JSON Schema enforcement + validation retries across any provider, or <code translate="no">fallback="none"</code> for native-only.</td></tr>
+<tr><th scope="row"><code translate="no">context</code></th><td>Default <code translate="no">Context(...)</code> merged with any per-call <code translate="no">context=Context(...)</code></td></tr>
+<tr><th scope="row"><code translate="no">model</code>, <code translate="no">effort</code>, <code translate="no">runtime</code></th><td>Model/effort overrides or an explicit <code translate="no">Runtime</code>. Tool execution options: <a href="runtime.html">Runtime</a></td></tr>
+<tr><th scope="row"><code translate="no">role.choose(prompt, options)</code></th><td>Pick one key from <code translate="no">options: dict[str, str]</code> without tools; returns the chosen option ID</td></tr>
 </tbody>
 </table>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Behaviour</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">Agent(model=, instructions=, context=, tools=, runtime=, effort=, **options)</code></th><td>Instance settings override class defaults; per-call options override instance settings. <code translate="no">**options</code> accepts the keyword options of <code translate="no">agent()</code>.</td></tr>
-<tr><th scope="row"><code translate="no">Agent.from_spec(spec, **overrides)</code></th><td>Uses an AgentSpec configuration without creating a saved Agent entry</td></tr>
-<tr><th scope="row">Construction</th><td>No model request, no execution session</td></tr>
-<tr><th scope="row">Invocation</th><td>Inherits an active execution, otherwise owns a separate one and releases its resources. Reusing an instance does not continue an earlier independent conversation.</td></tr>
-<tr><th scope="row">Methods</th><td>Instance, static and class methods get automatic call scopes, including single-underscore helpers. Dunder methods and generators are excluded. Recording registers no model tool.</td></tr>
-</tbody>
-</table>
-<p class="note">The class-and-method interface takes inspiration from <a href="https://github.com/NVIDIA-NeMo/labs-OO-Agents">NVIDIA-labs OO Agents</a>. OpenProgram does not claim NOOA API compatibility.</p>
+
 <h2 id="context-content-and-visibility">Context</h2>
 <pre translate="no"><code>from openprogram import Agent, Context
 
@@ -82,26 +96,65 @@ researcher = Agent(context=context, tools=[])</code></pre>
 </tbody>
 </table>
 <p class="note">These settings cannot expand tool permissions. Model interactions stay in the execution session.</p>
-<h2 id="explicit-session-lifetime">Explicit session lifetime</h2>
-<p>To make several independent calls continue one session, pass an existing <code translate="no">SessionNodeWriter</code>.</p>
-<pre translate="no"><code>from openprogram import Agent, Context
-from openprogram.state.store import SessionStore, SessionNodeWriter
 
-store = SessionStore(root_path="/var/lib/myapp/sessions")
-store.create_session("research", agent_id="main")
-writer = SessionNodeWriter(store, "research")
-researcher = Agent(context=Context(store=writer), tools=[])
-try:
+<h2 id="explicit-session-lifetime">Scoped runs and persistent traces</h2>
+<p>Use <code translate="no">run_scope</code> to share one <code translate="no">Runtime</code> and persist DAG traces across multiple <code translate="no">Agent</code> calls in an explicit directory:</p>
+<pre translate="no"><code>from openprogram import Agent, Context, run_scope
+
+researcher = Agent(instructions="Analyze project notes.", tools=[])
+with run_scope(trace_dir="./traces", session_id="research") as scope:
     first = researcher("List the project requirements.")
-    second = researcher("Review the requirements from the previous call.")
-finally:
-    store.close()</code></pre>
+    second = researcher(
+        "Review the requirements from the previous call.",
+        context=Context({"previous": first}),
+    )</code></pre>
 <ul>
-<li><code translate="no">head_id</code> selects an existing branch tip; <code translate="no">None</code> continues the current head.</li>
-<li>The caller owns and closes the store. Execution scopes do not.</li>
-<li>This supplies the event lifetime for NOOA-style repeated instance calls. The Agent still stores configuration; its default calls stay independent.</li>
+<li><code translate="no">trace_dir</code> writes the session DAG to that directory; omit it (or pass <code translate="no">False</code>) to reuse one <code translate="no">Runtime</code> without persisting traces.</li>
+<li>Exiting <code translate="no">run_scope</code> closes any <code translate="no">Runtime</code> and store opened by the scope.</li>
 </ul>
-<h2 id="method-behavior">Method options</h2>
+
+<h2>Advanced usage</h2>
+
+<h3 id="direct-calls-and-agent-classes">Direct <code translate="no">agent()</code> calls, per-call overrides, and <code translate="no">Agent</code> subclasses</h3>
+<p>Beyond the primary <code translate="no">Agent</code> + <code translate="no">Context</code> pattern, you can call <code translate="no">agent()</code> / <code translate="no">agent_async()</code> directly, override instance options per call (such as <code translate="no">role(prompt, on_stream=...)</code> or <code translate="no">choices=</code>), or subclass <code translate="no">Agent</code> to scope ordinary methods automatically.</p>
+<details>
+<summary>Standalone <code translate="no">agent()</code>, subclassing <code translate="no">Agent</code>, and instance rules</summary>
+<pre translate="no"><code>from openprogram import Agent, agent, agent_async
+
+answer = agent("Summarize this text", tools=[])
+
+class Researcher(Agent):
+    instructions = "Return a short, factual answer."
+    tools = []
+
+    def prepare(self, question):
+        """Remove surrounding whitespace."""
+        return question.strip()
+
+    def research(self, question):
+        """Answer the prepared question."""
+        return self(self.prepare(question))
+
+researcher = Researcher(model="configured-model")
+answer = researcher.research("A question")
+# Or: answer = await agent_async("A question", tools=[])</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">Agent(model=, instructions=, context=, tools=, runtime=, effort=, **options)</code></th><td>Instance settings override class defaults; per-call options override instance settings. <code translate="no">**options</code> accepts the keyword options of <code translate="no">agent()</code>.</td></tr>
+<tr><th scope="row"><code translate="no">Agent.from_spec(spec, **overrides)</code></th><td>Uses an AgentSpec configuration without creating a saved Agent entry</td></tr>
+<tr><th scope="row">Construction</th><td>No model request, no execution session</td></tr>
+<tr><th scope="row">Invocation</th><td>Inherits an active execution, otherwise owns a separate one and releases its resources. Reusing an instance does not continue an earlier independent conversation.</td></tr>
+<tr><th scope="row">Methods</th><td>Instance, static and class methods get automatic call scopes, including single-underscore helpers. Dunder methods and generators are excluded. Recording registers no model tool.</td></tr>
+<tr><th scope="row"><code translate="no">choices</code></th><td>The closing reply becomes a <a href="../../capabilities/agentic-programming/choosing-the-next-step/next-step-decision.html">next-step decision</a>; returns the resolved pick</td></tr>
+</tbody>
+</table>
+<p class="note">The class-and-method interface takes inspiration from <a href="https://github.com/NVIDIA-NeMo/labs-OO-Agents">NVIDIA-labs OO Agents</a>. OpenProgram does not claim NOOA API compatibility.</p>
+</details>
+
+<h3 id="method-behavior">Method options</h3>
+<details>
+<summary><code translate="no">method_options</code> for subclassed <code translate="no">Agent</code> methods</summary>
 <pre translate="no"><code>from openprogram import Agent
 from openprogram.runtime.agent import llm
 
@@ -117,7 +170,7 @@ class ExampleAgent(Agent):
 _example_agent = ExampleAgent()
 f = _example_agent.f</code></pre>
 <p class="note">Signature and docstring supply names, types, defaults and summaries; <code translate="no">method_options</code> supplies the rest, with no decorator. Agent owns method execution and registration. Context resolves request content and visible history.</p>
-<h3 id="execution-and-context-settings">Execution and Context</h3>
+<h4 id="execution-and-context-settings">Execution and Context</h4>
 <table class="stack">
 <thead><tr><th scope="col">Parameter</th><th scope="col">Type</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
@@ -145,6 +198,7 @@ f = _example_agent.f</code></pre>
 <tr><th scope="row"><code translate="no">subcalls</code></th><td>written after this frame started; newest N</td><td><code translate="no">-1</code>, unlimited, so the frame sees its own progress</td><td><code translate="no">N&gt;=0</code> truncates; <code translate="no">0</code> walls off the frame</td></tr>
 </tbody>
 </table>
+</details>
 <details>
 <summary>Tool registration parameters</summary>
 <p>With <code translate="no">tool=True</code> the method registers as an LLM-callable tool in <code translate="no">openprogram.programs</code>, beside <code translate="no">@function</code> tools. Names and semantics match <code translate="no">@function</code>.</p>
@@ -172,7 +226,7 @@ f = _example_agent.f</code></pre>
 </tbody>
 </table>
 </details>
-<h3 id="choosing-the-runtime">Runtime for a method</h3>
+<h4 id="choosing-the-runtime">Runtime for a method</h4>
 <p>A method runs on its Agent's Runtime, or the caller's when the Agent has none: <code translate="no">ExampleAgent(runtime=rt).f("x")</code> runs <code translate="no">f</code>, its model requests and the Agent methods it calls on <code translate="no">rt</code>. Configure Runtimes where the program starts, not through method arguments. For two models in one workflow, give the second role its own Agent instance.</p>
 <details>
 <summary>Older functions: runtime injection</summary>
@@ -198,9 +252,11 @@ f = _example_agent.f</code></pre>
 </table>
 <p class="note"><code translate="no">expose="hidden"</code> writes nothing. With no DAG store installed, recording is a no-op.</p>
 </details>
-<h2 id="durable-steps-and-code-selection">Durable steps and code selection</h2>
-<pre translate="no"><code>from openprogram import Agent
-from openprogram.runtime.agent.durable_steps import step
+
+<h3 id="durable-steps-and-code-selection">Durable steps and code selection</h3>
+<details>
+<summary>Resumable Program steps (<code translate="no">step</code>, <code translate="no">workflow</code>, <code translate="no">parallel</code>)</summary>
+<pre translate="no"><code>from openprogram import Agent, step
 
 class ExampleAgent(Agent):
     method_options = {
@@ -242,8 +298,6 @@ report = _example_agent.report</code></pre>
 <tr><th scope="row">Never an automatic retry</th><td>Explicit pauses, cancellation, unanswered approvals, uncertain external results</td></tr>
 </tbody>
 </table>
-<details>
-<summary>Authoring notes</summary>
 <ul>
 <li>Pass persistent state through JSON step inputs and results. Do not share mutable globals, closures or defaults between steps.</li>
 <li>Import step dependencies at module scope. Source-defined Python helpers are retained recursively.</li>
@@ -253,7 +307,8 @@ report = _example_agent.report</code></pre>
 <li>The function run dialog distinguishes functions that declare this contract from ordinary ones, which need a new run after interruption.</li>
 </ul>
 </details>
-<h2 id="managed-program-sources">Managed Program sources</h2>
+
+<h3 id="managed-program-sources">Managed Program sources</h3>
 <table class="stack">
 <thead><tr><th scope="col">Captured</th><th scope="col">Not captured</th></tr></thead>
 <tbody>
@@ -261,7 +316,8 @@ report = _example_agent.report</code></pre>
 </tbody>
 </table>
 <p class="note">A package lists public entries in <code translate="no">PROGRAM_ENTRIES</code>; a plain entry can carry an <code translate="no">__agent_options__</code> mapping. Captured helpers do not become tools. Explicit method metadata is preserved; generators are excluded.</p>
-<h2 id="session-turns-and-continuation">Session turns and continuation</h2>
+
+<h3 id="session-turns-and-continuation">Session turns and continuation</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Name</th><th scope="col">Effect</th></tr></thead>
 <tbody>
@@ -273,4 +329,4 @@ report = _example_agent.report</code></pre>
 </tbody>
 </table>
 <p class="note">Event callbacks receive the runtime event dictionaries and run on the execution thread. Durable pause and steering keep the existing execution-control owner and safe-point protocol.</p>
-<p class="next"><a href="runtime.html">Runtime</a></p>
+<p class="next"><a href="runtime.html">Runtime</a> · <a href="../../capabilities/agentic-programming/embedding-in-your-own-stack.html">Build software with the SDK</a></p>

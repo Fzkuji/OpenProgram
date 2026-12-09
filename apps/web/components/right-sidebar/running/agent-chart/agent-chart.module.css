@@ -59,8 +59,6 @@
 .action { height: auto; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; font: inherit; font-size: var(--fs-sm); line-height: 18.2px; color: var(--text-bright); cursor: pointer; }
 .action:hover { background: none; text-decoration: underline; }
 .action:disabled { color: var(--text-muted); cursor: default; text-decoration: none; }
-/* The one button a block may carry: the answer its run waits for, or the pause to lift. */
-.asks { display: flex; padding-top: 4px; }
 /* With no title yet, the agent's glyph leads the block's first line. */
 .lead { display: inline-flex; vertical-align: -3px; margin-right: 6px; }
 /* A topic not named yet: room for its messages, nothing drawn. */

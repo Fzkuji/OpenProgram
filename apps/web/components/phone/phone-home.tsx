@@ -596,7 +596,7 @@ function usePhoneServerSearch(query: string, projectId?: string): Row[] {
     return state.results.map((hit) => {
       const existing = conversations[hit.session_id] as LegacyConv | undefined;
       const conv: LegacyConv = existing
-        ? { ...existing, preview: hit.preview || existing.preview }
+        ? { ...existing, preview: hit.preview || existing.preview, machine_id: existing.machine_id ?? hit.machine_id }
         : {
             id: hit.session_id,
             title: hit.session_title || hit.session_id,

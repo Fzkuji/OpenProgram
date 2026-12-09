@@ -111,7 +111,7 @@ def triage(ticket: str) -> str:
     return support("Draft a short reply.", context=Context({"ticket": ticket}))
 ```
 
-See [writing workflows](https://openprogram.io/docs/capabilities/workflows/authoring.html) and [building software with the SDK](https://openprogram.io/docs/capabilities/agentic-programming/embedding-in-your-own-stack.html).
+See [writing workflows](https://openprogram.io/docs/capabilities/workflows/authoring.html), [building software with the SDK](https://openprogram.io/docs/capabilities/agentic-programming/embedding-in-your-own-stack.html), and [software as tools (`App` & `connect`)](https://openprogram.io/docs/capabilities/agentic-programming/software-as-tools.html).
 
 ## News
 

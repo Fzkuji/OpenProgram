@@ -15,6 +15,7 @@ import React from 'react';
 import { Box, Text } from '../../../runtime/index';
 import { Picker, PickerItem } from '../../../components/Picker.js';
 import { LineInput } from '../../../components/LineInput.js';
+import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
 import { findExistingAlias, randomLocalId } from '../helpers.js';
 import type { PickerCtx } from '../pickerRouter.js';
 import type { PickerKind } from '../types.js';
@@ -22,6 +23,33 @@ import type { PickerKind } from '../types.js';
 type ChannelKind =
   | 'channel' | 'channel_account' | 'channel_action'
   | 'channel_peer_input' | 'channel_overwrite_confirm' | 'channel_qr_wait';
+
+const ChannelQrWaitCard: React.FC<{
+  chosenChannel?: string | null;
+  qrAscii?: string | null;
+  qrStatus?: string | null;
+  colors: PickerCtx['colors'];
+}> = ({ chosenChannel, qrAscii, qrStatus, colors }) => {
+  const width = usePanelWidth();
+  return (
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor={colors.primary}
+      backgroundColor={colors.surface.subtle}
+      paddingX={1}
+      marginBottom={1}
+      width={width}
+      flexShrink={0}
+    >
+      <Text bold color={colors.primary}>Scan to log in to {chosenChannel}</Text>
+      <Text color={colors.channelQr.hint}>Open WeChat on your phone → tap [+] → "Scan QR"</Text>
+      {qrAscii ? <Text>{qrAscii}</Text> : <Text color={colors.channelQr.hint}>Loading QR…</Text>}
+      <Text color={colors.channelQr.status}>{qrStatus ?? ''}</Text>
+      <Text color={colors.channelQr.hint}>(esc to cancel)</Text>
+    </Box>
+  );
+};
 
 export function buildChannelPicker(
   ctx: PickerCtx,
@@ -360,13 +388,12 @@ export function buildChannelPicker(
     // Read-only "picker" — no input, just renders QR + status until
     // the qr_login envelope handler advances us out.
     return (
-      <Box flexDirection="column" borderStyle="single" paddingX={1} paddingY={0}>
-        <Text bold>Scan to log in to {chosenChannel}</Text>
-        <Text color={colors.channelQr.hint}>Open WeChat on your phone → tap [+] → "Scan QR"</Text>
-        {qrAscii ? <Text>{qrAscii}</Text> : <Text color={colors.channelQr.hint}>Loading QR…</Text>}
-        <Text color={colors.channelQr.status}>{qrStatus ?? ''}</Text>
-        <Text color={colors.channelQr.hint}>(esc to cancel)</Text>
-      </Box>
+      <ChannelQrWaitCard
+        chosenChannel={chosenChannel}
+        qrAscii={qrAscii}
+        qrStatus={qrStatus}
+        colors={colors}
+      />
     );
   }
 

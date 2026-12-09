@@ -10,6 +10,7 @@ import { adoptBranchIdentity, adoptStoredControls } from "@/lib/agents/branch-se
  */
 
 import { useSessionStore, type AgentBadgeInfo } from "@/lib/session-store";
+import { writeSessionUiSnapshot } from "@/lib/session-store/session-ui-snapshot";
 import { runtimeState, THINKING_CONFIG_CHANGED, type ThinkingConfig } from "./state";
 
 interface AgentSide {
@@ -82,57 +83,21 @@ function rememberSessionAgentSettings(key: string, settings: AgentSettingsPayloa
   });
 }
 
-/** Model settings of one conversation that is not (necessarily) focused —
- *  a split pane's. Only that conversation's entry changes. */
-export async function loadSessionAgentSettings(sessionId: string, options: SettingsReadOptions = {}): Promise<void> {
-  try {
-    if (options.written) agentSettingsMoved();
-    const { request, accept } = beginSettingsRead(sessionId);
-    const data = await request;
-    if (accept(data)) {
-      adoptBranchIdentity(sessionId, useSessionStore.getState().composerSettingsBySession[sessionId]?.active_branch_id ?? null, settingsBranch(data));
-      adoptStoredControls(sessionId, data.settings);
-      rememberSessionAgentSettings(sessionId, data);
-    }
-  } catch {
-    /* the pane keeps what it had */
-  }
+function persistAgentSettingsUiSnapshot(sid: string, data: AgentSettingsReply): void {
+  const chat = data.chat as { harness?: unknown; harness_agent?: unknown; provider?: unknown; model?: unknown } | undefined;
+  if (!chat) return;
+  writeSessionUiSnapshot(sid, {
+    harness: typeof chat.harness === "string" && chat.harness ? chat.harness : null,
+    harness_agent: typeof chat.harness_agent === "string" && chat.harness_agent ? chat.harness_agent : null,
+    provider: typeof chat.provider === "string" && chat.provider ? chat.provider : null,
+    model: typeof chat.model === "string" && chat.model ? chat.model : null,
+  });
 }
 
-/** ``agent_settings_changed``: a model pick on some conversation's selected
- *  branch, or models enabled or disabled in Settings. The frame does not say
- *  which conversation it is about, so no chip takes its model: every chip
- *  keeps what it shows until its own read lands — the focused conversation's
- *  here, each other shown pane's when the epoch moves. */
-export function agentSettingsChanged(): Promise<void> {
-  useSessionStore.getState().markSessionAgentSettingsStale();
-  return loadAgentSettings({ written: true });
-}
+function applyFocusedAgentSettings(newSettings: AgentSettingsReply): void {
+  if (newSettings.chat) runtimeState._agentSettings.chat = newSettings.chat;
+  if (newSettings.exec) runtimeState._agentSettings.exec = newSettings.exec;
 
-export async function loadAgentSettings(options: SettingsReadOptions = {}): Promise<void> {
-  try {
-    if (options.written) agentSettingsMoved();
-    const st = useSessionStore.getState();
-    // Unsent Agent tabs must not create a default-Agent session through
-    // the legacy settings endpoint before their explicit first message.
-    const pendingAgent = st.activeChatKey && st.composerSettingsBySession[st.activeChatKey]?.agentInvocation;
-    const sid = pendingAgent ? null : (
-      st.currentSessionId
-      ?? runtimeState.currentSessionId
-      ?? (st.activeChatKey && st.activeChatKey !== "__new__" ? st.activeChatKey : null));
-    const read = sid ? beginSettingsRead(sid) : null;
-    const newSettings = await (read ? read.request : requestAgentSettings() as Promise<AgentSettingsReply>);
-    if (read && !read.accept(newSettings)) return;
-    if (sid) adoptBranchIdentity(sid, useSessionStore.getState().composerSettingsBySession[sid]?.active_branch_id ?? null, settingsBranch(newSettings));
-    if (sid) adoptStoredControls(sid, newSettings.settings);
-    if (sid) rememberSessionAgentSettings(sid, newSettings);
-    const focused = useSessionStore.getState().currentSessionId ?? runtimeState.currentSessionId;
-    if (sid && focused && sid !== focused) return;
-    if (newSettings.chat) runtimeState._agentSettings.chat = newSettings.chat;
-    if (newSettings.exec) runtimeState._agentSettings.exec = newSettings.exec;
-  } catch {
-    return;
-  }
   // Push directly to store as primary data source
   updateAgentBadges();
 
@@ -178,6 +143,88 @@ export async function loadAgentSettings(options: SettingsReadOptions = {}): Prom
       loadAgentSettings();
     }, 2000);
   }
+}
+
+/** Apply an ``agent_settings`` snapshot delivered inline inside ``session_loaded``,
+ *  avoiding a follow-up HTTP GET /api/agent_settings round-trip. */
+export function applySessionAgentSettingsSnapshot(
+  sessionId: string,
+  data: AgentSettingsReply,
+  options?: { updateFocused?: boolean },
+): void {
+  // Supersede any older in-flight HTTP read so a slow response cannot overwrite this snapshot.
+  settingsReads.set(sessionId, Promise.resolve(data));
+  adoptBranchIdentity(
+    sessionId,
+    useSessionStore.getState().composerSettingsBySession[sessionId]?.active_branch_id ?? null,
+    settingsBranch(data),
+  );
+  adoptStoredControls(sessionId, data.settings);
+  rememberSessionAgentSettings(sessionId, data);
+  persistAgentSettingsUiSnapshot(sessionId, data);
+  if (options?.updateFocused) {
+    const focused = useSessionStore.getState().currentSessionId ?? runtimeState.currentSessionId;
+    if (!focused || sessionId === focused) {
+      applyFocusedAgentSettings(data);
+    }
+  }
+}
+
+/** Model settings of one conversation that is not (necessarily) focused —
+ *  a split pane's. Only that conversation's entry changes. */
+export async function loadSessionAgentSettings(sessionId: string, options: SettingsReadOptions = {}): Promise<void> {
+  try {
+    if (options.written) agentSettingsMoved();
+    const { request, accept } = beginSettingsRead(sessionId);
+    const data = await request;
+    if (accept(data)) {
+      adoptBranchIdentity(sessionId, useSessionStore.getState().composerSettingsBySession[sessionId]?.active_branch_id ?? null, settingsBranch(data));
+      adoptStoredControls(sessionId, data.settings);
+      rememberSessionAgentSettings(sessionId, data);
+      persistAgentSettingsUiSnapshot(sessionId, data);
+    }
+  } catch {
+    /* the pane keeps what it had */
+  }
+}
+
+/** ``agent_settings_changed``: a model pick on some conversation's selected
+ *  branch, or models enabled or disabled in Settings. The frame does not say
+ *  which conversation it is about, so no chip takes its model: every chip
+ *  keeps what it shows until its own read lands — the focused conversation's
+ *  here, each other shown pane's when the epoch moves. */
+export function agentSettingsChanged(): Promise<void> {
+  useSessionStore.getState().markSessionAgentSettingsStale();
+  return loadAgentSettings({ written: true });
+}
+
+export async function loadAgentSettings(options: SettingsReadOptions = {}): Promise<void> {
+  let newSettings: AgentSettingsReply;
+  try {
+    if (options.written) agentSettingsMoved();
+    const st = useSessionStore.getState();
+    // Unsent Agent tabs must not create a default-Agent session through
+    // the legacy settings endpoint before their explicit first message.
+    const pendingAgent = st.activeChatKey && st.composerSettingsBySession[st.activeChatKey]?.agentInvocation;
+    const sid = pendingAgent ? null : (
+      st.currentSessionId
+      ?? runtimeState.currentSessionId
+      ?? (st.activeChatKey && st.activeChatKey !== "__new__" ? st.activeChatKey : null));
+    const read = sid ? beginSettingsRead(sid) : null;
+    newSettings = await (read ? read.request : requestAgentSettings() as Promise<AgentSettingsReply>);
+    if (read && !read.accept(newSettings)) return;
+    if (sid) adoptBranchIdentity(sid, useSessionStore.getState().composerSettingsBySession[sid]?.active_branch_id ?? null, settingsBranch(newSettings));
+    if (sid) adoptStoredControls(sid, newSettings.settings);
+    if (sid) {
+      rememberSessionAgentSettings(sid, newSettings);
+      persistAgentSettingsUiSnapshot(sid, newSettings);
+    }
+    const focused = useSessionStore.getState().currentSessionId ?? runtimeState.currentSessionId;
+    if (sid && focused && sid !== focused) return;
+  } catch {
+    return;
+  }
+  applyFocusedAgentSettings(newSettings);
 }
 
 export function updateAgentBadges(): void {

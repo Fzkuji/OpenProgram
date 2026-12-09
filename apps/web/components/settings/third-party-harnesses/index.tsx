@@ -268,17 +268,17 @@ function HarnessHistory() {
       {data && data.enabled && !empty && (
         <>
           <h3 className={usage.sectionTitle}>{text(`Last ${DAYS} days`, `最近 ${DAYS} 天`)}</h3>
-          <div className={local.agents}>
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3">
             {data.agents.map((a) => {
               const quota = data.quota.find((q) => q.agent === a.agent);
               return (
                 <div key={a.agent} className={usage.card}>
-                  <div className={local.agentHead}>
+                  <div className="flex items-center gap-2">
                     <ProviderIcon id={ICON[a.agent] ?? a.agent} size={20} />
                     <span className={local.agentName}>{a.label}</span>
                     <span className={local.agentMeta}>{text(`${a.sessions} sessions`, `${a.sessions} 个会话`)}</span>
                   </div>
-                  <div className={local.agentNums}>
+                  <div className="mt-2 mb-1 flex flex-wrap gap-x-6 gap-y-2">
                     <div><div className={usage.cardValue}>{fmtNum(a.total_tokens)}</div><div className={usage.cardLabel}>{text("Tokens", "Token")}</div></div>
                     <div><div className={usage.cardValue}>{fmtNum(a.output_tokens)}</div><div className={usage.cardLabel}>{text("Output", "输出")}</div></div>
                     <div>
@@ -337,7 +337,7 @@ function HarnessHistory() {
           </div>
 
           <ManageSubnav
-            className={`${usage.dimSubnav} ${local.subnav}`}
+            className={`${usage.dimSubnav} flex-wrap gap-y-2! py-1.5!`}
             tabs={[
               { id: "", label: text("All", "全部") },
               ...data.agents.map((a) => ({ id: a.agent, label: a.label, count: a.sessions || undefined })),
@@ -349,7 +349,7 @@ function HarnessHistory() {
             panelId="harness-sessions"
             end={
               <>
-                <SearchInput value={query} onChange={setQuery} placeholder={text("Search sessions", "搜索会话")} className={local.search} />
+                <SearchInput value={query} onChange={setQuery} placeholder={text("Search sessions", "搜索会话")} className="w-[220px] max-w-full" />
                 {agent === TRASH ? (
                   <Button variant="ghost" size="sm" disabled={trashCount === 0} onClick={() => setEmptying(true)}>
                     {text("Empty Trash…", "清空回收站…")}

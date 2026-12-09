@@ -11,7 +11,7 @@
 <tr><th scope="row">输出</th><td>返回类型、产出文件、如何验证成功</td></tr>
 <tr><th scope="row">影响</th><td>模型、工具、文件、网络和外部提交行为</td></tr>
 <tr><th scope="row">失败和取消</th><td>失败或中断后留下什么；重试是否安全</td></tr>
-<tr><th scope="row">依赖</th><td>导入的 Workflow、需要的工具和服务</td></tr>
+<tr><th scope="row">依赖</th><td>导入的 Workflow、需要的工具和服务；第三方 Python 包写在 <code translate="no">pyproject.toml</code></td></tr>
 <tr><th scope="row">测试</th><td>行为检查、脚本化模型回复、单独的实机检查</td></tr>
 <tr><th scope="row">用法</th><td>一次可复现的调用和预期结果</td></tr>
 </tbody></table>
@@ -20,6 +20,7 @@
 <pre data-claim="example" translate="no" tabindex="0"><code>~/.openprogram/programs/project_report/
 ├── .git/
 ├── README.md
+├── pyproject.toml
 ├── __init__.py
 ├── workflow.py
 ├── steps/
@@ -27,6 +28,7 @@
 └── tests/
     └── test_workflow.py</code></pre>
 <p class="note">目录名就是包名：小写 Python 标识符，不能是标准库模块或其他可导入的包。每个 Workflow 是自己的 Git 仓库。用自己的名字导入（<code translate="no">project_report.steps.prepare</code>）；相对导入和导入其他 Workflow 都可以。</p>
+<p class="note">第三方包写在 <code translate="no">pyproject.toml</code>（<code translate="no">dependencies = ["pandas&gt;=2.2"]</code>，只收 PyPI 上的包）；检查时安装，与其他程序的一起解析，OpenProgram 自带的版本固定（<a href="../../reference/design/runtime/programs/program-dependencies.zh.html">程序依赖</a>）。</p>
 <h2 id="roles-context-and-functions">角色、Context、函数</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">对象</th><th scope="col">规则</th></tr></thead>
@@ -104,7 +106,7 @@ ctx = Context(providers={"call path": call_path, "program": program_source})</co
 }</code></pre>
 <p class="note"><code translate="no">ENTRY_OPTIONS</code> 把入口映射到工具选项。<code translate="no">"run_in_worker": True</code> 在 worker 而不是 fork 的子进程里运行，用于浏览器会话这类 worker 持有的状态。</p>
 <h3 id="resume-after-a-restart">重启后恢复</h3>
-<pre translate="no" tabindex="0"><code>from openprogram.runtime.agent.durable_steps import step
+<pre translate="no" tabindex="0"><code>from openprogram import step
 
 
 def project_report(notes: str) -&gt; str:
@@ -135,7 +137,7 @@ ENTRY_OPTIONS = {"project_report": {"resumable": True}}</code></pre>
 <tr><th scope="row">恢复</th><td>可恢复的 Workflow 把计划存入检查点</td></tr>
 </tbody></table>
 <h2 id="write-behavior-tests">行为测试</h2>
-<pre translate="no" tabindex="0"><code>from openprogram.programs._authoring.testing import script_roles
+<pre translate="no" tabindex="0"><code>from openprogram import script_roles
 
 from project_report import workflow as wf
 

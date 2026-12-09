@@ -74,6 +74,7 @@ def test_top_level_names_are_exported():
 
     from openprogram import (
         Agent,
+        App,
         CancelledError,
         Context,
         JsonSchemaOutput,
@@ -88,8 +89,11 @@ def test_top_level_names_are_exported():
         script_roles,
         step,
     )
+    from openprogram.interfaces.sdk import App as LegacyApp
 
     assert Agent is openprogram.Agent
+    assert App is openprogram.App
+    assert App is LegacyApp
     assert Runtime is openprogram.Runtime
     assert create_runtime is openprogram.create_runtime
     assert run_scope is openprogram.run_scope
@@ -105,6 +109,7 @@ def test_top_level_names_are_exported():
     assert script_roles is openprogram.script_roles
     for name in (
         "Agent",
+        "App",
         "Runtime",
         "create_runtime",
         "run_scope",
@@ -120,6 +125,35 @@ def test_top_level_names_are_exported():
         "script_roles",
     ):
         assert name in openprogram.__all__
+
+
+def test_import_openprogram_stays_lazy_until_app_accessed():
+    """``import openprogram`` does not import mcp, httpx, argparse, or interfaces.sdk.app."""
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "import openprogram\n"
+        "before_blocked = ('mcp', 'httpx', 'argparse', 'openprogram.interfaces.sdk.app', 'fastapi', 'uvicorn', 'textual')\n"
+        "loaded_before = [m for m in sys.modules if any(m == b or m.startswith(b + '.') for b in before_blocked)]\n"
+        "assert not loaded_before, loaded_before\n"
+        "from openprogram import App\n"
+        "assert 'openprogram.interfaces.sdk.app' in sys.modules\n"
+        "after_blocked = ('mcp', 'httpx', 'fastapi', 'uvicorn', 'textual', 'openprogram.interfaces.server')\n"
+        "loaded_after = [m for m in sys.modules if any(m == b or m.startswith(b + '.') for b in after_blocked)]\n"
+        "assert not loaded_after, loaded_after\n"
+        "assert callable(App)\n"
+        "print('ok')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, (
+        f"lazy App import failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    )
+    assert "ok" in proc.stdout
 
 
 def test_new_sdk_exports_and_worker_client_stay_lightweight():
@@ -565,3 +599,99 @@ def _host_runtime():
     from openprogram import Runtime
 
     return Runtime(call=echo_call, model="test")
+
+
+def test_external_project_pytest_runs_sdk_and_script_roles_with_real_home(tmp_path):
+    """An external project running pytest against the user's real HOME is not blocked."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import openprogram.state.paths as paths
+
+    account_home = paths._account_home()
+    assert account_home is not None
+
+    ext_dir = tmp_path / "ext_project"
+    tests_dir = ext_dir / "tests"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_external_sdk_app.py").write_text(
+        "import sys\n"
+        "from openprogram import Agent, App, Context, JsonSchemaOutput, script_roles\n"
+        "\n"
+        "def test_sdk_workflow_and_script_roles_under_real_home():\n"
+        "    app = App('ext-demo')\n"
+        "    summarizer = Agent(\n"
+        "        instructions='Summarize text.',\n"
+        "        response_format=JsonSchemaOutput(\n"
+        "            name='summary',\n"
+        "            schema={\n"
+        "                'type': 'object',\n"
+        "                'properties': {'title': {'type': 'string'}},\n"
+        "                'required': ['title'],\n"
+        "                'additionalProperties': False,\n"
+        "            },\n"
+        "            fallback='prompt',\n"
+        "        ),\n"
+        "    )\n"
+        "    @app.command\n"
+        "    def run_cmd(text: str) -> str:\n"
+        "        return summarizer('Summarize', context=Context({'text': text}))\n"
+        "\n"
+        "    with script_roles({summarizer: ['{\"title\": \"ok\"}']}) as calls:\n"
+        "        out = app.commands['run_cmd'].fn(text='hello')\n"
+        "    assert out == {'title': 'ok'}\n"
+        "    assert len(calls[summarizer]) == 1\n"
+        "    assert calls[summarizer][0].system == 'Summarize text.'\n"
+        "    assert 'openprogram.programs' not in sys.modules\n",
+        encoding="utf-8",
+    )
+
+    repo_root = str(Path(__file__).resolve().parents[3])
+    env = os.environ.copy()
+    env.pop("PYTEST_CURRENT_TEST", None)
+    env.pop("OPENPROGRAM_TEST_REAL_HOME", None)
+    env.pop("OPENPROGRAM_PROFILE", None)
+    env.pop("OPENPROGRAM_DATA_DIR", None)
+    env["HOME"] = account_home
+    env["USERPROFILE"] = account_home
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else repo_root
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q"],
+        cwd=str(ext_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, (
+        f"external pytest failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    )
+    assert "RealStateUnderTest" not in proc.stdout
+    assert "RealStateUnderTest" not in proc.stderr
+
+
+def test_script_roles_never_touches_state_dir(tmp_path, monkeypatch):
+    """Standalone Agent + script_roles reads no config/DB and creates no ~/.openprogram files."""
+    import openprogram.runtime.context.session_database as session_db
+    import openprogram.state.config as state_config
+    from openprogram import Agent, script_roles
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
+    monkeypatch.delenv("OPENPROGRAM_DATA_DIR", raising=False)
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("standalone script_roles should not touch host config or DB")
+
+    monkeypatch.setattr(state_config, "read_config", _forbidden)
+    monkeypatch.setattr(session_db, "default_db", _forbidden)
+
+    writer = Agent(instructions="Summarize.")
+    with script_roles({writer: ["concise summary"]}) as calls:
+        reply = writer("hello")
+    assert reply == "concise summary"
+    assert len(calls[writer]) == 1
+    assert calls[writer][0].system == "Summarize."
+    assert not (tmp_path / ".openprogram" / "agents").exists()

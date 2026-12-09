@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 
 import { useSessionScope } from "@/lib/session-store/session-scope";
 
@@ -18,16 +18,6 @@ export function useUnattendedMode(
       send({ action: "set_attended", session_id: sessionId, attended: !next });
     }
   }, [unattended, patchSettings, sessionId, send]);
-
-  useEffect(() => {
-    if (sessionId) {
-      send({
-        action: "set_attended",
-        session_id: sessionId,
-        attended: !unattended,
-      });
-    }
-  }, [sessionId, unattended, send]);
 
   return { unattended, toggleUnattended };
 }

@@ -147,6 +147,7 @@ jobs:
         run: python3 scripts/release/release-matrix.py select >> "$GITHUB_OUTPUT"
 
   python:
+    needs: office
     if: ${{ !inputs.runtime_layers_only }}
     runs-on: ubuntu-24.04
     steps:
@@ -863,7 +864,7 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    needs: [office, platforms, python, product-runtime, seed, desktop, cli-installer]
+    needs: [office, platforms, python, runtime-layer, product-runtime, seed, desktop, cli-installer]
     # A failed platform leaves its files out; only this job's own checks refuse.
     # The platforms job runs only after the Office archive was found.
     if: ${{ !cancelled() && needs.platforms.result == 'success' && !inputs.runtime_layers_only }}

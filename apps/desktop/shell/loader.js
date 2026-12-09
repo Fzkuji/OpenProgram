@@ -113,7 +113,12 @@ function runDesktopTrial(app, entry) {
 }
 
 /** Start this App again, from a path that still exists after this process ends. */
-function restartShell(app, env = process.env, argv = process.argv) {
+function restartShell(app, env = process.env, argv = process.argv, { beforeExit = null } = {}) {
+  try {
+    beforeExit?.();
+  } catch {
+    /* best effort flush before exit */
+  }
   const options = store.relaunchOptions(env, argv);
   if (options) app.relaunch(options);
   else app.relaunch();

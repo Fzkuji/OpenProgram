@@ -6,6 +6,7 @@ import { allSlashCommands, SlashCommand } from '../../commands/registry.js';
 import { fileCompletions, findAtToken, FileMatch } from '../../utils/fileCompletions.js';
 import { usePanelWidth } from '../../utils/useTerminalWidth.js';
 import { useColors } from '../../theme/ThemeProvider.js';
+import type { ColorTheme } from '../../theme/themes.js';
 import { stringWidth } from '../../runtime/ink/stringWidth.js';
 import {
   firstGrapheme,
@@ -98,6 +99,10 @@ const sliceCells = (text: string, start: number, end: number): string => {
       position = next;
       continue;
     }
+    if (position < start) {
+      position = next;
+      continue;
+    }
     if (position >= end) break;
     if (next > end) break;
     out += segment;
@@ -105,6 +110,27 @@ const sliceCells = (text: string, start: number, end: number): string => {
   }
 
   return out;
+};
+
+const ATTACHMENT_PILL_RE = /(\[(?:Image|PDF) #\d+\])/g;
+
+const renderInputText = (
+  chunk: string,
+  highlightAttachments: boolean,
+  colors: ColorTheme,
+): React.ReactNode => {
+  if (!chunk || !highlightAttachments || !chunk.includes('[')) return chunk;
+  const parts = chunk.split(ATTACHMENT_PILL_RE);
+  if (parts.length <= 1) return chunk;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <Text key={idx} color={colors.primary} backgroundColor={colors.surface.raised} bold>
+        {part}
+      </Text>
+    ) : (
+      part
+    ),
+  );
 };
 
 interface InputViewport {
@@ -158,6 +184,82 @@ export const buildInputViewport = (
     cursor: cursorText,
     after: sliceCells(after, Math.max(0, start - afterStart), Math.max(0, end - afterStart)),
     suffix: end < totalWidth,
+  };
+};
+
+export interface MultilineViewportLine {
+  lineIndex: number;
+  isActive: boolean;
+  viewport: InputViewport;
+}
+
+export interface MultilineViewport {
+  lines: MultilineViewportLine[];
+  aboveCount: number;
+  belowCount: number;
+  activeRowInView: number;
+  activeViewport: InputViewport;
+}
+
+export const buildMultilineViewport = (
+  value: string,
+  cursor: number,
+  maxColumns: number,
+  maxVisibleLines = 5,
+): MultilineViewport => {
+  const rawLines = value.split('\n');
+  let remaining = clamp(cursor, 0, value.length);
+  let cursorLineIndex = 0;
+  let cursorOffset = 0;
+  for (let i = 0; i < rawLines.length; i++) {
+    const len = rawLines[i]!.length;
+    if (remaining <= len || i === rawLines.length - 1) {
+      cursorLineIndex = i;
+      cursorOffset = clamp(remaining, 0, len);
+      break;
+    }
+    remaining -= len + 1;
+  }
+
+  const cap = Math.max(1, maxVisibleLines);
+  let startLine = Math.max(0, cursorLineIndex - Math.floor(cap / 2));
+  const endLine = Math.min(rawLines.length, startLine + cap);
+  if (endLine - startLine < cap) {
+    startLine = Math.max(0, endLine - cap);
+  }
+
+  const columns = Math.max(1, maxColumns);
+  const lines: MultilineViewportLine[] = [];
+  let activeViewport: InputViewport = {
+    prefix: false,
+    before: '',
+    cursor: ' ',
+    after: '',
+    suffix: false,
+  };
+
+  for (let i = startLine; i < endLine; i++) {
+    const lineText = rawLines[i] ?? '';
+    const isActive = i === cursorLineIndex;
+    let viewport: InputViewport;
+    if (isActive) {
+      viewport = buildInputViewport(lineText, cursorOffset, columns);
+      activeViewport = viewport;
+    } else if (stringWidth(lineText) <= columns) {
+      viewport = { prefix: false, before: lineText, cursor: '', after: '', suffix: false };
+    } else {
+      const clipped = sliceCells(lineText, 0, Math.max(0, columns - 1));
+      viewport = { prefix: false, before: clipped, cursor: '', after: '', suffix: true };
+    }
+    lines.push({ lineIndex: i, isActive, viewport });
+  }
+
+  return {
+    lines,
+    aboveCount: startLine,
+    belowCount: rawLines.length - endLine,
+    activeRowInView: cursorLineIndex - startLine,
+    activeViewport,
   };
 };
 
@@ -651,7 +753,8 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   // Vim mode's only mark: the mode, at the right end of the input.
   const vimLabel = vim ? vimModeLabel(vimMode) : null;
   const rightText = [rightHint, vimLabel].filter(Boolean).join(' · ');
-  const showRightHint = rightText !== '' && width >= 38;
+  const innerWidth = Math.max(8, width - 4);
+  const showRightHint = rightText !== '' && innerWidth - (stringWidth(rightText) + 2) >= 12;
   const placeholder =
     busy ? 'waiting for response'
     : 'message, /command, @file';
@@ -659,11 +762,14 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     busy ? colors.warning
     : inFileMode || inSlashMode ? colors.accent
     : colors.primary;
-  const innerWidth = Math.max(8, width - 4);
   const rightHintWidth = showRightHint ? stringWidth(rightText) + 2 : 0;
   const inputAreaWidth = Math.max(8, innerWidth - rightHintWidth);
   const valueViewportWidth = Math.max(1, inputAreaWidth - 2);
+  const isMultiline = lineCount > 1;
   const inputViewport = buildInputViewport(value, cursor, valueViewportWidth);
+  const multilineViewport = isMultiline
+    ? buildMultilineViewport(value, cursor, valueViewportWidth, 5)
+    : null;
   const inputViewportCells =
     (inputViewport.prefix ? 1 : 0) +
     stringWidth(inputViewport.before) +
@@ -678,11 +784,16 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     return `${sliceCells(visible, 0, suggestionCells - 1)}…`;
   })();
   const cursorRef = useDeclaredCursor({
-    line: 0,
-    column:
-      2 +
-      (inputViewport.prefix ? 1 : 0) +
-      stringWidth(inputViewport.before),
+    line: multilineViewport
+      ? (multilineViewport.aboveCount > 0 ? 1 : 0) + multilineViewport.activeRowInView
+      : 0,
+    column: multilineViewport
+      ? 2 +
+        (multilineViewport.activeViewport.prefix ? 1 : 0) +
+        stringWidth(multilineViewport.activeViewport.before)
+      : 2 +
+        (inputViewport.prefix ? 1 : 0) +
+        stringWidth(inputViewport.before),
     active: queueIndex === null,
   });
 
@@ -697,6 +808,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       <Box
         borderStyle="round"
         borderColor={borderColor}
+        backgroundColor={colors.surface.subtle}
         paddingX={1}
         justifyContent="space-between"
         flexShrink={0}
@@ -709,28 +821,55 @@ export const PromptInput: React.FC<PromptInputProps> = ({
           }
         }}
       >
-        <Box ref={cursorRef} flexShrink={0} width={inputAreaWidth}>
-          <Text color={colors.primary}>{'> '}</Text>
-          {value.length === 0 ? (
-            <>
-              <Text>{' '}</Text>
-              <Text color={colors.muted} wrap="truncate-end">{placeholder}</Text>
-            </>
-          ) : (
-            <>
-              {inputViewport.prefix ? <Text color={colors.border}>…</Text> : null}
-              <Text>{inputViewport.before}</Text>
-              <Text>{inputViewport.cursor}</Text>
-              <Text>{inputViewport.after}</Text>
-              {inputViewport.suffix ? <Text color={colors.border}>…</Text> : null}
-              {suggestionPreview ? (
-                <Text color={colors.muted}>
-                  {suggestionPreview}
-                </Text>
-              ) : null}
-            </>
-          )}
-        </Box>
+        {multilineViewport ? (
+          <Box ref={cursorRef} flexDirection="column" flexShrink={0} width={inputAreaWidth}>
+            {multilineViewport.aboveCount > 0 ? (
+              <Text color={colors.muted}>{`  ↑ ${multilineViewport.aboveCount} more`}</Text>
+            ) : null}
+            {multilineViewport.lines.map((row) => (
+              <Box key={row.lineIndex}>
+                <Box flexShrink={0}>
+                  <Text color={row.lineIndex === 0 ? (busy ? colors.warning : colors.primary) : colors.border}>
+                    {row.lineIndex === 0 ? '> ' : '· '}
+                  </Text>
+                </Box>
+                {row.viewport.prefix ? <Text color={colors.border}>…</Text> : null}
+                <Text>{renderInputText(row.viewport.before, attachments.length > 0, colors)}</Text>
+                {row.viewport.cursor ? <Text>{row.viewport.cursor}</Text> : null}
+                <Text>{renderInputText(row.viewport.after, attachments.length > 0, colors)}</Text>
+                {row.viewport.suffix ? <Text color={colors.border}>…</Text> : null}
+              </Box>
+            ))}
+            {multilineViewport.belowCount > 0 ? (
+              <Text color={colors.muted}>{`  ↓ ${multilineViewport.belowCount} more`}</Text>
+            ) : null}
+          </Box>
+        ) : (
+          <Box ref={cursorRef} flexShrink={0} width={inputAreaWidth}>
+            <Box flexShrink={0}>
+              <Text color={busy ? colors.warning : colors.primary}>{'> '}</Text>
+            </Box>
+            {value.length === 0 ? (
+              <>
+                <Text>{' '}</Text>
+                <Text color={colors.muted} wrap="truncate-end">{placeholder}</Text>
+              </>
+            ) : (
+              <>
+                {inputViewport.prefix ? <Text color={colors.border}>…</Text> : null}
+                <Text>{renderInputText(inputViewport.before, attachments.length > 0, colors)}</Text>
+                <Text>{inputViewport.cursor}</Text>
+                <Text>{renderInputText(inputViewport.after, attachments.length > 0, colors)}</Text>
+                {inputViewport.suffix ? <Text color={colors.border}>…</Text> : null}
+                {suggestionPreview ? (
+                  <Text color={colors.muted}>
+                    {suggestionPreview}
+                  </Text>
+                ) : null}
+              </>
+            )}
+          </Box>
+        )}
         {showRightHint ? (
           <Box flexShrink={0} marginLeft={2}>
             {rightHint ? (

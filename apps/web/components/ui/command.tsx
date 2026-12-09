@@ -78,7 +78,15 @@ function CommandInput({
       <div
         data-slot="input-group"
         role="group"
-        className="group/input-group relative flex h-(--ui-button-h-sm)! w-full min-w-0 items-center gap-2 rounded-lg! border border-input/30 bg-input/30 pl-2 transition-colors outline-none"
+        className="group/input-group relative flex h-(--ui-button-h-sm)! w-full min-w-0 cursor-text items-center gap-2 rounded-lg! border border-input/30 bg-input/30 pl-2 transition-colors outline-none"
+        onMouseDown={(event) => {
+          if (event.target instanceof Element && event.target.closest("input, button")) return
+          const input = event.currentTarget.querySelector<HTMLInputElement>('[data-slot="command-input"]')
+          if (input) {
+            event.preventDefault()
+            input.focus()
+          }
+        }}
       >
         <Search className="size-4 shrink-0 opacity-50" aria-hidden="true" />
         <CommandPrimitive.Input

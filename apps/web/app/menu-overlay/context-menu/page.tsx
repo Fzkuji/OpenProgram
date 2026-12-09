@@ -493,7 +493,7 @@ function ContextMenuOverlayPage() {
                     mainMenuBridge()?.choose(item.closeId!, { keepOpen: true });
                   }}
                 >
-                  <X size={13} />
+                  <X size={14} />
                 </button>
               ) : null}</>}
             </div>

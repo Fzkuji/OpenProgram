@@ -4,14 +4,128 @@
  * StructuredDiff and Codex's diff_render draw.
  */
 
+export interface WordSpan {
+  text: string;
+  changed: boolean;
+}
+
 export type DiffRow =
-  | { kind: 'context' | 'add' | 'remove'; text: string; oldNo?: number; newNo?: number }
+  | { kind: 'context'; text: string; oldNo?: number; newNo?: number }
+  | { kind: 'add' | 'remove'; text: string; oldNo?: number; newNo?: number; spans?: WordSpan[] }
   | { kind: 'gap' };
 
 export interface LineDiff {
   rows: DiffRow[];
   added: number;
   removed: number;
+}
+
+const MAX_WORD_DIFF_LEN = 300;
+const MAX_WORD_DIFF_CELLS = 10_000;
+
+function pushWordSpan(spans: WordSpan[], text: string, changed: boolean): void {
+  if (!text) return;
+  const last = spans[spans.length - 1];
+  if (last && last.changed === changed) {
+    last.text += text;
+  } else {
+    spans.push({ text, changed });
+  }
+}
+
+/**
+ * Intra-line word/token diff excluding leading indentation (oh-my-pi style)
+ * so re-indented or paired replacement lines highlight only changed tokens.
+ */
+export function wordDiff(
+  oldLine: string,
+  newLine: string,
+): { oldSpans: WordSpan[]; newSpans: WordSpan[] } {
+  const oldLead = /^(\s*)/.exec(oldLine)?.[1] ?? '';
+  const newLead = /^(\s*)/.exec(newLine)?.[1] ?? '';
+  const oldBody = oldLine.slice(oldLead.length);
+  const newBody = newLine.slice(newLead.length);
+
+  if (oldLine.length > MAX_WORD_DIFF_LEN || newLine.length > MAX_WORD_DIFF_LEN) {
+    return {
+      oldSpans: [
+        ...(oldLead ? [{ text: oldLead, changed: false }] : []),
+        ...(oldBody ? [{ text: oldBody, changed: true }] : []),
+      ],
+      newSpans: [
+        ...(newLead ? [{ text: newLead, changed: false }] : []),
+        ...(newBody ? [{ text: newBody, changed: true }] : []),
+      ],
+    };
+  }
+
+  const oldToks = oldBody.match(/(\s+|\w+|[^\s\w]+)/g) ?? [];
+  const newToks = newBody.match(/(\s+|\w+|[^\s\w]+)/g) ?? [];
+
+  if (oldToks.length * newToks.length > MAX_WORD_DIFF_CELLS) {
+    return {
+      oldSpans: [
+        ...(oldLead ? [{ text: oldLead, changed: false }] : []),
+        ...(oldBody ? [{ text: oldBody, changed: true }] : []),
+      ],
+      newSpans: [
+        ...(newLead ? [{ text: newLead, changed: false }] : []),
+        ...(newBody ? [{ text: newBody, changed: true }] : []),
+      ],
+    };
+  }
+
+  const ops = editScript(oldToks, newToks);
+  const oldSpans: WordSpan[] = oldLead ? [{ text: oldLead, changed: false }] : [];
+  const newSpans: WordSpan[] = newLead ? [{ text: newLead, changed: false }] : [];
+  let i = 0;
+  let j = 0;
+  for (const op of ops) {
+    if (op === '=') {
+      pushWordSpan(oldSpans, oldToks[i]!, false);
+      pushWordSpan(newSpans, newToks[j]!, false);
+      i++;
+      j++;
+    } else if (op === '-') {
+      pushWordSpan(oldSpans, oldToks[i]!, true);
+      i++;
+    } else {
+      pushWordSpan(newSpans, newToks[j]!, true);
+      j++;
+    }
+  }
+  return { oldSpans, newSpans };
+}
+
+/** Pair contiguous remove + add runs of equal length and attach wordDiff spans. */
+export function annotateWordDiffs(rows: DiffRow[]): DiffRow[] {
+  const out = rows.map((r) => ({ ...r }));
+  let i = 0;
+  while (i < out.length) {
+    if (out[i]!.kind !== 'remove') {
+      i++;
+      continue;
+    }
+    const remStart = i;
+    while (i < out.length && out[i]!.kind === 'remove') i++;
+    const remEnd = i;
+    const addStart = i;
+    while (i < out.length && out[i]!.kind === 'add') i++;
+    const addEnd = i;
+
+    const remLen = remEnd - remStart;
+    const addLen = addEnd - addStart;
+    if (remLen > 0 && remLen === addLen && remLen <= 20) {
+      for (let k = 0; k < remLen; k++) {
+        const remRow = out[remStart + k] as Extract<DiffRow, { kind: 'add' | 'remove' }>;
+        const addRow = out[addStart + k] as Extract<DiffRow, { kind: 'add' | 'remove' }>;
+        const { oldSpans, newSpans } = wordDiff(remRow.text, addRow.text);
+        remRow.spans = oldSpans;
+        addRow.spans = newSpans;
+      }
+    }
+  }
+  return out;
 }
 
 const splitLines = (text: string): string[] => {
@@ -93,7 +207,7 @@ export function lineDiff(before: string, after: string, startLine = 1, context =
     }
   });
   if (rows[rows.length - 1]?.kind === 'gap') rows.pop();
-  return { rows, added, removed };
+  return { rows: annotateWordDiffs(rows), added, removed };
 }
 
 /**
@@ -130,7 +244,7 @@ export function patchRows(patch: string): LineDiff {
       if (newNo !== undefined) newNo++;
     }
   }
-  return { rows, added, removed };
+  return { rows: annotateWordDiffs(rows), added, removed };
 }
 
 export function changeSummary(added: number, removed: number): string {

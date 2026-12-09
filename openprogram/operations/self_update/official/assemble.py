@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+import inspect
 import os
 from pathlib import Path
 import shutil
@@ -125,6 +126,7 @@ class Plan:
 def _watch_scratch(
     stop_event: threading.Event, scratch_dir: Path, span_sizes: dict[str, int],
     completed_bytes: int, total_bytes: int, on_progress: Callable[[str, int, int], None],
+    committed: tuple[threading.Lock, list[int], set[str]] | None = None,
 ) -> None:
     """Tell ``on_progress`` how much of the pack being fetched has arrived in ``scratch_dir``.
 
@@ -135,11 +137,20 @@ def _watch_scratch(
     last_reported = completed_bytes
     while not stop_event.wait(0.25):
         active = 0
+        committed_bytes = 0
+        done_names: set[str] = set()
+        if committed is not None:
+            lock, done_total, names = committed
+            with lock:
+                committed_bytes = done_total[0]
+                done_names = set(names)
         try:
             entries = list(scratch_dir.iterdir())
         except OSError:
             continue
         for entry in entries:
+            if entry.name in done_names:
+                continue
             cap = span_sizes.get(entry.name)
             if cap is None:
                 continue
@@ -147,10 +158,17 @@ def _watch_scratch(
                 active += min(entry.stat().st_size, cap)
             except OSError:
                 pass  # a file being replaced under us: the next look sees it
-        current = min(completed_bytes + active, total_bytes)
+        current = min(completed_bytes + committed_bytes + active, total_bytes)
         if current > last_reported:
             last_reported = current
             on_progress("downloading", current, total_bytes)
+
+
+def _accepts_on_span(spans_fn: Callable) -> bool:
+    try:
+        return "on_span" in inspect.signature(spans_fn).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def _fetch_objects(
@@ -173,12 +191,29 @@ def _fetch_objects(
     if on_progress is not None and total_bytes > 0:
         on_progress("downloading", 0, total_bytes)
     completed_bytes = 0
+    supports_streaming = _accepts_on_span(transport.spans)
     for pack, spans in pack_spans:
         pack_total = sum(span.end - span.start for span in spans)
         if say is not None:
             item_count = sum(len(span.members) for span in spans)
             say(f"Downloading {item_count} files from {pack} ({pack_total / 1024 ** 2:.1f} MB in {len(spans)} requests)")
         span_sizes = {f"{pack}.{index}": span.end - span.start for index, span in enumerate(spans)}
+        committed_state: tuple[threading.Lock, list[int], set[str]] = (threading.Lock(), [0], set())
+
+        def commit_span(
+            span: objects.Span, path: Path,
+            state: tuple[threading.Lock, list[int], set[str]] = committed_state,
+        ) -> None:
+            with open(path, "rb") as stream:
+                for digest, offset, length in span.members:
+                    stream.seek(offset - span.start)
+                    store.put(digest, objects.unpack_object(stream.read(length), digest, sizes.get(digest)))
+            lock, done_total, names = state
+            with lock:
+                done_total[0] += span.end - span.start
+                names.add(path.name)
+            path.unlink(missing_ok=True)
+
         with channels.scratch(layout) as scratch:
             scratch_dir = Path(scratch)
             stop_event = threading.Event()
@@ -186,22 +221,22 @@ def _fetch_objects(
             if on_progress is not None and total_bytes > 0:
                 watcher = threading.Thread(
                     target=_watch_scratch,
-                    args=(stop_event, scratch_dir, span_sizes, completed_bytes, total_bytes, on_progress),
+                    args=(stop_event, scratch_dir, span_sizes, completed_bytes, total_bytes, on_progress,
+                          committed_state),
                     name="update-fetch-progress", daemon=True,
                 )
                 watcher.start()
             try:
-                files = transport.spans(pack, spans, scratch_dir)
+                if supports_streaming:
+                    transport.spans(pack, spans, scratch_dir, on_span=commit_span)
+                else:
+                    files = transport.spans(pack, spans, scratch_dir)
+                    for span, path in zip(spans, files, strict=True):
+                        commit_span(span, path)
             finally:
                 stop_event.set()
                 if watcher is not None:
                     watcher.join(timeout=2.0)
-            for span, path in zip(spans, files, strict=True):
-                with open(path, "rb") as stream:
-                    for digest, offset, length in span.members:
-                        stream.seek(offset - span.start)
-                        store.put(digest, objects.unpack_object(stream.read(length), digest, sizes.get(digest)))
-                path.unlink()
         completed_bytes += pack_total
         if on_progress is not None and total_bytes > 0:
             on_progress("downloading", min(completed_bytes, total_bytes), total_bytes)

@@ -382,7 +382,7 @@ export function LiveWindowView({
         />
       )}
       {notice && live && (
-        <p role="status" className="absolute inset-x-0 bottom-0 p-3 text-center text-fs-sm text-muted-foreground">{notice}</p>
+        <p role="status" className="absolute inset-x-0 bottom-0 p-3 text-center text-fs-sm text-text-muted">{notice}</p>
       )}
     </div>
   );

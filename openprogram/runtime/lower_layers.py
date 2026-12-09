@@ -381,6 +381,12 @@ def _runs_in_harness(request) -> bool:
     return runs_in_harness(request)
 
 
+def _is_harness_provider(provider) -> bool:
+    from openprogram.runtime.harnesses import is_harness_provider
+
+    return is_harness_provider(provider)
+
+
 # ── models.gateway.claude_code_port ──────────────────────────────────────
 
 def _claude_binary():
@@ -432,7 +438,11 @@ def _register_runtime_parts() -> None:
         stop_overdue=_stop_overdue,
         limited_runs_open=_limited_runs_open,
     )
-    harness_link.register(turn_engine=_turn_engine, runs_in_harness=_runs_in_harness)
+    harness_link.register(
+        turn_engine=_turn_engine,
+        runs_in_harness=_runs_in_harness,
+        is_harness_provider=_is_harness_provider,
+    )
 
 
 def register() -> None:

@@ -27,6 +27,9 @@ registerHooks({
     if (specifier === "@/lib/runtime-bridge/providers") {
       return { url: stub(`export const loadSessionAgentSettings = async (sid) => { globalThis.__pick.reads.push(sid); };`), shortCircuit: true };
     }
+    if (specifier === "@/lib/session-store/session-ui-snapshot") {
+      return { url: stub(`export const writeCachedModelNames = () => {};`), shortCircuit: true };
+    }
     return nextResolve(specifier, context);
   },
 });

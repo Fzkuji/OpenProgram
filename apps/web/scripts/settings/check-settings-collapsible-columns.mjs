@@ -15,7 +15,7 @@ const tabsBlock = layout.match(/const groups = \[([\s\S]*?)\n  \];/)?.[1] ?? "";
 const tabs = [...tabsBlock.matchAll(/id: "([^"]+)"[^\n]*?href: "([^"]+)"/g)].map((match) => [match[1], match[2]]);
 assert.deepEqual(
   tabs.map(([id]) => id),
-  ["general", "features", "appearance", "keyboard", "providers", "usage", "harnesses", "memory", "search", "voice",
+  ["general", "permissions", "features", "appearance", "keyboard", "providers", "usage", "harnesses", "memory", "search", "voice",
     "machines", "browser", "channels", "import", "versions"],
   "Settings tab ids and order",
 );

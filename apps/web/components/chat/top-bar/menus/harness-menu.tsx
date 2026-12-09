@@ -47,6 +47,8 @@ import {
   type Harness,
 } from "@/lib/models/harnesses";
 import { harnessQueryKey, listHarnesses } from "@/lib/models/harness-listing";
+import { readCachedLocalHarnesses, writeCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
+import { useSessionStore } from "@/lib/session-store";
 import { cn } from "@/lib/utils";
 
 import { useBoundChat } from "../bound-chat";
@@ -76,11 +78,25 @@ export interface HarnessState {
  *  harnesses (a menu opening, or a harness in use whose models are named). */
 export function useHarness(read = false): HarnessState {
   const { sessionId } = useBoundChat();
+  const machineId = useSessionStore((s) => {
+    const conv = sessionId ? (s.conversations[sessionId] as { machine_id?: string | null } | undefined) : undefined;
+    return conv?.machine_id ?? null;
+  });
   const chat = useSessionAgentSettings().chat;
   const harness = chat?.harness ?? harnessOf(chat?.provider);
   const { data } = useQuery({
-    queryKey: harnessQueryKey(sessionId),
-    queryFn: () => listHarnesses(sessionId),
+    queryKey: harnessQueryKey(machineId),
+    queryFn: async () => {
+      const rows = await listHarnesses(sessionId);
+      if (!machineId) writeCachedLocalHarnesses(rows);
+      return rows;
+    },
+    ...(machineId
+      ? {}
+      : {
+          initialData: () => readCachedLocalHarnesses(),
+          initialDataUpdatedAt: 0,
+        }),
     enabled: read || !!harness,
     staleTime: 5 * 60_000,
   });

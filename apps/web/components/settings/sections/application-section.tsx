@@ -8,8 +8,11 @@ import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
 import { describeUpdateProgress } from "@/lib/desktop/update-progress";
 import { type DesktopUpdateState } from "@/lib/desktop/desktop-bridge";
+import { useAppActivity } from "@/lib/chat/run/app-activity";
+import { sessionsWithBranchRun, useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
 import { useTranslation } from "@/lib/i18n";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
+import { useSessionStore } from "@/lib/session-store";
 import { SYSTEM_VERSION_URL } from "@/lib/settings/settings-urls";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -26,6 +29,10 @@ export function ApplicationSection() {
   const { t, text } = useTranslation();
   const [updateState, setUpdateState] = useDesktopUpdateState();
   const bridge = useDesktopBridge();
+  const hasRunningTasks = useSessionStore((s) => Object.keys(s.runningTasks).length > 0);
+  const hasBranchRuns = useOtherBranchRuns((s) => Object.keys(sessionsWithBranchRun(s.runs)).length > 0);
+  const hasAppActive = useAppActivity((s) => Object.keys(s.bySession).length > 0);
+  const running = hasRunningTasks || hasBranchRuns || hasAppActive;
   // In the browser the server says which version runs; kept across visits and
   // read as Settings opens. Until it answers, the rows stay empty.
   const host = useSettingsData<HostVersion>(bridge?.updates ? null : SYSTEM_VERSION_URL);
@@ -77,11 +84,18 @@ export function ApplicationSection() {
         `OpenProgram ${updateState.readyVersion} is ready. Restart to update.`,
         `OpenProgram ${updateState.readyVersion} 已就绪，重启即可更新`,
       );
-      case "installing": return text("Restarting to update…", "正在重启以更新…");
-      case "not-published": return text(
-        `OpenProgram ${updateState.release?.latestVersion} has no file for this computer yet`,
-        `OpenProgram ${updateState.release?.latestVersion} 还没有这台电脑的安装文件`,
-      );
+      case "installing": return updateState.progress
+        ? describeUpdateProgress(updateState.progress, text).label
+        : text("Restarting to update…", "正在重启以更新…");
+      case "not-published": return updateState.release?.latestVersion
+        ? text(
+          `OpenProgram ${updateState.release.latestVersion} has no file for this computer yet`,
+          `OpenProgram ${updateState.release.latestVersion} 还没有这台电脑的安装文件`,
+        )
+        : text(
+          "This release has no installer for this computer yet",
+          "当前版本还没有这台电脑的安装文件",
+        );
       case "error": return failedStatusText;
       default: return text("Not checked", "尚未检查");
     }
@@ -176,13 +190,20 @@ export function ApplicationSection() {
               </p>
             </SettingsRow>
           )}
-          <SettingsRow label={text("Actions", "操作")}>
+          <SettingsRow
+            label={text("Actions", "操作")}
+            description={readyVersion && bridge.updates.install && running && updateState?.status !== "installing"
+              ? text("A task is running now; restarting stops it.", "现在有任务在运行，重启会中断它。")
+              : undefined}
+          >
             <Button variant="elevated" disabled={busy} onClick={() => { void runUpdateAction(() => bridge.updates.check()); }}>
               {text("Check now", "立即检查")}
             </Button>
             {readyVersion && bridge.updates.install ? (
               <Button disabled={busy} onClick={() => { void runUpdateAction(() => bridge.updates.install!()); }}>
-                {text("Restart to update", "重启以更新")}
+                {updateState?.status === "installing"
+                  ? text("Restarting…", "正在重启…")
+                  : text("Restart to update", "重启以更新")}
               </Button>
             ) : updateState?.release?.status === "available" && (
               <Button disabled={busy} onClick={() => { void runUpdateAction(() => bridge.updates.download()); }}>

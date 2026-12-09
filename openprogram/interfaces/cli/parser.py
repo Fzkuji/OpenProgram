@@ -94,6 +94,11 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "  setup & config\n"
             "    setup           first-run setup wizard\n"
             "    providers       manage LLM providers / keys (login, available, status)\n"
+            "    models          manage enabled models, custom entries, and default model\n"
+            "    gateway         connect external agents and inspect quotas\n"
+            "    harnesses       inspect and update external execution harnesses\n"
+            "    voice           configure speech-to-text and transcribe audio\n"
+            "    remote-access   configure Same Wi-Fi and Anywhere remote access\n"
             "    config          view / change settings\n"
             "    permissions     explain, test, and apply permission rule presets\n"
             "    recordings      record, replay, inspect, and prune provider calls\n"
@@ -103,12 +108,17 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "\n"
             "  content\n"
             "    agents          manage agents (model, skills, tools per persona)\n"
+            "    projects        manage workspace projects and per-project settings\n"
             "    sessions        manage chat sessions\n"
+            "    goals           manage autonomous session goals and budgets\n"
+            "    worktrees       manage isolated git worktrees for agent tasks\n"
+            "    scheduler       manage scheduled tasks (once, recurring, monitor, webhook)\n"
             "    subagent        spawn, inspect, or merge subagent sessions\n"
             "    execution       inspect or control running executions\n"
             "    jobs            inspect background job resource state\n"
             "    transcript      export or inspect conversation transcripts\n"
             "    trace           inspect persisted session traces and token usage\n"
+            "    usage           inspect token usage, cost trends, and tuning\n"
             "    programs        list, run, check, install and enable Programs\n"
             "    skills          manage the SKILL.md registry\n"
             "    plugins         manage installed plugins\n"
@@ -695,8 +705,7 @@ def _add_sessions_command(sub):
     """Add the ``sessions`` group."""
     # ---- sessions ---------------------------------------------------------
     p_sessions = sub.add_parser("sessions",
-        help="Manage chat sessions (list, attach a channel user to "
-             "an existing session, ...)")
+        help="Manage chat sessions (list, create, send, branch, attach, ...)")
     sessions_sub = p_sessions.add_subparsers(dest="sessions_verb", metavar="verb")
     p_ss_list = sessions_sub.add_parser("list",
         help="List every session across every agent")
@@ -707,6 +716,89 @@ def _add_sessions_command(sub):
         help="With --chat: list archived chat sessions instead of active ones")
     p_ss_list.add_argument("--all", action="store_true", dest="all_scope",
         help="With --chat: list archived and active chat sessions together")
+    p_ss_list.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_show = sessions_sub.add_parser("show", help="Show details and resolved settings for a session")
+    p_ss_show.add_argument("session_id", help="Session id to inspect")
+    p_ss_show.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_new = sessions_sub.add_parser("new", help="Create a new empty chat session")
+    p_ss_new.add_argument("--title", default="", help="Optional session title")
+    p_ss_new.add_argument("--agent", default="main", help="Agent persona id (default: main)")
+    p_ss_new.add_argument("--project", dest="project_id", default=None, help="Bind the session to this project id")
+    p_ss_new.add_argument("--cwd", default=None, help="Bind the session to the project at this directory path")
+    p_ss_new.add_argument("--harness", default=None, help="External execution harness override")
+    p_ss_new.add_argument("--model", default=None, help="Model override as PROVIDER/MODEL")
+    p_ss_new.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_send = sessions_sub.add_parser("send", help="Send a prompt into an existing session headlessly")
+    p_ss_send.add_argument("session_id", help="Target session id")
+    p_ss_send.add_argument("prompt", nargs="?", default=None, help="Prompt text (or '-' / piped stdin)")
+    p_ss_send.add_argument("--model", default=None, help="Model override as PROVIDER/MODEL for this turn")
+    p_ss_send.add_argument("--effort", choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max"), default=None, help="Reasoning effort override for this turn")
+    p_ss_send.add_argument("--permission-mode", choices=("ask", "acceptEdits", "plan", "auto", "bypass"), default=None, help="Permission mode override for this turn")
+    p_ss_send.add_argument("--output-format", dest="send_output_format", choices=OUTPUT_FORMATS, default=None, help="Stdout output format (text, json, stream-json)")
+    p_ss_send.add_argument("--standalone", dest="send_standalone", action="store_true", help="Run in this process instead of the running Worker")
+
+    p_ss_rename = sessions_sub.add_parser("rename", help="Rename a chat session")
+    p_ss_rename.add_argument("session_id", help="Session id to rename")
+    p_ss_rename.add_argument("title", help="New session title")
+    p_ss_rename.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_del = sessions_sub.add_parser("delete", help="Permanently delete a chat session")
+    p_ss_del.add_argument("session_id", help="Session id to delete")
+    p_ss_del.add_argument("--force", action="store_true", help="Delete even if a run appears active")
+    p_ss_del.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_search = sessions_sub.add_parser("search", help="Search session titles and message content")
+    p_ss_search.add_argument("query", help="Search query string")
+    p_ss_search.add_argument("--session", dest="session_id", default=None, help="Restrict search to one session id")
+    p_ss_search.add_argument("--agent", dest="agent_id", default=None, help="Filter by agent id")
+    p_ss_search.add_argument("--limit", type=int, default=20, help="Maximum results per section (default: 20)")
+    p_ss_search.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_move = sessions_sub.add_parser("move", help="Move a session into another project")
+    p_ss_move.add_argument("session_id", help="Session id to move")
+    p_ss_move.add_argument("project_id", help="Destination project id")
+    p_ss_move.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_settings = sessions_sub.add_parser("settings", help="Inspect or update per-session runtime settings")
+    p_ss_settings.add_argument("session_id", help="Session id")
+    p_ss_settings.add_argument("--branch", default=None, help="Target branch id (defaults to active branch)")
+    p_ss_settings.add_argument("--agent", default=None, help="Bind session agent id")
+    p_ss_settings.add_argument("--harness", default=None, help="Set execution harness id")
+    p_ss_settings.add_argument("--harness-agent", default=None, help="Set nested harness agent id")
+    p_ss_settings.add_argument("--model", default=None, help="Set session model as PROVIDER/MODEL")
+    p_ss_settings.add_argument("--permission-mode", choices=("ask", "acceptEdits", "plan", "auto", "bypass"), default=None, help="Set permission mode")
+    p_ss_settings.add_argument("--effort", choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max"), default=None, help="Set thinking effort")
+    p_ss_settings.add_argument("--sandbox", choices=("on", "off"), default=None, help="Enable or disable sandbox override")
+    p_ss_settings.add_argument("--web-search", choices=("on", "off"), default=None, help="Enable or disable web search override")
+    p_ss_settings.add_argument("--fast", choices=("on", "off"), default=None, help="Enable or disable fast service tier")
+    p_ss_settings.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_branches = sessions_sub.add_parser("branches", help="List, checkout, rename, delete, or fork conversation branches")
+    branches_sub = p_ss_branches.add_subparsers(dest="branches_verb", metavar="verb")
+    p_br_list = branches_sub.add_parser("list", help="List branches in a session")
+    p_br_list.add_argument("session_id", help="Session id")
+    p_br_list.add_argument("--json", action="store_true", help="Emit JSON")
+    p_br_co = branches_sub.add_parser("checkout", help="Move session HEAD to a message id")
+    p_br_co.add_argument("session_id", help="Session id")
+    p_br_co.add_argument("msg_id", help="Target message id")
+    p_br_co.add_argument("--json", action="store_true", help="Emit JSON")
+    p_br_ren = branches_sub.add_parser("rename", help="Rename a branch head")
+    p_br_ren.add_argument("session_id", help="Session id")
+    p_br_ren.add_argument("head_msg_id", help="Branch head message id")
+    p_br_ren.add_argument("name", help="New branch label")
+    p_br_ren.add_argument("--json", action="store_true", help="Emit JSON")
+    p_br_del = branches_sub.add_parser("delete", help="Delete a forked branch tail")
+    p_br_del.add_argument("session_id", help="Session id")
+    p_br_del.add_argument("head_msg_id", help="Branch head message id")
+    p_br_del.add_argument("--json", action="store_true", help="Emit JSON")
+    p_br_fork = branches_sub.add_parser("fork", help="Copy a conversation prefix up to a message into a new session")
+    p_br_fork.add_argument("session_id", help="Source session id")
+    p_br_fork.add_argument("msg_id", help="Message id to fork at")
+    p_br_fork.add_argument("--title", default=None, help="Optional title for the new session")
+    p_br_fork.add_argument("--json", action="store_true", help="Emit JSON")
     p_ss_arc = sessions_sub.add_parser("archive",
         help="Hide a chat session from the default list (reversible, "
              "deletes nothing)")
@@ -764,7 +856,7 @@ def _add_sessions_command(sub):
         help="List what would be imported, and what already was, without importing")
     p_ss_imp.add_argument("--dry-run", action="store_true", dest="dry_run",
         help="Show only what this import would create or append to, and import nothing")
-    return p_sessions
+    return p_sessions, p_ss_branches
 
 
 def _add_execution_and_jobs_commands(sub):
@@ -819,7 +911,7 @@ def _add_execution_and_jobs_commands(sub):
 
     # ---- jobs -------------------------------------------------------------
     p_jobs = sub.add_parser(
-        "jobs", help="Inspect canonical resource state for background jobs",
+        "jobs", help="Inspect and control background job resource state",
     )
     jobs_sub = p_jobs.add_subparsers(dest="jobs_verb", metavar="verb")
     p_jobs_list = jobs_sub.add_parser("list", help="List job resource DTOs")
@@ -831,6 +923,14 @@ def _add_execution_and_jobs_commands(sub):
     p_jobs_get = jobs_sub.add_parser("get", help="Get one job resource DTO")
     p_jobs_get.add_argument("job_id", help="Job id")
     p_jobs_get.add_argument("--json", action="store_true", help="Emit JSON")
+    p_jobs_cancel = jobs_sub.add_parser("cancel", help="Cancel a running background job")
+    p_jobs_cancel.add_argument("job_id", help="Job id")
+    p_jobs_cancel.add_argument("--reason", default=None, help="Optional cancellation reason")
+    p_jobs_cancel.add_argument("--json", action="store_true", help="Emit JSON")
+    p_jobs_logs = jobs_sub.add_parser("logs", help="Show execution event logs for a job")
+    p_jobs_logs.add_argument("job_id", help="Job id")
+    p_jobs_logs.add_argument("--after", type=int, default=0, help="Only events after this sequence number")
+    p_jobs_logs.add_argument("--json", action="store_true", help="Emit JSON")
     return p_execution, p_jobs
 
 
@@ -1100,6 +1200,9 @@ def _add_service_commands(sub):
     p_upgrade.add_argument("--prepare", action="store_true",
         help="Version-store installs: download, build and try the update, then "
              "hold it; the next `openprogram upgrade` switches to it.")
+    p_upgrade.add_argument("--apply-held", action="store_true",
+        help="Version-store installs: switch straight to an already-prepared "
+             "update without checking the network first.")
     return p_worker, p_upgrade
 
 
@@ -1349,7 +1452,8 @@ def _add_agents_command(sub):
         help="Manage agents (each agent is a named persona with its own "
              "model, skills, tools, and session store)")
     p_agents_sub = p_agents.add_subparsers(dest="agents_verb", metavar="verb")
-    p_agents_sub.add_parser("list", help="List every agent")
+    p_ag_list = p_agents_sub.add_parser("list", help="List every agent")
+    p_ag_list.add_argument("--json", action="store_true", help="Emit JSON")
     p_ag_add = p_agents_sub.add_parser("add",
         help="Create a new agent record")
     p_ag_add.add_argument("id", help="Agent id (e.g. main, family, work)")
@@ -1364,15 +1468,35 @@ def _add_agents_command(sub):
         help="Default reasoning effort")
     p_ag_add.add_argument("--default", action="store_true",
         help="Mark this agent as the default")
+    p_ag_add.add_argument("--json", action="store_true", help="Emit JSON")
+    p_ag_upd = p_agents_sub.add_parser("update", help="Update an existing agent's configuration")
+    p_ag_upd.add_argument("id", help="Agent id to update")
+    p_ag_upd.add_argument("--name", default=None, help="Updated display name")
+    p_ag_upd.add_argument("--description", default=None, help="Updated description")
+    p_ag_upd.add_argument("--provider", default=None, help="Updated provider id")
+    p_ag_upd.add_argument("--model", default=None, help="Updated model id")
+    p_ag_upd.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], default=None, help="Updated reasoning effort")
+    p_ag_upd.add_argument("--system-prompt", default=None, help="Inline system prompt text")
+    p_ag_upd.add_argument("--system-prompt-file", default=None, help="Read system prompt text from file")
+    p_ag_upd.add_argument("--always-on", choices=["on", "off"], default=None, help="Enable or disable always-on mode")
+    p_ag_upd.add_argument("--json", action="store_true", help="Emit JSON")
+    p_ag_dup = p_agents_sub.add_parser("duplicate", help="Clone an existing agent record")
+    p_ag_dup.add_argument("id", help="Source agent id")
+    p_ag_dup.add_argument("--target-id", default=None, help="New agent id (optional)")
+    p_ag_dup.add_argument("--name", default=None, help="Display name for the duplicated agent")
+    p_ag_dup.add_argument("--json", action="store_true", help="Emit JSON")
     p_ag_rm = p_agents_sub.add_parser("rm",
         help="Delete an agent and all its sessions")
     p_ag_rm.add_argument("id", help="Agent id to remove")
+    p_ag_rm.add_argument("--json", action="store_true", help="Emit JSON")
     p_ag_show = p_agents_sub.add_parser("show",
         help="Print one agent's full record")
     p_ag_show.add_argument("id", help="Agent id to show (config + channel bindings)")
+    p_ag_show.add_argument("--json", action="store_true", help="Emit JSON")
     p_ag_def = p_agents_sub.add_parser("set-default",
         help="Mark an agent as the default")
     p_ag_def.add_argument("id", help="Agent id to make the default")
+    p_ag_def.add_argument("--json", action="store_true", help="Emit JSON")
     return p_agents
 
 
@@ -1495,7 +1619,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_diagnostic_commands(sub)
     p_trash, p_backup = _add_trash_and_backup_commands(sub)
     _add_features_command(sub)
-    p_sessions = _add_sessions_command(sub)
+    p_sessions, p_ss_branches = _add_sessions_command(sub)
     p_execution, p_jobs = _add_execution_and_jobs_commands(sub)
     p_subagent = _add_subagent_command(sub)
     p_config, p_recordings = _add_web_and_settings_commands(sub)
@@ -1509,15 +1633,25 @@ def build_parser() -> argparse.ArgumentParser:
     _add_setup_command(sub)
     _add_transcript_command(sub)
     p_trace = _add_trace_command(sub)
+    from openprogram.interfaces.cli.parser_domains import (
+        add_core_domain_commands,
+        add_observability_domain_commands,
+    )
+    domain_parsers = (
+        *add_core_domain_commands(sub),
+        *add_observability_domain_commands(sub),
+    )
 
     # main() 的 dispatch 需要这些子 parser(缺 verb 时打印对应 help),
     # 但它们是本函数局部变量 — 经 set_defaults 盖进 args,嵌套子命令
     # 由更深一层覆盖,args._cmd_parser 恒为选中路径上最深的一个。
-    for _p in (p_logs, p_programs, p_skills, p_plugins, p_trash, p_backup, p_sessions,
+    for _p in (p_logs, p_programs, p_skills, p_plugins, p_trash, p_backup,
+               p_sessions, p_ss_branches,
                p_execution, p_jobs,
                p_subagent, p_memory, p_worker, p_channels, p_chacct,
                p_chaccess, p_chb, p_mcp, p_agents,
-               p_config, p_recordings, p_upgrade, p_providers, p_trace):
+               p_config, p_recordings, p_upgrade, p_providers, p_trace,
+               *domain_parsers):
         _p.set_defaults(_cmd_parser=_p)
 
     return parser

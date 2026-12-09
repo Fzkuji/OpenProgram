@@ -10,7 +10,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from openprogram.runtime.agent.scopes.state import check_cancelled
+from openprogram import check_cancelled
 
 from auto_research.trail import Trail
 

@@ -128,16 +128,44 @@ export function GoalStatus({ client, sessionId }: { client: BackendClient; sessi
   const saved = g ? 'last confirmed' : 'no snapshot';
   const freshness = view.connection !== 'connected' ? `offline · ${saved}`
     : view.failed ? `refresh failed · ${saved}` : view.loading ? 'refreshing' : '';
-  return <Box width={width} flexDirection="column" paddingX={1}>
-    <Text color={view.failed || view.connection !== 'connected' ? colors.warning : colors.muted} wrap="truncate-end">
-      {['Goal', g ? clean(g.status) : '', typeof g?.phase === 'string' ? clean(g.phase) : '', progress, pending ? `${pending} pending` : '', freshness].filter(Boolean).join(' · ')}
-    </Text>
-    <Text wrap="truncate-end">{typeof g?.text === 'string' ? clean(g.text) : 'Goal status unavailable'}</Text>
-    {g?.execution_id ? <Text color={colors.muted} wrap="truncate-end">{
-      view.connection !== 'connected' || view.failed || view.loading || !view.execution || view.execution.status === 'unavailable' ? 'Execution status unknown'
-        : stopped ? 'Execution stopped' : view.execution.status === 'cancelling' ? 'Stopping'
-        : stopPending ? 'Stop not confirmed' : `Execution: ${clean(view.execution.status ?? 'unknown')}`
-    }</Text> : null}
-    <Text color={colors.muted}>{stopPending ? 'Details: /goal · Retry stop: /goal stop' : 'Details and controls: /goal'}</Text>
-  </Box>;
+  const doneCount = task ? finished : checklist.filter((item) => item?.done).length;
+  const totalCount = task ? Number(task.total) : checklist.length;
+  const barWidth = 6;
+  const filledCells = totalCount > 0 ? Math.max(0, Math.min(barWidth, Math.round((doneCount / totalCount) * barWidth))) : 0;
+  const warn = view.failed || view.connection !== 'connected';
+
+  return (
+    <Box
+      width={width}
+      flexDirection="column"
+      backgroundColor={colors.surface.subtle}
+      borderStyle="single"
+      borderLeft
+      borderTop={false}
+      borderRight={false}
+      borderBottom={false}
+      borderLeftColor={warn ? colors.warning : colors.primary}
+      paddingX={1}
+      flexShrink={0}
+    >
+      <Box>
+        <Text color={warn ? colors.warning : colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">
+          {['Goal', g ? clean(g.status) : '', typeof g?.phase === 'string' ? clean(g.phase) : '', progress, pending ? `${pending} pending` : '', freshness].filter(Boolean).join(' · ')}
+        </Text>
+        {totalCount > 0 ? (
+          <Box marginLeft={1} flexShrink={0}>
+            {filledCells > 0 ? <Text color={colors.success} backgroundColor={colors.surface.subtle}>{'▓'.repeat(filledCells)}</Text> : null}
+            {barWidth - filledCells > 0 ? <Text color={colors.border} backgroundColor={colors.surface.subtle}>{'░'.repeat(barWidth - filledCells)}</Text> : null}
+          </Box>
+        ) : null}
+      </Box>
+      <Text backgroundColor={colors.surface.subtle} wrap="truncate-end">{typeof g?.text === 'string' ? clean(g.text) : 'Goal status unavailable'}</Text>
+      {g?.execution_id ? <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">{
+        view.connection !== 'connected' || view.failed || view.loading || !view.execution || view.execution.status === 'unavailable' ? 'Execution status unknown'
+          : stopped ? 'Execution stopped' : view.execution.status === 'cancelling' ? 'Stopping'
+          : stopPending ? 'Stop not confirmed' : `Execution: ${clean(view.execution.status ?? 'unknown')}`
+      }</Text> : null}
+      <Text color={colors.muted} backgroundColor={colors.surface.subtle}>{stopPending ? 'Details: /goal · Retry stop: /goal stop' : 'Details and controls: /goal'}</Text>
+    </Box>
+  );
 }

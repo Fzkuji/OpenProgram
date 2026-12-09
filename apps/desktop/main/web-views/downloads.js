@@ -28,11 +28,19 @@ function createDownloads({
     return root === candidate || pathInside(root, candidate);
   }
 
-  function allowedDownloadPath(value, mustExist = false) {
+  let loaded = false;
+
+  function resolveRoots() {
+    return {
+      requestedRoot: path.resolve(app.getPath("downloads")),
+      root: downloadsRoot(),
+    };
+  }
+
+  function allowedDownloadPath(value, mustExist = false, roots = null) {
     if (typeof value !== "string" || !value) return false;
     try {
-      const requestedRoot = path.resolve(app.getPath("downloads"));
-      const root = downloadsRoot();
+      const { requestedRoot, root } = roots || resolveRoots();
       const resolved = path.resolve(value);
       if (!pathInside(requestedRoot, resolved) && !pathInside(root, resolved)) return false;
       if (fs.existsSync(resolved)) {
@@ -46,7 +54,7 @@ function createDownloads({
     }
   }
 
-  function validDownloadEntry(entry) {
+  function validDownloadEntry(entry, roots = null) {
     return !!entry
       && typeof entry.id === "string" && entry.id.length > 0
       && typeof entry.path === "string"
@@ -55,7 +63,7 @@ function createDownloads({
       && DOWNLOAD_STATES.has(entry.state)
       && [entry.receivedBytes, entry.totalBytes, entry.startedAt, entry.updatedAt]
         .every((value) => Number.isFinite(value) && value >= 0)
-      && allowedDownloadPath(entry.path);
+      && allowedDownloadPath(entry.path, false, roots);
   }
 
   function publicDownloadEntry(entry) {
@@ -63,11 +71,15 @@ function createDownloads({
   }
 
   function loadDownloads() {
+    loaded = true;
     downloads.clear();
     try {
       const parsed = JSON.parse(fs.readFileSync(downloadsFile(), "utf8"));
-      for (const entry of Array.isArray(parsed?.entries) ? parsed.entries : []) {
-        if (!validDownloadEntry(entry)) continue;
+      const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+      if (!entries.length) return;
+      const roots = resolveRoots();
+      for (const entry of entries) {
+        if (!validDownloadEntry(entry, roots)) continue;
         downloads.set(entry.id, {
           ...entry,
           state: entry.state === "progressing" ? "interrupted" : entry.state,
@@ -78,7 +90,12 @@ function createDownloads({
     }
   }
 
+  function ensureLoaded() {
+    if (!loaded) loadDownloads();
+  }
+
   function saveDownloads() {
+    ensureLoaded();
     const file = downloadsFile();
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const temporary = `${file}.${process.pid}.tmp`;
@@ -92,6 +109,7 @@ function createDownloads({
   }
 
   function downloadEntry(id) {
+    ensureLoaded();
     const entry = downloads.get(id);
     return entry ? publicDownloadEntry(entry) : null;
   }
@@ -115,6 +133,7 @@ function createDownloads({
   }
 
   function uniqueDownloadPath(filename) {
+    ensureLoaded();
     const directory = downloadsRoot();
     const safeName = path.basename(filename || "download") || "download";
     const extension = path.extname(safeName);
@@ -131,9 +150,14 @@ function createDownloads({
     return candidate;
   }
 
-  function registerDownloads(targetSession = session.fromPartition("persist:webtabs")) {
-    loadDownloads();
+  function registerDownloads(targetSession = session.fromPartition("persist:webtabs"), { deferLoad = false } = {}) {
+    if (deferLoad) {
+      setImmediate(ensureLoaded);
+    } else {
+      loadDownloads();
+    }
     targetSession.on("will-download", (_event, item) => {
+      ensureLoaded();
       const id = crypto.randomUUID();
       const savePath = uniqueDownloadPath(item.getFilename());
       item.setSavePath(savePath);
@@ -172,7 +196,7 @@ function createDownloads({
     });
   }
 
-  return { downloadsRoot, pathInside, pathInsideOrEqual, allowedDownloadPath, validDownloadEntry, publicDownloadEntry, loadDownloads, saveDownloads, downloadEntry, broadcastDownload, downloadReservationKey, uniqueDownloadPath, registerDownloads };
+  return { downloadsRoot, pathInside, pathInsideOrEqual, allowedDownloadPath, validDownloadEntry, publicDownloadEntry, ensureLoaded, loadDownloads, saveDownloads, downloadEntry, broadcastDownload, downloadReservationKey, uniqueDownloadPath, registerDownloads };
 }
 
 module.exports = { createDownloads };

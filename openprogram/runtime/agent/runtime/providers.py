@@ -37,6 +37,15 @@ import logging
 
 _log = logging.getLogger(__name__)
 
+
+def _is_standalone_request(req: Any) -> bool:
+    """Return True when ``req`` originated from a standalone SDK call."""
+    return (
+        getattr(req, "agent_id", None) == "standalone"
+        and getattr(req, "source", None) == "python"
+    )
+
+
 class ProvidersOperations:
     def _call(
         self, content: list[dict], model: str = "default", response_format: dict = None
@@ -81,10 +90,7 @@ class ProvidersOperations:
         outer_req = get_turn_request()
         if outer_req is None:
             return agent_tools
-        is_standalone = bool(getattr(outer_req, "_standalone_scope", False)) or (
-            getattr(outer_req, "agent_id", None) == "standalone"
-            and getattr(outer_req, "source", None) == "python"
-        )
+        is_standalone = _is_standalone_request(outer_req)
         try:
             from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
 
@@ -94,14 +100,15 @@ class ProvidersOperations:
             # No approval surface down here — the inner request is
             # non-interactive by construction, so every gate that would
             # ask instead denies. The sink keeps sandbox.violation events
-            # from crashing the wrapper. Caller-supplied plain Python
-            # callables in standalone mode bypass approval gating while
-            # built-in and MCP tools still enforce normal permissions.
+            # from crashing the wrapper. Caller-trusted tools (plain
+            # Python callables and connect(..., allow=...) MCP tools) in
+            # standalone mode bypass approval gating while built-in and
+            # unallowed MCP tools still enforce normal permissions.
             return [
                 t
                 if (
                     is_standalone
-                    and getattr(t.execute, "_openprogram_caller_callable", False)
+                    and getattr(t.execute, "_openprogram_caller_trusted", False)
                 )
                 else wrap_with_approval(t, req, lambda _env: None)
                 for t in agent_tools
@@ -272,34 +279,27 @@ class ProvidersOperations:
             getattr(self, "session_id", None)
         )
         _deny = _deny or None
-        # Tools default to ON during an active Worker conversation turn or
-        # Program call (``DEFAULT_TOOLSET = "full"``), so chat turns and
-        # Programs keep full tool access unless they opt out with
-        # ``toolset="none"`` or ``tools=[]``.
-        # Standalone embedded library calls (outside any active Worker turn
-        # or Program entry/site, even if the conversation engine module has
-        # been imported in this process) default to no tools unless
-        # ``toolset=`` or ``tools=`` is explicitly provided.
-        DEFAULT_TOOLSET = "full"
+        # Tools default to the host-declared default toolset (e.g. "full"
+        # inside a Worker conversation turn, Program entry, CLI REPL, or
+        # MCP prompt turn). Standalone embedded scripts do not bind a host
+        # default, so ``_host_default_toolset.get()`` is ``None`` and they
+        # resolve no tools unless ``tools=`` or ``toolset=`` is explicitly
+        # provided.
         if raw_tools is None:
+            from openprogram.runtime.agent.tool_defaults import _host_default_toolset
+
             preset = policy.get("toolset") if policy else None
+            effective_toolset = (
+                preset if preset is not None else _host_default_toolset.get()
+            )
             # CallableModel exposes only the supplied callable contract. It
             # cannot execute Runtime's process-wide default tool registry.
-            standalone_default = False
-            if preset is None and self._call_fn is None:
-                from openprogram.runtime.agent.turns.request import current_turn_request
-                from openprogram.runtime.context.scope import _current_entry, current_site
-                from openprogram.state.store import _current_turn_id
-
-                active_request = current_turn_request.get()
-                in_worker_turn = bool(_current_turn_id.get()) or (
-                    active_request is not None
-                    and not getattr(active_request, "_standalone_scope", False)
-                )
-                in_program = _current_entry.get() is not None or current_site() is not None
-                standalone_default = not (in_worker_turn or in_program)
-            if preset == "none" or self._call_fn is not None or standalone_default:
-                # Explicit opt-out or standalone embedded default — no tools.
+            if (
+                self._call_fn is not None
+                or not effective_toolset
+                or effective_toolset == "none"
+            ):
+                # Explicit opt-out, CallableModel, or standalone default — no tools.
                 agent_tools = None
             else:
                 from openprogram.runtime import program_host
@@ -307,7 +307,7 @@ class ProvidersOperations:
                 _resolve_agent_tools = program_host.host().agent_tools
 
                 tools_for_session = _resolve_agent_tools(
-                    toolset=preset or DEFAULT_TOOLSET,
+                    toolset=effective_toolset,
                     source=policy.get("source") if policy else None,
                     allow=policy.get("allow") if policy else None,
                     deny=_deny,
@@ -385,19 +385,24 @@ class ProvidersOperations:
 
 
     def _compose_system_prompt(self, agent_tools):
-        """Compose the system prompt; a Program role sees only its own instructions."""
+        """Compose the system prompt; a Program or standalone role sees only its own instructions."""
         # One assembler (dag/overview.md §7): a model call inside a function
         # body gets the same project background as the chat model, so the
-        # provider prefix cache is shared. ``self.system`` — the per-runtime
-        # override — feeds the assembler's inline_prompt layer; the skills
-        # block stays appended here because it is exec's *own* skill dirs
-        # (``Runtime(skills=...)``), which the agent-level capabilities
-        # component doesn't know about.
+        # provider prefix cache is shared. Standalone Agent(instructions=...)
+        # calls behave like Program roles (receiving only their own
+        # instructions + explicit Runtime(skills=...) if configured) so they do
+        # not drag in Worker host config, AGENTS.md, or openprogram.programs.
+        from openprogram.runtime.agent.runtime.shared import _current_instructions
         from openprogram.runtime.agent.scopes.site import in_role_call
-        program_role = in_role_call() is not None
+        from openprogram.runtime.agent.turns.request import get_turn_request
+
+        in_program_role = in_role_call() is not None
+        standalone_role = (
+            _current_instructions.get() is not None
+            and _is_standalone_request(get_turn_request())
+        )
+        program_role = in_program_role or standalone_role
         if program_role:
-            # A Program role sees its own instructions and nothing else.
-            from openprogram.runtime.agent.runtime.shared import _current_instructions
             system_prompt = _current_instructions.get() or ""
         else:
             system_prompt = _exec_system_prompt(
@@ -405,6 +410,7 @@ class ProvidersOperations:
                 agent_tools,
             )
 
+        if not in_program_role:
             skills_block = self._skills_block()
             if skills_block:
                 system_prompt = (

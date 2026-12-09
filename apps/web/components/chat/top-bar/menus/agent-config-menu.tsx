@@ -28,6 +28,7 @@ import { setDraftAgent } from "@/lib/agents/start-conversation";
 import { switchSessionAgent } from "@/lib/agents/session-agent";
 import { conversationAgentId } from "@/lib/agents/settle-agent-invocation";
 import { useAgents } from "@/lib/agents/agents-query";
+import { readCachedAgentSummaries } from "@/lib/session-store/session-ui-snapshot";
 import { useTranslation } from "@/lib/i18n";
 import { navigate } from "@/lib/nav/navigate";
 import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
@@ -68,13 +69,26 @@ export function useChatAgent(onDone: () => void) {
   // the one its first turn bound until the list names it).
   const ownAgent = useSessionStore((state) => conversationAgentId(state, sessionId, chatKey));
   const { data: agents, refetch } = useAgents();
+  const cached = agents ? undefined : readCachedAgentSummaries();
 
   const fallback = agents?.find((agent) => agent.default);
-  const currentId = ownAgent ?? fallback?.id;
+  const cachedFallback = cached?.find((agent) => agent.default);
+  const currentId = ownAgent ?? fallback?.id ?? cachedFallback?.id;
   const current = agents?.find((agent) => agent.id === currentId);
-  // Blank until the list arrives, so the id never flashes before the name.
-  const label = invocation?.label || current?.name || (agents ? currentId : "") || "";
-  const alwaysOn = !!current?.always_on?.enabled;
+  const cachedCurrent = current ? undefined : cached?.find((agent) => agent.id === currentId);
+  // Blank until the list (or compact cached summary) names the Agent.
+  const label = invocation?.label || current?.name || cachedCurrent?.name || (agents ? currentId : "") || "";
+  const alwaysOn = current ? !!current.always_on?.enabled : !!cachedCurrent?.always_on;
+  const isExisting = Boolean(sessionId && !invocation);
+  const isCrossMode = (agent: Agent) => isExisting && Boolean(agent.always_on?.enabled) !== alwaysOn;
+  const crossModeMessage = text(
+    "Always-on and regular Chat agents cannot be switched across each other in an existing conversation.",
+    "常驻 Agent 与常规对话 Agent 不能在已有会话中相互切换。",
+  );
+  const runningMessage = text(
+    "Stop or wait for the current turn to finish before switching Agent.",
+    "当前轮次正在运行，请先停止或等待结束后再切换 Agent。",
+  );
 
   async function pick(agent: Agent) {
     if (agent.id === currentId && !invocation?.trial) {
@@ -83,10 +97,11 @@ export function useChatAgent(onDone: () => void) {
     }
     setError("");
     if (running) {
-      setError(text(
-        "Stop or wait for the current turn to finish before switching Agent.",
-        "当前轮次正在运行，请先停止或等待结束后再切换 Agent。",
-      ));
+      setError(runningMessage);
+      return;
+    }
+    if (isCrossMode(agent)) {
+      setError(crossModeMessage);
       return;
     }
     try {
@@ -107,34 +122,38 @@ export function useChatAgent(onDone: () => void) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(/turn is running/i.test(msg)
-        ? text(
-          "Stop or wait for the current turn to finish before switching Agent.",
-          "当前轮次正在运行，请先停止或等待结束后再切换 Agent。",
-        )
-        : msg);
+        ? runningMessage
+        : /always_on_mode_mismatch/i.test(msg)
+          ? crossModeMessage
+          : msg);
     }
   }
 
   const chatAgents = (agents ?? []).filter((agent) => !agent.always_on?.enabled);
   const liveAgents = (agents ?? []).filter((agent) => agent.always_on?.enabled);
-  return { label, current, currentId, invocation, alwaysOn, running, agents, chatAgents, liveAgents, pick, error, setError, refetch };
+  return { label, current, cachedCurrent, currentId, invocation, alwaysOn, running, isExisting, isCrossMode, agents, chatAgents, liveAgents, pick, error, setError, refetch };
 }
 
 /** The Agent menu's rows, in the chip's dropdown or the phone's sheet. */
 export function ChatAgentMenuRows({ chat }: { chat: ReturnType<typeof useChatAgent> }) {
   const { text } = useTranslation();
-  const { chatAgents, liveAgents, currentId, running, pick, error } = chat;
+  const { chatAgents, liveAgents, currentId, running, isCrossMode, pick, error } = chat;
+  const crossModeHint = text(
+    "Always-on and regular Chat agents cannot be switched across each other in an existing conversation.",
+    "常驻与常规对话 Agent 不能在同一会话中相互切换。",
+  );
   const runningHint = text(
     "Stop or wait for the current turn to finish to switch Agent.",
     "本轮运行中；停止或结束后即可切换 Agent。",
   );
   const row = (agent: Agent) => {
-    const disabled = running && agent.id !== currentId;
+    const crossMode = isCrossMode(agent);
+    const disabled = (running && agent.id !== currentId) || crossMode;
     return (
       <DropdownMenuItem
         key={agent.id}
         disabled={disabled}
-        title={disabled ? runningHint : undefined}
+        title={crossMode ? crossModeHint : running && agent.id !== currentId ? runningHint : undefined}
         onSelect={(e) => {
           e.preventDefault();
           void pick(agent);
@@ -183,7 +202,7 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
   const { text } = useTranslation();
   const chat = useChatAgent(() => setOpen(false));
-  const { label, current, currentId, invocation, alwaysOn, running, setError, refetch } = chat;
+  const { label, current, cachedCurrent, currentId, invocation, alwaysOn, running, setError, refetch } = chat;
 
   // One top-bar dropdown open at a time (same event as the model chip).
   useEffect(() => {
@@ -192,12 +211,7 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
     return () => window.removeEventListener("topbar-close-menus", close);
   }, []);
 
-  useEffect(() => {
-    if (running) setOpen(false);
-  }, [running]);
-
   function onOpenChange(next: boolean) {
-    if (next && running) return;
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
       closeAllPopovers();
@@ -228,16 +242,20 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
           <button
             type="button"
             id={id}
-            disabled={running}
-            aria-disabled={running || undefined}
             className={cn(
               buttonVariants({ variant: "elevated", size: "sm" }),
               "runtime-badge agent-badge",
-              running && "opacity-50 disabled:pointer-events-auto disabled:cursor-not-allowed",
             )}
           >
             {/* The slot keeps its width until the list names the Agent. */}
-            {currentId ? <AgentAvatar agent={current ?? { id: currentId }} size={16} fit="mark" className="shrink-0" /> : <span className="size-[16px] shrink-0" aria-hidden="true" />}
+            {currentId ? (
+              <AgentAvatar
+                agent={current ?? (cachedCurrent ? { id: cachedCurrent.id, name: cachedCurrent.name, avatar: cachedCurrent.avatar as Agent["avatar"] } : { id: currentId })}
+                size={16}
+                fit="mark"
+                className="shrink-0"
+              />
+            ) : <span className="size-[16px] shrink-0" aria-hidden="true" />}
             {label ? <span className="badge-details">{label}</span> : null}
           </button>
         </DropdownMenuTrigger>

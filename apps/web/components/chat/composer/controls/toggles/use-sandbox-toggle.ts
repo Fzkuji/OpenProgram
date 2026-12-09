@@ -4,6 +4,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { branchTarget } from "@/lib/agents/branch-target";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionScope } from "@/lib/session-store/session-scope";
+import {
+  clearSeededSandboxState,
+  readSeededSandboxState,
+  readSessionUiSnapshot,
+  seedSandboxState,
+  subscribeSeededSandboxState,
+  writeSessionUiSnapshot,
+} from "@/lib/session-store/session-ui-snapshot";
+
+export { clearSeededSandboxState, seedSandboxState };
 
 interface SandboxState {
   session_id?: string | null;
@@ -15,29 +25,52 @@ interface SandboxState {
 
 export function useSandboxToggle(sessionId: string | null, persisted = true) {
   const branchId = useSessionScope((s) => s.settings.active_branch_id ?? null);
-  const sandbox = useSessionScope((s) => s.settings.sandbox !== false);
+  const rawSandbox = useSessionScope((s) => s.settings.sandbox);
+  const snapshotSandbox = sessionId ? readSessionUiSnapshot(sessionId)?.sandbox : undefined;
+  const sandbox = typeof rawSandbox === "boolean"
+    ? rawSandbox
+    : typeof snapshotSandbox === "boolean"
+      ? snapshotSandbox
+      : true;
   const patchSettings = useSessionScope((s) => s.patchSettings);
-  const [available, setAvailable] = useState(true);
-  const [reason, setReason] = useState<string | null>(null);
+  const seeded = readSeededSandboxState(sessionId, branchId);
+  const [available, setAvailable] = useState(() => seeded?.available ?? true);
+  const [reason, setReason] = useState<string | null>(() => seeded?.reason ?? null);
   const operation = useRef<AbortController | null>(null);
   const busy = useRef(false);
+  const rawSandboxRef = useRef(rawSandbox);
+  useEffect(() => {
+    rawSandboxRef.current = rawSandbox;
+  }, [rawSandbox]);
+
+  useEffect(() => subscribeSeededSandboxState(sessionId, branchId, (state) => {
+    setAvailable(state.available);
+    setReason(state.reason);
+  }), [sessionId, branchId]);
 
   const apply = useCallback((d: SandboxState | null) => {
     if (!d || d.error || typeof d.sandbox !== "boolean") return false;
     setAvailable(d.sandbox_available !== false);
     setReason(d.sandbox_unavailable_reason ?? null);
     patchSettings({ sandbox: d.sandbox });
+    if (sessionId) {
+      seedSandboxState(sessionId, branchId, d);
+    } else {
+      writeSessionUiSnapshot(sessionId, { sandbox: d.sandbox });
+    }
     return true;
-  }, [patchSettings]);
+  }, [sessionId, branchId, patchSettings]);
 
   useEffect(() => {
     const controller = new AbortController();
     operation.current = controller;
     busy.current = false;
-    setAvailable(true);
-    setReason(null);
-    // Provisional drafts already own a local choice; a server read has no row.
-    if (sessionId && persisted) {
+    const hit = readSeededSandboxState(sessionId, branchId);
+    setAvailable(hit?.available ?? true);
+    setReason(hit?.reason ?? null);
+    // Provisional drafts already own a local choice; a seeded saved session already
+    // received its authoritative sandbox flag and availability inside session_loaded.
+    if (sessionId && persisted && !(hit && typeof rawSandboxRef.current === "boolean")) {
       void wsRequest<SandboxState>("set_sandbox", { session_id: sessionId, ...branchTarget(branchId) },
         "sandbox_changed", { requestId: true, signal: controller.signal },
       ).then((d) => { if (!controller.signal.aborted) apply(d); });

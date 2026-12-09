@@ -16,12 +16,37 @@ export function FolderDialog({ open, onOpenChange, start, onChoose }: {
   const [listing, setListing] = useState<Listing | null>(null);
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  const go = (path: string) => {
+  const go = async (path: string, allowHomeFallback = false) => {
     setError("");
-    op<Listing>("browse", path ? { path } : {}).then((l) => { setListing(l); setSelected(""); }).catch((e) => setError(explain(e.message)));
+    setNotice("");
+    setLoading(true);
+    try {
+      const l = await op<Listing>("browse", path ? { path } : {});
+      setListing(l);
+      setSelected("");
+    } catch (e) {
+      const message = (e as Error).message || "";
+      if (allowHomeFallback && path && /is not a folder/.test(message)) {
+        try {
+          const homeListing = await op<Listing>("browse", {});
+          setListing(homeListing);
+          setSelected("");
+          setNotice("原路径不存在，已切换到主目录。");
+          return;
+        } catch (fallbackErr) {
+          setError(explain((fallbackErr as Error).message || ""));
+          return;
+        }
+      }
+      setError(explain(message));
+    } finally {
+      setLoading(false);
+    }
   };
-  useEffect(() => { if (open) go(start); }, [open]);  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (open) void go(start, true); }, [open]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const target = selected || (listing?.is_repo ? listing.path : "");
   const targetIsRepo = selected ? !!listing?.entries.find((e) => e.path === selected)?.is_repo : !!listing?.is_repo;
@@ -50,8 +75,10 @@ export function FolderDialog({ open, onOpenChange, start, onChoose }: {
 
         <div className="h-[320px] overflow-y-auto rounded-lg border border-border">
           <div role="listbox" aria-label="文件夹" className="p-1">
+            {notice ? <div className="px-3 pt-2 pb-1 text-xs text-text-muted">{notice}</div> : null}
+            {loading && !listing ? <div className="p-3 text-sm text-text-muted">正在读取文件夹…</div> : null}
             {error ? <div className="p-3 text-sm text-[var(--accent-red)]">{error}</div> : null}
-            {listing && !listing.entries.length ? <div className="p-3 text-sm text-text-muted">这里没有子文件夹。</div> : null}
+            {!loading && listing && !listing.entries.length ? <div className="p-3 text-sm text-text-muted">这里没有子文件夹。</div> : null}
             {listing?.entries.map((e) => (
               <button key={e.path} type="button" role="option" aria-selected={selected === e.path}
                 onClick={() => setSelected(e.path)} onDoubleClick={() => go(e.path)}

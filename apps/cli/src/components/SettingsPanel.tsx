@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Box, Text, useInput } from '../runtime/index';
 import { useColors } from '../theme/ThemeProvider.js';
+import { tailCells } from '../theme/paint.js';
 import { usePanelWidth, useTerminalHeight } from '../utils/useTerminalWidth.js';
 
 /** One resolved setting, matching `openprogram.state.settings.get_settings()`. */
@@ -81,23 +82,31 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   // Display lines: settings grouped, then a "More" actions section. Each
   // setting/action carries its nav index `i` (position in the filtered list).
   type Line =
+    | { kind: 'spacer' }
     | { kind: 'header'; label: string }
     | { kind: 'setting'; row: SettingRow; i: number }
     | { kind: 'action'; row: ActionRow; i: number };
   const lines: Line[] = [];
   let last = '';
   vSettings.forEach((row, i) => {
-    if (row.group !== last) { lines.push({ kind: 'header', label: row.group }); last = row.group; }
+    if (row.group !== last) {
+      if (lines.length > 0) lines.push({ kind: 'spacer' });
+      lines.push({ kind: 'header', label: row.group });
+      last = row.group;
+    }
     lines.push({ kind: 'setting', row, i });
   });
   if (vActions.length) {
+    if (lines.length > 0) lines.push({ kind: 'spacer' });
     lines.push({ kind: 'header', label: 'More' });
     vActions.forEach((row, j) => lines.push({ kind: 'action', row, i: vSettings.length + j }));
   }
 
   // Scroll window: keep the selected row visible without overflowing.
-  const maxVisible = Math.max(6, (height || 24) - 10);
-  const selLine = lines.findIndex((l) => l.kind !== 'header' && l.i === at);
+  const baseOverhead = 7 /* border(2)+hdr+rule+topGap+marginBottom+BottomBar */ + (curSetting?.help ? 3 : 0);
+  const rawBudget = Math.max(3, (height || 24) - baseOverhead);
+  const maxVisible = lines.length > rawBudget ? Math.max(2, rawBudget - 2) : rawBudget;
+  const selLine = lines.findIndex((l) => (l.kind === 'setting' || l.kind === 'action') && l.i === at);
   let start = 0;
   if (lines.length > maxVisible) {
     start = Math.min(
@@ -175,20 +184,29 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     }
   });
 
+  const innerW = Math.max(16, width - 4);
+  const labelW = Math.min(Math.max(10, Math.floor(innerW * 0.44)), Math.max(10, innerW - 12));
+  const valueW = Math.max(8, Math.min(20, Math.floor(innerW * 0.24)));
+
   const renderValue = (row: SettingRow, selected: boolean): React.ReactNode => {
-    if (editKey === row.key) return <Text color={colors.primary}>{buffer}▌</Text>;
+    const rowBg = selected ? colors.surface.selectionBg : colors.surface.subtle;
+    if (editKey === row.key) {
+      const clipped = tailCells(buffer, Math.max(1, valueW - 1));
+      const shown = `${clipped.prefix ? '…' : ''}${clipped.text}`;
+      return <Text color={colors.primary} backgroundColor={rowBg} wrap="truncate-end">{shown}▌</Text>;
+    }
     if (row.widget === 'status') {
       const ok = !!row.value;
-      return <Text color={ok ? colors.success : colors.muted}>{ok ? '✓ set' : '✗ not set'}</Text>;
+      return <Text color={ok ? colors.success : colors.muted} backgroundColor={rowBg} wrap="truncate-end">{ok ? '✓ set' : '○ not set'}</Text>;
     }
     if (row.widget === 'toggle') {
       const on = !!row.value;
-      return <Text color={on ? colors.success : colors.muted}>{on ? 'on' : 'off'}</Text>;
+      return <Text color={on ? colors.success : colors.muted} backgroundColor={rowBg} wrap="truncate-end">{on ? '● on' : '○ off'}</Text>;
     }
     if (row.widget === 'enum') {
-      return <Text color={selected ? colors.text : colors.muted}>‹ {String(row.value)} ›</Text>;
+      return <Text color={selected ? colors.text : colors.muted} backgroundColor={rowBg} wrap="truncate-end">‹ {String(row.value)} ›</Text>;
     }
-    return <Text color={selected ? colors.text : colors.muted}>{String(row.value ?? '')}</Text>;
+    return <Text color={selected ? colors.text : colors.muted} backgroundColor={rowBg} wrap="truncate-end">{String(row.value ?? '')}</Text>;
   };
 
   const footer = editKey !== null
@@ -201,58 +219,78 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     : curSetting?.widget === 'enum' ? '↑↓ · ←→ change · type filter · esc'
     : '↑↓ · enter edit · type filter · esc';
 
-  const labelW = Math.max(20, Math.floor(width * 0.42));
-
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={colors.primary}
-         paddingX={1} marginBottom={1} width={width}>
+         backgroundColor={colors.surface.subtle} paddingX={1} marginBottom={1} width={width} flexShrink={0}>
       <Box justifyContent="space-between">
-        <Text bold color={colors.primary}>
-          Settings{filter ? <Text color={colors.text}> /{filter}</Text> : null}
-        </Text>
-        <Text color={colors.muted}>{footer}</Text>
+        <Box flexShrink={0}>
+          <Text bold color={colors.primary}>
+            Settings{filter ? <Text color={colors.text}> /{filter}</Text> : null}
+          </Text>
+        </Box>
+        <Box flexShrink={1} marginLeft={1}>
+          <Text color={colors.muted} wrap="truncate-end">{footer}</Text>
+        </Box>
       </Box>
+      <Text color={colors.markdown.hr}>{'─'.repeat(innerW)}</Text>
 
       <Box marginTop={1} flexDirection="column">
         {moreAbove > 0 ? <Text color={colors.muted}>  ↑ {moreAbove} more</Text> : null}
         {total === 0 ? <Text color={colors.muted}>  no settings match “{filter}”</Text> : null}
         {windowed.map((ln, li) => {
+          if (ln.kind === 'spacer') {
+            return li === 0 ? null : <Text key={`s-${li}`}> </Text>;
+          }
           if (ln.kind === 'header') {
             return (
-              <Box key={`h-${ln.label}-${li}`} marginTop={li === 0 || moreAbove > 0 ? 0 : 1}>
-                <Text bold color={colors.border}>{ln.label}</Text>
+              <Box key={`h-${ln.label}-${li}`}>
+                <Text bold color={colors.accent} wrap="truncate-end">{`── ${ln.label}`}</Text>
               </Box>
             );
           }
           const selected = ln.i === at;
+          const rowBg = selected ? colors.surface.selectionBg : colors.surface.subtle;
           if (ln.kind === 'action') {
             return (
-              <Box key={`a-${ln.row.command}`}>
-                <Text color={selected ? colors.primary : colors.border}>{selected ? '▌ ' : '  '}</Text>
-                <Box width={labelW}>
-                  <Text color={selected ? colors.primary : colors.text} bold={selected} wrap="truncate-end">
+              <Box key={`a-${ln.row.command}`} backgroundColor={rowBg}>
+                <Box flexShrink={0}>
+                  <Text color={selected ? colors.primary : colors.border} backgroundColor={rowBg}>{selected ? '▌ ' : '  '}</Text>
+                </Box>
+                <Box width={labelW} flexShrink={0}>
+                  <Text color={colors.text} backgroundColor={rowBg} bold={selected} wrap="truncate-end">
                     {ln.row.label}
                   </Text>
                 </Box>
-                <Text color={colors.muted}>{ln.row.hint ?? ln.row.command} ›</Text>
+                <Box flexShrink={1}>
+                  <Text color={selected ? colors.text : colors.muted} backgroundColor={rowBg} wrap="truncate-end">{ln.row.hint ?? ln.row.command} ›</Text>
+                </Box>
               </Box>
             );
           }
           const next = ln.row.apply === 'next_start';
           const resourceSuffix = resourceSettingSuffix(ln.row);
           return (
-            <Box key={ln.row.key}>
-              <Text color={selected ? colors.primary : colors.border}>{selected ? '▌ ' : '  '}</Text>
-              <Box width={labelW}>
-                <Text color={selected ? colors.primary : colors.text} bold={selected} wrap="truncate-end">
+            <Box key={ln.row.key} backgroundColor={rowBg}>
+              <Box flexShrink={0}>
+                <Text color={selected ? colors.primary : colors.border} backgroundColor={rowBg}>{selected ? '▌ ' : '  '}</Text>
+              </Box>
+              <Box width={labelW} flexShrink={0}>
+                <Text color={colors.text} backgroundColor={rowBg} bold={selected} wrap="truncate-end">
                   {ln.row.label}
                 </Text>
               </Box>
-              <Box width={Math.max(8, Math.floor(width * 0.18))}>
+              <Box width={valueW} flexShrink={0}>
                 {renderValue(ln.row, selected)}
               </Box>
-              {next ? <Text color={colors.muted}>· next start</Text> : null}
-              {resourceSuffix ? <Text color={colors.muted}>· {resourceSuffix}</Text> : null}
+              {next || resourceSuffix ? (
+                <Box flexShrink={1}>
+                  <Text color={colors.muted} backgroundColor={rowBg} wrap="truncate-end">
+                    {next ? '· next start' : ''}
+                    {next && resourceSuffix ? ' ' : ''}
+                    {resourceSuffix ? `· ${resourceSuffix}` : ''}
+                  </Text>
+                </Box>
+              ) : null}
             </Box>
           );
         })}
@@ -260,7 +298,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       </Box>
 
       {curSetting?.help ? (
-        <Box marginTop={1}>
+        <Box marginTop={1} flexDirection="column">
+          <Text color={colors.markdown.hr}>{'─'.repeat(innerW)}</Text>
           <Text color={colors.muted} wrap="truncate-end">{curSetting.help}</Text>
         </Box>
       ) : null}

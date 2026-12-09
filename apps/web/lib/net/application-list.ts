@@ -107,6 +107,13 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
-export function useApplicationList(): ApplicationList {
-  return useSyncExternalStore(subscribe, getApplicationList, () => EMPTY);
+const NOOP_SUBSCRIBE = () => () => {};
+const getEmpty = () => EMPTY;
+
+export function useApplicationList(enabled = true): ApplicationList {
+  return useSyncExternalStore(
+    enabled ? subscribe : NOOP_SUBSCRIBE,
+    enabled ? getApplicationList : getEmpty,
+    getEmpty,
+  );
 }

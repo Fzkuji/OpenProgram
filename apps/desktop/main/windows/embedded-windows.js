@@ -44,6 +44,7 @@ function createEmbeddedWindows({
   systemPreferences = null, requestScreenPermission = null,
 }) {
   const counts = new Map();    // webContents id -> embedded windows in that page
+  const pages = new Map();     // webContents id -> win
   const waiting = new Map();   // webContents id -> finish()
 
   const ownPage = (event) => {
@@ -104,10 +105,16 @@ function createEmbeddedWindows({
   });
 
   ipcMain.on("embedded-window:count", (event, count) => {
-    if (!ownPage(event)) return;
+    const ctx = ownPage(event);
+    if (!ctx) return;
     const value = Number.isSafeInteger(count) && count > 0 ? count : 0;
-    if (value) counts.set(event.sender.id, value);
-    else counts.delete(event.sender.id);
+    if (value) {
+      counts.set(event.sender.id, value);
+      pages.set(event.sender.id, ctx.win);
+    } else {
+      counts.delete(event.sender.id);
+      pages.delete(event.sender.id);
+    }
   });
 
   ipcMain.on("embedded-window:released", (event) => {
@@ -127,6 +134,7 @@ function createEmbeddedWindows({
       if (!waiting.has(id)) return;
       waiting.delete(id);
       counts.delete(id);
+      pages.delete(id);
       clearTimeout(timer);
       ctx.embeddedReleased = true;
       closeAgain();
@@ -137,7 +145,42 @@ function createEmbeddedWindows({
     return true;
   }
 
-  return { windowClosing };
+  /** Ask all pages with embedded OS windows to release them before app.exit(0). */
+  function releaseAll({ timeoutMs = RELEASE_MS } = {}) {
+    const activeIds = [...counts.entries()].filter(([, count]) => count > 0).map(([id]) => id);
+    if (activeIds.length === 0) return Promise.resolve();
+    return Promise.all(activeIds.map((id) => new Promise((resolve) => {
+      const win = pages.get(id);
+      if (!win || win.isDestroyed?.() || win.webContents?.isDestroyed?.()) {
+        counts.delete(id);
+        pages.delete(id);
+        resolve();
+        return;
+      }
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        waiting.delete(id);
+        counts.delete(id);
+        pages.delete(id);
+        clearTimeout(timer);
+        resolve();
+      };
+      const prev = waiting.get(id);
+      waiting.set(id, () => {
+        try { prev?.(); } finally { done(); }
+      });
+      const timer = setTimeout(done, timeoutMs);
+      try {
+        win.webContents.send("embedded-window:release");
+      } catch (_error) {
+        done();
+      }
+    }))).then(() => {});
+  }
+
+  return { windowClosing, releaseAll };
 }
 
 module.exports = { createEmbeddedWindows, nativeHandle, sourceFor };

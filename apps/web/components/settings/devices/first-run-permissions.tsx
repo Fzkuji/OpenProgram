@@ -63,8 +63,7 @@ export function FirstRunPermissions() {
             writeLocal(FIRST_RUN_PERMISSIONS_KEY, "done");
             return;
           }
-          writeLocal(FIRST_RUN_PERMISSIONS_KEY, "redirected");
-          openPermissionsSettings(
+          const navigated = openPermissionsSettings(
             {
               capabilities: coreMissingCapabilities(data),
               returnTo: currentReturnPath(),
@@ -72,6 +71,9 @@ export function FirstRunPermissions() {
             },
             { auto: true },
           );
+          if (navigated) {
+            writeLocal(FIRST_RUN_PERMISSIONS_KEY, "redirected");
+          }
         })
         .catch(() => {
           /* retry on next launch rather than blocking startup */

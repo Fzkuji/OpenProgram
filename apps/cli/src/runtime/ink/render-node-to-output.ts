@@ -1,6 +1,6 @@
 import indentString from 'indent-string'
 
-import { applyTextStyles } from './colorize.js'
+import { applyTextStyles, colorize } from './colorize.js'
 import type { DOMElement } from './dom.js'
 import getMaxWidth from './get-max-width.js'
 import type { Rectangle } from './layout/geometry.js'
@@ -219,10 +219,21 @@ function applyStylesToWrappedText(
   segments: StyledSegment[],
   charToSegment: number[],
   originalPlain: string,
-  trimEnabled: boolean = false
+  trimEnabled: boolean = false,
+  textWrap?: string
 ): string {
   const lines = wrappedPlain.split('\n')
   const resultLines: string[] = []
+  const isTruncateStartOrMid = textWrap === 'truncate-start' || textWrap === 'truncate-middle'
+  const origLines = isTruncateStartOrMid ? originalPlain.split('\n') : []
+  const origStarts: number[] = []
+  if (isTruncateStartOrMid) {
+    let pos = 0
+    for (const ol of origLines) {
+      origStarts.push(pos)
+      pos += ol.length + 1
+    }
+  }
 
   let charIndex = 0
 
@@ -246,12 +257,44 @@ function applyStylesToWrappedText(
       }
     }
 
+    const origLine = isTruncateStartOrMid ? (origLines[lineIdx] ?? '') : ''
+    const origStart = isTruncateStartOrMid ? (origStarts[lineIdx] ?? charIndex) : charIndex
+    let ellIdx = -1
+    if (textWrap === 'truncate-middle' && line.length < origLine.length) {
+      for (let k = 0; k < line.length; k++) {
+        if (
+          line[k] === '…' &&
+          origLine.startsWith(line.slice(0, k)) &&
+          origLine.endsWith(line.slice(k + 1))
+        ) {
+          ellIdx = k
+          break
+        }
+      }
+    }
+    const isStartTruncated = textWrap === 'truncate-start' && line.startsWith('…') && !origLine.startsWith('…')
+
+    const segmentAtPos = (posInLine: number): number | undefined => {
+      if (isStartTruncated) {
+        const tailStart = origStart + Math.max(0, origLine.length - (line.length - 1))
+        return charToSegment[posInLine === 0 ? tailStart : tailStart + (posInLine - 1)]
+      }
+      if (ellIdx >= 0) {
+        if (posInLine < ellIdx) return charToSegment[origStart + posInLine]
+        if (posInLine === ellIdx) return charToSegment[origStart + Math.max(0, ellIdx - 1)]
+        const tailLen = line.length - ellIdx - 1
+        const tailStart = origStart + Math.max(0, origLine.length - tailLen)
+        return charToSegment[tailStart + (posInLine - ellIdx - 1)]
+      }
+      return charToSegment[charIndex]
+    }
+
     let styledLine = ''
     let runStart = 0
-    let runSegmentIndex = charToSegment[charIndex] ?? 0
+    let runSegmentIndex = segmentAtPos(0) ?? 0
 
     for (let i = 0; i < line.length; i++) {
-      const currentSegmentIndex = charToSegment[charIndex] ?? runSegmentIndex
+      const currentSegmentIndex = segmentAtPos(i) ?? runSegmentIndex
 
       if (currentSegmentIndex !== runSegmentIndex) {
         // Flush the current run
@@ -274,7 +317,13 @@ function applyStylesToWrappedText(
         runSegmentIndex = currentSegmentIndex
       }
 
-      charIndex++
+      if (!isStartTruncated && ellIdx < 0) {
+        charIndex++
+      }
+    }
+
+    if (isStartTruncated || ellIdx >= 0) {
+      charIndex = origStart + origLine.length + 1
     }
 
     // Flush the final run
@@ -294,6 +343,10 @@ function applyStylesToWrappedText(
     }
 
     resultLines.push(styledLine)
+
+    if (isStartTruncated || ellIdx >= 0) {
+      continue
+    }
 
     // Skip newline character in original that corresponds to this line break.
     // This is needed when the original text contains actual newlines (not just
@@ -558,10 +611,18 @@ function renderNodeToOutput(
       // Pre-rendered ANSI content. The producer already wrapped to width and
       // emitted terminal-ready escape codes. Skip squash, measure, wrap, and
       // style re-application — output.write() parses ANSI directly into cells.
+      // When nested inside a tinted Box (e.g. surface.subtle), inherit that
+      // background per line so non-selection runs don't punch dark holes.
       const text = node.attributes['rawText'] as string
 
       if (text) {
-        output.write(x, y, text)
+        const outText = inheritedBackgroundColor
+          ? text
+              .split('\n')
+              .map((line) => (line ? colorize(line, inheritedBackgroundColor, 'background') : line))
+              .join('\n')
+          : text
+        output.write(x, y, outText)
       }
     } else if (node.nodeName === 'ink-text') {
       const segments = squashTextNodesToSegments(
@@ -617,7 +678,7 @@ function renderNodeToOutput(
           const w = wrapWithSoftWrap(plainText, maxWidth, textWrap)
           softWrap = w.softWrap
           const charToSegment = buildCharToSegmentMap(segments)
-          text = applyStylesToWrappedText(w.wrapped, segments, charToSegment, plainText, textWrap === 'wrap-trim')
+          text = applyStylesToWrappedText(w.wrapped, segments, charToSegment, plainText, textWrap === 'wrap-trim', textWrap)
           // Hyperlinks are handled per-run in applyStylesToWrappedText via
           // wrapWithOsc8Link, similar to how styles are applied per-run.
         } else {

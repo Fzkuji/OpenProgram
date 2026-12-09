@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 from typing import Any, Optional
 
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
@@ -84,7 +85,23 @@ class HermesTurn(DshTurn):
     #: The store's newest message row as the prompt went, or None before.
     _row_mark: Optional[int] = None
 
+    def _hermes_home(self) -> Optional[Path]:
+        from openprogram.runtime.context.session_database import default_db
+        try:
+            imported = (default_db().get_session(self.req.session_id) or {}).get("imported_from") or {}
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(imported, dict) or imported.get("agent") != self.harness_id or not imported.get("path"):
+            return None
+        path = Path(str(imported["path"]))
+        if path.name == "state.db" and path.parent.is_dir():
+            return path.parent
+        return None
+
     def _launch(self) -> tuple[list[str], dict[str, str]]:
+        home = self._hermes_home()
+        if home is not None and home != client.hermes_home():
+            return [], {"HERMES_HOME": str(home)}
         return [], {}
 
     def _options_of(self, answer: Any) -> list:
@@ -122,7 +139,9 @@ class HermesTurn(DshTurn):
     def _prompt(self, server: AppServer, note: Optional[str]) -> list[dict]:
         from openprogram.state.store.session.external_import import hermes
         try:
-            self._row_mark = hermes.last_row_id(client.state_db())
+            home = self._hermes_home()
+            db_path = (home / "state.db") if home is not None else client.state_db()
+            self._row_mark = hermes.last_row_id(db_path)
         except Exception:  # noqa: BLE001 - the app sync then tells this turn by its text
             _log.debug("Hermes store not read before the prompt", exc_info=True)
         return super()._prompt(server, note)

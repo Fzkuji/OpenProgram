@@ -18,6 +18,24 @@ export interface AgentInfo {
   default?: boolean;
 }
 
+export interface HarnessRow {
+  id: string;
+  label?: string;
+  installed?: boolean;
+  version?: string;
+  signedIn?: boolean;
+  permissionPreset?: string;
+}
+
+export interface ProjectRow {
+  id: string;
+  name: string;
+  path?: string;
+  is_default?: boolean;
+  hidden?: boolean;
+  session_count?: number;
+}
+
 export type ThinkingEffort =
   | 'off'
   | 'minimal'
@@ -75,7 +93,7 @@ export interface Activity {
  */
 export type PickerKind =
   | null
-  | 'model' | 'resume' | 'agent' | 'channel' | 'channel_account' | 'theme' | 'effort'
+  | 'model' | 'resume' | 'agent' | 'harness' | 'project' | 'channel' | 'channel_account' | 'theme' | 'effort'
   // Permission tier picker, numbered like the web menu.
   | 'permission'
   | 'branch'

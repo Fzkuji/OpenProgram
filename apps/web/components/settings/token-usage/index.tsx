@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { SettingsPage } from "../settings-ui";
 import local from "./usage.module.css";
@@ -229,9 +229,11 @@ export function TokenUsageSection() {
   const urls = usageUrls();
   const summary = useSettingsData<Summary>(urls.summary);
   const curTrend = useSettingsData<GroupedTrendResp>(urls[dim]);
-  const lastTrend = useRef<GroupedTrendResp | undefined>(undefined);
-  if (curTrend) lastTrend.current = curTrend;
-  const shownTrend = curTrend ?? lastTrend.current;
+  const [prevTrend, setPrevTrend] = useState<GroupedTrendResp | undefined>(undefined);
+  if (curTrend && curTrend !== prevTrend) {
+    setPrevTrend(curTrend);
+  }
+  const shownTrend = curTrend ?? prevTrend;
 
   const totals = summary?.totals;
 

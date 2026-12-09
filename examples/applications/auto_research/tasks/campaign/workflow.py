@@ -155,7 +155,7 @@ def now() -> datetime:
 def scheduler():
     """The host scheduler service, or None when this host has none."""
     try:
-        from openprogram.runtime.scheduler import service
+        from openprogram.programs.host_api import scheduler_service as service
     except ImportError:
         return None
     return service
@@ -169,7 +169,7 @@ def run_task(paper: Path, name: str) -> dict:
 
 def scheduled_run_limit() -> float:
     try:
-        from openprogram.runtime.scheduler.time_limits import SCHEDULED_RUN_LIMIT_S as limit
+        from openprogram.programs.host_api import SCHEDULED_RUN_LIMIT_S as limit
     except ImportError:
         return SCHEDULED_RUN_LIMIT_S
     return float(limit)

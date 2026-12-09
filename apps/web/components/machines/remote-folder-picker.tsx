@@ -159,7 +159,7 @@ export function useRemoteFolderPicker(): {
               }
             }}
             placeholder="/home/user/project"
-            className="h-(--ui-button-h) w-full rounded-md border border-border bg-background px-3 font-mono text-fs-base text-foreground outline-none focus:border-[color:var(--accent-blue)]"
+            className="h-(--ui-button-h) w-full rounded-md border border-border bg-background px-3 font-mono text-fs-base text-text-primary outline-none focus:border-[color:var(--accent-blue)]"
             aria-invalid={problem ? true : undefined}
             aria-label={text("Folder on the device", "设备上的文件夹")}
           />

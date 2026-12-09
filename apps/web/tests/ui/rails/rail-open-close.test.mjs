@@ -39,7 +39,9 @@ export function Rail({ open, direction = 1 }) {
 const sidebarStubs = {
   'next/navigation': 'export const usePathname=()=>"/s/a";',
   '@/lib/i18n': 'const tr={t:x=>x,text:(en)=>en}; export const useTranslation=()=>tr;',
-  '../animated-icons': 'import React,{forwardRef} from "react"; const Icon=forwardRef(({className},ref)=>React.createElement("i",{className})); export const PanelLeftCloseIcon=Icon,PanelLeftOpenIcon=Icon,PlusIcon=Icon;',
+  '../animated-icons': 'import React,{forwardRef} from "react"; const Icon=forwardRef(({className},ref)=>React.createElement("i",{className})); export const PanelLeftCloseIcon=Icon,PanelLeftOpenIcon=Icon,PlusIcon=Icon,SearchIcon=Icon;',
+  '@/lib/command-palette': 'export const openCommandPalette=()=>{};',
+  '@/lib/keybindings/use-keybindings': 'export const useShortcutCaps=()=>""; export const useModKeyHeld=()=>false;',
   'framer-motion': 'import React,{forwardRef} from "react"; export const motion={div:forwardRef(({layoutScroll,...props},ref)=>React.createElement("div",{...props,ref}))};',
   '../user-menu-footer': 'import React from "react"; export const UserMenuFooter=()=>React.createElement("div",{className:"user-menu-footer"});',
   './sessions/sessions-list': 'import React from "react"; export const SessionsList=()=>React.createElement("output",{"data-sessions":""});',

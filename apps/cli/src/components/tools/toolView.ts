@@ -17,7 +17,15 @@ import { changeSummary, lineDiff, patchRows, type DiffRow } from './diff.js';
 export type Tone = 'text' | 'muted' | 'error' | 'add' | 'remove' | 'active' | 'done';
 
 export type ViewLine =
-  | { kind: 'text'; text: string; tone: Tone; bold?: boolean; strike?: boolean }
+  | {
+      kind: 'text';
+      text: string;
+      tone: Tone;
+      bold?: boolean;
+      strike?: boolean;
+      progress?: { done: number; total: number };
+      diffStats?: { added: number; removed: number };
+    }
   | { kind: 'diff'; row: DiffRow; numberWidth: number };
 
 export interface ToolView {
@@ -25,6 +33,8 @@ export interface ToolView {
   name: string;
   /** What it acted on: a path, a command, a pattern. */
   arg?: string;
+  /** Formatted duration for non-agent calls >= 1s. */
+  duration?: string;
   lines: ViewLine[];
 }
 
@@ -51,6 +61,28 @@ export function toolKind(tool: string): ToolKind {
   if (name === 'agent' || name === 'task') return 'agent';
   if (name === 'task_start' || name === 'task_step' || name === 'task_list' || name.startsWith('todo')) return 'todo';
   return 'generic';
+}
+
+export function isReadOnlyTool(tool: string): boolean {
+  const kind = toolKind(tool);
+  return kind === 'read' || kind === 'search' || kind === 'list';
+}
+
+export function exploreGroupSummary(calls: ToolCall[]): string {
+  let reads = 0;
+  let searches = 0;
+  let lists = 0;
+  for (const call of calls) {
+    const kind = toolKind(call.tool);
+    if (kind === 'read') reads++;
+    else if (kind === 'search') searches++;
+    else if (kind === 'list') lists++;
+  }
+  const parts: string[] = [];
+  if (reads > 0) parts.push(`${reads} ${reads === 1 ? 'file' : 'files'}`);
+  if (searches > 0) parts.push(`${searches} ${searches === 1 ? 'search' : 'searches'}`);
+  if (lists > 0) parts.push(`${lists} ${lists === 1 ? 'dir' : 'dirs'}`);
+  return `Explored ${parts.join(', ') || `${calls.length} calls`}`;
 }
 
 export function parseArgs(input?: string): Record<string, unknown> {
@@ -133,7 +165,9 @@ const summary = (text: string, tone: Tone = 'muted'): ViewLine => ({ kind: 'text
 
 function diffLines(rows: DiffRow[], expanded: boolean, expandKey: string): ViewLine[] {
   const numbers = rows.flatMap((r) => (r.kind === 'gap' ? [] : [r.oldNo ?? 0, r.newNo ?? 0]));
-  const numberWidth = Math.max(0, ...numbers.map((n) => (n ? String(n).length : 0)));
+  const rawWidth = Math.max(0, ...numbers.map((n) => (n ? String(n).length : 0)));
+  // Minimum 3-digit gutter width when line numbers are present prevents jitter across 99->100.
+  const numberWidth = rawWidth > 0 ? Math.max(3, rawWidth) : 0;
   const keep = expanded || rows.length <= FOLD_DIFF_ROWS + 1 ? rows.length : FOLD_DIFF_ROWS;
   const out: ViewLine[] = rows.slice(0, keep).map((row) => ({ kind: 'diff', row, numberWidth }));
   if (rows.length > keep) {
@@ -150,8 +184,14 @@ const SETTLED = new Set(['completed', 'dropped']);
  *  ones that count (a dropped step is not counted). */
 function boardLines(board: TodoItem[], title?: string): ViewLine[] {
   const counted = board.filter((item) => item.status !== 'dropped');
+  const doneCount = counted.filter((item) => item.status === 'completed').length;
   const head: ViewLine[] = title
-    ? [{ kind: 'text', text: counted.length ? `${title} ${counted.filter((item) => item.status === 'completed').length}/${counted.length}` : title, tone: 'text' }]
+    ? [{
+        kind: 'text',
+        text: counted.length ? `${title} ${doneCount}/${counted.length}` : title,
+        tone: 'text',
+        ...(counted.length ? { progress: { done: doneCount, total: counted.length } } : {}),
+      }]
     : [];
   return [...head, ...board.map((item) => ({
     kind: 'text' as const,
@@ -189,7 +229,12 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
   // is the argument as it stands.
   const plainInput = call.input && !call.input.trim().startsWith('{') ? firstLine(call.input) : undefined;
   const arg = argOf(kind, args, call.input) ?? plainInput;
-  const view: ToolView = { name: call.tool, arg, lines: [] };
+  const durationMs =
+    kind !== 'agent' && call.startedAt !== undefined && call.endedAt !== undefined
+      ? call.endedAt - call.startedAt
+      : undefined;
+  const duration = durationMs !== undefined && durationMs >= 1000 ? formatDuration(durationMs) : undefined;
+  const view: ToolView = { name: call.tool, arg, ...(duration ? { duration } : {}), lines: [] };
   const result = call.result;
   const lines = outputLines(result);
 
@@ -240,14 +285,20 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
         // Where the edit sits in the file is unknown: no numbers beat wrong ones.
         diff.rows = diff.rows.map((r) => (r.kind === 'gap' ? r : { ...r, oldNo: undefined, newNo: undefined }));
       }
-      view.lines = [summary(changeSummary(diff.added, diff.removed)), ...diffLines(diff.rows, expanded, expandKey)];
+      view.lines = [
+        { kind: 'text', text: changeSummary(diff.added, diff.removed), tone: 'muted', diffStats: { added: diff.added, removed: diff.removed } },
+        ...diffLines(diff.rows, expanded, expandKey),
+      ];
       return view;
     }
     case 'patch': {
       const patch = str(args.patch) ?? str(args.input) ?? '';
       if (call.status === 'running') { view.lines = [summary('Applying patch…')]; return view; }
       const diff = patchRows(patch);
-      view.lines = [summary(changeSummary(diff.added, diff.removed)), ...diffLines(diff.rows, expanded, expandKey)];
+      view.lines = [
+        { kind: 'text', text: changeSummary(diff.added, diff.removed), tone: 'muted', diffStats: { added: diff.added, removed: diff.removed } },
+        ...diffLines(diff.rows, expanded, expandKey),
+      ];
       return view;
     }
     case 'write': {
@@ -256,7 +307,7 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
       view.lines = [summary(content.length ? `Wrote ${plural(content.length, 'line')}` : firstLine(result ?? '') || 'Wrote')];
       const rows: DiffRow[] = content.map((text, i) => ({ kind: 'add', text, newNo: i + 1 }));
       const keep = expanded || rows.length <= FOLD_LINES + 1 ? rows.length : FOLD_LINES;
-      const width = String(rows.length).length;
+      const width = Math.max(3, String(rows.length).length);
       view.lines.push(...rows.slice(0, keep).map((row) => ({ kind: 'diff' as const, row, numberWidth: width })));
       if (rows.length > keep) {
         view.lines.push(summary(`… +${plural(rows.length - keep, 'line')}${expandKey ? ` (${expandKey} to expand)` : ''}`));

@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from openprogram.programs._authoring.testing import script_roles
+from openprogram import script_roles
 
 from auto_research.tasks.methods import claim_stats
 from auto_research.tasks.methods import claims as cs

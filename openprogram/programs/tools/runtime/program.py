@@ -118,12 +118,15 @@ def execute(
     else:
         exec_tool = tool
 
+    from openprogram.runtime.agent.tool_defaults import host_tool_default
+
     try:
-        raw_result = exec_tool.execute("program-call", call_args, None, None)
-        if inspect.isawaitable(raw_result):
-            result = _run_async(raw_result)
-        else:
-            result = raw_result
+        with host_tool_default("full"):
+            raw_result = exec_tool.execute("program-call", call_args, None, None)
+            if inspect.isawaitable(raw_result):
+                result = _run_async(raw_result)
+            else:
+                result = raw_result
     except TypeError as e:
         return f"Error: bad arguments to {program}: {e}"
     except Exception as e:

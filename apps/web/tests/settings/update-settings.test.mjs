@@ -187,3 +187,12 @@ test("without the desktop bridge the section shows the CLI upgrade commands and 
   assert.equal(status(view.container), null, "no update status without the bridge");
   await view.unmount();
 });
+
+test("not-published with no release metadata does not print undefined", async () => {
+  installBridge(updateState({ status: "not-published", release: null }));
+  const view = await mount();
+  const text = status(view.container).textContent;
+  assert.equal(text, "This release has no installer for this computer yet");
+  assert.ok(!text.includes("undefined"));
+  await view.unmount();
+});

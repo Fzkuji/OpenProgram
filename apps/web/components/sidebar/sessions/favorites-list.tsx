@@ -1,229 +1,274 @@
 "use client";
 
 /**
- * Favorite functions list — reads the available functions and
- * `programsMeta.{favorites,icons}` to produce a draggable list
- * with smooth FLIP-animated reorder (framer-motion `Reorder.Group`).
+ * Unified Pinned list (`sidebar.favorite_functions` -> "Pinned" / "快捷入口").
  *
- * Display order = `programsMeta.favorites` array order (NOT sorted).
- * Drag a row, other rows physically slide out of the way to make room;
- * release to commit the new order. Optimistic local update + persist
- * via POST /api/programs/meta.
- *
- * Clicking a favourite still opens the fn-form (chat route) or routes
- * to /chat first via the zustand store + Next router.
+ * Reads ordered keys from `programsMeta.favorites` (both workflow names and
+ * `"app:<id>"` application keys) together with available workflows and enabled
+ * applications to render one draggable FLIP-reordered list.
  */
 
-import { useEffect, useRef, useState } from "react";
-import { useAppRouter } from "@/lib/nav/use-app-router";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Reorder } from "framer-motion";
+import { X } from "lucide-react";
 
-import { type AgenticFunction } from "@/lib/session-store";
-import { openFunctionForm } from "@/lib/abilities/functions-actions";
-import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function";
-import { useFunctions } from "@/lib/abilities/functions-store";
+import { ApplicationIcon } from "@/components/applications/application-icon";
+import { useApplicationLauncher } from "@/components/applications/use-application-launcher";
 import { type AnimatedNavIconHandle } from "@/components/animated-icons";
+import { openFunctionForm } from "@/lib/abilities/functions-actions";
 import {
-  FUNCTION_ICONS,
-  normalizeIcon,
-} from "./function-icons";
-
+  mergeReorderedKeys,
+  persistProgramsMeta,
+  resolvePinnedEntries,
+  unpinKey,
+  type PinnedEntry,
+} from "@/lib/abilities/pinned-items";
+import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function";
+import { useTranslation } from "@/lib/i18n";
+import { useAppRouter } from "@/lib/nav/use-app-router";
+import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { FUNCTION_ICONS, normalizeIcon } from "./function-icons";
 import { useWindowGlobals } from "../use-window-globals";
-import { runtimeState } from "@/lib/runtime-bridge/state";
-
-interface FunctionsMeta {
-  favorites: string[];
-  folders: Record<string, string[]>;
-  icons: Record<string, string>;
-}
-
-async function persistMeta(meta: FunctionsMeta): Promise<void> {
-  // Publish BEFORE the network round-trip so the UI updates instantly.
-  // The zustand store is the live source (sidebar + functions page read
-  // it via useFunctions); runtimeState.programsMeta mirrors it for the
-  // non-React readers.
-  const fresh = {
-    favorites: [...meta.favorites],
-    folders: Object.fromEntries(
-      Object.entries(meta.folders).map(([k, v]) => [k, [...v]]),
-    ),
-    icons: { ...meta.icons },
-  };
-  useFunctions.getState().setMeta(fresh);
-  runtimeState.programsMeta = fresh;
-  try {
-    await fetch("/api/programs/meta", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(meta),
-    });
-  } catch (err) {
-    console.error("Save programs/meta failed:", err);
-  }
-}
 
 export function FavoritesList(): React.ReactElement | null {
-  const { availableFunctions, programsMeta } = useWindowGlobals();
+  const { availableFunctions, programsMeta, appRows = [] } = useWindowGlobals();
+  const { text } = useTranslation();
   const router = useAppRouter();
+  const launcher = useApplicationLauncher(() => router.push("/chat"));
 
-  // Local copy of the favorites order. Mirror it from programsMeta;
-  // updates during drag are local-only, persisted on drag end.
-  const [order, setOrder] = useState<string[]>(
-    () => programsMeta.favorites || [],
+  const programsFavorites = programsMeta?.favorites;
+  const rawFavorites = useMemo(
+    () => (Array.isArray(programsFavorites) ? programsFavorites : []),
+    [programsFavorites],
   );
-  // While a drag is happening (or just finished), suppress the click
-  // handler — otherwise releasing a drag also fires onClick and opens
-  // the fn-form. Cleared shortly after drag end so subsequent real
-  // clicks still register.
-  const [dragGuard, setDragGuard] = useState(false);
+
+  // Local copy of the pinned order; drag updates stay local until drag end.
+  const [order, setOrder] = useState<string[]>(rawFavorites);
+  const orderRef = useRef<string[]>(order);
   useEffect(() => {
-    // External changes (toggle from /programs page, server reload)
-    // should re-sync our local order, unless we're mid-drag and the
-    // arrays already match in length + members.
-    const fav = programsMeta.favorites || [];
-    const same =
-      fav.length === order.length &&
-      fav.every((n) => order.includes(n)) &&
-      order.every((n) => fav.includes(n));
-    if (!same) setOrder(fav);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [programsMeta.favorites]);
+    orderRef.current = order;
+  }, [order]);
 
-  const fnByName = new Map(
-    (availableFunctions || []).map((f) => [f.name, f] as const),
+  // Suppress click activation immediately after finishing a drag.
+  const [dragGuard, setDragGuard] = useState(false);
+
+  useEffect(() => {
+    setOrder((prev) => {
+      if (
+        prev.length === rawFavorites.length
+        && prev.every((item, index) => item === rawFavorites[index])
+      ) {
+        return prev;
+      }
+      return rawFavorites;
+    });
+  }, [rawFavorites]);
+
+  const items = useMemo(
+    () => resolvePinnedEntries(order, availableFunctions || [], appRows),
+    [order, availableFunctions, appRows],
   );
-  // Use local `order` for rendering so drag updates feel instant.
-  const items = order
-    .map((n) => fnByName.get(n))
-    .filter((f): f is AgenticFunction => Boolean(f));
-  if (items.length === 0) return null;
 
-  function onClick(name: string, category: string) {
-    const fn = availableFunctions.find(
-      (f: AgenticFunction) => f.name === name,
+  if (items.length === 0) {
+    return launcher.error ? (
+      <div role="alert" className="px-[8px] py-[4px] text-fs-xs text-destructive">
+        {launcher.error}
+      </div>
+    ) : (
+      <>{launcher.dialog}</>
     );
-    if (!fn) return;
-    // Read at the click: the list draws nothing from the route, so it does
-    // not follow navigation.
+  }
+
+  function activateEntry(entry: PinnedEntry) {
+    if (entry.kind === "application") {
+      if (entry.app.definition) {
+        void launcher.launch(entry.app.definition);
+        return;
+      }
+      if (entry.app.builtinTab) {
+        useCenterTabs.getState().openBuiltinTab(entry.app.builtinTab);
+        router.push("/chat");
+      }
+      return;
+    }
+
+    // Read pathname at click time so the sidebar list never subscribes to route changes.
     const pathname = window.location.pathname;
     const onChat = pathname === "/chat" || pathname.startsWith("/s/");
     if (!onChat) {
-      setPendingRunFunction({ name, cat: category || "" });
-      // `__lastChatPath` was a legacy public/js global that nothing assigns
-      // anymore, so this always fell through to "/chat" regardless.
+      setPendingRunFunction({
+        name: entry.fn.name,
+        cat: entry.fn.category || "user",
+      });
       router.push("/chat");
       return;
     }
-    void openFunctionForm(fn.name);
+    void openFunctionForm(entry.fn.name);
   }
 
-  function handleReorder(next: AgenticFunction[]) {
-    const nextNames = next.map((f) => f.name);
-    setOrder(nextNames);
+  function handleReorder(next: PinnedEntry[]) {
+    const merged = mergeReorderedKeys(
+      next.map((item) => item.key),
+      orderRef.current,
+    );
+    orderRef.current = merged;
+    setOrder(merged);
   }
 
   function commitOrder() {
-    // Skip the round-trip when nothing actually moved.
-    const cur = programsMeta.favorites || [];
+    const nextOrder = orderRef.current;
     const same =
-      cur.length === order.length && cur.every((n, i) => n === order[i]);
+      rawFavorites.length === nextOrder.length
+      && rawFavorites.every((key, index) => key === nextOrder[index]);
     if (same) return;
-    void persistMeta({
-      favorites: order,
-      folders: programsMeta.folders || {},
-      icons: programsMeta.icons || {},
+    void persistProgramsMeta({
+      favorites: nextOrder,
+      folders: programsMeta?.folders || {},
+      icons: programsMeta?.icons || {},
     });
   }
 
   return (
-    <Reorder.Group
-      axis="y"
-      values={items}
-      onReorder={handleReorder}
-      // Tighten internal layout: framer wraps in a <ul>, we want it to
-      // behave like a vertical stack matching the legacy sidebar.
-      className="flex flex-col gap-0 m-0 p-0 list-none"
-    >
-      {items.map((f) => (
-        <FavoriteRow
-          key={f.name}
-          f={f}
-          icon={normalizeIcon(programsMeta.icons?.[f.name])}
-          dragGuard={dragGuard}
-          onDragStart={() => setDragGuard(true)}
-          onDragEnd={() => {
-            commitOrder();
-            // Wait one frame for the click event that fires after
-            // mouseup-on-drag to flush, then re-enable clicks.
-            window.setTimeout(() => setDragGuard(false), 50);
-          }}
-          onActivate={() => onClick(f.name, f.category || "user")}
-        />
-      ))}
-    </Reorder.Group>
+    <>
+      {launcher.dialog}
+      {launcher.error ? (
+        <div role="alert" className="px-[8px] py-[4px] text-fs-xs text-destructive">
+          {launcher.error}
+        </div>
+      ) : null}
+      <Reorder.Group
+        axis="y"
+        values={items}
+        onReorder={handleReorder}
+        className="m-0 flex list-none flex-col gap-0 p-0"
+      >
+        {items.map((entry) => (
+          <PinnedRow
+            key={entry.key}
+            entry={entry}
+            iconName={normalizeIcon(
+              entry.kind === "workflow"
+                ? programsMeta?.icons?.[entry.fn.name]
+                : undefined,
+            )}
+            badge={
+              entry.kind === "application"
+                ? text("App", "应用")
+                : text("Flow", "流程")
+            }
+            unpinLabel={text(`Unpin ${entry.label}`, `取消固定 ${entry.label}`)}
+            unpinTip={text("Unpin from sidebar", "从侧栏取消固定")}
+            dragGuard={dragGuard}
+            onDragStart={() => setDragGuard(true)}
+            onDragEnd={() => {
+              commitOrder();
+              window.setTimeout(() => setDragGuard(false), 50);
+            }}
+            onActivate={() => activateEntry(entry)}
+            onUnpin={() => void unpinKey(entry.key)}
+          />
+        ))}
+      </Reorder.Group>
+    </>
   );
 }
 
-/** One favourite row — split out so the row's hover can drive the flat
- *  animated icon via ref (controlled-ref pattern, app-wide standard). */
-function FavoriteRow({
-  f,
-  icon,
+function PinnedRow({
+  entry,
+  iconName,
+  badge,
+  unpinLabel,
+  unpinTip,
   dragGuard,
   onDragStart,
   onDragEnd,
   onActivate,
+  onUnpin,
 }: {
-  f: AgenticFunction;
-  icon: keyof typeof FUNCTION_ICONS;
+  entry: PinnedEntry;
+  iconName: keyof typeof FUNCTION_ICONS;
+  badge: string;
+  unpinLabel: string;
+  unpinTip: string;
   dragGuard: boolean;
   onDragStart: () => void;
   onDragEnd: () => void;
   onActivate: () => void;
+  onUnpin: () => void;
 }) {
   const iconRef = useRef<AnimatedNavIconHandle>(null);
-  const Icon = FUNCTION_ICONS[icon];
+  const WorkflowIcon = FUNCTION_ICONS[iconName];
+
   return (
     <Reorder.Item
-      value={f}
-      // Rows slide to their new place but are never scaled to a new size:
-      // the default animates a width change too, which stretched the text
-      // while the sidebar was dragged wider or narrower.
+      value={entry}
       layout="position"
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
-      // The component renders <li> by default. Tweak to remove
-      // bullet artefacts and apply our styling.
       className="list-none"
-      // While dragging, raise the item visually.
       whileDrag={{
         scale: 1.02,
         boxShadow: "var(--shadow)",
         zIndex: 5,
       }}
-      // Springy easing for the surrounding items as they slide
-      // out of the way.
       transition={{ type: "spring", stiffness: 600, damping: 40 }}
     >
       <div
-        className="ui-list-item shrink-0 overflow-hidden truncate text-text-primary
+        className="ui-list-item group shrink-0 overflow-hidden text-text-primary
           !cursor-grab active:!cursor-grabbing select-none"
         onClick={(e) => {
-          if (dragGuard) { e.preventDefault(); e.stopPropagation(); return; }
+          if (dragGuard) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
           onActivate();
         }}
-        onMouseEnter={() => iconRef.current?.startAnimation?.()}
-        onMouseLeave={() => iconRef.current?.stopAnimation?.()}
-        data-tip={f.description || ""}
+        onMouseEnter={() => {
+          if (entry.kind === "workflow") iconRef.current?.startAnimation?.();
+        }}
+        onMouseLeave={() => {
+          if (entry.kind === "workflow") iconRef.current?.stopAnimation?.();
+        }}
+        data-tip={entry.tip}
+        data-pinned-key={entry.key}
+        data-pinned-kind={entry.kind}
       >
         <span
-          className="inline-flex size-[16px] flex-shrink-0 items-center
-            justify-center leading-none"
+          className="inline-flex size-[16px] shrink-0 items-center justify-center leading-none"
           aria-hidden="true"
         >
-          <Icon ref={iconRef} size={16} />
+          {entry.kind === "application" ? (
+            <ApplicationIcon icon={entry.app.icon} id={entry.app.id} size={16} />
+          ) : (
+            <WorkflowIcon ref={iconRef} size={16} />
+          )}
         </span>
-        <span className="flex-1 truncate text-fs-base">{f.name}</span>
+        <span className="min-w-0 flex-1 truncate text-fs-base">{entry.label}</span>
+        <span className="ml-auto flex shrink-0 items-center">
+          <span className="text-fs-xs text-text-muted group-hover:hidden group-focus-within:hidden">
+            {badge}
+          </span>
+          <button
+            type="button"
+            aria-label={unpinLabel}
+            data-tip={unpinTip}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              onUnpin();
+            }}
+            className="inline-flex h-5 w-0 cursor-pointer items-center justify-center
+              overflow-hidden rounded-sm text-text-muted opacity-0 transition-opacity
+              hover:bg-bg-active hover:text-text-primary
+              focus-visible:w-5 focus-visible:opacity-100 focus-visible:outline-none
+              group-hover:w-5 group-hover:opacity-100
+              group-focus-within:w-5 group-focus-within:opacity-100"
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </span>
       </div>
     </Reorder.Item>
   );

@@ -77,6 +77,7 @@ export const STUBS = {
 /** Stubs every test gets unless it overrides or removes them. */
 export const DEFAULT_STUBS = {
   "next/navigation": STUBS.nextNavigation,
+  "next/dynamic": "export default () => () => null;",
   // The same recorded router, reached without the route subscription.
   "@/lib/nav/use-app-router": STUBS.appRouter,
 };

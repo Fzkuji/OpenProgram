@@ -328,32 +328,27 @@ def _normalize_git_ref(ref: str) -> str:
     return f"https://github.com/{ref}"
 
 
-def _install_dependencies(dest: str, label: str, *, upgrade: bool = False) -> None:
-    """Install a harness's own declared dependencies from its clone.
+def _install_dependencies(dest: str, label: str) -> None:
+    """Install the packages a harness declares into the Programs' shared layer.
 
-    A managed install must stay as it was built, so they go to a per-user directory.
+    Resolved with every other Program's and the runtime's versions fixed
+    (``programs/_host/dependencies.py``); the clone itself is not installed,
+    the registry imports it from where it is.
     """
-    import subprocess
-    from openprogram.operations.self_update.github_release.detect import InstallMethod, detect_install_method
+    from pathlib import Path
+    from openprogram.programs._host import dependencies
 
-    pip = [sys.executable, "-m", "pip", "install"]
-    if detect_install_method() is InstallMethod.MANAGED_RELEASE:
-        from openprogram.programs._host.sources import dependency_directory
-
-        directory = dependency_directory()
-        directory.mkdir(parents=True, exist_ok=True)
-        # Without --upgrade, pip skips anything already in the target directory.
-        pip += ["--target", str(directory), "--upgrade"]
-        upgrade = False
-    if os.path.isfile(os.path.join(dest, "pyproject.toml")) or os.path.isfile(os.path.join(dest, "setup.py")):
-        command = [*pip, *(["--upgrade"] if upgrade else []), dest]
-    elif os.path.isfile(os.path.join(dest, "requirements.txt")):
-        command = [*pip, "-r", os.path.join(dest, "requirements.txt")]
-    else:
-        return
-    if subprocess.call(command) != 0:
-        print(f"[!] {label}: cloned, but installing its declared dependencies failed. "
-              f"It may not run until they are present; see its README.")
+    try:
+        requirements = dependencies.declared(Path(dest))
+        found = dependencies.problems(requirements)
+        if found:
+            raise dependencies.DependencyError(" ".join(found))
+        if not requirements:
+            return
+        by_owner = {**dependencies.program_declarations(exclude=Path(dest).name), Path(dest).name: requirements}
+        dependencies.publish(dependencies.build(by_owner))
+    except dependencies.DependencyError as exc:
+        print(f"[!] {label}: cloned, but its Python packages were not installed: {exc}")
 
 
 def _record_application(directory: str, *, replace: bool = False, trust: bool = False) -> dict:
@@ -431,7 +426,7 @@ def _install_git(ref: str, *, upgrade: bool = False, replace: bool = False, trus
     kinds = program_kinds(dest)
     harness = _find_python_package(str(dest))
     if harness and "package" not in kinds:
-        _install_dependencies(str(dest), name, upgrade=upgrade)
+        _install_dependencies(str(dest), name)
         record_program_source(str(dest), source=url, kind="git", base=str(root))
         print(f"[ok] {name}: harness package {os.path.basename(harness)} recorded; it loads on the next scan.")
     if "package" in kinds:
@@ -604,12 +599,15 @@ def _cmd_run(name, arg_list, provider=None, model=None):
             print(f"Error: argument must be key=value, got '{a}'")
             sys.exit(1)
 
-    if provider or model:
-        # Agent methods reach the model through the ambient runtime, so the
-        # chosen provider must be in scope for the whole call.
-        from openprogram.runtime.agent.scopes.runtime import execution_scope
-        with execution_scope(runtime=_get_runtime(provider, model)):
+    from openprogram.runtime.agent.tool_defaults import host_tool_default
+
+    with host_tool_default("full"):
+        if provider or model:
+            # Agent methods reach the model through the ambient runtime, so the
+            # chosen provider must be in scope for the whole call.
+            from openprogram.runtime.agent.scopes.runtime import execution_scope
+            with execution_scope(runtime=_get_runtime(provider, model)):
+                result = loaded_func(**kwargs)
+        else:
             result = loaded_func(**kwargs)
-    else:
-        result = loaded_func(**kwargs)
     print(result)

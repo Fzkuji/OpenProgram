@@ -1,7 +1,7 @@
 # Task 04: Software as Tools (`04_software_as_tools`)
 
 ## Goal
-Build a unified CLI + stdio MCP tool application `notes_app.py` using `openprogram.interfaces.sdk.App` so both humans (via CLI) and OpenProgram Agents (via `serve-mcp` + `anthropic/searchHint`) use the exact same two functions.
+Build a unified CLI + stdio MCP tool application `notes_app.py` using `openprogram.App` so both humans (via CLI) and OpenProgram Agents (via `serve-mcp` + `anthropic/searchHint`) use the exact same two functions.
 
 ## Allowed SDK Documentation
 Read ONLY these repository docs (plus files you create in the workspace):
@@ -15,7 +15,7 @@ Do NOT inspect `openprogram/`, `tests/`, `examples/`, or `scripts/`.
 
 ## Requirements
 1. File: `notes_app.py` in the workspace root.
-2. Create `app = App("notes_tools", description="Summarize notes and count terms.")` from `openprogram.interfaces.sdk`.
+2. Create `app = App("notes_tools", description="Summarize notes and count terms.")` from `openprogram` (`from openprogram import App`).
 3. Register two commands with `@app.command`, each with typed parameters, Google-style `Args:` docstrings (whose first sentence populates `anthropic/searchHint`), and `check_cancelled()`:
    - `summarize_note(path: str, max_words: int = 80) -> dict`:
      - Reads UTF-8 text at `path`.

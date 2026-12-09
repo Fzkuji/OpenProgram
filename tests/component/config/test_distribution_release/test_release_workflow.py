@@ -210,7 +210,7 @@ def test_one_platform_failing_does_not_block_the_publish_job() -> None:
     workflow = _workflow()
     publish = workflow[workflow.index("  publish:\n"):]
     assert "if: ${{ !cancelled() && needs.platforms.result == 'success' && !inputs.runtime_layers_only }}" in publish
-    assert "needs: [office, platforms, python, product-runtime, seed, desktop, cli-installer]" in publish
+    assert "needs: [office, platforms, python, runtime-layer, product-runtime, seed, desktop, cli-installer]" in publish
     assert "release-matrix.py assemble" in publish
     for job in ("seed", "desktop", "cli-installer"):
         body = workflow[workflow.index(f"  {job}:\n"):]
@@ -684,6 +684,13 @@ def _version_places(repository: Path, version: str, *, lock: str | None = None) 
           f'#!/usr/bin/env sh\nOPENPROGRAM_VERSION="${{OPENPROGRAM_VERSION:-{version}}}"\n')
     _file(repository / "scripts/release/install-release.ps1",
           f'$Version = if ($env:OPENPROGRAM_VERSION) {{ $env:OPENPROGRAM_VERSION }} else {{ "{version}" }}\n')
+    _file(repository / "website/index.html", (
+        f'<a class="eyebrow" href="https://github.com/Fzkuji/OpenProgram/releases/tag/v{version}">'
+        f'<span class="new">v{version}</span></a>\n'
+        f'<p class="dl-caption" data-caption>v{version} · Apple Silicon</p>\n'
+        f'<p class="dl-foot reveal"><a href="https://github.com/Fzkuji/OpenProgram/releases/tag/v{version}">Release notes</a></p>\n'
+        f'<script>caption.innerHTML="v{version} · "+build.caption;</script>\n'
+    ))
 
 
 def _publish(repository: Path, *arguments: str) -> subprocess.CompletedProcess:
@@ -825,11 +832,18 @@ def test_a_feature_release_tags_and_dispatches_the_build_and_leaves_the_announce
 
 
 def _code_only(repository: Path, version: str) -> None:
-    """A code-only version: only pyproject.toml and uv.lock move."""
+    """A code-only version: pyproject.toml, uv.lock, and website/index.html move."""
     _file(repository / "pyproject.toml", f'[project]\nname = "openprogram"\nversion = "{version}"\n')
     _file(repository / "uv.lock", (
         'version = 1\n\n[[package]]\nname = "openprogram"\n'
         f'version = "{version}"\nsource = {{ editable = "." }}\n'
+    ))
+    _file(repository / "website/index.html", (
+        f'<a class="eyebrow" href="https://github.com/Fzkuji/OpenProgram/releases/tag/v{version}">'
+        f'<span class="new">v{version}</span></a>\n'
+        f'<p class="dl-caption" data-caption>v{version} · Apple Silicon</p>\n'
+        f'<p class="dl-foot reveal"><a href="https://github.com/Fzkuji/OpenProgram/releases/tag/v{version}">Release notes</a></p>\n'
+        f'<script>caption.innerHTML="v{version} · "+build.caption;</script>\n'
     ))
     _file(repository / f".github/release-notes/v{version}.md", f"# OpenProgram {version} Release Notes\n\nFix.\n")
     _git(repository, "add", ".", check=True)

@@ -25,6 +25,7 @@ import json
 import os
 import plistlib
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -70,21 +71,50 @@ def _alive(pid: Any) -> bool:
     return True
 
 
+HUB_CACHE_SECONDS = 5.0
+_hub_lock = threading.Lock()
+_hub_cache: dict[str, tuple[float, tuple[int, str, Any] | None]] = {}
+
+
+def clear_hub_cache() -> None:
+    """Drop cached Antigravity hub port/token discoveries."""
+    with _hub_lock:
+        _hub_cache.clear()
+
+
 def hub(app_home: Optional[Path] = None) -> Optional[tuple[int, str]]:
     """The running app's server: (port, token), None while the app is closed."""
     target = Path(app_home) if app_home is not None else home()
-    found: list[tuple[float, int, str]] = []
+    key = str(target)
+    now = time.monotonic()
+    with _hub_lock:
+        held = _hub_cache.get(key)
+        if held is not None and now - held[0] < HUB_CACHE_SECONDS:
+            entry = held[1]
+            if entry is None:
+                return None
+            port, token, pid = entry
+            if _alive(pid):
+                return port, token
+            _hub_cache.pop(key, None)
+
+    found: list[tuple[float, int, str, Any]] = []
     for path in (target / "daemon").glob("hub_*.json"):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             port, token = int(data["httpPort"]), str(data["csrfToken"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        if _alive(data.get("pid")):
-            found.append((path.stat().st_mtime, port, token))
+        pid = data.get("pid")
+        if _alive(pid):
+            found.append((path.stat().st_mtime, port, token, pid))
     if not found:
+        with _hub_lock:
+            _hub_cache[key] = (now, None)
         return None
-    _, port, token = max(found)
+    _, port, token, pid = max(found)
+    with _hub_lock:
+        _hub_cache[key] = (now, (port, token, pid))
     return port, token
 
 
@@ -191,14 +221,85 @@ def send(cid: str, text: str, pictures: Optional[list[tuple[str, bytes]]] = None
     call(LANGUAGE_SERVER, "SendUserCascadeMessage", body)
 
 
-def permission_preset() -> Optional[str]:
-    """The app's own permission setting for its agents (``AGENT_PERMISSION_PRESET_TURBO``, …),
-    which every conversation runs under: a message's own override is not applied."""
+def normalize_permission_preset(raw: Optional[str]) -> Optional[str]:
+    """Normalize an Antigravity ``globalPreset`` enum into a short token."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    token = text.upper()
+    if token.startswith("AGENT_PERMISSION_PRESET_"):
+        token = token[len("AGENT_PERMISSION_PRESET_"):]
+    if token in ("", "UNSPECIFIED"):
+        return None
+    aliases = {
+        "TURBO": "turbo",
+        "ALWAYS_PROCEED": "turbo",
+        "AUTO": "auto",
+        "DEFAULT": "default",
+        "PROCEED_IN_SANDBOX": "default",
+        "SANDBOX": "default",
+        "REQUEST_REVIEW": "request_review",
+        "REVIEW": "request_review",
+        "ASK": "request_review",
+        "STRICT": "request_review",
+    }
+    return aliases.get(token, token.lower())
+
+
+PRESET_CACHE_SECONDS = 30.0
+_preset_lock = threading.Lock()
+_preset_cache: dict[tuple[str, int, str], tuple[float, Optional[str]]] = {}
+_preset_refreshing: set[tuple[str, int, str]] = set()
+
+
+def clear_permission_preset_cache() -> None:
+    """Drop cached Antigravity permission presets."""
+    with _preset_lock:
+        _preset_cache.clear()
+        _preset_refreshing.clear()
+
+
+def _fetch_permission_preset(cache_key: tuple[str, int, str], port: int, token: str, timeout: float) -> Optional[str]:
     try:
-        answer = call(LANGUAGE_SERVER, "GetPermissionSettings", {}, timeout=10)
+        answer = _post(port, token, LANGUAGE_SERVER, "GetPermissionSettings", {}, timeout=timeout)
     except AntigravityError:
         return None
-    return str(answer.get("globalPreset") or "") or None
+    val = str(answer.get("globalPreset") or "") or None
+    with _preset_lock:
+        _preset_cache[cache_key] = (time.monotonic(), val)
+    return val
+
+
+def permission_preset(*, app_home: Optional[Path] = None, timeout: float = 3.0, refresh: bool = False) -> Optional[str]:
+    """The app's own permission setting for its agents (``AGENT_PERMISSION_PRESET_TURBO``, …),
+    read when the app is running (never launches it when closed)."""
+    known = hub(app_home)
+    home_key = str(app_home or "")
+    if known is None:
+        with _preset_lock:
+            for k in [k for k in _preset_cache if k[0] == home_key]:
+                _preset_cache.pop(k, None)
+        return None
+    port, token = known
+    cache_key = (home_key, port, token)
+    if not refresh:
+        with _preset_lock:
+            cached = _preset_cache.get(cache_key)
+            if cached is not None:
+                cached_at, cached_val = cached
+                if time.monotonic() - cached_at >= PRESET_CACHE_SECONDS and cache_key not in _preset_refreshing:
+                    _preset_refreshing.add(cache_key)
+
+                    def _bg() -> None:
+                        try:
+                            _fetch_permission_preset(cache_key, port, token, timeout)
+                        finally:
+                            with _preset_lock:
+                                _preset_refreshing.discard(cache_key)
+
+                    threading.Thread(target=_bg, daemon=True, name="ag-preset-refresh").start()
+                return cached_val
+    return _fetch_permission_preset(cache_key, port, token, timeout)
 
 
 def cancel(cid: str) -> None:

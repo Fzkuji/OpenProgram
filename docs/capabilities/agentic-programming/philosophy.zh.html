@@ -42,7 +42,7 @@ def summarize(text: str) -&gt; str:
 <thead class="sr"><tr><th scope="col">概念</th><th scope="col">含义</th></tr></thead>
 <tbody>
 <tr><th scope="row">LLM 也写代码</th><td>Agent 用普通文件编辑编写函数，不需要专门的 <code translate="no">create()</code> 或 <code translate="no">fix()</code>。通过 <code translate="no">openprogram programs check</code> 后，worker 无需重启即可从 <code translate="no">~/.openprogram/programs/</code> 加载。代码是数据，LLM 是编译器，函数是产物。</td></tr>
-<tr><th scope="row">同一套 SDK，可作工具也可作软件</th><td>既可以把函数作为 Agent 工具放进 Workflow，也可以把同一套 <code translate="no">Agent</code> 与 <code translate="no">Context</code> 原语嵌入独立 Web/CLI 软件；加上 CLI 后 Agent 同样能调用。</td></tr>
+<tr><th scope="row">同一套 SDK，可作工具也可作软件</th><td>既可以把函数作为 Agent 工具放进 Workflow，也可以把 <code translate="no">Agent</code> 与 <code translate="no">Context</code>（配合 <code translate="no">run_scope</code> 与 <code translate="no">openprogram.mcp.connect</code>）嵌入独立 Web/CLI 软件，或用 <code translate="no">App</code> 写一次同时生成 CLI 与 stdio MCP 服务器。</td></tr>
 </tbody>
 </table>
 <h2>与传统框架对比</h2>
@@ -69,4 +69,4 @@ def summarize(text: str) -&gt; str:
 </tbody>
 </table>
 </details>
-<p class="next"><a href="https://arxiv.org/abs/2606.15874">论文</a>，KDD 2026 AgenticSE workshop · <a href="../../start/GETTING_STARTED.zh.html">开始使用</a> · <a href="embedding-in-your-own-stack.zh.html">用 SDK 开发软件</a> · <a href="../../reference/API.zh.html">API 参考</a> · <a href="../../reference/design/README.zh.html">设计</a></p>
+<p class="next"><a href="https://arxiv.org/abs/2606.15874">论文</a>，KDD 2026 AgenticSE workshop · <a href="../../start/GETTING_STARTED.zh.html">开始使用</a> · <a href="embedding-in-your-own-stack.zh.html">用 SDK 开发软件</a> · <a href="software-as-tools.zh.html">软件即工具</a> · <a href="../../reference/API.zh.html">API 参考</a> · <a href="../../reference/design/README.zh.html">设计</a></p>

@@ -11,7 +11,7 @@
 <tr><th scope="row">Output</th><td>Return type, files produced, how success is verified</td></tr>
 <tr><th scope="row">Effects</th><td>Model, tool, file, network and external-submission behavior</td></tr>
 <tr><th scope="row">Failure and cancellation</th><td>What remains after a failure or interruption; whether retry is safe</td></tr>
-<tr><th scope="row">Dependencies</th><td>Imported Workflows, required tools and services</td></tr>
+<tr><th scope="row">Dependencies</th><td>Imported Workflows, required tools and services; third-party Python packages in <code translate="no">pyproject.toml</code></td></tr>
 <tr><th scope="row">Tests</th><td>Behavior checks, scripted model replies, separate live checks</td></tr>
 <tr><th scope="row">Usage</th><td>One reproducible invocation and its expected result</td></tr>
 </tbody></table>
@@ -20,6 +20,7 @@
 <pre data-claim="example" translate="no" tabindex="0"><code>~/.openprogram/programs/project_report/
 ├── .git/
 ├── README.md
+├── pyproject.toml
 ├── __init__.py
 ├── workflow.py
 ├── steps/
@@ -27,6 +28,7 @@
 └── tests/
     └── test_workflow.py</code></pre>
 <p class="note">The directory name is the package name: a lowercase Python identifier, not a standard-library module or another importable package. Each Workflow is its own Git repository. It imports under its own name (<code translate="no">project_report.steps.prepare</code>); relative imports and imports of other Workflows both work.</p>
+<p class="note">Third-party packages go in <code translate="no">pyproject.toml</code> (<code translate="no">dependencies = ["pandas&gt;=2.2"]</code>, PyPI only); the check installs them, resolved with every other Program's and with the versions OpenProgram ships fixed (<a href="../../reference/design/runtime/programs/program-dependencies.html">Program dependencies</a>).</p>
 <h2 id="roles-context-and-functions">Roles, Context, functions</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Object</th><th scope="col">Rule</th></tr></thead>
@@ -104,7 +106,7 @@ ctx = Context(providers={"call path": call_path, "program": program_source})</co
 }</code></pre>
 <p class="note"><code translate="no">ENTRY_OPTIONS</code> maps an entry to tool options. <code translate="no">"run_in_worker": True</code> runs in the worker instead of a forked subprocess, for worker-owned state such as browser sessions.</p>
 <h3 id="resume-after-a-restart">Resume after a restart</h3>
-<pre translate="no" tabindex="0"><code>from openprogram.runtime.agent.durable_steps import step
+<pre translate="no" tabindex="0"><code>from openprogram import step
 
 
 def project_report(notes: str) -&gt; str:
@@ -135,7 +137,7 @@ ENTRY_OPTIONS = {"project_report": {"resumable": True}}</code></pre>
 <tr><th scope="row">Resume</th><td>A resumable Workflow checkpoints the plan</td></tr>
 </tbody></table>
 <h2 id="write-behavior-tests">Behavior tests</h2>
-<pre translate="no" tabindex="0"><code>from openprogram.programs._authoring.testing import script_roles
+<pre translate="no" tabindex="0"><code>from openprogram import script_roles
 
 from project_report import workflow as wf
 

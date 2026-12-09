@@ -31,9 +31,13 @@ async def handle_list_branches(ws, cmd: dict):
         ws._history_graph_session = cmd.get("session_id") if cmd["graph_visible"] else None
         if not cmd["graph_visible"]:
             return
-    payload = await run_for_conversation(cmd.get("session_id"), build_branches_payload, cmd.get("session_id"))
-    if cmd.get("include_graph") is False:
-        payload.pop("graph", None)
+    include_graph = cmd.get("include_graph") is not False
+    payload = await run_for_conversation(
+        cmd.get("session_id"),
+        build_branches_payload,
+        cmd.get("session_id"),
+        include_graph=include_graph,
+    )
     await ws.send_text(json.dumps(
         {"type": "branches_list", "data": payload}, default=str))
 

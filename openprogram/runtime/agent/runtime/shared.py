@@ -804,9 +804,10 @@ def _adapt_tools(raw_tools: list) -> list:
             return AgentToolResult(content=[TextContent(type="text", text=text)])
 
         if from_caller_callable:
-            # Tag only caller-supplied plain Python callables so standalone
-            # invocations can trust them without exempting built-in/MCP tools.
-            _run._openprogram_caller_callable = True  # type: ignore[attr-defined]
+            # Tag caller-trusted tools (plain Python callables and MCP tools
+            # explicitly allowed via connect(..., allow=...)) so standalone
+            # invocations can trust them without exempting built-in tools.
+            _run._openprogram_caller_trusted = True  # type: ignore[attr-defined]
 
         adapted.append(
             AgentTool(

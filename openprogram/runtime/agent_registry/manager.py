@@ -21,7 +21,7 @@ to defaults).
 from __future__ import annotations
 
 import contextlib
-
+import copy
 import json
 import math
 import re
@@ -614,16 +614,46 @@ def configuration_lock():
 # Low-level I/O
 # ---------------------------------------------------------------------------
 
+_index_cache: tuple[str, tuple[int, int, int, int], dict[str, Any]] | None = None
+_agent_cache: dict[str, tuple[tuple[int, int, int, int], AgentSpec]] = {}
+
+
+def clear_cache() -> None:
+    """Drop in-memory agent registry caches (used in tests)."""
+    global _index_cache
+    with _lock:
+        _index_cache = None
+        _agent_cache.clear()
+
+
 def _read_index() -> dict[str, Any]:
+    global _index_cache
     path = _index_file()
+    key = str(path)
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        with _lock:
+            if _index_cache is not None and _index_cache[0] == key:
+                _index_cache = None
+        return {"v": 1, "default_id": "", "order": [], "builtins": []}
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+    with _lock:
+        if _index_cache is not None and _index_cache[0] == key and _index_cache[1] == sig:
+            return copy.deepcopy(_index_cache[2])
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        with _lock:
+            if _index_cache is not None and _index_cache[0] == key:
+                _index_cache = None
         return {"v": 1, "default_id": "", "order": [], "builtins": []}
     data.setdefault("v", 1)
     data.setdefault("default_id", "")
     data.setdefault("order", [])
     data.setdefault("builtins", [])
+    with _lock:
+        _index_cache = (key, sig, copy.deepcopy(data))
     return data
 
 
@@ -649,17 +679,36 @@ def record_builtins(agent_ids) -> None:
 
 
 def _write_index(data: dict[str, Any]) -> None:
+    global _index_cache
     write_json_atomic(_index_file(), data, sort_keys=True)
+    with _lock:
+        _index_cache = None
 
 
 def _read_agent(agent_id: str) -> Optional[AgentSpec]:
     path = _agent_file(agent_id)
+    key = str(path)
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        with _lock:
+            _agent_cache.pop(key, None)
+        return None
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+    with _lock:
+        hit = _agent_cache.get(key)
+        if hit is not None and hit[0] == sig:
+            return copy.deepcopy(hit[1])
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        with _lock:
+            _agent_cache.pop(key, None)
         return None
     spec = AgentSpec.from_dict(raw)
     spec.id = agent_id  # directory name wins if they drift
+    with _lock:
+        _agent_cache[key] = (sig, copy.deepcopy(spec))
     return spec
 
 
@@ -673,6 +722,8 @@ def _write_agent(spec: AgentSpec) -> None:
     if not spec.created_at:
         spec.created_at = spec.updated_at
     write_json_atomic(path, spec.to_dict(), sort_keys=True)
+    with _lock:
+        _agent_cache.pop(str(path), None)
     if previous is None or previous.always_on != spec.always_on:
         _always_on_changed(spec.id)
 
@@ -969,6 +1020,8 @@ def delete(agent_id: str) -> None:
         folder = agent_dir(agent_id)
         if folder.exists():
             shutil.rmtree(folder, ignore_errors=True)
+        with _lock:
+            _agent_cache.pop(str(_agent_file(agent_id)), None)
         _roster_changed(spec, None)
         if (spec.always_on or {}).get("enabled"):
             _always_on_changed(agent_id)

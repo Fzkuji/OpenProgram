@@ -35,8 +35,8 @@ import { retryDelay } from "@/lib/abilities/kept-read";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { sharedRead } from "@/lib/net/shared-get";
 import { useChanged } from "@/lib/net/ws/changes";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import { useFunctions } from "@/lib/abilities/functions-store";
+import { setProgramsMetaCache, togglePinnedKey } from "@/lib/abilities/pinned-items";
 import type { FunctionsMeta } from "@/lib/types";
 
 import {
@@ -178,7 +178,7 @@ export function ProgramsPage({
   const [callExpansion, setCallExpansion] = useState<Map<string, boolean>>(new Map());
   useEffect(() => setCallExpansion(new Map()), [selected]);
   const [reloadToken, setReloadToken] = useState(0);
-  const [meta, setMeta] = useState<FunctionsMeta>(() => useFunctions.getState().meta);
+  const meta = useFunctions((state) => state.meta);
   const treeRef = useRef<PierreTreeHandle>(null);
   // The row last clicked, and the Program it opened: a folder click moves
   // the tree's highlight without changing the detail, and a callable row
@@ -280,16 +280,11 @@ export function ProgramsPage({
 
   useEffect(() => {
     let stopped = false;
+    const before = useFunctions.getState().meta;
     void sharedRead("/api/programs/meta", () => jsonFetch<FunctionsMeta>("/api/programs/meta"))
       .then((next) => {
-        if (stopped) return;
-        setMeta(next);
-        runtimeState.programsMeta = {
-          favorites: [...next.favorites],
-          folders: { ...next.folders },
-          icons: { ...(next.icons || {}) },
-        };
-        useFunctions.getState().setMeta(next);
+        if (stopped || useFunctions.getState().meta !== before) return;
+        setProgramsMetaCache(next);
       })
       .catch((cause) => { console.warn("[programs] favorites read failed", cause); });
     return () => { stopped = true; };
@@ -402,7 +397,7 @@ export function ProgramsPage({
     permissions: "",
     open: () => { useCenterTabs.getState().openBuiltinTab("browser"); router.push("/chat"); },
   } : null;
-  const isFavorite = Boolean(invocationName) && meta.favorites.includes(invocationName);
+  const isFavorite = Boolean(invocationName) && (meta?.favorites || []).includes(invocationName);
   const callTree = useMemo(() => logic ? buildCallTreeRows(logic, 256, callExpansion) : { rows: [], truncated: false }, [logic, callExpansion]);
   const graphLayout = useMemo(() => logic ? buildGraphLayout(logic) : null, [logic]);
   const searchMatches = useMemo(() => {
@@ -506,22 +501,7 @@ export function ProgramsPage({
 
   async function toggleFavorite() {
     if (!invocationName) return;
-    const favorites = isFavorite
-      ? meta.favorites.filter((name) => name !== invocationName)
-      : [...meta.favorites, invocationName];
-    const next = { ...meta, favorites };
-    setMeta(next);
-    runtimeState.programsMeta = {
-      favorites: [...next.favorites],
-      folders: { ...next.folders },
-      icons: { ...(next.icons || {}) },
-    };
-    useFunctions.getState().setMeta(next);
-    await fetch("/api/programs/meta", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(next),
-    }).catch(() => undefined);
+    await togglePinnedKey(invocationName);
   }
 
   async function setEnabled(entry: ExplorerEntry, enabled: boolean) {

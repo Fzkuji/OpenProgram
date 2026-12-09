@@ -10,6 +10,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, useInput } from '../runtime/index';
 import { useColors } from '../theme/ThemeProvider.js';
+import { usePanelWidth } from '../utils/useTerminalWidth.js';
 import {
   actionDef,
   clashesWith,
@@ -35,6 +36,7 @@ export interface KeyRecorderProps {
 
 export function KeyRecorder({ actionId, bindings, onDone, onCancel }: KeyRecorderProps): React.ReactElement {
   const colors = useColors();
+  const width = usePanelWidth();
   const action = actionDef(actionId);
   const [first, setFirst] = useState<KeyStroke | null>(null);
   const [clash, setClash] = useState<{ sequence: KeySequence; others: string[] } | null>(null);
@@ -90,7 +92,16 @@ export function KeyRecorder({ actionId, bindings, onDone, onCancel }: KeyRecorde
   const current = (bindings.byAction[actionId] ?? []).map(formatTerminal).join(' / ') || 'off';
   const owners = clash?.others.map((id) => actionDef(id)?.title.en ?? id).join(', ');
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1}>
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor={colors.primary}
+      backgroundColor={colors.surface.subtle}
+      paddingX={1}
+      marginBottom={1}
+      width={width}
+      flexShrink={0}
+    >
       <Text color={colors.primary} bold>{title}</Text>
       <Text color={colors.muted}>{actionId} · now {current}</Text>
       <Text> </Text>

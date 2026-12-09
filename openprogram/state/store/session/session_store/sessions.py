@@ -579,7 +579,7 @@ class SessionsOperations:
             "created_at": meta.get("created_at", 0),
             "updated_at": meta.get("updated_at", 0),
             "last_node_id": idx.head_id,
-            "extra_json": shared.json.dumps(extra, default=str),
+            "extra": extra,
         }
         return shared._row_to_session(row)
 

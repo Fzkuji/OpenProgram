@@ -1,5 +1,5 @@
 // Before a project is open: open a folder, pick a recent project or one of OpenProgram's.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { FlaskConical, FolderOpen, LayoutGrid, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -23,12 +23,10 @@ export function ProjectMark({ name, path, className }: { name: string; path: str
 }
 
 export function Welcome({ error, onDismiss }: { error: string; onDismiss(): void }) {
-  const { saved, home, openFolder, openProject, forget } = useApp();
-  const [projects, setProjects] = useState<{ name: string; path: string }[]>([]);
+  const { saved, home, projects, openFolder, openProject, forget } = useApp();
   const [opening, setOpening] = useState("");
   const recent = saved.recent || [];
-
-  useEffect(() => { op<{ projects: { name: string; path: string }[] }>("projects").then((r) => setProjects(r.projects)).catch(() => {}); }, []);
+  const folderRelated = /文件夹|Git 仓库/.test(error);
 
   const open = async (path: string) => { setOpening(path); await openProject(path); setOpening(""); };
 
@@ -78,7 +76,11 @@ export function Welcome({ error, onDismiss }: { error: string; onDismiss(): void
             <div role="alert" className="flex items-center gap-3 rounded-lg border border-[color-mix(in_oklab,var(--accent-orange)_40%,transparent)] bg-[color-mix(in_oklab,var(--accent-orange)_10%,transparent)] px-3 py-2.5 text-[13px] text-text-bright">
               <TriangleAlert className="size-4 shrink-0 text-[var(--accent-orange)]" />
               <span className="flex-1">{error}</span>
-              <Button variant="ghost" size="sm" onClick={() => { onDismiss(); openFolder(); }}>换一个文件夹</Button>
+              {folderRelated ? (
+                <Button variant="ghost" size="sm" onClick={() => { onDismiss(); openFolder(); }}>换一个文件夹</Button>
+              ) : (
+                <Button variant="ghost" size="sm" onClick={onDismiss}>关闭</Button>
+              )}
             </div>
           ) : null}
 

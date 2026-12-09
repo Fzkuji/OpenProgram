@@ -32,13 +32,15 @@ test "$(cat "$repo_root/node_modules/electron/dist/version")" = "$pinned" || {
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/openprogram-desktop-shell.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 # The release configuration without the runtime, which each App keeps.
-"$local_python" - "$desktop_dir/package.json" "$work_dir/config.json" "$work_dir/out" <<'PY'
-import json, sys
-package, config_path, output = sys.argv[1:]
+"$local_python" - "$desktop_dir/package.json" "$work_dir/config.json" "$work_dir/out" "$repo_root/node_modules/electron/dist" <<'PY'
+import json, os, sys
+package, config_path, output, electron_dist = sys.argv[1:]
 with open(package, encoding="utf-8") as stream:
     config = json.load(stream)["build"]
 config["extraResources"] = [entry for entry in config.get("extraResources", [])
                             if entry.get("to") != "runtime"]
+if os.path.isdir(os.path.join(electron_dist, "Electron.app")):
+    config["electronDist"] = electron_dist
 # The reopen protocol and the signing exclusions describe the runtime; the
 # installers write the protocol once the runtime is in place.
 config.pop("afterPack", None)

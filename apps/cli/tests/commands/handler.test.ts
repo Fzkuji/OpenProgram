@@ -616,7 +616,8 @@ describe('/context', () => {
       memory: 0, messages: 3_000, unclassified: 0,
     });
     expect(text.split('\n')[0]).toBe('Context: 12,000 of 200,000 tokens 6.0% · m');
-    expect(text).toMatch(/System prompt\s+4,000 2\.0%/);
+    expect(text.split('\n')[1]).toMatch(/^\s+\[[█▓▒▪·░]{32}\]$/);
+    expect(text).toMatch(/System prompt\s+4,000 2\.0%\s+[█░]{10}/);
     expect(text).toMatch(/Tools\s+5,000 2\.5%/);
     expect(text).toMatch(/Conversation\s+3,000 1\.5%/);
     expect(text).not.toMatch(/Memory|Unclassified/);

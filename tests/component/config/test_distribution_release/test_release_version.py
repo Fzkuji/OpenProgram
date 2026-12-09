@@ -45,7 +45,8 @@ def test_the_places_are_the_ones_the_release_build_enforces(release_version) -> 
     for read in ('"pyproject.toml"', '"package.json"', '"install-release.sh"', '"install-release.ps1"'):
         assert read in verifier
     assert {"pyproject.toml", "apps/desktop/package.json", "scripts/release/install-release.sh",
-            "scripts/release/install-release.ps1", "uv.lock", "package-lock.json"} == paths
+            "scripts/release/install-release.ps1", "uv.lock", "package-lock.json",
+            "website/index.html"} == paths
     staging = (ROOT / "scripts/release/stage-release-assets.sh").read_text(encoding="utf-8")
     assert "run --isolated --locked" in staging, "uv.lock is a version place because the build runs --locked"
 
@@ -58,8 +59,9 @@ def test_a_feature_release_moves_every_place_and_only_the_version_lines(tmp_path
     for place in release_version["PLACES"]:
         old, new = before[place.path].splitlines(), (root / place.path).read_text(encoding="utf-8").splitlines()
         changed = [(a, b) for a, b in zip(old, new) if a != b]
-        assert len(old) == len(new) and len(changed) == 1, place.path
-        assert "9.8.0" in changed[0][1]
+        expected_lines = 4 if place.patterns else 1
+        assert len(old) == len(new) and len(changed) == expected_lines, place.path
+        assert all("9.8.0" in line for _old, line in changed)
         if place.parsed is not None:
             assert place.parsed((root / place.path).read_text(encoding="utf-8")) == "9.8.0"
 
@@ -69,7 +71,7 @@ def test_a_code_only_release_moves_only_the_code_places(tmp_path: Path, release_
     root = _copy(tmp_path, release_version)
     release_version["set_version"]("9.8.0", root)
     moved = release_version["set_version"](version, root)
-    assert moved == ["pyproject.toml", "uv.lock"]
+    assert moved == ["pyproject.toml", "uv.lock", "website/index.html"]
     found = release_version["versions"](release_version["_from_tree"](root))
     assert {path: said for path, said in found.items() if path in moved} == {path: version for path in moved}
     assert {said for path, said in found.items() if path not in moved} == {"9.8.0"}
@@ -108,3 +110,14 @@ def test_check_names_each_place_that_lags(tmp_path: Path) -> None:
     assert "pyproject.toml says" in code_only.stderr and "uv.lock says" in code_only.stderr
     assert "package.json" not in code_only.stderr and "install-release" not in code_only.stderr
     assert subprocess.run([sys.executable, str(SCRIPT), "check", f"v{version}"]).returncode == 0
+
+
+def test_website_version_drift_on_any_token_is_flagged(tmp_path: Path, release_version) -> None:
+    root = _copy(tmp_path, release_version)
+    release_version["set_version"]("9.8.0", root)
+    index = root / "website/index.html"
+    # Regress just the JS caption version while leaving the eyebrow intact.
+    index.write_text(index.read_text(encoding="utf-8").replace('caption.innerHTML="v9.8.0 · "',
+                                                                'caption.innerHTML="v9.7.0 · "', 1), encoding="utf-8")
+    wrong = release_version["mismatches"]("9.8.0", release_version["_from_tree"](root))
+    assert any(item.startswith("website/index.html ") for item in wrong)

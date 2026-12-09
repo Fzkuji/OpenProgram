@@ -250,10 +250,16 @@
    side. In the base layer, so any component's own cursor (a resize
    handle, a utility class, an unlayered module rule) still wins. */
 @layer base {
-  :is(button, [role="button"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], [role="combobox"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], summary, select, label[for], a[href]) {
+  :is(button, [role="button"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], [role="combobox"]:not(input, textarea, [contenteditable]), [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], summary, select, label[for], a[href]) {
     cursor: pointer;
   }
-  :is(button, [role="button"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], [role="combobox"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], select):is(:disabled, [aria-disabled="true"], [data-disabled]) {
+  :is(button, [role="button"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], [role="combobox"]:not(input, textarea, [contenteditable]), [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], select):is(:disabled, [aria-disabled="true"], [data-disabled]) {
+    cursor: default;
+  }
+  :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="color"], [type="image"]), textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]) {
+    cursor: text;
+  }
+  :is(input, textarea):disabled {
     cursor: default;
   }
 }

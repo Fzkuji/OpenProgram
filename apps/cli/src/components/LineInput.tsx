@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
-import { Box, Text, useInput } from '../runtime/index';
+import { Box, Text, useDeclaredCursor, useInput } from '../runtime/index';
+import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { useColors } from '../theme/ThemeProvider.js';
+import { tailCells } from '../theme/paint.js';
 import { usePanelWidth } from '../utils/useTerminalWidth.js';
 
 export interface LineInputProps {
@@ -55,24 +57,38 @@ export const LineInput: React.FC<LineInputProps> = ({
   });
 
   const display = mask ? '•'.repeat(Array.from(value).length) : value;
+  const innerW = Math.max(8, width - 4);
+  const clipped = tailCells(display, Math.max(4, innerW - 3));
+  const cursorRef = useDeclaredCursor({
+    line: 0,
+    column: 2 + (clipped.prefix ? 1 : 0) + stringWidth(clipped.text),
+    active: true,
+  });
 
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
       borderColor={colors.primary}
+      backgroundColor={colors.surface.subtle}
       paddingX={1}
       marginBottom={1}
       width={width}
+      flexShrink={0}
     >
-      <Text bold color={colors.primary}>{label}</Text>
-      {hint ? <Text color={colors.muted}>{hint}</Text> : null}
-      <Box>
-        <Text color={colors.primary}>{'> '}</Text>
-        <Text color={colors.text}>{display}</Text>
-        <Text color={colors.primary}>█</Text>
+      <Text bold color={colors.primary} backgroundColor={colors.surface.subtle} wrap="truncate-end">{label}</Text>
+      {hint ? <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">{hint}</Text> : null}
+      <Box ref={cursorRef}>
+        <Box flexShrink={0}>
+          <Text color={colors.primary} backgroundColor={colors.surface.subtle}>{'> '}</Text>
+        </Box>
+        {clipped.prefix ? <Text color={colors.border} backgroundColor={colors.surface.subtle}>…</Text> : null}
+        <Text color={colors.text} backgroundColor={colors.surface.subtle}>{clipped.text}</Text>
+        <Box flexShrink={0}>
+          <Text color={colors.primary} backgroundColor={colors.surface.subtle}>█</Text>
+        </Box>
       </Box>
-      <Text color={colors.muted}>enter submit · esc cancel</Text>
+      <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">enter submit · esc cancel</Text>
     </Box>
   );
 };

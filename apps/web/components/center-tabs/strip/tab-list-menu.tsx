@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Search, X } from "lucide-react";
 
 import type { CenterTabGroup } from "@/lib/tabs/center-tab-groups";
@@ -193,17 +193,11 @@ function BrowserTabListPopover({
     () => (needle ? rows.filter((row) => row.label.toLowerCase().includes(needle)) : rows),
     [needle, rows],
   );
+  const safeHighlighted = filtered.length === 0 ? 0 : Math.min(highlighted, filtered.length - 1);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
-
-  useEffect(() => {
-    setHighlighted((prev) => {
-      if (filtered.length === 0) return 0;
-      return prev >= filtered.length ? filtered.length - 1 : prev;
-    });
-  }, [filtered.length]);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -219,20 +213,22 @@ function BrowserTabListPopover({
       } else if (event.key === "ArrowDown" && filtered.length > 0) {
         event.preventDefault();
         setHighlighted((prev) => {
-          const next = (prev + 1) % filtered.length;
+          const clamped = Math.min(prev, filtered.length - 1);
+          const next = (clamped + 1) % filtered.length;
           rowRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
           return next;
         });
       } else if (event.key === "ArrowUp" && filtered.length > 0) {
         event.preventDefault();
         setHighlighted((prev) => {
-          const next = (prev - 1 + filtered.length) % filtered.length;
+          const clamped = Math.min(prev, filtered.length - 1);
+          const next = (clamped - 1 + filtered.length) % filtered.length;
           rowRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
           return next;
         });
-      } else if (event.key === "Enter" && filtered[highlighted]) {
+      } else if (event.key === "Enter" && filtered[safeHighlighted]) {
         event.preventDefault();
-        onSelect(filtered[highlighted]);
+        onSelect(filtered[safeHighlighted]);
       }
     };
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -241,7 +237,7 @@ function BrowserTabListPopover({
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [filtered, highlighted, onDismiss, onSelect]);
+  }, [filtered, safeHighlighted, onDismiss, onSelect]);
 
   const searchPlaceholder = text("Search tabs...", "搜索标签页...");
   const closeLabel = text("Close tab", "关闭标签页");
@@ -280,7 +276,7 @@ function BrowserTabListPopover({
           </button>
         ) : null}
       </div>
-      <div className={styles.tabListRows}>
+      <div className="max-h-[340px] overflow-y-auto">
         {filtered.length === 0 ? (
           <div className={MENU_NOTE} style={{ padding: "12px 8px", textAlign: "center" }}>
             {text("No matching tabs", "没有匹配的标签页")}
@@ -296,7 +292,7 @@ function BrowserTabListPopover({
                 role="menuitemradio"
                 aria-checked={row.active}
                 tabIndex={-1}
-                className={cn(itemCls(index === highlighted), styles.tabListRow)}
+                className={cn(itemCls(index === safeHighlighted), styles.tabListRow)}
                 onMouseEnter={() => setHighlighted(index)}
                 onClick={() => onSelect(row)}
               >
@@ -325,7 +321,7 @@ function BrowserTabListPopover({
                     onCloseRow(row);
                   }}
                 >
-                  <X size={13} />
+                  <X size={14} />
                 </button>
               </div>
             </div>
@@ -357,7 +353,8 @@ export const TabListMenu = memo(function TabListMenu({
   const [anchor, setAnchor] = useState({ top: 44, right: 8 });
 
   const mainMenu = desktopBridge()?.mainMenu;
-  const open = mainMenu ? desktopOpen : browserOpen;
+  const isDesktopOpen = desktopOpen && entries.length > 0;
+  const open = mainMenu ? isDesktopOpen : browserOpen;
 
   useEffect(() => {
     if (!open || !subscribeOverflow) return;
@@ -408,13 +405,15 @@ export const TabListMenu = memo(function TabListMenu({
     onCloseTab,
     onCloseTabs,
   });
-  latestRef.current = {
-    buildOverlayItems,
-    rowsForCurrentState,
-    onActivate,
-    onCloseTab,
-    onCloseTabs,
-  };
+  useLayoutEffect(() => {
+    latestRef.current = {
+      buildOverlayItems,
+      rowsForCurrentState,
+      onActivate,
+      onCloseTab,
+      onCloseTabs,
+    };
+  }, [buildOverlayItems, rowsForCurrentState, onActivate, onCloseTab, onCloseTabs]);
 
   useEffect(() => {
     if (!mainMenu) return;
@@ -453,7 +452,6 @@ export const TabListMenu = memo(function TabListMenu({
     }
     if (entries.length === 0) {
       mainMenu.close();
-      setDesktopOpen(false);
       return;
     }
     mainMenu.updateItems?.(buildOverlayItems());
@@ -478,7 +476,7 @@ export const TabListMenu = memo(function TabListMenu({
 
   function handleToggle() {
     if (mainMenu) {
-      if (desktopOpen) {
+      if (isDesktopOpen) {
         mainMenu.close();
         setDesktopOpen(false);
         return;

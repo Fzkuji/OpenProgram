@@ -732,7 +732,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
             return;
           }
           const lines = text.split('\n');
-          const cap = 60;
+          const cap = 400;
           const shown = lines.slice(0, cap).join('\n');
           const tail = lines.length > cap ? `\n… (+${lines.length - cap} more lines)` : '';
           ctx.pushSystem(`${shown}${tail}`);
@@ -1106,10 +1106,34 @@ export function contextBreakdownText(d: Record<string, any>): string {
   const window = n('window') || n('context_window');
   const fmt = (tokens: number) => tokens.toLocaleString('en-US');
   const share = (tokens: number) => (window ? ` ${((tokens / window) * 100).toFixed(1)}%` : '');
+  const miniBar = (tokens: number) => {
+    if (!window) return '';
+    const filled = Math.max(0, Math.min(10, Math.round((tokens / window) * 10)));
+    return `  ${'█'.repeat(filled)}${'░'.repeat(10 - filled)}`;
+  };
   const width = Math.max(...rows.map(([label]) => label.length));
   const head = window
     ? `Context: ${fmt(used)} of ${fmt(window)} tokens${share(used)}${d.model ? ` · ${d.model}` : ''}`
     : `Context: ${fmt(used)} tokens${d.model ? ` · ${d.model}` : ''}`;
-  return [head, ...rows.filter(([, tokens]) => tokens > 0)
-    .map(([label, tokens]) => `  ${label.padEnd(width)}  ${fmt(tokens).padStart(9)}${share(tokens)}`)].join('\n');
+
+  const out: string[] = [head];
+  if (window > 0) {
+    const segWidth = 32;
+    const glyphs = ['█', '▓', '▒', '▪', '·'];
+    let bar = '';
+    rows.forEach(([, tokens], idx) => {
+      if (tokens <= 0) return;
+      const cells = Math.max(1, Math.round((tokens / window) * segWidth));
+      const room = Math.max(0, segWidth - bar.length);
+      bar += glyphs[idx % glyphs.length]!.repeat(Math.min(room, cells));
+    });
+    if (bar.length < segWidth) bar += '░'.repeat(segWidth - bar.length);
+    out.push(`  [${bar}]`);
+  }
+
+  for (const [label, tokens] of rows) {
+    if (tokens <= 0) continue;
+    out.push(`  ${label.padEnd(width)}  ${fmt(tokens).padStart(9)}${share(tokens)}${miniBar(tokens)}`);
+  }
+  return out.join('\n');
 }

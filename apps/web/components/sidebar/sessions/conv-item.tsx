@@ -368,12 +368,12 @@ export function ConvItem({
           <span aria-hidden="true" className="flex shrink-0
             transition-opacity duration-150 group-hover:opacity-0"
             style={menuOpen ? { opacity: 0 } : undefined}>
-            <AgentMark harness={conv.harness} size={13} fit="contain" />
+            <AgentMark harness={conv.harness} size={14} fit="contain" />
           </span>
         ) : null}
         {activity ? (
           // The time steps aside for the ⋯ button on hover.
-          <span className="shrink-0 self-center text-fs-xs leading-[16px] text-text-muted tabular-nums
+          <span className="shrink-0 self-center text-fs-xs leading-[16px] text-text-muted
             transition-opacity duration-150 group-hover:opacity-0"
             style={menuOpen ? { opacity: 0 } : undefined}>
             {activity.time}
@@ -408,7 +408,7 @@ export function ConvItem({
                row), and the row's radius less those 3px, so the two corners
                are concentric. */
             className="absolute right-[3px] top-1/2 flex size-(--ui-button-h-xs) -translate-y-1/2
-              items-center justify-center rounded-[calc(var(--ui-list-radius)_-_3px)] text-text-muted
+              items-center justify-center rounded-sm text-text-muted
               opacity-0 pointer-events-none transition-opacity duration-150 ease-out
               group-hover:opacity-100 group-hover:pointer-events-auto
               data-[state=open]:opacity-100 data-[state=open]:pointer-events-auto
@@ -430,7 +430,6 @@ export function ConvItem({
           onTogglePin={onTogglePin}
           onToggleArchive={onToggleArchive}
           onMoveToGroup={onMoveToGroup}
-          onNewGroup={() => {}}
           projects={projects}
           onMoveToProject={onMoveToProject}
           onCopyLink={onCopyLink}

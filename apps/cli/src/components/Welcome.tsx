@@ -122,12 +122,10 @@ const Column: React.FC<{
   }
   return (
     <Box flexDirection="column" width={width} paddingX={1}>
-      <Box>
-        <Text bold color={colors.welcome.sectionCount}>
-          {spec.count}
-        </Text>
+      <Text wrap="truncate-end">
+        <Text bold color={colors.welcome.sectionCount}>{spec.count}</Text>
         <Text bold color={colors.welcome.sectionTitle}>{` ${spec.label}`}</Text>
-      </Box>
+      </Text>
       {rows.map(([a, b], i) => (
         <Box key={i}>
           <Box width={subWidth}>
@@ -262,8 +260,8 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
   // resize down to ~10 cols doesn't produce negative widths and crash Ink.
   const fourAcross = cols >= 50;
   const rawTileWidth = fourAcross
-    ? Math.floor((width - 4) / 4)
-    : Math.floor((width - 4) / 2);
+    ? Math.floor((width - 6) / 4)
+    : Math.floor((width - 6) / 2);
   const tileWidth = Math.max(8, rawTileWidth);
   const twoSubCols = cols >= 130;
   // The 4 most useful tiles when only one row fits.
@@ -275,7 +273,7 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
     return (
       <Box paddingX={1} marginBottom={0}>
         <Text color={colors.welcome.appTitle} bold>
-          OpenProgram
+          ◆ OpenProgram
         </Text>
         <Text color={colors.border}> · </Text>
         <Text color={colors.muted}>
@@ -285,36 +283,38 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
     );
   }
 
+  const dividerWidth = Math.max(16, width - 6);
+
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
-      borderColor={colors.primary}
+      borderColor={colors.border}
       paddingX={2}
       paddingY={0}
       marginBottom={1}
       minHeight={fillAvailable ? targetPanelHeight : undefined}
       width={width}
     >
-      {/* Title row — same flexShrink trick as BottomBar so the right
-          side (agent · model) stays anchored to the right edge when
-          the window narrows; only the left "OpenProgram" label
-          truncates. width={width-4} matches the Welcome panel's inner
-          width (border 2 + paddingX*2 = 4) — without an explicit width
-          on this row Yoga sizes it to content and space-between has
-          no extra space to distribute. */}
-      <Box justifyContent="space-between" width={Math.max(20, width - 6)}>
-        <Box flexShrink={1}>
+      {/* Title row — width={dividerWidth} matches the Welcome panel's
+          inner width (border 2 + paddingX={2}*2 = 6). On normal widths
+          "◆ OpenProgram" stays fixed while agent · model truncates
+          cleanly if narrow. */}
+      <Box justifyContent="space-between" width={dividerWidth}>
+        <Box flexShrink={dividerWidth >= 36 ? 0 : 1}>
           <Text bold color={colors.welcome.appTitle} wrap="truncate-end">
-            OpenProgram
+            ◆ OpenProgram
           </Text>
         </Box>
-        <Box flexShrink={0}>
-          <Text color={colors.muted}>
+        <Box flexShrink={1} marginLeft={1}>
+          <Text color={colors.muted} wrap="truncate-end">
             {agentName} <Text color={colors.border}>·</Text> {model}
           </Text>
         </Box>
       </Box>
+      {mode !== 'summary' ? (
+        <Text color={colors.markdown.hr}>{'─'.repeat(dividerWidth)}</Text>
+      ) : null}
 
       {/* Tile layout — mode switches based on terminal height. */}
       {mode === 'summary' ? null : mode === 'two-rows-items' && fourAcross ? (
@@ -398,7 +398,12 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
         </Box>
       )}
 
-      <Box marginTop={1}>
+      {mode === 'two-rows-items' ? (
+        <Box marginTop={1}>
+          <Text color={colors.markdown.hr}>{'─'.repeat(dividerWidth)}</Text>
+        </Box>
+      ) : null}
+      <Box marginTop={mode === 'two-rows-items' ? 0 : 1}>
         <Text color={colors.muted}>
           Type a message and press <Text color={colors.primary}>enter</Text>, or type{' '}
           <Text color={colors.primary}>/</Text> to browse commands.

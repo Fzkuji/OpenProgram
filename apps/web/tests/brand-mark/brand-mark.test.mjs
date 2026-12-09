@@ -203,7 +203,7 @@ describe("one drawer", () => {
   ]);
   const CONTAIN = new Map([
     ["components/sidebar/sessions/conv-item.tsx", ["<ChannelLogo channel={conv.channel} size={14} />"]],
-    ["components/command-palette.tsx", ["<ChannelLogo channel={conv.channel} size={16} />"]],
+    ["components/command-palette.tsx", ["<ChannelLogo channel={conv.channel} size={16} />", "<ChannelLogo channel={hit.channel} size={16} />"]],
     ["components/chats/chats-page.tsx", ["<ChannelLogo channel={conv.channel} size={16} />"]],
     ["components/settings/providers/routing-overview.tsx", ["<ProviderIcon id={g.provider} size={16} />"]],
     ["components/settings/providers/detail.tsx", ["<ProviderIcon id={provider.id} size={32} />"]],
@@ -212,7 +212,7 @@ describe("one drawer", () => {
     ["components/settings/providers/add/add-provider-dialog.tsx", ["<ProviderIcon id={choice.id} size={28} />", "<ProviderIcon id={step.choice.id} size={28} />"]],
     ["components/settings/third-party-harnesses/harness-models.tsx", ["<ProviderIcon id={row.icon || row.id} size={20} />", '<ProviderIcon id="antigravity-color" size={20} />']],
     ["components/settings/third-party-harnesses/index.tsx", ["<ProviderIcon id={ICON[a.agent] ?? a.agent} size={20} />"]],
-    ["components/settings/third-party-harnesses/sessions.tsx", ["<ProviderIcon id={ICON[s.agent] ?? s.agent} size={18} />", "<ProviderIcon id={ICON[t.agent] ?? t.agent} size={18} />"]],
+    ["components/settings/third-party-harnesses/sessions.tsx", ["<ProviderIcon id={ICON[s.agent] ?? s.agent} size={20} />", "<ProviderIcon id={ICON[t.agent] ?? t.agent} size={20} />"]],
     ["components/settings/providers/add/pick.tsx", ["<ProviderIcon id={icon} size={20} />", "<ProviderIcon id={p.id} size={20} />", '<ProviderIcon id={c.id} size={40} plate="brand" />', '<ProviderIcon id={row.id} size={40} plate="brand" />']],
   ]);
   const DRAWERS = new Set([
@@ -242,6 +242,6 @@ describe("one drawer", () => {
     const chip = readFileSync(join(root, "components/chat/composer/environment-row/chips/channel-chip.tsx"), "utf8");
     assert.match(chip, /<SolarIcon name="chat-round-dots" size=\{16\} fit="fill"/);
     const agentMenu = readFileSync(join(root, "components/chat/top-bar/menus/agent-config-menu.tsx"), "utf8");
-    assert.equal(agentMenu.match(/<AgentAvatar [^>]*size=\{16\} fit="mark"/g)?.length, 2);
+    assert.equal(agentMenu.match(/<AgentAvatar\s+[^>]*size=\{16\}\s+fit="mark"/g)?.length, 2);
   });
 });

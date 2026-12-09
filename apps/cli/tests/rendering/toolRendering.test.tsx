@@ -2,8 +2,14 @@ import React from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { render } from '../renderToFrame.js';
-import { changeSummary, lineDiff, patchRows } from '../../src/components/tools/diff.js';
-import { toolKind, toolView, type ViewLine } from '../../src/components/tools/toolView.js';
+import { changeSummary, lineDiff, patchRows, wordDiff } from '../../src/components/tools/diff.js';
+import {
+  exploreGroupSummary,
+  isReadOnlyTool,
+  toolKind,
+  toolView,
+  type ViewLine,
+} from '../../src/components/tools/toolView.js';
 import { ToolExpansionContext, ToolRow } from '../../src/components/tools/ToolRow.js';
 import type { ToolCall, TurnBlock } from '../../src/components/Turn.js';
 import {
@@ -47,6 +53,26 @@ describe('line diff', () => {
     expect(rows.rows[1]).toMatchObject({ kind: 'remove', text: 'old', oldNo: 4 });
   });
 
+  it('computes intra-line word diffs without marking leading indentation changed', () => {
+    const { oldSpans, newSpans } = wordDiff('  const count = 1;', '    const count = 2;');
+    expect(oldSpans.some((s) => s.changed && /^\s+$/.test(s.text))).toBe(false);
+    expect(newSpans.some((s) => s.changed && /^\s+$/.test(s.text))).toBe(false);
+    expect(oldSpans.filter((s) => s.changed).map((s) => s.text)).toEqual(['1']);
+    expect(newSpans.filter((s) => s.changed).map((s) => s.text)).toEqual(['2']);
+  });
+
+  it('attaches word-diff spans onto paired remove/add rows in lineDiff and patchRows', () => {
+    const diff = lineDiff('const a = 1;', 'const a = 2;', 1);
+    const rem = diff.rows.find((r) => r.kind === 'remove');
+    const add = diff.rows.find((r) => r.kind === 'add');
+    expect(rem && rem.kind === 'remove' && rem.spans?.some((s) => s.changed && s.text === '1')).toBe(true);
+    expect(add && add.kind === 'add' && add.spans?.some((s) => s.changed && s.text === '2')).toBe(true);
+
+    const patched = patchRows('@@ -1,1 +1,1 @@\n-foo(1)\n+foo(2)');
+    const pAdd = patched.rows.find((r) => r.kind === 'add');
+    expect(pAdd && pAdd.kind === 'add' && pAdd.spans?.some((s) => s.changed && s.text === '2')).toBe(true);
+  });
+
   it('summarises counts in words', () => {
     expect(changeSummary(5, 2)).toBe('Added 5 lines, removed 2 lines');
     expect(changeSummary(1, 0)).toBe('Added 1 line');
@@ -61,6 +87,16 @@ describe('tool views', () => {
     expect(toolKind('TodoWrite')).toBe('todo');
     expect(toolKind('Task')).toBe('agent');
     expect(toolKind('web_fetch')).toBe('generic');
+    expect(isReadOnlyTool('read')).toBe(true);
+    expect(isReadOnlyTool('grep')).toBe(true);
+    expect(isReadOnlyTool('bash')).toBe(false);
+    expect(
+      exploreGroupSummary([
+        call({ tool: 'read' }),
+        call({ tool: 'read' }),
+        call({ tool: 'grep' }),
+      ]),
+    ).toBe('Explored 2 files, 1 search');
   });
 
   it('bash folds to three lines with an accurate count and the expand key', () => {
@@ -182,14 +218,52 @@ describe('ToolRow', () => {
     expect(out).not.toContain('to expand');
   });
 
-  it('draws diff rows with numbers and signs', () => {
+  it('draws diff rows with numbers, signs, and duration badges', () => {
     const input = JSON.stringify({ file_path: '/f.py', old_string: 'old', new_string: 'new' });
-    const { lastFrame } = render(<ToolRow call={call({ tool: 'edit', input, result: 'ok', startLine: 7 })} />);
+    const { lastFrame } = render(
+      <ToolRow call={call({ tool: 'edit', input, result: 'ok', startLine: 7, startedAt: 0, endedAt: 2000 })} />,
+    );
     const out = stripAnsi(lastFrame() ?? '');
-    expect(out).toContain('edit(/f.py)');
+    expect(out).toContain('edit(/f.py) (2s)');
     expect(out).toContain('Added 1 line, removed 1 line');
     expect(out).toMatch(/7 - old/);
     expect(out).toMatch(/7 \+ new/);
+  });
+
+  it('pads diff line numbers to at least 3 chars and renders todo progress bars', () => {
+    const input = JSON.stringify({ file_path: '/f.py', old_string: 'a', new_string: 'b' });
+    const view = toolView(call({ tool: 'edit', input, result: 'ok', startLine: 7 }));
+    const diffLine = view.lines.find((l) => l.kind === 'diff');
+    expect(diffLine && diffLine.kind === 'diff' && diffLine.numberWidth).toBe(3);
+
+    const { lastFrame } = render(
+      <ToolRow
+        call={call({
+          tool: 'task_step',
+          input: '{"next":true}',
+          boardTitle: 'Ship',
+          board: [
+            { subject: 'One', status: 'completed' },
+            { subject: 'Two', status: 'in_progress' },
+          ],
+        })}
+      />,
+    );
+    const out = stripAnsi(lastFrame() ?? '');
+    expect(out).toContain('Ship 1/2');
+    expect(out).toContain('▓▓▓░░░');
+
+    const writeView = toolView(call({ tool: 'write', input: JSON.stringify({ file_path: '/w.txt', content: 'hi' }) }));
+    const writeDiff = writeView.lines.find((l) => l.kind === 'diff');
+    expect(writeDiff && writeDiff.kind === 'diff' && writeDiff.numberWidth).toBe(3);
+
+    const editRender = stripAnsi(
+      render(
+        <ToolRow call={call({ tool: 'edit', input: JSON.stringify({ file_path: '/f.py', old_string: 'old', new_string: 'new' }), result: 'ok', startLine: 7 })} />,
+      ).lastFrame() ?? '',
+    );
+    expect(editRender).toContain('+1');
+    expect(editRender).toContain('-1');
   });
 });
 

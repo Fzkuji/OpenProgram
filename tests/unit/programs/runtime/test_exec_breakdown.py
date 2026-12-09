@@ -92,7 +92,7 @@ def test_tools_available_persisted_to_node(store):
         method_options = {'ask': {'tool': True, 'expose': 'io', 'capture_io': True, 'name': 'ask'}}
 
         def ask(self, q, runtime=None):
-            return runtime.exec(f"q: {q}", stream_fn=fake)  # 默认 toolset → 有工具
+            return runtime.exec(f"q: {q}", stream_fn=fake, toolset="full")  # 显式开启默认工具集
 
     ask = _AskAgent().ask
 

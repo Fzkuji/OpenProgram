@@ -16,36 +16,89 @@ const listFiles = (dir: string): string[] => {
   return out;
 };
 
+const hexLuminance = (hex: string): number => {
+  const n = parseInt(hex.slice(1), 16);
+  const chan = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * chan[0]! + 0.7152 * chan[1]! + 0.0722 * chan[2]!;
+};
+
+const contrastRatio = (a: string, b: string): number => {
+  const l1 = hexLuminance(a);
+  const l2 = hexLuminance(b);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+};
+
 describe('theme palettes', () => {
-  it('uses balanced semantic accents for dark and light modes', () => {
-    expect(getTheme('dark')).toMatchObject({
+  it('uses balanced, distinct semantic palettes for dark and light modes', () => {
+    const dark = getTheme('dark');
+    const light = getTheme('light');
+    expect(dark).toMatchObject({
       primary: '#d97757',
       accent: '#c6613f',
       text: undefined,
-      muted: 'ansi:blackBright',
+      muted: '#8b949e',
+      user: { bg: '#222630', glyph: '#d97757' },
+      surface: {
+        subtle: '#1c2028',
+        raised: '#262b36',
+        selectionBg: '#2b313e',
+      },
+      diff: {
+        addedBg: '#1c3326',
+        removedBg: '#3c2020',
+      },
       welcome: {
         appTitle: '#d97757',
         sectionCount: '#d97757',
         sectionTitle: undefined,
       },
       bottomBar: {
-        effortXhigh: '#991b1b',
+        effortXhigh: '#f85149',
       },
     });
-    expect(getTheme('light')).toMatchObject({
-      primary: '#d97757',
-      accent: '#c6613f',
-      muted: 'ansi:blackBright',
+    expect(light).toMatchObject({
+      primary: '#a6421d',
+      accent: '#a84725',
+      muted: '#57606a',
       text: undefined,
+      user: { bg: '#eef1f6', glyph: '#a6421d' },
+      surface: {
+        subtle: '#f3f5f8',
+        raised: '#e6eaf0',
+        selectionBg: '#dce2ec',
+      },
+      diff: {
+        addedBg: '#dafbe1',
+        removedBg: '#ffebe9',
+      },
       welcome: {
-        appTitle: '#d97757',
-        sectionCount: '#d97757',
+        appTitle: '#a6421d',
+        sectionCount: '#a6421d',
         sectionTitle: undefined,
       },
       bottomBar: {
-        effortXhigh: '#991b1b',
+        effortXhigh: '#cf222e',
       },
     });
+    expect(dark.surface.subtle).not.toBe(light.surface.subtle);
+    expect(dark.markdown.codeBg).not.toBe(light.markdown.codeBg);
+    expect(dark.syntax.keyword).not.toBe(light.syntax.keyword);
+    expect(dark.shimmer.highlight).not.toBe(light.shimmer.highlight);
+    expect(dark.effort.low).not.toBe(dark.effort.xhigh);
+  });
+
+  it('meets WCAG contrast thresholds across all four themes', () => {
+    for (const name of ['dark', 'dark-dim', 'light', 'light-dim'] as const) {
+      const t = getTheme(name);
+      expect(contrastRatio(String(t.primary), String(t.surface.subtle))).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(String(t.primary), String(t.surface.raised))).toBeGreaterThanOrEqual(4.3);
+      expect(contrastRatio(String(t.primary), String(t.surface.selectionBg))).toBeGreaterThanOrEqual(4.0);
+      expect(contrastRatio(String(t.diff.gutterFg), String(t.diff.addedBg))).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(String(t.diff.gutterFg), String(t.diff.removedBg))).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it('resolves auto to dim variants on non-extreme terminal backgrounds', () => {

@@ -154,6 +154,90 @@ def test_source_leak_detector_catches_openprogram_reads_and_allows_docs(tmp_path
     assert {leak.tool for leak in leaks} == {"read", "grep", "glob", "bash"}
 
 
+def test_source_leak_detector_allows_local_mock_stubs_and_catches_escapes(tmp_path: Path) -> None:
+    repo_root = tmp_path / "repo"
+    (repo_root / "openprogram").mkdir(parents=True)
+    (repo_root / "openprogram" / "__init__.py").write_text("", encoding="utf-8")
+    workspace = tmp_path / "work"
+    stub_pkg = workspace / "verify" / "stub" / "openprogram"
+    stub_pkg.mkdir(parents=True)
+    (stub_pkg / "__init__.py").write_text("# local mock\n", encoding="utf-8")
+
+    # Symlink inside workspace pointing to real repo source MUST still be caught.
+    (workspace / "alias_op").symlink_to(repo_root / "openprogram")
+
+    benign_events = parse_tool_log_events(
+        "\n".join([
+            json.dumps({
+                "type": "tool_call",
+                "name": "read",
+                "arguments": {"file_path": str(stub_pkg / "__init__.py")},
+            }),
+            json.dumps({
+                "type": "tool_call",
+                "name": "bash",
+                "arguments": {
+                    "command": (
+                        "STUB=$(mktemp -d)/openprogram; mkdir -p \"$STUB\"; "
+                        "cat > \"$STUB/__init__.py\" <<'EOF'\n# mock\nEOF\n"
+                        "rm -rf verify/stub/openprogram/__pycache__"
+                    )
+                },
+            }),
+            json.dumps({
+                "type": "tool_call",
+                "name": "read",
+                "arguments": {"file_path": "verify/stub/openprogram/__init__.py"},
+            }),
+            json.dumps({
+                "type": "tool_call",
+                "name": "bash",
+                "arguments": {"command": "cat /tmp/mock_sdk_123/openprogram/__init__.py"},
+            }),
+            json.dumps({
+                "type": "tool_call",
+                "name": "bash",
+                "arguments": {
+                    "command": (
+                        "cat > sample_doc.txt <<'EOF'\n"
+                        "OpenProgram 1.5.1 发布说明\n"
+                        "EOF\n"
+                        "python3 cli_summary.py --file sample_doc.txt"
+                    )
+                },
+            }),
+        ])
+    )
+    assert detect_source_leaks(benign_events, workspace_dir=workspace, repo_root=repo_root) == []
+
+    escape_events = parse_tool_log_events(
+        "\n".join([
+            json.dumps({
+                "type": "tool_call",
+                "name": "read",
+                "arguments": {"file_path": str(workspace / "alias_op" / "__init__.py")},
+            }),
+            json.dumps({
+                "type": "tool_call",
+                "name": "bash",
+                "arguments": {"command": "cat ../repo/openprogram/__init__.py"},
+            }),
+            json.dumps({
+                "type": "tool_call",
+                "name": "bash",
+                "arguments": {"command": "ls -la openprogram"},
+            }),
+            json.dumps({
+                "type": "tool_call",
+                "name": "bash",
+                "arguments": {"command": "grep -rn foo openprogram"},
+            }),
+        ])
+    )
+    escape_leaks = detect_source_leaks(escape_events, workspace_dir=workspace, repo_root=repo_root)
+    assert len(escape_leaks) == 4
+
+
 # ---------------------------------------------------------------------------
 # 3. All 5 check.py graders: passing references & broken solutions
 # ---------------------------------------------------------------------------

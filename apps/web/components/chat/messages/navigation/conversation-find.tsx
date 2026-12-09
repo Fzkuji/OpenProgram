@@ -74,6 +74,7 @@ export function ConversationFind({ sessionId, onTarget, areaRef, containerRef, h
 }) {
   const { text } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [hostEl, setHostEl] = useState<HTMLElement | null>(null);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<FindMatch[]>([]);
   const [index, setIndex] = useState(-1);
@@ -156,6 +157,7 @@ export function ConversationFind({ sessionId, onTarget, areaRef, containerRef, h
   const close = useCallback(() => {
     searchSeq.current += 1;
     setOpen(false);
+    setHostEl(null);
     setMatches([]);
     setIndex(-1);
     current.current = null;
@@ -170,6 +172,7 @@ export function ConversationFind({ sessionId, onTarget, areaRef, containerRef, h
     if (!active) return;
     const offFind = registerShortcut("chat.find", () => {
       if (!sessionId || !chatOwnsFind(document.activeElement, getArea(), hostRef?.current ?? null)) return false;
+      setHostEl(hostRef ? hostRef.current : (typeof document !== "undefined" ? document.getElementById("chatView") : null));
       setOpen(true);
       requestAnimationFrame(() => {
         inputRef.current?.focus();
@@ -232,10 +235,7 @@ export function ConversationFind({ sessionId, onTarget, areaRef, containerRef, h
     };
   }, [getContainer, open, repaint]);
 
-  const host = hostRef
-    ? hostRef.current
-    : (typeof document !== "undefined" ? document.getElementById("chatView") : null);
-  if (!open || !host) return null;
+  if (!open || !hostEl) return null;
   const label = text("Find in conversation", "在对话中查找");
   return createPortal(
     <div className={styles.anchor} role="search">
@@ -274,6 +274,6 @@ export function ConversationFind({ sessionId, onTarget, areaRef, containerRef, h
         </button>
       </div>
     </div>,
-    host,
+    hostEl,
   );
 }

@@ -15,8 +15,10 @@ export interface Job {
   steps: Step[]; done?: boolean; error?: string; result?: any;
 }
 
+export interface ProjectRef { name: string; path: string }
+
 interface Ctx {
-  saved: Saved; home: string; view: Overview | null; route: Route; job: Job | null;
+  saved: Saved; home: string; projects: ProjectRef[]; view: Overview | null; route: Route; job: Job | null;
   go(route: Route): void; refresh(): Promise<void>;
   openFolder(): void; openProject(path: string): Promise<boolean>; closeProject(): void; forget(path: string): void;
   check(task: Task, inputs: Record<string, string>): void;
@@ -32,18 +34,30 @@ interface Ctx {
 const AppContext = createContext<Ctx>(null as unknown as Ctx);
 export const useApp = () => useContext(AppContext);
 
+export function isFolderProblem(message: string) {
+  return /is not a folder|is not a Git repository/.test(message);
+}
+
+function isChooserUnavailable(message: string) {
+  return /no folder chooser|folder chooser did not open|osascript|Apple events|not authorized/i.test(message);
+}
+
 /** The backend's error, in the author's words where it is one the author can act on. */
 export function explain(message: string) {
-  const repo = message.match(/(\S+) is not a Git repository/);
+  const repo = message.match(/(?:ValueError:\s*)?(.+?) is not a Git repository/);
   if (repo) return `「${baseName(repo[1])}」不是 Git 仓库，没法在里面跑任务。`;
-  if (/is not a folder|No such file/.test(message)) return "这个文件夹不存在了。";
-  return message.replace(/^\w+Error: /, "");
+  if (/is not a folder/.test(message)) return "这个文件夹不存在了。";
+  if (/(application Python environment|application dependency installation|environments\/[^/\s]+\/(?:bin|Scripts)\/python)/i.test(message)) {
+    return "应用运行环境异常（Python 解释器或依赖失效），请重启 OpenProgram 或在“应用”页重装依赖。";
+  }
+  return message.replace(/^\w+Error:\s*/, "");
 }
 
 export function App() {
   const [ready, setReady] = useState(false);
   const [saved, setSaved] = useState<Saved>({});
   const [home, setHome] = useState("");
+  const [projects, setProjects] = useState<ProjectRef[]>([]);
   const [view, setView] = useState<Overview | null>(null);
   const [route, setRoute] = useState<Route>({ page: "overview" });
   const [job, setJob] = useState<Job | null>(null);
@@ -79,8 +93,14 @@ export function App() {
     (async () => {
       const s = await loadSaved();
       setSaved(s);
-      const found = await op<{ home: string; bound: string; bound_is_repo: boolean }>("projects").catch(() => null);
+      let found: { home: string; bound: string; bound_is_repo: boolean; projects?: ProjectRef[] } | null = null;
+      try {
+        found = await op<{ home: string; bound: string; bound_is_repo: boolean; projects?: ProjectRef[] }>("projects");
+      } catch (e) {
+        setWelcomeError(explain((e as Error).message || ""));
+      }
       setHome(found?.home || "");
+      setProjects(found?.projects || []);
       const start = s.project || (found?.bound_is_repo ? found.bound : "");
       if (start) {
         setProject(start);
@@ -94,8 +114,15 @@ export function App() {
     try {
       const got = await op<{ path?: string; cancelled?: boolean }>("pick_folder", view ? { start: view.project } : {});
       if (got.path) await openProject(got.path);
-    } catch {
-      setBrowsing(true);              // no system chooser here: the page's own folder browser
+    } catch (e) {
+      const message = (e as Error).message || "";
+      if (isChooserUnavailable(message)) {
+        setBrowsing(true);              // no system chooser here: the page's own folder browser
+      } else if (view) {
+        showToast(explain(message), { tone: "error" });
+      } else {
+        setWelcomeError(explain(message));
+      }
     }
   }, [view, openProject]);
 
@@ -151,7 +178,7 @@ export function App() {
   };
 
   const ctx: Ctx = {
-    saved, home, view, route, job, go: setRoute, refresh, openFolder, openProject, closeProject, forget,
+    saved, home, projects, view, route, job, go: setRoute, refresh, openFolder, openProject, closeProject, forget,
     check: (task, inputs) => start(task, "check", "run_task", { task: task.name, inputs }),
     changes, touched: () => { setChanges((n) => n + 1); void refresh(); },
     stop: () => { if (jobRef.current?.id) cancel(jobRef.current.id).catch(() => {}); },

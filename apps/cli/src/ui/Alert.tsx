@@ -45,15 +45,16 @@ export const Alert: React.FC<AlertProps> = ({
   return (
     <Box
       flexDirection="row"
-      borderStyle="single"
+      borderStyle="round"
       borderColor={color}
+      backgroundColor={colors.surface.subtle}
       paddingX={1}
       width={width}
     >
-      <Box marginRight={1}>
+      <Box marginRight={1} flexShrink={0}>
         <Text color={color}>{ICONS[variant]}</Text>
       </Box>
-      <Box flexDirection="column" flexGrow={1}>
+      <Box flexDirection="column" flexGrow={1} flexShrink={1}>
         {title ? <Text bold color={color}>{title}</Text> : null}
         {typeof children === 'string'
           ? <Text color={colors.text}>{children}</Text>

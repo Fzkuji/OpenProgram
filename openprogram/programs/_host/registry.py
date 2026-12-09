@@ -44,7 +44,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Optional
 
-from openprogram.programs._host.sources import use_dependency_directory
+from openprogram.programs._host.dependencies import activate as use_program_packages
 from openprogram.host._platform.changes import publish, signal
 
 if TYPE_CHECKING:
@@ -385,7 +385,7 @@ def _import_external_harness(harness_root: str) -> None:
     sys_path_root = os.path.dirname(pkg_dir)
     if sys_path_root not in sys.path:
         sys.path.insert(0, sys_path_root)
-    use_dependency_directory()
+    use_program_packages()
 
     pkg_name = os.path.basename(pkg_dir)
     from openprogram.programs._host.source_loader import install_program_source, register_public_entries
@@ -424,7 +424,7 @@ def _load_external_file(
     sys_path_root = os.path.dirname(inner_pkg_dir)
     if sys_path_root not in sys.path:
         sys.path.insert(0, sys_path_root)
-    use_dependency_directory()
+    use_program_packages()
 
     slug = re.sub(r"[^A-Za-z0-9_]", "_", mod_name).strip("_") or "mod"
     digest = hashlib.sha256(os.path.realpath(abs_path).encode()).hexdigest()[:12]
@@ -493,7 +493,7 @@ def iter_program_files(
         sys_path_root = os.path.dirname(pkg_dir)
         if sys_path_root not in sys.path:
             sys.path.insert(0, sys_path_root)
-        use_dependency_directory()
+        use_program_packages()
         pkg_name = os.path.basename(pkg_dir)
         try:
             mod = importlib.import_module(f"{pkg_name}.agentics")

@@ -16,7 +16,20 @@ registerHooks({
   },
 });
 
-const { paletteOpensFrom, paletteSessions, PALETTE_SESSION_LIMIT, PALETTE_IDLE_LIMIT } = await import("../../lib/command-palette.ts");
+const {
+  COMMAND_PALETTE_OPEN_EVENT,
+  PALETTE_TABS,
+  matchesPaletteTokens,
+  openCommandPalette,
+  paletteOpensFrom,
+  paletteSessions,
+  sessionStatusTone,
+  shortenHomePath,
+  splitHighlightTokens,
+  stepPaletteTab,
+  PALETTE_SESSION_LIMIT,
+  PALETTE_IDLE_LIMIT,
+} = await import("../../lib/command-palette.ts");
 const { actionFires, defaultBindings } = await import("../../lib/keybindings/core.ts");
 const { strokeMatches } = await import("../../lib/keybindings/keyboard-event.ts");
 
@@ -62,4 +75,69 @@ test("sessions are unarchived and newest first, capped", () => {
   assert.equal(idle.length, PALETTE_IDLE_LIMIT);
   const queryMatches = paletteSessions(many, "needle-old");
   assert.deepEqual(queryMatches.map((c) => c.id), ["s0"], "non-empty query searches beyond the 300 cap");
+  const multiToken = paletteSessions([
+    { id: "m1", title: "Weekly report", project: "OpenProgram", updated_at: 20 },
+    { id: "m2", title: "Weekly report", project: "Other", updated_at: 30 },
+  ], "weekly openprogram");
+  assert.deepEqual(multiToken.map((c) => c.id), ["m1"], "multi-token query matches across title and project");
+});
+
+test("openCommandPalette dispatches the unified palette open event", () => {
+  const prevWindow = globalThis.window;
+  const target = new EventTarget();
+  let fired = 0;
+  target.addEventListener(COMMAND_PALETTE_OPEN_EVENT, () => { fired += 1; });
+  globalThis.window = target;
+  try {
+    openCommandPalette();
+    assert.equal(fired, 1);
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
+});
+
+test("stepPaletteTab cycles tabs cleanly and matchesPaletteTokens checks all tokens", () => {
+  assert.equal(PALETTE_TABS[0], "all");
+  assert.equal(stepPaletteTab("all", 1), "sessions");
+  assert.equal(stepPaletteTab("all", -1), "pages");
+  assert.equal(stepPaletteTab("pages", 1), "all");
+  assert.equal(matchesPaletteTokens("OpenProgram SDK · Personal", "sdk personal"), true);
+  assert.equal(matchesPaletteTokens("OpenProgram SDK · Personal", "sdk missing"), false);
+});
+
+test("splitHighlightTokens highlights multi-token matches case-insensitively", () => {
+  assert.deepEqual(splitHighlightTokens("OpenProgram SDK 架构", ""), [
+    { text: "OpenProgram SDK 架构", match: false },
+  ]);
+  assert.deepEqual(splitHighlightTokens("OpenProgram SDK 架构", "sdk openprogram"), [
+    { text: "OpenProgram", match: true },
+    { text: " ", match: false },
+    { text: "SDK", match: true },
+    { text: " 架构", match: false },
+  ]);
+  assert.deepEqual(splitHighlightTokens("file.ts (v2)", "file.ts (v2)"), [
+    { text: "file.ts", match: true },
+    { text: " ", match: false },
+    { text: "(v2)", match: true },
+  ]);
+  assert.deepEqual(splitHighlightTokens("fileXts", "file.ts"), [
+    { text: "fileXts", match: false },
+  ]);
+});
+
+test("shortenHomePath compacts user home prefixes", () => {
+  assert.equal(shortenHomePath("/Users/fzkuji/Projects/OpenProgram"), "~/Projects/OpenProgram");
+  assert.equal(shortenHomePath("/home/alice/work"), "~/work");
+  assert.equal(shortenHomePath("C:\\Users\\alice\\work"), "~\\work");
+  assert.equal(shortenHomePath("/opt/shared"), "/opt/shared");
+  assert.equal(shortenHomePath(null), "");
+});
+
+test("sessionStatusTone prioritizes running, needs_input, failed, unread", () => {
+  assert.equal(sessionStatusTone({ status: "needs_input", unread: true }, true), "working");
+  assert.equal(sessionStatusTone({ status: "needs_input", unread: true }, false), "needs_input");
+  assert.equal(sessionStatusTone({ status: "failed", unread: true }, false), "failed");
+  assert.equal(sessionStatusTone({ status: "done", unread: true }, false), "unread");
+  assert.equal(sessionStatusTone({ status: "done", unread: false }, false), null);
 });

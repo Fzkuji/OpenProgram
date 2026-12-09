@@ -10,8 +10,8 @@ The entry for a research project. Its tasks are declared as data in `registry.py
 | Effects | A task run copies its missing artifacts from `templates/` and never overwrites them; `status` writes nothing. For each task run it writes a run record to `drafts/auto_research/<timestamp>/` and the latest result to `drafts/auto_research/state.json`, keyed by task, or by task and section, with its inputs and the commit it ran at. `status` only reads them. It runs each gate once, and skips gates that read an input (the plan card) or the network (the code release). A task whose artifacts are missing or still the template, and that never ran, reads `not_started` and is not judged. It never edits the paper. |
 | Model calls | None of its own. Workers are plain code that fill every argument of the child workflow, and model calls happen only inside the child. citation_check runs with `investigate=off`, which makes no model calls. field_survey runs research_survey, whose roles make 50 to 90 calls for a field. idea_generation makes three calls (ideator, assessor, and a judge that referees every pair of ideas for an Elo ranking) and searches the public APIs of arXiv, Semantic Scholar and OpenAlex. paper_review makes one reviewer call, on `reviewer_model` when one is named. figures makes none and runs the paper's plotting scripts. The code_release gate reads GitHub's public API (`GH_TOKEN` raises the rate limit). |
 | Failure and cancellation | A failed gate is `BLOCKED`, not an exception. Workflow errors propagate. Rerunning is safe. |
-| Tests | `tests/test_workflow.py`: the registry, every gate, independent tasks, the argument hand-off, the status view with last runs and the run record. `tests/test_trail.py`: the run record. `tests/<task>/`: each task workflow's own suite (`citations`, `figures`, `ideas`, `review`, `revision`, `survey`). |
-| Usage | `openprogram programs run auto_research -a paper_dir=<repo> -a task=paper_check -a section="Workflow Evolution (RQ2)"` |
+| Tests | `tests/test_workflow.py`: the registry, every gate, independent tasks, the argument hand-off, the status view with last runs and the run record. `tests/test_cli.py`: the `openprogram.App` CLI schema, command execution, and stdio MCP server. `tests/test_trail.py`: the run record. `tests/<task>/`: each task workflow's own suite (`citations`, `figures`, `ideas`, `review`, `revision`, `survey`). |
+| Usage | OpenProgram entry: `openprogram programs run auto_research -a paper_dir=<repo> -a task=paper_check -a section="Workflow Evolution (RQ2)"`<br>Standalone CLI: `python -m auto_research.cli status --paper-dir <repo>` or `python -m auto_research.cli <task> --paper-dir <repo> [--<arg> <val>]`<br>Stdio MCP: `python -m auto_research.cli serve-mcp` (or `openprogram mcp add auto_research -- python -m auto_research.cli serve-mcp`) |
 
 ## Tasks
 
@@ -125,6 +125,7 @@ Plans and claims are shown to the author in Chinese. A plan states only what the
 
 | Path | Contents |
 | --- | --- |
+| `cli.py` | Unified `openprogram.App` CLI and stdio MCP server exposing `status` and every task in `registry.py`. |
 | `workflow.py` | The entry runs the task's own gates and then its workflow. It also saves the last result and builds the status view. |
 | `registry.py` | Gates, workers and the task table. |
 | `stages.py` | The gate checks on the artifacts, and the saved state, in plain code. |

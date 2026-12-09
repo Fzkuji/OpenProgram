@@ -16,7 +16,7 @@ export function AgentTerminalTab({ tabId, terminalId, sessionId }: { tabId: stri
   const close = () => useCenterTabs.getState().closeTab(tabId);
   if (!resource) {
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-fs-sm text-muted-foreground">
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-fs-sm text-text-muted">
         <TerminalSquare size={28} aria-hidden="true" />
         <p>{text("This terminal is no longer available.", "这个终端已经不在了。")}</p>
       </div>

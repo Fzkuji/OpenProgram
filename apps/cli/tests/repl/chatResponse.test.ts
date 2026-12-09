@@ -271,4 +271,40 @@ describe('compaction frames', () => {
       'A reply is being written on this branch; try again after it ends.',
     ]);
   });
+
+  it('accumulates thinking stream events and seals duration when text starts', () => {
+    let streaming: Turn | null = null;
+    const ctx = {
+      conversationId: 'session-t',
+      setStreaming: (update: Turn | null | ((prev: Turn | null) => Turn | null)) => {
+        streaming = typeof update === 'function' ? update(streaming) : update;
+      },
+      setActivity: vi.fn(),
+    } as unknown as WsEventsCtx;
+
+    handleChatResponse(
+      { type: 'stream_event', session_id: 'session-t', event: { type: 'thinking', text: 'Step 1. ' } },
+      ctx,
+      vi.fn(),
+    );
+    handleChatResponse(
+      { type: 'stream_event', session_id: 'session-t', event: { type: 'thinking', text: 'Step 2.' } },
+      ctx,
+      vi.fn(),
+    );
+    const mid = streaming as unknown as Turn;
+    expect(mid.blocks).toHaveLength(1);
+    expect(mid.blocks?.[0]).toMatchObject({ kind: 'thinking', text: 'Step 1. Step 2.' });
+    expect((mid.blocks?.[0] as { endedAt?: number }).endedAt).toBeUndefined();
+
+    handleChatResponse(
+      { type: 'stream_event', session_id: 'session-t', event: { type: 'text', text: 'Answer' } },
+      ctx,
+      vi.fn(),
+    );
+    const done = streaming as unknown as Turn;
+    expect(done.blocks).toHaveLength(2);
+    expect((done.blocks?.[0] as { endedAt?: number }).endedAt).toEqual(expect.any(Number));
+    expect(done.blocks?.[1]).toEqual({ kind: 'text', text: 'Answer' });
+  });
 });
