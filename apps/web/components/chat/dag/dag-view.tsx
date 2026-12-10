@@ -253,6 +253,7 @@ export function DagView({ visible }: { visible: boolean }) {
     measure();
     return ()=>{ live=false; ro.disconnect(); mo.disconnect(); };
   },[visible]);
+  const wasVisibleRef = useRef(false);
   useEffect(()=>{
     const send=()=>{
       const sock=getSocket();
@@ -264,6 +265,22 @@ export function DagView({ visible }: { visible: boolean }) {
         if(conv)conv.graph=[];
       }
     };
+    if(!visible){
+      if(sessionId){
+        renderHistoryGraph([],null);
+        const conv=runtimeState.conversations[sessionId];
+        if(conv)conv.graph=[];
+      }
+      if(wasVisibleRef.current){
+        wasVisibleRef.current=false;
+        const sock=getSocket();
+        if(sessionId && sock?.readyState===WebSocket.OPEN){
+          sock.send(JSON.stringify({action:"list_branches",session_id:sessionId,graph_visible:false,include_graph:false}));
+        }
+      }
+      return;
+    }
+    wasVisibleRef.current=true;
     let stopped=false;
     const connected=()=>queueMicrotask(()=>{if(!stopped)send();});
     window.addEventListener("op:browser-connection",connected);
@@ -271,8 +288,8 @@ export function DagView({ visible }: { visible: boolean }) {
     return ()=>{
       stopped=true;window.removeEventListener("op:browser-connection",connected);
       const sock=getSocket();
-      if(visible && sessionId && sock?.readyState===WebSocket.OPEN){
-        sock.send(JSON.stringify({action:"list_branches",session_id:sessionId,graph_visible:false}));
+      if(sessionId && sock?.readyState===WebSocket.OPEN){
+        sock.send(JSON.stringify({action:"list_branches",session_id:sessionId,graph_visible:false,include_graph:false}));
         renderHistoryGraph([],null);
         const conv=runtimeState.conversations[sessionId];if(conv)conv.graph=[];
       }

@@ -42,6 +42,6 @@ See ``docs/reference/design/cli/slash-commands.html`` for the full design.
 - **`terminal_setup.py`** — ``/terminal-setup [apply] [TERMINAL]``: Shift+Enter for the terminal OpenProgram runs in
 - **`usage_report.py`** — ``/usage [DAYS]``: where the tokens went, from the usage ledger
 - **`vim_mode.py`** — ``/vim [on|off]``: Vim keybindings for the prompt input
-- **`workflow_prompts.py`** — Built-ins that become a model turn: ``/security-review`` and ``/commit-push-pr``
+- **`workflow_prompts.py`** — Built-ins that become a model turn: ``/security-review``, ``/commit-push-pr``, and ``/deep-research``
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

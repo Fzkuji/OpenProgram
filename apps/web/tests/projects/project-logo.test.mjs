@@ -25,6 +25,10 @@ const { createElement: h, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { ProjectIcon } = await import('../../components/projects/project-icon.tsx');
 const { ProjectEditor } = await import('../../components/sidebar/projects/project-editor.tsx');
+const {
+  useProjectLogoCapabilities,
+  resetProjectLogoCapabilitiesCacheForTest,
+} = await import('../../lib/projects/project-logo.ts');
 
 test('ProjectIcon renders img when logoUrl is valid and falls back on error', async () => {
   const host = document.createElement('div');
@@ -131,5 +135,55 @@ test('ProjectEditor generates and deletes AI flat logo when image model is avail
     host.remove();
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test('useProjectLogoCapabilities coalesces concurrent mounts into a single request', async () => {
+  resetProjectLogoCapabilitiesCacheForTest();
+  let capabilityCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url) === '/api/projects/logo-capabilities') {
+      capabilityCalls += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          available: true,
+          default_model: 'openai/gpt-image-1',
+          models: [{ id: 'openai/gpt-image-1', name: 'GPT Image 1 · OpenAI' }],
+          auto_generate: true,
+          generating: [],
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  function Consumer({ label }) {
+    const { capabilities } = useProjectLogoCapabilities();
+    return h('span', { 'data-label': label }, capabilities.default_model || 'none');
+  }
+
+  try {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(h('div', null, h(Consumer, { label: 'a' }), h(Consumer, { label: 'b' }), h(Consumer, { label: 'c' })));
+    });
+    await act(async () => {});
+
+    assert.equal(capabilityCalls, 1);
+    assert.deepEqual([...host.querySelectorAll('span')].map((s) => s.textContent), [
+      'openai/gpt-image-1',
+      'openai/gpt-image-1',
+      'openai/gpt-image-1',
+    ]);
+
+    await act(async () => root.unmount());
+    host.remove();
+  } finally {
+    globalThis.fetch = origFetch;
+    resetProjectLogoCapabilitiesCacheForTest();
   }
 });

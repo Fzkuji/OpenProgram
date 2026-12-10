@@ -92,6 +92,15 @@ rm -rf "$web_dir/public/document-assets/office"
     rm -rf "$source_dir"
     if test -n "$incremental" && test -d "$next_build_dir/cache"; then
       find "$next_build_dir" -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} +
+      max_webpack_cache_mb="${OPENPROGRAM_MAX_WEBPACK_CACHE_MB:-1024}"
+      webpack_cache_dir="$next_build_dir/cache/webpack"
+      if test -d "$webpack_cache_dir"; then
+        webpack_cache_kb="$(du -sk "$webpack_cache_dir" 2>/dev/null | awk '{print $1}')"
+        if test -n "$webpack_cache_kb" && test "$webpack_cache_kb" -gt $((max_webpack_cache_mb * 1024)); then
+          printf 'pruning oversized Next.js webpack cache (%d MB > %d MB)\n' "$((webpack_cache_kb / 1024))" "$max_webpack_cache_mb"
+          rm -rf "$webpack_cache_dir"
+        fi
+      fi
     else
       rm -rf "$next_build_dir"
     fi

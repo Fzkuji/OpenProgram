@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from pathlib import Path
 from typing import Iterable
 
 
@@ -149,3 +150,53 @@ def strip_markers(text: str) -> str:
     for match in reversed(_marker_matches(text)):
         text = text[:match.start()] + text[match.end():]
     return text
+
+
+_IMAGE_EXTS = frozenset({
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "avif",
+})
+
+
+def _is_uploaded_image_marker(match: re.Match, path: str, preview_path: str | None) -> bool:
+    """Whether ``match`` points to an uploaded image already passed as media."""
+    ext = (match.group(2) or "").strip().lower()
+    if ext not in _IMAGE_EXTS:
+        ext = ext_of(match.group(1))
+    if ext not in _IMAGE_EXTS:
+        return False
+    return preview_path is not None or "attachments" in Path(path).parts
+
+
+def format_for_outside(text: str, *, strip_images: bool = False) -> str:
+    """Rewrite OpenProgram's internal ``[attachment: ... @json ... @previewjson ...]``
+    markers into plain paths for outside harnesses, stripping uploaded image
+    markers when the images are already passed as native media/image blocks.
+    """
+    out = text or ""
+    matches = _marker_matches(out)
+    if not matches:
+        return out
+    for match in reversed(matches):
+        path = ""
+        preview_path: str | None = None
+        if match.re is JSON_MENTION_RE:
+            try:
+                decoded = json.loads(match.group(5))
+                if isinstance(decoded, str):
+                    path = decoded
+                if match.group(6) is not None:
+                    decoded_preview = json.loads(match.group(6))
+                    if isinstance(decoded_preview, str):
+                        preview_path = decoded_preview
+            except (TypeError, json.JSONDecodeError):
+                path = ""
+        else:
+            path = match.group(5).strip()
+        if path and strip_images and _is_uploaded_image_marker(match, path, preview_path):
+            replacement = ""
+        else:
+            replacement = path or match.group(1).strip()
+        out = out[:match.start()] + replacement + out[match.end():]
+    out = re.sub(r"[ \t]+\n", "\n", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()

@@ -26,7 +26,11 @@ const http = require("http");
 const https = require("https");
 const path = require("path");
 const { Buffer } = require("buffer");
-const { resolveAuthenticatedStartUrl, ownerAuthTokenFromStartUrl } = require("./main/worker/worker-start-url");
+const {
+  resolveAuthenticatedStartUrl,
+  resolveDirectAuthenticatedStartUrl,
+  ownerAuthTokenFromStartUrl,
+} = require("./main/worker/worker-start-url");
 const webPort = require("./main/worker/web-port");
 const { createSelfUpdateReopen, registerReopenIpc } = require("./main/self-update/self-update-reopen");
 const { registerUiVerificationIpc } = require("./main/self-update/self-update-ui");
@@ -46,6 +50,7 @@ const {
   desktopUpdateFetch,
   parseUpgradeOutcome,
 } = require("./main/self-update/update-service");
+const { startUpdateDownloadBridge } = require("./main/self-update/download-bridge");
 const { readRunningBuild, versionRelease } = require("./main/self-update/running-build");
 const { shellSwap } = require("./main/self-update/app-replace");
 const { DesktopAttentionService } = require("./main/windows/attention-service");
@@ -108,6 +113,10 @@ const {
   applyNativeTitleBarChrome,
   registerNativeTitleBarIpc,
 } = require("./main/windows/window-chrome");
+const {
+  zoomWindow,
+  registerWindowZoomIpc,
+} = require("./main/windows/window-zoom");
 
 const INSTANCE = loadInstance(process.resourcesPath, app.isPackaged);
 // How the shell loader started this process (apps/desktop/shell/loader.js).
@@ -283,9 +292,16 @@ function candidatePython(versionId) {
 
 const PROGRESS_LINE_PREFIX = "OPENPROGRAM_PROGRESS ";
 
-function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null) {
+async function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null) {
+  const bridge = extraArgs.includes("--apply-held")
+    ? null
+    : await startUpdateDownloadBridge({ fetchImpl: desktopUpdateFetch }).catch(() => null);
   const env = { ...process.env, ...webPort.workerPortEnv(WEB_PORT_CHOICE), ...launch.env };
   env.OPENPROGRAM_DESKTOP_MANAGED_UPDATES = "1";
+  if (bridge) {
+    env.OPENPROGRAM_UPDATE_BRIDGE_URL = bridge.url;
+    env.OPENPROGRAM_UPDATE_BRIDGE_TOKEN = bridge.token;
+  }
   // The worker lists this App among the version store's users, so the last
   // uninstaller knows whether the store is still needed; the updater also
   // stages a newer App shell beside this App, which it names with its version.
@@ -298,6 +314,12 @@ function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null) {
   // Preview takes every publish (latest.json); Stable only releases.
   if (updateChannel === "preview") env.OPENPROGRAM_UPDATE_POINTER = "latest";
   else delete env.OPENPROGRAM_UPDATE_POINTER;
+  let closed = false;
+  const closeBridge = () => {
+    if (closed) return;
+    closed = true;
+    void bridge?.close();
+  };
   return new Promise((resolve, reject) => {
     let output = "";
     // Only the tail of stderr is kept: its last line says why an update stopped.
@@ -327,8 +349,12 @@ function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null) {
       stderrBuffer = lines.pop() ?? "";
       for (const line of lines) handleStderrLine(line);
     });
-    child.on("error", reject);
+    child.on("error", (error) => {
+      closeBridge();
+      reject(error);
+    });
     child.on("close", (code) => {
+      closeBridge();
       if (stderrBuffer) handleStderrLine(stderrBuffer);
       const outcome = parseUpgradeOutcome(output, code, errorOutput);
       // Whether the updater got as far as reporting: a JSON line of its own.
@@ -925,7 +951,12 @@ function followMovedWebPort() {
 // they quit it; ask far less often than the startup probe.
 const PORT_HELD_INTERVAL_MS = 5_000;
 
-function authenticatedStartUrl(notePortHeld) {
+function stateDirForEnv(env = process.env) {
+  const explicit = (env.OPENPROGRAM_STATE_DIR || "").trim();
+  return explicit || webPort.stateDirectory(env);
+}
+
+async function authenticatedStartUrl(notePortHeld) {
   if (shellContext) {
     let launch;
     try {
@@ -933,15 +964,25 @@ function authenticatedStartUrl(notePortHeld) {
     } catch {
       return null;
     }
-    return resolveAuthenticatedStartUrl(START_URL, { ...process.env, ...launch.env }, [
+    const env = { ...process.env, ...launch.env };
+    const direct = await resolveDirectAuthenticatedStartUrl(START_URL, stateDirForEnv(env));
+    if (direct) return direct;
+    return resolveAuthenticatedStartUrl(START_URL, env, [
       { command: launch.authCommand, args: launch.authArgs },
     ], notePortHeld);
   }
-  if (!app.isPackaged) return resolveAuthenticatedStartUrl(START_URL, process.env, undefined, notePortHeld);
+  if (!app.isPackaged) {
+    const direct = await resolveDirectAuthenticatedStartUrl(START_URL, stateDirForEnv(process.env));
+    if (direct) return direct;
+    return resolveAuthenticatedStartUrl(START_URL, process.env, undefined, notePortHeld);
+  }
   const launch = INSTANCE.development
     ? resolveInstanceWorker(INSTANCE)
     : resolvePackagedWorker(process.resourcesPath, app.getVersion());
-  return resolveAuthenticatedStartUrl(START_URL, { ...process.env, ...launch.env }, [
+  const env = { ...process.env, ...launch.env };
+  const direct = await resolveDirectAuthenticatedStartUrl(START_URL, stateDirForEnv(env));
+  if (direct) return direct;
+  return resolveAuthenticatedStartUrl(START_URL, env, [
     {
       command: launch.authCommand || launch.command,
       args: ["-I", "-B", "-m", "openprogram"],
@@ -1317,6 +1358,7 @@ const tabTransfers = makeTransferCoordinator();
 // Other applications' windows inside tabs; made once the app is ready.
 let embeddedWindows = null;
 let screenshots = null;
+let quickEntry = null;
 let appQuitting = false;
 
 function contextForSender(event) {
@@ -2335,6 +2377,14 @@ function applicationMenu(settingsItem) {
   };
 }
 
+function applyWindowZoom(ctx, action) {
+  return zoomWindow(ctx, action, {
+    platform: process.platform,
+    getChrome: () => currentChrome,
+    applyChrome: applyNativeTitleBarChrome,
+  });
+}
+
 function buildMenu() {
   const isMac = process.platform === "darwin";
   const send = (channel) => () => {
@@ -2364,6 +2414,7 @@ function buildMenu() {
       label: "File",
       submenu: [
         { label: "New Chat", accelerator: keys("app.newChat"), click: shortcut({ action: "new-chat" }) },
+        { label: "Quick Entry", accelerator: keys("app.quickEntry"), click: () => { void quickEntry?.toggle(); } },
         { label: "New Tab", accelerator: keys("tabs.new"), click: send("menu:new-tab") },
         // Close Tab goes to the renderer; window close is Cmd+Shift+W.
         { label: "Close Tab", accelerator: keys("tabs.close"), click: send("menu:close-tab") },
@@ -2388,9 +2439,10 @@ function buildMenu() {
         { label: "Force Reload", accelerator: keys("app.forceReload"), click: send("menu:force-reload") },
         { role: "toggleDevTools" },
         { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
+        { label: "Actual Size", accelerator: "CmdOrCtrl+0", click: () => applyWindowZoom(focusedContext(), "reset") },
+        { label: "Zoom In", accelerator: "CmdOrCtrl+Plus", click: () => applyWindowZoom(focusedContext(), "in") },
+        { label: "Zoom In", accelerator: "CmdOrCtrl+=", visible: false, acceleratorWorksWhenHidden: true, click: () => applyWindowZoom(focusedContext(), "in") },
+        { label: "Zoom Out", accelerator: "CmdOrCtrl+-", click: () => applyWindowZoom(focusedContext(), "out") },
         { type: "separator" },
         { role: "togglefullscreen" },
       ],
@@ -2528,6 +2580,9 @@ async function createWindow(options = {}) {
     applyRestoredChrome(win, state);
   }
   const ctx = makeWindowContext(windowId, win);
+  win.webContents.on("zoom-changed", (_event, direction) => {
+    applyWindowZoom(ctx, direction === "in" ? "in" : "out");
+  });
   if (windowId === "main") {
     win.webContents.once("did-finish-load", () => {
       startupTiming.mark("first-load");
@@ -2848,10 +2903,25 @@ const registerMainWindow = () => registerSingleMainWindow({
         || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
     });
     screenshots.registerShortcut(keybindings.accelerator("app.screenshot"));
+    quickEntry = require("./main/windows/quick-entry").createQuickEntry({
+      app,
+      BrowserWindow,
+      ipcMain,
+      globalShortcut: require("electron").globalShortcut,
+      screen: require("electron").screen,
+      path,
+      uiOrigin: overlayUiOrigin,
+      ownsPage,
+      targetWindow: () => focusedContext()?.win
+        || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
+      ensureMainWindow: () => ensureMainWindow(),
+    });
+    quickEntry.registerShortcut(keybindings.accelerator("app.quickEntry"));
     // A changed shortcut rebuilds the menu and moves the system-wide key.
     keybindings.onChange(() => {
       buildMenu();
       screenshots?.registerShortcut(keybindings.accelerator("app.screenshot"));
+      quickEntry?.registerShortcut(keybindings.accelerator("app.quickEntry"));
       workerTray?.render?.();
     });
     embeddedWindows = require("./main/windows/embedded-windows").createEmbeddedWindows({
@@ -2868,6 +2938,13 @@ const registerMainWindow = () => registerSingleMainWindow({
       },
     });
     registerNativeTitleBarIpc({ ipcMain, BrowserWindow, platform: process.platform, getChrome: () => currentChrome });
+    registerWindowZoomIpc({
+      ipcMain,
+      BrowserWindow,
+      platform: process.platform,
+      getChrome: () => currentChrome,
+      applyChrome: applyNativeTitleBarChrome,
+    });
     ipcMain.on("theme:trace", (event, payload) => {
       // Only the app document can write diagnostics, not embedded websites.
       if (!BrowserWindow.getAllWindows().some((win) => !win.isDestroyed() && win.webContents === event.sender)) return;

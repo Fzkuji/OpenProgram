@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Box, ExternalLink, Globe, Monitor, PictureInPicture2, Server, TerminalSquare, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AppWindow, Box, ExternalLink, Globe, Monitor, PictureInPicture2, Server, TerminalSquare, X } from "lucide-react";
 import { SectionHeader } from "@/components/sidebar/sessions/section-header";
+import { applicationRows, type ApplicationRow } from "@/components/applications/application-rows";
+import { ExportDialog, exportable } from "@/components/applications/export-dialog";
+import { useFolderPicker } from "@/components/ui/folder-picker";
+import { getApplicationList, useApplicationList, refreshApplications } from "@/lib/net/application-list";
 import { useWebTabPip } from "@/lib/browser/web-tab/web-tab-pip-store";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import {
@@ -183,6 +187,37 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pipTabId, activeTabId, active]);
   useEffect(() => { pruneWebResourceThumbnails(new Set(tabs.map(item => item.id))); }, [tabs]);
+  const [exportingApp, setExportingApp] = useState<ApplicationRow | null>(null);
+  const { pickFolder, folderPickerDialog } = useFolderPicker();
+  const { locale } = useTranslation();
+  const hasApplicationRow = rows.some(row => row.source === "application" && Boolean(row.applicationId));
+  const appList = useApplicationList(hasApplicationRow);
+  const exportableApps = useMemo(() => {
+    const map = new Map<string, ApplicationRow>();
+    if (!hasApplicationRow) return map;
+    const listed = Array.isArray(appList?.applications) ? appList.applications : [];
+    const builtin = Array.isArray(appList?.builtin) ? appList.builtin : [];
+    for (const appRow of applicationRows(listed, builtin, locale === "zh")) {
+      if (exportable(appRow)) map.set(appRow.id, appRow);
+    }
+    return map;
+  }, [hasApplicationRow, appList?.applications, appList?.builtin, locale]);
+  const installApplicationById = async (applicationId: string) => {
+    const cached = exportableApps.get(applicationId);
+    if (cached) {
+      setExportingApp(cached);
+      return;
+    }
+    try {
+      const listed = await refreshApplications({ fresh: true });
+      const builtin = getApplicationList().builtin;
+      const match = applicationRows(Array.isArray(listed) ? listed : [], Array.isArray(builtin) ? builtin : [], locale === "zh")
+        .find(item => item.id === applicationId);
+      if (match && exportable(match)) setExportingApp(match);
+    } catch {
+      /* server unreachable */
+    }
+  };
   const shotTime = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const statusName = (row: SessionResource) => {
     const pageRow = row.kind === "web" || row.source === "browser" || row.source === "web";
@@ -264,6 +299,18 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
                   : <Icon size={16} aria-hidden="true" />}<span><strong>{title}</strong>
               <small>{subtitle}</small></span></button>
             {operating && <span className={styles.dot} aria-hidden="true" />}
+            {row.source === "application" && row.applicationId && (exportableApps.has(row.applicationId) || !appList?.loaded) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`${text("Install as Desktop App", "安装为桌面应用")}: ${title}`}
+                title={text("Install as Desktop App", "安装为桌面应用")}
+                onClick={() => void installApplicationById(row.applicationId!)}
+              >
+                <AppWindow size={14} aria-hidden="true" />
+              </Button>
+            )}
             {tab && <Button type="button" variant="ghost" size="icon-xs"
               aria-label={`${text("Preview in conversation", "在会话中预览")}: ${title}`}
               title={text("Preview in conversation", "在会话中预览")} onClick={() => {
@@ -310,7 +357,14 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
         resource={terminals[selected.sourceId]} sessionId={sessionId} active={active} onHide={() => setSelected(null)} />}
     {selected?.source === "application" && selected.applicationInstanceId
       && rows.some(row => row.id === selected.id && row.applicationDigest === selected.applicationDigest)
-      && <ApplicationResourceView resource={selected} onHide={() => setSelected(null)} />}
+      && <ApplicationResourceView
+        resource={selected}
+        exportableRow={selected.applicationId
+          ? (exportableApps.get(selected.applicationId) ?? (appList?.loaded ? null : undefined))
+          : null}
+        onInstall={setExportingApp}
+        onHide={() => setSelected(null)}
+      />}
     {selected?.source === "process" && programs.detail?.process.id === selected.sourceId &&
       <BackgroundTerminalView key={selected.sourceId} process={programs.detail.process} output={programs.detail.output}
         onHide={() => setSelected(null)}
@@ -320,5 +374,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
       <strong>{selected.title}</strong><p>{names[selected.kind] || selected.kind} · {statusName(rows.find(row => row.id === selected.id) || selected)}</p>
       <p>{selected.target}</p>
     </div>}
+    <ExportDialog row={exportingApp} onClose={() => setExportingApp(null)} pickFolder={pickFolder} />
+    {folderPickerDialog}
   </section>;
 }

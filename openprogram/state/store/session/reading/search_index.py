@@ -553,8 +553,8 @@ class SessionSearchIndex:
 async def run_search_index_backfill_loop(
     stop_event: asyncio.Event,
     *,
-    initial_delay_s: float = 15.0,
-    batch_size: int = 25,
+    initial_delay_s: float = 20.0,
+    batch_size: int = 5,
     idle_interval_s: float = 300.0,
 ) -> None:
     """Background loop that backfills older sessions into FTS5 without blocking."""
@@ -589,7 +589,7 @@ async def run_search_index_backfill_loop(
             _log.debug("search index backfill failed", exc_info=True)
             remaining = 0
 
-        pause = 0.05 if remaining > 0 else idle_interval_s
+        pause = 1.0 if remaining > 0 else idle_interval_s
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=pause)
             break

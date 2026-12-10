@@ -23,6 +23,7 @@ import { refreshFunctionsList } from "@/lib/abilities/functions-actions";
 import { useChanged } from "@/lib/net/ws/changes";
 import { usePendingInbox } from "@/lib/agents/pending-inbox";
 import { prefetchPage, prefetchPagesWhenIdle, type PrefetchPage } from "@/lib/abilities/page-prefetch";
+import { onStartupReady } from "@/lib/net/startup-ready";
 import {
   sidebarNavActionClass,
   sidebarNavIconClass,
@@ -59,6 +60,7 @@ function SidebarNavLink({
   return (
     <Link
       href={href}
+      prefetch={false}
       className={
         sidebarNavItemClass +
         " rail-row" +
@@ -135,8 +137,18 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ active, abilityHref }: {
   // comes back, since a frame sent while it was down is lost.
   useChanged("programs", () => refreshFunctionsList());
 
-  // Every page's first reads and code, once, when the app is idle after start.
-  useEffect(() => prefetchPagesWhenIdle(), []);
+  // Wait until startup's live session list arrives (or fallback timer) so
+  // background page reads don't compete with initial sidebar + chat loading.
+  useEffect(() => {
+    let stopPrefetch: (() => void) | null = null;
+    const cancelWait = onStartupReady(() => {
+      stopPrefetch = prefetchPagesWhenIdle();
+    });
+    return () => {
+      cancelWait();
+      stopPrefetch?.();
+    };
+  }, []);
 
   function doRefresh() {
     if (refreshing) return;

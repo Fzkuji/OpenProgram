@@ -256,6 +256,9 @@ done
 if [[ -d "$kit/Replacements/TelegramCore" ]]; then
   rsync -a "$kit/Replacements/TelegramCore/" "$out/TelegramCore/"
 fi
+if [[ -f "$kit/Patches/Modules/TelegramCore.patch" ]]; then
+  patch -p1 -s --no-backup-if-mismatch -d "$out/TelegramCore" -i "$kit/Patches/Modules/TelegramCore.patch"
+fi
 
 # Every other module, by Telegram's own BUILD files.
 python3 "$here/scripts/vendor_telegram_modules.py" "$src/.."

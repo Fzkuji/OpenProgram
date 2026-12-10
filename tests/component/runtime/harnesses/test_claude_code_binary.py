@@ -151,3 +151,17 @@ def test_on_windows_the_program_npms_sh_shim_runs_is_found(tmp_path, monkeypatch
     (npm / "claude").write_text('#!/bin/sh\nbasedir=$(dirname "$0")\n'
                                 'exec "$basedir/node_modules/@anthropic-ai/claude-code/bin/claude.exe"   "$@"\n')
     assert [os.path.normpath(p) for p in client.installs()] == [os.path.normpath(str(exe))]
+
+
+def test_on_windows_msix_claude_desktop_binaries_are_found(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.models.gateway.agents import desktop_dirs
+
+    _home, _roaming, local = _windows(monkeypatch, tmp_path)
+    monkeypatch.setattr(desktop_dirs, "sys", SimpleNamespace(platform="win32"))
+    msix_exe = _program(
+        local / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming" / "Claude"
+        / "claude-code" / "2.1.400" / "claude.exe"
+    )
+    assert client.app_binaries() == [msix_exe]
+    assert client.installs() == [str(msix_exe)]

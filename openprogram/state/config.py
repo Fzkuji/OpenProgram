@@ -39,7 +39,7 @@ def _document(path, raw: bytes | None) -> dict[str, Any]:
 
 _CONFIG_SETTLE_NS = 1_000_000_000
 _config_cache_lock = threading.Lock()
-_config_cache: tuple[Path, tuple, int, bytes | None, dict[str, Any]] | None = None
+_config_cache: tuple[Path, tuple, int, bytes | None, dict[str, Any], bytes | None] | None = None
 
 
 def clear_config_cache() -> None:
@@ -49,8 +49,23 @@ def clear_config_cache() -> None:
         _config_cache = None
 
 
-def read_config() -> dict[str, Any]:
-    """The whole config file as a dict, or ``{}`` if it is missing."""
+def _serialized_dict_bytes(raw: bytes | None, doc: dict[str, Any]) -> bytes | None:
+    """UTF-8 JSON bytes matching ``doc`` for fast fresh-dict decoding on cache hits."""
+    if raw is not None:
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            parsed = None
+        if parsed == doc:
+            return raw
+    try:
+        return json.dumps(doc).encode("utf-8")
+    except (TypeError, ValueError):
+        return None
+
+
+def _read_config_cached() -> tuple[dict[str, Any], bytes | None]:
+    """Return the shared cached config dict and its JSON bytes (do not mutate!)."""
     global _config_cache
     path = get_config_path()
     from openprogram.host._platform.filesystem import retry_sharing_violation
@@ -71,7 +86,7 @@ def read_config() -> dict[str, Any]:
             and held[1] == identity
             and st.st_mtime_ns + _CONFIG_SETTLE_NS < held[2]
         ):
-            return copy.deepcopy(held[4])
+            return held[4], held[5]
 
     if st is None:
         raw = None
@@ -85,19 +100,29 @@ def read_config() -> dict[str, Any]:
     with _config_cache_lock:
         held = _config_cache
         if held is not None and held[0] == path and raw is not None and held[3] == raw:
-            _config_cache = (path, identity, read_at, raw, held[4])
-            return copy.deepcopy(held[4])
+            _config_cache = (path, identity, read_at, raw, held[4], held[5])
+            return held[4], held[5]
 
     doc = _document(path, raw)
+    serialized = _serialized_dict_bytes(raw, doc)
     if raw is not None:
         with _config_cache_lock:
-            _config_cache = (path, identity, read_at, raw, doc)
+            _config_cache = (path, identity, read_at, raw, doc, serialized)
+    return doc, serialized
+
+
+def read_config() -> dict[str, Any]:
+    """The whole config file as a dict, or ``{}`` if it is missing."""
+    doc, serialized = _read_config_cached()
+    if serialized is not None:
+        return json.loads(serialized)
     return copy.deepcopy(doc)
 
 
 def read_config_value(key: str) -> Any:
     """One top-level value of the config file, a copy the caller may change."""
-    return read_config().get(key)
+    doc, _ = _read_config_cached()
+    return copy.deepcopy(doc.get(key))
 
 
 def read_config_with_revision() -> tuple[dict[str, Any], str]:

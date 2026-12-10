@@ -115,20 +115,23 @@ def remove_secret_values(value: Any) -> Any:
     return value
 
 
-def remove_secrets(session: Any) -> Any:
+def remove_secrets(session: Any, *, start: int = 0) -> Any:
     """Redact credentials in a parsed session, in place.
 
     Covers the title, every user message, reply and thinking text, and
-    each tool call's arguments and result. A turn keeps the fingerprint
-    of its text as read, so whether a source grew or was rewound is
-    judged on the transcript itself; the reply digest is taken after
-    redaction, so a turn written with a secret in it is rewritten clean.
+    each tool call's arguments and result. When ``start`` is non-zero,
+    earlier turns are skipped so live appends avoid re-scanning unchanged
+    history. A turn keeps the fingerprint of its text as read, so whether
+    a source grew or was rewound is judged on the transcript itself; the
+    reply digest is taken after redaction, so a turn written with a secret
+    in it is rewritten clean.
     """
     from openprogram.state.authority import unwrap_owner_input
     from .model import ToolBlock
     from .timeparse import fallback_title
 
-    for turn in session.turns:
+    offset = max(0, start)
+    for turn in session.turns[offset:]:
         turn.source_fingerprint = turn.fingerprint()
         # A message OpenProgram once sent in its speaker envelope shows as typed.
         turn.user_text = remove_secret_values(unwrap_owner_input(turn.user_text))
@@ -141,7 +144,10 @@ def remove_secrets(session: Any) -> Any:
                 block["text"] = remove_secret_values(block["text"])
     title = session.title or ""
     if title.lstrip().startswith(ENVELOPE_TITLE) and session.turns:
-        title = fallback_title(session.turns[0].user_text)  # named after an envelope
+        first_text = session.turns[0].user_text
+        if offset > 0:
+            first_text = remove_secret_values(unwrap_owner_input(first_text))
+        title = fallback_title(first_text)  # named after an envelope
     session.title = remove_secret_values(title)
     return session
 

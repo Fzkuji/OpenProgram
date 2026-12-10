@@ -9,7 +9,7 @@ import { BuiltinAgentLanguage } from "@/lib/agents/agents-query";
 import { PageShell } from "./page-shell";
 import { Sidebar } from "./sidebar/sidebar";
 import { RightSidebar } from "./right-sidebar/right-sidebar";
-import { useTouchPhone } from "@/lib/layout/phone";
+import { usePhoneViewport, useTouchPhone } from "@/lib/layout/phone";
 import { useHoldsOwnConversation } from "./applications/application-conversation";
 import { ControlTips } from "./control-tips";
 import { CenterTabStrip } from "./center-tabs/strip/center-tab-strip";
@@ -30,9 +30,9 @@ import {
   setDesktopSplitLayoutAvailable,
 } from "@/lib/desktop/desktop-bridge";
 import { ToastHost } from "./ui/toast-host";
+import { ZoomIndicator } from "./ui/zoom-indicator";
 import { ConnectionBanner } from "./ui/connection-banner";
 import { VersionNotices } from "./settings/version-notices";
-import { CommandPalette } from "./command-palette";
 import { Composer } from "./chat/composer";
 import { LegacyTopbarBridge } from "./chat/top-bar";
 import { WelcomeScreen } from "./chat/welcome/welcome-screen";
@@ -40,6 +40,9 @@ import { MessageList } from "./chat/messages/list/message-list";
 import { DagView } from "./chat/dag/dag-view";
 import { ViewControls } from "./chat/pane/view-controls";
 import { useSessionStore } from "@/lib/session-store";
+import { useRewindStore } from "@/lib/chat/rewind/rewind-store";
+import { useWebTabPip } from "@/lib/browser/web-tab/web-tab-pip-store";
+import { useCanvasOverview } from "@/lib/tabs/canvas/canvas-overview";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
 import { useTranslation } from "@/lib/i18n";
 import { isSplitLayoutAvailable } from "@/lib/tabs/canvas/split-layout";
@@ -54,6 +57,7 @@ import { enterExclusiveCoverageMode, renderHistoryGraph } from "@/lib/runtime-br
 import { initOverlayScrollbars } from "@/lib/runtime-bridge/dom/scrollbar";
 import { hostPaintsRows } from "@/lib/chat/history/message-window";
 import { profiled } from "@/lib/perf/profiled";
+import { onStartupReady } from "@/lib/net/startup-ready";
 
 /** A tab pane whose chunk is still on its way: the empty pane, no text.
  *  `preloadDeferredPanes` fetches every pane chunk once the shell has
@@ -191,6 +195,10 @@ const FirstRunPermissions = dynamic(
   () => import("./settings/devices/first-run-permissions").then((m) => m.FirstRunPermissions),
   { ssr: false },
 );
+const CommandPalette = dynamic(
+  () => import("./command-palette").then((m) => m.CommandPalette),
+  { ssr: false },
+);
 
 const LONE_PANE = { left: "0px", top: "0px", width: "100%", height: "100%" };
 
@@ -261,21 +269,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     openSession(sessionId);
   }, []);
 
-  // Background warm-up. Once AppShell has painted and the main thread is
-  // idle, prefetch every shell route and every tab pane's chunk, so a
-  // sidebar click or a new tab finds its code already loaded and the
-  // route's loading fallback (an empty page) is never seen. The built
-  // app is served from this machine, so production prefetches them all
-  // at once (about 30 small local requests); the dev server compiles each
-  // route on demand, so there they stay spaced 800ms apart, most-visited
-  // first, to keep its webpack workers free.
+  // Background warm-up. Wait until the first live sessions_list arrives
+  // (or a short fallback timeout on non-chat routes) so route prefetches and
+  // deferred pane chunks never compete with first-paint JS or WS/sidebar data
+  // over HTTP/1.1's 6-connection limit.
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const spacing = process.env.NODE_ENV === "production" ? 0 : 800;
+    const isProd = process.env.NODE_ENV === "production";
+    const batchSize = isProd ? 4 : 1;
+    const spacing = isProd ? 50 : 800;
     function warmNext(i: number) {
       if (cancelled) return;
       if (i === 0) preloadDeferredPanes();
+      let sent = 0;
       while (i < WARM_ROUTES.length) {
         const route = WARM_ROUTES[i];
         i += 1;
@@ -285,28 +292,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         } catch (error) {
           console.warn("[app-shell] route prefetch failed", route, error);
         }
-        if (spacing) {
+        sent += 1;
+        if (sent >= batchSize && i < WARM_ROUTES.length) {
           const next = i;
           timer = setTimeout(() => warmNext(next), spacing);
           return;
         }
       }
     }
-    // Wait until the browser is idle so prefetches don't compete with
-    // the initial render's JS work, but no longer than a second. Falls
-    // back to a 1s delay where requestIdleCallback isn't available (Safari).
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
     let idleId: number | null = null;
-    if (typeof win.requestIdleCallback === "function") {
-      idleId = win.requestIdleCallback(() => warmNext(0), { timeout: 1000 });
-    } else {
-      timer = setTimeout(() => warmNext(0), 1000);
-    }
+    const cancelWait = onStartupReady(() => {
+      if (cancelled) return;
+      if (typeof win.requestIdleCallback === "function") {
+        idleId = win.requestIdleCallback(() => warmNext(0), { timeout: 500 });
+      } else {
+        timer = setTimeout(() => warmNext(0), 50);
+      }
+    });
     return () => {
       cancelled = true;
+      cancelWait();
       if (timer) clearTimeout(timer);
       if (idleId != null && typeof win.cancelIdleCallback === "function") {
         win.cancelIdleCallback(idleId);
@@ -338,6 +347,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   // Mount targets for chat-page React portals rendered directly by PageShell.
   const touchPhone = useTouchPhone();
+  const phoneViewport = usePhoneViewport();
+  const [startupSettled, setStartupSettled] = useState(false);
+  useEffect(() => onStartupReady(() => setStartupSettled(true), 2500), []);
+  const hasRewindFlow = useRewindStore((s) => Boolean(s.flow));
+  const hasRewindPicker = useRewindStore((s) => Boolean(s.picker));
+  const hasWebTabPip = useWebTabPip((s) => Boolean(s.tabId || s.backgroundTabId));
+  const hasCanvasOverview = useCanvasOverview((s) => s.mode !== null);
   const [composerMount, setComposerMount] = useState<HTMLElement | null>(null);
   const [welcomeMount, setWelcomeMount] = useState<HTMLElement | null>(null);
   const [messagesMount, setMessagesMount] = useState<HTMLElement | null>(null);
@@ -638,10 +654,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <LegacyTopbarBridge />
         <ToastHost />
         <ConnectionBanner />
-        <BuiltinAgentLanguage />
-        <VersionNotices />
-        <RewindDialog />
-        <RewindPicker />
+        {startupSettled ? <BuiltinAgentLanguage /> : null}
+        {startupSettled ? <VersionNotices /> : null}
+        {hasRewindFlow ? <RewindDialog /> : null}
+        {hasRewindPicker ? <RewindPicker /> : null}
       </>
     );
   }
@@ -750,10 +766,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               })
             : null}
           <PersistentFilePanes tabs={tabs} layouts={new Map(panes.flatMap((pane, index) => pane.kind === "session" ? [] : [[pane.tabId, { className: centerPaneClassName(index), style: centerPaneStyle(index) }]]))} activeFileIds={new Set(panes.flatMap((pane) => pane.kind === "session" ? [] : tabs.find((tab) => tab.id === pane.tabId)?.kind === "file" ? [pane.tabId] : []))} />
-          {showChat ? <WebTabPip /> : null}
-          {showChat ? <AppPreviewPip /> : null}
+          {showChat && (startupSettled || hasWebTabPip) ? <WebTabPip /> : null}
+          {showChat && startupSettled ? <AppPreviewPip /> : null}
           {showChat && tabs.length === 0 ? <EmptyCenter /> : null}
-          {showChat ? <CanvasOverview /> : null}
+          {showChat && (startupSettled || hasCanvasOverview) ? <CanvasOverview /> : null}
         </div>
       </div>
       {/* Non-chat routes render their own page content via the router,
@@ -772,11 +788,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {profiled("RightSidebar", <RightSidebar />)}
       </div>
       {/* Phone only: the drawer's scrim, edge swipe and keyboard-aware height. */}
-      <PhoneShell />
+      {startupSettled || phoneViewport ? <PhoneShell /> : null}
       {composerMount && createPortal(profiled("Composer", <FocusedComposer />), composerMount)}
       {welcomeMount && createPortal(<WelcomeScreen />, welcomeMount)}
       {messagesMount && createPortal(profiled("MessageList", <MessageList paintRows={paintRows} />), messagesMount)}
-      {messagesMount && <CodeRainArrivals mount={messagesMount} />}
+      {messagesMount && startupSettled ? <CodeRainArrivals mount={messagesMount} /> : null}
       {/* Headless — keeps the legacy topbar-updater wrappers installed
          (status / branch / agent state → zustand store) now that the
          visible topbar row is gone. Must live outside the chat-route
@@ -785,13 +801,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* App-wide transient toasts — mounted at the shell so they show on
          every route (chat AND settings), not just where the TopBar is. */}
       <ToastHost />
+      {isDesktop ? <ZoomIndicator /> : null}
       <ConnectionBanner />
-      <BuiltinAgentLanguage />
-      {isDesktop ? <FirstRunPermissions /> : null}
-      <VersionNotices />
-      <RewindDialog />
-      <RewindPicker />
-      <CommandPalette />
+      {startupSettled ? <BuiltinAgentLanguage /> : null}
+      {isDesktop && startupSettled ? <FirstRunPermissions /> : null}
+      {startupSettled ? <VersionNotices /> : null}
+      {hasRewindFlow ? <RewindDialog /> : null}
+      {hasRewindPicker ? <RewindPicker /> : null}
+      {startupSettled ? <CommandPalette /> : null}
       </div>
     </div>
   );

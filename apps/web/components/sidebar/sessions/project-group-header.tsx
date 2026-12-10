@@ -102,9 +102,9 @@ export function ProjectGroupHeader({
           <span className="truncate">{machine?.name ?? machineId}</span>
         </span>
       ) : null}
-      {/* The buttons end 4px inside the row, where a chat row's ⋯ sits, so
-          both columns line up. */}
-      <div className="absolute right-[4px] top-1/2 flex -translate-y-1/2 items-center gap-[2px]">
+      {/* The buttons sit 4px inside the visible row edge, aligned with chat
+          and pinned rows' ⋯. */}
+      <div className="ui-list-item-action-slot absolute top-1/2 flex -translate-y-1/2 items-center gap-[2px]">
         <button
           type="button"
           title={newSessionTitle}

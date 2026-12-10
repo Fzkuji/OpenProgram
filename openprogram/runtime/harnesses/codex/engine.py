@@ -458,19 +458,22 @@ class CodexTurn:
         return note
 
     def _input(self, note: Optional[str]) -> list[dict]:
-        text = self.req.user_text or ""
+        from openprogram.state.attachment_markers import format_for_outside
+        from openprogram.state.authority import render_outside_input
+        image_entries: list[dict] = []
+        for attachment in self.req.attachments or []:
+            path = _image_file(attachment, self.req.session_id)
+            if path:
+                image_entries.append({"type": "localImage", "path": path})
+        raw_text = format_for_outside(self.req.user_text or "", strip_images=bool(image_entries))
         # Anyone but the local owner goes in the speaker envelope; a failure here must
         # not send their words as the owner's, so it is not caught.
-        from openprogram.state.authority import render_outside_input
-        text = render_outside_input(self.req, text)
+        text = render_outside_input(self.req, raw_text)
         entries: list[dict] = []
         if note:
             entries.append({"type": "text", "text": note})
         entries.append({"type": "text", "text": text})
-        for attachment in self.req.attachments or []:
-            path = _image_file(attachment, self.req.session_id)
-            if path:
-                entries.append({"type": "localImage", "path": path})
+        entries.extend(image_entries)
         return entries
 
     # -- the turn ---------------------------------------------------------

@@ -20,6 +20,46 @@ final class TelegramWorld {
         var name: String
         var about: String
         var user: Int64
+        var alwaysOn: Bool = false
+        var avatarKind: String?
+        var avatarShape: String?
+        var avatarColor: String?
+        var avatarFile: String?
+    }
+
+    struct AgentSnapshot {
+        let id: String
+        let alwaysOn: Bool
+        let avatarKind: String?
+        let avatarShape: String?
+        let avatarColor: String?
+        let avatarFile: String?
+    }
+
+    private static let agentSnapshotLock = NSLock()
+    private static var cachedAgentSnapshots: [Int64: AgentSnapshot] = [:]
+
+    static func agentSnapshot(userId: Int64) -> AgentSnapshot? {
+        self.agentSnapshotLock.lock()
+        defer { self.agentSnapshotLock.unlock() }
+        return self.cachedAgentSnapshots[userId]
+    }
+
+    private static func updateAgentSnapshotCache(_ agents: [Agent]) {
+        var map: [Int64: AgentSnapshot] = [:]
+        for agent in agents {
+            map[agent.user] = AgentSnapshot(
+                id: agent.id,
+                alwaysOn: agent.alwaysOn,
+                avatarKind: agent.avatarKind,
+                avatarShape: agent.avatarShape,
+                avatarColor: agent.avatarColor,
+                avatarFile: agent.avatarFile
+            )
+        }
+        self.agentSnapshotLock.lock()
+        self.cachedAgentSnapshots = map
+        self.agentSnapshotLock.unlock()
     }
 
     struct Row {
@@ -157,7 +197,11 @@ final class TelegramWorld {
     var computer: Computer?
     var projects: [Project] = []
     var chats: [String: Chat] = [:]
-    var agents: [Agent] = []
+    var agents: [Agent] = [] {
+        didSet {
+            Self.updateAgentSnapshotCache(self.agents)
+        }
+    }
     private var rawProjects: [[String: Any]]?
     private var rawSessions: [[String: Any]]?
     /// Whether the computer's agents are read: they author the messages and
@@ -485,7 +529,21 @@ final class TelegramWorld {
                     guard let id = item["id"] as? String else {
                         return nil
                     }
-                    return Agent(id: id, name: (item["name"] as? String) ?? id, about: (item["description"] as? String) ?? "", user: self.identity.user(computer: computer.id, agent: id))
+                    let alwaysOn = ((item["always_on"] as? [String: Any])?["enabled"] as? Bool)
+                        ?? (item["always_on"] as? Bool)
+                        ?? false
+                    let avatar = item["avatar"] as? [String: Any]
+                    return Agent(
+                        id: id,
+                        name: (item["name"] as? String) ?? id,
+                        about: (item["description"] as? String) ?? "",
+                        user: self.identity.user(computer: computer.id, agent: id),
+                        alwaysOn: alwaysOn,
+                        avatarKind: avatar?["kind"] as? String,
+                        avatarShape: avatar?["shape"] as? String,
+                        avatarColor: avatar?["color"] as? String,
+                        avatarFile: avatar?["file"] as? String
+                    )
                 }
             }
             self.agentsRead = true

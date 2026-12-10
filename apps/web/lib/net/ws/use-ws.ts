@@ -60,7 +60,7 @@ import { HISTORY_PROTOCOL, useSessionHistory } from "@/lib/chat/history/session-
 import { applyTranscriptUpdate, handleViewClosed, repairSessionViews } from "@/lib/runtime-bridge/session/transcript-updates";
 import { acceptRunFrame } from "@/lib/chat/decisions/run-seq";
 import { applyRunState, listedRunStates, unlistedRunning, type RunStateData } from "@/lib/chat/run/running-sessions";
-import { waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
+import { ownerAuthJustBootstrapped, waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
 import { showToast } from "@/lib/format-utils/toast";
 import { notifyDesktopSessionLoaded } from "@/lib/desktop/self-update-reopen";
@@ -1054,39 +1054,43 @@ export function useWS(): void {
       try {
         await waitForOwnerAuthBootstrap();
         if (stopped || generation !== connectGeneration) return;
-        const probe = await fetch("/api/auth/session", {
-          credentials: "same-origin",
-          cache: "no-store",
-          redirect: "error",
-        });
-        if (probe.status === 401) {
-          const recovered = await recoverOwnerAuth();
-          if (stopped || generation !== connectGeneration) return;
-          if (!recovered) {
-            updateStatus("disconnected");
-            if (mobileBridge()) {
-              // Reachable, and the credential refused: the device was
-              // revoked. The app takes the user back to pairing.
-              callMobile("signedOut");
+        // Skip the extra /api/auth/session HTTP probe when #token= or #pair=
+        // just exchanged for a cookie moments ago on initial socket connect.
+        if (!(generation === 1 && ownerAuthJustBootstrapped())) {
+          const probe = await fetch("/api/auth/session", {
+            credentials: "same-origin",
+            cache: "no-store",
+            redirect: "error",
+          });
+          if (probe.status === 401) {
+            const recovered = await recoverOwnerAuth();
+            if (stopped || generation !== connectGeneration) return;
+            if (!recovered) {
+              updateStatus("disconnected");
+              if (mobileBridge()) {
+                // Reachable, and the credential refused: the device was
+                // revoked. The app takes the user back to pairing.
+                callMobile("signedOut");
+                return;
+              }
+              if (!authNoticeShown) {
+                authNoticeShown = true;
+                // The worker mints a new owner token each time it starts. The
+                // App fetches it again; a plain browser needs a new link.
+                const inApp = typeof window.openprogramDesktop?.refreshOwnerAuth === "function";
+                showToast(inApp
+                  ? translateText(
+                    "Owner authentication expired. Reopen OpenProgram to continue.",
+                    "所有者认证已过期。请重新打开 OpenProgram 后再继续。",
+                  )
+                  : translateText(
+                    "This page isn't signed in, so it can't load providers, models or agents. Run `openprogram web` in a terminal to open it signed in (`openprogram dev open` for the development instance).",
+                    "这个页面没有登录，读不到 Provider、模型和 Agent。在终端运行 `openprogram web`，会打开已登录的页面（开发版用 `openprogram dev open`）。",
+                  ), { tone: "error", duration: 20000 });
+              }
+              if (!stopped) reconnectTimer = setTimeout(connect, 5000);
               return;
             }
-            if (!authNoticeShown) {
-              authNoticeShown = true;
-              // The worker mints a new owner token each time it starts. The
-              // App fetches it again; a plain browser needs a new link.
-              const inApp = typeof window.openprogramDesktop?.refreshOwnerAuth === "function";
-              showToast(inApp
-                ? translateText(
-                  "Owner authentication expired. Reopen OpenProgram to continue.",
-                  "所有者认证已过期。请重新打开 OpenProgram 后再继续。",
-                )
-                : translateText(
-                  "This page isn't signed in, so it can't load providers, models or agents. Run `openprogram web` in a terminal to open it signed in (`openprogram dev open` for the development instance).",
-                  "这个页面没有登录，读不到 Provider、模型和 Agent。在终端运行 `openprogram web`，会打开已登录的页面（开发版用 `openprogram dev open`）。",
-                ), { tone: "error", duration: 20000 });
-            }
-            if (!stopped) reconnectTimer = setTimeout(connect, 5000);
-            return;
           }
         }
       } catch {

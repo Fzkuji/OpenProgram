@@ -172,7 +172,8 @@ extension TelegramWorld {
     }
 
     func user(_ agent: Agent) -> Api.User {
-        return .user(.init(flags: bits(0, 1, 11, 12, 14, 15, 16), flags2: bits(16, 17), id: agent.user, accessHash: 1, firstName: agent.name, lastName: nil, username: nil, phone: nil, photo: nil, status: nil, botInfoVersion: 1, restrictionReason: nil, botInlinePlaceholder: nil, langCode: nil, emojiStatus: nil, usernames: nil, storiesMaxId: nil, color: nil, profileColor: nil, botActiveUsers: nil, botVerificationIcon: nil, sendPaidMessagesStars: nil, linkedCommunityId: nil))
+        let status: Api.UserStatus = agent.alwaysOn ? .userStatusOnline(.init(expires: Int32.max)) : .userStatusEmpty
+        return .user(.init(flags: bits(0, 1, 6, 11, 12, 14, 15, 16), flags2: bits(16, 17), id: agent.user, accessHash: 1, firstName: agent.name, lastName: nil, username: nil, phone: nil, photo: nil, status: status, botInfoVersion: 1, restrictionReason: nil, botInlinePlaceholder: nil, langCode: nil, emojiStatus: nil, usernames: nil, storiesMaxId: nil, color: nil, profileColor: nil, botActiveUsers: nil, botVerificationIcon: nil, sendPaidMessagesStars: nil, linkedCommunityId: nil))
     }
 
     var users: [Api.User] {
@@ -324,7 +325,7 @@ extension TelegramWorld {
             for (slot, file) in media.enumerated() {
                 let own = carried[slot]
                 let caption = rides && slot == 0 ? row.content : ""
-                let group: Int64? = grouped ? Int64(carried[slot - slot % 10]) : nil
+                let group: Int64? = grouped ? (Int64(carried[slot - slot % 10]) | (Int64(1) << 32)) : nil
                 result.append(Entry(id: own, text: caption + "\u{1}m" + row.files[slot].path, message: self.message(chat, side, id: own, out: out, text: caption, date: date, media: file.media, group: group), edited: { [unowned self] in
                     self.message(chat, side, id: own, out: out, text: caption, date: date, edited: true, media: file.media, group: group)
                 }))
@@ -339,6 +340,8 @@ extension TelegramWorld {
                 self.message(chat, side, id: id, out: false, text: rendered.markdown, date: date, edited: true, markdown: true, replyMarkup: rendered.replyMarkup)
             }))
         }
+        var seenIds = Set<Int32>()
+        result = result.filter { seenIds.insert($0.id).inserted }
         if result.count > 2 {
             let openingEntry = result[0]
             let tail = result.dropFirst().sorted(by: { $0.id < $1.id })

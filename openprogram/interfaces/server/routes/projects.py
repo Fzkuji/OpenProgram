@@ -16,7 +16,9 @@ from openprogram.operations.project_logo import (
     generate_missing_project_logos,
     generate_project_logo,
     generating_project_ids,
+    logo_capabilities_summary,
 )
+from openprogram.operations import project_logo as _project_logo_mod
 from openprogram.state.store.project import project_store
 
 
@@ -38,16 +40,25 @@ def register(app) -> None:
 
     @router.get("/api/projects/logo-capabilities")
     async def get_logo_capabilities():
-        models = await asyncio.to_thread(available_image_models)
-        default_model = await asyncio.to_thread(default_image_model)
-        return JSONResponse(
-            content={
+        if (
+            available_image_models is _project_logo_mod.available_image_models
+            and default_image_model is _project_logo_mod.default_image_model
+            and auto_generate_enabled is _project_logo_mod.auto_generate_enabled
+            and generating_project_ids is _project_logo_mod.generating_project_ids
+        ):
+            content = await asyncio.to_thread(logo_capabilities_summary)
+        else:
+            models = await asyncio.to_thread(available_image_models)
+            default_model = await asyncio.to_thread(default_image_model)
+            content = {
                 "available": bool(default_model),
                 "default_model": default_model,
                 "models": models,
                 "auto_generate": await asyncio.to_thread(auto_generate_enabled),
                 "generating": generating_project_ids(),
-            },
+            }
+        return JSONResponse(
+            content=content,
             headers={"Cache-Control": "no-store"},
         )
 

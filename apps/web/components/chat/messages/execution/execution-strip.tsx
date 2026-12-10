@@ -47,6 +47,7 @@ import { checkoutBranch } from "@/lib/runtime-bridge/session/conversations";
 import { loadSubAgentTranscript } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { SubAgentTranscript, subAgentKey } from "../cards/sub-agent-transcript";
 import { LlmNodeContent } from "./llm-node-content";
+import { ThinkingTranslateBar, useThinkingTranslation } from "./thinking-translate";
 import { renderMarkdown, useMarkdownReady } from "../bubbles/markdown";
 import { MessageTimestamp } from "../bubbles/message-actions";
 import { CodeRainIcon, CodeRainText, useCodeRainStyle } from "../../welcome/code-rain-style";
@@ -414,12 +415,16 @@ export function StepRow({
 /** 思考步骤：内容轻，点行内联展开。
  *  流式中（running）note 显示**最新**一行——最近在想什么；落定后显示
  *  第一行作固定摘要。展开态的全文随 delta 向下拼接生长。 */
-const ThinkingBody = memo(function ThinkingBody({ text }: { text: string }) {
+const ThinkingBody = memo(function ThinkingBody({ text, running }: { text: string; running?: boolean }) {
+  const tr = useThinkingTranslation(text, running);
   return (
-    <div
-      className="chat-text"
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }}
-    />
+    <div>
+      <ThinkingTranslateBar {...tr} />
+      <div
+        className="chat-text"
+        dangerouslySetInnerHTML={{ __html: renderMarkdown(tr.displayText) }}
+      />
+    </div>
   );
 });
 
@@ -454,7 +459,7 @@ export const ThinkingStep = memo(function ThinkingStep({ text: thinkingText, run
       note={short(plainNote(line))}
       running={running}
       copyText={thinkingText}
-      inlineBody={<ThinkingBody text={thinkingText} />}
+      inlineBody={<ThinkingBody text={thinkingText} running={running} />}
     />
   );
 });

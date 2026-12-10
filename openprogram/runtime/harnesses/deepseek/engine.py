@@ -357,12 +357,13 @@ class DshTurn:
         except Exception:  # noqa: BLE001 - the session keeps its effort
             return None
 
-    def _prompt_text(self, note: Optional[str]) -> str:
-        text = self.req.user_text or ""
+    def _prompt_text(self, note: Optional[str], *, strip_images: bool = False) -> str:
+        from openprogram.state.attachment_markers import format_for_outside
+        from openprogram.state.authority import render_outside_input
+        raw_text = format_for_outside(self.req.user_text or "", strip_images=strip_images)
         # Anyone but the local owner goes in the speaker envelope; a failure here must
         # not send their words as the owner's, so it is not caught.
-        from openprogram.state.authority import render_outside_input
-        text = render_outside_input(self.req, text)
+        text = render_outside_input(self.req, raw_text)
         return f"{note}\n\n{text}" if note else text
 
     def _prompt(self, server: AppServer, note: Optional[str]) -> list[dict]:
@@ -384,7 +385,7 @@ class DshTurn:
                                "mimeType": str(image.get("media_type") or "image/png").partition(";")[0]})
             else:
                 left += 1
-        text = self._prompt_text(note)
+        text = self._prompt_text(note, strip_images=bool(blocks))
         if left:
             # Never dropped unsaid: the agent can tell the person it did not see them.
             text += (f"\n\n[{left} attached image{'s' if left > 1 else ''} could not be passed on "

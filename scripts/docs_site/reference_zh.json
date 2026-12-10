@@ -1029,5 +1029,10 @@
   "Return timed segments instead of plain text": "返回带时间戳的分段结果而非纯文本",
   "Download a local whisper.cpp model": "下载本地 whisper.cpp 模型",
   "Model name (defaults to configured local default)": "模型名称（默认使用本地默认配置）",
-  "Delete downloaded local voice models": "删除已下载的本地语音模型"
+  "Delete downloaded local voice models": "删除已下载的本地语音模型",
+  "CLI: profiles": "实例配置",
+  "List and inspect local OpenProgram profile instances": "列出并查看本机 OpenProgram 实例配置",
+  "List all discovered profile instances": "列出本机发现的全部实例配置",
+  "Show status for one or all profiles": "查看单个或全部实例配置的状态",
+  "Profile name (omit to show all)": "实例配置名称（省略则显示全部）"
 }

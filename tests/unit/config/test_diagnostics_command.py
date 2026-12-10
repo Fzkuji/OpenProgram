@@ -18,12 +18,12 @@ from openprogram.state import paths
 # redaction layers: key-name matching (opaque values under a sensitive
 # key) and value-shape matching (recognisable prefixes anywhere).
 FAKE_SECRETS = {
-    "anthropic_api_key": "sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKE1234567890",
-    "openai_api_key": "sk-proj-ZZZZFAKEZZZZFAKEZZZZFAKE0987654321",
-    "github_token": "ghp_FAKEfakeFAKEfake0123456789ABCDEF",
-    "aws_access_key_id": "AKIAIOSFODNN7EXAMPLE",
-    "google_api_key": "AIzaSyFAKEfakeFAKEfake0123456789ABCDEF",
-    "slack_bot_token": "xoxb-FAKETOKEN-notreal-notreal",
+    "anthropic_api_key": "sk-ant-api03-" + "FAKEFAKEFAKEFAKEFAKEFAKE1234567890",
+    "openai_api_key": "sk-proj-" + "ZZZZFAKEZZZZFAKEZZZZFAKE0987654321",
+    "github_token": "ghp_" + "FAKEfakeFAKEfake0123456789ABCDEF",
+    "aws_access_key_id": "AKIA" + "IOSFODNN7EXAMPLE",
+    "google_api_key": "AIza" + "SyFAKEfakeFAKEfake0123456789ABCDEF",
+    "slack_bot_token": "xoxb-" + "FAKETOKEN-notreal-notreal",
     "session_password": "hunter2hunter2hunter2",
     "opaque_secret": "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA==",
 }

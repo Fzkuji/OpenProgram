@@ -99,6 +99,26 @@ thread flow and UI. Nothing else differs from Telegram's files.
          addBotForumHeader = true
          outer: for i in (0 ..< entries.count).reversed() {
              switch entries[i] {
+@@ -925,12 +933,15 @@
+         return ([], currentState)
+     }
+     
+-    if reverse {
+-        return (entries.reversed(), currentState)
++    var seenStableIds = Set<UInt64>()
++    let uniqueEntries = entries.filter { seenStableIds.insert($0.stableId).inserted }
++
++    if reverse {
++        return (uniqueEntries.reversed(), currentState)
+     } else {
+ //        #if DEBUG
+-//        assert(entries.map(\.stableId) == entries.sorted().map(\.stableId))
++//        assert(uniqueEntries.map(\.stableId) == uniqueEntries.sorted().map(\.stableId))
+ //        #endif
+-        return (entries, currentState)
++        return (uniqueEntries, currentState)
+     }
+ }
 --- a/Sources/ChatInterfaceTitlePanelNodes.swift
 +++ b/Sources/ChatInterfaceTitlePanelNodes.swift
 @@ -355,7 +355,7 @@

@@ -274,30 +274,66 @@ class MessagesOperations:
                 # A field a node has no column for lives in its metadata, as it
                 # does when the message is first appended.
                 metadata = {**(metadata if isinstance(metadata, dict) else {}), **extras}
-            for key, value in fields.items():
-                setattr(node, key, value)
-            if "output" in fields:
-                self.spill_large_node(session_id, node)
-            if isinstance(metadata, dict):
-                current = node.metadata if isinstance(node.metadata, dict) else {}
-                node.metadata = {**current, **metadata}
-                if metadata:
+            if stream is None:
+                before_meta = node.metadata if isinstance(node.metadata, dict) else {}
+                changed_fields = {key: value for key, value in fields.items() if getattr(node, key) != value}
+                changed_meta = (
+                    {
+                        key: value for key, value in metadata.items()
+                        if key not in before_meta or before_meta[key] != value
+                    }
+                    if isinstance(metadata, dict) else {}
+                )
+                if not changed_fields and not changed_meta:
+                    return
+                for key, value in changed_fields.items():
+                    setattr(node, key, value)
+                if changed_meta:
+                    node.metadata = {**before_meta, **changed_meta}
                     idx.metadata_patched(node)
-            idx.reindex_edges(
-                node_id,
-                old_predecessor=old_predecessor,
-                old_caller=old_caller,
-            )
-            current = node.to_dict()
-            changed = {key: current[key] for key in fields}
-            stamped = dict(metadata) if isinstance(metadata, dict) else {}
-            if "output" in fields and isinstance(node.metadata, dict) and "spilled" in node.metadata:
-                stamped["spilled"] = node.metadata["spilled"]
-            if stream is not None:
-                spilled = {"metadata": {"spilled": stamped["spilled"]}} if "spilled" in stamped else {}
-                session_log.stream_node(node_id, {**stream, **spilled}, quiet=quiet)
-            else:
+                if "output" in changed_fields:
+                    self.spill_large_node(session_id, node)
+                if "predecessor" in changed_fields or "caller" in changed_fields:
+                    idx.reindex_edges(
+                        node_id,
+                        old_predecessor=old_predecessor,
+                        old_caller=old_caller,
+                    )
+                current = node.to_dict()
+                changed = {key: current[key] for key in changed_fields}
+                stamped = dict(changed_meta)
+                if (
+                    "output" in changed_fields
+                    and isinstance(node.metadata, dict)
+                    and "spilled" in node.metadata
+                    and node.metadata.get("spilled") != before_meta.get("spilled")
+                ):
+                    stamped["spilled"] = node.metadata["spilled"]
                 session_log.patch_node(node_id, changed, stamped, quiet=quiet)
+            else:
+                for key, value in fields.items():
+                    setattr(node, key, value)
+                if "output" in fields:
+                    self.spill_large_node(session_id, node)
+                if isinstance(metadata, dict):
+                    current = node.metadata if isinstance(node.metadata, dict) else {}
+                    node.metadata = {**current, **metadata}
+                    if metadata:
+                        idx.metadata_patched(node)
+                idx.reindex_edges(
+                    node_id,
+                    old_predecessor=old_predecessor,
+                    old_caller=old_caller,
+                )
+                stamped = dict(metadata) if isinstance(metadata, dict) else {}
+                if "output" in fields and isinstance(node.metadata, dict) and "spilled" in node.metadata:
+                    stamped["spilled"] = node.metadata["spilled"]
+                merged_meta = (
+                    {**(stream.get("metadata") or {}), "spilled": stamped["spilled"]}
+                    if "spilled" in stamped else stream.get("metadata")
+                )
+                payload = {**stream, **({"metadata": merged_meta} if merged_meta else {})}
+                session_log.stream_node(node_id, payload, quiet=quiet)
         if not quiet:
             self._mark_search_dirty(session_id)
 
@@ -366,6 +402,11 @@ class MessagesOperations:
         ids = dict.fromkeys([*idx.children_by_predecessor.get(parent_id, ()), *idx.children_by_caller.get(parent_id, ())])
         nodes = (idx.nodes_by_id.get(child) for child in ids)
         return [shared._node_to_msg(n, session_id) for n in nodes if n is not None and _is_conversation_node(n, hidden)]
+
+    def get_node(self, session_id: str, node_id: str) -> shared.Optional[shared.Call]:
+        """One raw Call node from the session index, or None."""
+        pair = self._open(session_id)
+        return None if pair is None else pair[1].nodes_by_id.get(node_id)
 
     def get_messages_by_id(self, session_id: str, ids: tuple[str, ...] | list[str]) -> list[dict[str, shared.Any]]:
         """These rows as messages, in the order asked; an unknown id is skipped."""

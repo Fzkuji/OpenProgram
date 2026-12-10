@@ -38,11 +38,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+import http.client
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -62,6 +64,8 @@ UPDATES_TAG = "updates"
 ANNOUNCED = "channel.json"
 LATEST = "latest.json"
 POINTER_VARIABLE = "OPENPROGRAM_UPDATE_POINTER"
+BRIDGE_URL_VARIABLE = "OPENPROGRAM_UPDATE_BRIDGE_URL"
+BRIDGE_TOKEN_VARIABLE = "OPENPROGRAM_UPDATE_BRIDGE_TOKEN"
 SCHEMA = 2
 MAX_POINTER_BYTES = 1024 * 1024
 SEEN_FILE = "channel-seen.json"
@@ -335,13 +339,28 @@ class HttpTransport(Transport):
     """
 
     PARALLEL = 6
-    ATTEMPTS = 3
+    ATTEMPTS = 5
+    MAX_CHUNKS_PER_SPAN = 200
 
     def __init__(self, base_url: str = UPDATES_URL) -> None:
         self.base_url = base_url.rstrip("/")
         self.local = _loopback(self.base_url)
         if not self.base_url.startswith("https://") and not self.local:
             raise ReleaseError(f"updates are read over HTTPS, not {self.base_url}")
+        bridge_url = (os.environ.get(BRIDGE_URL_VARIABLE) or "").strip().rstrip("/")
+        bridge_token = (os.environ.get(BRIDGE_TOKEN_VARIABLE) or "").strip()
+        if (
+            self.base_url == UPDATES_URL
+            and bridge_url
+            and bridge_token
+            and bridge_url.startswith("http://")
+            and _loopback(bridge_url)
+        ):
+            self._bridge_url: str | None = bridge_url
+            self._bridge_token: str | None = bridge_token
+        else:
+            self._bridge_url = None
+            self._bridge_token = None
         self._final: dict[str, str] = {}
         self._fetched = 0
         self._lock = threading.Lock()
@@ -357,7 +376,7 @@ class HttpTransport(Transport):
         protocols = "=http,https" if self.local else "=https"
         try:
             return subprocess.run(
-                ["curl", "--disable", "--proto", protocols, "--silent", "--show-error", "--connect-timeout", "15",
+                ["curl", "--disable", "--proto", protocols, "--silent", "--show-error", "--connect-timeout", "8",
                  "--speed-limit", "1024", "--speed-time", "60", *arguments],
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, env=github._curl_environment(),
             )
@@ -366,7 +385,76 @@ class HttpTransport(Transport):
         except subprocess.TimeoutExpired as exc:
             raise ReleaseError("an update download took too long") from exc
 
+    def _bridge_request(
+        self,
+        path: str,
+        *,
+        byte_range: str | None = None,
+        max_bytes: int | None = None,
+        target: Path | None = None,
+        timeout: float = 90.0,
+    ) -> tuple[str, bytes, str]:
+        """Read one update file or range through the Desktop's Chromium-backed loopback bridge."""
+        assert self._bridge_url is not None and self._bridge_token is not None
+        parsed = urlparse(self._bridge_url)
+        if not parsed.hostname or parsed.port is None:
+            return "", b"", "invalid update bridge address"
+        headers = {"Authorization": f"Bearer {self._bridge_token}"}
+        if byte_range is not None:
+            headers["Range"] = f"bytes={byte_range}"
+        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
+        status_text = ""
+        try:
+            connection.request("GET", path, headers=headers)
+            response = connection.getresponse()
+            status_text = str(response.status)
+            if target is not None and status_text == "206":
+                written = 0
+                with open(target, "wb") as stream:
+                    while chunk := response.read(65536):
+                        if max_bytes is not None and written + len(chunk) > max_bytes:
+                            target.unlink(missing_ok=True)
+                            return status_text, b"", "response exceeded requested byte range"
+                        stream.write(chunk)
+                        written += len(chunk)
+                return status_text, b"", ""
+            collected = bytearray()
+            while chunk := response.read(65536):
+                if max_bytes is not None and len(collected) + len(chunk) > max_bytes:
+                    return status_text, b"", "response exceeded size limit"
+                collected.extend(chunk)
+            detail = bytes(collected).decode("utf-8", "replace").strip() if not 200 <= response.status < 300 else ""
+            return status_text, bytes(collected), detail
+        except (OSError, http.client.HTTPException, TimeoutError) as exc:
+            if target is not None and status_text == "206" and target.is_file() and target.stat().st_size > 0:
+                return status_text, b"", str(exc) or "connection interrupted"
+            if target is not None:
+                target.unlink(missing_ok=True)
+            return status_text, b"", str(exc) or "bridge request failed"
+        finally:
+            connection.close()
+
     def small(self, name: str) -> bytes | None:
+        if self._bridge_url is not None:
+            data: bytes | None = None
+            problem = ""
+            for attempt in range(self.ATTEMPTS):
+                status, body, detail = self._bridge_request(f"/{name}", max_bytes=MAX_POINTER_BYTES, timeout=60.0)
+                if status == "404":
+                    return None
+                if status == "200":
+                    data = body
+                    break
+                problem = detail or f"HTTP {status or 'error'}"
+                if status not in ("", "000", "429") and not status.startswith("5"):
+                    break
+                if attempt + 1 < self.ATTEMPTS:
+                    time.sleep(min(attempt + 1, 2))
+            if data is None:
+                raise Unreachable(f"{name} could not be read ({problem})")
+            with self._lock:
+                self._fetched += len(data)
+            return data
         url = f"{self.base_url}/{name}"
         if not self.local:
             from openprogram.operations.self_update.github_release import github
@@ -392,6 +480,8 @@ class HttpTransport(Transport):
         return data
 
     def _where(self, pack: str) -> str:
+        if self._bridge_url is not None:
+            return f"{self._bridge_url}/{pack}"
         with self._lock:
             cached = self._final.get(pack)
         if cached is not None:
@@ -411,29 +501,58 @@ class HttpTransport(Transport):
             return self._final.setdefault(pack, resolved)
 
     def _one(self, pack: str, span: Span, target: Path) -> Path:
-        """One range. A server that answers with anything but those bytes (a whole file, say) is not asked again."""
+        """One range with byte-level HTTP Range resume across mid-stream drops."""
         size = span.end - span.start
+        received = 0
+        failures = 0
+        chunks = 0
         problem = ""
-        for attempt in range(self.ATTEMPTS):
-            # --max-filesize stops a body larger than the range before it is written.
-            done = self._curl("--range", f"{span.start}-{span.end - 1}", "--max-filesize", str(size),
-                              "--write-out", "%{http_code}", "--output", str(target), self._where(pack), timeout=3600)
-            status = done.stdout.decode("ascii", "replace").strip()
-            got = target.stat().st_size if target.is_file() else 0
-            if done.returncode == 0 and status == "206" and got == size:
-                with self._lock:
-                    self._fetched += size
-                return target
-            problem = (f"HTTP {status}" if status not in ("206", "") else done.stderr.decode("utf-8", "replace").strip()) \
-                or "it did not finish"
-            if status in ("403", "410"):  # The CDN address expired: ask GitHub again.
+        piece = target.with_name(f"{target.name}.part")
+        while received < size and failures < self.ATTEMPTS and chunks < self.MAX_CHUNKS_PER_SPAN:
+            chunks += 1
+            remaining = size - received
+            dest = target if received == 0 else piece
+            dest.unlink(missing_ok=True)
+            byte_range = f"{span.start + received}-{span.end - 1}"
+            if self._bridge_url is not None:
+                status, _body, err_text = self._bridge_request(
+                    f"/{pack}", byte_range=byte_range, max_bytes=remaining, target=dest, timeout=90.0,
+                )
+            else:
+                # --max-filesize stops a body larger than the range before it is written.
+                done = self._curl(
+                    "--range", byte_range, "--max-filesize", str(remaining),
+                    "--write-out", "%{http_code}", "--output", str(dest), self._where(pack), timeout=3600,
+                )
+                status = done.stdout.decode("ascii", "replace").strip()
+                err_text = done.stderr.decode("utf-8", "replace").strip()
+            got = dest.stat().st_size if dest.is_file() else 0
+            if status == "206" and 0 < got <= remaining:
+                if dest != target:
+                    with open(target, "ab") as out, open(piece, "rb") as src:
+                        shutil.copyfileobj(src, out, 1 << 20)
+                    piece.unlink(missing_ok=True)
+                received += got
+                failures = 0
+                if received == size:
+                    with self._lock:
+                        self._fetched += size
+                    return target
+                problem = err_text or "connection interrupted"
+                time.sleep(0.5)
+                continue
+            dest.unlink(missing_ok=True)
+            problem = (f"HTTP {status}" if status not in ("206", "") else err_text) or "it did not finish"
+            if status in ("403", "410"):  # The CDN address expired: ask GitHub again while keeping received bytes.
                 with self._lock:
                     self._final.pop(pack, None)
-            elif status not in ("", "000", "429") and not status.startswith("5") and not _proxy_status(status):
+            elif status not in ("", "000", "206", "429") and not status.startswith("5") and not _proxy_status(status):
                 # Not a dropped connection or a server hiccup: asking again gets the same answer.
                 break
-            if attempt + 1 < self.ATTEMPTS:
-                time.sleep(attempt + 1)
+            failures += 1
+            if failures < self.ATTEMPTS:
+                time.sleep(min(failures, 2))
+        piece.unlink(missing_ok=True)
         target.unlink(missing_ok=True)
         raise ReleaseError(f"{pack} could not be downloaded: {problem}")
 
@@ -449,6 +568,7 @@ class HttpTransport(Transport):
             with ThreadPoolExecutor(max_workers=self.PARALLEL) as pool:
                 return list(pool.map(lambda pair: self._one(pack, *pair), zip(spans, targets)))
         results: list[Path | None] = [None] * len(spans)
+        first_error: Exception | None = None
         with ThreadPoolExecutor(max_workers=self.PARALLEL) as pool:
             futures = {
                 pool.submit(self._one, pack, span, target): (index, span)
@@ -456,9 +576,16 @@ class HttpTransport(Transport):
             }
             for future in as_completed(futures):
                 index, span = futures[future]
-                path = future.result()
+                try:
+                    path = future.result()
+                except Exception as exc:  # noqa: BLE001 - commit completed spans before re-raising
+                    if first_error is None:
+                        first_error = exc
+                    continue
                 results[index] = path
                 on_span(span, path)
+        if first_error is not None:
+            raise first_error
         return [path for path in results if path is not None]
 
 

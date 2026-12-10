@@ -111,6 +111,7 @@ def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verd
         return False
     changed = False
     held = in_trash()
+    read_meta = getattr(store, "get_session_meta", store.get_session)
     for key, entry in Ledger(ledger_root).load().entries.items():
         if key in held:
             continue  # archived by its move to the trash, taken out by its restore
@@ -122,7 +123,7 @@ def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verd
         gone = verdict(source_id, entry)
         if gone is None:
             continue
-        row = store.get_session(session_id)
+        row = read_meta(session_id)
         if not row or has_pending_outbound(row):
             continue
         imported = row.get("imported_from") if isinstance(row.get("imported_from"), dict) else {}

@@ -13,11 +13,13 @@ import json
 import logging
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
 from openprogram.state import config as state_config
+from openprogram.state.paths import get_config_path, get_state_dir
 from openprogram.state.store.project import project_store
 
 _log = logging.getLogger(__name__)
@@ -107,6 +109,54 @@ def generating_project_ids() -> list[str]:
     """Return sorted project IDs currently generating a logo."""
     with _in_flight_lock:
         return sorted(_in_flight)
+
+
+_CAPABILITIES_CACHE_TTL_SECONDS = 5.0
+_capabilities_lock = threading.Lock()
+_capabilities_cache: tuple[tuple, float, dict[str, Any]] | None = None
+
+
+def _path_mtime_key(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def logo_capabilities_summary() -> dict[str, Any]:
+    """Return logo capability metadata, coalescing concurrent lookups."""
+    from openprogram.models.gateway import image_models
+
+    global _capabilities_cache
+    key = (
+        _path_mtime_key(get_config_path()),
+        _path_mtime_key(get_state_dir() / "auth"),
+        id(available_image_models),
+        id(default_image_model),
+        id(auto_generate_enabled),
+        id(image_models.drawer),
+        id(image_models.image_models),
+    )
+    now = time.monotonic()
+    with _capabilities_lock:
+        cached = _capabilities_cache
+        if cached is not None and cached[0] == key and now < cached[1]:
+            base = dict(cached[2])
+        else:
+            models = available_image_models()
+            default_model = default_image_model()
+            base = {
+                "available": bool(default_model),
+                "default_model": default_model,
+                "models": models,
+                "auto_generate": auto_generate_enabled(),
+            }
+            _capabilities_cache = (key, time.monotonic() + _CAPABILITIES_CACHE_TTL_SECONDS, base)
+    return {
+        **base,
+        "generating": generating_project_ids(),
+    }
 
 
 def logo_url_for(project: Any) -> str:

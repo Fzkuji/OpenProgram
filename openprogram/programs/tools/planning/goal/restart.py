@@ -21,7 +21,8 @@ def pause_for_worker_restart(store, session_id: str) -> bool:
     import openprogram.programs.tools.planning.goal as goals
     from openprogram.runtime.execution import default_store
 
-    session = store.get_session(session_id) or {}
+    read_meta = getattr(store, "get_session_meta", store.get_session)
+    session = read_meta(session_id) or {}
     goal = (session.get("extra_meta") or {}).get("goal")
     if (not isinstance(goal, dict)
             or goal.get("execution_mode") == "chat"

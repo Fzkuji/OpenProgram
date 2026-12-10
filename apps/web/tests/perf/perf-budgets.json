@@ -227,10 +227,10 @@
   "open_file_tree": {
    "N": {
     "api": 0,
-    "commits": 5,
+    "commits": 15,
     "components.CenterTabStrip": 0,
     "components.Composer": 0,
-    "components.FileTree": 0,
+    "components.FileTree": 684,
     "components.MessageList": 22,
     "components.RightSidebar": 14,
     "components.Sidebar": 0,
@@ -240,20 +240,20 @@
     "forced_styles": 16,
     "renders.CenterTabStrip": 0,
     "renders.Composer": 0,
-    "renders.FileTree": 0,
+    "renders.FileTree": 13,
     "renders.MessageList": 2,
     "renders.RightSidebar": 1,
     "renders.Sidebar": 1,
     "storage_bytes": 76,
     "storage_writes": 4,
-    "ws": 0
+    "ws": 8
    },
    "10N": {
     "api": 2,
-    "commits": 5,
+    "commits": 15,
     "components.CenterTabStrip": 0,
     "components.Composer": 0,
-    "components.FileTree": 0,
+    "components.FileTree": 684,
     "components.MessageList": 22,
     "components.RightSidebar": 14,
     "components.Sidebar": 0,
@@ -263,13 +263,13 @@
     "forced_styles": 15,
     "renders.CenterTabStrip": 0,
     "renders.Composer": 0,
-    "renders.FileTree": 0,
+    "renders.FileTree": 13,
     "renders.MessageList": 2,
     "renders.RightSidebar": 1,
     "renders.Sidebar": 1,
     "storage_bytes": 76,
     "storage_writes": 4,
-    "ws": 0
+    "ws": 8
    }
   },
   "open_settings": {

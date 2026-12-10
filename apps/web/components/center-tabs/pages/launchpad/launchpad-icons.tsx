@@ -180,7 +180,7 @@ export function LaunchpadIcon({ art: kind, tone = "indigo", size }: { art: IconA
   const id = useId();
   const [top, bottom] = kind === "generic" ? TONES[tone] : TILE_COLORS[kind];
   return (
-    <svg viewBox="0 0 100 100" width={size} height={size} aria-hidden="true">
+    <svg viewBox="0 0 100 100" width={size} height={size} style={{ width: size, height: size }} className="block shrink-0" aria-hidden="true">
       <defs>
         <linearGradient id={`${id}t`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={top} /><stop offset="1" stopColor={bottom} /></linearGradient>
         <linearGradient id={`${id}h`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#fff" stopOpacity=".35" /><stop offset=".5" stopColor="#fff" stopOpacity="0" /></linearGradient>

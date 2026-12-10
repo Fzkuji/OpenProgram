@@ -110,7 +110,8 @@ def test_still_without_sections_it_fails(monkeypatch):
 
 def test_a_summary_at_its_output_cap_fails(monkeypatch):
     result, asked = _summarise(monkeypatch, [(sectioned(), "length")])
-    assert len(asked) == 1
+    assert len(asked) == 4
+    assert "concise" in asked[-1].lower()
     assert result.summary_text == "" and "output cap" in (result.error or "")
 
 

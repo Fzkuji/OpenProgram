@@ -149,6 +149,19 @@ test("FavoritesList renders mixed pinned apps and workflows, launches built-in a
             "@/lib/abilities/functions-actions": "export const openFunctionForm = async (name) => { globalThis.openedFunctions.push(name); };",
             "@/lib/execution/use-pending-run-function": "export const setPendingRunFunction = () => {};",
             "@/components/applications/use-application-launcher": "export const useApplicationLauncher = () => ({ launch: async () => {}, error: '', dialog: null });",
+            "@/components/ui/dropdown-menu": `
+              import { createContext, createElement, useContext } from "react";
+              const MenuCtx = createContext(false);
+              export const DropdownMenu = ({ open, children }) => createElement(MenuCtx.Provider, { value: Boolean(open) }, children);
+              export const DropdownMenuTrigger = ({ children }) => children;
+              export const DropdownMenuContent = ({ children }) => {
+                const open = useContext(MenuCtx);
+                return open ? createElement("div", { role: "menu" }, children) : null;
+              };
+              export const DropdownMenuItem = ({ children, onSelect, className }) =>
+                createElement("button", { type: "button", role: "menuitem", className, onClick: () => onSelect?.() }, children);
+              export const DropdownMenuSeparator = () => createElement("hr");
+            `,
             "@/lib/i18n": "export const getLocale = () => 'en'; export const translateText = (en) => en; export const useTranslation = () => ({ locale: 'en', text: (en) => en, t: (k) => k });",
             "../use-window-globals": `
               import { useFunctions } from "@/lib/abilities/functions-store";
@@ -214,19 +227,27 @@ test("FavoritesList renders mixed pinned apps and workflows, launches built-in a
       ],
     );
     assert.match(rows[0].textContent, /Browser/);
-    assert.match(rows[0].textContent, /App/);
+    assert.doesNotMatch(rows[0].textContent, /\bApp\b/);
     assert.match(rows[1].textContent, /Weekly Report/);
-    assert.match(rows[1].textContent, /Flow/);
+    assert.doesNotMatch(rows[1].textContent, /\bFlow\b/);
 
     // Clicking a pinned built-in application opens its tab and navigates to /chat.
     await act(async () => rows[0].dispatchEvent(new window.Event("click", { bubbles: true })));
     assert.deepEqual(globalThis.openedTabs, ["browser"]);
     assert.deepEqual(globalThis.pushedRoutes, ["/chat"]);
 
-    // Clicking the unpin button removes weekly_report without opening /chat again.
-    const unpinBtn = host.querySelector('button[aria-label="Unpin Weekly Report"]');
-    assert.ok(unpinBtn);
-    await act(async () => unpinBtn.dispatchEvent(new window.Event("click", { bubbles: true })));
+    // Clicking the ⋯ options button opens the menu without triggering row activation, and Unpin removes weekly_report.
+    const optionsBtn = host.querySelector('button[aria-label="Options for Weekly Report"]');
+    assert.ok(optionsBtn);
+    await act(async () => optionsBtn.dispatchEvent(new window.Event("click", { bubbles: true })));
+    await settle();
+
+    const menuItems = [...host.querySelectorAll('[role="menuitem"]')];
+    assert.ok(menuItems.some((item) => /Run/.test(item.textContent || "")));
+    assert.ok(menuItems.some((item) => /View in Programs/.test(item.textContent || "")));
+    const unpinItem = menuItems.find((item) => /Unpin/.test(item.textContent || ""));
+    assert.ok(unpinItem);
+    await act(async () => unpinItem.dispatchEvent(new window.Event("click", { bubbles: true })));
     await settle();
 
     assert.deepEqual(globalThis.pushedRoutes, ["/chat"]);

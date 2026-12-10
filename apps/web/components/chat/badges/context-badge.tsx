@@ -149,7 +149,9 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
   useEffect(() => {
     const sync = () => setCached(readSnapshot());
     sync();
-    if (!sid) warmDraftContextBreakdown(fallbackProvider, fallbackModel, draftProjectId);
+    if (!sid && (fallbackProvider || fallbackModel)) {
+      warmDraftContextBreakdown(fallbackProvider, fallbackModel, draftProjectId);
+    }
     return subscribeContextBreakdownCache(sync);
     // readSnapshot reads only these.
     // eslint-disable-next-line react-hooks/exhaustive-deps

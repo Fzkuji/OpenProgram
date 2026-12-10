@@ -447,3 +447,86 @@ def test_a_key_cut_by_the_title_limit_does_not_survive_in_the_title(homes, store
     row = _import(homes, store, tmp_path, paths=[path])[0]
     title = store.get_session(row["session_id"])["title"]
     assert "sk-ant-k3" not in title and "k3k3" not in title
+
+
+def test_live_imported_turn_grows_linearly_and_replays_losslessly(tmp_path):
+    from openprogram.state.store.session.external_import.model import ExternalSession, ToolBlock, Turn
+    from openprogram.state.store.session.external_import.writer import write_turns
+    from openprogram.state.store.session.files.session_log import read_log_file
+
+    store = SessionStore(tmp_path / "sessions")
+    try:
+        store.create_session("s_live", "main", title="live growth", source="antigravity")
+        blocks: list = [{"type": "thinking", "text": "plan"}]
+        for step in range(1, 31):
+            blocks.append(ToolBlock(
+                call_id=f"call_{step}",
+                name="bash",
+                arguments={"cmd": f"step_{step} " + "a" * 500},
+                result=f"out_{step} " + "b" * 500,
+                is_error=False,
+                timestamp=100.0 + step,
+            ))
+            session = ExternalSession(
+                agent="antigravity",
+                source_id="src-live-1",
+                path=tmp_path / "src.pb",
+                cwd="/work/repo",
+                title="live growth",
+                model="test-model",
+                turns=[Turn(
+                    user_text="run 30 steps",
+                    blocks=list(blocks),
+                    model="test-model",
+                    timestamp=100.0,
+                )],
+            )
+            write_turns(store, "s_live", session, indices=[0], open_turn=0)
+
+        # Finalize the turn (open_turn=None) once all 30 steps complete.
+        final_session = ExternalSession(
+            agent="antigravity",
+            source_id="src-live-1",
+            path=tmp_path / "src.pb",
+            cwd="/work/repo",
+            title="live growth",
+            model="test-model",
+            turns=[Turn(
+                user_text="run 30 steps",
+                blocks=list(blocks) + [{"type": "text", "text": "All 30 done."}],
+                model="test-model",
+                timestamp=100.0,
+                ended_at=200.0,
+            )],
+        )
+        write_turns(store, "s_live", final_session, indices=[0], open_turn=None)
+
+        main_log = store._session_dir("s_live") / "main.jsonl"
+        records = read_log_file(main_log)
+        stream_records = [r for r in records if r["type"] == "node.stream"]
+        patch_records = [r for r in records if r["type"] == "node.patch"]
+        assert len(stream_records) == 29
+        # Only the final reply closing update should write a node.patch; completed tools and user node do not re-patch.
+        assert len(patch_records) == 1
+
+        # Compare against a fresh single-shot write to ensure linear log size (< 4x single-write size).
+        store.create_session("s_once", "main", title="single shot", source="antigravity")
+        write_turns(store, "s_once", final_session, indices=[0], open_turn=None)
+        once_log = store._session_dir("s_once") / "main.jsonl"
+        assert main_log.stat().st_size < once_log.stat().st_size * 4
+
+        # Reload via a fresh SessionStore and verify full lossless state.
+        reopened = SessionStore(tmp_path / "sessions")
+        try:
+            msgs = reopened.get_messages("s_live")
+            assert len(msgs) == 32  # 1 user + 1 reply + 30 tool nodes
+            reply = next(m for m in msgs if m["role"] == "assistant")
+            assert reply["status"] == "completed"
+            assert reply["content"] == "All 30 done."
+            extra = json.loads(reply["extra"])
+            assert len(extra["blocks"]) == 32  # thinking + 30 tools + text
+            assert len(extra["tool_calls"]) == 30
+        finally:
+            reopened.close()
+    finally:
+        store.close()

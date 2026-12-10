@@ -377,3 +377,57 @@ def test_a_running_replys_call_goes_out_again_when_the_step_it_belongs_to_change
     chat.wait_published()
     (change,) = [c for c in _changes(chat) if c["kind"] == "item_upsert" and c["list"] == "blocks"]
     assert (change["item"]["tool_call_id"], change["item"]["task"], change["item"]["step"]) == ("c4", "T3", "15")
+
+
+def test_open_imported_reply_publishes_row_upserts_while_running_and_settles(chat) -> None:
+    from openprogram.state.store.session.external_import.model import ExternalSession, Turn
+    from openprogram.state.store.session.external_import.writer import node_prefix, reply_id, write_turns
+
+    def make_session(blocks: list[dict], *, ended_at: float | None = None) -> ExternalSession:
+        return ExternalSession(
+            agent="antigravity",
+            source_id="ag-live-1",
+            path=Path("/tmp/transcript.jsonl"),
+            cwd="/work/repo",
+            title="Live sync",
+            model="gemini-pro",
+            turns=[Turn(
+                user_text="check status",
+                blocks=blocks,
+                model="gemini-pro",
+                timestamp=100.0,
+                ended_at=ended_at,
+            )],
+        )
+
+    rid = reply_id(node_prefix("antigravity", "ag-live-1"), 0)
+    write_turns(chat.sessions, chat.session_id, make_session([{"type": "thinking", "text": "Looking..."}]),
+                indices=[0], open_turn=0)
+    chat.sessions.set_head(chat.session_id, rid)
+    chat.client_read("open")
+    chat.wait_published()
+    chat.timeline.clear()
+
+    # Subsequent live sync update while still running streams compactly and pushes full row_upsert.
+    write_turns(chat.sessions, chat.session_id, make_session([
+        {"type": "thinking", "text": "Looking... found it."},
+        {"type": "text", "text": "Partial answer"},
+    ]), indices=[0], open_turn=0)
+    chat.wait_published()
+    upserts = [c for c in _changes(chat) if c["kind"] == "row_upsert" and c["row"]["id"] == rid]
+    assert upserts
+    assert upserts[-1]["row"]["status"] == "running"
+    assert upserts[-1]["row"]["thinking"] == "Looking... found it."
+    assert upserts[-1]["row"]["content"] == "Partial answer"
+
+    # Finalize the turn (open_turn=None): settles cleanly as done.
+    chat.timeline.clear()
+    write_turns(chat.sessions, chat.session_id, make_session([
+        {"type": "thinking", "text": "Looking... found it."},
+        {"type": "text", "text": "Partial answer\n\nAll done."},
+    ], ended_at=105.0), indices=[0], open_turn=None)
+    chat.wait_published()
+    settled = [c for c in _changes(chat) if c["kind"] == "row_upsert" and c["row"]["id"] == rid]
+    assert settled
+    assert settled[-1]["row"]["status"] == "done"
+    assert settled[-1]["row"]["content"] == "Partial answer\n\nAll done."

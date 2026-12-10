@@ -6,7 +6,7 @@ import { useState } from "react";
 
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
-import { describeUpdateProgress } from "@/lib/desktop/update-progress";
+import { describeUpdateProgress, formatUpdateError } from "@/lib/desktop/update-progress";
 import { type DesktopUpdateState } from "@/lib/desktop/desktop-bridge";
 import { useAppActivity } from "@/lib/chat/run/app-activity";
 import { sessionsWithBranchRun, useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
@@ -66,7 +66,7 @@ export function ApplicationSection() {
     }
   })();
   const statusDetail = updateActionError
-    || (updateState?.status === "error" ? updateState.error : null)
+    || (updateState?.status === "error" ? formatUpdateError(updateState.error, updateState, text) : null)
     || undefined;
   const isDownloading = updateState?.status === "downloading";
   const progress = updateState?.progress;

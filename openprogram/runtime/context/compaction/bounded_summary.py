@@ -19,6 +19,21 @@ from openprogram.models.providers.failures.overflow import is_context_overflow
 SUMMARY_IDLE_S = 60.0
 
 
+#: Output-cap retries before giving up (Claude Code pattern: ask for a
+#: shorter summary up to three times before failing).
+MAX_TRUNCATION_RETRIES = 3
+_SHORTER_SUMMARY_INSTRUCTION = (
+    "\n\nYour previous summary reached the output token limit before ending. "
+    "Write a tighter, more concise summary that preserves all required sections "
+    "and finishes well below the output limit."
+)
+_FINAL_SHORT_SUMMARY_INSTRUCTION = (
+    "\n\nFINAL ATTEMPT: Previous summaries hit the output token limit. "
+    "Be drastically more concise—keep only essential decisions, file paths, "
+    "open errors, and next steps so the response finishes cleanly."
+)
+
+
 class SummaryTruncated(ValueError):
     """The summary stopped at its output cap: it is incomplete, so it fails."""
 
@@ -88,26 +103,35 @@ async def summarize_text(text, model, options: SimpleStreamOptions, *, instructi
     # The caller's cap within the model's output cap, and never more than a
     # quarter of the window, so the source keeps room in a small window.
     output = min(max_tokens, model.max_tokens, max(1, window // 4))
-    limit = window - output - max(256, window // 20) - _text_tokens(instruction)
     remaining = remaining if remaining is not None else [32]
     summary = ''
     position = 0
     source_cap = len(text)
+    truncation_retries = 0
 
-    def context_for(chunk):
+    def _active_instruction() -> str:
+        if truncation_retries <= 0:
+            return instruction
+        if truncation_retries >= MAX_TRUNCATION_RETRIES:
+            return instruction + _FINAL_SHORT_SUMMARY_INSTRUCTION
+        return instruction + _SHORTER_SUMMARY_INSTRUCTION
+
+    def context_for(chunk, active_instruction: str):
         # Prior output is data too: never upgrade a generated summary to system.
         prompt = (f'<previous-summary>\n{summary}\n</previous-summary>\n'
                   f'<source>\n{chunk}\n</source>')
-        return Context(system_prompt=instruction, messages=[UserMessage(
+        return Context(system_prompt=active_instruction, messages=[UserMessage(
             content=[TextContent(text=prompt)], timestamp=0)])
 
     while position < len(text):
         if options.signal is not None and options.signal.is_set():
             raise asyncio.CancelledError()
+        active_instruction = _active_instruction()
+        limit = window - output - max(256, window // 20) - _text_tokens(active_instruction)
         lo, hi = 0, min(len(text) - position, source_cap)
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            if estimate_history_tokens(context_for(text[position:position + mid]).messages) <= limit:
+            if estimate_history_tokens(context_for(text[position:position + mid], active_instruction).messages) <= limit:
                 lo = mid
             else:
                 hi = mid - 1
@@ -117,7 +141,7 @@ async def summarize_text(text, model, options: SimpleStreamOptions, *, instructi
             raise ValueError('Summary request budget exhausted')
         remaining[0] -= 1
         chunk = text[position:position + lo]
-        context = context_for(chunk)
+        context = context_for(chunk, active_instruction)
         summary_options = SimpleStreamOptions(
             max_tokens=output, signal=options.signal, api_key=options.api_key,
             headers=options.headers, transport=options.transport,
@@ -140,9 +164,13 @@ async def summarize_text(text, model, options: SimpleStreamOptions, *, instructi
             continue
         result = '\n'.join(b.text for b in response.content if isinstance(b, TextContent))
         if response.stop_reason == 'length':
+            truncation_retries += 1
+            if truncation_retries <= MAX_TRUNCATION_RETRIES and remaining[0] > 0:
+                continue
             raise SummaryTruncated('Summary reached its output cap before it ended')
         if response.stop_reason in {'error', 'toolUse'} or not result.strip():
             raise ValueError('Summarizer did not produce a complete bounded result')
         summary = result
         position += lo
+        truncation_retries = 0
     return summary

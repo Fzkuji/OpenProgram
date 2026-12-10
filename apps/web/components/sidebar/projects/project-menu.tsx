@@ -36,7 +36,7 @@ export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: 
   const [operation,setOperation] = useState<ProjectOperation|null>(null);
   const [generatingLogo, setGeneratingLogo] = useState(false);
   const [error,setError] = useState("");
-  const { capabilities: logoCaps } = useProjectLogoCapabilities();
+  const { capabilities: logoCaps } = useProjectLogoCapabilities({ deferred: true });
   const isRemote = Boolean(project.machine_id && project.machine_id !== LOCAL_ID);
   const canGenerateLogo = logoCaps.available && !project.is_default && !isRemote;
   const pinned = pinnedProjectIds(view, project.is_default ? project.id : null).includes(project.id);

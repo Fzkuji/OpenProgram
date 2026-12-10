@@ -360,3 +360,134 @@ def test_run_rows_nobody_read_are_let_go_and_read_again_when_asked(tmp_path: Pat
 
     assert session_state_file.read_files(root) == {"todos.json": "[1]"}
     assert session_state_file.read_run_rows(root) == [[{"n": 1}]]
+
+
+def test_update_node_skips_unchanged_fields_and_noops(tmp_path: Path):
+    from openprogram.state.store import SessionNodeWriter, SessionStore
+    from openprogram.state.store.session.nodes import Call
+
+    store = SessionStore(tmp_path / "sessions")
+    try:
+        store.create_session("s1", "main", title="noop check")
+        SessionNodeWriter(store, "s1").append(Call(
+            id="n1",
+            role="code",
+            name="bash",
+            input={"command": "echo " + "x" * 1000},
+            output="initial",
+            metadata={"status": "completed", "tool_call_id": "tc1"},
+        ))
+        main_log = store._session_dir("s1") / "main.jsonl"
+        before_count = len(read_log_file(main_log))
+
+        # Identical update appends 0 records.
+        store.update_node(
+            "s1",
+            "n1",
+            name="bash",
+            input={"command": "echo " + "x" * 1000},
+            output="initial",
+            metadata={"status": "completed", "tool_call_id": "tc1"},
+        )
+        assert len(read_log_file(main_log)) == before_count
+
+        # Changing only output writes a minimal node.patch without re-recording large unchanged input.
+        store.update_node(
+            "s1",
+            "n1",
+            name="bash",
+            input={"command": "echo " + "x" * 1000},
+            output="updated",
+            metadata={"status": "completed", "tool_call_id": "tc1"},
+        )
+        records = read_log_file(main_log)
+        assert len(records) == before_count + 1
+        last_patch = records[-1]
+        assert last_patch["type"] == "node.patch"
+        assert last_patch["data"]["set"] == {"output": "updated"}
+        assert "metadata" not in last_patch["data"]
+    finally:
+        store.close()
+
+
+def test_read_meta_uses_meta_checkpoint_without_folding_nodes(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(session_log, "META_CHECKPOINT_MIN_BYTES", 1000)
+    root = tmp_path / "s"
+    log = SessionLog(root)
+    log.write_history(0, "user", "a", _node("a", 0))
+    log.write_meta({"title": "v1", "extra": 1})
+    for n in range(40):
+        log.patch_node("a", {"output": f"{n} " + "x" * 200})
+    session_log._meta_cache.pop(str(root), None)
+
+    assert SessionLog(root).read_meta() == {"title": "v1", "extra": 1}
+    assert (root / "checkpoint" / "meta.json").is_file()
+
+    covered = log._writer_path().stat().st_size
+    log.write_meta({"title": "v2"})
+    session_log._meta_cache.pop(str(root), None)
+
+    starts = []
+    original = session_log.read_appended
+    monkeypatch.setattr(
+        session_log,
+        "read_appended",
+        lambda path, start=0, **kw: (starts.append(start), original(path, start, **kw))[1],
+    )
+    monkeypatch.setattr(SessionLog, "_fold", lambda self: pytest.fail("read_meta must not fold nodes"))
+
+    reopened = SessionLog(root)
+    assert reopened.read_meta() == {"title": "v2"}
+    assert starts == [covered]
+
+
+def test_read_meta_invalidates_meta_checkpoint_on_rewritten_log(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(session_log, "META_CHECKPOINT_MIN_BYTES", 1000)
+    root = tmp_path / "s"
+    log = _filled(root, 40)
+    log.write_meta({"title": "before"})
+    session_log._meta_cache.pop(str(root), None)
+    assert SessionLog(root).read_meta() == {"title": "before"}
+
+    main = log._writer_path()
+    covered = main.stat().st_size
+    lines = [encode_record(1, "meta.patch", {"set": {"title": "rewritten"}})]
+    while sum(map(len, lines)) <= covered:
+        lines.append(encode_record(len(lines) + 1, "node.put", {"payload": _node(f"n{len(lines)}", len(lines), output="w" * 200)}))
+    inode = main.stat().st_ino
+    with open(main, "r+b") as handle:
+        handle.truncate(0)
+        handle.write(b"".join(lines))
+    assert main.stat().st_ino == inode
+    session_log._meta_cache.pop(str(root), None)
+
+    assert SessionLog(root).read_meta() == {"title": "rewritten"}
+
+
+def test_update_session_metadata_only_skips_opening_cold_session(tmp_path: Path, monkeypatch):
+    from openprogram.state.store import SessionNodeWriter, SessionStore
+    from openprogram.state.store.session.nodes import Call
+
+    store = SessionStore(tmp_path / "sessions")
+    try:
+        store.create_session("s1", "main", title="initial")
+        SessionNodeWriter(store, "s1").append(Call(
+            id="n1",
+            role="user",
+            name="user",
+            input="hello",
+            output="hello",
+        ))
+        store._sessions.clear()
+        monkeypatch.setattr(
+            store,
+            "_open",
+            lambda *args, **kwargs: pytest.fail("metadata-only update_session must not _open cold session"),
+        )
+        store.update_session("s1", unread=False, title="Renamed")
+        monkeypatch.undo()
+        assert store.get_session("s1")["unread"] is False
+        assert store.get_session("s1")["title"] == "Renamed"
+        assert SessionLog(store._session_dir("s1")).read_meta()["title"] == "Renamed"
+    finally:
+        store.close()

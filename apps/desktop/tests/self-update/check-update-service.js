@@ -24,6 +24,7 @@ const {
   writeAll,
 } = require("../../main/self-update/update-service");
 const { POSIX_SWAP_SCRIPT, WINDOWS_SWAP_SCRIPT, shellSwap, stagingRoot } = require("../../main/self-update/app-replace");
+const { readRunningBuild } = require("../../main/self-update/running-build");
 const { spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
 
@@ -847,6 +848,7 @@ function serviceIn(directory, options) {
     chooseSavePath: async () => null,
     openPath: async () => "",
     now: () => 1_000,
+    versionPrepareRetryDelayMs: 0,
     ...options,
   });
 }
@@ -1240,6 +1242,54 @@ async function checkFullUpdateFallback(directory) {
   const failed = await none.download();
   assert.equal(failed.status, "error");
   assert.match(failed.error, /does not answer/);
+
+  // A curl timeout from the version-store updater is classified as a network error without raw curl noise.
+  const timedOutService = serviceIn(directory, options({
+    fullUpdate: fullUpdate(null),
+    prepareVersionUpdate: async () => ({
+      ok: false,
+      outcome: "aborted",
+      detail: "https://github.com/Fzkuji/OpenProgram/releases/download/updates/channel.json could not be read (curl exit 28: curl: (28) Failed to connect to github.com port 443 after 15006 ms: Timeout was reached)",
+    }),
+  }));
+  await timedOutService.check({ force: true });
+  const timedOut = await timedOutService.download();
+  assert.equal(timedOut.status, "error");
+  assert.equal(timedOut.errorKind, "network");
+  assert.equal(timedOut.error.includes("curl exit 28"), false);
+  assert.equal(timedOut.error.includes("https://"), false);
+  assert.match(timedOut.error, /couldn't reach GitHub/i);
+
+  // Transient network interruptions automatically resume prepareVersionUpdate without user action.
+  let prepareAttempts = 0;
+  const resumePhases = [];
+  const resumedService = serviceIn(directory, options({
+    fullUpdate: fullUpdate(null),
+    emit: (snapshot) => {
+      if (snapshot.progress?.phase) resumePhases.push({ ...snapshot.progress });
+    },
+    prepareVersionUpdate: async (_ch, opts) => {
+      prepareAttempts += 1;
+      if (prepareAttempts === 1) {
+        opts?.onProgress?.({ phase: "downloading", downloaded: 400, total: 1000 });
+      }
+      if (prepareAttempts < 3) {
+        return {
+          ok: false,
+          outcome: "aborted",
+          detail: "https://github.com/Fzkuji/OpenProgram/releases/download/updates/pack.pack could not be downloaded: curl exit 28",
+        };
+      }
+      return { ok: true, outcome: "prepared", prepared: true, applied: false };
+    },
+  }));
+  await resumedService.check({ force: true });
+  const resumed = await resumedService.download();
+  assert.equal(prepareAttempts, 3);
+  assert.equal(resumed.status, "ready");
+  assert.equal(resumed.error, null);
+  assert.ok(resumePhases.some((p) => p.phase === "retrying" && p.downloaded === 400 && p.total === 1000),
+    "auto-resume publishes retrying phase with preserved byte progress");
   // An older shell offers no full update at all; the same.
   const older = serviceIn(directory, options());
   await older.check({ force: true });
@@ -1407,6 +1457,44 @@ async function checkChannel(directory) {
   assert.equal(absent.status, "up-to-date");
   assert.equal(absent.error, null);
   assert.equal(absent.errorKind, null);
+
+  // A DMG-seeded release records its commit without an official sequence; matching commits count as up-to-date.
+  const runtimeDir = path.join(directory, "dmg-runtime");
+  const seedId = "20261209T134218Z-04ac852becee";
+  const childId = "20261209T140000Z-111111111111";
+  const seedCommit = "d".repeat(40);
+  const childCommit = "e".repeat(40);
+  fs.mkdirSync(path.join(runtimeDir, "versions", seedId), { recursive: true });
+  fs.mkdirSync(path.join(runtimeDir, "versions", childId), { recursive: true });
+  fs.writeFileSync(path.join(runtimeDir, "current"), `version=${seedId}\n`);
+  fs.writeFileSync(path.join(runtimeDir, "versions", seedId, "version.json"), JSON.stringify({
+    id: seedId,
+    commit: seedCommit,
+    shell_compat: 1,
+    parent: null,
+  }));
+  const seedBuild = readRunningBuild(runtimeDir, seedId, { min: 1, max: 1 });
+  assert.equal(seedBuild.sequence, null);
+  assert.equal(seedBuild.commit, seedCommit);
+  assert.deepEqual(seedBuild.commits, [seedCommit]);
+  fs.writeFileSync(path.join(runtimeDir, "current"), `version=${childId}\n`);
+  fs.writeFileSync(path.join(runtimeDir, "versions", childId, "version.json"), JSON.stringify({
+    id: childId,
+    commit: childCommit,
+    shell_compat: 1,
+    parent: seedId,
+  }));
+  const childBuild = readRunningBuild(runtimeDir, childId, { min: 1, max: 1 });
+  assert.deepEqual(childBuild.commits, [childCommit, seedCommit]);
+
+  fs.rmSync(statePath, { force: true });
+  running = { sequence: null, commit: channel.commit, commits: [channel.commit], shell_compat: 1, shellCompat: null };
+  assert.equal((await make(standIn(channel)).check({ force: true })).status, "up-to-date",
+    "a matching DMG release commit is already up-to-date");
+  fs.rmSync(statePath, { force: true });
+  running = { sequence: null, commit: "a".repeat(40), commits: ["a".repeat(40)], shell_compat: 1, shellCompat: null };
+  assert.equal((await make(standIn(channel)).check({ force: true })).status, "available",
+    "an older commit without sequence still sees a newer channel update");
 
   // A four-part version; an unknown running sequence is older.
   fs.rmSync(statePath, { force: true });

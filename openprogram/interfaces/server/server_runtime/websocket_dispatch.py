@@ -31,6 +31,14 @@ SLOW_ACTION_SECONDS = 2.0
 #: at once instead of waiting for it.
 CONCURRENT_ACTIONS = frozenset({
     "load_session",
+    "mark_session_read",
+    "list_branches",
+    "session_worktrees",
+    "git_folder_status",
+    "predict_next_prompt",
+    "turn_history_state",
+    "review_scope",
+    "review_file_diff",
     "project_folder_size",
     "project_file_info",
     "project_file_tree",
@@ -45,6 +53,45 @@ CONCURRENT_ACTIONS = frozenset({
 #: sends more waits in the receive loop until one finishes, so a flood of
 #: reads is held back by the socket instead of piling up tasks.
 MAX_SIDE_TASKS = 32
+
+_PER_SESSION_LANES = frozenset({
+    "load_session",
+    "mark_session_read",
+    "list_branches",
+    "session_worktrees",
+    "predict_next_prompt",
+    "turn_history_state",
+    "review_scope",
+    "review_file_diff",
+    "set_sandbox",
+    "set_permission",
+})
+
+
+def _is_concurrent_command(action: object, cmd: dict) -> bool:
+    if not isinstance(action, str):
+        return False
+    if action in CONCURRENT_ACTIONS:
+        return True
+    # Read-only settings probes (no mutation payload) run beside the ordered lane
+    # so clicking into a busy session never stalls unrelated WS frames.
+    if action == "set_sandbox" and "sandbox_enabled" not in cmd:
+        return True
+    if action == "set_permission" and "mode" not in cmd:
+        return True
+    return False
+
+
+def _side_lane_key(action: str, cmd: dict) -> object:
+    if action in _PER_SESSION_LANES:
+        sid = cmd.get("session_id")
+        if isinstance(sid, str) and sid:
+            return (action, sid)
+    if action == "git_folder_status":
+        path = cmd.get("path")
+        if isinstance(path, str) and path:
+            return (action, path)
+    return action
 
 
 async def _send_operation_error(
@@ -185,13 +232,15 @@ async def _websocket_handler(ws):
     side_lanes: dict = {}
     side_tasks: set = set()
     try:
-        # Off the event loop: a page connecting must not stall the others.
-        functions = await state.asyncio.to_thread(state._discover_functions)
+        # Off the event loop and concurrent: a connecting page must not pay
+        # function discovery + provider probe serially before the handshake.
+        functions, provider_info = await state.asyncio.gather(
+            state.asyncio.to_thread(state._discover_functions),
+            state.asyncio.to_thread(state._get_provider_info),
+        )
         await ws.send_text(state.json.dumps(
             {"type": "functions_list", "data": functions}, default=str
         ))
-        # Send current provider info off the event loop
-        provider_info = await state.asyncio.to_thread(state._get_provider_info)
         await ws.send_text(state.json.dumps(
             {"type": "provider_info", "data": provider_info}, default=str
         ))
@@ -246,21 +295,28 @@ async def _websocket_handler(ws):
                     )
                     continue
                 action = cmd.get("action")
-                if isinstance(action, str) and action in CONCURRENT_ACTIONS:
-                    # The connection's protocol is known before any later
-                    # frame runs, as it would be for an ordered action.
+                if _is_concurrent_command(action, cmd):
+                    # The connection's protocol and focus are recorded before
+                    # any side task runs, as they would be in order.
                     _note_history_protocol(ws, cmd)
-                    # Chained behind the previous frame of the same action
+                    if action == "mark_session_read":
+                        ws._focused_session_id = cmd.get("session_id") or None
+                    # Chained behind the previous frame of the same lane
                     # only; the receive loop goes on to the next frame.
                     while len(side_tasks) >= MAX_SIDE_TASKS:
                         await state.asyncio.wait(
                             set(side_tasks), return_when=state.asyncio.FIRST_COMPLETED)
-                    previous = side_lanes.get(action)
+                    lane_key = _side_lane_key(action, cmd)
+                    previous = side_lanes.get(lane_key)
                     task = state.asyncio.create_task(
                         _run_side_command(ws, cmd, previous))
-                    side_lanes[action] = task
+                    side_lanes[lane_key] = task
                     side_tasks.add(task)
-                    task.add_done_callback(side_tasks.discard)
+                    def _finish(finished_task, _key=lane_key):
+                        side_tasks.discard(finished_task)
+                        if side_lanes.get(_key) is finished_task:
+                            side_lanes.pop(_key, None)
+                    task.add_done_callback(_finish)
                     continue
                 await _run_command(ws, cmd)
 
@@ -449,13 +505,14 @@ async def _handle_ws_command(ws, cmd: dict):
             # chat send included) waited this long. Naming the slow action
             # traces a send acknowledged late to what held the socket.
             elapsed = time.monotonic() - started
-            note_ws_action(action, elapsed, side=action in CONCURRENT_ACTIONS)
+            concurrent = _is_concurrent_command(action, cmd)
+            note_ws_action(action, elapsed, side=concurrent)
             if elapsed >= SLOW_ACTION_SECONDS:
                 _log.warning(
                     "ws action %s took %.1fs (session %s); %s",
                     action, elapsed, cmd.get("session_id") or "-",
                     "it ran beside the connection's other frames"
-                    if action in CONCURRENT_ACTIONS
+                    if concurrent
                     else "later frames on this connection waited")
         return
 

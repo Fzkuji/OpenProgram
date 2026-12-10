@@ -16,6 +16,7 @@ const DEFAULT_ACCELERATORS = Object.freeze({
   "app.reload": "CmdOrCtrl+R",
   "app.forceReload": "CmdOrCtrl+Shift+R",
   "app.screenshot": "CmdOrCtrl+Shift+2",
+  "app.quickEntry": "Alt+Shift+Space",
   "tabs.new": "CmdOrCtrl+T",
   "tabs.close": "CmdOrCtrl+W",
   "tabs.reopen": "CmdOrCtrl+Shift+T",

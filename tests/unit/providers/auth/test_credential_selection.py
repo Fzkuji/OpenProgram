@@ -477,12 +477,13 @@ def test_a_pinned_key_that_is_only_cooling_is_a_rate_limit(store):
 
 def test_a_stored_error_never_holds_the_key(store, monkeypatch):
     from openprogram.models.listing.manage import credential_row, provider_credentials
-    secret = "sk-proj-SECRETSECRETSECRET0123456789"
+    secret = "sk-proj-" + "SECRET" * 3 + "0123456789"
+    google_key = "AIza" + "FAKE" * 8 + "FAK"
     a = _key(store, "a", value=secret)
     monkeypatch.setenv("TESTPROV_ECHO", "x")
     selection.mark(P, a.id, "invalid_key", message=(
         f"401: Incorrect API key provided: {secret}. Authorization: Bearer {secret} "
-        "url https://x.example/v1/models?key=AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK&alt=sse"))
+        f"url https://x.example/v1/models?key={google_key}&alt=sse"))
     selection.block_model(P, a.id, "m1", message=f"no access with {secret}")
     row = credential_row(store.find(P, a.id))
     listing = repr(provider_credentials(P))

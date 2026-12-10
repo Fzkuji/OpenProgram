@@ -45,6 +45,7 @@ _log = logging.getLogger(__name__)
 DEFAULT_SHELL_TIMEOUT_S = 60
 _MAX_HOOK_TIMEOUT_S = 300.0
 _MIN_HOOK_TIMEOUT_S = 0.1
+MAX_HOOK_OUTPUT_CHARS = 50_000
 _NOTIFY_MAX_WORKERS = 8
 _NOTIFY_MAX_PENDING = 128
 _notify_pool: ThreadPoolExecutor | None = None
@@ -130,6 +131,13 @@ def _tell_fallback_once(ev) -> None:
                    "data": {"session_id": session or None, "message": FALLBACK_NOTICE}})
 
 
+def _truncate_hook_text(text: str, limit: int = MAX_HOOK_OUTPUT_CHARS) -> str:
+    """Cap hook output returned into a turn or gate reason at *limit* chars."""
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}\n…[hook output truncated; {len(text)} chars total]"
+
+
 def _run_hook(command: str, payload: str, timeout_s: float, *, shell: str = "bash",
               args: list[str] | None = None, ev=None) -> subprocess.CompletedProcess:
     argv: str | list[str] = command
@@ -183,7 +191,8 @@ def make_shell_gate(command: str, timeout_s: float = DEFAULT_SHELL_TIMEOUT_S, *,
         if proc.returncode == 0:
             return None
         if proc.returncode == 2:
-            return (proc.stderr or "").strip() or f"denied by hook: {command}"
+            reason = (proc.stderr or "").strip()
+            return _truncate_hook_text(reason) if reason else f"denied by hook: {command}"
         _log.warning("shell gate exited %s (fail-open): %s",
                      proc.returncode, command)
         return None

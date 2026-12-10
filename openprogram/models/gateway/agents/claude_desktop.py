@@ -124,7 +124,7 @@ class Paths:
             found = dirs or own
             mode, three, data = found.mode, found.three_p, found.data
             self.key = PACKAGE_KEY if found.package is not None else ""
-            mcp_from = mode / "claude_desktop_config.json"
+            mcp_from = data / "claude_desktop_config.json"
         self.isolated = isolated
         self.dir, self.dir3p = mode, three
         self.config = mode / "claude_desktop_config.json"

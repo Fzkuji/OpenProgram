@@ -437,6 +437,10 @@ test('open-only parts fade by opacity alone, with no display switch', () => {
   assert.equal(label.get('flex'), 'none');
   assert.equal(label.get('width'), 'calc(var(--rail-open-card-w) - 2 * 8px - 2 * 1px - 2 * 8px - 16px - 12px)');
   assert.equal(declarations('.rail-shell .rail-row').get('overflow'), 'hidden');
+  const centredRow = 'calc((var(--ui-list-h) - 2px - 16px) / 2)';
+  const collapsedRow = declarations('.rail-shell.collapsed .rail-row');
+  assert.equal(collapsedRow.get('padding-left'), centredRow);
+  assert.equal(collapsedRow.get('padding-right'), centredRow);
   // Nothing in a rail switches display, or moves the whole content, on the
   // rail's state; nothing transitions `all`.
   for (const sheet of sheets) {
@@ -477,6 +481,10 @@ test('a stored closed sidebar paints collapsed in the first frame, with nothing 
   const header = declarations('html[data-sidebar-closed] #sidebar .rail-header');
   assert.equal(header.get('padding-right'), declarations('.sidebar.collapsed:not(.right-sidebar) .rail-header').get('padding-right'));
   assert.equal(header.get('transition'), 'none');
+  const closedRow = declarations('html[data-sidebar-closed] #sidebar .rail-row');
+  assert.equal(closedRow.get('padding-left'), declarations('.rail-shell.collapsed .rail-row').get('padding-left'));
+  assert.equal(closedRow.get('padding-right'), declarations('.rail-shell.collapsed .rail-row').get('padding-right'));
+  assert.equal(closedRow.get('transition'), 'none');
   assert.equal(declarations('html[data-sidebar-closed] #sidebar .rail-toggle-close').get('opacity'), '0');
   assert.equal(declarations('html[data-sidebar-closed] #sidebar :is(.rail-toggle-close, .rail-toggle-open)').get('transition'), 'none');
 });

@@ -123,6 +123,16 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     pinMenu: (labels) => ipcRenderer.send("screenshot:pin-menu", labels),
     pinClose: () => ipcRenderer.send("screenshot:pin-close"),
   },
+  // Floating Spotlight-style Quick Entry overlay (main/windows/quick-entry.js).
+  quickEntry: {
+    toggle: () => ipcRenderer.invoke("quick-entry:toggle"),
+    getContext: () => ipcRenderer.invoke("quick-entry:context"),
+    submit: (payload) => ipcRenderer.invoke("quick-entry:submit", payload),
+    resize: (height) => ipcRenderer.send("quick-entry:resize", height),
+    close: () => ipcRenderer.send("quick-entry:close"),
+    onShow: (cb) => fanOut("quick-entry:show", cb),
+    onDeliver: (cb) => fanOut("quick-entry:deliver", cb),
+  },
   // Video of one pane of this page: `arm` lets the page's next request for
   // its own display stream through; the rest writes the encoded file.
   paneRecording: {
@@ -151,6 +161,12 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
   closeWindow: () => ipcRenderer.send("window:close-self"),
   // Move this window by a pixel delta (single-tab drag = move the window).
   moveWindowBy: (dx, dy) => ipcRenderer.send("window:move-by", dx, dy),
+  // Window-level interface zoom controls and change notifications.
+  zoom: {
+    get: () => ipcRenderer.invoke("window:zoom-get"),
+    step: (action) => ipcRenderer.invoke("window:zoom-action", action),
+    onChanged: (cb) => fanOut("window:zoom-changed", cb),
+  },
   // A snapshot of a region of this page (CSS px): a small thumbnail for the
   // window overview.
   captureRegion: (rect) => ipcRenderer.invoke("window:capture-region", rect),

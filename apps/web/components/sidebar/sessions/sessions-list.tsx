@@ -102,6 +102,7 @@ function readCollapsedProjects(): Set<string> {
  *  restyle every row) while the sidebar is still sliding open. The first
  *  mount starts empty, as the server render does. */
 let lastProjects: SidebarProject[] = [];
+let lastProjectsLoaded = false;
 let lastCollapsedProjects = new Set<string>();
 function sameIdList(a?: readonly string[], b?: readonly string[]): boolean {
   if (a === b) return true;
@@ -190,6 +191,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const reducedMotion = useReducedMotion();
 
   const [projects, setProjects] = useState<SidebarProject[]>(() => lastProjects);
+  const [projectsLoaded, setProjectsLoaded] = useState<boolean>(() => lastProjectsLoaded);
+  const projectModeRef = useRef(projectMode);
+  projectModeRef.current = projectMode;
   const refreshProjects = useCallback(async (): Promise<boolean> => {
     // The shared read: a new conversation's set change, or a reader in the
     // page asking for the same list, reuses the answer the page already
@@ -197,10 +201,15 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     const data = await listSessionProjects<{ projects: SidebarProject[]; session_id?: string | null }>("");
     if (data?.projects) {
       const next = data.projects;
+      const changed = !sameProjects(lastProjects, next);
+      lastProjectsLoaded = true;
       // Even an updater that returns the same list renders the list once.
-      if (!sameProjects(lastProjects, next)) {
+      if (changed) {
         lastProjects = next;
         setProjects(next);
+      }
+      if (changed || projectModeRef.current) {
+        setProjectsLoaded((prev) => (prev ? prev : true));
       }
       return true;
     }
@@ -974,7 +983,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
               onToggle={() => toggleGroupCollapse(key)}
               actions={section === "" ? listActions : undefined}
             />
-            {!folded && (projects.length === 0 && section === ""
+            {!folded && (projectsLoaded && projects.length === 0 && section === ""
               ? visible.map(renderRow)
               : groups.map(g => {
                 const expanded = filtering ? true : !collapsedProjects.has(g.key);
@@ -1199,7 +1208,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           window finds them under this element. */}
       <div ref={rowWindow.scopeRef} className="contents">{body}</div>
 
-      {!activityMode && hasMoreSessions ? (
+      {!activityMode && !(projectMode && !projectsLoaded) && hasMoreSessions ? (
         <div ref={loadMoreRef} className="px-[8px] py-[4px]">
           <button
             type="button"
@@ -1215,8 +1224,8 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       ) : null}
 
       <span className="sr-only" role="status" aria-live="polite">{orderNotice}</span>
-      {/* Hide Clear all when every project list is folded. */}
-      {!activityMode && !isEmpty && !(projectMode && projectLists.every(({ section }) => isSectionCollapsed(projectSectionKey(section)))) ? (
+      {/* Hide Clear all when every project list is folded or projects are still loading. */}
+      {!activityMode && !(projectMode && !projectsLoaded) && !isEmpty && !(projectMode && projectLists.every(({ section }) => isSectionCollapsed(projectSectionKey(section)))) ? (
         <div className={styles.clearAll} onClick={clearAll}>
           {t("sidebar.clear_all")}
         </div>

@@ -139,7 +139,7 @@ def test_a_fresh_install_gets_assistant_as_default_with_the_other_builtins(tmp_p
     # at startup, so an install only ever opened in the App has every one.
     monkeypatch.setattr(manager, "_state_root", lambda: tmp_path)
     from openprogram.runtime.agent_registry.builtin_agents import BUILTIN_IDS, create_builtin_agents, ensure_default_agent
-    assert BUILTIN_IDS[0] == "main" and len(BUILTIN_IDS) == 16
+    assert BUILTIN_IDS[0] == "main" and len(BUILTIN_IDS) == 17
     assert manager.list_all() == []
     create_builtin_agents()
     assert {row.id for row in manager.list_all()} == set(BUILTIN_IDS)

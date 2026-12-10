@@ -624,6 +624,19 @@ def _add_diagnostic_commands(sub):
     p_performance_report.add_argument("--top", type=int, default=10,
         help="Groups listed per table (default: 10)")
 
+    # ---- profiles ---------------------------------------------------------
+    p_profiles = sub.add_parser(
+        "profiles",
+        help="List and inspect local OpenProgram profile instances",
+    )
+    p_profiles.add_argument("--json", action="store_true", help="Emit JSON")
+    profiles_sub = p_profiles.add_subparsers(dest="profiles_verb", metavar="verb")
+    p_profiles_list = profiles_sub.add_parser("list", help="List all discovered profile instances")
+    p_profiles_list.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Emit JSON")
+    p_profiles_status = profiles_sub.add_parser("status", help="Show status for one or all profiles")
+    p_profiles_status.add_argument("name", nargs="?", help="Profile name (omit to show all)")
+    p_profiles_status.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Emit JSON")
+
     p_acp = sub.add_parser("acp",
         help="Serve the Agent Client Protocol on stdio, for editors like Zed")
     p_acp.add_argument("--agent", default="main",

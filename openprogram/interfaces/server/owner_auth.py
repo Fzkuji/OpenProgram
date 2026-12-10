@@ -1031,7 +1031,10 @@ class OwnerAuthMiddleware:
             # A path an agent asks for at its endpoint host's root, where its
             # address's key can't reach (Muse Code's model list), is served
             # as that agent's own path (gateway/attribution.py root_path).
-            from openprogram.models.gateway.attribution import root_path
+            from openprogram.models.gateway.attribution import root_path, root_paths
+            cache_info = getattr(root_paths, "cache_info", None)
+            if cache_info is not None and not cache_info().currsize:
+                await asyncio.to_thread(root_paths)
             rooted = root_path(scope)
             if rooted:
                 path = str(scope.get("path") or "")

@@ -29,3 +29,27 @@ from Telegram's files.
 +        return (displaysSort ? .sort : nil, [])
      }
  }
+--- a/Sources/ContactListNode.swift
++++ b/Sources/ContactListNode.swift
+@@ -179,7 +179,19 @@
+                         if isGlobal, let _ = peer.addressName {
+                             status = .addressName("")
+                         } else {
+-                            if case .user = peer {
+-                                status = .presence(presence ?? EnginePeer.Presence(status: .longTimeAgo, lastActivity: 0), dateTimeFormat)
++                            if case let .user(user) = peer {
++                                if user.botInfo != nil {
++                                    let isAlwaysOn: Bool
++                                    if let presence, case let .present(until) = presence.status, until > Int32(Date().timeIntervalSince1970) {
++                                        isAlwaysOn = true
++                                    } else {
++                                        isAlwaysOn = false
++                                    }
++                                    let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
++                                    let label = isAlwaysOn ? (zh ? "常驻 · 动态" : "Always-on") : (zh ? "常规 · 静态" : "Standard")
++                                    status = .custom(string: NSAttributedString(string: label), multiline: false, isActive: isAlwaysOn, icon: nil)
++                                } else {
++                                    status = .presence(presence ?? EnginePeer.Presence(status: .longTimeAgo, lastActivity: 0), dateTimeFormat)
++                                }
+                             } else if case let .legacyGroup(group) = peer {
+                                 status = .custom(string: NSAttributedString(string: strings.Conversation_StatusMembers(Int32(group.participantCount))), multiline: false, isActive: false, icon: nil)

@@ -330,3 +330,27 @@ def test_watch_frontend_reports_a_replaced_export_once(tmp_path, monkeypatch):
 
     asyncio.run(scenario())
     assert changes == [frontend.export_id()] and changes[0]
+
+
+def test_next_static_gzip_cache_reuses_compressed_payload(client, out_tree):
+    _wd, out = out_tree
+    target = out / "_next" / "static" / "chunks" / "app.js"
+    source = b"export const chunk = 'cached';\n" * 400
+    target.write_bytes(source)
+
+    first = client.get("/_next/static/chunks/app.js", headers={"Accept-Encoding": "gzip"})
+    # Replace the underlying file ONLY if stat changes? No — test cache hit with same mtime/size,
+    # and invalidation when file content/size changes.
+    second = client.get("/_next/static/chunks/app.js", headers={"Accept-Encoding": "gzip"})
+    for resp in (first, second):
+        assert resp.status_code == 200
+        assert resp.headers["content-encoding"] == "gzip"
+        assert "Accept-Encoding" in resp.headers["vary"]
+        assert "immutable" in resp.headers["cache-control"]
+        assert resp.content == source
+
+    updated = b"export const chunk = 'updated';\n" * 420
+    target.write_bytes(updated)
+    third = client.get("/_next/static/chunks/app.js", headers={"Accept-Encoding": "gzip"})
+    assert third.status_code == 200
+    assert third.content == updated

@@ -25,6 +25,7 @@ import json
 import os
 import plistlib
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -51,11 +52,35 @@ def home() -> Path:
     return default_homes()[0]
 
 
+def _windows_exe() -> Optional[Path]:
+    if sys.platform != "win32":
+        return None
+    from openprogram.models.gateway.agents import desktop_apps
+    from openprogram.models.gateway.agents.antigravity import APP as AGENT_APP
+    folder, _ = desktop_apps.registered(AGENT_APP)
+    if folder and AGENT_APP.win:
+        candidate = Path(folder) / Path(AGENT_APP.win).name
+        if candidate.is_file():
+            return candidate
+    programs = desktop_apps.local_programs()
+    if programs is not None and AGENT_APP.win:
+        candidate = programs / AGENT_APP.win
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def installed() -> bool:
+    if sys.platform == "win32":
+        return _windows_exe() is not None or (home() / "daemon").is_dir()
     return APP.is_dir() or (home() / "daemon").is_dir()
 
 
 def app_version() -> str:
+    if sys.platform == "win32":
+        from openprogram.models.gateway.agents import desktop_apps
+        from openprogram.models.gateway.agents.antigravity import APP as AGENT_APP
+        return desktop_apps.version(AGENT_APP)
     try:
         with open(APP / "Contents" / "Info.plist", "rb") as fh:
             return str(plistlib.load(fh).get("CFBundleShortVersionString") or "")
@@ -64,11 +89,16 @@ def app_version() -> str:
 
 
 def _alive(pid: Any) -> bool:
-    try:
-        os.kill(int(pid), 0)
-    except (OSError, TypeError, ValueError):
+    if isinstance(pid, bool):
         return False
-    return True
+    try:
+        num = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if num <= 0:
+        return False
+    from openprogram.host._platform.processes import process_alive
+    return process_alive(num)
 
 
 HUB_CACHE_SECONDS = 5.0
@@ -118,14 +148,36 @@ def hub(app_home: Optional[Path] = None) -> Optional[tuple[int, str]]:
     return port, token
 
 
+def _launch_windows(exe: Path) -> None:
+    DETACHED_PROCESS = 0x00000008
+    CREATE_NO_WINDOW = 0x08000000
+    subprocess.Popen(
+        [str(exe)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=CREATE_NO_WINDOW | DETACHED_PROCESS,
+        close_fds=True,
+    )
+
+
 def running(wait: float = START_SECONDS) -> tuple[int, str]:
     """The app's server, opening the app in the background when it is closed."""
     known = hub()
     if known is not None:
         return known
-    if not APP.is_dir():
-        raise AntigravityError("Antigravity is not installed")
-    subprocess.run(["open", "-g", "-a", str(APP)], check=False, capture_output=True, timeout=30)
+    if sys.platform == "win32":
+        exe = _windows_exe()
+        if exe is None:
+            raise AntigravityError("Antigravity is not installed")
+        try:
+            _launch_windows(exe)
+        except OSError as exc:
+            raise AntigravityError(f"Antigravity did not start: {exc}") from exc
+    else:
+        if not APP.is_dir():
+            raise AntigravityError("Antigravity is not installed")
+        subprocess.run(["open", "-g", "-a", str(APP)], check=False, capture_output=True, timeout=30)
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         known = hub()

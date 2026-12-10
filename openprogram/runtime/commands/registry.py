@@ -250,7 +250,7 @@ def register_shared_builtins() -> None:
     from .terminal_setup import terminal_setup_handler
     from .usage_report import usage_builtin_handler
     from .vim_mode import vim_builtin_handler
-    from .workflow_prompts import commit_push_pr_handler, security_review_handler
+    from .workflow_prompts import commit_push_pr_handler, deep_research_handler, security_review_handler
 
     for name, handler, description, hint in (
         ("terminal-setup", terminal_setup_handler,
@@ -259,6 +259,8 @@ def register_shared_builtins() -> None:
          "review the current changes for security vulnerabilities", "[focus]"),
         ("commit-push-pr", commit_push_pr_handler,
          "commit the current changes, push them and open a pull request", "[notes]"),
+        ("deep-research", deep_research_handler,
+         "run a multi-source deep-research investigation and write a cited report", "[topic]"),
         ("usage", usage_builtin_handler,
          "report token use and cost over the last days", "[DAYS]"),
         ("references", references_builtin_handler,

@@ -109,6 +109,19 @@ test("an initial or indeterminate phase never renders 0 / 0 bytes and shows phas
   await view.unmount();
 });
 
+test("retrying phase keeps byte progress bar and reports Reconnecting", async () => {
+  installBridge(updateState({
+    status: "downloading",
+    progress: { downloaded: 50, total: 200, phase: "retrying" },
+  }));
+  const view = await mount();
+  const line = status(view.container);
+  assert.equal(line.getAttribute("role"), "progressbar");
+  assert.equal(line.getAttribute("aria-valuenow"), "50");
+  assert.match(line.textContent, /Reconnecting….*25%/);
+  await view.unmount();
+});
+
 test("verifying phase renders Verifying update… instead of byte counters", async () => {
   installBridge(updateState({ status: "downloading", progress: { downloaded: 0, total: 0, phase: "verifying" } }));
   const view = await mount();
@@ -134,6 +147,22 @@ test("an action that throws reports Update check failed with the message in the 
   const line = status(view.container);
   assert.equal(line.textContent, "Update check failed");
   assert.ok(view.container.textContent.includes("offline"));
+  await view.unmount();
+});
+
+test("raw curl timeouts in settings row show concise network guidance without raw URL", async () => {
+  const bridge = installBridge(updateState());
+  const view = await mount();
+  await view.act(() => bridge.push(updateState({
+    status: "error",
+    errorActivity: "download",
+    error: "https://github.com/Fzkuji/OpenProgram/releases/download/updates/channel.json could not be read (curl exit 28: curl: (28) Failed to connect to github.com port 443 after 15006 ms: Timeout was reached)",
+  })));
+  const line = status(view.container);
+  assert.equal(line.textContent, "Download failed");
+  assert.ok(view.container.textContent.includes("Couldn't reach GitHub right now. Try again in a moment."));
+  assert.equal(view.container.textContent.includes("curl exit 28"), false);
+  assert.equal(view.container.textContent.includes("https://github.com"), false);
   await view.unmount();
 });
 

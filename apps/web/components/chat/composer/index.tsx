@@ -66,7 +66,7 @@ import type { MentionScope } from "./attach/mention/at-mention";
 import { isDraftSession, useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { runningApps } from "@/lib/net/computer-use-apps";
 import { loadResourcePages } from "@/lib/chat/resources/session-resources";
-import { onComposerFiles, takeComposerFiles } from "@/lib/chat/composer-inbox";
+import { onComposerFiles, onComposerPrompts, takeComposerFiles, takeComposerPrompt } from "@/lib/chat/composer-inbox";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { useFnFormState } from "./modes/fn-form/use-fn-form-state";
 import { useFnFormWrapper } from "./modes/fn-form/use-fn-form-wrapper";
@@ -229,6 +229,30 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   // reference them. The other refs (wrapper, sendBtn, plus menu,
   // thinking pill) get declared in their original spot.
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Prompts sent from the Quick Entry floating overlay arrive here with
+  // optional auto-send, landing cleanly on either current or newly-opened draft chats.
+  const [pendingQuickPrompt, setPendingQuickPrompt] = useState<{
+    seq: number;
+    owner: string | null;
+    text: string;
+  } | null>(null);
+  const quickPromptSeqRef = useRef(0);
+  useEffect(() => {
+    const owner = activeChatKey ?? currentSessionId;
+    const take = () => {
+      const queued = takeComposerPrompt(activeChatKey, !activeChatKey || isDraftSession(activeChatKey));
+      if (!queued) return;
+      setInput(queued.text);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+      if (queued.autoSend) {
+        quickPromptSeqRef.current += 1;
+        setPendingQuickPrompt({ seq: quickPromptSeqRef.current, owner, text: queued.text });
+      }
+    };
+    take();
+    return onComposerPrompts(take);
+  }, [activeChatKey, currentSessionId, setInput]);
 
   const { pasteMissing, onPaste } = usePasteTokens({
     input,
@@ -534,6 +558,17 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     if (draftOwner && !input.trimStart().startsWith("/")) forgetRefill(draftOwner);
     void submitDraft(ready.mode);
   }, [voice.sendReady, fnFormActive, draftOwner, input, submitDraft]);
+
+  const handledQuickPromptSeq = useRef(0);
+  useEffect(() => {
+    if (!pendingQuickPrompt || pendingQuickPrompt.seq === handledQuickPromptSeq.current) return;
+    if (fnFormActive || pendingQuickPrompt.owner !== draftOwner) return;
+    if (input !== pendingQuickPrompt.text) return;
+    handledQuickPromptSeq.current = pendingQuickPrompt.seq;
+    setPendingQuickPrompt(null);
+    if (draftOwner && !input.trimStart().startsWith("/")) forgetRefill(draftOwner);
+    void submitDraft("steer");
+  }, [pendingQuickPrompt, fnFormActive, draftOwner, input, submitDraft]);
 
   // Pick a slash command. Commands with a REQUIRED argument (an
   // `<angle-bracket>` placeholder in `args`) fill the input so the

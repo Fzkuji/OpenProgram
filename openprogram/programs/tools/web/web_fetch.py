@@ -34,6 +34,7 @@ from openprogram.host.security.url_policy import URLPolicyError, normalize_origi
 from openprogram.programs.tools.web._owner_fetch import owner_open
 from openprogram.programs._authoring.helpers import read_bool_param, read_int_param, read_string_param
 from openprogram.programs._host.runtime import ToolReturn, function
+from openprogram.runtime.context.prompt_assembly.injection import format_untrusted_warning
 import logging
 
 _log = logging.getLogger(__name__)
@@ -384,8 +385,13 @@ def execute(
             f"Use `pdf` for PDFs or `image_analyze` for images."
         )
 
+    try:
+        safe_source = normalize_origin(final_url)
+    except URLPolicyError:
+        safe_source = "url"
+    notice = format_untrusted_warning(out, source=f"web_fetch ({safe_source})")
     header = f"# {final_url}\n(content-type: {content_type or 'unknown'})\n\n"
-    return header + _truncate(out, max_chars) + size_note
+    return notice + header + _truncate(out, max_chars) + size_note
 
 
 

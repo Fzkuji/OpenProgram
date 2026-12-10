@@ -31,6 +31,29 @@ export function describeUpdateProgress(
         percent: null,
         indeterminate: true,
       };
+    case "retrying":
+      if (progress.total > 0) {
+        const percent = Math.min(100, Math.max(0, Math.floor((progress.downloaded / progress.total) * 100)));
+        const downloadedText = formatUpdateBytes(progress.downloaded);
+        const totalText = formatUpdateBytes(progress.total);
+        return {
+          label: text(
+            `Reconnecting… ${downloadedText} / ${totalText} (${percent}%)`,
+            `网络波动，正在自动续传… ${downloadedText} / ${totalText}（${percent}%）`,
+          ),
+          shortLabel: text(`Reconnecting… ${percent}%`, `自动续传… ${percent}%`),
+          detail: `${downloadedText} / ${totalText}`,
+          percent,
+          indeterminate: false,
+        };
+      }
+      return {
+        label: text("Reconnecting…", "正在重新连接…"),
+        shortLabel: text("Reconnecting…", "重新连接中…"),
+        detail: null,
+        percent: null,
+        indeterminate: true,
+      };
     case "staging_app":
       return {
         label: text("Preparing app update…", "正在准备应用更新…"),
@@ -98,4 +121,36 @@ export function describeUpdateProgress(
     percent: null,
     indeterminate: true,
   };
+}
+
+/** Turn raw desktop/updater errors into concise localized UI copy. */
+export function formatUpdateError(
+  error: string | null | undefined,
+  options: Pick<DesktopUpdateState, "errorKind" | "errorActivity"> | null | undefined,
+  text: (en: string, zh: string) => string,
+): string | null {
+  const trimmed = error?.trim();
+  if (!trimmed) return null;
+  if (options?.errorKind === "rate-limited" || /limiting update checks|HTTP 429/i.test(trimmed)) {
+    return text(
+      "GitHub is limiting update requests right now. Try again later.",
+      "GitHub 暂时限制了更新请求，请稍后再试。",
+    );
+  }
+  if (/download stopped before it finished/i.test(trimmed)) {
+    return text(
+      "The download stopped before it finished. Try again to resume.",
+      "下载中断，点击重试可继续下载。",
+    );
+  }
+  if (
+    options?.errorKind === "network" ||
+    /\bcurl exit \d+\b|failed to connect|timeout was reached|timed out|could not resolve host|could not be (?:read|reached|downloaded)|couldn't reach (?:the update server|GitHub)/i.test(trimmed)
+  ) {
+    return text(
+      "Couldn't reach GitHub right now. Try again in a moment.",
+      "暂时无法连接 GitHub，请稍后重试。",
+    );
+  }
+  return trimmed;
 }

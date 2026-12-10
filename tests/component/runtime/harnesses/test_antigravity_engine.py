@@ -272,3 +272,55 @@ def test_plan_mode_prepends_read_only_prefix_on_app_turn(app):
     history = [{"id": "m1", "role": "user", "content": "make a plan"}, {"id": "m1_reply", "role": "assistant", "content": "Planned."}]
     _run(bypass_req, history=history)
     assert app.sent[-1][1] == "do work"
+
+
+def test_app_turn_strips_internal_attachment_markers_when_pictures_attached(app):
+    import base64
+    app.reply = [{"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Got it."}]
+    marker = (
+        '[attachment: Screenshot.png (png, 15 KB) '
+        '@json "/tmp/workdir/attachments/Screenshot.png" '
+        '@previewjson "/tmp/workdir/attachments/Screenshot.png"]'
+    )
+    req = _request(f"{marker}\n\nflow是啥")
+    req.attachments = [{"type": "image", "media_type": "image/png", "data": base64.b64encode(b"png!").decode()}]
+    (text, _, _), _, _ = _run(req)
+    assert text == "Got it."
+    assert app.pictures == [[("image/png", b"png!")]]
+    assert app.sent == [("c1", "flow是啥")]
+
+
+def test_windows_client_uses_process_alive_and_discovers_and_launches_exe(tmp_path, monkeypatch):
+    from openprogram.host._platform import processes
+    from openprogram.models.gateway.agents import desktop_apps
+    from openprogram.runtime.harnesses.antigravity import client
+
+    seen: list[int] = []
+    monkeypatch.setattr(processes, "process_alive", lambda pid: seen.append(pid) or pid == 4242)
+    assert client._alive(4242) is True
+    assert client._alive("4242") is True
+    assert client._alive(9999) is False
+    assert client._alive(True) is False
+    assert client._alive(0) is False
+    assert client._alive("bad") is False
+    assert seen == [4242, 4242, 9999]
+
+    monkeypatch.setattr(client.sys, "platform", "win32")
+    local = tmp_path / "Local"
+    exe = local / "Programs" / "antigravity" / "Antigravity.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("MZ")
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setattr(client, "home", lambda: tmp_path / "missing-home")
+    monkeypatch.setattr(desktop_apps, "registered", lambda app: ("", ""))
+    monkeypatch.setattr(desktop_apps, "version", lambda app: "2.35.0")
+
+    assert client.installed() is True
+    assert client.app_version() == "2.35.0"
+
+    launched: list[Path] = []
+    hubs = iter([None, (5151, "tok")])
+    monkeypatch.setattr(client, "hub", lambda app_home=None: next(hubs))
+    monkeypatch.setattr(client, "_launch_windows", lambda path: launched.append(path))
+    assert client.running(wait=1.0) == (5151, "tok")
+    assert launched == [exe]

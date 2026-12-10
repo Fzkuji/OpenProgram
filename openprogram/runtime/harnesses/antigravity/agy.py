@@ -91,6 +91,27 @@ def _login_path() -> Optional[str]:
 _found: tuple[Optional[str], float] = (None, 0.0)
 
 
+def command(binary: str) -> list[str]:
+    """How to start ``binary``: Windows batch wrappers go through ``cmd.exe``."""
+    if binary.lower().endswith((".cmd", ".bat")):
+        return [os.environ.get("COMSPEC") or "cmd.exe", "/c", binary]
+    return [binary]
+
+
+def _which_agy(search_path: Optional[str] = None) -> Optional[str]:
+    if sys.platform != "win32":
+        return shutil.which("agy", path=search_path) if search_path is not None else shutil.which("agy")
+    raw = os.environ.get("PATH", "") if search_path is None else search_path
+    for folder in raw.split(os.pathsep):
+        if not folder:
+            continue
+        for name in ("agy.exe", "agy.cmd", "agy.bat"):
+            candidate = os.path.join(folder, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
 def binary_path(*, quick: bool = False) -> Optional[str]:
     """The ``agy`` to run, or None when this computer has none; a miss is looked for again
     after a while. ``quick`` leaves out the login shell, for callers that must not wait."""
@@ -103,13 +124,24 @@ def binary_path(*, quick: bool = False) -> Optional[str]:
         return path
     if at and path is None and time.monotonic() - at < _MISSING_SECONDS:
         return None
-    path = shutil.which("agy")
+    path = _which_agy()
     if path is None:
-        local = Path.home() / ".local" / "bin" / "agy"
-        path = str(local) if local.is_file() and os.access(local, os.X_OK) else None
-    if path is None and not quick:
+        names = ("agy.exe", "agy.cmd") if sys.platform == "win32" else ("agy",)
+        for name in names:
+            local = Path.home() / ".local" / "bin" / name
+            if local.is_file() and os.access(local, os.X_OK):
+                path = str(local)
+                break
+    if path is None and sys.platform == "win32":
+        from openprogram.runtime.harnesses.claude_code import client as cc_client
+        extra_dirs = list(cc_client._tool_dirs())
+        if not quick:
+            extra_dirs = [*cc_client._login_dirs(), *extra_dirs]
+        if extra_dirs:
+            path = _which_agy(os.pathsep.join(extra_dirs))
+    elif path is None and not quick:
         login = _login_path()
-        path = shutil.which("agy", path=login) if login else None
+        path = _which_agy(login) if login else None
     if path is not None or not quick:
         _found = (path, time.monotonic())
     return path
@@ -122,7 +154,7 @@ def installed(*, quick: bool = False) -> bool:
 def binary_version(binary: str) -> str:
     """``agy --version`` (``1.5.20``), which needs no sign-in."""
     try:
-        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=20,
+        out = subprocess.run([*command(binary), "--version"], capture_output=True, text=True, timeout=20,
                              stdin=subprocess.DEVNULL, env=child_env(binary))
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -182,7 +214,7 @@ def models(binary: Optional[str] = None) -> list[dict]:
     if kept and (kept[1] or time.monotonic() - kept[0] < _MODELS_RETRY_SECONDS):
         return [dict(m) for m in kept[1]]
     try:
-        out = subprocess.run([binary, "models"], capture_output=True, text=True, timeout=30,
+        out = subprocess.run([*command(binary), "models"], capture_output=True, text=True, timeout=30,
                              stdin=subprocess.DEVNULL, env=child_env(binary))
         listed = _parse_models(out.stdout) if out.returncode == 0 else []
     except (OSError, subprocess.SubprocessError):
@@ -215,7 +247,7 @@ def model_arg(model_id: Optional[str], listed: list[dict]) -> Optional[str]:
 
 def turn_args(binary: str, prompt: str, *, conversation_id: Optional[str] = None, model: Optional[str] = None,
               plan: bool = False, timeout: str = PRINT_TIMEOUT) -> list[str]:
-    argv = [binary]
+    argv = command(binary)
     # A prompt that starts with a dash is not an option.
     argv += [f"--prompt={prompt}"] if prompt.startswith("-") else ["-p", prompt]
     argv += ["--output-format", "json", "--print-timeout", timeout]
@@ -268,10 +300,12 @@ class Run:
     """One ``agy -p``: its output kept until it ends; Stop ends it."""
 
     def __init__(self, argv: list[str], *, cwd: str) -> None:
+        from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+        entry = argv[2] if len(argv) >= 3 and argv[1] == "/c" and argv[0].lower().endswith("cmd.exe") else argv[0]
         try:
             self.proc = subprocess.Popen(
-                argv, cwd=cwd, env=child_env(argv[0]), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, start_new_session=sys.platform != "win32")
+                argv, cwd=cwd, env=child_env(entry), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, **process_tree_popen_kwargs())
         except OSError as exc:
             raise AgyError(f"agy did not start: {exc}") from exc
         self.out: list[bytes] = []
@@ -331,10 +365,14 @@ class Run:
         try:
             if sys.platform != "win32":
                 os.killpg(self.proc.pid, sig)
-            elif sig == signal.SIGTERM:
-                self.proc.terminate()
+            else:
+                from openprogram.host._platform.processes import kill_process_tree
+                kill_process_tree(self.proc.pid)
         except (OSError, ProcessLookupError):
             try:
-                self.proc.kill()
+                if sys.platform == "win32" and sig == signal.SIGTERM:
+                    self.proc.terminate()
+                else:
+                    self.proc.kill()
             except OSError:
                 pass

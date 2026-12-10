@@ -404,13 +404,14 @@ export function ConvItem({
             aria-label={text(`Options for ${spoken}`, `${spoken} 的操作`)}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            /* 3px from the row's edges on every side (a 24px button in a 30px
-               row), and the row's radius less those 3px, so the two corners
-               are concentric. */
-            className="absolute right-[3px] top-1/2 flex size-(--ui-button-h-xs) -translate-y-1/2
-              items-center justify-center rounded-sm text-text-muted
-              opacity-0 pointer-events-none transition-opacity duration-150 ease-out
+            /* 4px from the visible row edge on every side (a 22px button in a
+               30px row, accounting for .ui-list-item's 1px transparent border),
+               and 6px concentric corners (10px outer - 4px inset). */
+            className="ui-list-item-action ui-list-item-action-slot absolute top-1/2 flex size-(--ui-list-action-size) -translate-y-1/2
+              items-center justify-center text-text-muted
+              opacity-0 pointer-events-none transition-[opacity,background-color,color] duration-150 ease-out
               group-hover:opacity-100 group-hover:pointer-events-auto
+              focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none
               data-[state=open]:opacity-100 data-[state=open]:pointer-events-auto
               data-[state=open]:bg-bg-selected data-[state=open]:text-text-bright
               hover:bg-bg-selected hover:text-text-bright"

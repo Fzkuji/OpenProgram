@@ -60,9 +60,9 @@ VIA_REDIRECT = "github-redirect"
 VIA_UPDATE_SOURCE = "update-source"
 DOWNLOAD_ATTEMPTS = 4
 _SMALL_FILE_BYTES = 2 * 1024 * 1024
-_CURL_CONNECT_TIMEOUT = "15"
+_CURL_CONNECT_TIMEOUT = "8"
 _CURL_MAX_TIME = "30"
-_CURL_ATTEMPTS = 3
+_CURL_ATTEMPTS = 5
 _RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
 _REDIRECTS = {301, 302, 303, 307, 308}
 _VERSION_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
@@ -414,7 +414,7 @@ def _curl_with_retry(
             return answer
         last = answer
         if attempt + 1 < attempts:
-            time.sleep(attempt + 1)
+            time.sleep(min(attempt + 1, 2))
     return last
 
 

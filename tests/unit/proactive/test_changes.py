@@ -136,3 +136,26 @@ def test_a_watched_folder_changing_only_its_own_metadata_wakes_no_one(tmp_path):
         changes.unwatch(folder, "store.files")
 
 
+def test_watch_filter_rejects_unrelated_siblings_like_worker_log(tmp_path):
+    """Unrelated files in a watched dir (e.g. worker.log) must be dropped before watchfiles logs or yields."""
+    state_dir = tmp_path / "state"
+    skills_dir = tmp_path / "skills"
+    state_dir.mkdir()
+    skills_dir.mkdir()
+    changes.watch(state_dir, "cfg", names={"config.json"})
+    changes.watch(skills_dir, "skills", recursive=True)
+    try:
+        with changes._lock:
+            entries = tuple(changes._watched)
+            for entry in entries:
+                entry.anchor = changes._anchor(entry.path)
+        filt = changes._make_watch_filter(entries)
+        assert filt(object(), str(changes._real(state_dir) / "worker.log")) is False
+        assert filt(object(), str(changes._real(state_dir) / "config.json")) is True
+        assert filt(object(), str(changes._real(state_dir) / "nested" / "config.json")) is False
+        assert filt(object(), str(changes._real(skills_dir) / "a" / "SKILL.md")) is True
+    finally:
+        changes.unwatch(state_dir, "cfg")
+        changes.unwatch(skills_dir, "skills")
+
+

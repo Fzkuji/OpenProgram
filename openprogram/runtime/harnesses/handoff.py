@@ -160,12 +160,15 @@ def _text(message: dict) -> str:
 
 
 def _line(message: dict) -> str:
+    from openprogram.state.attachment_markers import format_for_outside
     role = str(message.get("role") or "")
     text = _text(message)
     if role == "user":
-        return f"User: {text}" if text else ""
+        clean = format_for_outside(text, strip_images=False)
+        return f"User: {clean}" if clean else ""
     if role == "assistant":
-        return f"Assistant: {text}" if text else ""
+        clean = format_for_outside(text, strip_images=False)
+        return f"Assistant: {clean}" if clean else ""
     name = message.get("name") or message.get("tool_name") or message.get("tool")
     if name or role in ("tool", "code", "toolResult"):
         first = text.splitlines()[0] if text else ""

@@ -252,18 +252,26 @@ def _sync_antigravity(target: Target, archived: bool, *,
     return Outcome(SYNCED, "", target)
 
 
-def _find_claude_meta(app_dir: Path, source_id: str) -> Optional[Path]:
-    sessions_root = app_dir / "claude-code-sessions"
-    if not sessions_root.is_dir():
-        return None
-    for meta_path in sessions_root.glob("*/*/local_*.json"):
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+def _find_claude_meta(app_dirs: list[Path], source_id: str) -> Optional[Path]:
+    best: Optional[tuple[float, Path]] = None
+    for app_dir in app_dirs:
+        sessions_root = app_dir / "claude-code-sessions"
+        if not sessions_root.is_dir():
             continue
-        if isinstance(meta, dict) and str(meta.get("cliSessionId") or "") == source_id:
-            return meta_path
-    return None
+        for meta_path in sessions_root.glob("*/*/local_*.json"):
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(meta, dict) and str(meta.get("cliSessionId") or "") == source_id:
+                try:
+                    mtime = meta_path.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                recency = max(float(meta.get("lastActivityAt") or 0) / 1000, mtime)
+                if best is None or recency > best[0]:
+                    best = (recency, meta_path)
+    return best[1] if best is not None else None
 
 
 def _sync_claude_code(target: Target, archived: bool, *,
@@ -271,8 +279,8 @@ def _sync_claude_code(target: Target, archived: bool, *,
                       claude_homes: Optional[list[Path]] = None) -> Outcome:
     from openprogram.state.store.session.files.atomic_file import atomic_write_text
 
-    app_dir = Path(claude_app or app_sync.claude_app_dir())
-    meta_path = _find_claude_meta(app_dir, target.source_id)
+    app_dirs = [Path(claude_app)] if claude_app is not None else app_sync.claude_app_dirs()
+    meta_path = _find_claude_meta(app_dirs, target.source_id)
     if meta_path is None:
         return Outcome(UNSUPPORTED, "Claude CLI sessions have no archive", target)
 

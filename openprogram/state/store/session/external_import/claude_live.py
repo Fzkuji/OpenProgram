@@ -281,17 +281,10 @@ def registry_dir(claude_home: Optional[Path] = None) -> Path:
 
 
 def _alive(pid: Any) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    from openprogram.host._platform.processes import process_alive
+    return process_alive(pid)
 
 
 def registry(claude_homes: Optional[list[Path]] = None) -> dict[str, dict]:

@@ -358,10 +358,6 @@ class SessionsOperations:
 
 
     def update_session(self, session_id: str, **fields: shared.Any) -> None:
-        pair = self._open(session_id, create_if_missing=True)
-        if pair is None:
-            return
-        session_log, idx = pair
         from ..branch_config import (
             BRANCH_CONFIG_FIELDS, BRANCH_UNSET, advance_branch, behind_selected_tip,
             check_branch, sync_active_config,
@@ -370,10 +366,54 @@ class SessionsOperations:
         # A turn recording its reply as the head when it ends: skipped when
         # the branch has already carried on past that reply.
         forward_only = bool(fields.pop("head_forward_only", False))
+        clean = {k: v for k, v in fields.items() if v is not None}
+
+        if "head_id" not in clean and isinstance(session_id, str) and session_id:
+            if shared.is_deleted(self.root_path, session_id):
+                return
+            sdir = self._session_dir(session_id)
+            with self._lock:
+                cached = self._sessions.get(session_id)
+                if cached and cached[0].path != sdir:
+                    cached = None
+            session_log = (
+                cached[0]
+                if cached is not None
+                else (shared.SessionLog(sdir) if not sdir.is_symlink() and shared.SessionLog(sdir).exists() else None)
+            )
+            if session_log is not None:
+                with self._head_file_lock(session_log):
+                    meta = session_log.read_meta()
+                    check_branch(meta, expected_branch)
+                    meta.update(clean)
+                    if any(key in clean for key in BRANCH_CONFIG_FIELDS):
+                        sync_active_config(meta, session_id)
+                    with self._lock:
+                        live = self._sessions.get(session_id)
+                        if live and live[0].path != sdir:
+                            live = None
+                    if live is not None:
+                        live_log, live_idx = live
+                        with live_idx._persist_lock:
+                            with live_idx._lock:
+                                live_idx.meta = meta
+                                live_idx.head_id = meta.get("head_id")
+                            live_log.write_meta(meta)
+                    else:
+                        session_log.write_meta(meta)
+                index_fields = {k: v for k, v in clean.items() if k in self._INDEX_FIELDS}
+                if index_fields:
+                    self._update_index_entry(session_id, **index_fields)
+                    self._save_index()
+                return
+
+        pair = self._open(session_id, create_if_missing=True)
+        if pair is None:
+            return
+        session_log, idx = pair
         with self._head_file_lock(session_log):
             meta = session_log.read_meta()
             check_branch(meta, expected_branch)
-            clean = {k: v for k, v in fields.items() if v is not None}
             if "head_id" in clean:
                 target = clean.pop("head_id")
                 if not (forward_only and behind_selected_tip(meta, target, idx.nodes_by_id)):
@@ -558,14 +598,15 @@ class SessionsOperations:
         return session_log.read_meta()
 
 
-    def get_session(self, session_id: str) -> shared.Optional[dict[str, shared.Any]]:
-        pair = self._open(session_id)
-        if pair is None:
-            return None
-        session_log, idx = pair
+    @staticmethod
+    def _meta_to_session(
+        session_id: str,
+        meta: dict[str, shared.Any],
+        *,
+        head_id: shared.Optional[str] = None,
+    ) -> dict[str, shared.Any]:
         # Synthesize a row-shaped dict so _row_to_session can format it
         # like the old SQLite path.
-        meta = dict(idx.meta)
         extra = {k: v for k, v in meta.items() if k not in {
             "id", "title", "agent_id", "source", "model",
             "created_at", "updated_at", "head_id", "last_node_id",
@@ -578,10 +619,47 @@ class SessionsOperations:
             "model": meta.get("model"),
             "created_at": meta.get("created_at", 0),
             "updated_at": meta.get("updated_at", 0),
-            "last_node_id": idx.head_id,
+            "last_node_id": head_id,
             "extra": extra,
         }
         return shared._row_to_session(row)
+
+    def get_session_meta(self, session_id: str) -> shared.Optional[dict[str, shared.Any]]:
+        """Read session metadata without loading history or changing cache LRU order."""
+        if (
+            not isinstance(session_id, str)
+            or not session_id
+            or session_id in {".", ".."}
+            or "/" in session_id
+            or "\\" in session_id
+        ):
+            return None
+        session_dir = self._session_dir(session_id)
+        if session_dir.is_symlink():
+            return None
+        with self._lock:
+            cached = self._sessions.get(session_id)
+        if cached and cached[0].path == session_dir:
+            cached_log, idx = cached
+            with idx._lock:
+                meta = dict(idx.meta)
+                head_id = idx.head_id
+            if cached_log.exists() and not cached_log.stale():
+                return self._meta_to_session(session_id, meta, head_id=head_id)
+        session_log = shared.SessionLog(session_dir)
+        if not session_log.exists():
+            return None
+        meta = session_log.read_meta()
+        return self._meta_to_session(
+            session_id, meta, head_id=meta.get("head_id") or meta.get("last_node_id"),
+        )
+
+    def get_session(self, session_id: str) -> shared.Optional[dict[str, shared.Any]]:
+        pair = self._open(session_id)
+        if pair is None:
+            return None
+        _session_log, idx = pair
+        return self._meta_to_session(session_id, dict(idx.meta), head_id=idx.head_id)
 
 
     def delete_session(self, session_id: str) -> None:

@@ -245,3 +245,33 @@ def test_an_app_model_name_maps_onto_agys_own():
     assert agy.model_arg("flash", listed) == "gemini-3-flash"
     assert agy.model_arg("flash_lite", listed) == "gemini-3-flash-lite"
     assert agy.model_arg("default", listed) is None and agy.model_arg("gpt-9", listed) is None
+
+
+def test_on_windows_agy_cmd_is_found_and_wrapped_with_cmd_exe(tmp_path, monkeypatch):
+    from openprogram.runtime.harnesses.antigravity import agy
+    from openprogram.runtime.harnesses.claude_code import client as cc_client
+
+    home = tmp_path / "home"
+    roaming = home / "AppData" / "Roaming"
+    local = home / "AppData" / "Local"
+    npm = roaming / "npm"
+    for d in (home, roaming, local, npm):
+        d.mkdir(parents=True, exist_ok=True)
+    cmd = npm / "agy.cmd"
+    cmd.write_text("@echo off\r\n")
+    cmd.chmod(0o755)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APPDATA", str(roaming))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("COMSPEC", r"C:\Windows\system32\cmd.exe")
+    monkeypatch.delenv("AGY_BINARY", raising=False)
+    monkeypatch.setattr(agy, "_found", (None, 0.0))
+    monkeypatch.setattr(cc_client, "_login_dirs", lambda: [])
+
+    found = agy.binary_path()
+    assert found is not None and os.path.normpath(found) == os.path.normpath(str(cmd))
+    argv = agy.turn_args(found, "hello")
+    assert argv[:4] == [r"C:\Windows\system32\cmd.exe", "/c", found, "-p"]

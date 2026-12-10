@@ -66,10 +66,23 @@ def app_binaries() -> list[Path]:
     """The Claude Code builds the Claude app installed, newest first: on a Mac
     ``claude-code/<version>/<build>/claude.app/Contents/MacOS/claude``, on Windows
     ``claude-code/<version>/claude.exe`` (magpie ``desktopdir``)."""
-    root = app_dir() / "claude-code"
-    found = [(path.parents[4].name, path) for path in root.glob("*/*/claude.app/Contents/MacOS/claude")
-             if path.is_file()]
-    found += [(path.parent.name, path) for path in root.glob("*/claude.exe") if path.is_file()]
+    from openprogram.state.store.session.external_import.app_sync import claude_app_dirs
+    found: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for base in claude_app_dirs():
+        root = base / "claude-code"
+        candidates = [(path.parents[4].name, path) for path in root.glob("*/*/claude.app/Contents/MacOS/claude")
+                      if path.is_file()]
+        candidates += [(path.parent.name, path) for path in root.glob("*/claude.exe") if path.is_file()]
+        for version, path in candidates:
+            try:
+                key = os.path.normcase(os.path.realpath(path))
+            except OSError:
+                key = str(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append((version, path))
     found.sort(key=lambda item: _version_key(item[0]), reverse=True)
     return [path for _version, path in found]
 

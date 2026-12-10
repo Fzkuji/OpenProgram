@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, ContextManager
 
 _providers: dict[str, Callable[..., Any]] = {}
@@ -25,6 +26,7 @@ FACTS = frozenset({
     "provider_status",
     "classify_failure",
     "usage_scope",
+    "claude_app_dirs",
 })
 
 #: The failure reason ``classify_failure`` gives when it cannot tell.
@@ -66,10 +68,17 @@ def usage_scope(
     return provider(call_kind=call_kind, session_id=session_id, call_label=call_label)
 
 
+def claude_app_dirs() -> list[Path]:
+    """Every Claude desktop app data folder reported by the models layer."""
+    provider = _providers.get("claude_app_dirs")
+    return list(provider()) if provider else []
+
+
 __all__ = [
     "FACTS",
     "UNKNOWN_REASON",
     "classify_failure",
+    "claude_app_dirs",
     "provider_status",
     "register",
     "usage_scope",

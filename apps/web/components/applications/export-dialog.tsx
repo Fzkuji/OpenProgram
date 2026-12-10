@@ -23,6 +23,7 @@ export function exportable(row: ApplicationRow): boolean {
 interface Exported { path: string; size: number }
 
 const isMac = () => typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
+const defaultExportFolder = () => (isMac() ? "~/Applications" : "~/Downloads");
 
 /** The drawn icon as the PNG a macOS icon takes: 1024 px, the tile inside the standard margin. */
 async function iconPng(svg: SVGSVGElement | null | undefined): Promise<string | undefined> {
@@ -43,14 +44,28 @@ export function ExportDialog({ row, onClose, pickFolder }: {
   pickFolder: () => Promise<string | null | undefined>;
 }) {
   const { text } = useTranslation();
-  const [folder, setFolder] = useState("~/Downloads");
+  const [folder, setFolder] = useState(defaultExportFolder);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState<Exported | null>(null);
   const drawn = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (row) { setBusy(false); setError(""); setDone(null); } }, [row]);
+  useEffect(() => {
+    if (row) {
+      setFolder(prev => prev || defaultExportFolder());
+      setBusy(false);
+      setError("");
+      setDone(null);
+    }
+  }, [row]);
   if (!row) return null;
-  const file = isMac() ? `${row.title}.app` : row.title;
+  const mac = isMac();
+  const presets = mac
+    ? [
+        { path: "~/Applications", label: text("Applications folder", "Applications 文件夹") },
+        { path: "~/Downloads", label: text("Downloads", "下载文件夹") },
+      ]
+    : [{ path: "~/Downloads", label: text("Downloads", "下载文件夹") }];
+  const file = mac ? `${row.title}.app` : row.title;
   const name = done ? done.path.split(/[\\/]/).pop() ?? file : file;
   const where = done ? done.path.slice(0, done.path.length - name.length - 1) : "";
 
@@ -69,6 +84,10 @@ export function ExportDialog({ row, onClose, pickFolder }: {
     try { await applicationRequest("/api/applications/exports/reveal", "POST", { path: done?.path }); onClose(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   }
+  async function openApp() {
+    try { await applicationRequest("/api/applications/exports/open", "POST", { path: done?.path }); onClose(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+  }
   async function browse() {
     try { const selected = await pickFolder(); if (selected) setFolder(selected); }
     catch (reason) { setError(String(reason)); }
@@ -81,28 +100,31 @@ export function ExportDialog({ row, onClose, pickFolder }: {
         {done ? (
           <div className="grid gap-[10px]">
             <DialogHeader>
-              <DialogTitle>{text(`Exported ${row.title}`, `已导出 ${row.title}`)}</DialogTitle>
+              <DialogTitle>{text(`Installed ${row.title}`, `已生成 ${row.title}`)}</DialogTitle>
               <DialogDescription>{text(
-                `${name} (${Math.round(done.size / 1e6)} MB) is in ${where}. Double-click it to open.`,
-                `${name}（${Math.round(done.size / 1e6)} MB）已保存到 ${where}，双击就能打开。`)}</DialogDescription>
+                `${name} (${Math.round(done.size / 1e6)} MB) is saved in ${where}. Open it directly or reveal it in Finder.`,
+                `${name}（${Math.round(done.size / 1e6)} MB）已保存到 ${where}，可直接打开或定位文件。`)}</DialogDescription>
             </DialogHeader>
             {error && <p role="alert" className={styles.dialogError}>{error}</p>}
             <DialogFooter>
               <Button type="button" variant="elevated" onClick={onClose}>{text("Done", "完成")}</Button>
-              <Button type="button" onClick={() => void reveal()}>
-                {isMac() ? text("Show in Finder", "在访达中显示") : text("Show in file manager", "在文件管理器中显示")}
+              <Button type="button" variant="elevated" onClick={() => void reveal()}>
+                {mac ? text("Show in Finder", "在访达中显示") : text("Show in file manager", "在文件管理器中显示")}
+              </Button>
+              <Button type="button" onClick={() => void openApp()}>
+                {text("Open App", "打开应用")}
               </Button>
             </DialogFooter>
           </div>
         ) : (
           <form className="grid gap-[10px]" onSubmit={event => { event.preventDefault(); void run(); }}>
             <DialogHeader>
-              <DialogTitle>{text(`Export ${row.title}`, `导出 ${row.title}`)}</DialogTitle>
+              <DialogTitle>{text(`Install ${row.title} as Desktop App`, `将 ${row.title} 安装为桌面应用`)}</DialogTitle>
               <DialogDescription>{text(
-                "Makes an application that opens on its own, without OpenProgram open. It uses this computer's model and voice settings and carries no keys or data.",
-                "做成一个可以单独打开的应用：不用打开 OpenProgram 也能用，模型和语音沿用这台电脑的设置，里面不带密钥和数据。")}</DialogDescription>
+                "Packages this OpenProgram Application SDK bundle as a standalone desktop app that opens on its own, reusing this computer's model and voice settings with no keys or session data embedded.",
+                "通过 OpenProgram 应用 SDK 打包为可独立启动的桌面应用：无需打开主窗口即可使用，自动沿用本机模型与语音设置，且不包含密钥与会话数据。")}</DialogDescription>
             </DialogHeader>
-            <label className={styles.fieldLabel} htmlFor="application-export-folder">{text("Save to", "保存到")}</label>
+            <label className={styles.fieldLabel} htmlFor="application-export-folder">{text("Install to", "安装位置")}</label>
             <div className={`${styles.directory} flex gap-[8px]`}>
               <Input id="application-export-folder" className="flex-1 max-[760px]:flex-none" value={folder}
                 onChange={event => setFolder(event.target.value)} required disabled={busy} />
@@ -110,13 +132,34 @@ export function ExportDialog({ row, onClose, pickFolder }: {
                 <FolderOpenIcon size={16} aria-hidden />{text("Browse", "浏览")}
               </Button>
             </div>
+            <div className="flex flex-wrap items-center gap-[6px]">
+              {presets.map(preset => {
+                const active = folder.trim() === preset.path;
+                return (
+                  <button
+                    key={preset.path}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setFolder(preset.path)}
+                    className="cursor-pointer rounded-sm border px-[8px] py-[2px] text-[length:var(--fs-xs)] transition-colors"
+                    style={{
+                      borderColor: active ? "var(--accent-blue)" : "var(--border)",
+                      background: active ? "color-mix(in srgb, var(--accent-blue) 12%, transparent)" : "var(--bg-secondary)",
+                      color: active ? "var(--text-primary)" : "var(--text-muted)",
+                    }}
+                  >
+                    {preset.label} ({preset.path})
+                  </button>
+                );
+              })}
+            </div>
             <p className={styles.exportNote}>{busy
-              ? text("Copying the runtime; this takes about half a minute", "正在复制运行环境，大约半分钟")
+              ? text("Packaging the Application SDK runtime; this takes about half a minute", "正在打包 Application SDK 运行时，大约半分钟")
               : file}</p>
             {error && <p role="alert" className={styles.dialogError}>{error}</p>}
             <DialogFooter>
               <Button type="button" variant="elevated" disabled={busy} onClick={onClose}>{text("Cancel", "取消")}</Button>
-              <Button type="submit" disabled={busy || !folder.trim()}>{busy ? text("Exporting…", "正在导出…") : text("Export", "导出")}</Button>
+              <Button type="submit" disabled={busy || !folder.trim()}>{busy ? text("Installing…", "正在打包…") : text("Install App", "安装应用")}</Button>
             </DialogFooter>
           </form>
         )}

@@ -1136,6 +1136,48 @@ function checkFullUpdatePieces() {
   const spans = layerModule.mergeRanges([["a", 0, 10], ["b", 20, 10], ["c", 1_000_000, 10]]);
   assert.deepEqual(spans.map((span) => [span.start, span.end]), [[0, 30], [1_000_000, 1_000_010]], "near objects share a request");
   assert.equal(layerModule.mergeRanges(Array.from({ length: 50 }, (_, index) => [`d${index}`, index * 1_000_000, 10])).length, 32);
+  const capped = layerModule.mergeRanges(
+    [["a", 0, 200], ["b", 200, 200], ["c", 400, 200], ["big", 600, 900]],
+    { gap: 1000, limit: 2, maxSpanBytes: 500 },
+  );
+  assert.deepEqual(capped.map((span) => [span.start, span.end]), [[0, 400], [400, 600], [600, 1500]]);
+}
+
+async function checkShellRangeResume() {
+  const payload = Buffer.from("0123456789abcdef");
+  const pack = "pack-0123456789ab.pack";
+  const seenRanges = [];
+  const bytesEvents = [];
+  const fakeFetch = async (_url, options = {}) => {
+    const range = options.headers?.Range || "";
+    seenRanges.push(range);
+    const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    assert.equal(end, payload.length - 1);
+    const slice = payload.subarray(start, Math.min(start + 4, payload.length));
+    let emitted = false;
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (!emitted) {
+          emitted = true;
+          controller.enqueue(slice);
+          if (start + slice.length === payload.length) controller.close();
+          return;
+        }
+        controller.error(new Error("mid-stream reset"));
+      },
+    });
+    return new Response(stream, { status: 206 });
+  };
+  const transport = layerModule.createTransport(fakeFetch, {
+    baseUrl: "http://127.0.0.1:9999",
+    onBytes: (n) => bytesEvents.push(n),
+  });
+  const got = await transport.range(pack, 0, payload.length);
+  assert.deepEqual(got, payload);
+  assert.deepEqual(seenRanges, ["bytes=0-15", "bytes=4-15", "bytes=8-15", "bytes=12-15"]);
+  assert.deepEqual(bytesEvents, [4, 4, 4, 4]);
 }
 
 function sortedJson(value) {
@@ -1496,6 +1538,7 @@ function checkSwapScripts() {
 (async () => {
   checkVersionCarriesItsOwnCode();
   checkFullUpdatePieces();
+  await checkShellRangeResume();
   checkSwapScripts();
   await checkAdopt();
   await checkFullUpdate();

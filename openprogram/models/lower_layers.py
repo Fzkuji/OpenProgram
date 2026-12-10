@@ -48,6 +48,7 @@ what the state layer and the lower parts see.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import importlib
@@ -350,11 +351,30 @@ def _spec_row_for(provider_id: str, model_id: str):
     return listing.spec_row_for(provider_id, model_id)
 
 
+def _claude_app_dirs() -> list[Path]:
+    from openprogram.models.gateway.agents import desktop_dirs
+
+    found: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(path: Path | None) -> None:
+        if path is not None and path not in seen:
+            seen.add(path)
+            found.append(path)
+
+    for dirs in desktop_dirs.sets():
+        add(dirs.data)
+        add(dirs.three_p)
+    add(desktop_dirs.isolated())
+    return found
+
+
 def register() -> None:
     model_facts.register(
         provider_status=_provider_status,
         classify_failure=_classify_failure,
         usage_scope=_usage_scope,
+        claude_app_dirs=_claude_app_dirs,
     )
     setting_rules.register("record_replay.mode", check=_check_replay_recording)
     setting_rules.register("record_replay.file", check=_check_replay_recording)

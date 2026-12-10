@@ -301,16 +301,20 @@ def list_kinds(values: Optional[list[str]], *, cherry: bool = False, text_format
 
 def _providers() -> list[str]:
     """The enabled providers OpenProgram holds a credential for."""
-    from openprogram.models.providers.catalog.metadata import is_configured
+    from openprogram.models.providers.catalog.metadata import (
+        credential_status_snapshot,
+        is_configured,
+    )
     from openprogram.models.providers.settings.storage import _read_providers_cfg
     out = []
-    for provider, config in _read_providers_cfg().items():
-        if isinstance(config, dict) and config.get("enabled"):
-            try:
-                if is_configured(provider):
-                    out.append(provider)
-            except Exception:  # noqa: BLE001 - a provider that can't say isn't one
-                continue
+    with credential_status_snapshot():
+        for provider, config in _read_providers_cfg().items():
+            if isinstance(config, dict) and config.get("enabled"):
+                try:
+                    if is_configured(provider):
+                        out.append(provider)
+                except Exception:  # noqa: BLE001 - a provider that can't say isn't one
+                    continue
     return out
 
 
@@ -330,6 +334,50 @@ def _provider_label(provider: str) -> str:
         return label_for(provider)
     except Exception:  # noqa: BLE001 - its id then
         return provider
+
+
+_MINIMAX_VIDEO_IDS = frozenset(model_id for model_id, _ in MINIMAX_VIDEO_MODELS)
+_MINIMAX_DRAW_IDS_LOWER = frozenset(model_id.lower() for model_id, _ in MINIMAX_DRAW_MODELS)
+
+
+def _makes_video_cached(row: dict[str, Any], provider_vendor: str, video_plan: frozenset[str]) -> bool:
+    model_id = str(row.get("id") or "")
+    if provider_vendor == "dashscope" and model_id in video_plan:
+        return True
+    if provider_vendor == "xai" and model_id.startswith(GROK_VIDEO):
+        return True
+    if provider_vendor == "ark" and "seedance" in model_id.lower():
+        return True
+    if provider_vendor == "minimax" and model_id in _MINIMAX_VIDEO_IDS:
+        return True
+    return kind_of(row) == "video"
+
+
+def _is_kind_cached(
+    row: dict[str, Any],
+    kind: str,
+    provider_vendor: str,
+    kind_plan: frozenset[str],
+    video_plan: frozenset[str],
+) -> bool:
+    model_id = str(row.get("id") or "")
+    if kind == "video":
+        return _makes_video_cached(row, provider_vendor, video_plan)
+    if kind in ("speech", "transcription"):
+        if serves_of(model_id) == kind:
+            return True
+        if provider_vendor != "dashscope":
+            return False
+        if model_id in kind_plan:
+            return True
+        name = model_id.lower()
+        return name.startswith("qwen-audio") and ("-tts" if kind == "speech" else "-asr") in name
+    if kind == "image":
+        if model_id in kind_plan:
+            return True
+        if provider_vendor == "minimax" and model_id.lower() in _MINIMAX_DRAW_IDS_LOWER:
+            return True
+    return kind_of(row) == kind and not _makes_video_cached(row, provider_vendor, video_plan)
 
 
 def _is_kind(provider: str, row: dict[str, Any], kind: str) -> bool:
@@ -358,8 +406,12 @@ def media_models(kind: str) -> list[dict[str, Any]]:
     out = []
     for provider in _providers():
         rows = _provider_rows(provider)
-        rows = rows + [{"id": model_id, "name": model_id} for model_id in dashscope.plan_models(provider, kind)]
-        minimax = vendor(provider) == "minimax"
+        kind_plan_tuple = dashscope.plan_models(provider, kind)
+        kind_plan = frozenset(kind_plan_tuple)
+        video_plan = kind_plan if kind == "video" else frozenset(dashscope.plan_models(provider, "video"))
+        rows = rows + [{"id": model_id, "name": model_id} for model_id in kind_plan_tuple]
+        provider_vendor = vendor(provider)
+        minimax = provider_vendor == "minimax"
         if not openai_base(provider):
             if kind not in ("video", "image") or not minimax:
                 continue
@@ -370,7 +422,7 @@ def media_models(kind: str) -> list[dict[str, Any]]:
         seen: set[str] = set()
         for row in rows:
             model_id = str(row.get("id") or "")
-            if not model_id or model_id in seen or not _is_kind(provider, row, kind):
+            if not model_id or model_id in seen or not _is_kind_cached(row, kind, provider_vendor, kind_plan, video_plan):
                 continue
             seen.add(model_id)
             out.append({"id": f"{provider}/{model_id}", "provider": provider, "model": model_id,

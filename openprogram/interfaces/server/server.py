@@ -599,14 +599,18 @@ def create_app(*, owner_auth=None, port: int = 18100):
         or removed. Falls back to 5-second polling if ``watchdog`` isn't
         installed."""
         try:
-            from openprogram.extensions.skills.watcher import start_watcher
             def _broadcast_changed():
                 # 事件层 tap（B 类：技能文件变了）。放 _broadcast 之前——
                 # watcher 线程里 _broadcast 可能抛错被上层吞掉，emit 先行。
                 from openprogram.runtime.events import emit_safe
                 emit_safe("skills.changed", "system")
                 _broadcast(json.dumps({"type": "skills:changed"}))
-            start_watcher(on_change=_broadcast_changed)
+
+            def _run():
+                from openprogram.extensions.skills.watcher import start_watcher
+                start_watcher(on_change=_broadcast_changed)
+
+            await asyncio.to_thread(_run)
         except Exception as e:  # noqa: BLE001
             _log(f"[skills-watcher] startup failed: {type(e).__name__}: {e}")
 
@@ -618,7 +622,6 @@ def create_app(*, owner_auth=None, port: int = 18100):
         if trial_mode():
             return
         try:
-            from openprogram.extensions.plugins import autoupdate as _au
             def _broadcast_updates(payload: dict):
                 try:
                     _broadcast(json.dumps({
@@ -634,15 +637,20 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 from openprogram.runtime.events import emit_safe
                 emit_safe("plugins.update_available", "system",
                           {"count": len(payload or {})})
-            _au.register_callback(_broadcast_updates)
-            _au.start()
+
+            def _start_autoupdate():
+                from openprogram.extensions.plugins import autoupdate as _au
+                _au.register_callback(_broadcast_updates)
+                _au.start()
+
+            await asyncio.to_thread(_start_autoupdate)
         except Exception as e:  # noqa: BLE001
             _log(f"[plugin-autoupdate] startup failed: {type(e).__name__}: {e}")
 
     async def _start_release_check():
         """Remember once a day whether a newer release exists."""
         try:
-            _start_release_check_sync()
+            await asyncio.to_thread(_start_release_check_sync)
         except Exception as e:  # noqa: BLE001
             _log(f"[release-check] startup failed: {type(e).__name__}: {e}")
 
@@ -719,12 +727,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
         _install_builtin_agents,
         _rewire_gateway_agents,
         _recover_execution_control,
-        _reconcile_interrupted_runs,
         _start_mcp_servers,
         _load_plugins,
         _start_skills_watcher,
-        _start_plugin_autoupdate,
-        _start_release_check,
+        _reconcile_interrupted_runs,
     )
     async def _release_embedded_windows():
         # A window still inside the App goes back to the desktop as it was.
@@ -742,7 +748,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
         from openprogram.interfaces.server.server_runtime import loop_lag
         lag_watch = loop_lag.watch_running_loop()
         from openprogram.interfaces.server.server_runtime.thread_sample import watch_sample_requests
-        sample_requests = watch_sample_requests()
+        sample_requests = await asyncio.to_thread(watch_sample_requests)
         # Requests wait for these, so the log says what a slow start waited on.
         began = time.monotonic()
         for hook in _STARTUP:
@@ -752,6 +758,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             if took >= 0.05:
                 _log(f"[startup] {hook.__name__.lstrip('_')} took {took * 1000:.0f} ms")
         _log(f"[startup] ready after {(time.monotonic() - began) * 1000:.0f} ms of startup steps")
+        _server_ready.set()
         from openprogram.runtime.context.token_accounting.tokens import load_encoding
         threading.Thread(target=load_encoding, name="openprogram-tokenizer-load", daemon=True).start()
         threading.Thread(target=_discover_functions, name="openprogram-functions-warm", daemon=True).start()
@@ -766,6 +773,13 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 return
             except asyncio.TimeoutError:
                 pass
+            await _start_plugin_autoupdate()
+            await _start_release_check()
+            try:
+                from openprogram.models.gateway.attribution import root_paths
+                await asyncio.to_thread(root_paths)
+            except Exception:  # noqa: BLE001 - best-effort warm-up
+                pass
             from openprogram.models.usage.harnesses import start_warm_scan
             start_warm_scan()
             from openprogram.runtime.harnesses.models import warm_all
@@ -773,43 +787,63 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.interfaces.server.optional_features import update_outdated_later
             update_outdated_later()
 
+        def _load_background_loops() -> dict[str, Any]:
+            from openprogram.interfaces.server import lan_listener, wsl_listener
+            from openprogram.interfaces.server.frontend import watch_frontend
+            from openprogram.interfaces.server.remote_machines.links import run_remote_machines
+            from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
+            from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
+            from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_list
+            from openprogram.runtime.conversation.process_notices import run_exit_notices
+            from openprogram.runtime.harnesses import archive_sync as _archive_sync
+            from openprogram.runtime.jobs.notices import run_job_notices
+            from openprogram.state.memory.checkpoints import run_checkpoints
+            from openprogram.state.store.project.discovery import run_discovery
+            from openprogram.state.store.session.external_import.live import run as follow_app_conversations
+            from openprogram.state.store.session.reading.search_index import run_search_index_backfill_loop
+            return {
+                "lan_listener": lan_listener,
+                "wsl_listener": wsl_listener,
+                "watch_frontend": watch_frontend,
+                "run_remote_machines": run_remote_machines,
+                "publish_app_activity": publish_app_activity,
+                "run_auto_archive_loop": run_auto_archive_loop,
+                "broadcast_sessions_list": broadcast_sessions_list,
+                "run_exit_notices": run_exit_notices,
+                "archive_sync": _archive_sync,
+                "run_job_notices": run_job_notices,
+                "run_checkpoints": run_checkpoints,
+                "run_discovery": run_discovery,
+                "follow_app_conversations": follow_app_conversations,
+                "run_search_index_backfill_loop": run_search_index_backfill_loop,
+            }
+
         warm_task = asyncio.create_task(_deferred_warm())
-        from openprogram.state.memory.checkpoints import run_checkpoints
-        checkpoint_task = asyncio.create_task(run_checkpoints(checkpoint_stop))
-        from openprogram.state.store.project.discovery import run_discovery
-        discovery_task = asyncio.create_task(run_discovery(
+        loops = await asyncio.to_thread(_load_background_loops)
+        checkpoint_task = asyncio.create_task(loops["run_checkpoints"](checkpoint_stop))
+        discovery_task = asyncio.create_task(loops["run_discovery"](
             checkpoint_stop, lambda: _broadcast(json.dumps({"type": "projects_changed", "data": {}}))))
-        from openprogram.runtime.conversation.process_notices import run_exit_notices
-        notices_task = asyncio.create_task(run_exit_notices(checkpoint_stop))
-        from openprogram.runtime.jobs.notices import run_job_notices
-        job_notices_task = asyncio.create_task(run_job_notices(checkpoint_stop))
-        from openprogram.interfaces.server.frontend import watch_frontend
-        frontend_task = asyncio.create_task(watch_frontend(
+        notices_task = asyncio.create_task(loops["run_exit_notices"](checkpoint_stop))
+        job_notices_task = asyncio.create_task(loops["run_job_notices"](checkpoint_stop))
+        frontend_task = asyncio.create_task(loops["watch_frontend"](
             checkpoint_stop, lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}}))))
-        from openprogram.interfaces.server.remote_machines.links import run_remote_machines
-        remote_machines_task = asyncio.create_task(run_remote_machines(checkpoint_stop))
-        from openprogram.runtime.harnesses import archive_sync as _archive_sync
-        _archive_sync.install(
+        remote_machines_task = asyncio.create_task(loops["run_remote_machines"](checkpoint_stop))
+        loops["archive_sync"].install(
             on_result=lambda sid, state: _broadcast(json.dumps({
                 "type": "session_updated",
                 "data": {"id": sid, "external_archive_sync": state},
             }, default=str))
         )
-        from openprogram.state.store.session.external_import.live import run as follow_app_conversations
-        from openprogram.state.store.session.reading.search_index import run_search_index_backfill_loop
-        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_list
-        from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
-        from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
-        app_sync_task = asyncio.create_task(follow_app_conversations(
-            checkpoint_stop, broadcast_sessions_list, publish_app_activity,
+        app_sync_task = asyncio.create_task(loops["follow_app_conversations"](
+            checkpoint_stop, loops["broadcast_sessions_list"], loops["publish_app_activity"],
             on_projects_changed=lambda: _broadcast(json.dumps({"type": "projects_changed", "data": {}}))))
-        auto_archive_task = asyncio.create_task(run_auto_archive_loop(checkpoint_stop))
-        search_index_task = asyncio.create_task(run_search_index_backfill_loop(checkpoint_stop))
-        from openprogram.interfaces.server import lan_listener
+        auto_archive_task = asyncio.create_task(loops["run_auto_archive_loop"](checkpoint_stop))
+        search_index_task = asyncio.create_task(loops["run_search_index_backfill_loop"](checkpoint_stop))
+        lan_listener = loops["lan_listener"]
         if _app.state.owner_auth is not None and lan_listener.configured():
             from openprogram.host._platform.asyncio import run_in_background
             run_in_background(lan_listener.apply(_app.state.owner_auth, _app), what="starting the LAN listener")
-        from openprogram.interfaces.server import wsl_listener
+        wsl_listener = loops["wsl_listener"]
         if _app.state.owner_auth is not None:
             # WSL distros under NAT reach the gateway at Windows' address on the WSL network
             wsl_listener.start(_app.state.owner_auth, _app)
@@ -1160,7 +1194,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
 _server_thread: Optional[threading.Thread] = None
 _uvicorn_server = None
 _server_stopping = threading.Event()
+_server_ready = threading.Event()
+_server_ready.set()
 _owner_auth_state = None
+
+
+def wait_for_server_ready(timeout: float = 5.0) -> bool:
+    """Wait until the current start_server() lifespan startup hooks have finished."""
+    return _server_ready.wait(timeout=timeout)
 
 
 def start_server(port: int = 18100, open_browser: bool = False) -> threading.Thread:
@@ -1253,6 +1294,7 @@ def start_server(port: int = 18100, open_browser: bool = False) -> threading.Thr
             asyncio.set_event_loop(_loop)
             _loop.run_until_complete(server.serve())
         finally:
+            _server_ready.set()
             from openprogram.host._platform import changes as _changes
             _changes.set_publisher(None)
             if _loop is not None and not _loop.is_closed():
@@ -1269,6 +1311,7 @@ def start_server(port: int = 18100, open_browser: bool = False) -> threading.Thr
             if _owner_auth_state is not None:
                 _owner_auth_state.close()
 
+    _server_ready.clear()
     _server_thread = threading.Thread(target=_run, daemon=True, name="openprogram-visualizer")
     _server_thread.start()
 

@@ -25,5 +25,8 @@
   /* List rows take the panel corner; every button, Button or hand-written,
      the control corner. */
   --ui-list-radius: var(--radius-lg);
+  --ui-list-action-inset: 4px;
+  --ui-list-action-size: min(var(--ui-button-h-xs), calc(var(--ui-list-h) - 2 * var(--ui-list-action-inset)));
+  --ui-list-action-radius: calc(var(--ui-list-radius) - var(--ui-list-action-inset));
   --ui-button-radius: var(--radius-md);
 }

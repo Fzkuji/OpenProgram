@@ -28,6 +28,20 @@
   background: var(--bg-hover);
 }
 
+/* Trailing action buttons (⋯, ＋) inside a .ui-list-item row:
+   .ui-list-item carries a 1px transparent border, so the padding box that
+   position: absolute measures against sits 1px inside the visible row edge.
+   Subtracting 1px from --ui-list-action-inset (4px -> right: 3px) places the
+   22px button the exact same 4px from the visible right edge as from the top
+   and bottom edges ((30px - 22px) / 2 = 4px), and var(--ui-list-action-radius)
+   keeps the inner and outer corners concentric (10px - 4px = 6px). */
+.ui-list-item-action {
+  border-radius: var(--ui-list-action-radius);
+}
+.ui-list-item-action-slot {
+  right: calc(var(--ui-list-action-inset) - 1px);
+}
+
 /* 侧边栏会话标题的右缘渐隐。渐变本身在两组值之间不可插值——直接
    transition mask-image 会瞬变——所以把两个停靠点抽成注册过的百分比
    属性，只对它们做过渡，渐变每帧按当前值重算。
@@ -53,7 +67,9 @@
   -webkit-mask-image: linear-gradient(to right, #000 var(--fade-a), transparent var(--fade-b));
   mask-image: linear-gradient(to right, #000 var(--fade-a), transparent var(--fade-b));
 }
-.group:hover .title-fade { --fade-a: 70%; --fade-b: 92%; }
+.group:hover .title-fade,
+.group:focus-within .title-fade,
+.group:has([data-state="open"]) .title-fade { --fade-a: 70%; --fade-b: 92%; }
 /* 项目行右缘有 ＋ 和 ⋯ 两个按钮，悬停（或聚焦、菜单打开）时淡出提前，
    让名字在两个按钮下面淡掉。 */
 .group:hover .title-fade-two,

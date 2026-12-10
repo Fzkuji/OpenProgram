@@ -8,6 +8,7 @@ type BootstrapFetch = (
 export interface OwnerAuthBootstrapCoordinator {
   wait(): Promise<void>;
   adoptToken(next: string): Promise<void>;
+  recentlyBootstrapped(windowMs?: number): boolean;
 }
 
 interface BootstrapDependencies {
@@ -63,8 +64,12 @@ export function createOwnerAuthBootstrapCoordinator({
   }
 
   let readyPromise: Promise<void> | null = null;
+  let bootstrappedAt = 0;
 
   return {
+    recentlyBootstrapped(windowMs = 10_000): boolean {
+      return bootstrappedAt > 0 && Date.now() - bootstrappedAt < windowMs;
+    },
     wait(): Promise<void> {
       if (readyPromise) return readyPromise;
 
@@ -90,7 +95,10 @@ export function createOwnerAuthBootstrapCoordinator({
           } catch {
             status = 0;
           }
-          if (status === 204) return;
+          if (status === 204) {
+            bootstrappedAt = Date.now();
+            return;
+          }
           // An old link opened again on a device that is already paired:
           // its cookie still signs it in, so there is nothing to report.
           try {
@@ -121,6 +129,7 @@ export function createOwnerAuthBootstrapCoordinator({
             referrerPolicy: "no-referrer",
           });
           if (response.status !== 204) throw new Error(BOOTSTRAP_FAILURE);
+          bootstrappedAt = Date.now();
         } catch {
           throw new Error(BOOTSTRAP_FAILURE);
         } finally {
@@ -155,6 +164,11 @@ if (browserCoordinator) void browserCoordinator.wait().catch(() => {});
 /** Resolve only after the browser has exchanged any fragment token for its cookie. */
 export function waitForOwnerAuthBootstrap(): Promise<void> {
   return browserCoordinator?.wait() ?? Promise.resolve();
+}
+
+/** Whether this page exchanged a fragment token or pairing code for an auth cookie moments ago. */
+export function ownerAuthJustBootstrapped(windowMs = 10_000): boolean {
+  return browserCoordinator?.recentlyBootstrapped(windowMs) ?? false;
 }
 
 /** Exchange a fresh in-memory owner token for a new cookie after credential rotation. */

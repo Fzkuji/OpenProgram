@@ -41,8 +41,10 @@ const CHUNK_SIZE = 256 * 1024;
 const CHUNKED_FROM = 1024 ** 2;
 const MERGE_GAP = 64 * 1024;
 const MAX_REQUESTS_PER_PACK = 32;
+const MAX_SPAN_BYTES = 8 * 1024 * 1024;
+const MAX_CHUNKS_PER_SPAN = 200;
 const PARALLEL = 6;
-const ATTEMPTS = 3;
+const ATTEMPTS = 5;
 const REQUEST_TIMEOUT_MS = 30_000;
 const IDLE_TIMEOUT_MS = 60_000;
 const MAX_LINK_HOPS = 40;
@@ -304,26 +306,32 @@ function unpackObject(frame, digest, size = null) {
 }
 
 /** Requests covering `[sha256, offset, length]` of one pack: near ones share a request, at most 32. */
-function mergeRanges(wanted, { gap = MERGE_GAP, limit = MAX_REQUESTS_PER_PACK } = {}) {
+function mergeRanges(wanted, { gap = MERGE_GAP, limit = MAX_REQUESTS_PER_PACK, maxSpanBytes = null } = {}) {
   const items = [...wanted].sort((a, b) => a[1] - b[1]);
   const spans = [];
   for (const item of items) {
     const last = spans.at(-1);
-    if (last && item[1] - last.end <= gap) {
-      last.end = Math.max(last.end, item[1] + item[2]);
+    const mergedEnd = last ? Math.max(last.end, item[1] + item[2]) : item[1] + item[2];
+    if (last && item[1] - last.end <= gap && (maxSpanBytes === null || mergedEnd - last.start <= maxSpanBytes)) {
+      last.end = mergedEnd;
       last.members.push(item);
     } else {
       spans.push({ start: item[1], end: item[1] + item[2], members: [item] });
     }
   }
   while (spans.length > Math.max(1, limit)) {
-    let index = 0;
-    for (let position = 1; position < spans.length - 1; position += 1) {
-      if (spans[position + 1].start - spans[position].end < spans[index + 1].start - spans[index].end) index = position;
+    let best = -1;
+    for (let position = 0; position < spans.length - 1; position += 1) {
+      const mergedSpan = Math.max(spans[position].end, spans[position + 1].end) - spans[position].start;
+      if (maxSpanBytes !== null && mergedSpan > maxSpanBytes) continue;
+      if (best === -1 || spans[position + 1].start - spans[position].end < spans[best + 1].start - spans[best].end) {
+        best = position;
+      }
     }
-    const right = spans.splice(index + 1, 1)[0];
-    spans[index].end = Math.max(spans[index].end, right.end);
-    spans[index].members.push(...right.members);
+    if (best === -1) break;
+    const right = spans.splice(best + 1, 1)[0];
+    spans[best].end = Math.max(spans[best].end, right.end);
+    spans[best].members.push(...right.members);
   }
   return spans;
 }
@@ -407,27 +415,41 @@ function transient(error) {
   return error;
 }
 
-async function readBody(response, maxBytes) {
+async function readBodyPartial(response, maxBytes, onChunk = null) {
   const reader = response.body.getReader();
   const chunks = [];
   let total = 0;
-  for (;;) {
-    let timer;
-    const { done, value } = await Promise.race([
-      reader.read(),
-      new Promise((_resolve, reject) => {
-        timer = setTimeout(() => reject(transient(new Error("the download stalled"))), IDLE_TIMEOUT_MS);
-      }),
-    ]).finally(() => clearTimeout(timer));
-    if (done) break;
-    total += value.length;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      fail("the server sent more than was asked for");
+  try {
+    for (;;) {
+      let timer;
+      const { done, value } = await Promise.race([
+        reader.read(),
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(transient(new Error("the download stalled"))), IDLE_TIMEOUT_MS);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      if (done) break;
+      total += value.length;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        fail("the server sent more than was asked for");
+      }
+      const chunk = Buffer.from(value);
+      chunks.push(chunk);
+      if (chunk.length > 0 && onChunk) onChunk(chunk.length);
     }
-    chunks.push(Buffer.from(value));
+    return { buffer: Buffer.concat(chunks), interrupted: null };
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    if (error instanceof LayerError) throw error;
+    return { buffer: Buffer.concat(chunks), interrupted: transient(error) };
   }
-  return Buffer.concat(chunks);
+}
+
+async function readBody(response, maxBytes) {
+  const { buffer, interrupted } = await readBodyPartial(response, maxBytes);
+  if (interrupted) throw interrupted;
+  return buffer;
 }
 
 /**
@@ -438,7 +460,7 @@ async function readBody(response, maxBytes) {
 function createTransport(fetchImpl, { baseUrl = UPDATES_URL, onBytes = () => {} } = {}) {
   const allowLocal = baseUrl !== UPDATES_URL;
 
-  async function get(url, headers, maxBytes) {
+  async function requestResponse(url, headers) {
     if (!hostAllowed(url, allowLocal)) fail(`update address is not GitHub's: ${url}`);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -454,6 +476,11 @@ function createTransport(fetchImpl, { baseUrl = UPDATES_URL, onBytes = () => {} 
       clearTimeout(timer);
     }
     if (response.url && !hostAllowed(response.url, allowLocal)) fail(`the download went to ${new URL(response.url).hostname}`);
+    return response;
+  }
+
+  async function get(url, headers, maxBytes) {
+    const response = await requestResponse(url, headers);
     return { response, body: response.ok ? await readBody(response, maxBytes) : null };
   }
 
@@ -463,7 +490,7 @@ function createTransport(fetchImpl, { baseUrl = UPDATES_URL, onBytes = () => {} 
         return await work();
       } catch (error) {
         if (!error?.transient || attempt >= ATTEMPTS) throw error;
-        await new Promise((resolve) => { setTimeout(resolve, 1000 * attempt); });
+        await new Promise((resolve) => { setTimeout(resolve, Math.min(1000 * attempt, 2000)); });
       }
     }
   }
@@ -479,17 +506,51 @@ function createTransport(fetchImpl, { baseUrl = UPDATES_URL, onBytes = () => {} 
       }
       return body;
     }),
-    /** Bytes `start` to `end` (exclusive) of a pack. */
-    range: (pack, start, end) => retried(async () => {
-      const { response, body } = await get(`${baseUrl}/${pack}`, { Range: `bytes=${start}-${end - 1}` }, end - start);
-      if (response.status !== 206 || !body || body.length !== end - start) {
-        await response.body?.cancel?.().catch(() => {});
-        const error = new Error(`${pack} could not be downloaded: HTTP ${response.status}`);
-        throw response.status === 429 || response.status >= 500 || response.status === 206 ? transient(error) : error;
+    /** Bytes `start` to `end` (exclusive) of a pack with byte-level Range continuation. */
+    range: async (pack, start, end) => {
+      const size = end - start;
+      const parts = [];
+      let received = 0;
+      let failures = 0;
+      let chunks = 0;
+      let lastError = null;
+      while (received < size && failures < ATTEMPTS && chunks < MAX_CHUNKS_PER_SPAN) {
+        chunks += 1;
+        const remaining = size - received;
+        try {
+          const response = await requestResponse(`${baseUrl}/${pack}`, {
+            Range: `bytes=${start + received}-${end - 1}`,
+          });
+          if (response.status !== 206 || !response.body) {
+            await response.body?.cancel?.().catch(() => {});
+            const error = new Error(`${pack} could not be downloaded: HTTP ${response.status}`);
+            if (response.status === 429 || response.status >= 500 || response.status === 206) {
+              throw transient(error);
+            }
+            throw error;
+          }
+          const { buffer, interrupted } = await readBodyPartial(response, remaining, onBytes);
+          if (buffer.length > 0 && buffer.length <= remaining) {
+            parts.push(buffer);
+            received += buffer.length;
+            failures = 0;
+            if (received === size) return Buffer.concat(parts);
+            lastError = interrupted || new Error(`${pack} transfer ended early`);
+            await new Promise((resolve) => { setTimeout(resolve, 250); });
+            continue;
+          }
+          throw interrupted || transient(new Error(`${pack} could not be downloaded: empty range response`));
+        } catch (error) {
+          if (!error?.transient) throw error;
+          lastError = error;
+          failures += 1;
+          if (failures < ATTEMPTS) {
+            await new Promise((resolve) => { setTimeout(resolve, Math.min(1000 * failures, 2000)); });
+          }
+        }
       }
-      onBytes(body.length);
-      return body;
-    }),
+      throw lastError || new Error(`${pack} could not be downloaded`);
+    },
   };
 }
 
@@ -512,7 +573,9 @@ async function fetchObjects(transport, store, wanted, sizes = new Map()) {
     byPack.get(where.pack).push([digest, where.offset, where.length]);
   }
   const work = [];
-  for (const [pack, items] of byPack) for (const span of mergeRanges(items)) work.push({ pack, span });
+  for (const [pack, items] of byPack) {
+    for (const span of mergeRanges(items, { maxSpanBytes: MAX_SPAN_BYTES })) work.push({ pack, span });
+  }
   let next = 0;
   const worker = async () => {
     while (next < work.length) {
@@ -537,7 +600,9 @@ function bytesToFetch(store, wanted) {
     byPack.get(where.pack).push([digest, where.offset, where.length]);
   }
   let total = 0;
-  for (const items of byPack.values()) for (const span of mergeRanges(items)) total += span.end - span.start;
+  for (const items of byPack.values()) {
+    for (const span of mergeRanges(items, { maxSpanBytes: MAX_SPAN_BYTES })) total += span.end - span.start;
+  }
   return total;
 }
 

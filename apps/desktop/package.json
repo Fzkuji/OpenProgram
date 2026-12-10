@@ -31,7 +31,7 @@
     "check:window-state": "node tests/windows/check-window-state.js",
     "check:tab-detach-placement": "node tests/windows/check-tab-detach-placement.js",
     "check:window-lifecycle": "node tests/windows/check-window-lifecycle.js",
-    "check:window-chrome": "node tests/windows/check-window-chrome.js",
+    "check:window-chrome": "node tests/windows/check-window-chrome.js && node tests/windows/check-window-zoom.js",
     "check:theme-chrome": "node tests/windows/check-theme-chrome.js",
     "check:browser-import": "node tests/web-views/check-browser-profile-import.js",
     "check:installed-transfer-client": "node tests/web-views/check-installed-tab-transfer-client.js",

@@ -907,3 +907,22 @@ def test_resized_image_saves_original_but_dispatches_send_version(state):
     assert dispatched[0]["data"] == base64.b64encode(_PNG).decode()
     assert "original_data" not in dispatched[0]
     assert "original_media_type" not in dispatched[0]
+
+
+def test_format_for_outside_strips_json_markup_and_uploaded_images():
+    uploaded = (
+        '[attachment: Screenshot 2026-12-09 at 15.18.23.png (png, 15 KB) '
+        '@json "/Users/me/.openprogram/projects/p1/chats/s1/workdir/attachments/Screenshot 2026-12-09 at 15.18.23.png" '
+        '@previewjson "/Users/me/.openprogram/projects/p1/chats/s1/workdir/attachments/Screenshot 2026-12-09 at 15.18.23.png"]'
+    )
+    assert lexicon.format_for_outside(f"{uploaded}\n\nflow是啥", strip_images=True) == "flow是啥"
+    assert lexicon.format_for_outside(uploaded, strip_images=True) == ""
+
+    workspace_img = '[attachment: logo.png (png, 4 KB) @json "/repo/logo.png"]'
+    assert lexicon.format_for_outside(f"Inspect {workspace_img}", strip_images=True) == "Inspect /repo/logo.png"
+
+    doc = '[attachment: report.pdf (pdf, 12 KB) @json "/abs/report.pdf" @previewjson "/workdir/attachments/report.pdf"]'
+    assert lexicon.format_for_outside(f"Read {doc}", strip_images=True) == "Read /abs/report.pdf"
+
+    plain = "No attachment markers here."
+    assert lexicon.format_for_outside(plain, strip_images=True) is plain

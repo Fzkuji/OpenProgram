@@ -199,10 +199,15 @@ class AntigravityTurn:
         from openprogram.state.store.session.external_import.antigravity import TRANSCRIPT
         return self._home() / "brain" / cid / TRANSCRIPT
 
-    def _text(self, note: Optional[str]) -> str:
+    def _text(self, note: Optional[str], *, has_pictures: bool = False) -> str:
         from openprogram.runtime.harnesses.permissions import plan_mode_prefix
+        from openprogram.state.attachment_markers import format_for_outside
         from openprogram.state.authority import render_outside_input
-        text = render_outside_input(self.req, self.req.user_text or "")
+        raw_text = format_for_outside(
+            self.req.user_text or "",
+            strip_images=has_pictures and self.via != AGY,
+        )
+        text = render_outside_input(self.req, raw_text)
         if self.via == AGY:
             images = [a for a in getattr(self.req, "attachments", None) or []
                       if isinstance(a, dict) and a.get("type") == "image"]
@@ -278,16 +283,25 @@ class AntigravityTurn:
     def _open(self, db, records: dict, plan: "handoff.ThreadPlan") -> tuple[str, int]:
         """Send the message into the branch's Antigravity conversation in the app (a new one
         when it has none); the conversation and the last step written before it."""
+        pictures = self._pictures()
         if plan.action == "resume" and plan.thread_id:
             cid = str(plan.thread_id)
             before = _last_step(self._transcript(cid))
-            client.send(cid, self._text(handoff.handoff_text(plan.missed) if plan.missed else None), self._pictures())
+            client.send(
+                cid,
+                self._text(handoff.handoff_text(plan.missed) if plan.missed else None, has_pictures=bool(pictures)),
+                pictures,
+            )
             created = False
         else:
             missed = list(self.history) if plan.action == "fork" else plan.missed
             row = db.get_session(self.req.session_id) or {}
             cid = client.create(title=str(row.get("title") or "") or None, model=_starting_model(self.model_id))
-            client.send(cid, self._text(handoff.handoff_text(missed) if missed else None), self._pictures())
+            client.send(
+                cid,
+                self._text(handoff.handoff_text(missed) if missed else None, has_pictures=bool(pictures)),
+                pictures,
+            )
             before, created = -1, True
         self._bind(db, records, cid, created=created, plan=plan)
         return cid, before

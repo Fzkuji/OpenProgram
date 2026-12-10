@@ -119,18 +119,58 @@ SECRET_ASSIGNMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+# Exact mandatory substrings aligned 1:1 with SECRET_PATTERNS so clean text
+# skips regex scans completely via C-level Boyer-Moore substring checks.
+_SECRET_PATTERN_NEEDLES: tuple[tuple[str, ...], ...] = (
+    ("-----BEGIN ",),
+    ("sk-ant-",),
+    ("sk-",),
+    ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
+    ("github_pat_",),
+    ("AKIA", "ASIA"),
+    ("AIza",),
+    ("xox",),
+    ("eyJ",),
+)
+# Case-folded field keywords required by SECRET_ASSIGNMENT_PATTERNS[1] (secret
+# also covers secret_key / client_secret).
+_ASSIGNMENT_NEEDLES: tuple[str, ...] = (
+    "api_key",
+    "api-key",
+    "apikey",
+    "secret",
+    "password",
+    "passwd",
+    "pwd",
+    "access_token",
+    "access-token",
+    "accesstoken",
+    "auth_token",
+    "auth-token",
+    "authtoken",
+)
+
+
 def remove_secrets(text: str, replacement: str = "[secret removed]") -> str:
     """``text`` with every secret shape above replaced for good.
 
     The same high-precision shapes as a request, without a vault: for
     copies that must never hold the value (an imported transcript), where
     nothing will ask for it back. Emails are not secrets and stay."""
-    if not text:
+    if not text or len(text) < 12:
         return text
-    for pattern in SECRET_PATTERNS:
-        text = pattern.sub(replacement, text)
-    for pattern in SECRET_ASSIGNMENT_PATTERNS:
-        text = pattern.sub(lambda m: _replace_group(m, replacement), text)
+    for pattern, needles in zip(SECRET_PATTERNS, _SECRET_PATTERN_NEEDLES):
+        if any(needle in text for needle in needles):
+            text = pattern.sub(replacement, text)
+    folded = text.lower() if text.isascii() else text.casefold()
+    if "bearer" in folded:
+        text = SECRET_ASSIGNMENT_PATTERNS[0].sub(
+            lambda m: _replace_group(m, replacement), text,
+        )
+    if (":" in text or "=" in text) and any(needle in folded for needle in _ASSIGNMENT_NEEDLES):
+        text = SECRET_ASSIGNMENT_PATTERNS[1].sub(
+            lambda m: _replace_group(m, replacement), text,
+        )
     return text
 
 

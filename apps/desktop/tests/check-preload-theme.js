@@ -77,7 +77,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
   const root = path.join(__dirname, "..");
   const creators = ["main.js", "main/windows/recording-bar.js", "main/windows/menus.js",
     "main/windows/action-cues.js", "main/windows/control-overlays.js", "main/windows/screenshot.js",
-    "main/worker/agent-control.js"];
+    "main/windows/quick-entry.js", "main/worker/agent-control.js"];
   for (const file of creators) {
     const source = fs.readFileSync(path.join(root, file), "utf8");
     const windows = (source.match(/additionalArguments:/g) || []).length;

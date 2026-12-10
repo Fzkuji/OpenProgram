@@ -10,6 +10,7 @@ const LATEST_URL = `https://api.github.com/repos/${REPOSITORY}/releases/latest`;
 const ALLOWED_HOSTS = new Set([
   "api.github.com",
   "github.com",
+  "objects.githubusercontent.com",
   "raw.githubusercontent.com",
   "release-assets.githubusercontent.com",
 ]);
@@ -35,6 +36,9 @@ const DOWNLOAD_RETRY_DELAY_MS = 1_000;
 const DOWNLOAD_RETRY_LIMIT_MS = 30_000;
 const CHANNEL_READ_ATTEMPTS = 3;
 const CHANNEL_RETRY_DELAY_MS = 500;
+const VERSION_PREPARE_RESUME_ATTEMPTS = 6;
+const VERSION_PREPARE_RETRY_DELAY_MS = 2_000;
+const VERSION_PREPARE_RETRY_LIMIT_MS = 30_000;
 const RESPONSE_ABORT = Symbol("openprogramUpdateAbort");
 const NOT_PUBLISHED = "not-published";
 // The update channel: channel.json on the rolling `updates` release, read by
@@ -570,6 +574,15 @@ function updateErrorFields(error, activity) {
   return { errorActivity: activity, ...errorDescription(error, activity) };
 }
 
+function looksLikeNetworkError(message) {
+  return (
+    /\bcurl exit (?:6|7|28|35|52|55|56)\b/i.test(message) ||
+    /\b(?:failed to connect|timeout was reached|timed out|could not resolve host|connection reset|connection refused|network is unreachable|ssl connect error|empty reply from server)\b/i.test(message) ||
+    /\b(?:ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)\b/.test(message) ||
+    /could not be (?:read|reached|downloaded)/i.test(message)
+  );
+}
+
 function errorDescription(error, activity) {
   const message = error instanceof Error ? error.message : String(error);
   if (error?.httpStatus === 403 || error?.httpStatus === 429) {
@@ -588,6 +601,12 @@ function errorDescription(error, activity) {
         errorKind: "network",
         error: "OpenProgram couldn't reach the update server. Check your internet connection and try again.",
       };
+  }
+  if (looksLikeNetworkError(message)) {
+    return {
+      errorKind: "network",
+      error: "OpenProgram couldn't reach GitHub right now. Try again in a moment.",
+    };
   }
   return { errorKind: "failed", error: message };
 }
@@ -821,10 +840,13 @@ async function readChannel(
   return channel;
 }
 
-/** Newer than the running build; an unknown running sequence counts as older. */
-function sequenceStatus(sequence, running) {
+/** Newer than the running build; a matching commit or sequence counts as up-to-date. */
+function channelStatus(channel, running) {
   const have = running?.sequence;
-  return Number.isSafeInteger(have) && sequence <= have ? "up-to-date" : "available";
+  if (Number.isSafeInteger(have) && channel?.sequence <= have) return "up-to-date";
+  if (channel?.commit && running?.commit === channel.commit) return "up-to-date";
+  if (channel?.commit && Array.isArray(running?.commits) && running.commits.includes(channel.commit)) return "up-to-date";
+  return "available";
 }
 
 /** Whether the running shell can host code of `shellCompat`; unknown counts as yes. */
@@ -844,7 +866,7 @@ function channelRelease(channel, running, currentVersion) {
     version: channel.version,
     commit: channel.commit,
     shellCompat: channel.shell_compat,
-    status: sequenceStatus(channel.sequence, running),
+    status: channelStatus(channel, running),
     currentVersion,
     latestVersion,
     publishedAt: channel.published_at,
@@ -923,6 +945,7 @@ class DesktopUpdateService {
     readCurrentVersion = null,
     applyVersionUpdate = null,
     prepareVersionUpdate = null,
+    versionPrepareRetryDelayMs = VERSION_PREPARE_RETRY_DELAY_MS,
     readPreparedUpdate = null,
     relaunchApp = () => {},
     pictureWindow = async () => {},
@@ -947,6 +970,7 @@ class DesktopUpdateService {
     // Prepares a version-store update without switching: "ready" then offers
     // Restart to update, which switches and starts the App again.
     this.prepareVersionUpdate = prepareVersionUpdate;
+    this.versionPrepareRetryDelayMs = versionPrepareRetryDelayMs;
     this.readPreparedUpdate = versionStore ? readPreparedUpdate : null;
     this.relaunchApp = relaunchApp;
     // Pictures the window as the person sees it, before the switch stops the
@@ -1124,7 +1148,7 @@ class DesktopUpdateService {
 
   /** `applied` marks a channel update the updater took or found already held. */
   channelStatus(release) {
-    return release.applied ? "up-to-date" : sequenceStatus(release.sequence, this.runningBuild());
+    return release.applied ? "up-to-date" : channelStatus(release, this.runningBuild());
   }
 
   /** One check; main.js runs one ~30 s after start and then every hour. */
@@ -1436,6 +1460,7 @@ class DesktopUpdateService {
    * "ready" then offers Restart to update.
    */
   async runVersionPrepare(release) {
+    const activeChannel = this.persisted.updateChannel;
     this.publish({
       status: "downloading",
       progress: { downloaded: 0, total: 0, phase: "checking" },
@@ -1443,16 +1468,46 @@ class DesktopUpdateService {
       error: null,
       errorKind: null,
     });
+    let lastProgress = { downloaded: 0, total: 0 };
+    const reportProgress = this.makeVersionProgressReporter();
+    const onProgress = (event) => {
+      if (event && typeof event === "object" && Number.isFinite(event.total) && event.total > 0) {
+        lastProgress = {
+          downloaded: Number.isFinite(event.downloaded) && event.downloaded > 0
+            ? Math.min(Math.trunc(event.downloaded), Math.trunc(event.total))
+            : lastProgress.downloaded,
+          total: Math.trunc(event.total),
+        };
+      }
+      reportProgress(event);
+    };
     try {
-      const outcome = await this.prepareVersionUpdate(this.persisted.updateChannel, {
-        onProgress: this.makeVersionProgressReporter(),
-      });
-      this.noteShellSwap(outcome);
-      if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome);
-      if (!outcome.ok) throw new Error(outcome.detail || "The update could not be prepared.");
-      if (outcome.prepared === true) return this.markPrepared(release, outcome.result?.version);
-      // Nothing to prepare: already running it, or this computer's runtime is not published yet.
-      this.settleVersionOutcome(release, outcome);
+      for (let attempt = 0; attempt < VERSION_PREPARE_RESUME_ATTEMPTS; attempt += 1) {
+        try {
+          const outcome = await this.prepareVersionUpdate(activeChannel, { onProgress });
+          this.noteShellSwap(outcome);
+          if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome);
+          if (!outcome.ok) throw new Error(outcome.detail || "The update could not be prepared.");
+          if (outcome.prepared === true) return this.markPrepared(release, outcome.result?.version);
+          // Nothing to prepare: already running it, or this computer's runtime is not published yet.
+          this.settleVersionOutcome(release, outcome);
+          return this.getState();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const retryable = Boolean(error?.transient || looksLikeNetworkError(message));
+          const hasNext = attempt + 1 < VERSION_PREPARE_RESUME_ATTEMPTS && this.persisted.updateChannel === activeChannel;
+          if (!retryable || !hasNext) throw error;
+          this.publish({
+            progress: {
+              downloaded: lastProgress.downloaded,
+              total: lastProgress.total,
+              phase: "retrying",
+            },
+          });
+          const delay = Math.min(this.versionPrepareRetryDelayMs * (2 ** attempt), VERSION_PREPARE_RETRY_LIMIT_MS);
+          if (delay > 0) await new Promise((resolve) => { setTimeout(resolve, delay); });
+        }
+      }
     } catch (error) {
       if (await this.runFullUpdate(release)) return this.getState();
       this.publish({ status: "error", progress: null, updateKind: null, ...updateErrorFields(error, "download") });
@@ -1718,6 +1773,7 @@ class DesktopUpdateService {
 }
 
 module.exports = {
+  ALLOWED_HOSTS,
   DesktopUpdateService,
   hasShellLayer,
   shellLayerVersion,

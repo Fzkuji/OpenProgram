@@ -56,10 +56,7 @@ def _cost(row: dict[str, Any]) -> float | None:
     return total if total > 0 else None
 
 
-def drawer() -> str:
-    """The model the gateway draws with when a request names none,
-    ``provider/model``; ``""`` when no provider draws (magpie ``AutoDrawer``)."""
-    found = media.media_models("image")
+def _drawer_for(found: list[dict[str, Any]]) -> str:
     newest: tuple[float, int] | None = None
     newest_priced: tuple[float, int] | None = None
     family_cost = 0.0
@@ -86,13 +83,19 @@ def drawer() -> str:
     return best
 
 
+def drawer() -> str:
+    """The model the gateway draws with when a request names none,
+    ``provider/model``; ``""`` when no provider draws (magpie ``AutoDrawer``)."""
+    return _drawer_for(media.media_models("image"))
+
+
 def image_models() -> list[dict[str, Any]]:
     """The models ``/v1/images/generations`` draws with, the one it draws with
     by default first (magpie ``ImageModels``): ``{"id": "provider/model",
     "name": "<model> · <provider>", "images"}``, ``images`` saying it takes
     images to draw from."""
     found = media.media_models("image")
-    first = drawer()
+    first = _drawer_for(found)
     found.sort(key=lambda model: model["id"] != first)
     out = []
     for model in found:

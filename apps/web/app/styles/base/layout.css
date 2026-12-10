@@ -230,7 +230,19 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
    clipped by the row: the card less the rows' 8px inset a side, the
    row's 1px border and 8px padding a side, the 16px icon and the 12px
    gap. */
-.rail-shell .rail-row { overflow: hidden; }
+.rail-shell .rail-row {
+  overflow: hidden;
+  transition:
+    background-color var(--motion-medium) var(--ease-standard),
+    color var(--motion-medium) var(--ease-standard),
+    border-color var(--motion-medium) var(--ease-standard),
+    padding-left var(--rail-move-duration) var(--rail-move-easing),
+    padding-right var(--rail-move-duration) var(--rail-move-easing);
+}
+.rail-shell.collapsed .rail-row {
+  padding-left: calc((var(--ui-list-h) - 2px - 16px) / 2);
+  padding-right: calc((var(--ui-list-h) - 2px - 16px) / 2);
+}
 .rail-shell .rail-row > :is(.sidebar-nav-label, .sidebar-nav-text) {
   flex: none;
   width: calc(var(--rail-open-card-w) - 2 * 8px - 2 * 1px - 2 * 8px - 16px - 12px);

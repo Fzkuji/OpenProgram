@@ -182,6 +182,20 @@ def test_too_many_ranges_join_across_the_smallest_gaps():
                for span in spans for _name, offset, length in span.members)
 
 
+def test_merge_ranges_caps_span_bytes_while_keeping_oversized_member_intact():
+    wanted = [
+        ("a", 0, 200),
+        ("b", 200, 200),
+        ("c", 400, 200),
+        ("huge", 600, 900),
+        ("e", 1500, 200),
+    ]
+    spans = objects.merge_ranges(wanted, gap=1000, limit=2, max_span_bytes=500)
+    assert [(span.start, span.end) for span in spans] == [(0, 400), (400, 600), (600, 1500), (1500, 1700)]
+    assert [member[0] for member in spans[0].members] == ["a", "b"]
+    assert [member[0] for member in spans[2].members] == ["huge"]
+
+
 def test_the_store_verifies_adopts_places_and_prunes(tmp_path):
     store = ObjectStore(tmp_path / "objects")
     blob = b"#!/bin/sh\necho hi\n"

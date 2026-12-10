@@ -614,11 +614,16 @@ def run_foreground() -> int:
     worker_print(f"webui WS at ws://127.0.0.1:{port}/ws")
     _clear_boot_attempts_while_serving()
 
+    from openprogram.interfaces.server.server import wait_for_server_ready
+    wait_for_server_ready(timeout=8.0)
+
     # Warm the provider cache in a background thread so the first HTTP
     # request (e.g. /api/providers/list when the user opens /programs)
     # doesn't have to do the 3-5s probe itself; then what the first turn
     # would import once (prewarm.py).
     def _warm_providers() -> None:
+        # Yield past the immediate initial browser handshake & session list.
+        time.sleep(1.0)
         try:
             from openprogram.interfaces.server import runtime_management as rm
             rm._init_providers()

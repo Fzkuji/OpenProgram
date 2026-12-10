@@ -1,5 +1,3 @@
-Agent peers live in the Contacts/Agents tab and open there on demand, while the root chat list (Projects tab) shows project forums only. Excluding bot users (`user.botInfo != nil`) from chat list inclusion keeps direct agent chats out of the Projects list even when messages arrive or are sent to them. Nothing else differs from Telegram's files.
-
 --- a/UpdatePeers.swift
 +++ b/UpdatePeers.swift
 @@ -28,6 +28,10 @@
@@ -13,14 +11,87 @@ Agent peers live in the Contacts/Agents tab and open there on demand, while the 
  
      if let group = peer as? TelegramGroup {
          if group.flags.contains(.deactivated) {
+@@ -385,6 +389,9 @@
+                         }
+                     }
+                 }
++                if let user = updated as? TelegramUser, user.botInfo != nil {
++                    transaction.updatePeerChatListInclusion(peerId, inclusion: .notIncluded)
++                }
+             case Namespaces.Peer.CloudGroup:
+                 if let group = updated as? TelegramGroup {
+                     if group.flags.contains(.deactivated) {
 --- a/PendingMessages/EnqueueMessage.swift
 +++ b/PendingMessages/EnqueueMessage.swift
-@@ -1567,7 +1567,7 @@
-             }
+@@ -1568,7 +1568,8 @@
              
              if peerId.namespace == Namespaces.Peer.CloudUser {
 -                if case .notIncluded = transaction.getPeerChatListInclusion(peerId) {
-+                if !shouldExcludePeerFromChatList(transaction: transaction, peerId: peerId), case .notIncluded = transaction.getPeerChatListInclusion(peerId) {
++                if case .notIncluded = transaction.getPeerChatListInclusion(peerId),
++                   !shouldExcludePeerFromChatList(transaction: transaction, peerId: peerId) {
                      transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
                  }
              }
+         }
+--- a/State/Holes.swift
++++ b/State/Holes.swift
+@@ -1793,17 +1793,25 @@
+     
+     for peerId in fetchedChats.chatPeerIds where !keptFolders.contains(peerId) {
+         if let peer = transaction.getPeer(peerId) {
+-            transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: groupId, pinningIndex: transaction.getPeerChatListIndex(peerId)?.1.pinningIndex, minTimestamp: minTimestampForPeerInclusion(peer)))
++            if shouldExcludePeerFromChatList(transaction: transaction, peerId: peerId, peer: peer) {
++                transaction.updatePeerChatListInclusion(peerId, inclusion: .notIncluded)
++            } else {
++                transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: groupId, pinningIndex: transaction.getPeerChatListIndex(peerId)?.1.pinningIndex, minTimestamp: minTimestampForPeerInclusion(peer)))
++            }
+         } else {
+             assertionFailure()
+         }
+     }
+     
+     for (peerId, peerGroupId) in fetchedChats.peerGroupIds where !keptFolders.contains(peerId) {
+         if let peer = transaction.getPeer(peerId) {
+-            transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: peerGroupId, pinningIndex: nil, minTimestamp: minTimestampForPeerInclusion(peer)))
++            if shouldExcludePeerFromChatList(transaction: transaction, peerId: peerId, peer: peer) {
++                transaction.updatePeerChatListInclusion(peerId, inclusion: .notIncluded)
++            } else {
++                transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: peerGroupId, pinningIndex: nil, minTimestamp: minTimestampForPeerInclusion(peer)))
++            }
+         } else {
+             assertionFailure()
+         }
+     }
+     
+--- a/State/ResetState.swift
++++ b/State/ResetState.swift
+@@ -478,18 +478,26 @@
+             // entries were removed above (core flip seed 108, M7b; owner: "Fix on both paths (Recommended)").
+             for peerId in fetchedChats.chatPeerIds {
+                 if let peer = transaction.getPeer(peerId) {
+-                    let pinningIndex: UInt16? = fetchedChats.pinnedItemIds == nil ? transaction.getPeerChatListIndex(peerId)?.1.pinningIndex : nil
+-                    transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: pinningIndex, minTimestamp: minTimestampForPeerInclusion(peer)))
++                    if shouldExcludePeerFromChatList(transaction: transaction, peerId: peerId, peer: peer) {
++                        transaction.updatePeerChatListInclusion(peerId, inclusion: .notIncluded)
++                    } else {
++                        let pinningIndex: UInt16? = fetchedChats.pinnedItemIds == nil ? transaction.getPeerChatListIndex(peerId)?.1.pinningIndex : nil
++                        transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: pinningIndex, minTimestamp: minTimestampForPeerInclusion(peer)))
++                    }
+                 } else {
+                     assertionFailure()
+                 }
+             }
+             
+             for (peerId, peerGroupId) in fetchedChats.peerGroupIds {
+                 if let peer = transaction.getPeer(peerId) {
+-                    transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: peerGroupId, pinningIndex: nil, minTimestamp: minTimestampForPeerInclusion(peer)))
++                    if shouldExcludePeerFromChatList(transaction: transaction, peerId: peerId, peer: peer) {
++                        transaction.updatePeerChatListInclusion(peerId, inclusion: .notIncluded)
++                    } else {
++                        transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: peerGroupId, pinningIndex: nil, minTimestamp: minTimestampForPeerInclusion(peer)))
++                    }
+                 } else {
+                     assertionFailure()
+                 }
+             }
+             

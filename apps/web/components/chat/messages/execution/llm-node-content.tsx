@@ -11,6 +11,7 @@ import type { StreamAttempt, StreamBlock } from "@/lib/execution-stream/types";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore, type DetailNode } from "@/lib/session-store";
 import { renderMarkdown, useMarkdownReady } from "../bubbles/markdown";
+import { ThinkingTranslateBar, useThinkingTranslation } from "./thinking-translate";
 import type { TNode } from "./tree-types";
 
 const MAX_LLM_CONTENT_DEPTH = 8;
@@ -65,6 +66,7 @@ function ThinkingFold({
     if (stateKey) setSavedOpen(next);
     else setLocalOpen(next);
   };
+  const trState = useThinkingTranslation(text, running);
   if (!text) return null;
   const preview = text.trim().split("\n").filter(Boolean).slice(-1)[0] || text;
   return (
@@ -81,7 +83,10 @@ function ThinkingFold({
         </span>
       </button>
       {open ? (
-        <div className="llm-nc-think-b">{text}</div>
+        <div className="llm-nc-think-b">
+          <ThinkingTranslateBar {...trState} />
+          <div>{trState.displayText}</div>
+        </div>
       ) : (
         <div className="llm-nc-think-preview">{preview.slice(0, 120)}</div>
       )}

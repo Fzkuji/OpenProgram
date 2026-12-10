@@ -291,6 +291,17 @@ def convert_call_result(result: CallToolResult,
         out_content.append(TextContent(text=""))
 
     details: dict[str, Any] = {"mcp_server": server, "mcp_tool": tool_name}
+    text_parts = [block.text for block in out_content if isinstance(block, TextContent) and block.text]
+    if text_parts:
+        from openprogram.runtime.context.prompt_assembly.injection import format_untrusted_warning
+        notice = format_untrusted_warning(
+            "\n".join(text_parts),
+            source=f"MCP server '{server}' tool '{tool_name}'",
+        )
+        if notice:
+            out_content.insert(0, TextContent(text=notice.rstrip()))
+            details["prompt_injection_flagged"] = True
+
     return AgentToolResult(
         content=out_content,
         details=details,

@@ -1,9 +1,148 @@
 const { execFile } = require("child_process");
+const crypto = require("crypto");
+const fs = require("fs");
+const http = require("http");
+const https = require("https");
+const path = require("path");
 
 const DEFAULT_COMMANDS = [
   { command: "openprogram", args: [] },
   { command: "/opt/miniconda3/bin/openprogram", args: [] },
 ];
+
+const OWNER_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const CHALLENGE_DOMAIN = Buffer.from("openprogram-web-challenge-v1\0", "ascii");
+
+function stringsEqualConstantTime(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function fetchChallengeJson(urlString, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const transport = urlString.startsWith("https:") ? https : http;
+    const req = transport.get(urlString, { timeout: timeoutMs }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        done(null);
+        return;
+      }
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        body += chunk;
+        if (body.length > 65536) req.destroy();
+      });
+      res.on("end", () => {
+        try {
+          done(JSON.parse(body));
+        } catch {
+          done(null);
+        }
+      });
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      done(null);
+    });
+    req.on("error", () => done(null));
+  });
+}
+
+function parseValidatedAccess(accessRaw, tokenRaw, requestedPort, requestedOrigin) {
+  if (!OWNER_TOKEN_RE.test(tokenRaw)) return null;
+  const rawToken = Buffer.from(tokenRaw, "base64url");
+  if (rawToken.length !== 32) return null;
+  let access;
+  try {
+    access = JSON.parse(accessRaw);
+  } catch {
+    return null;
+  }
+  if (
+    !access ||
+    typeof access !== "object" ||
+    access.version !== 1 ||
+    access.port !== requestedPort ||
+    !Array.isArray(access.effective_origins) ||
+    !access.effective_origins.includes(requestedOrigin) ||
+    typeof access.token_fingerprint !== "string"
+  ) {
+    return null;
+  }
+  const expectedFingerprint =
+    "sha256:" + crypto.createHash("sha256").update(rawToken).digest("hex").slice(0, 12);
+  if (!stringsEqualConstantTime(access.token_fingerprint, expectedFingerprint)) return null;
+  return { access, rawToken };
+}
+
+/**
+ * Resolve an authenticated start URL directly in Node using the worker's
+ * state files and `/api/auth/challenge` HMAC proof (avoids spawning Python on
+ * every desktop launch). Returns null on any mismatch or error so callers can
+ * fall back to `resolveAuthenticatedStartUrl`.
+ */
+async function resolveDirectAuthenticatedStartUrl(startUrl, stateDir, options = {}) {
+  try {
+    if (typeof stateDir !== "string" || !stateDir.trim()) return null;
+    const requested = new URL(startUrl);
+    if (requested.protocol !== "http:" && requested.protocol !== "https:") return null;
+    const requestedOrigin = requested.origin;
+    const requestedPort = Number(requested.port || (requested.protocol === "https:" ? 443 : 80));
+    if (!Number.isInteger(requestedPort) || requestedPort <= 0) return null;
+
+    const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 1000;
+    const [portRaw, accessRaw, tokenRaw] = await Promise.all([
+      fs.promises.readFile(path.join(stateDir, "worker.port"), "utf8"),
+      fs.promises.readFile(path.join(stateDir, "web", "access.json"), "utf8"),
+      fs.promises.readFile(path.join(stateDir, "web", "token"), "utf8"),
+    ]);
+    if (Number.parseInt(portRaw.trim(), 10) !== requestedPort) return null;
+    const parsed = parseValidatedAccess(accessRaw, tokenRaw, requestedPort, requestedOrigin);
+    if (!parsed) return null;
+
+    const nonceBytes = crypto.randomBytes(32);
+    const nonce = nonceBytes.toString("base64url");
+    const challengeUrl = `${requestedOrigin}/api/auth/challenge?nonce=${encodeURIComponent(nonce)}`;
+    const payload = await fetchChallengeJson(challengeUrl, timeoutMs);
+    const proof = payload && typeof payload === "object" ? payload.proof : null;
+    const expectedProof = crypto
+      .createHmac("sha256", parsed.rawToken)
+      .update(Buffer.concat([CHALLENGE_DOMAIN, nonceBytes, Buffer.from([0])]))
+      .digest("base64url");
+    if (!stringsEqualConstantTime(proof, expectedProof)) return null;
+
+    const [accessAfterRaw, tokenAfterRaw] = await Promise.all([
+      fs.promises.readFile(path.join(stateDir, "web", "access.json"), "utf8"),
+      fs.promises.readFile(path.join(stateDir, "web", "token"), "utf8"),
+    ]);
+    const parsedAfter = parseValidatedAccess(accessAfterRaw, tokenAfterRaw, requestedPort, requestedOrigin);
+    if (
+      !parsedAfter ||
+      tokenAfterRaw !== tokenRaw ||
+      !stringsEqualConstantTime(parsedAfter.access.token_fingerprint, parsed.access.token_fingerprint)
+    ) {
+      return null;
+    }
+
+    const bootstrap = new URL(requestedOrigin);
+    bootstrap.pathname = requested.pathname;
+    bootstrap.search = requested.search;
+    bootstrap.hash = `#token=${tokenRaw}`;
+    return bootstrap.toString();
+  } catch {
+    return null;
+  }
+}
 
 function ownerAuthTokenFromStartUrl(startUrl) {
   try {
@@ -72,4 +211,9 @@ async function resolveAuthenticatedStartUrl(
   return null;
 }
 
-module.exports = { EXIT_PORT_HELD, resolveAuthenticatedStartUrl, ownerAuthTokenFromStartUrl };
+module.exports = {
+  EXIT_PORT_HELD,
+  resolveAuthenticatedStartUrl,
+  resolveDirectAuthenticatedStartUrl,
+  ownerAuthTokenFromStartUrl,
+};

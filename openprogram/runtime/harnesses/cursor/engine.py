@@ -175,8 +175,10 @@ class CursorTurn:
 
     def _text(self, note: Optional[str]) -> str:
         from openprogram.runtime.harnesses.permissions import plan_mode_prefix
+        from openprogram.state.attachment_markers import format_for_outside
         from openprogram.state.authority import render_outside_input
-        text = render_outside_input(self.req, self.req.user_text or "")
+        raw_text = format_for_outside(self.req.user_text or "", strip_images=False)
+        text = render_outside_input(self.req, raw_text)
         images = [a for a in self.req.attachments or [] if isinstance(a, dict) and a.get("type") == "image"]
         if images:
             # Never dropped unsaid: the agent can tell the person it did not see them.

@@ -61,6 +61,11 @@ html[data-sidebar-closed] #sidebar .rail-header {
   padding-right: calc((var(--rail-collapsed-w) - 4 * var(--spacing) - var(--ui-list-h)) / 2);
   transition: none;
 }
+html[data-sidebar-closed] #sidebar .rail-row {
+  padding-left: calc((var(--ui-list-h) - 2px - 16px) / 2);
+  padding-right: calc((var(--ui-list-h) - 2px - 16px) / 2);
+  transition: none;
+}
 html[data-sidebar-closed] #sidebar .rail-scroll {
   overflow: hidden;
 }

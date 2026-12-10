@@ -474,6 +474,10 @@ def _dispatch_maintenance_command(args) -> None:
         from openprogram.interfaces.cli.commands.maintenance.performance import _cmd_performance
         sys.exit(_cmd_performance(args))
 
+    if args.command == "profiles":
+        from openprogram.interfaces.cli.commands.maintenance.profiles import cmd_profiles
+        sys.exit(cmd_profiles(args))
+
     if args.command == "features":
         from openprogram.interfaces.cli.commands.maintenance import features as features_command
         verb = getattr(args, "features_verb", None)
@@ -1435,6 +1439,7 @@ _COMMAND_DISPATCH = {
     "terminal-setup": _dispatch_maintenance_command,
     "diagnostics": _dispatch_maintenance_command,
     "performance": _dispatch_maintenance_command,
+    "profiles": _dispatch_maintenance_command,
     "trash": _dispatch_maintenance_command,
     "features": _dispatch_maintenance_command,
     "backup": _dispatch_maintenance_command,

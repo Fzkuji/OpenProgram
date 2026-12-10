@@ -164,4 +164,21 @@ describe("owner auth bootstrap", () => {
       return true;
     });
   });
+
+  test("recentlyBootstrapped reports true only right after a successful token or pair exchange", async () => {
+    const plain = coordinatorFor(browserState(""), async () => ({ status: 204 }));
+    assert.equal(plain.recentlyBootstrapped(), false);
+    await plain.wait();
+    assert.equal(plain.recentlyBootstrapped(), false);
+
+    const tokenCoordinator = coordinatorFor(browserState(`#token=${TOKEN}`), async () => ({ status: 204 }));
+    assert.equal(tokenCoordinator.recentlyBootstrapped(), false);
+    await tokenCoordinator.wait();
+    assert.equal(tokenCoordinator.recentlyBootstrapped(), true);
+
+    const pairCoordinator = coordinatorFor(browserState(`#pair=${TOKEN}`), async () => ({ status: 204 }));
+    assert.equal(pairCoordinator.recentlyBootstrapped(), false);
+    await pairCoordinator.wait();
+    assert.equal(pairCoordinator.recentlyBootstrapped(), true);
+  });
 });

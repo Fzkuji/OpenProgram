@@ -215,7 +215,11 @@ def ensure_frontend_built() -> None:
 
 def mount_frontend(app) -> None:
     """Register static serving + SPA fallback. Call LAST in create_app()."""
-    from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+    from collections import OrderedDict
+    import gzip
+    import mimetypes
+
+    from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
     from starlette.datastructures import Headers
     from starlette.middleware.gzip import (
         GZipMiddleware,
@@ -250,18 +254,68 @@ def mount_frontend(app) -> None:
                 responder = IdentityResponder(self.app, self.minimum_size)
             await responder(scope, receive, send)
 
-    app.add_middleware(_MimeAwareGZipMiddleware, minimum_size=500, compresslevel=6)
+    app.add_middleware(_MimeAwareGZipMiddleware, minimum_size=500, compresslevel=1)
 
     out = out_dir()
+    _cache_extensions = frozenset({".js", ".css", ".json", ".svg", ".txt", ".map"})
+    _cache_min_bytes = 500
+    _cache_max_file_bytes = 4 * 1024 * 1024
+    _cache_max_entries = 128
+    _cache_max_total_bytes = 16 * 1024 * 1024
+    _gzip_cache: OrderedDict[tuple[str, int, int], tuple[bytes, str]] = OrderedDict()
+    _gzip_cache_bytes = 0
 
-    def _file_response(path: Path) -> FileResponse:
+    def _compress_static_file(path: Path) -> bytes:
+        return gzip.compress(path.read_bytes(), compresslevel=1)
+
+    def _file_headers(path: Path) -> dict[str, str]:
         if path.suffix == ".html":
-            headers = {"Cache-Control": "no-cache"}
-        elif "/_next/static/" in path.as_posix():
+            return {"Cache-Control": "no-cache"}
+        if "/_next/static/" in path.as_posix():
             # Content-hashed filenames — safe to cache forever.
-            headers = {"Cache-Control": "public, max-age=31536000, immutable"}
-        else:
-            headers = {"Cache-Control": "no-cache"}
+            return {"Cache-Control": "public, max-age=31536000, immutable"}
+        return {"Cache-Control": "no-cache"}
+
+    async def _file_response(path: Path, request: Request | None = None):
+        nonlocal _gzip_cache_bytes
+        headers = _file_headers(path)
+        if (
+            request is not None
+            and request.method == "GET"
+            and "/_next/static/" in path.as_posix()
+            and path.suffix.lower() in _cache_extensions
+            and _accepts_gzip(request.headers.get("Accept-Encoding", ""))
+        ):
+            try:
+                stat = path.stat()
+            except OSError:
+                stat = None
+            if stat is not None and _cache_min_bytes <= stat.st_size <= _cache_max_file_bytes:
+                key = (str(path), stat.st_mtime_ns, stat.st_size)
+                entry = _gzip_cache.get(key)
+                if entry is not None:
+                    _gzip_cache.move_to_end(key)
+                    compressed, media_type = entry
+                else:
+                    compressed = await asyncio.to_thread(_compress_static_file, path)
+                    media_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+                    _gzip_cache[key] = (compressed, media_type)
+                    _gzip_cache_bytes += len(compressed)
+                    while (
+                        len(_gzip_cache) > _cache_max_entries
+                        or _gzip_cache_bytes > _cache_max_total_bytes
+                    ) and len(_gzip_cache) > 1:
+                        _, (dropped, _) = _gzip_cache.popitem(last=False)
+                        _gzip_cache_bytes -= len(dropped)
+                return Response(
+                    content=compressed,
+                    media_type=media_type,
+                    headers={
+                        **headers,
+                        "Content-Encoding": "gzip",
+                        "Vary": "Accept-Encoding",
+                    },
+                )
         return FileResponse(path, headers=headers)
 
     def _spa_fallback(rel: str):
@@ -272,12 +326,12 @@ def mount_frontend(app) -> None:
         while parts:
             candidate = out / ("/".join(parts) + ".html")
             if candidate.is_file():
-                return _file_response(candidate)
+                return FileResponse(candidate, headers=_file_headers(candidate))
             parts.pop()
         for name in ("chat.html", "index.html"):
             candidate = out / name
             if candidate.is_file():
-                return _file_response(candidate)
+                return FileResponse(candidate, headers=_file_headers(candidate))
         return PlainTextResponse(
             "frontend not built — run `npx next build` in web/ or restart the worker",
             status_code=503,
@@ -306,11 +360,11 @@ def mount_frontend(app) -> None:
         except (OSError, ValueError):
             return _spa_fallback("")
         if resolved.is_file():
-            return _file_response(resolved)
+            return await _file_response(resolved, request)
         if resolved.is_dir() and (resolved / "index.html").is_file():
-            return _file_response(resolved / "index.html")
+            return await _file_response(resolved / "index.html", request)
         # extensionless page path → its exported .html
         html = resolved.with_suffix(".html") if not resolved.suffix else None
         if html is not None and html.is_file():
-            return _file_response(html)
+            return await _file_response(html, request)
         return _spa_fallback(rel)

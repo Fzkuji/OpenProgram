@@ -946,3 +946,120 @@ def test_repack_preserves_shell_layer_version(world):
     raw = json.loads(repacked_pointer.data)
     assert raw["layers"]["shell-macos-arm64"]["version"] == "1.10.0"
     assert first.sequence < publication.sequence
+
+
+def test_http_transport_resumes_mid_span_with_byte_range_and_resets_failures(tmp_path, monkeypatch):
+    transport = channels.HttpTransport("http://127.0.0.1:1")
+    pack = "pack-0123456789ab.pack"
+    transport._final[pack] = f"http://127.0.0.1:1/{pack}"
+    payload = b"0123456789abcdefghijklmn"
+    requested_ranges = []
+    monkeypatch.setattr(channels.time, "sleep", lambda _secs: None)
+
+    def flaky_curl(*arguments, timeout):
+        byte_range = arguments[arguments.index("--range") + 1]
+        requested_ranges.append(byte_range)
+        start, end = (int(part) for part in byte_range.split("-"))
+        assert end == len(payload) - 1
+        target = Path(arguments[arguments.index("--output") + 1])
+        chunk_end = min(start + 4, len(payload))
+        target.write_bytes(payload[start:chunk_end])
+        # Simulate curl dropping mid-stream after partial 206 transfer (rc=18).
+        rc = 0 if chunk_end == len(payload) else 18
+        return subprocess.CompletedProcess(arguments, rc, b"206", b"transfer closed")
+
+    monkeypatch.setattr(transport, "_curl", flaky_curl)
+    [piece] = transport.spans(pack, [objects.Span(0, len(payload), (("a", 0, len(payload)),))], tmp_path)
+    assert piece.read_bytes() == payload
+    assert requested_ranges == ["0-23", "4-23", "8-23", "12-23", "16-23", "20-23"]
+
+
+def test_http_transport_spans_commits_completed_spans_when_another_fails(tmp_path, monkeypatch):
+    transport = channels.HttpTransport("http://127.0.0.1:1")
+    pack = "pack-0123456789ab.pack"
+    transport._final[pack] = f"http://127.0.0.1:1/{pack}"
+    monkeypatch.setattr(channels.time, "sleep", lambda _secs: None)
+
+    def partial_curl(*arguments, timeout):
+        byte_range = arguments[arguments.index("--range") + 1]
+        target = Path(arguments[arguments.index("--output") + 1])
+        if byte_range == "10-19":
+            return subprocess.CompletedProcess(arguments, 0, b"404", b"")
+        target.write_bytes(b"ok-span-00")
+        return subprocess.CompletedProcess(arguments, 0, b"206", b"")
+
+    monkeypatch.setattr(transport, "_curl", partial_curl)
+    committed = []
+    spans = [
+        objects.Span(0, 10, (("a", 0, 10),)),
+        objects.Span(10, 20, (("b", 10, 10),)),
+        objects.Span(20, 30, (("c", 20, 10),)),
+    ]
+    with pytest.raises(ReleaseError, match="HTTP 404"):
+        transport.spans(pack, spans, tmp_path, on_span=lambda span, path: committed.append((span.start, path.read_bytes())))
+    assert sorted(committed) == [(0, b"ok-span-00"), (20, b"ok-span-00")]
+
+
+def test_http_transport_uses_desktop_bridge_and_resumes_truncated_ranges(tmp_path, monkeypatch):
+    from http.server import BaseHTTPRequestHandler
+
+    pack = "pack-0123456789ab.pack"
+    payload = b"abcdefghijklmnopqrstuvwxyz012345"
+    seen_ranges = []
+
+    class BridgeHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            return None
+
+        def do_GET(self):  # noqa: N802
+            if self.headers.get("Authorization") != "Bearer test-token":
+                self.send_response(403)
+                self.end_headers()
+                return
+            if self.path == f"/{channels.ANNOUNCED}":
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == f"/{pack}":
+                byte_range = self.headers.get("Range", "")
+                seen_ranges.append(byte_range)
+                start, end = (int(part) for part in byte_range.removeprefix("bytes=").split("-"))
+                assert end == len(payload) - 1
+                chunk = payload[start:min(start + 8, len(payload))]
+                # Advertise the full remaining content-length, then drop mid-stream after 8 bytes.
+                self.send_response(206)
+                self.send_header("Content-Length", str(end - start + 1))
+                self.end_headers()
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                if start + len(chunk) < len(payload):
+                    self.close_connection = True
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), BridgeHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    monkeypatch.setenv(channels.BRIDGE_URL_VARIABLE, f"http://127.0.0.1:{httpd.server_port}")
+    monkeypatch.setenv(channels.BRIDGE_TOKEN_VARIABLE, "test-token")
+    monkeypatch.setattr(channels.time, "sleep", lambda _secs: None)
+    try:
+        transport = channels.HttpTransport()
+
+        def forbid_curl(*_args, **_kwargs):
+            raise AssertionError("_curl must not run when the Electron bridge is configured")
+
+        monkeypatch.setattr(transport, "_curl", forbid_curl)
+        assert transport.small(channels.ANNOUNCED) == b'{"ok":true}'
+        assert transport.small(channels.LATEST) is None
+        [piece] = transport.spans(pack, [objects.Span(0, len(payload), (("a", 0, len(payload)),))], tmp_path)
+        assert piece.read_bytes() == payload
+        assert seen_ranges == ["bytes=0-31", "bytes=8-31", "bytes=16-31", "bytes=24-31"]
+    finally:
+        httpd.shutdown()

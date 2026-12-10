@@ -163,3 +163,28 @@ def test_read_snapshot_cannot_hide_a_later_atomic_write(tmp_path, monkeypatch, c
         assert reader.get_nodes("s")[0].metadata["status"] == "cancelled"
     else:
         assert reader.get_session("s")["title"] == "after"
+
+
+def test_get_session_meta_matches_get_session_without_opening_or_evicting(tmp_path: Path, monkeypatch):
+    root = tmp_path / "sessions"
+    writer = SessionStore(root, cache_cap=2)
+    writer.create_session("a", "main", title="Alpha")
+    _append(writer, "a", "n0", content="one")
+    writer.set_head("a", "n0")
+    writer.create_session("b", "main", title="Beta")
+    _append(writer, "b", "n0", content="two")
+    writer.create_session("c", "main", title="Gamma")
+    _append(writer, "c", "n0", content="three")
+
+    reader = SessionStore(root, cache_cap=2)
+    expected_c = reader.get_session("c")
+    # Populate cache at cap with a and b (evicting c).
+    reader.get_session("a")
+    reader.get_session("b")
+    assert set(reader._sessions) == {"a", "b"}
+
+    monkeypatch.setattr(reader, "_open", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("_open called")))
+    assert reader.get_session_meta("c") == expected_c
+    assert set(reader._sessions) == {"a", "b"}
+    assert reader.get_session_meta("missing") is None
+    assert reader.get_session_meta("../outside") is None

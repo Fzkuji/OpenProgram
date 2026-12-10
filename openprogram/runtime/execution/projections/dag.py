@@ -886,7 +886,10 @@ def reconcile_interrupted_runs() -> int:
                 source = executions.get_execution_input(wait.execution_id)
                 if source and source.assistant_message_id:
                     waiting_nodes.add(source.assistant_message_id)
-            for node in store.get_nodes(sid):
+            session_fixed_before = fixed
+            session_mutated = False
+            nodes = store.get_nodes(sid)
+            for node in nodes:
                 meta = node.metadata or {}
                 status = meta.get("status")
                 try:
@@ -918,6 +921,7 @@ def reconcile_interrupted_runs() -> int:
                         from ..run_control.owners import owner_is_alive, resume_cancel
                         if owner_is_alive(node.id):
                             resume_cancel(node.id)
+                            session_mutated = True
                             continue
                     except Exception:
                         # Without a live owner check the node is reconciled as cancelled.
@@ -1005,7 +1009,12 @@ def reconcile_interrupted_runs() -> int:
                     # Reconciliation continues; the row is retried on the next start.
                     _log.warning("session %s running status not cleared", sid, exc_info=True)
             try:
-                if canonical_active or waiting_nodes or _has_open_work(store.get_nodes(sid)):
+                final_nodes = (
+                    store.get_nodes(sid)
+                    if (fixed != session_fixed_before or session_mutated)
+                    else nodes
+                )
+                if canonical_active or waiting_nodes or _has_open_work(final_nodes):
                     still_open.add(sid)
             except Exception:
                 still_open.add(sid)

@@ -40,6 +40,8 @@ export interface DesktopBridge {
   closeWindow?(): void;
   /** Move this window by a pixel delta (single-tab drag = move window). */
   moveWindowBy?(dx: number, dy: number): void;
+  /** Window-level interface zoom controls and change notifications. */
+  zoom?: DesktopZoomApi;
   /** A small JPEG of a region of this page (CSS px), for overview thumbnails. */
   captureRegion?(rect: { x: number; y: number; width: number; height: number }): Promise<string | null>;
   /** Video of one pane of this page. Absent in shells older than this build. */
@@ -106,6 +108,53 @@ export interface DesktopBridge {
   recording?: DesktopRecordingApi;
   /** The screenshot tool. Absent in shells older than this build. */
   screenshot?: DesktopScreenshotApi;
+  /** Floating Spotlight-style Quick Entry overlay. Absent in older shells. */
+  quickEntry?: DesktopQuickEntryApi;
+}
+
+export interface QuickEntryAppContext {
+  appName: string;
+  windowTitle?: string;
+}
+
+export interface QuickEntryDeliverPayload {
+  text: string;
+  mode: "new-chat" | "session" | "current";
+  projectId?: string | null;
+  sessionId?: string | null;
+  appContext?: QuickEntryAppContext | null;
+  autoSend?: boolean;
+}
+
+export interface DesktopQuickEntryApi {
+  toggle?(): Promise<boolean>;
+  getContext(): Promise<QuickEntryAppContext | null>;
+  submit(payload: {
+    text: string;
+    mode: "new-chat" | "session";
+    projectId?: string | null;
+    sessionId?: string | null;
+    appContext?: QuickEntryAppContext | null;
+    includeContext?: boolean;
+    autoSend?: boolean;
+  }): Promise<boolean>;
+  resize?(height: number): void;
+  close(): void;
+  onShow(cb: (ctx: QuickEntryAppContext | null) => void): () => void;
+  onDeliver(cb: (payload: QuickEntryDeliverPayload) => void): () => void;
+}
+
+export type DesktopZoomAction = "in" | "out" | "reset";
+
+export interface DesktopZoomState {
+  factor: number;
+  percent: number;
+}
+
+export interface DesktopZoomApi {
+  get(): Promise<DesktopZoomState | null>;
+  step(action: DesktopZoomAction): Promise<DesktopZoomState | null>;
+  onChanged(cb: (state: DesktopZoomState) => void): () => void;
 }
 
 /** One display's frozen picture, as the overlay draws it. */

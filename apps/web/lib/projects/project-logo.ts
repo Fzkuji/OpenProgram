@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { onStartupReady } from "@/lib/net/startup-ready";
 
 export interface ImageModelOption {
   id: string;
@@ -55,7 +56,53 @@ const EMPTY_CAPABILITIES: ProjectLogoCapabilities = {
   generating: [],
 };
 
+const CAPABILITIES_TTL_MS = 30_000;
 let cachedCapabilities: ProjectLogoCapabilities | null = null;
+let lastFetchedAt = 0;
+let inFlightCapabilities: Promise<ProjectLogoCapabilities> | null = null;
+const capabilitySubscribers = new Set<(next: ProjectLogoCapabilities) => void>();
+
+function publishCapabilities(next: ProjectLogoCapabilities): void {
+  cachedCapabilities = next;
+  lastFetchedAt = Date.now();
+  for (const subscriber of capabilitySubscribers) {
+    subscriber(next);
+  }
+}
+
+export async function ensureProjectLogoCapabilities(
+  force = false,
+): Promise<ProjectLogoCapabilities> {
+  if (!force && cachedCapabilities && Date.now() - lastFetchedAt < CAPABILITIES_TTL_MS) {
+    return cachedCapabilities;
+  }
+  if (!force && inFlightCapabilities) {
+    return inFlightCapabilities;
+  }
+  const request = fetchProjectLogoCapabilities()
+    .then((next) => {
+      publishCapabilities(next);
+      return next;
+    })
+    .finally(() => {
+      if (inFlightCapabilities === request) {
+        inFlightCapabilities = null;
+      }
+    });
+  inFlightCapabilities = request;
+  return request;
+}
+
+const onSharedProjectChanged = (): void => {
+  void ensureProjectLogoCapabilities(true);
+};
+
+/** Test-only reset for singleton capabilities cache. */
+export function resetProjectLogoCapabilitiesCacheForTest(): void {
+  cachedCapabilities = null;
+  lastFetchedAt = 0;
+  inFlightCapabilities = null;
+}
 
 function sameCapabilities(a: ProjectLogoCapabilities, b: ProjectLogoCapabilities): boolean {
   if (
@@ -102,38 +149,51 @@ export async function fetchProjectLogoCapabilities(
   }
 }
 
-export function useProjectLogoCapabilities(): {
+export function useProjectLogoCapabilities(options?: {
+  deferred?: boolean;
+}): {
   capabilities: ProjectLogoCapabilities;
   refresh: () => Promise<void>;
 } {
+  const deferred = Boolean(options?.deferred);
   const [capabilities, setCapabilities] = useState<ProjectLogoCapabilities>(
     () => cachedCapabilities ?? EMPTY_CAPABILITIES,
   );
 
   const applyCapabilities = useCallback((next: ProjectLogoCapabilities) => {
-    cachedCapabilities = next;
     setCapabilities((prev) => (sameCapabilities(prev, next) ? prev : next));
   }, []);
 
   const refresh = useCallback(async () => {
-    const next = await fetchProjectLogoCapabilities();
-    applyCapabilities(next);
-  }, [applyCapabilities]);
+    await ensureProjectLogoCapabilities(true);
+  }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void fetchProjectLogoCapabilities(controller.signal).then((next) => {
-      if (!controller.signal.aborted) applyCapabilities(next);
-    });
-    const onChanged = () => {
-      void fetchProjectLogoCapabilities().then(applyCapabilities);
-    };
-    window.addEventListener("project-changed", onChanged);
+    const firstSubscriber = capabilitySubscribers.size === 0;
+    capabilitySubscribers.add(applyCapabilities);
+    if (firstSubscriber && typeof window !== "undefined") {
+      window.addEventListener("project-changed", onSharedProjectChanged);
+    }
+
+    let cancelWait: (() => void) | null = null;
+    if (cachedCapabilities && Date.now() - lastFetchedAt < CAPABILITIES_TTL_MS) {
+      applyCapabilities(cachedCapabilities);
+    } else if (deferred) {
+      cancelWait = onStartupReady(() => {
+        void ensureProjectLogoCapabilities();
+      });
+    } else {
+      void ensureProjectLogoCapabilities();
+    }
+
     return () => {
-      controller.abort();
-      window.removeEventListener("project-changed", onChanged);
+      cancelWait?.();
+      capabilitySubscribers.delete(applyCapabilities);
+      if (capabilitySubscribers.size === 0 && typeof window !== "undefined") {
+        window.removeEventListener("project-changed", onSharedProjectChanged);
+      }
     };
-  }, [applyCapabilities]);
+  }, [applyCapabilities, deferred]);
 
   return { capabilities, refresh };
 }

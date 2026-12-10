@@ -109,11 +109,13 @@ type DirState = TreeEntry[] | "loading" | "error";
 // answer; the tree redraws for its own project and state.
 export const FileTree = memo(function FileTree({
   projectId,
+  active = true,
   headerExtra,
   central = false,
   onOpenFile,
 }: {
   projectId: string;
+  active?: boolean;
   central?: boolean;
   /** Slot rendered before the filter input (the right sidebar puts
    *  its collapse toggle here so header stays a single row). */
@@ -365,12 +367,17 @@ export const FileTree = memo(function FileTree({
     [projectId],
   );
 
-  // (Re)load the root whenever the project changes.
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const loadedProjectRef = useRef<string | null>(null);
+
+  // (Re)load the root whenever the project changes (when active).
   useEffect(() => {
     abortSearchQueries();
     for (const controller of queryControllers.current) controller.abort();
     queryGeneration.current += 1;
     searchGeneration.current += 1;
+    loadedProjectRef.current = null;
     setDirs({});
     setDirectoryPages({});
     directoryPagesRef.current = {};
@@ -395,7 +402,10 @@ export const FileTree = memo(function FileTree({
     revealTarget.current = null;
     if (revealScrollTimer.current) clearTimeout(revealScrollTimer.current);
     revealScrollTimer.current = null;
-    void load("");
+    if (activeRef.current) {
+      loadedProjectRef.current = projectId;
+      void load("");
+    }
     const controllers = queryControllers.current;
     return () => {
       for (const controller of controllers) controller.abort();
@@ -403,7 +413,19 @@ export const FileTree = memo(function FileTree({
       queryGeneration.current += 1;
       mutationLifecycleGeneration.current += 1;
     };
-  }, [load]);
+  }, [load, projectId]);
+
+  // Load the root on demand when an inactive/collapsed tree becomes active.
+  useEffect(() => {
+    if (!active) {
+      for (const controller of queryControllers.current) controller.abort();
+      return;
+    }
+    if (loadedProjectRef.current !== projectId) {
+      loadedProjectRef.current = projectId;
+      void load("");
+    }
+  }, [active, projectId, load]);
 
   const locate = useEffectEvent((...args: Parameters<typeof locateTreePath>) => locateTreePath(...args));
   const refetchTreeRoot = useEffectEvent(() => refetchRoot());
@@ -447,14 +469,19 @@ export const FileTree = memo(function FileTree({
     for (const path of expanded) void load(path);
   }, [sort, load, expanded]);
 
+  const projectRootForRef = useRef<string | null>(null);
   useEffect(() => {
+    if (projectRootForRef.current !== projectId) {
+      projectRootForRef.current = projectId;
+      setProjectRoot(null);
+    }
+    if (!active) return;
     let cancelled = false;
     const resolveRoot = () => {
       void projectAbsPath(projectId).then((path) => {
         if (!cancelled) setProjectRoot(path);
       });
     };
-    setProjectRoot(null);
     resolveRoot();
     const onProjectChanged = () => {
       projectPathCache.delete(projectId);
@@ -465,7 +492,7 @@ export const FileTree = memo(function FileTree({
       cancelled = true;
       window.removeEventListener("project-changed", onProjectChanged);
     };
-  }, [projectId]);
+  }, [projectId, active]);
 
   const pendingPages = useRef(new Map<string, number>());
   function loadMore(path: string) {
@@ -544,16 +571,20 @@ export const FileTree = memo(function FileTree({
   const failedListings = useRef(0);
   const retryListings = useEffectEvent(() => refetchRoot({ keepSizes: true }));
   useEffect(() => {
-    if (!listingFailed) { failedListings.current = 0; return; }
+    if (!active || !listingFailed) { failedListings.current = 0; return; }
     console.warn("file tree listing failed; reading again", { projectId, attempt: failedListings.current });
     const timer = setTimeout(() => retryListings(), Math.min(30_000, 1000 * 2 ** failedListings.current++));
     return () => clearTimeout(timer);
-  }, [listingFailed, projectId]);
+  }, [active, listingFailed, projectId]);
   const refetchRef = useRef(refetchRoot);
   refetchRef.current = refetchRoot;
   useEffect(() => {
     const onReturn = () => {
       if (document.visibilityState === "hidden" || Date.now() - lastRefresh.current < 3000) return;
+      if (!activeRef.current) {
+        loadedProjectRef.current = null;
+        return;
+      }
       if (treeStateRef.current.dirs[""] === undefined) return;
       refetchRef.current({ keepSizes: true });
     };
@@ -577,6 +608,10 @@ export const FileTree = memo(function FileTree({
       setSearchHasMore(false);
       setSearchError(null);
       setSearchLoading(false);
+      if (!activeRef.current) {
+        loadedProjectRef.current = null;
+        return;
+      }
       refetchTreeRoot();
     };
     window.addEventListener("project-files-changed", invalidate);
@@ -1030,7 +1065,7 @@ export const FileTree = memo(function FileTree({
   function renderSearchResults(): React.ReactNode {
     return (
       <div role="list" aria-label={text("Project search results", "项目搜索结果")} style={{ height: "100%", display: "flex", flexDirection: "column" }}><div className={styles.treeHint}>{text("Matching files and their parent folders", "匹配文件及其父目录")}</div>
-        {treeMenu(<PierreSearchTree key={projectId} ref={pierreRef} projectId={projectId} matches={pierreSearchEntries} currentPath={currentSearchPath} query={!fuzzySearch ? filter : undefined}
+        {treeMenu(<PierreSearchTree key={projectId} ref={pierreRef} projectId={projectId} active={active} matches={pierreSearchEntries} currentPath={currentSearchPath} query={!fuzzySearch ? filter : undefined}
           onSelect={(path, type) => setSelected({ path, type })} onOpen={path => void revealSearchResult(path, "file")} onActivate={(path, type) => void revealSearchResult(path, type)} onContextMenu={onRowContextMenu} />)}
         {searchHasMore ? (
           <button
@@ -1079,7 +1114,7 @@ export const FileTree = memo(function FileTree({
     }
     return <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }} onKeyDown={onTreeKeyDown}>
       {treeMenu(
-        <PierreFileTree key={projectId} ref={pierreRef} projectId={projectId} sort={sort} onSortChange={setSort} entries={pierreEntries} query={searchMode === "highlight" && !fuzzySearch ? filter : undefined} matches={filter.trim() ? new Set(searchMatches.map(match => match.path)) : undefined} expanded={expanded} selected={primaryPath}
+        <PierreFileTree key={projectId} ref={pierreRef} projectId={projectId} active={active} sort={sort} onSortChange={setSort} entries={pierreEntries} query={searchMode === "highlight" && !fuzzySearch ? filter : undefined} matches={filter.trim() ? new Set(searchMatches.map(match => match.path)) : undefined} expanded={expanded} selected={primaryPath}
           onRowsRendered={paths => {
             if (pendingScrollRestore && pierreRef.current?.restoreScrollState(pendingScrollRestore)) setPendingScrollRestore(null);
             for (const dir of visibleDirectories) {

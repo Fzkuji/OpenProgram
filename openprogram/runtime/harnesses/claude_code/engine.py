@@ -439,12 +439,13 @@ class ClaudeTurn:
             listed = None
         return list(listed.get("efforts") or []) if listed else None
 
-    def _message_text(self, note: Optional[str]) -> str:
-        text = self.req.user_text or ""
+    def _message_text(self, note: Optional[str], *, strip_images: bool = False) -> str:
+        from openprogram.state.attachment_markers import format_for_outside
+        from openprogram.state.authority import render_outside_input
+        raw_text = format_for_outside(self.req.user_text or "", strip_images=strip_images)
         # Anyone but the local owner goes in the speaker envelope; a failure here must
         # not send their words as the owner's, so it is not caught.
-        from openprogram.state.authority import render_outside_input
-        text = render_outside_input(self.req, text)
+        text = render_outside_input(self.req, raw_text)
         return f"{note}\n\n{text}" if note else text
 
     def _opening_message(self, note: Optional[str]) -> dict:
@@ -453,8 +454,9 @@ class ClaudeTurn:
         message_uuid = str(uuid.uuid4())
         if message_uuid not in self.own:
             self.own.append(message_uuid)
-        message = self._user_message(self._message_text(note), uuid=message_uuid)
-        message["message"]["content"].extend(self._images())
+        images = self._images()
+        message = self._user_message(self._message_text(note, strip_images=bool(images)), uuid=message_uuid)
+        message["message"]["content"].extend(images)
         return message
 
     def _images(self) -> list[dict]:

@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const COMMIT_RE = /^[0-9a-f]{40}$/;
 const MAX_ANCESTORS = 64;
 
 /** The version `current` names, read only; null when the pointer cannot be read. */
@@ -38,24 +39,39 @@ function readRunningBuild(root, fallbackId, shellCompat = null) {
   const start = pointedVersion(root) || fallbackId;
   const running = start && ID.test(start) ? readVersion(root, start) : null;
   if (!running) return null;
-  // The sequence of the nearest version up the chain built from the channel;
-  // one with the owner's own commits on top names that version as its parent.
+  // The sequence and commits up the ancestor chain built from a release or channel;
+  // DMG-seeded builds carry their release commit without an official sequence.
   let sequence = null;
+  const commits = [];
   const seen = new Set();
+  const seenCommits = new Set();
+  const addCommit = (sha) => {
+    if (typeof sha === "string" && COMMIT_RE.test(sha) && !seenCommits.has(sha)) {
+      seenCommits.add(sha);
+      commits.push(sha);
+    }
+  };
   for (let id = start, count = 0; id && ID.test(id) && !seen.has(id) && count < MAX_ANCESTORS; count += 1) {
     seen.add(id);
     const manifest = id === start ? running : readVersion(root, id);
     if (!manifest) break;
-    if (Number.isSafeInteger(manifest.official?.sequence)) {
+    addCommit(manifest.commit);
+    addCommit(manifest.official?.commit);
+    if (sequence === null && Number.isSafeInteger(manifest.official?.sequence)) {
       sequence = manifest.official.sequence;
-      break;
     }
     id = typeof manifest.parent === "string" ? manifest.parent : null;
   }
   const range = shellCompat && Number.isInteger(shellCompat.min) && Number.isInteger(shellCompat.max)
     ? { min: shellCompat.min, max: shellCompat.max }
     : null;
-  return { sequence, shell_compat: running.shell_compat, shellCompat: range };
+  return {
+    sequence,
+    commit: typeof running.commit === "string" ? running.commit : null,
+    commits,
+    shell_compat: running.shell_compat,
+    shellCompat: range,
+  };
 }
 
 /**

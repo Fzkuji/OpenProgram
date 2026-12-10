@@ -311,6 +311,13 @@ def file_events_available() -> bool:
     return _started and not _unavailable
 
 
+def _silence_watchfiles_logger() -> None:
+    """Keep watchfiles' per-batch INFO chatter out of worker.log."""
+    wf_log = logging.getLogger("watchfiles.main")
+    if wf_log.level == logging.NOTSET or wf_log.level < logging.WARNING:
+        wf_log.setLevel(logging.WARNING)
+
+
 def start_watching() -> bool:
     """Begin taking file events for every path :func:`watch` registered,
     before or after, and process exits for every process
@@ -325,6 +332,7 @@ def start_watching() -> bool:
         _unavailable = True
         _log.warning("watchfiles is not installed; loops look on their own")
         return False
+    _silence_watchfiles_logger()
     _stopping.clear()
     _started = True
     _restart_watchers()
@@ -402,15 +410,17 @@ def _restart_watchers() -> None:
         for entry in _watched:
             entry.anchor = _anchor(entry.path)
         wanted: dict[bool, set[str]] = {}
+        relevant: dict[bool, list[_Watched]] = {}
         for entry in _watched:
             recursive = entry.recursive and entry.anchor == entry.path
             wanted.setdefault(recursive, set()).add(str(entry.anchor))
+            relevant.setdefault(recursive, []).append(entry)
         old = dict(_watch_threads)
         _watch_threads.clear()
         for recursive, paths in wanted.items():
             stop = threading.Event()
             thread = threading.Thread(
-                target=_run_watcher, args=(sorted(paths), recursive, stop),
+                target=_run_watcher, args=(sorted(paths), recursive, stop, tuple(relevant[recursive])),
                 name="file-changes" + ("-tree" if recursive else ""), daemon=True)
             _watch_threads[recursive] = (thread, stop)
             thread.start()
@@ -418,12 +428,51 @@ def _restart_watchers() -> None:
             stop.set()
 
 
-def _run_watcher(paths: list[str], recursive: bool, stop: threading.Event) -> None:
+def _matches_entry(entry: _Watched, changed: Path) -> bool:
+    """Whether ``changed`` matches ``entry``'s path, depth, and filename filter."""
+    if entry.anchor != entry.path:
+        # Waiting for the path itself to appear.
+        return changed == entry.path or entry.path.is_relative_to(changed) or changed.is_relative_to(entry.path)
+    if changed == entry.path:
+        # A watched folder that is still there changed only its own
+        # metadata (a chmod on every write lock, for one): nothing in
+        # it changed, and a loop that locks it would wake itself.
+        if entry.path.is_dir():
+            return False
+        inside = True
+    elif entry.recursive:
+        inside = changed.is_relative_to(entry.path)
+    else:
+        inside = changed.parent == entry.path
+    if not inside:
+        return False
+    if entry.names is not None and changed.name not in entry.names:
+        return False
+    return True
+
+
+def _make_watch_filter(entries: tuple[_Watched, ...]) -> Callable[[object, str], bool]:
+    """Filter raw watchfiles paths before watchfiles logs or yields batches.
+
+    Without this filter, writes to unrelated siblings in ``get_state_dir()``
+    (including ``worker.log`` itself) cause ``watchfiles.main`` to log a batch
+    to ``worker.log``, triggering an endless self-wake loop.
+    """
+    def _filter(_change: object, raw_path: str) -> bool:
+        changed = Path(raw_path)
+        return any(_matches_entry(entry, changed) for entry in entries)
+    return _filter
+
+
+def _run_watcher(paths: list[str], recursive: bool, stop: threading.Event,
+                 entries: tuple[_Watched, ...] = ()) -> None:
     global _unavailable
     try:
         import watchfiles
+        _silence_watchfiles_logger()
+        watch_filter = _make_watch_filter(entries) if entries else None
         for changes in watchfiles.watch(
-            *paths, watch_filter=None, debounce=_DEBOUNCE_MS, step=_STEP_MS,
+            *paths, watch_filter=watch_filter, debounce=_DEBOUNCE_MS, step=_STEP_MS,
             stop_event=stop, rust_timeout=0, recursive=recursive,
             raise_interrupt=False, ignore_permission_denied=True,
         ):
@@ -446,27 +495,12 @@ def _dispatch(paths: Iterable[Path]) -> None:
         entries = list(_watched)
     for changed in paths:
         for entry in entries:
+            if not _matches_entry(entry, changed):
+                continue
             if entry.anchor != entry.path:
-                # Waiting for the path itself to appear.
-                if changed == entry.path or entry.path.is_relative_to(changed) or changed.is_relative_to(entry.path):
-                    moved = moved or _anchor(entry.path) != entry.anchor
-                    if entry.path.exists():
-                        hits.setdefault(entry.topic, set()).add("")
-                continue
-            if changed == entry.path:
-                # A watched folder that is still there changed only its own
-                # metadata (a chmod on every write lock, for one): nothing in
-                # it changed, and a loop that locks it would wake itself.
-                if entry.path.is_dir():
-                    continue
-                inside = True
-            elif entry.recursive:
-                inside = changed.is_relative_to(entry.path)
-            else:
-                inside = changed.parent == entry.path
-            if not inside:
-                continue
-            if entry.names is not None and changed.name not in entry.names:
+                moved = moved or _anchor(entry.path) != entry.anchor
+                if entry.path.exists():
+                    hits.setdefault(entry.topic, set()).add("")
                 continue
             if changed == entry.path and not entry.path.exists():
                 moved = True

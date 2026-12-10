@@ -128,6 +128,119 @@ def _put(store, writer, session_id: str, node: Call) -> None:
         writer.append(node)
 
 
+def _reply_stream_change(
+    old_output: Any,
+    old_blocks: list,
+    new_output: Any,
+    new_blocks: list,
+) -> dict[str, Any]:
+    """Minimal ``node.stream`` change advancing ``old_output``/``old_blocks`` to the new values."""
+    change: dict[str, Any] = {}
+    common = 0
+    limit = min(len(old_blocks), len(new_blocks))
+    while common < limit and old_blocks[common] == new_blocks[common]:
+        common += 1
+
+    if common == len(old_blocks) - 1 >= 0 and len(new_blocks) >= len(old_blocks):
+        old_tail = old_blocks[common]
+        new_tail = new_blocks[common]
+        if (
+            isinstance(old_tail, dict)
+            and isinstance(new_tail, dict)
+            and old_tail.get("type") in ("text", "thinking")
+            and old_tail.get("type") == new_tail.get("type")
+            and {k: v for k, v in old_tail.items() if k != "text"}
+            == {k: v for k, v in new_tail.items() if k != "text"}
+        ):
+            old_text = old_tail.get("text")
+            new_text = new_tail.get("text")
+            if old_text is None:
+                old_text = ""
+            if new_text is None:
+                new_text = ""
+            if isinstance(old_text, str) and isinstance(new_text, str) and new_text.startswith(old_text):
+                if len(new_text) > len(old_text):
+                    change["text"] = [common, new_text[len(old_text):]]
+                common = len(old_blocks)
+
+    if common < max(len(old_blocks), len(new_blocks)):
+        change["from"] = common
+        change["blocks"] = new_blocks[common:]
+
+    if isinstance(old_output, str) and isinstance(new_output, str) and new_output.startswith(old_output):
+        if len(new_output) > len(old_output):
+            change["output_tail"] = new_output[len(old_output):]
+    elif new_output != old_output:
+        change["output"] = new_output
+
+    return change
+
+
+def _extra_blocks(extra: Any) -> Optional[list]:
+    if isinstance(extra, str):
+        try:
+            extra = json.loads(extra)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(extra, dict) and isinstance(extra.get("blocks"), list):
+        return extra["blocks"]
+    return None
+
+
+def _put_reply(
+    store,
+    writer,
+    session_id: str,
+    node: Call,
+    blocks: list[dict],
+    *,
+    running: bool,
+) -> None:
+    """Append a reply node, or stream only what grew since the last sync."""
+    if not store.message_exists(session_id, node.id):
+        writer.append(node)
+        return
+
+    if blocks and hasattr(store, "get_node") and hasattr(store, "update_stream_progress"):
+        existing = store.get_node(session_id, node.id)
+        if existing is not None and existing.name == node.name:
+            old_meta = existing.metadata if isinstance(existing.metadata, dict) else {}
+            new_meta = node.metadata if isinstance(node.metadata, dict) else {}
+            closing = old_meta.get("status") == "running" and new_meta.get("status") != "running"
+            old_blocks = _extra_blocks(old_meta.get("extra"))
+            if not closing and old_blocks is not None:
+                meta_diff = {
+                    key: value for key, value in new_meta.items()
+                    if key != "extra" and (key not in old_meta or old_meta[key] != value)
+                }
+                can_stream = (running and not meta_diff) or (
+                    not running
+                    and old_meta.get("status") == new_meta.get("status")
+                    and len(blocks) >= 16
+                    and len(blocks) >= len(old_blocks)
+                    and blocks[:len(old_blocks)] == old_blocks
+                    and set(meta_diff).issubset({"completed_at"})
+                )
+                if can_stream:
+                    change = _reply_stream_change(existing.output, old_blocks, node.output, blocks)
+                    if meta_diff:
+                        change["metadata"] = meta_diff
+                    if not change:
+                        return
+                    store.update_stream_progress(
+                        session_id,
+                        node.id,
+                        change=change,
+                        quiet=False,
+                        output=node.output,
+                        name=node.name,
+                        metadata=node.metadata,
+                    )
+                    return
+
+    _put(store, writer, session_id, node)
+
+
 def write_turns(
     store,
     session_id: str,
@@ -188,10 +301,22 @@ def write_turns(
         if blocks:
             reply_meta["extra"] = json.dumps({"tool_calls": calls, "blocks": blocks},
                                              ensure_ascii=False, default=str)
-        _put(store, writer, session_id, Call(
-            id=rid, created_at=started, role=ROLE_LLM, name=turn.model,
-            output=turn.reply_text(), predecessor=uid, metadata=reply_meta,
-        ))
+        _put_reply(
+            store,
+            writer,
+            session_id,
+            Call(
+                id=rid,
+                created_at=started,
+                role=ROLE_LLM,
+                name=turn.model,
+                output=turn.reply_text(),
+                predecessor=uid,
+                metadata=reply_meta,
+            ),
+            blocks,
+            running=running,
+        )
         taken: set[str] = set()
         for tool in turn.tools():
             _put(store, writer, session_id, Call(

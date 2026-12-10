@@ -53,6 +53,7 @@ MAX_TREE_BYTES = 16 * 1024 ** 2
 # Ranges closer than this are fetched as one request; the bytes between are thrown away.
 MERGE_GAP = 64 * 1024
 MAX_REQUESTS_PER_PACK = 32
+MAX_SPAN_BYTES = 8 * 1024 * 1024
 # Files this large are kept as fixed-size pieces. Fixed offsets suit what
 # changes in a shipped file: a code signature is rewritten at the end and its
 # size in the header, so the pieces between keep their bytes and their names.
@@ -625,23 +626,34 @@ class Span:
 
 def merge_ranges(
     wanted: Iterable[tuple[str, int, int]], *, gap: int = MERGE_GAP, limit: int = MAX_REQUESTS_PER_PACK,
+    max_span_bytes: int | None = None,
 ) -> list[Span]:
     """Requests covering ``(sha256, offset, length)`` of one pack.
 
     Objects closer than ``gap`` share a request; while there are more than
     ``limit`` requests the two separated by the smallest gap are joined.
+    When ``max_span_bytes`` is set, merges stop before a span grows past it
+    (a single object larger than the cap stays in its own span).
     """
     items = sorted(set(wanted), key=lambda item: item[1])
     spans: list[list] = []
     for item in items:
         _digest, offset, length = item
         if spans and offset - spans[-1][1] <= gap:
-            spans[-1][1] = max(spans[-1][1], offset + length)
-            spans[-1][2].append(item)
-        else:
-            spans.append([offset, offset + length, [item]])
+            merged_end = max(spans[-1][1], offset + length)
+            if max_span_bytes is None or merged_end - spans[-1][0] <= max_span_bytes:
+                spans[-1][1] = merged_end
+                spans[-1][2].append(item)
+                continue
+        spans.append([offset, offset + length, [item]])
     while len(spans) > max(1, limit):
-        index = min(range(len(spans) - 1), key=lambda position: spans[position + 1][0] - spans[position][1])
+        candidates = [
+            position for position in range(len(spans) - 1)
+            if max_span_bytes is None or max(spans[position][1], spans[position + 1][1]) - spans[position][0] <= max_span_bytes
+        ]
+        if not candidates:
+            break
+        index = min(candidates, key=lambda position: spans[position + 1][0] - spans[position][1])
         left, right = spans[index], spans.pop(index + 1)
         left[1] = max(left[1], right[1])
         left[2].extend(right[2])

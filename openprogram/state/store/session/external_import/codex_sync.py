@@ -233,11 +233,16 @@ _REPAIR_TRIES = 3
 REPAIRED = {"unwrapped": True, "pictured": True, "named": True}
 
 
+def _session_meta(store, session_id: str) -> Optional[dict[str, Any]]:
+    read_meta = getattr(store, "get_session_meta", store.get_session)
+    return read_meta(session_id)
+
+
 def _repair_once(store, session_id: str, flag: str, budget: list[int], repair: Callable[[dict, dict], dict]) -> None:
     """Run ``repair(row, imported_from)`` on a conversation once, ``flag`` marking it
     done in ``imported_from``; a failure is tried again on a later sync, a few times.
     ``budget`` is how many more conversations this sync may repair."""
-    row = store.get_session(session_id) or {}
+    row = _session_meta(store, session_id) or {}
     imported = row.get("imported_from")
     if not isinstance(imported, dict) or imported.get(flag) or budget[0] <= 0:
         return
@@ -251,7 +256,7 @@ def _repair_once(store, session_id: str, flag: str, budget: list[int], repair: C
         fields, done = {}, {f"{flag}_tries": tries, **({flag: True} if tries >= _REPAIR_TRIES else {})}
     try:
         # Read again: the sync may have written other fields of it (``placed``) since.
-        now = (store.get_session(session_id) or {}).get("imported_from")
+        now = (_session_meta(store, session_id) or {}).get("imported_from")
         now = now if isinstance(now, dict) else imported
         synced = fields.pop("imported_from", {})
         store.update_session(session_id, **fields, imported_from={**now, **synced, **done})
@@ -395,7 +400,7 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
             refreshed: Optional[list[bool]] = None) -> int:
     """Write the turns made outside OpenProgram since the last sync; how many.
     ``open_turn``: the last turn is still being answered in Codex, and is written running."""
-    row = store.get_session(session_id) or {}
+    row = _session_meta(store, session_id) or {}
     records = thread_records(row, thread.id)
     own = {t for r in records for t in (r.get("own_turns") or [])}
     done = int(entry.get("turns") or 0)
@@ -437,7 +442,7 @@ def _sessions_by_thread(store) -> dict[str, str]:
     """Thread id → the session whose Codex record names it."""
     found: dict[str, str] = {}
     for row in store.list_sessions(limit=100_000, include_archived=True):
-        meta = store.get_session(row["id"]) or {}
+        meta = _session_meta(store, row["id"]) or {}
         for record in ((meta.get(THREADS_FIELD) or {}).get(HARNESS_PROVIDER) or {}).values():
             if isinstance(record, dict) and record.get("thread_id"):
                 found.setdefault(record["thread_id"], row["id"])
@@ -482,7 +487,7 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
             entry = ledger.get(CODEX, thread.id) or {}
             seen_at = float(entry.get("last_message_at") or 0)
             session_id = entry.get("session_id")
-            row = store.get_session(session_id) if session_id else None
+            row = _session_meta(store, session_id) if session_id else None
             alive = row is not None
             placed = False
             if alive:
@@ -528,7 +533,7 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                     status, added = "created", len(session.turns)
                 else:
                     if not entry.get("linked"):
-                        row = store.get_session(session_id) or {}
+                        row = _session_meta(store, session_id) or {}
                         _link(store, session_id, thread, _tip([], entry.get("last_node_id")) or row.get("head_id") or "ROOT")
                     try:
                         added = _append(store, session_id, thread, session, entry, since, open_now, did_refresh)
@@ -537,7 +542,7 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                         results.append({"thread_id": thread.id, "status": "deferred"})
                         continue
                     status = "appended" if added else "unchanged"
-                now = store.get_session(session_id) or {}
+                now = _session_meta(store, session_id) or {}
                 # The thread's last turn here (not the head, when another branch is shown).
                 head = _tip(thread_records(now, thread.id), now.get("head_id"))
                 ledger.put(CODEX, thread.id, {

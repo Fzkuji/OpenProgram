@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import os
 import mimetypes
+import selectors
+import stat
+import time
 
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
@@ -17,6 +20,8 @@ MAX_LINES_DEFAULT = 2000
 MAX_LINE_LENGTH = 2000
 PDF_PAGES_DEFAULT = 20
 PDF_MAX_CHARS = 100_000
+FIFO_READ_TIMEOUT_S = 20.0
+FIFO_MAX_BYTES = 5 * 1024 * 1024
 _BINARY_EXTENSIONS = {".docx", ".docm", ".pptx", ".pptm", ".xlsx", ".xlsm", ".zip", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
 
 _DESCRIPTION = (
@@ -141,6 +146,73 @@ def _pdf_note(truncated_at: int) -> str:
             f"one read's length — use offset={truncated_at + 1} to continue]")
 
 
+def _read_fifo_bounded(file_path: str, timeout_s: float | None = None) -> tuple[bool, str]:
+    """Read a named pipe (FIFO) with a hard wall-clock bound so an idle or
+    writerless pipe (e.g. a locked secrets manager mount) fails instead of
+    hanging the turn indefinitely."""
+    if not hasattr(os, "O_NONBLOCK"):
+        return False, f"Error: {file_path} is a named pipe and cannot be read safely on this platform"
+    limit_s = FIFO_READ_TIMEOUT_S if timeout_s is None else max(0.01, float(timeout_s))
+    try:
+        fd = os.open(file_path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as exc:
+        return False, f"Error reading named pipe {file_path}: {type(exc).__name__}: {exc}"
+
+    chunks: list[bytes] = []
+    total_bytes = 0
+    eof = False
+    capped = False
+    sel = selectors.DefaultSelector()
+    try:
+        sel.register(fd, selectors.EVENT_READ)
+        deadline = time.monotonic() + limit_s
+        while not eof:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if not sel.select(timeout=remaining):
+                break
+            while True:
+                try:
+                    chunk = os.read(fd, 65536)
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    eof = True
+                    break
+                room = FIFO_MAX_BYTES - total_bytes
+                if room <= 0:
+                    capped = True
+                    eof = True
+                    break
+                if len(chunk) > room:
+                    chunks.append(chunk[:room])
+                    total_bytes += room
+                    capped = True
+                    eof = True
+                    break
+                chunks.append(chunk)
+                total_bytes += len(chunk)
+    except OSError as exc:
+        return False, f"Error reading named pipe {file_path}: {type(exc).__name__}: {exc}"
+    finally:
+        try:
+            sel.close()
+        finally:
+            os.close(fd)
+
+    if not eof:
+        return (
+            False,
+            f"Error: timed out reading named pipe {file_path} after {limit_s:g}s "
+            "(no writer — for example, a locked secrets manager).",
+        )
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    if capped:
+        text += f"\n…[named pipe output truncated at {FIFO_MAX_BYTES} bytes]"
+    return True, text
+
+
 def _mark_read_baseline(file_path: str) -> None:
     """Record this file's on-disk state as the agent's read-before-edit
     baseline (Claude-Code-style): a later edit/write validates against
@@ -212,6 +284,22 @@ def execute(file_path: str,
         return f"Error: file not found: {file_path}"
     if os.path.isdir(file_path):
         return f"Error: {file_path} is a directory, not a file"
+
+    try:
+        st = os.stat(file_path)
+    except OSError as exc:
+        return f"Error reading {file_path}: {type(exc).__name__}: {exc}"
+
+    if stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+        return f"Error: {file_path} is a special device or socket, not a readable file"
+
+    if stat.S_ISFIFO(st.st_mode):
+        ok, fifo_out = _read_fifo_bounded(file_path)
+        if not ok:
+            return fifo_out
+        return numbered_page(
+            fifo_out.splitlines(), offset, limit,
+            shown=file_path, path=file_path, warning=outside_warning)
 
     if _is_pdf(file_path):
         _mark_read_baseline(file_path)

@@ -181,3 +181,16 @@ def test_anything_else_that_is_claude_code_makes_it_installed(cindy_home, sign) 
                else cindy_home / ".local" / "share" / "zed")
         (zed / "external_agents").mkdir(parents=True)
     assert not claude_code.only_cindys() and claude_code.agent().installed()
+
+
+def test_windows_paths_reads_mcp_from_data_dir_not_mode_dir(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from openprogram.models.gateway.agents import claude_desktop as cd
+
+    monkeypatch.setattr(desktop_dirs, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    paths = cd.Paths()
+    assert paths.dir == tmp_path / "Local" / "Claude"
+    assert paths.mcp_from == tmp_path / "Roaming" / "Claude" / "claude_desktop_config.json"

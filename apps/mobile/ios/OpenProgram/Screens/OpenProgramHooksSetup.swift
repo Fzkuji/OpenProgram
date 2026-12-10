@@ -21,6 +21,20 @@ enum OpenProgramHooksSetup {
             return Self.isChinese
         }
 
+        OpenProgramPeerHooks.setAgentAvatarLookup { userId in
+            guard let snapshot = TelegramWorld.agentSnapshot(userId: userId) else {
+                return nil
+            }
+            return (
+                id: snapshot.id,
+                alwaysOn: snapshot.alwaysOn,
+                avatarKind: snapshot.avatarKind,
+                avatarShape: snapshot.avatarShape,
+                avatarColor: snapshot.avatarColor,
+                avatarFile: snapshot.avatarFile
+            )
+        }
+
         OpenProgramPeerHooks.chatSummary = { peerId, threadId in
             return TelegramServer.shared.queue.sync {
                 let world = TelegramServer.shared.world

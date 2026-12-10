@@ -1,4 +1,5 @@
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
+import { markStartupReady } from "@/lib/net/startup-ready";
 import { showToast } from "@/lib/format-utils/toast";
 import { settleFunctionRetry } from "../actions/function-retry";
 /**
@@ -787,6 +788,7 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
       nextSessionsCursor: cursor,
       loadingMoreSessions: false,
     });
+    markStartupReady();
     cacheSessionList(Object.values(convs));
 
     const sid = runtimeState.currentSessionId;

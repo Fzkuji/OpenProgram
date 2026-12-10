@@ -66,10 +66,14 @@ AGENT_LOG_DIRECTORY = "agents"
 CHECKPOINT_DIRECTORY = "checkpoint"
 FOLD_CHECKPOINT = "fold.json"
 RECORDS_CHECKPOINT = "records.json"
+META_CHECKPOINT = "meta.json"
+META_PATCH_MARKER = b'"meta.patch"'
 #: A fold writes a checkpoint once it read at least this much log past the
 #: last one, and at least as much as that checkpoint weighs, so checkpoints
 #: never cost more than twice the log they cover.
 CHECKPOINT_MIN_BYTES = 4 * 1024 * 1024
+#: Write a tiny meta checkpoint once a cold meta scan read at least this much log.
+META_CHECKPOINT_MIN_BYTES = 16 * 1024
 _CHECKPOINT_VERSION = 1
 _CHECKPOINT_TAIL = 32
 
@@ -522,7 +526,7 @@ _last_timestamp = 0
 _append_locks = tuple(threading.Lock() for _ in range(64))
 # Files whose tail this process has already checked.
 _prepared_files: set[str] = set()
-_meta_cache: "OrderedDict[str, tuple[tuple, dict]]" = OrderedDict()
+_meta_cache: "OrderedDict[str, tuple[tuple, str]]" = OrderedDict()
 _meta_cache_lock = threading.Lock()
 # Told of each durable conversation write by this process, and nothing else.
 _record_observer: Optional[Any] = None
@@ -916,6 +920,9 @@ class SessionLog:
             _write_checkpoint(self.path, RECORDS_CHECKPOINT, {
                 **common, "files": folded.files, "run_rows": folded.run_rows,
             })
+            _write_checkpoint(self.path, META_CHECKPOINT, {
+                **common, "meta": folded.meta,
+            })
             progress.uncovered = 0
             progress.checkpoint_size = size
 
@@ -945,21 +952,98 @@ class SessionLog:
         return records
 
     def _remember_meta(self, fingerprint: tuple, meta: dict) -> None:
+        serialized = json.dumps(meta, ensure_ascii=False, default=str, separators=(",", ":"))
         with _meta_cache_lock:
-            _meta_cache[str(self.path)] = (fingerprint, meta)
+            _meta_cache[str(self.path)] = (fingerprint, serialized)
             _meta_cache.move_to_end(str(self.path))
             while len(_meta_cache) > _META_CACHE_CAPACITY:
                 _meta_cache.popitem(last=False)
+
+    def _read_meta_fast(self) -> tuple[tuple, dict]:
+        fingerprint = self.stat_fingerprint()
+        with self._fold_lock:
+            folded = self._folded
+            if folded is not None and folded[0] == fingerprint:
+                return fingerprint, json.loads(json.dumps(
+                    folded[1].meta, ensure_ascii=False, default=str,
+                ))
+
+        found = _read_checkpoint(self.path, META_CHECKPOINT)
+        if found is not None:
+            content, positions, _size = found
+            meta: dict = dict(content.get("meta") or {})
+            newest = int(content.get("newest") or 0)
+            covered = sum(pos.offset for pos in positions.values())
+        else:
+            meta = {}
+            positions = {}
+            newest = 0
+            covered = 0
+
+        def _scan(scan_positions: dict[str, _LogPosition]) -> Optional[list[dict]]:
+            records: list[dict] = []
+            seen = 0
+            for path in (self.main_path, *self._agent_files()):
+                try:
+                    info = os.stat(filesystem_path(path))
+                except OSError:
+                    continue
+                position = scan_positions.get(str(path))
+                if position is None:
+                    position = scan_positions[str(path)] = _LogPosition(inode=info.st_ino)
+                elif position.inode != info.st_ino or info.st_size < position.offset:
+                    return None
+                seen += 1
+                if position.damaged or info.st_size == position.offset:
+                    continue
+                found_records, position.offset, position.damaged = read_appended(
+                    path, position.offset, containing=META_PATCH_MARKER,
+                )
+                for rec in found_records:
+                    if rec.get("type") == "meta.patch":
+                        records.append(rec)
+            if seen < len(scan_positions):
+                return None
+            records.sort(key=lambda record: record.get("ts", 0))
+            return records
+
+        records = _scan(positions)
+        if records is None or (records and records[0].get("ts", 0) <= newest):
+            meta = {}
+            positions = {}
+            newest = 0
+            covered = 0
+            records = _scan(positions) or []
+
+        for record in records:
+            data = record.get("data") or {}
+            meta.update(data.get("set") or {})
+            for key in data.get("unset") or []:
+                meta.pop(key, None)
+        if records:
+            newest = records[-1].get("ts", 0)
+
+        total_bytes = sum(pos.offset for pos in positions.values())
+        if positions and total_bytes - covered >= META_CHECKPOINT_MIN_BYTES:
+            cp_positions = _checkpoint_positions(self.path, positions)
+            if cp_positions is not None:
+                _write_checkpoint(self.path, META_CHECKPOINT, {
+                    "version": _CHECKPOINT_VERSION,
+                    "positions": cp_positions,
+                    "newest": newest,
+                    "meta": meta,
+                })
+        return self.stat_fingerprint(), meta
 
     def read_meta(self) -> dict:
         fingerprint = self.stat_fingerprint()
         with _meta_cache_lock:
             cached = _meta_cache.get(str(self.path))
         if cached is not None and cached[0] == fingerprint:
-            return copy.deepcopy(cached[1])
-        fingerprint, folded = self._fold()
-        self._remember_meta(fingerprint, copy.deepcopy(folded.meta))
-        return copy.deepcopy(folded.meta)
+            return json.loads(cached[1])
+        fingerprint, meta = self._read_meta_fast()
+        self._remember_meta(fingerprint, meta)
+        return meta
 
     def list_history(self) -> list[dict]:
         """Current node payloads in seq order."""

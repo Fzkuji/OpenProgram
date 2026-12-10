@@ -22,13 +22,15 @@ extension TelegramWorld {
                 id: "assistant",
                 name: zh ? "Assistant 智能助手" : "Assistant",
                 about: zh ? "默认编程与研究智能体，支持代码编辑、终端命令与网页检索。" : "Default coding and research agent with file edits, shell tools, and web search.",
-                user: self.identity.user(computer: computer.id, agent: "assistant")
+                user: self.identity.user(computer: computer.id, agent: "assistant"),
+                alwaysOn: true
             ),
             Agent(
                 id: "reviewer",
                 name: zh ? "Code Reviewer 审查员" : "Code Reviewer",
                 about: zh ? "专注于 Diff 审查、安全性检查与架构重构建议。" : "Focused on diff review, security audits, and architecture feedback.",
-                user: self.identity.user(computer: computer.id, agent: "reviewer")
+                user: self.identity.user(computer: computer.id, agent: "reviewer"),
+                alwaysOn: false
             ),
         ]
 

@@ -585,3 +585,63 @@ def test_append_repairs_clobbered_interrupted_tip_and_flags_refreshed(store, tmp
     assert finished["status"] == "unchanged" and finished.get("refreshed") is True
     [done_node] = store.get_messages_by_id(sid, [head])
     assert done_node["status"] == "completed" and done_node["content"] == "a0"
+
+
+def test_app_sync_incremental_redaction_skips_prior_turns_on_append(apps, store, tmp_path, monkeypatch) -> None:
+    apps.claude("c-inc", 2, activity=1000)
+    [created] = _sync(apps, store, tmp_path)
+    sid = created["session_id"]
+
+    seen_starts: list[int] = []
+    real_remove_secrets = app_sync.remove_secrets
+
+    def spy_remove_secrets(session, *, start: int = 0):
+        seen_starts.append(start)
+        return real_remove_secrets(session, start=start)
+
+    monkeypatch.setattr(app_sync, "remove_secrets", spy_remove_secrets)
+
+    # Append turn 2 with a credential in the new turn and ensure prior turns are not re-scanned.
+    records = _claude_turns(2)
+    parent = records[-1]["uuid"]
+    records += [
+        {
+            "type": "user",
+            "uuid": "u2",
+            "parentUuid": parent,
+            "sessionId": "cli-1",
+            "cwd": "/work/repo",
+            "timestamp": "2026-10-01T10:00:10Z",
+            "entrypoint": "claude-desktop",
+            "message": {"role": "user", "content": "pwd=supersecret999"},
+        },
+        {
+            "type": "assistant",
+            "uuid": "a2",
+            "parentUuid": "u2",
+            "sessionId": "cli-1",
+            "cwd": "/work/repo",
+            "timestamp": "2026-10-01T10:00:11Z",
+            "entrypoint": "claude-desktop",
+            "message": {
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [{"type": "text", "text": "sk-ant-12345678901234567890"}],
+            },
+        },
+    ]
+    transcript = apps.claude_home / "projects" / "-work-repo" / "c-inc.jsonl"
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    meta = apps.claude_app / "claude-code-sessions" / "acct" / "org" / "local_c-inc.json"
+    meta.write_text(json.dumps({"cliSessionId": "c-inc", "cwd": "/work/repo", "title": "Fix the parser",
+                                "model": "claude-test", "isArchived": False,
+                                "lastActivityAt": 2000 * 1000}), encoding="utf-8")
+
+    [appended] = _sync(apps, store, tmp_path)
+    assert appended["status"] == "appended" and appended["turns_added"] == 1
+    assert seen_starts == [1]  # started at done - 1 instead of 0
+    branch = store.get_branch(sid)
+    assert "[secret removed]" in branch[-2]["content"]
+    assert "[secret removed]" in branch[-1]["content"]
+    assert "supersecret999" not in branch[-1]["content"]
+

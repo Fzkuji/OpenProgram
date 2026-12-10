@@ -42,9 +42,18 @@ _COWORK = f"{os.sep}local-agent-mode-sessions{os.sep}"
 def cowork_homes(app_dir: Path | None = None) -> list[Path]:
     """The Claude Code folder the Claude desktop app keeps for each Cowork session."""
     if app_dir is None:
-        from openprogram.state.store.session.external_import.app_sync import claude_app_dir
-        app_dir = claude_app_dir()
-    return sorted((Path(app_dir) / "local-agent-mode-sessions").glob("*/*/local_*/.claude"))
+        from openprogram.state.store.session.external_import.app_sync import claude_app_dirs
+        dirs = claude_app_dirs()
+    else:
+        dirs = [Path(app_dir)]
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for folder in dirs:
+        for path in sorted((folder / "local-agent-mode-sessions").glob("*/*/local_*/.claude")):
+            if path not in seen:
+                seen.add(path)
+                found.append(path)
+    return found
 
 
 def homes() -> list[Path]:

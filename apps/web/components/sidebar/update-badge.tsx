@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/menu/menu-styles";
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
-import { describeUpdateProgress } from "@/lib/desktop/update-progress";
+import { describeUpdateProgress, formatUpdateError } from "@/lib/desktop/update-progress";
 import { useAppActivity } from "@/lib/chat/run/app-activity";
 import { sessionsWithBranchRun, useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
 import { useTranslation } from "@/lib/i18n";
@@ -53,6 +53,9 @@ export function UpdateBadge() {
   const installPhaseLabel = installing && state?.progress
     ? describeUpdateProgress(state.progress, text).label
     : text("Restarting to update…", "正在重启以更新…");
+  const errorMessage = state?.status === "error"
+    ? formatUpdateError(state.error, state, text)
+    : null;
   const badgeText = progressView?.percent !== null && progressView !== null
     ? `${progressView.percent}%`
     : installing
@@ -149,8 +152,8 @@ export function UpdateBadge() {
           ) : (
             <>
               <div className={GROUP_LABEL}>{text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}</div>
-              {state?.status === "error" && state.error && (
-                <p className={MENU_NOTE + " " + MENU_NOTE_ERROR}>{state.error}</p>
+              {errorMessage && (
+                <p className={MENU_NOTE + " " + MENU_NOTE_ERROR}>{errorMessage}</p>
               )}
               <DM.Item
                 className={itemCls(false) + " " + MENU_ITEM_STATES}

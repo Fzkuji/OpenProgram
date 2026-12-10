@@ -38,3 +38,16 @@ def test_release_file_does_not_retry_on_404(monkeypatch):
     monkeypatch.setattr(github, "_curl_once", lambda url, probe=False: calls.append(url) or (404, None, b""))
     assert github.release_file("https://github.com/Fzkuji/OpenProgram/releases/download/updates/missing.json") is None
     assert len(calls) == 1
+
+
+def test_release_file_retries_up_to_five_attempts_with_shorter_connect_timeout(monkeypatch):
+    calls = []
+    sleeps = []
+    answers = iter([None, None, None, None, (200, None, b"ok")])
+    monkeypatch.setattr(github.time, "sleep", lambda secs: sleeps.append(secs))
+    monkeypatch.setattr(github, "_curl_once", lambda url, probe=False: calls.append((url, probe)) or next(answers))
+    assert github._CURL_CONNECT_TIMEOUT == "8"
+    assert github._CURL_ATTEMPTS == 5
+    assert github.release_file("https://github.com/Fzkuji/OpenProgram/releases/download/updates/channel.json") == b"ok"
+    assert len(calls) == 5
+    assert sleeps == [1, 2, 2, 2]

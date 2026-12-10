@@ -39,3 +39,21 @@ def reveal_command(target: str, platform: str | None = None,
     if opener is None:
         raise NoFileManager("Showing a file on Linux needs xdg-open (the xdg-utils package).")
     return [opener, target if os.path.isdir(target) else os.path.dirname(target)]
+
+
+def open_command(target: str, platform: str | None = None,
+                 which: Callable[[str], str | None] | None = None,
+                 environ: Mapping[str, str] | None = None) -> list[str]:
+    """The command that launches an exported standalone application."""
+    platform = sys.platform if platform is None else platform
+    environ = os.environ if environ is None else environ
+    if platform == "darwin":
+        return ["open", target]
+    if platform == "win32":
+        return ["cmd", "/c", "start", "", os.path.normpath(target)]
+    if not (environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY")):
+        raise NoFileManager("This computer has no graphical session to open the application.")
+    opener = (which or shutil.which)("xdg-open")
+    if opener is None:
+        raise NoFileManager("Opening a file on Linux needs xdg-open (the xdg-utils package).")
+    return [opener, target]

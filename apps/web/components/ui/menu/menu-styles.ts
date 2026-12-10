@@ -58,7 +58,7 @@ export const GROUP_LABEL =
   "flex items-center gap-1.5 px-1.5 py-1 text-fs-xs font-medium text-text-muted";
 
 export const MENU_NOTE =
-  "max-w-64 px-1.5 pb-1 text-fs-xs whitespace-normal text-text-muted";
+  "max-w-64 px-1.5 pb-1 text-fs-xs whitespace-normal break-words [overflow-wrap:anywhere] text-text-muted";
 
 /** MENU_NOTE in the warning colour, for a menu's error line. */
 export const MENU_NOTE_ERROR = "text-[var(--accent-orange)]";

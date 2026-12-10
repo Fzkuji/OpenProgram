@@ -93,7 +93,8 @@ class Turn:
         h = hashlib.sha256()
         for b in self.blocks:
             if isinstance(b, ToolBlock):
-                h.update(f"tool\0{b.call_id}\0{b.result is not None}\0{b.is_error}".encode())
+                result_sig = "" if b.result is None else f"1\0{b.result}"
+                h.update(f"tool\0{b.call_id}\0{b.is_error}\0{result_sig}".encode("utf-8", "replace"))
             else:
                 h.update(f"{b.get('type')}\0{b.get('text')}".encode("utf-8"))
         return h.hexdigest()[:16]

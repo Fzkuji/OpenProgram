@@ -551,6 +551,16 @@ class TranscriptPublisher:
             return [{"kind": "turn_upsert", "turn": turn, "afterTurnId": previous}]
         return self._live_turn_changes(view_key, entry.id, position, view, turn, owners, rows, targets)
 
+    def _is_imported(self, owner: str, rows: dict[str, dict]) -> bool:
+        row = rows.get(owner)
+        if row is not None and (row.get("source") == "import" or bool(row.get("imported_from"))):
+            return True
+        return any(
+            (candidate.get("source") == "import" or bool(candidate.get("imported_from")))
+            and self._owner_row(candidate) == owner
+            for candidate in rows.values()
+        )
+
     def _live_turn_changes(
         self, view_key: str, turn_id: str, position: int, view: TranscriptView, turn: dict, owners: list[str],
         rows: dict[str, dict], targets: dict[str, _Change],
@@ -577,7 +587,8 @@ class TranscriptPublisher:
                 continue
             at, row = by_id[owner]
             put = targets.get(owner, _Change()).put
-            if put or not is_open_status(row.get("status")):
+            imported = self._is_imported(owner, rows)
+            if put or imported or not is_open_status(row.get("status")):
                 if not put and sent.whole.get(owner) == _crc(row):
                     continue
                 whole.add(owner)
@@ -585,7 +596,7 @@ class TranscriptPublisher:
                     "kind": "row_upsert", "turnId": turn_id,
                     "afterRowId": turn["rows"][at - 1]["id"] if at else None, "row": row,
                 })
-                self._record_whole(sent, row)
+                self._record_whole(sent, row, whole_open=imported)
                 continue
             out += self._open_row_changes(sent, turn_id, row)
         out += self._derived_changes(sent, turn_id, turn["rows"], whole)
@@ -597,12 +608,12 @@ class TranscriptPublisher:
             cls._record_whole(sent, row)
 
     @staticmethod
-    def _record_whole(sent: _Sent, row: dict) -> None:
+    def _record_whole(sent: _Sent, row: dict, *, whole_open: bool = False) -> None:
         """A row went out whole: later differences of an open row start from it."""
         row_id = row["id"]
         for kept in (sent.blocks, sent.fields, sent.items, sent.whole):
             kept.pop(row_id, None)
-        if not is_open_status(row.get("status")):
+        if whole_open or not is_open_status(row.get("status")):
             sent.whole[row_id] = _crc(row)
             return
         sent.blocks[row_id] = {

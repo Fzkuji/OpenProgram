@@ -563,3 +563,144 @@ def test_follower_marks_projects_changed_on_create_and_relocate_and_watches_suba
     changed, _ = follower.wake(everything=True)
     assert changed is True and follower.projects_changed is True
     assert store.get_session(sid)["project_id"] == proj.id
+
+
+def test_antigravity_syncs_when_transcript_grows_without_advancing_mtime(tmp_path, store, monkeypatch) -> None:
+    import sqlite3
+    import time
+    from datetime import datetime, timezone
+    from openprogram.state.store.session.external_import import service
+
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    app = _Antigravity(tmp_path)
+    now = time.time()
+    summary_iso = datetime.fromtimestamp(now + 100, tz=timezone.utc).isoformat()
+    con = sqlite3.connect(app.home / "conversation_summaries.db")
+    con.execute("UPDATE conversation_summaries SET last_modified_time = ? WHERE conversation_id = 'conv-1'",
+                (summary_iso,))
+    con.commit()
+    con.close()
+
+    app.write([
+        _step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nhi\n</USER_REQUEST>"),
+        _step(1, "MODEL", "PLANNER_RESPONSE", 1, content="hello"),
+    ])
+    # Pin transcript mtime before conversation_summaries.db's last_modified_time.
+    pinned = (now - 10, now - 10)
+    os.utime(app.transcript, pinned)
+
+    follower = Follower(
+        claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+        codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
+        store=store, ledger_root=tmp_path / "ledger",
+    )
+    changed, _ = follower.wake(everything=True)
+    assert changed is True
+    [row] = store.list_sessions(limit=5)
+    sid = row["id"]
+
+    # Append a new turn, then restore the same mtime so updated_at does not move.
+    app.write([
+        _step(2, "USER_EXPLICIT", "USER_INPUT", 2, content="<USER_REQUEST>\nnext\n</USER_REQUEST>"),
+        _step(3, "MODEL", "PLANNER_RESPONSE", 3, content="fresh answer"),
+    ], "a")
+    os.utime(app.transcript, pinned)
+
+    assert follower.hot_changed() is True
+    changed, _ = follower.wake()
+    assert changed is True
+    assert _reply(store, sid)["content"] == "fresh answer"
+
+
+def test_antigravity_tool_output_and_subagent_updates_refresh_stored_turn(tmp_path, store, monkeypatch) -> None:
+    from openprogram.state.store.session.external_import import service
+
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    app = _Antigravity(tmp_path)
+    app.write([
+        _step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\ncheck\n</USER_REQUEST>"),
+        _step(1, "MODEL", "PLANNER_RESPONSE", 1, tool_calls=[
+            {"name": "run_command", "args": {"CommandLine": "ls"}},
+            {"name": "invoke_subagent", "args": {"Prompt": "inspect"}},
+        ]),
+        {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+         "created_at": "2026-11-28T21:00:02Z", "content": "running..."},
+        _step(3, "MODEL", "GENERIC", 3, content="Started subagent, conversation sub-1."),
+    ])
+    app.sub([_step(0, "MODEL_PARENT", "USER_INPUT", 4, content="inspect")])
+
+    follower = Follower(
+        claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+        codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
+        store=store, ledger_root=tmp_path / "ledger",
+    )
+    changed, _ = follower.wake(everything=True)
+    assert changed is True
+    [row] = store.list_sessions(limit=5)
+    sid = row["id"]
+
+    # Tool completes with final output and subagent finishes; turn is still at step 3,
+    # so only tool results change (no new Turn added).
+    app.write([
+        _step(2, "MODEL", "GENERIC", 5, content="Created At: t1\nCompleted At: t2\nfinal output"),
+    ], "a")
+    app.sub([_step(1, "MODEL", "PLANNER_RESPONSE", 6, content="Subagent findings.")])
+
+    changed, activity = follower.wake()
+    assert changed is True
+    assert activity[sid]["state"] == "thinking"
+    tool_outputs = [n.output for n in store.get_nodes(sid) if n.role == "code"]
+    assert any("final output" in str(o) for o in tool_outputs)
+    assert any("Subagent findings." in str(o) for o in tool_outputs)
+
+    # Final model reply ends the turn.
+    app.write([_step(4, "MODEL", "PLANNER_RESPONSE", 7, content="All verified.")], "a")
+    changed, activity = follower.wake()
+    assert changed is True and activity == {}
+    assert _reply(store, sid)["content"] == "All verified."
+
+
+def test_windows_msix_claude_desktop_sessions_are_discovered_and_synced(tmp_path, store, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from openprogram.models.gateway.agents import desktop_dirs
+    from openprogram.state.store.session.external_import import app_sync, service
+
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    home = tmp_path / "home"
+    roaming = home / "AppData" / "Roaming"
+    local = home / "AppData" / "Local"
+    pkg_roaming = local / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming" / "Claude"
+    pkg_3p = local / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Local" / "Claude-3p"
+    claude_home = home / ".claude"
+    for folder in (roaming, local, pkg_roaming, pkg_3p, claude_home):
+        folder.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(desktop_dirs, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(roaming))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.delenv("CLAUDE_APP_DIR", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+    dirs = app_sync.claude_app_dirs()
+    assert pkg_roaming in dirs and pkg_3p in dirs
+
+    transcript = claude_home / "projects" / "-work-repo" / "cli-win.jsonl"
+    _write(transcript, _turn(0, None))
+    meta = pkg_3p / "claude-code-sessions" / "acct" / "org" / "local_cli-win.json"
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_text(json.dumps({
+        "cliSessionId": "cli-win", "cwd": "/work/repo", "title": "Win MSIX",
+        "model": "claude-test", "lastActivityAt": 2000,
+    }))
+
+    follower = Follower(
+        claude_homes=[claude_home], dsh_home=tmp_path / "dsh", codex_home=tmp_path / "codex",
+        antigravity_homes=[], cursor_homes=[], hermes_homes=[], store=store, ledger_root=tmp_path / "ledger",
+    )
+    assert (pkg_3p / "claude-code-sessions") in follower.roots()
+    changed, _ = follower.wake(everything=True)
+    assert changed is True
+    [row] = store.list_sessions(limit=5)
+    assert row["title"] == "Win MSIX"

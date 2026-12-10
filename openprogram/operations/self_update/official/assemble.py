@@ -148,16 +148,19 @@ def _watch_scratch(
             entries = list(scratch_dir.iterdir())
         except OSError:
             continue
+        per_span: dict[str, int] = {}
         for entry in entries:
-            if entry.name in done_names:
+            base = entry.name[:-5] if entry.name.endswith(".part") else entry.name
+            if base in done_names:
                 continue
-            cap = span_sizes.get(entry.name)
+            cap = span_sizes.get(base)
             if cap is None:
                 continue
             try:
-                active += min(entry.stat().st_size, cap)
+                per_span[base] = min(per_span.get(base, 0) + entry.stat().st_size, cap)
             except OSError:
                 pass  # a file being replaced under us: the next look sees it
+        active = sum(per_span.values())
         current = min(completed_bytes + committed_bytes + active, total_bytes)
         if current > last_reported:
             last_reported = current
@@ -186,7 +189,10 @@ def _fetch_objects(
     for digest, where in wanted.items():
         if not store.has(digest):
             by_pack.setdefault(where.pack, []).append((digest, where.offset, where.length))
-    pack_spans = [(pack, objects.merge_ranges(items)) for pack, items in sorted(by_pack.items())]
+    pack_spans = [
+        (pack, objects.merge_ranges(items, max_span_bytes=objects.MAX_SPAN_BYTES))
+        for pack, items in sorted(by_pack.items())
+    ]
     total_bytes = sum(span.end - span.start for _pack, spans in pack_spans for span in spans)
     if on_progress is not None and total_bytes > 0:
         on_progress("downloading", 0, total_bytes)

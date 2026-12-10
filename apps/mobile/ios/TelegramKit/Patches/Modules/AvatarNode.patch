@@ -10,7 +10,161 @@
              context.clip()
          } else if case .bubble = parameters.clipStyle {
              context.beginPath()
-@@ -976,12 +977,9 @@
+@@ -620,6 +621,9 @@
+         public let imageNode: ImageNode
+         private var imageNodeMask: UIImageView?
+         public var editOverlayNode: AvatarEditOverlayNode?
++        private var openProgramBotSpec: OpenProgramBotAvatarSpec?
++        private var openProgramBotLayer: OpenProgramBotAvatarLayer?
++        private var openProgramBotDisplaySize: CGSize = CGSize(width: 60.0, height: 60.0)
+         
+         private let imageReadyDisposable = MetaDisposable()
+         fileprivate var state: AvatarNodeState = .empty
+@@ -713,18 +717,123 @@
+             if #available(iOSApplicationExtension 11.0, iOS 11.0, *), !self.isLayerBacked {
+                 self.view.accessibilityIgnoresInvertColors = true
+             }
++            if self.openProgramBotSpec != nil {
++                self.syncOpenProgramBotLayer()
++            }
+         }
+         
+         public func updateSize(size: CGSize) {
+             self.imageNode.frame = CGRect(origin: CGPoint(), size: size)
+             self.editOverlayNode?.frame = self.imageNode.frame
+             if let imageNodeMask = self.imageNodeMask {
+                 imageNodeMask.frame = CGRect(origin: CGPoint(), size: size)
+             }
++            if self.openProgramBotSpec != nil {
++                self.openProgramBotDisplaySize = size
++                self.syncOpenProgramBotLayer()
++            }
+             if !self.displaySuspended {
+                 self.setNeedsDisplay()
+                 self.editOverlayNode?.setNeedsDisplay()
+             }
+         }
++
++        private func syncOpenProgramBotLayer() {
++            let apply = { [weak self] in
++                guard let self, let spec = self.openProgramBotSpec else {
++                    return
++                }
++                guard self.isNodeLoaded else {
++                    return
++                }
++                let size: CGSize
++                if self.bounds.width > 0.0 && self.bounds.height > 0.0 {
++                    size = self.bounds.size
++                } else {
++                    size = self.openProgramBotDisplaySize
++                }
++                let botLayer: OpenProgramBotAvatarLayer
++                if let existing = self.openProgramBotLayer {
++                    botLayer = existing
++                } else {
++                    botLayer = OpenProgramBotAvatarLayer()
++                    self.openProgramBotLayer = botLayer
++                    self.layer.addSublayer(botLayer)
++                }
++                botLayer.isHidden = false
++                botLayer.update(spec: spec, bounds: CGRect(origin: .zero, size: size))
++            }
++            if Thread.isMainThread {
++                apply()
++            } else {
++                Queue.mainQueue().async(apply)
++            }
++        }
++
++        private func clearOpenProgramBotAvatar() {
++            guard self.openProgramBotSpec != nil || self.openProgramBotLayer != nil else {
++                return
++            }
++            self.openProgramBotSpec = nil
++            self.displaySuspended = false
++            self.imageNode.isHidden = false
++            self.state = .empty
++            self.params = nil
++            let hide = { [weak self] in
++                guard let self else { return }
++                self.openProgramBotLayer?.isHidden = true
++                self.openProgramBotLayer?.reset()
++            }
++            if Thread.isMainThread {
++                hide()
++            } else {
++                Queue.mainQueue().async(hide)
++            }
++        }
++
++        private func applyOpenProgramBotAvatarIfNeeded(
++            peer: EnginePeer?,
++            overrideImage: AvatarNodeImageOverride?,
++            displayDimensions: CGSize
++        ) -> Bool {
++            switch overrideImage {
++            case nil, .some(.none):
++                break
++            default:
++                self.clearOpenProgramBotAvatar()
++                return false
++            }
++            guard let spec = OpenProgramAgentAvatar.resolve(peer: peer) else {
++                self.clearOpenProgramBotAvatar()
++                return false
++            }
++            self.openProgramBotSpec = spec
++            if displayDimensions.width > 0.0 && displayDimensions.height > 0.0 {
++                self.openProgramBotDisplaySize = displayDimensions
++            }
++            self.state = .empty
++            self.params = nil
++            self.parameters = nil
++            self.overrideImage = overrideImage
++            self.displaySuspended = true
++            self.imageReady.set(.single(true))
++            let clearAndSync = { [weak self] in
++                guard let self else { return }
++                self.contents = nil
++                self.clipsToBounds = false
++                self.imageNode.isHidden = true
++                if self.isNodeLoaded {
++                    self.imageNode.contents = nil
++                }
++                self.editOverlayNode?.isHidden = true
++                self.syncOpenProgramBotLayer()
++            }
++            if Thread.isMainThread {
++                clearAndSync()
++            } else {
++                Queue.mainQueue().async(clearAndSync)
++            }
++            return true
++        }
+         
+         public func playArchiveAnimation() {
+@@ -832,6 +941,9 @@
+             storeUnrounded: Bool = false,
+             cutoutRect: CGRect? = nil
+         ) {
++            if self.applyOpenProgramBotAvatarIfNeeded(peer: peer, overrideImage: overrideImage, displayDimensions: displayDimensions) {
++                return
++            }
+             var synchronousLoad = synchronousLoad
+             var representation: TelegramMediaImageRepresentation?
+             var icon = AvatarNodeIcon.none
+@@ -960,6 +1072,9 @@
+             displayDimensions: CGSize = CGSize(width: 60.0, height: 60.0),
+             storeUnrounded: Bool = false
+         ) {
++            if self.applyOpenProgramBotAvatarIfNeeded(peer: peer, overrideImage: overrideImage, displayDimensions: displayDimensions) {
++                return
++            }
+             let smallProfileImage = peer?.smallProfileImage
+             let params = Params(
+                 peerId: peer?.id,
+@@ -976,12 +1091,9 @@
              case .none:
                  self.imageNode.clipsToBounds = false
                  self.imageNode.cornerRadius = 0.0
@@ -24,7 +178,25 @@
              case .bubble:
                  break
              }
-@@ -1474,7 +1472,7 @@
+@@ -1036,6 +1151,9 @@
+             storeUnrounded: Bool = false,
+             cutoutRect: CGRect? = nil
+         ) {
++            if self.applyOpenProgramBotAvatarIfNeeded(peer: peer, overrideImage: overrideImage, displayDimensions: displayDimensions) {
++                return
++            }
+             let resolved = avatarNodeResolvedImage(context: genericContext, peer: peer, overrideImage: overrideImage, synchronousLoad: synchronousLoad)
+             let synchronousLoad = resolved.synchronousLoad
+             let representation = resolved.representation
+@@ -1112,6 +1230,7 @@
+         }
+         
+         public func setCustomLetters(_ letters: [String], explicitColor: AvatarNodeColorOverride? = nil, icon: AvatarNodeExplicitIcon? = nil, cutoutRect: CGRect? = nil) {
++            self.clearOpenProgramBotAvatar()
+             var explicitIndex: Int?
+             if let explicitColor = explicitColor {
+                 switch explicitColor {
+@@ -1474,7 +1590,7 @@
                          unseenCount: storyStats.unseenCount
                      ),
                      progress: mappedProgress,

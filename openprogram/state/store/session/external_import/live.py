@@ -70,7 +70,9 @@ class Follower:
                  store=None, ledger_root: Optional[Path] = None) -> None:
         self.claude_homes = [Path(p) for p in (claude_code.default_homes() if claude_homes is None
                                                 else claude_homes)]
-        self.claude_app = Path(claude_app or app_sync.claude_app_dir())
+        self._explicit_claude_app = claude_app is not None
+        self.claude_apps = [Path(claude_app)] if claude_app is not None else app_sync.claude_app_dirs()
+        self.claude_app = self.claude_apps[0]
         self.dsh_home = Path(dsh_home or deepseek_harness.default_home())
         self.codex_home = Path(codex_home or codex.default_home())
         self.antigravity_homes = [Path(p) for p in (antigravity.default_homes() if antigravity_homes is None
@@ -79,7 +81,7 @@ class Follower:
         self.hermes_homes = [Path(p) for p in (hermes.default_homes() if hermes_homes is None else hermes_homes)]
         self.store = store
         self.ledger_root = ledger_root
-        self._seen: dict[tuple[str, str], float] = {}
+        self._seen: dict[tuple[str, str], Any] = {}
         self._open: dict[tuple[str, str], dict] = {}
         self._hot: dict[Path, Optional[tuple[int, int]]] = {}
         self._codex_db: tuple = ()
@@ -90,9 +92,13 @@ class Follower:
 
     def roots(self) -> list[Path]:
         """The folders whose changes wake the loop, those that exist."""
+        if not self._explicit_claude_app:
+            self.claude_apps = app_sync.claude_app_dirs()
+            self.claude_app = self.claude_apps[0]
         candidates = [*(home / "projects" for home in self.claude_homes),
                       *(registry_dir(home) for home in self.claude_homes),
-                      self.claude_app / "claude-code-sessions", self.dsh_home, self.codex_home,
+                      *(folder / "claude-code-sessions" for folder in self.claude_apps),
+                      self.dsh_home, self.codex_home,
                       *(home / "brain" for home in self.antigravity_homes),
                       # Cursor's and Hermes's stores; not the folders around them, busy with other files.
                       *((home / cursor.EDITOR_DB).parent for home in self.cursor_homes),
@@ -157,7 +163,7 @@ class Follower:
         return app_removals.follow(store, self.ledger_root, verdicts)
 
     def _claude_apps(self, everything: bool) -> bool:
-        found = app_sync.items(claude_app=self.claude_app, claude_homes=self.claude_homes, dsh_home=self.dsh_home,
+        found = app_sync.items(claude_app=self.claude_apps, claude_homes=self.claude_homes, dsh_home=self.dsh_home,
                                antigravity_homes=self.antigravity_homes, cursor_homes=self.cursor_homes,
                                hermes_homes=self.hermes_homes)
         self._listed = found
@@ -178,11 +184,13 @@ class Follower:
                         activity = item.activity() if item.activity else None
                     if activity is not None:
                         live[item.id] = activity
-            moved = self._seen.get(key) != item.updated_at
+            stamp = app_sync._file_stamp(item)
+            seen_val = (item.updated_at, stamp)
+            moved = self._seen.get(key) != seen_val
             was_open = key in self._open
             if everything or moved or was_open or item.id in live:
                 due.append(item)
-            self._seen[key] = item.updated_at
+            self._seen[key] = seen_val
         for key in [k for k in self._open if k[0] != CODEX]:
             self._open.pop(key)
         for item in found:
@@ -261,6 +269,9 @@ async def _watch(roots: list[Path], wake: asyncio.Event, stop: asyncio.Event) ->
     except ImportError:  # the hot look and the full pass still run
         await stop.wait()
         return
+    wf_log = logging.getLogger("watchfiles.main")
+    if wf_log.level == logging.NOTSET or wf_log.level < logging.WARNING:
+        wf_log.setLevel(logging.WARNING)
     try:
         async for _changes in watchfiles.awatch(*roots, debounce=DEBOUNCE_MS, step=20, stop_event=stop,
                                                  watch_filter=None, ignore_permission_denied=True):
@@ -296,7 +307,7 @@ async def run(stop: asyncio.Event, notify: Callable[[], None],
             everything = now - last_full >= RECONCILE_SECONDS
             if everything:
                 last_full = now
-                current = follower.roots()
+                current = await asyncio.to_thread(follower.roots)
                 if current != roots or watcher is None or watcher.done():
                     if watcher is not None:
                         watcher.cancel()

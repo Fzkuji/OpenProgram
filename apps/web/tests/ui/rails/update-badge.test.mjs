@@ -66,17 +66,7 @@ test("while downloading an available release, badge shows percentage and popover
   const trigger = view.container.querySelector("button");
   assert.ok(trigger);
   assert.equal(trigger.textContent, "25%");
-  await view.act(async () => {
-    const doc = view.container.ownerDocument;
-    const win = doc.defaultView;
-    const down = new win.Event("pointerdown", { bubbles: true, cancelable: true });
-    Object.assign(down, { button: 0, ctrlKey: false });
-    trigger.dispatchEvent(down);
-    const key = new win.Event("keydown", { bubbles: true, cancelable: true });
-    Object.assign(key, { key: "Enter" });
-    trigger.dispatchEvent(key);
-    await flush();
-  });
+  await openBadgePopover(view, trigger);
   const doc = view.container.ownerDocument;
   const bar = doc.querySelector("[role='progressbar']");
   assert.ok(bar, "popover renders a progressbar while downloading");
@@ -84,6 +74,26 @@ test("while downloading an available release, badge shows percentage and popover
   assert.equal(bar.getAttribute("aria-valuemax"), "200");
   assert.ok(doc.body.textContent.includes("Updating to 1.8.0"));
   assert.ok(!doc.body.textContent.includes("Download update"), "no silent disabled Download update button");
+  await view.unmount();
+});
+
+test("while reconnecting after a network blip, badge keeps percentage and popover shows reconnecting progress", async () => {
+  installBridge({
+    status: "downloading",
+    currentVersion: "1.11.0",
+    readyVersion: null,
+    installsInPlace: true,
+    progress: { downloaded: 50, total: 200, phase: "retrying" },
+    release: { status: "available", latestVersion: "1.11.1" },
+  });
+  const view = await render(createElement(UpdateBadge));
+  await view.act(flush);
+  const trigger = view.container.querySelector("button");
+  assert.ok(trigger);
+  assert.equal(trigger.textContent, "25%");
+  await openBadgePopover(view, trigger);
+  const doc = view.container.ownerDocument;
+  assert.ok(doc.body.textContent.includes("Reconnecting… 25%"));
   await view.unmount();
 });
 
@@ -101,5 +111,64 @@ test("while installing, badge indicates activity and aria-label describes restar
   assert.ok(trigger);
   assert.equal(trigger.textContent, "…");
   assert.equal(trigger.getAttribute("aria-label"), "Saving running tasks…");
+  await view.unmount();
+});
+
+async function openBadgePopover(view, trigger) {
+  await view.act(async () => {
+    const doc = view.container.ownerDocument;
+    const win = doc.defaultView;
+    const down = new win.Event("pointerdown", { bubbles: true, cancelable: true });
+    Object.assign(down, { button: 0, ctrlKey: false });
+    trigger.dispatchEvent(down);
+    const key = new win.Event("keydown", { bubbles: true, cancelable: true });
+    Object.assign(key, { key: "Enter" });
+    trigger.dispatchEvent(key);
+    await flush();
+  });
+}
+
+test("raw curl timeouts in available error state are formatted cleanly and wrap", async () => {
+  installBridge({
+    status: "error",
+    currentVersion: "1.10.0",
+    readyVersion: null,
+    installsInPlace: true,
+    release: { status: "available", latestVersion: "1.11.0" },
+    error: "https://github.com/Fzkuji/OpenProgram/releases/download/updates/channel.json could not be read (curl exit 28: curl: (28) Failed to connect to github.com port 443 after 15006 ms: Timeout was reached)",
+  });
+  const view = await render(createElement(UpdateBadge));
+  await view.act(flush);
+  const trigger = view.container.querySelector("button");
+  assert.ok(trigger);
+  await openBadgePopover(view, trigger);
+  const doc = view.container.ownerDocument;
+  assert.ok(doc.body.textContent.includes("Couldn't reach GitHub right now. Try again in a moment."));
+  assert.equal(doc.body.textContent.includes("curl exit 28"), false);
+  assert.equal(doc.body.textContent.includes("https://github.com"), false);
+  const note = [...doc.querySelectorAll("p")].find((el) => el.textContent.includes("Couldn't reach GitHub"));
+  assert.ok(note);
+  assert.ok(note.className.includes("[overflow-wrap:anywhere]"));
+  await view.unmount();
+});
+
+test("unexpected error text in update badge popover carries overflow-wrap", async () => {
+  installBridge({
+    status: "error",
+    currentVersion: "1.10.0",
+    readyVersion: null,
+    installsInPlace: true,
+    release: { status: "available", latestVersion: "1.11.0" },
+    error: "https://example.com/very/long/unbreakable/update/path/that/must/wrap",
+  });
+  const view = await render(createElement(UpdateBadge));
+  await view.act(flush);
+  const trigger = view.container.querySelector("button");
+  assert.ok(trigger);
+  await openBadgePopover(view, trigger);
+  const doc = view.container.ownerDocument;
+  const note = [...doc.querySelectorAll("p")].find((el) => el.textContent.includes("very/long/unbreakable"));
+  assert.ok(note);
+  assert.ok(note.className.includes("[overflow-wrap:anywhere]"));
   await view.unmount();
 });

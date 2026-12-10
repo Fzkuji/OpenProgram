@@ -65,7 +65,7 @@ def register(app):
     @asynccontextmanager
     async def lifespan(current):
         async with previous_lifespan(current) as value:
-            service.recover()
+            await asyncio.to_thread(service.recover)
             # Recordings hand their chunks to operations through this service.
             audio.attach(service, asyncio.get_running_loop())
             # Installed applications load in the worker, from their sources,
@@ -148,8 +148,15 @@ def register(app):
             from pathlib import Path
             from openprogram.programs._host.ui.export import export
             folder = str(body.get("output") or "").strip() or "~/Downloads"
-            if not Path(folder).expanduser().is_dir():  # noqa: ASYNC240 - one stat of a local folder
-                raise ValueError(f"{folder} is not a folder")
+
+            def _ensure_folder() -> None:
+                expanded_folder = Path(folder).expanduser()
+                if sys.platform == "darwin" and folder in ("~/Applications", str(Path.home() / "Applications")):
+                    expanded_folder.mkdir(parents=True, exist_ok=True)
+                if not expanded_folder.is_dir():
+                    raise ValueError(f"{folder} is not a folder")
+
+            await asyncio.to_thread(_ensure_folder)
             # The page draws the application's icon and sends it as a PNG data URL.
             icon = None
             drawn = str(body.get("icon") or "")
@@ -181,6 +188,25 @@ def register(app):
             result = await asyncio.to_thread(reveal_in_file_manager, path)
             if result.get("error"):
                 raise ValueError(result["error"])
+            return {"ok": True}
+        return await guarded(apply)
+
+    @app.post("/api/applications/exports/open")
+    async def open_export(body: dict):
+        """Launch an export this worker wrote; no other path."""
+        async def apply():
+            import subprocess
+            from openprogram.host._platform import file_manager
+            path = str(body.get("path") or "")
+            if path not in exported:
+                raise FileNotFoundError("not an export of this session")
+            try:
+                cmd = file_manager.open_command(path)
+                await asyncio.to_thread(subprocess.Popen, cmd)
+            except file_manager.NoFileManager as exc:
+                raise ValueError(str(exc)) from None
+            except OSError as exc:
+                raise ValueError(f"{type(exc).__name__}: {exc}") from None
             return {"ok": True}
         return await guarded(apply)
 

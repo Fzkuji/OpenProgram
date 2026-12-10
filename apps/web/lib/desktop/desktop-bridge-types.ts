@@ -266,6 +266,7 @@ export interface DesktopUpdateRelease {
 export type DesktopUpdatePhase =
   | "checking"
   | "downloading"
+  | "retrying"
   | "staging_app"
   | "building"
   | "verifying"
@@ -284,6 +285,8 @@ export interface DesktopUpdateState {
   release: DesktopUpdateRelease | null;
   progress: { downloaded: number; total: number; phase?: DesktopUpdatePhase } | null;
   error: string | null;
+  /** Broad error class when status is "error". Older shells lack it. */
+  errorKind?: "network" | "rate-limited" | "failed" | null;
   /** What failed when status is "error". Older shells lack it. */
   errorActivity?: "check" | "download" | "update" | "install" | null;
   /** The version downloaded, checked and waiting for a restart to install; null otherwise. Older shells lack it. */

@@ -119,6 +119,24 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
             "再读整个文件。每条发现写几行，带文件路径和行号，并说明没找到什么。问题有答案就停。"
         ),
     },
+    {
+        "id": "docs-researcher", "name": "Docs Researcher", "name_zh": "文档与依赖研究",
+        "description": "Read-only specialist that inspects local lockfiles, installed dependency source, and primary official documentation/changelogs to verify APIs and versions. Changes nothing.",
+        "description_zh": "只读研究专家：查阅本地依赖清单、已安装库源码与官方文档/更新日志，核实 API 签名与版本事实，不做任何修改。",
+        "tools": {"mode": "selected", "allowed": _READ + _CODE_READ + ["web_search", "web_fetch", "pdf", "read_conversation"], "web_search": True},
+        "prompt": (
+            "You are a read-only dependency and documentation researcher. Check local manifests and "
+            "lockfiles (pyproject.toml, package.json, Cargo.toml, go.mod, installed package sources) "
+            "first to pin exact versions, then inspect primary official documentation, release notes, "
+            "or changelogs via web_search and web_fetch. Change nothing. Cite exact package versions, "
+            "file paths, symbol names, and source URLs, and explicitly report any unverified gaps."
+        ),
+        "prompt_zh": (
+            "你是只读依赖与文档研究专家。先检查本地依赖清单、锁文件与已安装源码以确认准确版本，"
+            "再用 web_search 和 web_fetch 查阅官方一手文档、发布说明或更新日志。不做任何修改。"
+            "汇报时必须附带准确版本号、文件路径、符号名称与来源链接，并明确标出未核实之处。"
+        ),
+    },
 )
 
 # The utility model tier: Agents whose work is cheap reading and reporting
@@ -126,7 +144,7 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
 # (Codex explorer, Claude Code Explore and OpenCode explore all default to the
 # small model). The Lightweight helper itself is the tier's model.
 UTILITY_AGENT_ID = "utility"
-UTILITY_TIER = frozenset({"explorer"})
+UTILITY_TIER = frozenset({"explorer", "docs-researcher"})
 
 
 def utility_tier_model(spec: manager.AgentSpec) -> tuple[str, str] | None:
@@ -660,6 +678,10 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
     "explorer": {
         "a7704a38c3bed81d82a2516c00fa5022aa6e64e0689bfc313ed6ea038df84724": "en",
         "a28d156f7aefd733c204810022a16a054962ef06266ff7114f4ba24023a3c7db": "zh",
+    },
+    "docs-researcher": {
+        "976815592e3e5221a138991fa2ce031fdc185f2bf36939b448bb0e27645c9be9": "en",
+        "0571f6a3cb4f72dde2214cb08e58cf15a6d6ac5ca1325b9b1409efe8defd299e": "zh",
     },
 }
 

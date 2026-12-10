@@ -83,35 +83,52 @@ def _provider(item: Item) -> Optional[str]:
     return ENGINES[item.agent][0] if item.agent in ENGINES and item.engine else None
 
 
+def claude_app_dirs() -> list[Path]:
+    """Every Claude desktop app data folder on this machine (classic, 3p, Windows MSIX,
+    and macOS isolated), newest-active set first."""
+    if os.environ.get("CLAUDE_APP_DIR"):
+        return [Path(os.environ["CLAUDE_APP_DIR"])]
+    from openprogram.state import model_facts
+
+    found = model_facts.claude_app_dirs()
+    if found:
+        return found
+    if sys.platform == "darwin":
+        return [Path.home() / "Library" / "Application Support" / "Claude"]
+    if sys.platform == "win32":
+        return [Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Claude"]
+    return [Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "Claude"]
+
+
 def claude_app_dir() -> Path:
     """Where the Claude desktop app keeps its data, and its Claude Code builds:
     ``CLAUDE_APP_DIR``, else ~/Library/Application Support/Claude, %APPDATA%\\Claude on
-    Windows, ~/.config/Claude on Linux."""
-    import sys
-    if os.environ.get("CLAUDE_APP_DIR"):
-        return Path(os.environ["CLAUDE_APP_DIR"])
-    home = Path.home()
-    if sys.platform == "darwin":
-        return home / "Library" / "Application Support" / "Claude"
-    folder = "APPDATA" if sys.platform == "win32" else "XDG_CONFIG_HOME"
-    value = os.environ.get(folder) or ""
-    if value and os.path.isabs(value):
-        return Path(value) / "Claude"
-    return (home / "AppData" / "Roaming" if sys.platform == "win32" else home / ".config") / "Claude"
+    Windows (or its MSIX package's LocalCache\\Roaming\\Claude), ~/.config/Claude on Linux."""
+    return claude_app_dirs()[0]
 
 
-def _claude_items(app_dir: Path, transcripts: dict[str, Path], archived: set[str]) -> list[Item]:
+def _claude_items(app_dir: Path | list[Path], transcripts: dict[str, Path], archived: set[str]) -> list[Item]:
+    dirs = [Path(app_dir)] if isinstance(app_dir, (str, Path)) else [Path(p) for p in app_dir]
+    best: dict[str, tuple[float, dict[str, Any]]] = {}
+    for folder in dirs:
+        for meta_path in (folder / "claude-code-sessions").glob("*/*/local_*.json"):
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(meta, dict):
+                continue
+            cli_id = str(meta.get("cliSessionId") or "")
+            if not cli_id:
+                continue
+            recency = max(float(meta.get("lastActivityAt") or 0) / 1000, _mtime(meta_path))
+            known = best.get(cli_id)
+            if known is None or recency > known[0]:
+                best[cli_id] = (recency, meta)
     items = []
-    for meta_path in (app_dir / "claude-code-sessions").glob("*/*/local_*.json"):
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        cli_id = meta.get("cliSessionId")
-        if not cli_id:
-            continue
+    for cli_id, (_recency, meta) in best.items():
         if meta.get("isArchived"):
-            archived.add(str(cli_id))
+            archived.add(cli_id)
             continue
         transcript = transcripts.get(cli_id)
         if transcript is None:
@@ -137,6 +154,22 @@ def _mtime(path: Path) -> float:
         return path.stat().st_mtime
     except OSError:
         return 0.0
+
+
+def _file_stamp(item: Item) -> Optional[list]:
+    """Current ``(path, mtime_ns, size)`` snapshots of an item's live log files."""
+    paths = [p for p in (item.log, *item.extra_logs) if p is not None]
+    if not paths:
+        return None
+    stamp: list = []
+    for path in paths:
+        try:
+            st = path.stat()
+        except OSError:
+            stamp.append([str(path), None, None])
+        else:
+            stamp.append([str(path), st.st_mtime_ns, st.st_size])
+    return stamp
 
 
 def _deepseek_items(home: Path) -> list[Item]:
@@ -251,7 +284,7 @@ def _claude_cli_items(transcripts: dict[str, Path], listed: set[str], archived: 
 claude_archived: set[str] = set()
 
 
-def items(*, claude_app: Optional[Path] = None, claude_homes: Optional[list[Path]] = None,
+def items(*, claude_app: Optional[Path | list[Path]] = None, claude_homes: Optional[list[Path]] = None,
           dsh_home: Optional[Path] = None, antigravity_homes: Optional[list[Path]] = None,
           cursor_homes: Optional[list[Path]] = None, hermes_homes: Optional[list[Path]] = None) -> list[Item]:
     """Every conversation the apps list. Claude Code's come from every config folder
@@ -259,7 +292,8 @@ def items(*, claude_app: Optional[Path] = None, claude_homes: Optional[list[Path
     transcripts = claude_code.transcripts(None if claude_homes is None else [Path(h) for h in claude_homes])
     archived = claude_archived
     archived.clear()
-    found = _claude_items(Path(claude_app or claude_app_dir()), transcripts, archived)
+    app_dirs: Path | list[Path] = claude_app_dirs() if claude_app is None else claude_app
+    found = _claude_items(app_dirs, transcripts, archived)
     found += _claude_cli_items(transcripts, {item.id for item in found}, archived)
     found += _deepseek_items(Path(dsh_home or deepseek_harness.default_home()))
     found += _antigravity_items(antigravity_homes)
@@ -399,7 +433,7 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
     else:
         rerun = True
     entry["offset"] = offset
-    row = store.get_session(session_id) or {}
+    row = _session_meta(store, session_id) or {}
     if _retitle(store, session_id, row, session) and refreshed is not None:
         refreshed.append(True)
     tip = entry.get("last_node_id")
@@ -480,10 +514,15 @@ def _retitle(store, session_id: str, row: dict, session: ExternalSession) -> boo
     if synced is None or not session.title or session.title == synced or row.get("title") != synced:
         return False
     # Read again: the sync may have written other fields of it (``placed``) since ``row`` was read.
-    now = (store.get_session(session_id) or {}).get("imported_from")
+    now = (_session_meta(store, session_id) or {}).get("imported_from")
     imported = now if isinstance(now, dict) else imported
     store.update_session(session_id, title=session.title, imported_from={**imported, "title": session.title})
     return True
+
+
+def _session_meta(store, session_id: str) -> Optional[dict[str, Any]]:
+    read_meta = getattr(store, "get_session_meta", store.get_session)
+    return read_meta(session_id)
 
 
 def _running(item: Item) -> bool:
@@ -503,7 +542,7 @@ def _engine_threads(store, agent: str) -> dict[str, str]:
     except Exception:  # noqa: BLE001
         return threads
     for listed in rows or []:
-        row = store.get_session(listed.get("id")) or {}
+        row = _session_meta(store, listed.get("id")) or {}
         records = (row.get("harness_threads") or {}).get(provider) or {}
         for record in records.values():
             if isinstance(record, dict) and record.get("thread_id"):
@@ -546,7 +585,7 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
             entry = ledger.get(item.agent, item.id) or {}
             seen_at = float(entry.get("last_message_at") or 0)
             session_id = entry.get("session_id")
-            row = store.get_session(session_id) if session_id else None
+            row = _session_meta(store, session_id) if session_id else None
             alive = row is not None
             if _provider(item) and not alive and (not entry or (entry.get("engine") and not session_id and item.agent in FOLLOWED)):
                 # A session an engine started or forked here is that conversation's, not a new one:
@@ -563,7 +602,7 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                     entry = {"engine": True, "session_id": owner, "turns": 0}
                     ledger.put(item.agent, item.id, entry)  # known from now on, even once deleted
                     session_id = owner
-                    row = store.get_session(owner)
+                    row = _session_meta(store, owner)
                     alive = row is not None
             if entry.get("engine") and not alive:
                 continue  # its conversation here was deleted: never brought back as a new one
@@ -582,8 +621,14 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                 except Exception:  # noqa: BLE001 - tried again next time
                     _log.warning("%s conversation %s not put on its engine", item.agent, item.id, exc_info=True)
             open_now = bool(live and item.id in live)
+            stamp = _file_stamp(item)
+            stored_stamp = entry.get("file_stamp")
+            file_moved = bool(stamp is not None and stored_stamp is not None and stored_stamp != stamp)
             if ((alive or entry.get("empty")) and item.updated_at <= seen_at
+                    and not file_moved
                     and bool(entry.get("open")) == open_now):
+                if stamp is not None and stored_stamp is None and entry:
+                    ledger.put(item.agent, item.id, {**entry, "file_stamp": stamp})
                 if placed:
                     results.append({"agent": item.agent, "source_id": item.id, "session_id": session_id,
                                     "status": "unchanged", "turns_added": 0, "placed": True})
@@ -598,7 +643,16 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
             provider = _provider(item)
             since = started((provider, item.id)) if provider else 0
             try:
-                session = remove_secrets(_read(item, entry, alive))
+                raw = _read(item, entry, alive)
+                done = int(entry.get("turns") or 0) if alive else 0
+                if (
+                    done > 0
+                    and done <= len(raw.turns)
+                    and raw.turns[done - 1].fingerprint() == entry.get("last_fingerprint")
+                ):
+                    session = remove_secrets(raw, start=done - 1)
+                else:
+                    session = remove_secrets(raw)
                 # A last message with no answer and no id yet is read once it has one; one
                 # left like that is a message stopped before any answer, written as such.
                 waiting = False
@@ -609,8 +663,11 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                         session.turns.pop()
                         waiting = True
                 if not any(t.blocks for t in session.turns):
-                    ledger.put(item.agent, item.id, {**engine, "empty": True, "path": str(session.path),
-                                                     "last_message_at": item.updated_at - 1 if waiting else item.updated_at})
+                    ledger.put(item.agent, item.id, {
+                        **engine, "empty": True, "path": str(session.path),
+                        "last_message_at": item.updated_at - 1 if waiting else item.updated_at,
+                        **({"file_stamp": stamp} if stamp is not None else {}),
+                    })
                     if waiting:
                         results.append({"agent": item.agent, "source_id": item.id, "status": "deferred"})
                     continue
@@ -635,13 +692,16 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                         # Pure truncation in the app: the ledger stays at what was written, so
                         # turns added later branch past the common ancestor and clear stale open.
                         cleaned = {k: v for k, v in entry.items() if k != "open"}
-                        ledger.put(item.agent, item.id, {**cleaned, "last_message_at": item.updated_at})
+                        ledger.put(item.agent, item.id, {
+                            **cleaned, "last_message_at": item.updated_at,
+                            **({"file_stamp": stamp} if stamp is not None else {}),
+                        })
                         continue
                     status = "appended" if added else "unchanged"
                 else:
                     session_id = _create(store, item, session, agent_id or _default_agent_id(), open_now)
                     status, added = "created", len(session.turns)
-                now = store.get_session(session_id) or {}
+                now = _session_meta(store, session_id) or {}
                 # The thread's last turn here (not the head, when another branch is shown).
                 if provider:
                     head = _tip(thread_records(now, item.id, provider=provider), now.get("head_id"))
@@ -657,6 +717,7 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                     "last_message_at": item.updated_at - 1 if waiting else item.updated_at,
                     "imported_at": time.time(),
                     "offset": int(entry.get("offset") or 0) if alive else 0,
+                    **({"file_stamp": stamp} if stamp is not None else {}),
                     **({"open": True} if open_now else {}),
                 })
                 results.append({"agent": item.agent, "source_id": item.id, "session_id": session_id,

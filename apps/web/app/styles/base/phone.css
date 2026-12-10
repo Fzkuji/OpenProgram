@@ -247,6 +247,11 @@
   html[data-sidebar-closed] #sidebar .rail-header {
     padding-right: 8px;
   }
+  #sidebar.collapsed .rail-row,
+  html[data-sidebar-closed] #sidebar .rail-row {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
   #sidebar .rail-header { height: auto; min-height: 48px; }
   #sidebar.collapsed .user-menu-footer-trigger,
   html[data-sidebar-closed] #sidebar .user-menu-footer-trigger {

@@ -277,3 +277,37 @@ def test_a_load_sees_ordered_frames_before_it_and_loads_answer_in_order(monkeypa
     assert events[0] == "checkout"
     assert "chat protocol 3" in events
     assert events.index("load 1 answered") < events.index("load 2 started")
+
+
+def test_read_only_probes_and_per_session_lanes_do_not_block_other_sessions(monkeypatch):
+    assert websocket_dispatch._is_concurrent_command("set_sandbox", {"session_id": "s1"}) is True
+    assert websocket_dispatch._is_concurrent_command("set_sandbox", {"session_id": "s1", "sandbox_enabled": True}) is False
+    assert websocket_dispatch._is_concurrent_command("set_permission", {"session_id": "s1"}) is True
+    assert websocket_dispatch._is_concurrent_command("set_permission", {"session_id": "s1", "mode": "auto"}) is False
+    assert websocket_dispatch._side_lane_key("load_session", {"session_id": "s1"}) != websocket_dispatch._side_lane_key("load_session", {"session_id": "s2"})
+
+    events: list[str] = []
+
+    async def exercise():
+        fast_answered = asyncio.Event()
+        done = asyncio.Event()
+
+        async def load(ws, cmd):
+            if cmd["session_id"] == "slow":
+                events.append("slow started")
+                await asyncio.wait_for(fast_answered.wait(), 5)
+                events.append("slow answered")
+                done.set()
+            else:
+                events.append("fast answered")
+                fast_answered.set()
+
+        monkeypatch.setitem(server.WS_ACTIONS, "load_session", load)
+        ws = _WS([
+            _read("load_session", session_id="slow", history_version=3),
+            _read("load_session", session_id="fast", history_version=3),
+        ], done)
+        await asyncio.wait_for(websocket_dispatch._websocket_handler(ws), 10)
+
+    asyncio.run(exercise())
+    assert events == ["slow started", "fast answered", "slow answered"]

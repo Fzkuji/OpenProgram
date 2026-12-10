@@ -287,7 +287,7 @@ else
   # documented example key and one-line PEM fixtures in tests are not keys.
   added="$(git diff "${main_head:-$empty_tree}" "$source_commit" -U0 | grep -E '^\+' || true)"
   hits="$( { printf '%s\n' "$added" \
-      | grep -Eo '(ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-ant-(api|admin)[0-9]{2}-[A-Za-z0-9_-]{40,}|AKIA[0-9A-Z]{16})' \
+      | grep -Eo '(ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-ant-(api|admin)[0-9]{2}-[A-Za-z0-9_-]{40,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})' \
       | grep -v 'EXAMPLE$' || true
     printf '%s\n' "$added" | grep -E '^\+[[:space:]]*-----BEGIN [A-Z ]*PRIVATE KEY-----[[:space:]]*$' || true
   } | sort -u)"

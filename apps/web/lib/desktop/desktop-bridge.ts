@@ -33,6 +33,9 @@ export type {
 export {
   type DesktopReopenState,
   type DesktopBridge,
+  type QuickEntryAppContext,
+  type QuickEntryDeliverPayload,
+  type DesktopQuickEntryApi,
   desktopBridge,
 } from "./bridge/bridge-api";
 export {

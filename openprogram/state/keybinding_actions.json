@@ -18,6 +18,7 @@
     { "id": "app.reload", "group": "general", "context": "global", "surfaces": ["desktop"], "menu": true, "keys": ["mod+r"], "title": { "en": "Reload the page", "zh": "重新加载页面" } },
     { "id": "app.forceReload", "group": "general", "context": "global", "surfaces": ["desktop"], "menu": true, "keys": ["mod+shift+r"], "title": { "en": "Reload the page, skipping the cache", "zh": "忽略缓存重新加载页面" } },
     { "id": "app.screenshot", "group": "general", "context": "global", "surfaces": ["desktop"], "menu": true, "system": true, "keys": ["mod+shift+2"], "title": { "en": "Take a screenshot (from any app)", "zh": "截图（在任何应用中）" } },
+    { "id": "app.quickEntry", "group": "general", "context": "global", "surfaces": ["desktop"], "menu": true, "system": true, "keys": ["alt+shift+space"], "title": { "en": "Open Quick Entry (from any app)", "zh": "打开快捷悬浮输入（在任何应用中）" } },
     { "id": "app.permissionCycle", "group": "general", "context": "global", "surfaces": ["tui"], "keys": ["shift+tab"], "title": { "en": "Cycle permission modes", "zh": "切换权限模式" } },
     { "id": "app.toolsExpand", "group": "general", "context": "global", "surfaces": ["tui"], "keys": ["ctrl+o"], "title": { "en": "Expand or collapse tool output", "zh": "展开或收起工具输出" } },
     { "id": "app.stopOrExit", "group": "general", "context": "global", "surfaces": ["tui"], "reserved": true, "keys": ["ctrl+c"], "title": { "en": "Stop a running turn · twice while idle to exit", "zh": "停止运行中的回合 · 空闲时按两次退出" } },

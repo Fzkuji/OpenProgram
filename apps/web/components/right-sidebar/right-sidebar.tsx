@@ -329,7 +329,7 @@ export const RightSidebar = memo(function RightSidebar() {
               {text("This project's files live on its remote machine.", "该项目的文件夹位于远程机器上。")}
             </div>
           ) : treeProjectId ? (
-            profiled("FileTree", <FileTree projectId={treeProjectId} />)
+            profiled("FileTree", <FileTree projectId={treeProjectId} active={open && visible && view === VIEW_FILES} />)
           ) : (
             <div
               style={{ padding: 16, fontSize: "var(--right-panel-meta-size, var(--fs-sm))", color: "var(--text-secondary)" }}

@@ -9,7 +9,13 @@ assert.ok(
   "desktop worker-start URL helper is missing",
 );
 
-const { resolveAuthenticatedStartUrl, ownerAuthTokenFromStartUrl } = require(helperPath);
+const {
+  resolveAuthenticatedStartUrl,
+  resolveDirectAuthenticatedStartUrl,
+  ownerAuthTokenFromStartUrl,
+} = require(helperPath);
+const crypto = require("crypto");
+const http = require("http");
 const token = "A".repeat(43);
 
 (async () => {
@@ -130,5 +136,71 @@ assert.match(main, /ipcMain\.handle\("owner-auth:refresh"/);
 const helperSource = fs.readFileSync(helperPath, "utf8");
 assert.doesNotMatch(helperSource, /execFileSync|spawnSync/);
 assert.match(main, /let workerStartUrlTask = null/, "callers asking at once share one run");
+
+// Direct Node challenge resolution must verify state files + HMAC proof without Python.
+{
+  const directDir = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-direct-auth-"));
+  const rawToken = crypto.randomBytes(32);
+  const directToken = rawToken.toString("base64url");
+  const fingerprint = "sha256:" + crypto.createHash("sha256").update(rawToken).digest("hex").slice(0, 12);
+  let returnWrongProof = false;
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url, "http://127.0.0.1");
+    if (reqUrl.pathname !== "/api/auth/challenge") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (returnWrongProof) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ proof: "bad-proof" }));
+      return;
+    }
+    const nonce = Buffer.from(reqUrl.searchParams.get("nonce") || "", "base64url");
+    const proof = crypto
+      .createHmac("sha256", rawToken)
+      .update(Buffer.concat([Buffer.from("openprogram-web-challenge-v1\0", "ascii"), nonce, Buffer.from([0])]))
+      .digest("base64url");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ proof }));
+  });
+  try {
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    fs.mkdirSync(path.join(directDir, "web"), { recursive: true });
+    fs.writeFileSync(path.join(directDir, "worker.port"), `${port}\n`);
+    fs.writeFileSync(path.join(directDir, "web", "token"), directToken);
+    fs.writeFileSync(path.join(directDir, "web", "access.json"), JSON.stringify({
+      version: 1,
+      bind_host: "127.0.0.1",
+      port,
+      effective_origins: [origin],
+      token_fingerprint: fingerprint,
+    }));
+
+    const resolved = await resolveDirectAuthenticatedStartUrl(`${origin}/chat?profile=dev`, directDir);
+    assert.equal(resolved, `${origin}/chat?profile=dev#token=${directToken}`);
+
+    returnWrongProof = true;
+    assert.equal(await resolveDirectAuthenticatedStartUrl(`${origin}/chat`, directDir), null);
+    returnWrongProof = false;
+
+    fs.writeFileSync(path.join(directDir, "web", "access.json"), JSON.stringify({
+      version: 1,
+      bind_host: "127.0.0.1",
+      port,
+      effective_origins: [origin],
+      token_fingerprint: "sha256:000000000000",
+    }));
+    assert.equal(await resolveDirectAuthenticatedStartUrl(`${origin}/chat`, directDir), null);
+
+    fs.writeFileSync(path.join(directDir, "worker.port"), `${port + 1}\n`);
+    assert.equal(await resolveDirectAuthenticatedStartUrl(`${origin}/chat`, directDir), null);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(directDir, { recursive: true, force: true });
+  }
+}
+
 console.log("worker start URL check passed");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -26,6 +26,8 @@ export interface PierreTreeDraft { dir: string; kind: "file" | "dir" }
 interface Props {
   /** The project whose folder sizes the Size column shows. */
   projectId?: string;
+  /** False while the host rail/panel is collapsed or hidden: suspends folder size polling. */
+  active?: boolean;
   /** False: a bare listing (Abilities), with no Size, Date Modified or Kind columns. */
   columns?: boolean;
   /** No renaming in place; with no ``movable``, ``draft`` or ``onContextMenu`` the tree only browses. */
@@ -449,7 +451,7 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       }}
       onContextMenu={event => { const entry = fromEvent(event); if (entry) props.onContextMenu?.(event, entry.path, entry.type); }} />
     {externalTarget !== null ? <div className={styles.externalDropHint}>{translate(`Add to ${externalTarget || "the project root"}`, `添加到 ${externalTarget || "项目根目录"}`)}</div> : null}
-    {props.columns === false || !sizeProject ? null : visibleFolders.map(path => <FolderSizeSubscription key={path} projectId={sizeProject} path={path} onValue={onFolderSize} />)}
+    {props.columns === false || props.active === false || !sizeProject ? null : visibleFolders.map(path => <FolderSizeSubscription key={path} projectId={sizeProject} path={path} onValue={onFolderSize} />)}
   </div>;
 });
 function FolderSizeSubscription({ projectId, path, onValue }: { projectId: string; path: string; onValue(path: string, value: string, scanning: boolean): void }) {
@@ -459,7 +461,7 @@ function FolderSizeSubscription({ projectId, path, onValue }: { projectId: strin
   return null;
 }
 
-export const PierreSearchTree = forwardRef<PierreTreeHandle, Pick<Props, "projectId" | "columns" | "readOnly" | "onSelect" | "onOpen" | "onContextMenu" | "onActivate" | "query"> & { matches: PierreTreeEntry[]; currentPath: string | null }>(function PierreSearchTree({ matches, currentPath, ...props }, ref) {
+export const PierreSearchTree = forwardRef<PierreTreeHandle, Pick<Props, "projectId" | "active" | "columns" | "readOnly" | "onSelect" | "onOpen" | "onContextMenu" | "onActivate" | "query"> & { matches: PierreTreeEntry[]; currentPath: string | null }>(function PierreSearchTree({ matches, currentPath, ...props }, ref) {
   const [expanded, setExpanded] = useState(new Set<string>());
   const [selected, setSelected] = useState<string | null>(null);
   const entries = useMemo(() => {
